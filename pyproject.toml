@@ -77,11 +77,11 @@ dev = [
 lint = [
     "actionlint-py>=1.7.12.25",
     "clang-format==23.1.5",
-    "clang-tidy==23.1.4",
+    "clang-tidy==23.1.6",
     "cpplint>=2.0.2",
     "mypy>=1.18",
     "ruff>=0.16",
-    "rumdl==0.3.3",
+    "rumdl==0.3.10",
     "shellcheck-py>=0.11.0.1",
 ]
 
