@@ -408,10 +408,14 @@ Registry BuiltinComponents() {
   });
   registry.Add("pcie_root_complex", [](const char* name,
                                        Parameters& parameters) {
+    // With "root_ports" 1, each device is beneath a root port of its own.
     auto module = std::make_unique<PcieRootComplex>(
         name, parameters.Required("mmio_base"),
         parameters.Optional(
-            "devices", 1, {.least = 1, .most = PcieRootComplex::kMostDevices}));
+            "devices", 1, {.least = 1, .most = PcieRootComplex::kMostDevices}),
+        parameters.Optional("root_ports", 0, {.least = 0, .most = 1}) == 1
+            ? PcieRootComplex::Topology::kRootPorts
+            : PcieRootComplex::Topology::kFlat);
     std::vector<Port> ports{
         TargetPort("ecam", module->ecam),
         TargetPort("mmio", module->mmio),

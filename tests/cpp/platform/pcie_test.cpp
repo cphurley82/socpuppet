@@ -303,17 +303,28 @@ struct AnEndpointOnItsOwn {
   Platform platform;
 };
 
-// A host with a PCIe root complex and two endpoints behind it, devices 0
-// and 1 on its bus, each with a link of its own.
+// How a root complex has its devices: all on its own bus, or each beneath
+// a root port of its own.
+enum class Topology { kFlat, kRootPorts };
+
+// A host with a PCIe root complex and two endpoints behind it, each with a
+// link of its own. On the flat bus they are devices 0 and 1 on bus 0; with
+// root ports, devices 0 and 1 on bus 0 are the ports, and the endpoints
+// are on the buses beneath them.
 //
 //   host.driver ─▶ host.bus ─┬─▶ host.memory
 //                     ▲      ├─▶ host.messages
 //                     │      └─▶ host.rc (both windows)
 //                     └───────── host.rc (the devices' own accesses)
-//   host.rc ══ first.endpoint  ─▶ first.registers    (device 0)
-//           ══ second.endpoint ─▶ second.registers   (device 1)
+//   host.rc ══ first.endpoint  ─▶ first.registers    (link 0)
+//           ══ second.endpoint ─▶ second.registers   (link 1)
 //                     ▲
 //                     └────────── second.function
+//
+// With root ports, each link leaves the root complex through its port:
+//
+//   host.rc ─ root port 0 (00:00.0) ══ first.endpoint   (on bus 1, say)
+//           ─ root port 1 (00:01.0) ══ second.endpoint  (on bus 2)
 //
 // The two say they are different devices of the same vendor, so a test can
 // tell which it reached. `second.function` is a test's hands on the
@@ -321,6 +332,7 @@ struct AnEndpointOnItsOwn {
 struct HostWithTwoEndpoints {
   static constexpr std::uint16_t kFirstDeviceId = 0xC0DE;
   static constexpr std::uint16_t kSecondDeviceId = 0xC0DF;
+  // Where the two endpoints are on the flat bus.
   static constexpr PciAddress kFirst{.bus = 0, .device = 0, .function = 0};
   static constexpr PciAddress kSecond{.bus = 0, .device = 1, .function = 0};
 
@@ -330,7 +342,8 @@ struct HostWithTwoEndpoints {
     std::function<void(BusDriver&)> second_function = [](BusDriver&) {};
   };
 
-  explicit HostWithTwoEndpoints(const Actors& actors)
+  explicit HostWithTwoEndpoints(const Actors& actors,
+                                Topology topology = Topology::kFlat)
       : platform{WithActors(actors, messages)} {
     using Host = HostWithAnEndpoint;
     platform.Add("host.driver", "host_driver");
@@ -350,7 +363,11 @@ struct HostWithTwoEndpoints {
     platform.Add("host.memory", "memory", {{"size", Host::kMemorySize}});
     platform.Add("host.messages", "recorder");
     platform.Add("host.rc", "pcie_root_complex",
-                 {{"mmio_base", Host::kWindowBase}, {"devices", 2}});
+                 {
+                     {"mmio_base", Host::kWindowBase},
+                     {"devices", 2},
+                     {"root_ports", topology == Topology::kRootPorts ? 1 : 0},
+                 });
     platform.Bind("host.driver.socket", "host.bus.target");
     platform.Bind("host.bus.out0", "host.memory.socket");
     platform.Bind("host.bus.out1", "host.rc.ecam");
@@ -1260,6 +1277,54 @@ TEST(WhenARootComplexIsGivenNoDevices, ItIsRefused) {
       },
       ::testing::ThrowsMessage<std::invalid_argument>(
           ::testing::HasSubstr("devices")));
+}
+
+// ---- Root ports: each link beneath a bridge of its own on bus 0.
+
+// What a root complex's root ports say they are: socpuppet's ("SP"), and
+// its root port ("RP").
+constexpr std::uint16_t kRootPortVendorId = 0x5350;
+constexpr std::uint16_t kRootPortDeviceId = 0x5250;
+// A bridge from one PCI bus to another.
+constexpr std::uint32_t kPciToPciBridge = 0x06'04'00;
+// Where the two root ports are: devices 0 and 1 on the root complex's bus.
+constexpr PciAddress kRootPort0{.bus = 0, .device = 0, .function = 0};
+constexpr PciAddress kRootPort1{.bus = 0, .device = 1, .function = 0};
+// The first device on that bus past them, where nobody is.
+constexpr PciAddress kPastTheRootPorts{.bus = 0, .device = 2, .function = 0};
+
+TEST(WhenTheHostScansBus0OfARootComplexWithTwoRootPorts,
+     ItFindsABridgeAtDevices0And1AndNobodyAfter) {
+  std::vector<std::uint32_t> classes;
+  PciAccess past{};
+  HostWithTwoEndpoints fixture{
+      {
+          .host =
+              [&](PcieHost& host) {
+                classes.push_back(host.ClassCodeOf(kRootPort0));
+                classes.push_back(host.ClassCodeOf(kRootPort1));
+                past = host.ReadConfig(kPastTheRootPorts, kIds);
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_THAT(classes,
+              ::testing::ElementsAre(kPciToPciBridge, kPciToPciBridge));
+  EXPECT_EQ(past.value, 0xFFFF'FFFFU);
+}
+
+TEST(WhenTheHostReadsTheIdsOfARootPort, ItGetsSocpuppetsRootPorts) {
+  PcieHost::Identity ids;
+  HostWithTwoEndpoints fixture{
+      {.host = [&](PcieHost& host) { ids = host.IdsOf(kRootPort1); }},
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(ids.vendor, kRootPortVendorId);
+  EXPECT_EQ(ids.device, kRootPortDeviceId);
 }
 
 }  // namespace socpuppet

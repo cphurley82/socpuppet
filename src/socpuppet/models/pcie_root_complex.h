@@ -5,12 +5,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <vector>
 
 #include <systemc>
 #include <tlm>
 #include <tlm_utils/simple_initiator_socket.h>
 #include <tlm_utils/simple_target_socket.h>
 
+#include "socpuppet/core/pcie_root_port_registers.h"
 #include "socpuppet/models/pcie_link.h"
 
 namespace socpuppet {
@@ -30,13 +33,23 @@ namespace socpuppet {
 // Whatever a device sends up its link (DMA, and interrupts as MSI-X
 // messages) goes out of `dma`, onto the host's bus.
 //
-// The devices are on bus 0, device 0 on the first link, device 1 on the
-// second, and so on, and each is function 0 of its device. There are no
-// bridges or switches, and no bus beyond the first.
+// On the flat bus the devices are on bus 0, device 0 on the first link,
+// device 1 on the second, and so on, and each is function 0 of its device.
+// With root ports, devices 0, 1 and so on of bus 0 are root ports, one for
+// each link, and the device on a link is on the bus beneath its port.
 class PcieRootComplex : public sc_core::sc_module {
  public:
   // How many devices a bus has room for.
   static constexpr std::size_t kMostDevices = 32;
+  // How the devices are arranged: all on the root complex's own bus, or
+  // each beneath a root port of its own.
+  enum class Topology { kFlat, kRootPorts };
+  // What the root ports say they are: socpuppet's ("SP"), and its root
+  // port ("RP").
+  static constexpr PcieRootPortRegisters::Identity kRootPortIdentity{
+      .vendor_id = 0x5350,
+      .device_id = 0x5250,
+  };
 
   tlm_utils::simple_target_socket<PcieRootComplex> ecam{"ecam"};
   tlm_utils::simple_target_socket<PcieRootComplex> mmio{"mmio"};
@@ -51,13 +64,15 @@ class PcieRootComplex : public sc_core::sc_module {
   // `mmio_base` is where the memory window is on the host's bus. A bus
   // hands a target the offset of an access into its window, and a device
   // compares addresses on the host's bus, so the root complex has to know
-  // what to add back. `devices` is how many devices are on its bus, 1 to
-  // kMostDevices.
+  // what to add back. `devices` is how many devices it has links for, 1 to
+  // kMostDevices, and `topology` whether each is beneath a root port.
   PcieRootComplex(const sc_core::sc_module_name& name, std::uint64_t mmio_base,
-                  std::size_t devices)
+                  std::size_t devices, Topology topology = Topology::kFlat)
       : sc_module(name),
         to_device("to_device", devices),
         from_device("from_device", devices),
+        root_ports_(topology == Topology::kRootPorts ? devices : 0,
+                    PcieRootPortRegisters{kRootPortIdentity}),
         mmio_base_(mmio_base) {
     ecam.register_b_transport(this, &PcieRootComplex::Configure);
     ecam.register_transport_dbg(this, &PcieRootComplex::ConfigureDebug);
@@ -114,8 +129,41 @@ class PcieRootComplex : public sc_core::sc_module {
     transaction.set_response_status(tlm::TLM_OK_RESPONSE);
   }
 
+  // Which root port a configuration access is for, if it is for one:
+  // function 0 of a device on bus 0 that is a root port.
+  std::optional<std::size_t> RootPortAt(
+      const tlm::tlm_generic_payload& transaction) const {
+    const std::uint64_t place =
+        transaction.get_address() / kFunctionConfigurationSize;
+    const std::uint64_t bus = place >> 8U;
+    const std::uint64_t device = place / kFunctionsPerDevice;
+    const std::uint64_t function = place % kFunctionsPerDevice;
+    if (bus != 0 || function != 0 || device >= root_ports_.size()) {
+      return std::nullopt;
+    }
+    return device;
+  }
+
+  // A root port's registers are the root complex's own, so an access to
+  // them goes down no link.
+  void ConfigureRootPort(PcieRootPortRegisters& port,
+                         tlm::tlm_generic_payload& transaction) {
+    const std::span data{transaction.get_data_ptr(),
+                         transaction.get_data_length()};
+    if (transaction.is_read()) {
+      port.ReadConfiguration(OffsetOf(transaction), data);
+    } else {
+      port.WriteConfiguration(OffsetOf(transaction), data);
+    }
+    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+  }
+
   void Configure(tlm::tlm_generic_payload& transaction,
                  sc_core::sc_time& delay) {
+    if (const std::optional<std::size_t> port = RootPortAt(transaction)) {
+      ConfigureRootPort(root_ports_[*port], transaction);
+      return;
+    }
     const std::optional<std::size_t> link = LinkTo(transaction);
     if (!link) {
       AnswerForAnEmptySlot(transaction);
@@ -129,6 +177,10 @@ class PcieRootComplex : public sc_core::sc_module {
   // Debug transport: the same, in no simulated time and with no side
   // effects, the way a debugger looks. Returns the bytes transferred.
   unsigned ConfigureDebug(tlm::tlm_generic_payload& transaction) {
+    if (const std::optional<std::size_t> port = RootPortAt(transaction)) {
+      ConfigureRootPort(root_ports_[*port], transaction);
+      return transaction.get_data_length();
+    }
     const std::optional<std::size_t> link = LinkTo(transaction);
     if (!link) {
       AnswerForAnEmptySlot(transaction);
@@ -190,6 +242,9 @@ class PcieRootComplex : public sc_core::sc_module {
     return dma->transport_dbg(transaction);
   }
 
+  // The root ports, one for each link, by their device number on bus 0;
+  // none on the flat bus.
+  std::vector<PcieRootPortRegisters> root_ports_;
   std::uint64_t mmio_base_;
 };
 
