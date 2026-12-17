@@ -47,7 +47,13 @@ from socpuppet.boards.cpu_kit import (
     add_boot_flash,
     add_cpu_kit,
 )
-from socpuppet.boards.drive import DEVICE_ID, NVME_CLASS, VECTORS, VENDOR_ID
+from socpuppet.boards.drive import (
+    DEVICE_ID,
+    NVME_CLASS,
+    VECTORS,
+    VENDOR_ID,
+    connect_the_link,
+)
 from socpuppet.boards.real_host import RealHost, add_real_host
 from socpuppet.boards.scripted_host import (
     ScriptedHost,
@@ -293,13 +299,15 @@ def add_ssd(
     firmware: Script | None = None,
     gdb_port: int = 0,
     boot: Boot | None = None,
+    device: int = 0,
 ) -> Ssd:
-    """Describe an SSD on the PCIe link of `root_complex`.
+    """Describe an SSD on a PCIe link of `root_complex`.
 
     It is `add_ssd_function` with a PCIe endpoint around it, so that a
     host finds the drive the way it finds a real one: by scanning its
     bus. The endpoint says the same of itself as the 🎭 stand-in drive's
-    does, so a host cannot tell the two apart by looking.
+    does, so a host cannot tell the two apart by looking. It is device
+    `device` on the root complex's bus, on that device's link.
     """
     ssd = add_ssd_function(
         platform,
@@ -320,9 +328,7 @@ def add_ssd(
             vectors=VECTORS,
         ),
     )
-    # The PCIe link, one direction each.
-    platform.connect(root_complex.to_device, endpoint.from_host)
-    platform.connect(endpoint.to_host, root_complex.from_device)
+    connect_the_link(platform, root_complex, endpoint, device=device)
     _connect_the_function(platform, ssd, endpoint)
     return ssd._replace(endpoint=endpoint)
 

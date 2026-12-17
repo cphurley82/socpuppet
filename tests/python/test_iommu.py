@@ -46,8 +46,8 @@ THE_FAULT = "riscv_iommu.test_a_read_into_a_page_the_drive_may_not_write_fails_a
 
 #: 2 MiB, as in test_zephyr_disk_on_the_host.py.
 BLOCKS = 4096
-#: The drive's requester ID, which is the IOMMU's ID for it.
-DRIVE = PcieRootComplex.REQUESTER_ID
+#: The drive's requester ID, which is the IOMMU's ID for it: device 0's.
+DRIVE = PcieRootComplex.requester_id(0)
 
 #: Where the IOMMU's registers are for the host's CPU, and those the tests
 #: read: where the device directory is, and where each queue is.
