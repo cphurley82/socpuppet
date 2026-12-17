@@ -19,6 +19,7 @@ add_executable(unit_tests
   unit/nvme_frontend_logic_test.cpp
   unit/nvme_host_registers_test.cpp
   unit/pcie_endpoint_registers_test.cpp
+  unit/pcie_root_port_registers_test.cpp
   unit/pciem_host_logic_test.cpp
   unit/prp_test.cpp
   unit/qbox_fates_test.cpp

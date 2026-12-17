@@ -8,6 +8,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "tests/cpp/support/configuration_space_reader.h"
+
 namespace socpuppet {
 
 namespace {
@@ -38,27 +40,6 @@ PcieEndpointRegisters PlacedAt(std::uint32_t base) {
   // Memory decoding is bit 1 of the command register.
   registers.WriteConfiguration(kCommand, std::array<std::uint8_t, 2>{0x02, 0});
   return registers;
-}
-
-// Walks the list of capabilities as a host does, and returns their
-// identifiers in the order it meets them. The list starts at the offset in
-// the register at 0x34, and each capability begins with its identifier
-// and the offset of the next, which is zero after the last.
-std::vector<std::uint8_t> CapabilitiesOf(
-    const PcieEndpointRegisters& registers) {
-  constexpr std::uint64_t kFirstCapability = 0x34;
-  // More than fit in configuration space: a list that loops ends here.
-  constexpr std::size_t kTooMany = 64;
-  std::vector<std::uint8_t> identifiers;
-  std::array<std::uint8_t, 1> next{};
-  registers.ReadConfiguration(kFirstCapability, next);
-  while (next[0] != 0 && identifiers.size() < kTooMany) {
-    std::array<std::uint8_t, 2> header{};
-    registers.ReadConfiguration(next[0], header);
-    identifiers.push_back(header[0]);
-    next[0] = header[1];
-  }
-  return identifiers;
 }
 
 // Capability identifiers.
