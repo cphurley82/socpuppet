@@ -41,6 +41,7 @@ if(SOCPUPPET_BUILD_TESTS)
   add_subdirectory(tests/tooling)
   # Spikes are tried out through tests, so they need the test setup.
   if(SOCPUPPET_BUILD_SPIKES)
+    add_subdirectory(spikes/blade)
     add_subdirectory(spikes/npu)
     add_subdirectory(spikes/speed)
   endif()

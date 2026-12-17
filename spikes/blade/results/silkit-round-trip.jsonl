@@ -1,0 +1,8 @@
+{"label": "round-trip", "pinned": false, "result": "64 bytes: median 8.7 us, p90 11.4 us, p99 17.4 us"}
+{"label": "round-trip", "pinned": false, "result": "4096 bytes: median 8.9 us, p90 10.3 us, p99 26.7 us"}
+{"label": "round-trip", "pinned": false, "result": "65536 bytes: median 49.4 us, p90 51.6 us, p99 220.3 us"}
+{"label": "round-trip", "pinned": false, "result": "1048576 bytes: median 1292.1 us, p90 1594.7 us, p99 2210.4 us"}
+{"label": "round-trip", "pinned": true, "result": "64 bytes: median 408.6 us, p90 999.5 us, p99 1007.3 us"}
+{"label": "round-trip", "pinned": true, "result": "4096 bytes: median 413.9 us, p90 999.2 us, p99 1008.4 us"}
+{"label": "round-trip", "pinned": true, "result": "65536 bytes: median 468.0 us, p90 999.7 us, p99 1039.6 us"}
+{"label": "round-trip", "pinned": true, "result": "1048576 bytes: median 2171.7 us, p90 4144.8 us, p99 6143.8 us"}

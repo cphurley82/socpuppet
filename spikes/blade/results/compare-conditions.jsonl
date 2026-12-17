@@ -1,0 +1,6 @@
+{"when": "before run-compare.sh", "time": "2026-12-17T13:30:57-08:00", "load": "0.55 2.80 4.52", "client": "22 SNl; 1 SNsl; 12 TN; ", "busy_cores": 0.47}
+{"when": "after run-compare.sh", "time": "2026-12-17T13:34:02-08:00", "load": "5.35 3.70 4.53", "client": "22 SNl; 1 SNsl; 12 TN; ", "busy_cores": 0.78}
+{"when": "before run-two-machines.sh", "machine": "here", "time": "2026-12-17T13:59:30-08:00", "client": "22 SNl; 1 SNsl; 12 TN; ", "load": "0.56 2.18 3.21", "busy_cores": 0.93}
+{"when": "before run-two-machines.sh", "machine": "there", "time": "2026-12-17T13:59:33-08:00", "containers": "heater-boinc Paused;socpuppet-dev Up 55 minutes;", "load": "5.75 10.06 11.02", "busy_cores": 0.12}
+{"when": "after run-two-machines.sh", "machine": "here", "time": "2026-12-17T14:02:08-08:00", "client": "22 SNl; 1 SNsl; 12 TN; ", "load": "1.81 2.00 2.97", "busy_cores": 0.65}
+{"when": "after run-two-machines.sh", "machine": "there", "time": "2026-12-17T14:02:11-08:00", "containers": "heater-boinc Paused;socpuppet-dev Up 58 minutes;", "load": "1.18 6.42 9.49", "busy_cores": 0.08}
