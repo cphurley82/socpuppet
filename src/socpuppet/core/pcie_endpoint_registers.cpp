@@ -15,14 +15,13 @@ namespace {
 constexpr std::uint64_t kPage = 0x1000;
 
 // Offsets in configuration space, and bits in the registers there.
-constexpr std::size_t kVendorId = 0x00;
-constexpr std::size_t kDeviceId = 0x02;
 constexpr std::size_t kCommand = 0x04;
 constexpr std::uint16_t kMemoryDecoding = 1U << 1U;
 constexpr std::uint16_t kBusMastering = 1U << 2U;
 constexpr std::size_t kStatus = 0x06;
 constexpr std::uint16_t kReceivedMasterAbort = 1U << 13U;
-constexpr std::size_t kRevisionAndClass = 0x08;
+// What the rest of the first 64 bytes of an endpoint's are laid out as.
+constexpr std::uint8_t kType0 = 0x00;
 constexpr std::size_t kBar0 = 0x10;
 constexpr std::uint64_t kBarKindBits = 0xF;
 constexpr std::uint64_t k64BitMemoryBar = 0x4;
@@ -57,11 +56,13 @@ PcieEndpointRegisters::PcieEndpointRegisters(const Identity& identity,
     : function_size_(function_size),
       table_(vectors),
       table_offset_(RoundUpToAPage(function_size)),
-      pending_offset_(table_offset_ + RoundUpToAPage(table_.Size())) {
-  configuration_.Store(kVendorId, identity.vendor_id);
-  configuration_.Store(kDeviceId, identity.device_id);
-  // The class code is the three bytes above the revision.
-  configuration_.Store(kRevisionAndClass, identity.class_code << 8U);
+      pending_offset_(table_offset_ + RoundUpToAPage(table_.Size())),
+      configuration_({
+          .vendor_id = identity.vendor_id,
+          .device_id = identity.device_id,
+          .class_code = identity.class_code,
+          .header_type = kType0,
+      }) {
   // The host may switch memory decoding and bus mastering on and off.
   configuration_.LetTheHostWrite(
       kCommand, std::uint16_t{kMemoryDecoding | kBusMastering});

@@ -22,6 +22,21 @@ namespace socpuppet {
 // and where the list of capabilities begins.
 class PcieConfigurationSpace {
  public:
+  // What both kinds of header start with.
+  struct Header {
+    // Who made the function, and which of their devices it is.
+    std::uint16_t vendor_id = 0;
+    std::uint16_t device_id = 0;
+    // What kind of function it is, as three bytes: class, subclass and
+    // programming interface. An NVMe drive is 01, 08, 02.
+    std::uint32_t class_code = 0;
+    // Which layout the rest of the first 64 bytes has: 0 for an endpoint,
+    // 1 for a bridge.
+    std::uint8_t header_type = 0;
+  };
+
+  explicit PcieConfigurationSpace(const Header& header);
+
   // Reads from configuration space. Whatever is past its end reads as
   // zeros.
   void Read(std::uint64_t offset, std::span<std::uint8_t> out) const;

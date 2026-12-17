@@ -9,15 +9,13 @@ namespace socpuppet {
 
 namespace {
 
-// Offsets in a bridge's configuration space, and what is there.
-constexpr std::size_t kVendorId = 0x00;
-constexpr std::size_t kDeviceId = 0x02;
-constexpr std::size_t kRevisionAndClass = 0x08;
-// A bridge from one PCI bus to another: class 06, subclass 04, and no
-// programming interface.
+// What a root port says it is: a bridge from one PCI bus to another
+// (class 06, subclass 04, and no programming interface), whose first 64
+// bytes are laid out as a bridge's are (type 1).
 constexpr std::uint32_t kPciToPciBridge = 0x06'04'00;
-constexpr std::size_t kHeaderType = 0x0E;
 constexpr std::uint8_t kType1 = 0x01;
+
+// Offsets in a bridge's configuration space, and what is there.
 // The three bus numbers, a byte each: the bus the port is on (primary),
 // the one beneath it (secondary), and the last one anywhere beneath it
 // (subordinate).
@@ -42,12 +40,13 @@ constexpr std::uint16_t kRootPort = 0x4U << 4U;
 
 }  // namespace
 
-PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity) {
-  configuration_.Store(kVendorId, identity.vendor_id);
-  configuration_.Store(kDeviceId, identity.device_id);
-  // The class code is the three bytes above the revision.
-  configuration_.Store(kRevisionAndClass, kPciToPciBridge << 8U);
-  configuration_.Store(kHeaderType, kType1);
+PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity)
+    : configuration_({
+          .vendor_id = identity.vendor_id,
+          .device_id = identity.device_id,
+          .class_code = kPciToPciBridge,
+          .header_type = kType1,
+      }) {
   configuration_.LetTheHostWrite(kBusNumbers, kEveryBusNumber);
   configuration_.LetTheHostWrite(kMemoryBase, kWholeMiBs);
   configuration_.LetTheHostWrite(kMemoryLimit, kWholeMiBs);

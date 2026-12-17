@@ -11,8 +11,12 @@ namespace socpuppet {
 namespace {
 
 // Offsets in configuration space that both kinds of header share.
+constexpr std::size_t kVendorId = 0x00;
+constexpr std::size_t kDeviceId = 0x02;
 constexpr std::size_t kStatus = 0x06;
 constexpr std::uint16_t kHasCapabilities = 1U << 4U;
+constexpr std::size_t kRevisionAndClass = 0x08;
+constexpr std::size_t kHeaderType = 0x0E;
 constexpr std::size_t kFirstCapability = 0x34;
 // Capabilities end before the extended part of configuration space, which
 // is laid out differently.
@@ -22,6 +26,14 @@ constexpr std::size_t kCapabilityHeader = 2;
 constexpr std::size_t kNextCapability = 1;
 
 }  // namespace
+
+PcieConfigurationSpace::PcieConfigurationSpace(const Header& header) {
+  Store(kVendorId, header.vendor_id);
+  Store(kDeviceId, header.device_id);
+  // The class code is the three bytes above the revision.
+  Store(kRevisionAndClass, header.class_code << 8U);
+  Store(kHeaderType, header.header_type);
+}
 
 void PcieConfigurationSpace::Read(std::uint64_t offset,
                                   std::span<std::uint8_t> out) const {
