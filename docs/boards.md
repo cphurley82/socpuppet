@@ -35,6 +35,14 @@ board.platform.load_elf("build/zephyr/zephyr.elf")
 
 💡 A PCIe device interrupts with a message, and the board's interrupt controller, the IMSIC, is one that is sent messages, so the drive's interrupts go to it as they are: identities 32 and 33, written to `0x2400_0000`. [The IMSIC's page](models/imsic.md) has the rest.
 
+### More than one drive
+
+`host(drive_blocks=4096, drives=2)` puts two drives behind the one root complex, each of 4096 blocks: devices 0 and 1 on its bus, the first in the group `ssd` as before and the second in `ssd1`. `board.drive.ssds` has them in that order, and `board.drive.ssd` is still the first. With `drive=add_ssd` each is an SSD with a CPU of its own, and each CPU is handed its firmware: `platform.load_elf(file, via=ssd.cpu.socket)` for each `ssd` in `board.drive.ssds`.
+
+The host's CPU sees the same address map as with one drive, and the same devicetree but behind an IOMMU, where Zephyr's names each drive's requester ID (`iommus = <&io_iommu 0x0>, <&io_iommu 0x8>;`). 🎓 A device on a PCIe bus is found by scanning, so the devicetree describes the root complex, not what is behind it, and each drive's registers go wherever the host's PCIe code places them in the memory window.
+
+🚧 Not with Zephyr yet: the shield `socpuppet_host_drive` has one drive's node and sets aside two identities, and the module's root complex driver gives every device the same ones.
+
 ### Behind an IOMMU
 
 The host can have an [IOMMU](models/iommu.md) in front of its drive, which confines the drive to the memory firmware gave it: `host(drive_blocks=4096, iommu=True)`, and the shield `socpuppet_host_iommu` after `socpuppet_host_drive`.

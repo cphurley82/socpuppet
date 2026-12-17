@@ -128,10 +128,6 @@ class PcieRootComplex(Component):
     """
 
     implementation = "pcie_root_complex"
-    #: The requester ID of device 0: bus 0, device 0, function 0, the
-    #: first device and the only one unless there are more. It is the
-    #: device's ID at an IOMMU too.
-    REQUESTER_ID = 0
 
     devices: int = 1
 
@@ -154,6 +150,15 @@ class PcieRootComplex(Component):
         """
         number = str(device) if device else ""
         return f"to_device{number}", f"from_device{number}"
+
+    @staticmethod
+    def requester_id(device: int) -> int:
+        """Who device `device` is on its link: its requester ID.
+
+        That is bus 0, the device, function 0, packed as bus << 8 |
+        device << 3 | function. It is the device's ID at an IOMMU too.
+        """
+        return device << 3
 
     @override
     def located_parameters(
@@ -230,10 +235,14 @@ class PcieRootComplex(Component):
         # requester ID, its bus, device and function numbers. Linux maps a
         # range of requester IDs to the IOMMU's device IDs: all 65536 of
         # them, to the same numbers. socpuppet's binding for Zephyr names
-        # each ID the IOMMU will see in a list, and there is one device.
+        # each ID the IOMMU will see in a list, one for each device.
         if dialect == "linux":
             return (f"iommu-map = <0x0 &{iommu} 0x0 0x10000>;",)
-        return (f"iommus = <&{iommu} {self.REQUESTER_ID:#x}>;",)
+        behind = ", ".join(
+            f"<&{iommu} {self.requester_id(device):#x}>"
+            for device in range(self.devices)
+        )
+        return (f"iommus = {behind};",)
 
 
 class Iommu(Component):

@@ -843,6 +843,72 @@ class TestTheHostWithTheSsd:
         assert seen == with_the_stand_in.platform.address_map()
 
 
+class TestTheHostWithTwoDrives:
+    def test_has_two_ssds_each_of_the_size_asked_for(self):
+        board = host(drive_blocks=4096, drives=2)
+
+        assert board.drive is not None
+        assert [
+            ssd.nvme.component.parameters["blocks"] for ssd in board.drive.ssds
+        ] == [4096, 4096]
+
+    def test_is_refused_without_a_size_for_them(self):
+        with pytest.raises(ValueError, match="drive_blocks"):
+            host(drives=2)
+
+    @pytest.mark.platform
+    def test_shows_both_drives_in_the_configuration_window(self):
+        board = host(drive_blocks=64, drives=2)
+        board.platform.build()
+
+        # Each device on the first bus has 32 KiB of the window: 4 KiB for
+        # each of its eight functions. A function's first register holds
+        # who made it and which device it is, and reads as all ones where
+        # nobody is.
+        ids = [
+            board.platform.peek32(IO_BASE + ECAM_OFFSET + (device << 15))
+            for device in (0, 1, 2)
+        ]
+
+        assert ids == [DEVICE_ID << 16 | VENDOR_ID] * 2 + [0xFFFF_FFFF]
+
+    @pytest.mark.parametrize("dialect", ["zephyr", "linux"])
+    def test_its_cpu_sees_the_devicetree_it_sees_with_one(self, dialect):
+        # 🎓 A device on a PCIe bus is found by scanning, so the
+        # devicetree describes the root complex and not what is behind it.
+        seen = host(drive_blocks=64, drives=2).platform.devicetree(
+            dialect=dialect
+        )
+
+        assert seen == host(drive_blocks=64).platform.devicetree(
+            dialect=dialect
+        )
+
+    def test_its_cpu_sees_the_address_map_it_sees_with_one(self):
+        seen = host(drive_blocks=64, drives=2).platform.address_map()
+
+        assert seen == host(drive_blocks=64).platform.address_map()
+
+    def test_with_the_ssd_has_three_cpus_the_hosts_and_each_ssds(self):
+        board = host(
+            drive_blocks=DRIVE_BLOCKS_PER_NAND_BLOCK, drives=2, drive=add_ssd
+        )
+
+        assert {each.path for each in board.platform.bus_masters} == {
+            "compute.cpu",
+            "ssd.cpu",
+            "ssd1.cpu",
+        }
+
+    def test_with_an_iommu_tells_zephyr_both_are_behind_it(self):
+        tree = host(drive_blocks=64, drives=2, iommu=True).platform.devicetree()
+
+        # Each by its requester ID: bus 0, devices 0 and 1, function 0.
+        assert "iommus = <&io_iommu 0x0>, <&io_iommu 0x8>;" in node_of(
+            "io_rc", tree
+        )
+
+
 def host_with_the_ssd():
     """The host with the SSD.
 

@@ -274,8 +274,12 @@ class AddDrive[Drive: PcieDrive](Protocol):
         *,
         blocks: int,
         group: Group,
+        device: int,
     ) -> Drive:
-        """Describe a drive of `blocks` 512-byte blocks, in `group`."""
+        """Describe a drive of `blocks` 512-byte blocks, in `group`.
+
+        It is device `device` on the root complex's bus.
+        """
 
 
 class AddManager(Protocol):
@@ -298,16 +302,22 @@ class AddManager(Protocol):
 
 
 class HostDrive[Drive: PcieDrive](NamedTuple):
-    """The host's SSD, and what the host has for its sake."""
+    """The host's SSDs, and what the host has for their sake."""
 
-    #: What the host's `drive` function returned: 🎭 the stand-in drive
-    #: unless the host was given another.
-    ssd: Drive
-    #: The host's end of the PCIe link the SSD is on.
+    #: What the host's `drive` function returned for each SSD, in the order
+    #: of their device numbers: 🎭 the stand-in drive unless the host was
+    #: given another.
+    ssds: tuple[Drive, ...]
+    #: The host's end of the PCIe links the SSDs are on.
     root_complex: Placed
-    #: What the SSD's accesses go through on their way to memory, if the
+    #: What the SSDs' accesses go through on their way to memory, if the
     #: host was described with one (`iommu=True`).
     iommu: Placed | None
+
+    @property
+    def ssd(self) -> Drive:
+        """The first SSD, device 0: the only one unless there are more."""
+        return self.ssds[0]
 
 
 class Host[Drive: PcieDrive](NamedTuple):
@@ -362,6 +372,7 @@ def host(
     gdb_port: int = 0,
     boot: Boot | None = None,
     drive_blocks: int | None = None,
+    drives: int = 1,
     manager: AddManager | None = None,
     trace: bool = False,
     ram: int = RAM_SIZE,
@@ -380,6 +391,7 @@ def host[Drive: PcieDrive](
     gdb_port: int = 0,
     boot: Boot | None = None,
     drive_blocks: int | None = None,
+    drives: int = 1,
     drive: AddDrive[Drive],
     manager: AddManager | None = None,
     trace: bool = False,
@@ -398,6 +410,7 @@ def host(
     gdb_port: int = 0,
     boot: Boot | None = None,
     drive_blocks: int | None = None,
+    drives: int = 1,
     drive: AddDrive[Any] | None = None,
     manager: AddManager | None = None,
     trace: bool = False,
@@ -432,9 +445,11 @@ def host(
     says what is then loaded, and where.
 
     With `drive_blocks`, the host has an SSD of that many 512-byte blocks on a
-    PCIe link.
+    PCIe link. With `drives` as well it has that many, each as big, on one
+    root complex: devices 0, 1 and so on of its bus, the first in the
+    group `ssd` and each after it in a group named for its number, `ssd1`.
 
-    `drive` is the function that describes that SSD. 🎭 With none it is
+    `drive` is the function that describes each SSD. 🎭 With none it is
     the stand-in drive, `add_behavioral_drive`. `drive=add_ssd`, from
     `socpuppet.boards.ssd`, is the SSD with a CPU of its own, and its
     firmware is then a second image to load:
@@ -490,6 +505,12 @@ def host(
             "The host was given a `drive` and not told how big it is. "
             "Say how many 512-byte blocks it holds: "
             "host(drive_blocks=4096, drive=...)."
+        )
+    if drives > 1 and drive_blocks is None:
+        raise ValueError(
+            f"The host was given {drives} drives and not told how big they "
+            "are. Say how many 512-byte blocks each holds: "
+            f"host(drive_blocks=4096, drives={drives})."
         )
     if iommu and drive_blocks is None:
         raise ValueError(
@@ -594,6 +615,7 @@ def host(
                 io_group,
                 io,
                 blocks=drive_blocks,
+                drives=drives,
                 add=drive or add_behavioral_drive,
                 iommu=iommu,
             )
@@ -773,14 +795,15 @@ def _drive[Drive: PcieDrive](
     io: _IoDie,
     *,
     blocks: int,
+    drives: int,
     add: AddDrive[Drive],
     iommu: bool,
 ) -> HostDrive[Drive]:
-    """Describe a PCIe root complex on the IO die, and the SSD on its link.
+    """Describe a PCIe root complex on the IO die, and `drives` SSDs on it.
 
-    With `iommu`, what the SSD sends up goes through an IOMMU.
+    With `iommu`, what the SSDs send up goes through an IOMMU.
     """
-    root_complex = place.add("rc", PcieRootComplex())
+    root_complex = place.add("rc", PcieRootComplex(devices=drives))
     io.bus.map(root_complex.ecam, base=ECAM_OFFSET, size=ECAM_SIZE)
     io.bus.map(
         root_complex.mmio, base=PCIE_WINDOW_OFFSET, size=PCIE_WINDOW_SIZE
@@ -800,10 +823,19 @@ def _drive[Drive: PcieDrive](
         )
         sends_up = placed_iommu.initiator
     platform.connect(sends_up, io.up.add_input())
-    ssd = add(
-        platform, root_complex, blocks=blocks, group=platform.group("ssd")
+    ssds = tuple(
+        add(
+            platform,
+            root_complex,
+            blocks=blocks,
+            # Device 0's group is `ssd`, as it was when there could be one,
+            # as its link's ports are `to_device` and `from_device`.
+            group=platform.group(f"ssd{device or ''}"),
+            device=device,
+        )
+        for device in range(drives)
     )
-    return HostDrive(ssd, root_complex, placed_iommu)
+    return HostDrive(ssds, root_complex, placed_iommu)
 
 
 def switched_off(board: Host[Any]) -> bool:
