@@ -151,7 +151,8 @@ Registry BuiltinComponents() {
     const std::uint64_t vectors =
         parameters.Required("vectors", kInterruptVectors);
     auto module = std::make_unique<BehavioralNvme>(
-        name, parameters.Required("blocks"), vectors);
+        name, parameters.Required("blocks"), vectors,
+        parameters.Optional("serial_number", 0));
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),
         InitiatorPort("dma", module->dma),

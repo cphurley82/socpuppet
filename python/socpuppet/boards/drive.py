@@ -50,7 +50,12 @@ def add_behavioral_drive(
     `device` on the root complex's bus, on that device's link.
     """
     place = platform if group is None else group
-    nvme = place.add("nvme", BehavioralNvme(blocks=blocks, vectors=VECTORS))
+    # 🎓 A real drive's serial number is its own. A stand-in's is its device
+    # number, so no two on one root complex share one.
+    nvme = place.add(
+        "nvme",
+        BehavioralNvme(blocks=blocks, vectors=VECTORS, serial_number=device),
+    )
     endpoint = place.add(
         "endpoint",
         PcieEndpoint(

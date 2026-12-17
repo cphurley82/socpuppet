@@ -8,6 +8,7 @@
 #include <ios>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -391,6 +392,14 @@ class NvmeHost {
   // The Identify command asks the controller to describe itself or what it
   // holds, and gets a 4 KiB page back with each fact at a fixed offset.
   // Each of these returns nothing if the command fails.
+
+  // The controller's serial number: SN, 20 bytes of ASCII at byte 4,
+  // padded with spaces.
+  std::optional<std::string> SerialNumber() {
+    const auto page = Identify(kDescribeController, 0);
+    if (!page) return std::nullopt;
+    return std::string(page->begin() + 4, page->begin() + 24);
+  }
 
   // How many namespaces the controller says it has.
   std::optional<std::uint32_t> NumberOfNamespaces() {

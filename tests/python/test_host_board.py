@@ -856,6 +856,18 @@ class TestTheHostWithTwoDrives:
         with pytest.raises(ValueError, match="drive_blocks"):
             host(drives=2)
 
+    def test_its_stand_in_drives_have_serial_numbers_of_their_own(self):
+        # 🐧 Linux takes two drives with one serial number for two ways
+        # into the same drive, and refuses the second.
+        board = host(drive_blocks=64, drives=2)
+
+        assert board.drive is not None
+        serial_numbers = {
+            ssd.nvme.component.parameters["serial_number"]
+            for ssd in board.drive.ssds
+        }
+        assert len(serial_numbers) == 2
+
     @pytest.mark.platform
     def test_shows_both_drives_in_the_configuration_window(self):
         board = host(drive_blocks=64, drives=2)

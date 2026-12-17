@@ -34,7 +34,9 @@ class BehavioralNvme(Component):
 
     `blocks` is how many 512-byte blocks the drive holds. `vectors` is how
     many interrupt lines it has: the admin queue uses the first, and a host
-    may give each I/O queue one of the others.
+    may give each I/O queue one of the others. `serial_number` is what
+    the drive says its serial number is, in decimal: no two drives on one
+    host should share one, as no two real drives do.
     """
 
     implementation = "behavioral_nvme"
@@ -44,6 +46,7 @@ class BehavioralNvme(Component):
 
     blocks: int
     vectors: int = 2
+    serial_number: int = 0
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:

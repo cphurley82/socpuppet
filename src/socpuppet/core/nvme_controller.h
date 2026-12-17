@@ -44,12 +44,14 @@ class NvmeController {
  public:
   // `blocks` is how many blocks its one namespace holds, and `vectors`
   // how many interrupt vectors it has. The drive is kept in RAM, zeros
-  // until written.
+  // until written. `serial_number` is what Identify says it is, in
+  // decimal: 🐧 Linux takes two drives with the same one for two ways
+  // into one drive, and refuses the second.
   NvmeController(MemoryPort& host_memory, std::uint64_t blocks,
-                 std::size_t vectors);
+                 std::size_t vectors, std::uint64_t serial_number = 0);
   // The same, with the drive the caller gives it.
   NvmeController(MemoryPort& host_memory, std::unique_ptr<BlockStore> drive,
-                 std::size_t vectors);
+                 std::size_t vectors, std::uint64_t serial_number = 0);
 
   // Reads from the register block, the way a host reads the memory behind
   // BAR0. Returns false, and touches nothing, if nothing readable is there.
@@ -111,6 +113,7 @@ class NvmeController {
 
   MemoryPort& host_memory_;
   std::size_t vectors_;
+  std::uint64_t serial_number_;
   // What the drive holds.
   std::unique_ptr<BlockStore> drive_;
 

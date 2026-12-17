@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -60,15 +64,16 @@ std::vector<HostExtent> Extents(MemoryPort& host_memory,
 }  // namespace
 
 NvmeController::NvmeController(MemoryPort& host_memory, std::uint64_t blocks,
-                               std::size_t vectors)
+                               std::size_t vectors, std::uint64_t serial_number)
     : NvmeController(host_memory, std::make_unique<RamBlockStore>(blocks),
-                     vectors) {}
+                     vectors, serial_number) {}
 
 NvmeController::NvmeController(MemoryPort& host_memory,
                                std::unique_ptr<BlockStore> drive,
-                               std::size_t vectors)
+                               std::size_t vectors, std::uint64_t serial_number)
     : host_memory_(host_memory),
       vectors_(vectors),
+      serial_number_(serial_number),
       drive_(std::move(drive)),
       queues_(host_memory) {}
 
@@ -215,6 +220,13 @@ NvmeController::Outcome NvmeController::Identify(const spdk_nvme_cmd& command) {
   switch (command.cdw10_bits.identify.cns) {
     case SPDK_NVME_IDENTIFY_CTRLR: {
       spdk_nvme_ctrlr_data controller{};
+      // The serial number is ASCII, padded with spaces. A 64-bit number
+      // has no more than 20 digits, which is just room enough.
+      static_assert(std::numeric_limits<std::uint64_t>::digits10 + 1 <=
+                    sizeof controller.sn);
+      const std::string serial_number =
+          std::format("{:<{}}", serial_number_, sizeof controller.sn);
+      std::ranges::copy(serial_number, std::begin(controller.sn));
       controller.nn = 1;
       return SendToHost(command, BytesOf(controller));
     }

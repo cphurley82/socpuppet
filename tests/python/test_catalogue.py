@@ -113,7 +113,11 @@ class TestAComponentsParameters:
     def test_are_what_it_was_created_with_and_its_defaults(self):
         nvme = sp.BehavioralNvme(blocks=64)
 
-        assert nvme.parameters == {"blocks": 64, "vectors": 2}
+        assert nvme.parameters == {
+            "blocks": 64,
+            "vectors": 2,
+            "serial_number": 0,
+        }
 
     def test_leave_out_what_the_simulator_is_not_configured_with(self):
         def script():
