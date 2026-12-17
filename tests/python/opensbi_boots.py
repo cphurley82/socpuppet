@@ -25,6 +25,7 @@ def a_host_with_opensbi(
     gdb_port=0,
     initrd=None,
     drive_blocks=None,
+    drives=1,
     drive=None,
     manager=None,
 ):
@@ -36,8 +37,9 @@ def a_host_with_opensbi(
     line, if the devicetree is to carry one, and `initrd` an initramfs for
     it, if any. `ram` is how many bytes of RAM the host has. With a
     `gdb_port`, the CPU waits for a debugger on it. `drive_blocks`, if
-    any, is how big the host's drive is, and `drive` and `manager` are
-    what `host()` adds the drive and the IO manager with.
+    any, is how big the host's drive is, `drives` how many it has, and
+    `drive` and `manager` are what `host()` adds the drive and the IO
+    manager with.
     """
     board = host(
         boot=from_rom,
@@ -46,6 +48,7 @@ def a_host_with_opensbi(
         ram=ram,
         gdb_port=gdb_port,
         drive_blocks=drive_blocks,
+        drives=drives,
         drive=drive,
         manager=manager,
     )
