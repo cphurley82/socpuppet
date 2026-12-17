@@ -548,4 +548,9 @@ Specifications short enough for `/tdd`, in order:
 
 ## Decisions
 
-None yet: the maintainer decides after the report.
+Made on 2026-12-17 by the maintainer, after the report.
+
+- **The process bridge is ours, on a local socket with shared memory for RAM, and SIL Kit is its second wire**, as recommended. On one machine a blade uses the socket; between machines, SIL Kit, behind an option of the build. The bridge's contract suite runs over both from M42's first specification.
+- **A process is one thread, and a budget of cores places the SoCs**, in M42: with fewer cores than SoCs, several share a kernel.
+- **Free-running by default, in step at a millisecond by a switch**, with the bridge's own marks on one machine and SIL Kit's time synchronization between machines.
+- 🦜 **Not QBox's `PassRPC`.**
