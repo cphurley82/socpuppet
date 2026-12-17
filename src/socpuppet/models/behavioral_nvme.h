@@ -46,13 +46,14 @@ class BehavioralNvme : public sc_core::sc_module {
   // One interrupt line per vector.
   sc_core::sc_vector<sc_core::sc_out<bool>> irq;
 
-  // `blocks` is how many 512-byte blocks the drive holds, and `vectors`
-  // how many interrupt lines it has.
+  // `blocks` is how many 512-byte blocks the drive holds, `vectors` how
+  // many interrupt lines it has, and `serial_number` what it says its
+  // serial number is.
   BehavioralNvme(const sc_core::sc_module_name& name, std::uint64_t blocks,
-                 std::size_t vectors)
+                 std::size_t vectors, std::uint64_t serial_number)
       : sc_module(name),
         irq("irq", vectors),
-        controller_(host_memory_, blocks, vectors),
+        controller_(host_memory_, blocks, vectors, serial_number),
         interrupt_lines_("interrupt_lines", irq, controller_.HostInterrupts()) {
     bar0.register_b_transport(this, &BehavioralNvme::b_transport);
     bar0.register_transport_dbg(this, &BehavioralNvme::transport_dbg);

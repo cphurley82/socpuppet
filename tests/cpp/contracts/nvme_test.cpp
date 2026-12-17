@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -124,7 +125,32 @@ struct SsdRig {
   }
 };
 
+// The behavioral stand-in, given a serial number. This is no part of the
+// contract: the SSD's firmware answers Identify itself, and gives no
+// serial number yet.
+struct BehavioralNvmeWithASerialNumberRig : BehavioralNvmeRig {
+  static void Add(socpuppet::Platform& platform) {
+    platform.Add(
+        "nvme", "behavioral_nvme",
+        {{"blocks", kBlocks}, {"vectors", kVectors}, {"serial_number", 42}});
+  }
+};
+using WhenABehavioralNvmeIsGivenSerialNumber42 =
+    NvmeContract<BehavioralNvmeWithASerialNumberRig>;
+
 }  // namespace
+
+TEST_F(WhenABehavioralNvmeIsGivenSerialNumber42,
+       IdentifySaysSoInAsciiPaddedWithSpaces) {
+  std::optional<std::string> serial_number;
+
+  OnTheHost([&](NvmeHost& host) {
+    host.Enable();
+    serial_number = host.SerialNumber();
+  });
+
+  EXPECT_EQ(serial_number, "42                  ");
+}
 
 INSTANTIATE_TYPED_TEST_SUITE_P(Behavioral, NvmeContract,
                                ::testing::Types<BehavioralNvmeRig>);
