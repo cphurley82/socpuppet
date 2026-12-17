@@ -69,6 +69,7 @@ add_executable(kernel_tests
   contracts/nand_test.cpp
   contracts/nvme_test.cpp
   contracts/pcie_root_complex_test.cpp
+  contracts/process_bridge_test.cpp
   contracts/rom_test.cpp
   contracts/spi_controller_test.cpp
   contracts/uart_test.cpp

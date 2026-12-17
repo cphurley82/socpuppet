@@ -29,6 +29,7 @@ target_sources(socpuppet_core INTERFACE
     core/block_store.h
     core/command_status.h
     core/i2c_device.h
+    core/in_process_pipe.h
     core/interrupt_file.h
     core/interrupt_requests.h
     core/link_channel.h
@@ -39,6 +40,8 @@ target_sources(socpuppet_core INTERFACE
     core/nand_port.h
     core/pciem_device.h
     core/pciem_host_logic.h
+    core/process_bridge_pipe.h
+    core/process_bridge_message.h
     core/script.h
     core/pin_listener.h
     core/spi_device.h
@@ -348,6 +351,7 @@ target_sources(socpuppet_models INTERFACE
     models/pcie_link.h
     models/pcie_root_complex.h
     models/pciem_host.h
+    models/process_bridge_end.h
     models/rom.h
     models/rtc.h
     models/scripted_bus_master.h
