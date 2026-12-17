@@ -36,21 +36,46 @@ def host_with_a_drive(script, blocks=64):
 
     It is described and not yet built.
     """
+    platform, rc = scripted_host(script, devices=1)
+    add_behavioral_drive(platform, rc, blocks=blocks)
+    return platform
+
+
+def host_with_two_drives(script, *, trace=False):
+    """A scripted host with two NVMe drives behind one PCIe root complex,
+    devices 0 and 1 on its bus. It is built. With `trace`, what the drives
+    send up is recorded."""
+    platform, rc = scripted_host(script, devices=2, trace=trace)
+    for device, group in enumerate(("first", "second")):
+        add_behavioral_drive(
+            platform,
+            rc,
+            blocks=64,
+            group=platform.group(group),
+            device=device,
+        )
+    platform.build()
+    return platform
+
+
+def scripted_host(script, *, devices, trace=False):
+    """A scripted host with a PCIe root complex with room for `devices`
+    devices and none on it yet, and the root complex. With `trace`, what
+    the devices send up is recorded."""
     platform = sp.Platform()
     cpu = platform.add("cpu", sp.ScriptedBusMaster(script))
     bus = platform.add("bus", sp.Router())
     ram = platform.add("ram", sp.Memory(size=RAM_SIZE))
     msi = platform.add("msi", sp.MsiReceiver())
-    rc = platform.add("rc", sp.PcieRootComplex())
-    add_behavioral_drive(platform, rc, blocks=blocks)
+    rc = platform.add("rc", sp.PcieRootComplex(devices=devices))
     platform.connect(cpu.socket, bus.target)
     bus.map(ram.socket, base=RAM_BASE)
     bus.map(msi.socket, base=MSI_BASE)
     bus.map(rc.ecam, base=ECAM_BASE, size=ECAM_SIZE)
     bus.map(rc.mmio, base=WINDOW_BASE, size=WINDOW_SIZE)
-    platform.connect(rc.dma, bus.add_input())
+    platform.connect(rc.dma, bus.add_input(), trace=trace)
     platform.connect(msi.irq, cpu.irq)
-    return platform
+    return platform, rc
 
 
 @pytest.mark.platform
@@ -77,6 +102,22 @@ class TestWhenTheHostScansTheBus:
                 class_code=NVME_CLASS,
             )
         ]
+
+
+@pytest.mark.platform
+class TestWhenTheHostScansABusWithTwoDrives:
+    def test_it_finds_both_as_function_0_of_devices_0_and_1(self):
+        found = []
+
+        def script():
+            pci = sp.PcieHost(ecam=ECAM_BASE)
+            found.extend((yield from pci.scan()))
+
+        platform = host_with_two_drives(script)
+
+        platform.run()
+
+        assert [str(function) for function in found] == ["00:00.0", "00:01.0"]
 
 
 class TestWhenARootComplexsMemoryWindowIsMapped:
@@ -251,6 +292,87 @@ class TestWhenTheHostRoutesTheDrivesInterruptsToAnMsiReceiver:
         platform.run()
 
         assert [namespace.blocks for namespace in learned] == [64]
+
+
+@pytest.mark.platform
+class TestWhenTheHostDrivesTwoDrivesOnOneRootComplex:
+    def test_a_block_written_to_each_reads_back_from_that_one(self):
+        spam, eggs = b"spam" * 128, b"eggs" * 128
+        read_back = []
+
+        def script():
+            first, second = yield from bring_up_both(
+                sp.MsiHost(receiver=MSI_BASE),
+                sp.MsiHost(receiver=MSI_BASE, first=2),
+            )
+            yield from first.write_blocks(first=0, data=spam)
+            yield from second.write_blocks(first=0, data=eggs)
+            for nvme in (first, second):
+                read_back.append(
+                    (yield from nvme.read_blocks(first=0, count=1))
+                )
+
+        platform = host_with_two_drives(script)
+
+        platform.run()
+
+        assert read_back == [spam, eggs]
+
+    def test_each_sends_its_interrupts_as_the_numbers_it_was_given(self):
+        # 🎓 The MSI receiver takes a message's data as the number of what
+        # interrupted, so two drives told the same numbers could not be
+        # told apart. The host gives the second the numbers after the
+        # first's two.
+        def script():
+            yield from bring_up_both(
+                sp.MsiHost(receiver=MSI_BASE),
+                sp.MsiHost(receiver=MSI_BASE, first=2),
+            )
+
+        platform = host_with_two_drives(script, trace=True)
+
+        platform.run()
+
+        # The first drive is brought up before the second, with admin
+        # commands only, which interrupt on each drive's vector 0.
+        assert numbers_sent_to_the_receiver(platform.trace) == [0, 2]
+
+
+def numbers_sent_to_the_receiver(trace):
+    """The numbers the MSI receiver was sent, each once, in the order they
+    first arrived."""
+    sent = (
+        int.from_bytes(record.data, "little")
+        for record in trace
+        if record.address == MSI_BASE
+    )
+    return list(dict.fromkeys(sent))
+
+
+def bring_up_both(first_msi, second_msi):
+    """What a host script does before it uses two drives: place each, have
+    its interrupts sent as its MSI host says, and enable it. Each driver
+    has half of the RAM to work in. Returns the two NVMe drivers."""
+    pci = sp.PcieHost(ecam=ECAM_BASE)
+    functions = yield from pci.scan()
+    drivers = []
+    half = RAM_SIZE // 2
+    for index, (function, msi) in enumerate(
+        zip(functions, (first_msi, second_msi), strict=True)
+    ):
+        # 64 KiB apart: a multiple of a drive's BAR, which is a few pages.
+        registers = WINDOW_BASE + index * 0x1_0000
+        yield from pci.place(function, registers)
+        yield from pci.route_interrupts(function, to=msi)
+        nvme = sp.NvmeHost(
+            registers=registers,
+            memory=RAM_BASE + index * half,
+            memory_size=half,
+            interrupt=msi.wait,
+        )
+        yield from nvme.enable()
+        drivers.append(nvme)
+    return drivers
 
 
 # A function for the tests that play the host against a fake bus.

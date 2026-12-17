@@ -15,11 +15,19 @@ from socpuppet.ops import Steps, read32, wait_irq
 class MsiHost:
     """🎭 Stand-in for the host's handling of an `MsiReceiver`.
 
-    `receiver` is where the receiver is in the host's address map.
+    `receiver` is where the receiver is in the host's address map. `first`
+    is the first of the receiver's numbers that a device routed through
+    this is told to send: 0, unless more than one device sends to the
+    receiver. Then each needs an `MsiHost` of its own, with numbers of its
+    own, so that a message says which device it is from:
+    `MsiHost(receiver=..., first=2)` for a device after one with two
+    vectors. ⚠️ `wait` takes every number that is waiting, whichever
+    device's it is, so a script waits on one device at a time.
     """
 
-    def __init__(self, *, receiver: int) -> None:
+    def __init__(self, *, receiver: int, first: int = 0) -> None:
         self._receiver = receiver
+        self._first = first
 
     @property
     def address(self) -> int:
@@ -29,17 +37,19 @@ class MsiHost:
     def data_for(self, vector: int) -> int:
         """What the message for one of a device's vectors is to say.
 
-        The receiver takes a message's data for the number of the vector,
-        so that is what it is.
+        The receiver takes a message's data as the number of what
+        interrupted, and a device's vectors have the numbers from `first`
+        on, one each.
         """
-        return vector
+        return self._first + vector
 
     def wait(self) -> Steps[int]:
         """Wait for an interrupt, and take it.
 
-        Returns which vectors have had a message since the last time, one
-        bit each. Reading that from the receiver is also what makes the
-        interrupt line fall again.
+        Returns which of the receiver's numbers have had a message since
+        the last time, one bit each, whichever device sent them: a
+        device's vector `v` is bit `first + v`. Reading that from the
+        receiver is also what makes the interrupt line fall again.
         """
         yield wait_irq()
         waiting: int = yield read32(self._receiver)

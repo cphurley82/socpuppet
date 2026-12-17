@@ -1,6 +1,6 @@
 # 🎭 PCIe host
 
-`sp.PcieHost(ecam=...)` and `sp.MsiHost(receiver=...)` · Python only, `python/socpuppet/pcie_host.py` and `msi_host.py`
+`sp.PcieHost(ecam=...)` and `sp.MsiHost(receiver=..., first=0)` · Python only, `python/socpuppet/pcie_host.py` and `msi_host.py`
 
 ## What it stands in for
 
@@ -33,11 +33,29 @@ def script():
 
 The whole show, from a bus with something on it to a block read back, is `examples/nvme_hello.py`.
 
+### Two drives on one root complex
+
+`scan()` finds every device on the bus, so with two drives behind a root complex of two (`sp.PcieRootComplex(devices=2)`) it returns both, at `00:00.0` and `00:01.0`. Each is placed at its own address, and each gets an `MsiHost` of its own with numbers of its own, so that a message says which drive sent it: the receiver takes a message's data as the number of what interrupted, and two drives told the same numbers could not be told apart.
+
+```python
+def script():
+    pci = sp.PcieHost(ecam=ECAM_BASE)
+    first, second = yield from pci.scan()
+    for function, registers, msi in (
+        (first, WINDOW_BASE, sp.MsiHost(receiver=MSI_BASE)),
+        (second, WINDOW_BASE + 0x1_0000, sp.MsiHost(receiver=MSI_BASE, first=2)),
+    ):
+        yield from pci.place(function, registers)
+        yield from pci.route_interrupts(function, to=msi)   # vectors 0, 1 send 0, 1; then 2, 3
+```
+
+⚠️ `wait()` takes every number that is waiting, whichever drive's it is, so a script waits on one drive at a time. `tests/python/test_pcie.py` brings two drives up this way and reads back from each what was written to it.
+
 ## What it leaves out
 
 - **Most of enumeration.** One bus, function 0 of each device, no bridges to look behind. It does not size anything or share out the window: the script says where each function goes.
 - **Any BAR but the first, and any interrupt but MSI-X.**
-- **Per-vector handling.** `wait()` says which vectors fired and the NVMe driver here does not look, because it only ever waits for one thing.
+- **Per-vector handling.** `wait()` says which numbers came and the NVMe driver here does not look, because it only ever waits for one thing.
 
 ## Under the hood
 

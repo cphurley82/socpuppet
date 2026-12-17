@@ -108,12 +108,17 @@ class PciemHost(PcieFunctionFront):
 
 
 class PcieRootComplex(Component):
-    """Where a host's bus meets a PCIe link.
+    """Where a host's bus meets PCIe links, one for each device on its bus.
 
-    The host reaches the device on the link through two windows that are
+    The host reaches the devices on the links through two windows that are
     mapped onto its bus: `ecam`, the configuration window, and `mmio`, the
-    memory window. Whatever the device sends up the link (DMA, and
+    memory window. Whatever a device sends up its link (DMA, and
     interrupts as messages) comes out of `dma`.
+
+    `devices` is how many devices are on its bus, 1 to 32, each function 0
+    of its device. Device 0's link is `to_device` (down) and `from_device`
+    (up), and each after it has its number: `to_device1`, `from_device1`.
+    `link_ports(device)` names them.
 
     💡 The root complex has to know the address at which the host sees the
     start of the memory window, because a bus hands a target offsets into
@@ -123,16 +128,32 @@ class PcieRootComplex(Component):
     """
 
     implementation = "pcie_root_complex"
-    #: The requester ID of the one device the link has room for: bus 0,
-    #: device 0, function 0. It is the device's ID at an IOMMU too.
+    #: The requester ID of device 0: bus 0, device 0, function 0, the
+    #: first device and the only one unless there are more. It is the
+    #: device's ID at an IOMMU too.
     REQUESTER_ID = 0
-    port_specs = (
-        target("ecam"),
-        target("mmio"),
-        initiator("dma"),
-        initiator("to_device"),
-        target("from_device"),
-    )
+
+    devices: int = 1
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """The two windows, the way up, and each device's link."""
+        links = []
+        for device in range(self.devices):
+            down, up = self.link_ports(device)
+            links += [initiator(down), target(up)]
+        return (target("ecam"), target("mmio"), initiator("dma"), *links)
+
+    @staticmethod
+    def link_ports(device: int) -> tuple[str, str]:
+        """The ports of device `device`'s link: down to it, then up from it.
+
+        Device 0's are `to_device` and `from_device`, as they were when a
+        root complex had room for one device, and each after it has its
+        number.
+        """
+        number = str(device) if device else ""
+        return f"to_device{number}", f"from_device{number}"
 
     @override
     def located_parameters(

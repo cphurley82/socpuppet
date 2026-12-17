@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from socpuppet.components import BehavioralNvme, PcieEndpoint
+from socpuppet.components import BehavioralNvme, PcieEndpoint, PcieRootComplex
 from socpuppet.placed import Placed
 from socpuppet.platform import Group, Platform
 
@@ -41,11 +41,13 @@ def add_behavioral_drive(
     *,
     blocks: int,
     group: Group | None = None,
+    device: int = 0,
 ) -> BehavioralDrive:
-    """Describe a stand-in drive on the PCIe link of `root_complex`.
+    """Describe a stand-in drive on a PCIe link of `root_complex`.
 
     `blocks` is how many 512-byte blocks it holds. Its two components go in
-    `group`, or at the top of the platform if there is none.
+    `group`, or at the top of the platform if there is none. It is device
+    `device` on the root complex's bus, on that device's link.
     """
     place = platform if group is None else group
     nvme = place.add("nvme", BehavioralNvme(blocks=blocks, vectors=VECTORS))
@@ -59,11 +61,21 @@ def add_behavioral_drive(
             vectors=VECTORS,
         ),
     )
-    # The PCIe link, one direction each.
-    platform.connect(root_complex.to_device, endpoint.from_host)
-    platform.connect(endpoint.to_host, root_complex.from_device)
+    connect_the_link(platform, root_complex, endpoint, device=device)
     connect_the_function(platform, nvme, endpoint)
     return BehavioralDrive(nvme, endpoint)
+
+
+def connect_the_link(
+    platform: Platform, root_complex: Placed, endpoint: Placed, *, device: int
+) -> None:
+    """Connect a PCIe endpoint to device `device`'s link of `root_complex`.
+
+    One direction each: down to the endpoint, and up from it.
+    """
+    down, up = PcieRootComplex.link_ports(device)
+    platform.connect(getattr(root_complex, down), endpoint.from_host)
+    platform.connect(endpoint.to_host, getattr(root_complex, up))
 
 
 def connect_the_function(
