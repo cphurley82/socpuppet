@@ -1,0 +1,5 @@
+{"load": 5.22, "waker": 0, "sleeper": 1, "count": 1000, "median_us": 99.7, "p90_us": 141.8, "p99_us": 194.0, "max_us": 386.6}
+{"load": 5.22, "waker": 2, "sleeper": 3, "count": 1000, "median_us": 99.2, "p90_us": 143.3, "p99_us": 215.8, "max_us": 3556.3}
+{"load": 4.80, "waker": 8, "sleeper": 9, "count": 1000, "median_us": 5.8, "p90_us": 13.1, "p99_us": 919.5, "max_us": 3556.5}
+{"load": 4.80, "waker": 12, "sleeper": 13, "count": 1000, "median_us": 5.6, "p90_us": 9.8, "p99_us": 41.2, "max_us": 1333.9}
+{"load": 4.50, "waker": -1, "sleeper": -1, "count": 1000, "median_us": 93.2, "p90_us": 139.2, "p99_us": 177.7, "max_us": 197.7}

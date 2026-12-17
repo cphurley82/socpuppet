@@ -1,0 +1,24 @@
+{"how": "socket", "bytes": 64, "count": 20000, "median_us": 3.61, "p90_us": 537.71, "p99_us": 1900.03}
+{"pinned": true, "how": "socket", "bytes": 64, "count": 20000, "median_us": 3.30, "p90_us": 3.57, "p99_us": 8.03}
+{"how": "socket", "bytes": 4096, "count": 20000, "median_us": 4.61, "p90_us": 5.40, "p99_us": 764.70}
+{"pinned": true, "how": "socket", "bytes": 4096, "count": 20000, "median_us": 4.42, "p90_us": 5.13, "p99_us": 79.69}
+{"how": "socket", "bytes": 65536, "count": 2000, "median_us": 22.23, "p90_us": 1001.17, "p99_us": 3174.49}
+{"pinned": true, "how": "socket", "bytes": 65536, "count": 2000, "median_us": 21.66, "p90_us": 80.32, "p99_us": 1040.32}
+{"how": "socket", "bytes": 1048576, "count": 2000, "median_us": 123.59, "p90_us": 5014.77, "p99_us": 10482.89}
+{"pinned": true, "how": "socket", "bytes": 1048576, "count": 2000, "median_us": 128.74, "p90_us": 669.92, "p99_us": 4973.64}
+{"how": "socket-spin", "bytes": 64, "count": 20000, "median_us": 1.65, "p90_us": 1.78, "p99_us": 1.96}
+{"pinned": true, "how": "socket-spin", "bytes": 64, "count": 20000, "median_us": 1.54, "p90_us": 1.67, "p99_us": 1.85}
+{"how": "socket-spin", "bytes": 4096, "count": 20000, "median_us": 3.20, "p90_us": 3.64, "p99_us": 4.30}
+{"pinned": true, "how": "socket-spin", "bytes": 4096, "count": 20000, "median_us": 3.26, "p90_us": 3.69, "p99_us": 4.68}
+{"how": "socket-spin", "bytes": 65536, "count": 2000, "median_us": 15.48, "p90_us": 16.56, "p99_us": 3012.01}
+{"pinned": true, "how": "socket-spin", "bytes": 65536, "count": 2000, "median_us": 16.99, "p90_us": 18.07, "p99_us": 29.75}
+{"how": "socket-spin", "bytes": 1048576, "count": 2000, "median_us": 150.43, "p90_us": 160.33, "p99_us": 1542.51}
+{"pinned": true, "how": "socket-spin", "bytes": 1048576, "count": 2000, "median_us": 120.19, "p90_us": 138.94, "p99_us": 1213.27}
+{"how": "shm-spin", "bytes": 64, "count": 20000, "median_us": 0.24, "p90_us": 0.28, "p99_us": 0.30}
+{"pinned": true, "how": "shm-spin", "bytes": 64, "count": 20000, "median_us": 0.24, "p90_us": 0.28, "p99_us": 0.32}
+{"how": "shm-spin", "bytes": 4096, "count": 20000, "median_us": 1.40, "p90_us": 1.95, "p99_us": 2.45}
+{"pinned": true, "how": "shm-spin", "bytes": 4096, "count": 20000, "median_us": 1.38, "p90_us": 1.91, "p99_us": 2.42}
+{"how": "shm-spin", "bytes": 65536, "count": 2000, "median_us": 12.95, "p90_us": 13.10, "p99_us": 14.77}
+{"pinned": true, "how": "shm-spin", "bytes": 65536, "count": 2000, "median_us": 15.48, "p90_us": 15.75, "p99_us": 1997.41}
+{"how": "shm-spin", "bytes": 1048576, "count": 2000, "median_us": 119.24, "p90_us": 125.89, "p99_us": 603.92}
+{"pinned": true, "how": "shm-spin", "bytes": 1048576, "count": 2000, "median_us": 119.72, "p90_us": 126.91, "p99_us": 1985.73}
