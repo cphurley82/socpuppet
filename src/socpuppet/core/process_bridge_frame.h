@@ -1,0 +1,113 @@
+#ifndef SOCPUPPET_CORE_PROCESS_BRIDGE_FRAME_H_
+#define SOCPUPPET_CORE_PROCESS_BRIDGE_FRAME_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "socpuppet/core/little_endian.h"
+#include "socpuppet/core/process_bridge_message.h"
+
+namespace socpuppet {
+
+// A process bridge's message laid out as bytes, for a pipe that carries
+// bytes (a socket): its frame. Every number is little-endian, so the two
+// ends agree whatever machine each runs on.
+//
+//   offset  bytes  what
+//        0      1  kind: 1 a request, 2 a reply
+//        1      1  command: 0 read, 1 write
+//        2      1  status: TLM's response status, a signed number
+//        3      1  0
+//        4      4  length: how many bytes a request reads or writes
+//        8      4  how many bytes of data follow the header
+//       12      8  id
+//       20      8  address
+//       28         the data: a write request's bytes, or a read's reply's
+//
+// 💡 The frame says how many bytes follow, whatever the message: a read
+// request asks for `length` bytes and carries none, and a reader that does
+// not have to know that cannot wait for data that will never come.
+class ProcessBridgeFrame {
+ public:
+  // The frame of `message`.
+  static std::vector<std::uint8_t> Of(const ProcessBridgeMessage& message) {
+    std::vector<std::uint8_t> frame(kHeaderSize);
+    const std::span<std::uint8_t> header{frame};
+    header[kKindAt] = message.kind == ProcessBridgeMessage::Kind::kRequest
+                          ? kRequest
+                          : kReply;
+    header[kCommandAt] =
+        message.command == ProcessBridgeMessage::Command::kWrite ? kWrite
+                                                                 : kRead;
+    header[kStatusAt] = static_cast<std::uint8_t>(message.status);
+    StoreLittleEndian(message.length, header.subspan(kLengthAt));
+    StoreLittleEndian(static_cast<std::uint32_t>(message.data.size()),
+                      header.subspan(kDataLengthAt));
+    StoreLittleEndian(message.id, header.subspan(kIdAt));
+    StoreLittleEndian(message.address, header.subspan(kAddressAt));
+    frame.insert(frame.end(), message.data.begin(), message.data.end());
+    return frame;
+  }
+
+  // Whole messages from frames, given their bytes as they come: a piece of
+  // a frame, or several frames, at a time.
+  class Reader {
+   public:
+    void Add(std::span<const std::uint8_t> bytes) {
+      unread_.insert(unread_.end(), bytes.begin(), bytes.end());
+    }
+
+    // The next message whose frame has come whole, if one has.
+    std::optional<ProcessBridgeMessage> Next() {
+      if (unread_.size() < kHeaderSize) return std::nullopt;
+      const std::span<const std::uint8_t> header{unread_.data(), kHeaderSize};
+      const std::size_t size = kHeaderSize + LoadLittleEndian<std::uint32_t>(
+                                                 header.subspan(kDataLengthAt));
+      if (unread_.size() < size) return std::nullopt;
+      ProcessBridgeMessage message{
+          .kind = header[kKindAt] == kRequest
+                      ? ProcessBridgeMessage::Kind::kRequest
+                      : ProcessBridgeMessage::Kind::kReply,
+          .command = header[kCommandAt] == kWrite
+                         ? ProcessBridgeMessage::Command::kWrite
+                         : ProcessBridgeMessage::Command::kRead,
+          .address =
+              LoadLittleEndian<std::uint64_t>(header.subspan(kAddressAt)),
+          .length = LoadLittleEndian<std::uint32_t>(header.subspan(kLengthAt)),
+          .status = static_cast<std::int8_t>(header[kStatusAt]),
+          .id = LoadLittleEndian<std::uint64_t>(header.subspan(kIdAt)),
+          .data = {unread_.begin() + kHeaderSize,
+                   unread_.begin() + static_cast<std::ptrdiff_t>(size)}};
+      unread_.erase(unread_.begin(),
+                    unread_.begin() + static_cast<std::ptrdiff_t>(size));
+      return message;
+    }
+
+   private:
+    // What has come and is not yet a whole message.
+    std::vector<std::uint8_t> unread_;
+  };
+
+ private:
+  // Where each field is, as the table above has it.
+  static constexpr std::size_t kKindAt = 0;
+  static constexpr std::size_t kCommandAt = 1;
+  static constexpr std::size_t kStatusAt = 2;
+  static constexpr std::size_t kLengthAt = 4;
+  static constexpr std::size_t kDataLengthAt = 8;
+  static constexpr std::size_t kIdAt = 12;
+  static constexpr std::size_t kAddressAt = 20;
+  static constexpr std::size_t kHeaderSize = 28;
+  // The numbers a frame gives a message's kind and command.
+  static constexpr std::uint8_t kRequest = 1;
+  static constexpr std::uint8_t kReply = 2;
+  static constexpr std::uint8_t kRead = 0;
+  static constexpr std::uint8_t kWrite = 1;
+};
+
+}  // namespace socpuppet
+
+#endif  // SOCPUPPET_CORE_PROCESS_BRIDGE_FRAME_H_

@@ -28,6 +28,8 @@ struct ProcessBridgeMessage {
   std::uint64_t id = 0;
   // A write request's bytes, or a read reply's.
   std::vector<std::uint8_t> data;
+
+  bool operator==(const ProcessBridgeMessage&) const = default;
 };
 
 }  // namespace socpuppet

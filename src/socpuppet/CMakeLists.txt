@@ -41,6 +41,7 @@ target_sources(socpuppet_core INTERFACE
     core/pciem_device.h
     core/pciem_host_logic.h
     core/process_bridge_pipe.h
+    core/process_bridge_frame.h
     core/process_bridge_message.h
     core/script.h
     core/pin_listener.h

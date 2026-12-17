@@ -21,6 +21,7 @@ add_executable(unit_tests
   unit/pcie_endpoint_registers_test.cpp
   unit/pcie_root_port_registers_test.cpp
   unit/pciem_host_logic_test.cpp
+  unit/process_bridge_frame_test.cpp
   unit/prp_test.cpp
   unit/qbox_fates_test.cpp
   unit/rtc_logic_test.cpp
