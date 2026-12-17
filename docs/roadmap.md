@@ -51,7 +51,8 @@ A milestone is done when its exit test passes in CI. The table is in the order t
 | M42 | The process bridge | M40 | the link's contract suite with its two ends in two processes; M6's disk test with the host a process and the SSD another, neither image changed, free-running and in step | |
 | M43 | The accelerator board | M41 | an SoC with its own hart and Zephyr firmware takes a job from the host over PCIe (a descriptor, a doorbell, a completion message), with 🎭 a stand-in where its NPU goes; a host finds four of them | |
 | M44 | The scale-up link | M43 | two accelerators in one kernel: the firmware of one brings the link up, then reads, writes and atomically updates the other's memory by its accelerator ID, through 🎭 a stand-in for the switch; the link's contract suite | |
-| M45 | The blade | M42, M43, M44 | a host and four accelerators: a job the host hands to one is finished by all four across the scale-up link and checked from Python, in one kernel and in five processes, with the same answer and both wall times in the test's report | |
+| M45 | The blade | M42, M43, M44 | a host and four accelerators: a job the host hands to one is finished by all four across the scale-up link and checked from Python, in one kernel, in five processes and placed onto two cores, with the same answer and each wall time in the test's report | |
+| M47 | A blade across machines | M45 | M45's job with its accelerators on a second machine, each machine's SoCs placed onto its own cores, and the same answer | |
 | M46 | Blade scenarios | M45 | the scenario suite: a link down and retrained in the middle of a job, an accelerator reset, a route to nobody, an accelerator that joins late | |
 | M16 | SHRM and the two-socket board | M13 | two hosts in one simulation: one writes into memory the other's SHRM lent it, and the other reads it on its console | |
 | M9 | Realistic NAND and garbage collection | M4 | M4's and M6's tests pass under sustained writes | |
@@ -69,7 +70,7 @@ A milestone is done when its exit test passes in CI. The table is in the order t
 7. **The rest of the cast, and fidelity.** What nothing on the road to Linux needs. (M16, M9, M10, M11)
 8. **The first release.** Images fetched on first use, QBox in one command, the docs read by a stranger, the wheel on PyPI and a Homebrew tap, a container that opens in VS Code with both harts inside, and then the labs in twenty-minute sketches. (M32 to M37)
 9. **Memory.** Where the DRAM lives, and a DRAM controller firmware brings up. (M38, M39)
-10. **The blade.** A host and several AI accelerator SoCs, joined by PCIe and a scale-up link, as one kernel and as a process each. (M40 to M46)
+10. **The blade.** A host and several AI accelerator SoCs, joined by PCIe and a scale-up link, as one kernel and as a process each. (M40 to M47)
 
 Phases 8 and 9 come before the rest of 6 and 7 ([history/decisions.md](history/decisions.md), 2026-10-31). Where the order is stricter than the table's "Needs" column, it is on purpose: M22 came after M21 so that every later milestone gets a board tested by Zephyr's own suites; M28 before M25 so that the spike's block device met a driver nobody here wrote; M29 before M17 because `ssh` needs a bridge at the far end of a card, not a card; M36 after M35 because the README it ships must be true; M37 after M36 because the image is built from the release's wheel and images; M34 last, after both releases, because the channels a release ships through shape how every lab begins. The rest of the ordering, and why, is in [history/decisions.md](history/decisions.md).
 
@@ -116,7 +117,7 @@ The host's RAM behind a controller that firmware brings up before anything is lo
 - Its data goes through an IOMMU of its own and its completion is a message, which is why it waits for M13 and M15.
 - 🦜 Not QBox's Hexagon, which the spike also ran; a candidate for an optional, from-source component later, behind the same doorbell.
 
-### The blade: M40 to M46
+### The blade: M40 to M47
 
 🎓 A **blade** is one server of an AI rack: a host CPU and several AI accelerators, each an SoC of its own. The host reaches each accelerator over PCIe, and the accelerators reach each other over a **scale-up link**, which lets one accelerator read and write another's memory fast enough that several work as one. [UALink](https://ualinkconsortium.org) is the open standard for it. The blade here is functional: bring-up, enumeration, routing, firmware and drivers across several SoCs, and what happens when a link goes down. By *what a block does matters; how long it takes is a tier*, how fast the fabric is waits for a question.
 
@@ -125,7 +126,9 @@ Two things are new, and they are built apart until M45 joins them:
 - **The models, each in one kernel first**, as every block arrives: more than one function behind the root complex (M41), the accelerator board with 🎭 a stand-in where its NPU goes (M43), and the scale-up link with 🎭 a stand-in for its switch (M44). One kernel stays the reference: one clock, a debugger on every CPU, and a run that repeats.
 - **The process bridge** (M42): a connection whose two ends are in two processes. 🎓 SystemC runs one thing at a time, so nine CPUs in one kernel take turns on one core of this machine; a process for each SoC gives each a core. It is free-running by default: each process runs as fast as it can and a transaction crosses when it arrives, as with M31's real host, whose clock does not stop for the drive either. ⚠️ A free run does not repeat, and one SoC's clock drifts from another's, so firmware that times its neighbour out is timing this machine. A run that must repeat keeps the processes in step, a coarse step at a time, and pays for it.
 - **M40, the spike, chooses what carries the bridge**, by *borrow before building*: Vector's [SIL Kit](https://github.com/vectorgrp/sil-kit), QBox's `PassRPC`, which is in the build already, or sockets and shared memory of ours.
-- **M45 runs one blade both ways**, one kernel and a process for each SoC, and asks for the same answer: a second opinion, as the second hart is.
+- **A blade is placed onto a budget of cores.** The reader says how many cores it may use. With a core for each SoC, each gets a process; with fewer, several SoCs share one kernel, joined as they are in one kernel today, at no cost, and only a connection that leaves a process is a bridge. So one kernel and a process each are the two ends of one scale, and a board is written once whatever its placement.
+- **M45 runs one blade at three placements**, one kernel, a process for each SoC and something between, and asks for the same answer: a second opinion, as the second hart is.
+- **M47 puts the accelerators on a second machine**, placed by each machine's cores. Between machines the bridge's wire is SIL Kit, and there is no shared memory.
 - ⚠️ UALink's kind of link, from public material, and not compliant, as the die-to-die link is with UCIe.
 - M19's NPU goes where M43's stand-in is, behind the same doorbell; and M16's two sockets can cross the same bridge.
 
