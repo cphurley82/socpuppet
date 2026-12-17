@@ -147,11 +147,13 @@ target_link_libraries(socpuppet_core INTERFACE socpuppet_ucie_link)
 # compiling once.
 add_library(socpuppet_pcie_registers STATIC
   core/msix_table.cpp
+  core/pcie_configuration_space.cpp
   core/pcie_endpoint_registers.cpp)
 target_sources(socpuppet_pcie_registers PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
     core/little_endian.h
     core/msix_table.h
+    core/pcie_configuration_space.h
     core/pcie_endpoint_registers.h)
 socpuppet_dev_checks(socpuppet_pcie_registers)
 target_link_libraries(socpuppet_core INTERFACE socpuppet_pcie_registers)

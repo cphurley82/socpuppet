@@ -1,13 +1,11 @@
 #include "socpuppet/core/pcie_endpoint_registers.h"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <vector>
 
 namespace socpuppet {
@@ -23,19 +21,11 @@ constexpr std::size_t kCommand = 0x04;
 constexpr std::uint16_t kMemoryDecoding = 1U << 1U;
 constexpr std::uint16_t kBusMastering = 1U << 2U;
 constexpr std::size_t kStatus = 0x06;
-constexpr std::uint16_t kHasCapabilities = 1U << 4U;
 constexpr std::uint16_t kReceivedMasterAbort = 1U << 13U;
 constexpr std::size_t kRevisionAndClass = 0x08;
 constexpr std::size_t kBar0 = 0x10;
 constexpr std::uint64_t kBarKindBits = 0xF;
 constexpr std::uint64_t k64BitMemoryBar = 0x4;
-constexpr std::size_t kFirstCapability = 0x34;
-// Capabilities end before the extended part of configuration space, which
-// is laid out differently.
-constexpr std::size_t kEndOfCapabilities = 0x100;
-// A capability starts with its identifier and the offset of the next.
-constexpr std::size_t kCapabilityHeader = 2;
-constexpr std::size_t kNextCapability = 1;
 
 // The MSI-X capability: its identifier, and its registers by their offset
 // from its start.
@@ -68,12 +58,13 @@ PcieEndpointRegisters::PcieEndpointRegisters(const Identity& identity,
       table_(vectors),
       table_offset_(RoundUpToAPage(function_size)),
       pending_offset_(table_offset_ + RoundUpToAPage(table_.Size())) {
-  Store(kVendorId, identity.vendor_id);
-  Store(kDeviceId, identity.device_id);
+  configuration_.Store(kVendorId, identity.vendor_id);
+  configuration_.Store(kDeviceId, identity.device_id);
   // The class code is the three bytes above the revision.
-  Store(kRevisionAndClass, identity.class_code << 8U);
+  configuration_.Store(kRevisionAndClass, identity.class_code << 8U);
   // The host may switch memory decoding and bus mastering on and off.
-  LetTheHostWrite(kCommand, std::uint16_t{kMemoryDecoding | kBusMastering});
+  configuration_.LetTheHostWrite(
+      kCommand, std::uint16_t{kMemoryDecoding | kBusMastering});
   // BAR0 is 64 bits wide, in two registers. Its low four bits say what
   // kind it is, and the host cannot change them: memory, 64-bit. Nor can
   // it change the address bits below the BAR's size, which stay zero.
@@ -81,77 +72,48 @@ PcieEndpointRegisters::PcieEndpointRegisters(const Identity& identity,
   // the BAR is.
   // The size is a power of two with room for everything behind the BAR.
   const std::uint64_t bar0_size = std::bit_ceil(pending_offset_ + kPage);
-  Store(kBar0, std::uint64_t{k64BitMemoryBar});
-  LetTheHostWrite(kBar0, ~(bar0_size - 1));
+  configuration_.Store(kBar0, std::uint64_t{k64BitMemoryBar});
+  configuration_.LetTheHostWrite(kBar0, ~(bar0_size - 1));
 
   // The first capability is MSI-X.
   msix_ = AddCapability(kMsixIdentifier,
                         std::array<std::uint8_t, kMsixRegisters>{});
   // Its control register holds the table's size, counted from zero, and
   // two bits the host can write: on or off, and mask every vector.
-  Store(msix_ + kMsixControl, static_cast<std::uint16_t>(vectors - 1));
-  LetTheHostWrite(msix_ + kMsixControl,
-                  std::uint16_t{kMsixEnabled | kMsixEveryVectorMasked});
+  configuration_.Store(msix_ + kMsixControl,
+                       static_cast<std::uint16_t>(vectors - 1));
+  configuration_.LetTheHostWrite(
+      msix_ + kMsixControl,
+      std::uint16_t{kMsixEnabled | kMsixEveryVectorMasked});
   // And where the table and the pending bits are: behind BAR0 (the low
   // three bits, which are zero), at these offsets.
-  Store(msix_ + kMsixTable, static_cast<std::uint32_t>(table_offset_));
-  Store(msix_ + kMsixPending, static_cast<std::uint32_t>(pending_offset_));
+  configuration_.Store(msix_ + kMsixTable,
+                       static_cast<std::uint32_t>(table_offset_));
+  configuration_.Store(msix_ + kMsixPending,
+                       static_cast<std::uint32_t>(pending_offset_));
 }
 
 std::size_t PcieEndpointRegisters::AddCapability(
     std::uint8_t identifier, std::span<const std::uint8_t> registers) {
-  const std::size_t offset = next_capability_;
-  if (offset + kCapabilityHeader + registers.size() > kEndOfCapabilities) {
-    throw std::length_error(
-        "There is no room in configuration space for another capability: "
-        "they have to fit between 0x40 and 0x100.");
-  }
-  // The list is found through a status bit and the offset of its first
-  // capability, and each capability names the next.
-  if (last_capability_ == 0) {
-    Store(kStatus, static_cast<std::uint16_t>(Load<std::uint16_t>(kStatus) |
-                                              kHasCapabilities));
-    Store(kFirstCapability, static_cast<std::uint8_t>(offset));
-  } else {
-    Store(last_capability_ + kNextCapability,
-          static_cast<std::uint8_t>(offset));
-  }
-  Store(offset, identifier);
-  std::ranges::copy(
-      registers,
-      std::span{configuration_}.subspan(offset + kCapabilityHeader).begin());
-  last_capability_ = offset;
-  // Capabilities start on a multiple of four bytes.
-  next_capability_ =
-      (offset + kCapabilityHeader + registers.size() + 3) / 4 * 4;
-  return offset;
+  return configuration_.AddCapability(identifier, registers);
 }
 
 void PcieEndpointRegisters::ReadConfiguration(
     std::uint64_t offset, std::span<std::uint8_t> out) const {
-  std::ranges::fill(out, std::uint8_t{0});
-  if (offset >= configuration_.size()) return;
-  const std::size_t length =
-      std::min<std::uint64_t>(out.size(), configuration_.size() - offset);
-  std::ranges::copy(std::span{configuration_}.subspan(offset, length),
-                    out.begin());
+  configuration_.Read(offset, out);
 }
 
 void PcieEndpointRegisters::WriteConfiguration(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
-  for (std::size_t index = 0;
-       index < in.size() && offset + index < configuration_.size(); ++index) {
-    std::uint8_t& byte = configuration_[offset + index];
-    const std::uint32_t writable = writable_[offset + index];
-    byte =
-        static_cast<std::uint8_t>((byte & ~writable) | (in[index] & writable));
-  }
+  configuration_.Write(offset, in);
 }
 
 PcieEndpointRegisters::Landing PcieEndpointRegisters::Decode(
     std::uint64_t address, std::size_t length) const {
-  if ((Load<std::uint16_t>(kCommand) & kMemoryDecoding) == 0) return {};
-  const std::uint64_t base = Load<std::uint64_t>(kBar0) & ~kBarKindBits;
+  if ((configuration_.Load<std::uint16_t>(kCommand) & kMemoryDecoding) == 0)
+    return {};
+  const std::uint64_t base =
+      configuration_.Load<std::uint64_t>(kBar0) & ~kBarKindBits;
   if (address < base) return {};
   const std::uint64_t offset = address - base;
   if (Inside(offset, length, 0, function_size_)) {
@@ -181,7 +143,7 @@ void PcieEndpointRegisters::WriteOwn(const Landing& landing,
 }
 
 bool PcieEndpointRegisters::IsBusMaster() const {
-  return (Load<std::uint16_t>(kCommand) & kBusMastering) != 0;
+  return (configuration_.Load<std::uint16_t>(kCommand) & kBusMastering) != 0;
 }
 
 std::optional<PcieEndpointRegisters::Message> PcieEndpointRegisters::Raise(
@@ -195,8 +157,10 @@ std::optional<PcieEndpointRegisters::Message> PcieEndpointRegisters::Raise(
 }
 
 void PcieEndpointRegisters::NoteMasterAbort() {
-  Store(kStatus, static_cast<std::uint16_t>(Load<std::uint16_t>(kStatus) |
-                                            kReceivedMasterAbort));
+  configuration_.Store(
+      kStatus,
+      static_cast<std::uint16_t>(configuration_.Load<std::uint16_t>(kStatus) |
+                                 kReceivedMasterAbort));
 }
 
 std::vector<PcieEndpointRegisters::Message>
@@ -213,12 +177,14 @@ PcieEndpointRegisters::TakePending() {
 }
 
 bool PcieEndpointRegisters::MsixIsOn() const {
-  return (Load<std::uint16_t>(msix_ + kMsixControl) & kMsixEnabled) != 0;
+  return (configuration_.Load<std::uint16_t>(msix_ + kMsixControl) &
+          kMsixEnabled) != 0;
 }
 
 bool PcieEndpointRegisters::CanSend(std::size_t vector) const {
   const bool every_vector_masked =
-      (Load<std::uint16_t>(msix_ + kMsixControl) & kMsixEveryVectorMasked) != 0;
+      (configuration_.Load<std::uint16_t>(msix_ + kMsixControl) &
+       kMsixEveryVectorMasked) != 0;
   return IsBusMaster() && !every_vector_masked && !table_.IsMasked(vector);
 }
 

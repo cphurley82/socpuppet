@@ -1,15 +1,14 @@
 #ifndef SOCPUPPET_CORE_PCIE_ENDPOINT_REGISTERS_H_
 #define SOCPUPPET_CORE_PCIE_ENDPOINT_REGISTERS_H_
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
 
-#include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/msix_table.h"
+#include "socpuppet/core/pcie_configuration_space.h"
 
 namespace socpuppet {
 
@@ -84,14 +83,9 @@ class PcieEndpointRegisters {
                         std::size_t vectors);
 
   // Gives the device one more capability, which the host finds at the end
-  // of the list. 🎓 Features beyond the basics are capabilities, in a
-  // linked list that a host walks: a status bit says there is one, a
-  // register says where the first is, and each starts with its identifier
-  // and the offset of the next.
-  //
-  // `registers` is what follows that two-byte header. The host can read it
-  // and cannot change it. Returns the capability's offset in configuration
-  // space.
+  // of the list (PcieConfigurationSpace::AddCapability). `registers` is
+  // what follows its two-byte header, and the host can read it and cannot
+  // change it. Returns the capability's offset in configuration space.
   std::size_t AddCapability(std::uint8_t identifier,
                             std::span<const std::uint8_t> registers);
 
@@ -140,38 +134,13 @@ class PcieEndpointRegisters {
   bool MsixIsOn() const;
   bool CanSend(std::size_t vector) const;
 
-  // Stores a little-endian value in configuration space.
-  template <typename Value>
-  void Store(std::size_t offset, Value value) {
-    StoreLittleEndian(value, std::span{configuration_}.subspan(offset));
-  }
-
-  template <typename Value>
-  Value Load(std::size_t offset) const {
-    return LoadLittleEndian<Value>(std::span{configuration_}.subspan(offset));
-  }
-
-  // Marks the bits of a register that a write from the host changes.
-  template <typename Value>
-  void LetTheHostWrite(std::size_t offset, Value bits) {
-    StoreLittleEndian(bits, std::span{writable_}.subspan(offset));
-  }
-
   std::uint64_t function_size_;
   MsixTable table_;
   // Where the MSI-X table and the pending bits are behind BAR0, each
   // starting on a page of its own after the function's registers.
   std::uint64_t table_offset_;
   std::uint64_t pending_offset_;
-  std::array<std::uint8_t, 0x1000> configuration_{};
-  // Which bits of configuration space the host can change. The rest are
-  // read-only.
-  std::array<std::uint8_t, 0x1000> writable_{};
-  // Where the last capability in the list is, and where the next one
-  // would go. They start straight after the standard part of
-  // configuration space.
-  std::size_t last_capability_ = 0;
-  std::size_t next_capability_ = 0x40;
+  PcieConfigurationSpace configuration_;
   // Where the MSI-X capability is in configuration space.
   std::size_t msix_ = 0;
 };
