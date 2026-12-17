@@ -8,16 +8,25 @@
 
 #include "socpuppet/core/little_endian.h"
 
-// How a host reads a PCIe function's configuration space, for the tests of
-// a function's registers with no simulator: an endpoint's
+// How a host reads and writes a PCIe function's configuration space, for
+// the tests of a function's registers with no simulator: an endpoint's
 // (PcieEndpointRegisters) or a root port's (PcieRootPortRegisters).
 
-// A little-endian value at `offset`.
+// Reads a little-endian value at `offset`.
 template <typename Value, typename Registers>
 Value ReadConfiguration(const Registers& registers, std::uint64_t offset) {
   std::array<std::uint8_t, sizeof(Value)> bytes{};
   registers.ReadConfiguration(offset, bytes);
   return socpuppet::LoadLittleEndian<Value>(bytes);
+}
+
+// Writes a little-endian value at `offset`.
+template <typename Value, typename Registers>
+void WriteConfiguration(Registers& registers, std::uint64_t offset,
+                        Value value) {
+  std::array<std::uint8_t, sizeof(Value)> bytes{};
+  socpuppet::StoreLittleEndian(value, bytes);
+  registers.WriteConfiguration(offset, bytes);
 }
 
 // Walks the list of capabilities as a host does, and returns their

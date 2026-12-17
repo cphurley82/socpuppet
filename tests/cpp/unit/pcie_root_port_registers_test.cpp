@@ -1,5 +1,6 @@
 #include "socpuppet/core/pcie_root_port_registers.h"
 
+#include <array>
 #include <cstdint>
 
 #include <gmock/gmock.h>
@@ -18,6 +19,11 @@ constexpr std::uint64_t kVendorId = 0x00;
 constexpr std::uint64_t kDeviceId = 0x02;
 constexpr std::uint64_t kRevisionAndClass = 0x08;
 constexpr std::uint64_t kHeaderType = 0x0E;
+constexpr std::uint64_t kBusNumbers = 0x18;
+constexpr std::uint64_t kIoBaseAndLimit = 0x1C;
+constexpr std::uint64_t kMemoryBase = 0x20;
+constexpr std::uint64_t kMemoryLimit = 0x22;
+constexpr std::uint64_t kPrefetchableBaseAndLimit = 0x24;
 constexpr std::uint64_t kFirstCapability = 0x34;
 
 // Capability identifiers.
@@ -64,6 +70,53 @@ TEST(WhenARootPortIsMade, ItsOneCapabilityIsPciExpressSayingRootPort) {
       (ReadConfiguration<std::uint16_t>(registers, pci_express + 2U) >> 4U) &
           0xFU,
       kRootPort);
+}
+
+// 🎓 A bridge has a bus on each side. The host numbers the buses as it
+// finds them and tells each bridge three numbers: the bus it is on
+// (primary), the bus beneath it (secondary), and the last bus anywhere
+// beneath it (subordinate).
+TEST(WhenTheHostWritesARootPortsBusNumbers, ItKeepsThem) {
+  constexpr std::array<std::uint8_t, 3> kPrimarySecondarySubordinate{0, 2, 3};
+  PcieRootPortRegisters registers = ARootPort();
+
+  registers.WriteConfiguration(kBusNumbers, kPrimarySecondarySubordinate);
+
+  std::array<std::uint8_t, 3> numbers{};
+  registers.ReadConfiguration(kBusNumbers, numbers);
+  EXPECT_EQ(numbers, kPrimarySecondarySubordinate);
+}
+
+// 🎓 A bridge passes on the memory accesses inside its window, from its
+// base to its limit. Each is a 16-bit register holding bits 31 to 20 of an
+// address in its top twelve bits, so a window starts and ends on a whole
+// MiB: the base's address is the first byte of its MiB, the limit's the
+// last.
+TEST(WhenTheHostWritesARootPortsMemoryWindow, ItKeepsItInWholeMiBs) {
+  PcieRootPortRegisters registers = ARootPort();
+
+  WriteConfiguration<std::uint16_t>(registers, kMemoryBase, 0x112A);
+  WriteConfiguration<std::uint16_t>(registers, kMemoryLimit, 0x113F);
+
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, kMemoryBase), 0x1120U);
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, kMemoryLimit), 0x1130U);
+}
+
+// A host asks whether a bridge has the other two kinds of window by
+// writing ones to their registers and reading back: zeros say it has
+// neither, and the host puts nothing there.
+TEST(WhenTheHostWritesOnesToARootPortsIoAndPrefetchableWindows,
+     TheyReadBackAsZerosForItHasNeither) {
+  PcieRootPortRegisters registers = ARootPort();
+
+  WriteConfiguration<std::uint16_t>(registers, kIoBaseAndLimit, 0xFFFF);
+  WriteConfiguration<std::uint32_t>(registers, kPrefetchableBaseAndLimit,
+                                    0xFFFF'FFFF);
+
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, kIoBaseAndLimit), 0U);
+  EXPECT_EQ(
+      ReadConfiguration<std::uint32_t>(registers, kPrefetchableBaseAndLimit),
+      0U);
 }
 
 }  // namespace socpuppet

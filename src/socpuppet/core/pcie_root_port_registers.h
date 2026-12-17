@@ -9,6 +9,29 @@
 namespace socpuppet {
 
 // The registers of a PCIe root port, with no simulator attached.
+//
+// 🎓 A root port is where one PCIe link leaves the root complex. To the
+// host it is a bridge from one bus to another, a function on bus 0 of the
+// root complex with a type 1 header, and the device on its link is on a
+// bus of its own beneath it. The host tells the port two things, as it
+// finds and places what is beneath:
+//
+//   - Which buses are beneath it, as three numbers: the bus it is on
+//     (primary), the bus on its link (secondary), and the last bus
+//     anywhere beneath it (subordinate).
+//   - Which memory addresses are beneath it: its memory window, from a
+//     base to a limit, in whole MiBs.
+//
+// It has no window for I/O or for prefetchable memory, and says so as a
+// bridge does, by reading back zeros where the host writes their bases.
+//
+//   bus 0:  root port ── its link ──▶ bus 1: the device, device 0
+//           base, limit: the device's registers are in here
+//
+// The layout is written from public descriptions of it (Zephyr's
+// include/zephyr/drivers/pcie/pcie.h, and Linux's
+// include/uapi/linux/pci_regs.h), since the PCI specifications themselves
+// are not free to read. It makes no claim to conform to them.
 class PcieRootPortRegisters {
  public:
   // Who made the port, and which of their devices it is.
@@ -23,6 +46,11 @@ class PcieRootPortRegisters {
   // zeros.
   void ReadConfiguration(std::uint64_t offset,
                          std::span<std::uint8_t> out) const;
+
+  // Writes to configuration space. Only the bits the host is allowed to
+  // change take the new value, and a write past the end changes nothing.
+  void WriteConfiguration(std::uint64_t offset,
+                          std::span<const std::uint8_t> in);
 
  private:
   PcieConfigurationSpace configuration_;
