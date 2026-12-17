@@ -4,7 +4,7 @@ Where socpuppet is going, in phases and milestones, and where it is now. [vision
 
 ## Where we are
 
-Phases 1 to 5 are done, and Phase 6 all but M19, the AI processor, and M17, Ethernet, which waits until Linux asks for a card. **Phase 8, the first release, is under way**: socpuppet is useful enough to put in strangers' hands, and the release gate in [vision.md](vision.md#the-release-gate) says what that takes. M32, M33, M35 and M36 are done: an installed wheel boots Zephyr and Linux with nothing built, fetching each image the first time it is asked for ([boot-your-firmware.md](boot-your-firmware.md)); one command on a bare checkout ends with Linux's prompt on QBox's hart ([models/qbox-cpu.md](models/qbox-cpu.md)); and the docs read as a stranger reads them, with lint holding them to it, a front door, and 🌱 a first show that needs nothing but Python ([first-show.md](first-show.md)); and 🧦 socpuppet 0.0.1 is out, from `pip install socpuppet` on Linux and macOS and from its 🍺 Homebrew tap on a Mac, each release built, tested and published from its tag ([development.md](development.md#the-release)). **M37, the container, is next**, then M34, the labs. Phase 9, the memory, follows them, and M19 comes after both.
+Phases 1 to 5 are done, and Phase 6 all but M19, the AI processor, and M17, Ethernet, which waits until Linux asks for a card. **Phase 8, the first release, is under way**: socpuppet is useful enough to put in strangers' hands, and the release gate in [vision.md](vision.md#the-release-gate) says what that takes. M32, M33, M35 and M36 are done: an installed wheel boots Zephyr and Linux with nothing built, fetching each image the first time it is asked for ([boot-your-firmware.md](boot-your-firmware.md)); one command on a bare checkout ends with Linux's prompt on QBox's hart ([models/qbox-cpu.md](models/qbox-cpu.md)); and the docs read as a stranger reads them, with lint holding them to it, a front door, and 🌱 a first show that needs nothing but Python ([first-show.md](first-show.md)); and 🧦 socpuppet 0.0.1 is out, from `pip install socpuppet` on Linux and macOS and from its 🍺 Homebrew tap on a Mac, each release built, tested and published from its tag ([development.md](development.md#the-release)). **M37, the container, is next**, then M34, the labs. Phase 9, the memory, follows them, and M19 comes after both. **Phase 10, the blade, is planned**: a host and several AI accelerator SoCs in one server, each SoC a process of its own so that they run on this machine's cores side by side. Its spike, M40, touches nothing outside `spikes/` and runs beside the release's work.
 
 A milestone is done when its exit test passes in CI. The table is in the order the milestones are done; the numbers are the order they were planned in, and a milestone keeps its number when it moves, so that nothing written about it changes its meaning.
 
@@ -46,6 +46,13 @@ A milestone is done when its exit test passes in CI. The table is in the order t
 | M38 | The memory spike, a decision gate | M14, M5 | a report (`history/memory-spike.md`): which controller, who brings it up, where the DRAM lives, what Linux and Zephyr ask, which timed model is the tier later | |
 | M39 | The DRAM controller | M38 | the three firmwares boot from flash with the host's RAM behind a controller firmware brought up, a read before that a bus error on the trace, Linux's prompt unchanged (`test_ddr_controller.py`) | |
 | M19 | AI processor | M12, M13, M14, M15 | an inference whose weights are in flash, its data through the IOMMU, its completion a message, its answer checked from Python; then from Linux user space | |
+| M40 | The blade spike, a decision gate | M8 | a report (`history/blade-spike.md`): two processes with a SystemC kernel each, a CPU in one reading and writing memory in the other, free-running and in step, on both harts, timed against the same two in one kernel; and which transport carries it | |
+| M41 | More than one function behind the root complex | M2, M24 | a Python host, then Zephyr, then Linux's own driver find two drives behind one root complex, each with its own requester ID and its own interrupts | |
+| M42 | The process bridge | M40 | the link's contract suite with its two ends in two processes; M6's disk test with the host a process and the SSD another, neither image changed, free-running and in step | |
+| M43 | The accelerator board | M41 | an SoC with its own hart and Zephyr firmware takes a job from the host over PCIe (a descriptor, a doorbell, a completion message), with 🎭 a stand-in where its NPU goes; a host finds four of them | |
+| M44 | The scale-up link | M43 | two accelerators in one kernel: the firmware of one brings the link up, then reads, writes and atomically updates the other's memory by its accelerator ID, through 🎭 a stand-in for the switch; the link's contract suite | |
+| M45 | The blade | M42, M43, M44 | a host and four accelerators: a job the host hands to one is finished by all four across the scale-up link and checked from Python, in one kernel and in five processes, with the same answer and both wall times in the test's report | |
+| M46 | Blade scenarios | M45 | the scenario suite: a link down and retrained in the middle of a job, an accelerator reset, a route to nobody, an accelerator that joins late | |
 | M16 | SHRM and the two-socket board | M13 | two hosts in one simulation: one writes into memory the other's SHRM lent it, and the other reads it on its console | |
 | M9 | Realistic NAND and garbage collection | M4 | M4's and M6's tests pass under sustained writes | |
 | M10 | Validation scenarios | M8, M9 | the scenario suite | |
@@ -62,6 +69,7 @@ A milestone is done when its exit test passes in CI. The table is in the order t
 7. **The rest of the cast, and fidelity.** What nothing on the road to Linux needs. (M16, M9, M10, M11)
 8. **The first release.** Images fetched on first use, QBox in one command, the docs read by a stranger, the wheel on PyPI and a Homebrew tap, a container that opens in VS Code with both harts inside, and then the labs in twenty-minute sketches. (M32 to M37)
 9. **Memory.** Where the DRAM lives, and a DRAM controller firmware brings up. (M38, M39)
+10. **The blade.** A host and several AI accelerator SoCs, joined by PCIe and a scale-up link, as one kernel and as a process each. (M40 to M46)
 
 Phases 8 and 9 come before the rest of 6 and 7 ([history/decisions.md](history/decisions.md), 2026-10-31). Where the order is stricter than the table's "Needs" column, it is on purpose: M22 came after M21 so that every later milestone gets a board tested by Zephyr's own suites; M28 before M25 so that the spike's block device met a driver nobody here wrote; M29 before M17 because `ssh` needs a bridge at the far end of a card, not a card; M36 after M35 because the README it ships must be true; M37 after M36 because the image is built from the release's wheel and images; M34 last, after both releases, because the channels a release ships through shape how every lab begins. The rest of the ordering, and why, is in [history/decisions.md](history/decisions.md).
 
@@ -108,6 +116,19 @@ The host's RAM behind a controller that firmware brings up before anything is lo
 - Its data goes through an IOMMU of its own and its completion is a message, which is why it waits for M13 and M15.
 - 🦜 Not QBox's Hexagon, which the spike also ran; a candidate for an optional, from-source component later, behind the same doorbell.
 
+### The blade: M40 to M46
+
+🎓 A **blade** is one server of an AI rack: a host CPU and several AI accelerators, each an SoC of its own. The host reaches each accelerator over PCIe, and the accelerators reach each other over a **scale-up link**, which lets one accelerator read and write another's memory fast enough that several work as one. [UALink](https://ualinkconsortium.org) is the open standard for it. The blade here is functional: bring-up, enumeration, routing, firmware and drivers across several SoCs, and what happens when a link goes down. By *what a block does matters; how long it takes is a tier*, how fast the fabric is waits for a question.
+
+Two things are new, and they are built apart until M45 joins them:
+
+- **The models, each in one kernel first**, as every block arrives: more than one function behind the root complex (M41), the accelerator board with 🎭 a stand-in where its NPU goes (M43), and the scale-up link with 🎭 a stand-in for its switch (M44). One kernel stays the reference: one clock, a debugger on every CPU, and a run that repeats.
+- **The process bridge** (M42): a connection whose two ends are in two processes. 🎓 SystemC runs one thing at a time, so nine CPUs in one kernel take turns on one core of this machine; a process for each SoC gives each a core. It is free-running by default: each process runs as fast as it can and a transaction crosses when it arrives, as with M31's real host, whose clock does not stop for the drive either. ⚠️ A free run does not repeat, and one SoC's clock drifts from another's, so firmware that times its neighbour out is timing this machine. A run that must repeat keeps the processes in step, a coarse step at a time, and pays for it.
+- **M40, the spike, chooses what carries the bridge**, by *borrow before building*: Vector's [SIL Kit](https://github.com/vectorgrp/sil-kit), QBox's `PassRPC`, which is in the build already, or sockets and shared memory of ours.
+- **M45 runs one blade both ways**, one kernel and a process for each SoC, and asks for the same answer: a second opinion, as the second hart is.
+- ⚠️ UALink's kind of link, from public material, and not compliant, as the die-to-die link is with UCIe.
+- M19's NPU goes where M43's stand-in is, behind the same doorbell; and M16's two sockets can cross the same bridge.
+
 ### M17: Ethernet
 
 The first network card of real hardware's kind, in the place of 🎭 the virtio card that Linux answers `ping` on and `ssh` reaches. Deferred because Linux does not ask for it ([history/decisions.md](history/decisions.md), 2026-10-27); which card it is, is an open decision below.
@@ -137,6 +158,9 @@ Each has a date it must be settled by and what happens until then.
 | Which network card M17 is: VPV's `ethmac` with drivers of ours, LiteX's LiteEth as a model of ours under both operating systems' own drivers, or a PCIe card after a spike | when M17 starts | 🎭 the virtio card, under Linux's and Zephyr's own drivers |
 | Does the boot ROM check an image's signature, which is what makes a boot secure? | when somebody asks | a CRC and nothing more |
 | A protocol between sockets, CXL or one like it, where M16 has memory-mapped TLM | after M16 | none |
+| What carries a transaction between two processes: SIL Kit, QBox's `PassRPC`, or sockets and shared memory of ours | in M40 | nothing does: every SoC in one kernel |
+| Whether the scale-up link is written from UALink's specification, whose evaluation copy asks for a name and comes with terms to read, or from public material alone | when M44 starts | public material alone: the consortium's white paper and overview |
+| Root ports: each function behind a bridge of its own, as a server has them | after M41 | every function on bus 0 |
 | A die of its own for the AI processor; the host's DRAM on the IO die | in M38 | one compute die a socket, with the DRAM and the NPU on it |
 | A self-hosted runner for the tests a GitHub runner cannot run; 💡 M31's real host needed none, its tests run in a QEMU guest on GitHub's runner ([development.md](development.md#pciem-a-real-host)) | when a job needs one | every job on GitHub's runners |
 | Which CPU ships in the wheel, and whether a faster one is offered beside it | when a translating backend passes the hart's suite ([history/speed-spike.md](history/speed-spike.md)) | DBT-RISE's interpreter; QBox beside it, built from source, and in the container |
