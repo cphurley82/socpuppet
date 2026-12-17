@@ -2,7 +2,9 @@
 #define SOCPUPPET_MODELS_PCIE_ROOT_COMPLEX_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include <systemc>
 #include <tlm>
@@ -13,60 +15,90 @@
 
 namespace socpuppet {
 
-// A PCIe root complex: where a host's memory-mapped bus meets a PCIe link.
+// A PCIe root complex: where a host's memory-mapped bus meets PCIe links,
+// one for each device on its bus.
 //
-//   host bus                                  the link
+//   host bus                                  the links
 //   ecam ─────▶ configuration accesses ─┐
-//   mmio ─────▶ memory accesses ────────┴──▶ to_device
-//   dma  ◀───── the device's own accesses ◀── from_device
+//   mmio ─────▶ memory accesses ────────┴──▶ to_device[0], [1], ...
+//   dma  ◀───── the devices' own accesses ◀── from_device[0], [1], ...
 //
-// The host reaches the device through two windows in its address map.
+// The host reaches the devices through two windows in its address map.
 // `ecam` is the configuration window: 4 KiB of configuration space for
 // each function, laid out by bus, device and function number. `mmio` is
-// the memory window, in which the host places the device's registers.
-// Whatever the device sends up the link (DMA, and interrupts as MSI-X
+// the memory window, in which the host places the devices' registers.
+// Whatever a device sends up its link (DMA, and interrupts as MSI-X
 // messages) goes out of `dma`, onto the host's bus.
 //
-// One device is on the link, and it is function 0 of device 0 on bus 0.
-// There are no bridges or switches, and no bus beyond the first.
+// The devices are on bus 0, device 0 on the first link, device 1 on the
+// second, and so on, and each is function 0 of its device. There are no
+// bridges or switches, and no bus beyond the first.
 class PcieRootComplex : public sc_core::sc_module {
  public:
+  // How many devices a bus has room for.
+  static constexpr std::size_t kMostDevices = 32;
+
   tlm_utils::simple_target_socket<PcieRootComplex> ecam{"ecam"};
   tlm_utils::simple_target_socket<PcieRootComplex> mmio{"mmio"};
   tlm_utils::simple_initiator_socket<PcieRootComplex> dma{"dma"};
-  tlm_utils::simple_initiator_socket<PcieRootComplex> to_device{"to_device"};
-  tlm_utils::simple_target_socket<PcieRootComplex> from_device{"from_device"};
+  // The links, one for each device, by its device number: down to it, and
+  // up from it.
+  sc_core::sc_vector<tlm_utils::simple_initiator_socket<PcieRootComplex>>
+      to_device;
+  sc_core::sc_vector<tlm_utils::simple_target_socket<PcieRootComplex>>
+      from_device;
 
   // `mmio_base` is where the memory window is on the host's bus. A bus
-  // hands a target the offset of an access into its window, and the device
+  // hands a target the offset of an access into its window, and a device
   // compares addresses on the host's bus, so the root complex has to know
-  // what to add back.
-  PcieRootComplex(const sc_core::sc_module_name& name, std::uint64_t mmio_base)
-      : sc_module(name), mmio_base_(mmio_base) {
+  // what to add back. `devices` is how many devices are on its bus, 1 to
+  // kMostDevices.
+  PcieRootComplex(const sc_core::sc_module_name& name, std::uint64_t mmio_base,
+                  std::size_t devices)
+      : sc_module(name),
+        to_device("to_device", devices),
+        from_device("from_device", devices),
+        mmio_base_(mmio_base) {
     ecam.register_b_transport(this, &PcieRootComplex::Configure);
     ecam.register_transport_dbg(this, &PcieRootComplex::ConfigureDebug);
     mmio.register_b_transport(this, &PcieRootComplex::AccessMemory);
     mmio.register_transport_dbg(this, &PcieRootComplex::AccessMemoryDebug);
-    from_device.register_b_transport(this, &PcieRootComplex::PassUp);
-    from_device.register_transport_dbg(this, &PcieRootComplex::PassUpDebug);
+    for (auto& up : from_device) {
+      up.register_b_transport(this, &PcieRootComplex::PassUp);
+      up.register_transport_dbg(this, &PcieRootComplex::PassUpDebug);
+    }
   }
 
  private:
-  // The configuration window gives each function 4 KiB.
+  // The configuration window gives each function 4 KiB, and each device
+  // room for eight functions.
   static constexpr std::uint64_t kFunctionConfigurationSize = 0x1000;
+  static constexpr std::uint64_t kFunctionsPerDevice = 8;
 
-  // Which function a configuration access is for, or nobody, and which of
-  // its registers.
-  static std::uint64_t FunctionOf(const tlm::tlm_generic_payload& transaction) {
-    return transaction.get_address() / kFunctionConfigurationSize;
+  // Which link a configuration access goes down, if anybody is there to
+  // answer it: function 0 of a device on bus 0 that has a link. The window
+  // is laid out by bus, device and function in the order a requester ID
+  // packs them (bus << 8 | device << 3 | function), so a function's place
+  // in it, counted in 4 KiB, is who it is on the link.
+  std::optional<std::size_t> LinkTo(
+      const tlm::tlm_generic_payload& transaction) const {
+    const std::uint64_t place =
+        transaction.get_address() / kFunctionConfigurationSize;
+    const std::uint64_t bus = place >> 8U;
+    const std::uint64_t device = place / kFunctionsPerDevice;
+    const std::uint64_t function = place % kFunctionsPerDevice;
+    if (bus != 0 || function != 0 || device >= to_device.size()) {
+      return std::nullopt;
+    }
+    return device;
   }
 
-  // The window is laid out by bus, device and function in the order a
-  // requester ID packs them, so a function's place in it, which is 0 for
-  // the one function there is, is who it is on the link.
-  static std::uint16_t RequesterIdOfFunction(std::uint64_t function) {
-    return static_cast<std::uint16_t>(function);
+  // Who the device on a link is: bus 0, that device, function 0, packed as
+  // a requester ID is.
+  static std::uint16_t RequesterIdOfDevice(std::size_t device) {
+    return static_cast<std::uint16_t>(device * kFunctionsPerDevice);
   }
+
   static std::uint64_t OffsetOf(const tlm::tlm_generic_payload& transaction) {
     return transaction.get_address() % kFunctionConfigurationSize;
   }
@@ -84,42 +116,70 @@ class PcieRootComplex : public sc_core::sc_module {
 
   void Configure(tlm::tlm_generic_payload& transaction,
                  sc_core::sc_time& delay) {
-    if (FunctionOf(transaction) != 0) {
+    const std::optional<std::size_t> link = LinkTo(transaction);
+    if (!link) {
       AnswerForAnEmptySlot(transaction);
       return;
     }
-    AsConfigurationAccess access{
-        transaction, OffsetOf(transaction),
-        RequesterIdOfFunction(FunctionOf(transaction))};
-    to_device->b_transport(transaction, delay);
+    AsConfigurationAccess access{transaction, OffsetOf(transaction),
+                                 RequesterIdOfDevice(*link)};
+    to_device[*link]->b_transport(transaction, delay);
   }
 
   // Debug transport: the same, in no simulated time and with no side
   // effects, the way a debugger looks. Returns the bytes transferred.
   unsigned ConfigureDebug(tlm::tlm_generic_payload& transaction) {
-    if (FunctionOf(transaction) != 0) {
+    const std::optional<std::size_t> link = LinkTo(transaction);
+    if (!link) {
       AnswerForAnEmptySlot(transaction);
       return transaction.get_data_length();
     }
-    AsConfigurationAccess access{
-        transaction, OffsetOf(transaction),
-        RequesterIdOfFunction(FunctionOf(transaction))};
-    return to_device->transport_dbg(transaction);
+    AsConfigurationAccess access{transaction, OffsetOf(transaction),
+                                 RequesterIdOfDevice(*link)};
+    return to_device[*link]->transport_dbg(transaction);
   }
 
+  // 🎓 The root complex does not keep track of where the host put each
+  // device's registers: each device knows its own BARs. So a memory access
+  // is offered down each link in turn, and the first device it falls
+  // inside claims it, as a device on a shared PCI bus claims an access by
+  // decoding it. A device refuses an access that is not its own as
+  // pcie_link.h says, and if every device does, so does the root complex.
+  // ⚠️ One device's fault can hide the devices after it, since any other
+  // answer claims the access. And each refusal is a round trip, which
+  // costs nothing in one kernel and
+  // would cost a crossing each with a device in another process. A real
+  // server routes by address instead, with a root port in front of each
+  // device, which this leaves out.
   void AccessMemory(tlm::tlm_generic_payload& transaction,
                     sc_core::sc_time& delay) {
     // The device compares addresses on the host's bus, and the bus handed
     // over an offset into the window.
     const AtAddress on_the_hosts_bus{transaction,
                                      mmio_base_ + transaction.get_address()};
-    to_device->b_transport(transaction, delay);
+    for (auto& link : to_device) {
+      // Each device is offered the access unanswered, marked incomplete as
+      // TLM-2.0 has an initiator send it, and not still carrying the last
+      // device's refusal.
+      transaction.set_response_status(tlm::TLM_INCOMPLETE_RESPONSE);
+      link->b_transport(transaction, delay);
+      if (transaction.get_response_status() !=
+          tlm::TLM_ADDRESS_ERROR_RESPONSE) {
+        return;
+      }
+    }
   }
 
+  // A device a debug access is not for transfers nothing.
   unsigned AccessMemoryDebug(tlm::tlm_generic_payload& transaction) {
     const AtAddress on_the_hosts_bus{transaction,
                                      mmio_base_ + transaction.get_address()};
-    return to_device->transport_dbg(transaction);
+    for (auto& link : to_device) {
+      if (const unsigned transferred = link->transport_dbg(transaction)) {
+        return transferred;
+      }
+    }
+    return 0;
   }
 
   void PassUp(tlm::tlm_generic_payload& transaction, sc_core::sc_time& delay) {

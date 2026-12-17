@@ -405,19 +405,29 @@ Registry BuiltinComponents() {
     AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
-  registry.Add(
-      "pcie_root_complex", [](const char* name, Parameters& parameters) {
-        auto module = std::make_unique<PcieRootComplex>(
-            name, parameters.Required("mmio_base"));
-        std::vector<Port> ports{
-            TargetPort("ecam", module->ecam),
-            TargetPort("mmio", module->mmio),
-            InitiatorPort("dma", module->dma),
-            InitiatorPort("to_device", module->to_device),
-            TargetPort("from_device", module->from_device),
-        };
-        return Instance{.module = std::move(module), .ports = std::move(ports)};
-      });
+  registry.Add("pcie_root_complex", [](const char* name,
+                                       Parameters& parameters) {
+    auto module = std::make_unique<PcieRootComplex>(
+        name, parameters.Required("mmio_base"),
+        parameters.Optional(
+            "devices", 1, {.least = 1, .most = PcieRootComplex::kMostDevices}));
+    std::vector<Port> ports{
+        TargetPort("ecam", module->ecam),
+        TargetPort("mmio", module->mmio),
+        InitiatorPort("dma", module->dma),
+    };
+    // Device 0's link is "to_device" and "from_device", as it was when
+    // a root complex had room for one, and each after it has its
+    // number: "to_device1", "from_device1".
+    for (std::size_t device = 0; device < module->to_device.size(); ++device) {
+      const std::string number = device == 0 ? "" : std::to_string(device);
+      ports.push_back(
+          InitiatorPort("to_device" + number, module->to_device[device]));
+      ports.push_back(
+          TargetPort("from_device" + number, module->from_device[device]));
+    }
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
   // Its sources are ports "source1" to "source31", numbered as the PLIC
   // numbers them.
   registry.Add("plic", [](const char* name, Parameters&) {

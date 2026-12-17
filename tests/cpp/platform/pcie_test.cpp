@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -13,6 +15,8 @@
 #include <gtest/gtest.h>
 #include <systemc>
 #include <tlm>
+#include <tlm_utils/simple_initiator_socket.h>
+#include <tlm_utils/simple_target_socket.h>
 
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/models/builtin_components.h"
@@ -298,6 +302,268 @@ struct AnEndpointOnItsOwn {
   std::vector<RecordedAccess> up;
   Platform platform;
 };
+
+// A host with a PCIe root complex and two endpoints behind it, devices 0
+// and 1 on its bus, each with a link of its own.
+//
+//   host.driver ─▶ host.bus ─┬─▶ host.memory
+//                     ▲      ├─▶ host.messages
+//                     │      └─▶ host.rc (both windows)
+//                     └───────── host.rc (the devices' own accesses)
+//   host.rc ══ first.endpoint  ─▶ first.registers    (device 0)
+//           ══ second.endpoint ─▶ second.registers   (device 1)
+//                     ▲
+//                     └────────── second.function
+//
+// The two say they are different devices of the same vendor, so a test can
+// tell which it reached. `second.function` is a test's hands on the
+// second function's DMA port, and the first's, `first.function`, is idle.
+struct HostWithTwoEndpoints {
+  static constexpr std::uint16_t kFirstDeviceId = 0xC0DE;
+  static constexpr std::uint16_t kSecondDeviceId = 0xC0DF;
+  static constexpr PciAddress kFirst{.bus = 0, .device = 0, .function = 0};
+  static constexpr PciAddress kSecond{.bus = 0, .device = 1, .function = 0};
+
+  struct Actors {
+    std::function<void(PcieHost&)> host = [](PcieHost&) {};
+    // What the second function does with its DMA port.
+    std::function<void(BusDriver&)> second_function = [](BusDriver&) {};
+  };
+
+  explicit HostWithTwoEndpoints(const Actors& actors)
+      : platform{WithActors(actors, messages)} {
+    using Host = HostWithAnEndpoint;
+    platform.Add("host.driver", "host_driver");
+    platform.Add("host.bus", "router",
+                 {
+                     {"inputs", 2},
+                     {"outputs", 4},
+                     {"out0.base", Host::kMemoryBase},
+                     {"out0.size", Host::kMemorySize},
+                     {"out1.base", Host::kEcamBase},
+                     {"out1.size", Host::kEcamSize},
+                     {"out2.base", Host::kWindowBase},
+                     {"out2.size", Host::kWindowSize},
+                     {"out3.base", Host::kMessagesBase},
+                     {"out3.size", Host::kMessagesSize},
+                 });
+    platform.Add("host.memory", "memory", {{"size", Host::kMemorySize}});
+    platform.Add("host.messages", "recorder");
+    platform.Add("host.rc", "pcie_root_complex",
+                 {{"mmio_base", Host::kWindowBase}, {"devices", 2}});
+    platform.Bind("host.driver.socket", "host.bus.target");
+    platform.Bind("host.bus.out0", "host.memory.socket");
+    platform.Bind("host.bus.out1", "host.rc.ecam");
+    platform.Bind("host.bus.out2", "host.rc.mmio");
+    platform.Bind("host.bus.out3", "host.messages.socket");
+    platform.Bind("host.rc.dma", "host.bus.in1");
+    AddEndpoint("first", kFirstDeviceId, "host.rc.to_device",
+                "host.rc.from_device");
+    AddEndpoint("second", kSecondDeviceId, "host.rc.to_device1",
+                "host.rc.from_device1");
+    platform.Add("first.function", "idle_function");
+    platform.Bind("first.function.socket", "first.endpoint.dma");
+    platform.Add("second.function", "function_driver");
+    platform.Bind("second.function.socket", "second.endpoint.dma");
+    platform.Elaborate();
+  }
+
+  // An endpoint, with a RAM where its function's registers would be, on
+  // the link whose two ends on the root complex are `down` and `up`.
+  void AddEndpoint(const std::string& device, std::uint16_t device_id,
+                   const char* down, const char* up) {
+    using Host = HostWithAnEndpoint;
+    platform.Add(device + ".endpoint", "pcie_endpoint",
+                 {
+                     {"vendor_id", Host::kVendorId},
+                     {"device_id", device_id},
+                     {"class_code", Host::kClassCode},
+                     {"function_size", Host::kFunctionSize},
+                     {"vectors", Host::kVectors},
+                 });
+    platform.Add(device + ".registers", "memory",
+                 {{"size", Host::kFunctionSize}});
+    platform.Bind(down, device + ".endpoint.from_host");
+    platform.Bind(device + ".endpoint.to_host", up);
+    platform.Bind(device + ".endpoint.bar0", device + ".registers.socket");
+  }
+
+  static Registry WithActors(const Actors& actors,
+                             std::vector<RecordedAccess>& messages) {
+    Registry registry = BuiltinComponents();
+    AddBusDriver(registry, "host_driver", [host = actors.host](BusDriver& bus) {
+      PcieHost pci{bus, HostWithAnEndpoint::kEcamBase};
+      host(pci);
+    });
+    AddBusDriver(registry, "function_driver", actors.second_function);
+    AddBusDriver(registry, "idle_function", [](BusDriver&) {});
+    AddRecordingTarget(registry, "recorder", messages);
+    return registry;
+  }
+
+  // What the RAM standing in for `device`'s function's registers holds at
+  // `offset`: "first" or "second".
+  std::uint32_t FunctionRegister(const std::string& device,
+                                 std::uint64_t offset) {
+    std::uint32_t value = 0;
+    platform.DebugRead(device + ".endpoint.bar0", offset,
+                       std::as_writable_bytes(std::span{&value, 1}));
+    return value;
+  }
+
+  // What the host sees at `address` when it looks the debugger's way: in
+  // no simulated time, and with nothing noticing.
+  std::uint32_t HostLooksAt(std::uint64_t address) {
+    std::uint32_t value = 0;
+    platform.DebugRead("host.driver.socket", address,
+                       std::as_writable_bytes(std::span{&value, 1}));
+    return value;
+  }
+
+  // Every access `host.messages` has received. Declared before the
+  // platform, which holds a reference to it.
+  std::vector<RecordedAccess> messages;
+  Platform platform;
+};
+
+// Where the tests with two endpoints put each one's registers.
+constexpr std::uint64_t kFirstPlace =
+    HostWithAnEndpoint::kWindowBase + 0x1'0000;
+constexpr std::uint64_t kSecondPlace =
+    HostWithAnEndpoint::kWindowBase + 0x2'0000;
+
+// What a driver does to both endpoints before it uses their registers:
+// places each, and switches memory decoding on in each.
+void PlaceBoth(PcieHost& host) {
+  host.PlaceBar0(HostWithTwoEndpoints::kFirst, kFirstPlace);
+  host.Command(HostWithTwoEndpoints::kFirst, PcieHost::kMemoryDecoding);
+  host.PlaceBar0(HostWithTwoEndpoints::kSecond, kSecondPlace);
+  host.Command(HostWithTwoEndpoints::kSecond, PcieHost::kMemoryDecoding);
+}
+
+// What a stand-in device on a link was handed with a memory access: the
+// response status the access carried, and how far ahead of the
+// simulation's clock it was.
+struct Handed {
+  tlm::tlm_response_status status;
+  sc_core::sc_time delay;
+};
+
+// 🎭 A stand-in for a device on a link: it writes down what it is handed
+// with each memory access and answers with `answer`, whatever the address.
+// Ports: "from_host", and "to_host", which it never uses.
+class StandInDevice : public sc_core::sc_module {
+ public:
+  tlm_utils::simple_target_socket<StandInDevice> from_host{"from_host"};
+  tlm_utils::simple_initiator_socket<StandInDevice> to_host{"to_host"};
+
+  StandInDevice(const sc_core::sc_module_name& name,
+                tlm::tlm_response_status answer, std::vector<Handed>& handed)
+      : sc_module(name), answer_(answer), handed_(handed) {
+    from_host.register_b_transport(this, &StandInDevice::FromHost);
+  }
+
+ private:
+  void FromHost(tlm::tlm_generic_payload& transaction,
+                sc_core::sc_time& delay) {
+    handed_.push_back(
+        {.status = transaction.get_response_status(), .delay = delay});
+    transaction.set_response_status(answer_);
+  }
+
+  tlm::tlm_response_status answer_;
+  std::vector<Handed>& handed_;
+};
+
+void AddStandInDevice(Registry& registry, std::string implementation,
+                      tlm::tlm_response_status answer,
+                      std::vector<Handed>& handed) {
+  registry.Add(std::move(implementation), [answer, &handed](const char* name,
+                                                            Parameters&) {
+    auto module = std::make_unique<StandInDevice>(name, answer, handed);
+    std::vector<Port> ports{
+        TargetPort("from_host", module->from_host),
+        InitiatorPort("to_host", module->to_host),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+}
+
+// A host with a root complex and a 🎭 stand-in device on each of its two
+// links, so a test can see what an access that the first device answers
+// looks like when it reaches the second.
+//
+//   host.driver ─▶ host.bus ─▶ host.rc ══ first.device   (device 0)
+//                                      ══ second.device  (device 1)
+//
+// The first device answers every memory access with `first_answers`, and
+// the second answers every one.
+struct HostWithAStandInOnEachLink {
+  HostWithAStandInOnEachLink(tlm::tlm_response_status first_answers,
+                             const std::function<void(BusDriver&)>& host)
+      : platform{WithHost(host, first_answers, handed_to_first,
+                          handed_to_second, up)} {
+    using Host = HostWithAnEndpoint;
+    platform.Add("host.driver", "host_driver");
+    platform.Add("host.bus", "router",
+                 {
+                     {"inputs", 1},
+                     {"outputs", 2},
+                     {"out0.base", Host::kEcamBase},
+                     {"out0.size", Host::kEcamSize},
+                     {"out1.base", Host::kWindowBase},
+                     {"out1.size", Host::kWindowSize},
+                 });
+    platform.Add("host.up", "recorder");
+    platform.Add("host.rc", "pcie_root_complex",
+                 {{"mmio_base", Host::kWindowBase}, {"devices", 2}});
+    platform.Bind("host.driver.socket", "host.bus.target");
+    platform.Bind("host.bus.out0", "host.rc.ecam");
+    platform.Bind("host.bus.out1", "host.rc.mmio");
+    platform.Bind("host.rc.dma", "host.up.socket");
+    platform.Add("first.device", "first_device");
+    platform.Bind("host.rc.to_device", "first.device.from_host");
+    platform.Bind("first.device.to_host", "host.rc.from_device");
+    platform.Add("second.device", "second_device");
+    platform.Bind("host.rc.to_device1", "second.device.from_host");
+    platform.Bind("second.device.to_host", "host.rc.from_device1");
+    platform.Elaborate();
+  }
+
+  static Registry WithHost(const std::function<void(BusDriver&)>& host,
+                           tlm::tlm_response_status first_answers,
+                           std::vector<Handed>& handed_to_first,
+                           std::vector<Handed>& handed_to_second,
+                           std::vector<RecordedAccess>& up) {
+    Registry registry = BuiltinComponents();
+    AddBusDriver(registry, "host_driver", host);
+    AddStandInDevice(registry, "first_device", first_answers, handed_to_first);
+    AddStandInDevice(registry, "second_device", tlm::TLM_OK_RESPONSE,
+                     handed_to_second);
+    AddRecordingTarget(registry, "recorder", up);
+    return registry;
+  }
+
+  // What each device was handed. Declared before the platform, which holds
+  // references to them, as it does to `up`, which is there only because the
+  // root complex's `dma` has to be bound to something.
+  std::vector<Handed> handed_to_first;
+  std::vector<Handed> handed_to_second;
+  std::vector<RecordedAccess> up;
+  Platform platform;
+};
+
+// How far ahead of the simulation's clock the host is when it makes an
+// access, as a CPU running ahead in its quantum is.
+const sc_core::sc_time kLead = sc_core::sc_time(7, sc_core::SC_NS);
+
+// A memory write by a host running kLead ahead, into the memory window.
+tlm::tlm_response_status WriteAhead(BusDriver& host) {
+  std::array<std::uint8_t, 4> data{};
+  sc_core::sc_time delay = kLead;
+  return Transport(host.socket, tlm::TLM_WRITE_COMMAND,
+                   HostWithAnEndpoint::kWindowBase, data, delay);
+}
 
 // A configuration write as a root complex sends it down the link: to the
 // register at `offset` of the function whose bus, device and function
@@ -782,6 +1048,27 @@ TEST(WhenTheDeviceBecomesABusMaster, AVectorThatRoseBeforeIsSent) {
   EXPECT_EQ(Received(fixture.messages), Messages(1));
 }
 
+// A root complex offers an access down each link in turn (pcie_link.h),
+// so a refusal must not make the access later for the next device.
+TEST(WhenAnEndpointRefusesAMemoryAccess, ItTakesNoTimeOverIt) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  sc_core::sc_time delay = kLead;
+  AnEndpointOnItsOwn fixture{{
+      .link =
+          [&](BusDriver& link) {
+            // Its BAR is not placed, so no memory access is for it.
+            std::array<std::uint8_t, 4> data{};
+            response = Transport(link.socket, tlm::TLM_WRITE_COMMAND,
+                                 HostWithAnEndpoint::kWindowBase, data, delay);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  ASSERT_EQ(response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+  EXPECT_EQ(delay, kLead);
+}
+
 TEST(WhenTheEndpointIsSentAConfigurationWriteForBus2Device3Function1,
      ItsDmaIsMarkedAsFrom0x0219) {
   // Bus 2 << 8 | device 3 << 3 | function 1.
@@ -806,6 +1093,173 @@ TEST(WhenTheEndpointIsSentAConfigurationWriteForBus2Device3Function1,
   EXPECT_THAT(fixture.up, ::testing::ElementsAre(::testing::Field(
                               &RecordedAccess::requester_id,
                               ::testing::Optional(kBus2Device3Function1))));
+}
+
+TEST(WhenTheHostReadsTheIdsOfDevice1OfTwo, ItGetsTheSecondEndpoints) {
+  PcieHost::Identity ids;
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [&](PcieHost& host) {
+            ids = host.IdsOf(HostWithTwoEndpoints::kSecond);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(ids.device, HostWithTwoEndpoints::kSecondDeviceId);
+}
+
+TEST(WhenTheHostReadsTheIdsOfDevice0OfTwo, ItGetsTheFirstEndpoints) {
+  PcieHost::Identity ids;
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [&](PcieHost& host) {
+            ids = host.IdsOf(HostWithTwoEndpoints::kFirst);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(ids.device, HostWithTwoEndpoints::kFirstDeviceId);
+}
+
+TEST(WhenTheHostWritesInsideTheFirstOfTwoPlacedBars,
+     TheWriteReachesTheFirstFunctionAndNotTheSecond) {
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [](PcieHost& host) {
+            PlaceBoth(host);
+            host.Write(kFirstPlace + 0x20, 0xC0FFEE);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.FunctionRegister("first", 0x20), 0xC0FFEEU);
+  EXPECT_EQ(fixture.FunctionRegister("second", 0x20), 0U);
+}
+
+TEST(WhenTheHostWritesInsideTheSecondOfTwoPlacedBars,
+     TheWriteReachesTheSecondFunctionAndNotTheFirst) {
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [](PcieHost& host) {
+            PlaceBoth(host);
+            host.Write(kSecondPlace + 0x20, 0xC0FFEE);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.FunctionRegister("second", 0x20), 0xC0FFEEU);
+  EXPECT_EQ(fixture.FunctionRegister("first", 0x20), 0U);
+}
+
+TEST(WhenTheHostLooksInsideTheSecondOfTwoPlacedBarsByDebugAccess,
+     ItSeesTheSecondFunctionsRegisters) {
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [](PcieHost& host) {
+            PlaceBoth(host);
+            host.Write(kSecondPlace + 0x10, 0xC0FFEE);
+          },
+  }};
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.HostLooksAt(kSecondPlace + 0x10), 0xC0FFEEU);
+}
+
+TEST(WhenTheSecondOfTwoFunctionsWritesToTheHostsBus,
+     TheWriteArrivesMarkedAsFromBus0Device1Function0) {
+  // Bus 0 << 8 | device 1 << 3 | function 0.
+  constexpr std::uint16_t kBus0Device1Function0 = 0x0008;
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [](PcieHost& host) {
+            host.Command(HostWithTwoEndpoints::kSecond,
+                         PcieHost::kBusMastering);
+          },
+      .second_function =
+          [](BusDriver& function) {
+            function.WaitFor(DmaStartsAt());
+            function.Write32(HostWithAnEndpoint::kMessagesBase, 0x1234);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_THAT(fixture.messages,
+              ::testing::ElementsAre(::testing::Field(
+                  &RecordedAccess::requester_id,
+                  ::testing::Optional(kBus0Device1Function0))));
+}
+
+TEST(WhenAnAccessInTheWindowIsOutsideBothOfTwoPlacedBars,
+     ItGetsAnAddressError) {
+  PciAccess read;
+  HostWithTwoEndpoints fixture{{
+      .host =
+          [&](PcieHost& host) {
+            PlaceBoth(host);
+            read = host.Read(HostWithAnEndpoint::kWindowBase);
+          },
+  }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(read.response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+}
+
+// TLM-2.0 has an initiator send an access marked incomplete, and a target
+// that answers it change the mark.
+TEST(WhenTheFirstOfTwoDevicesRefusesAMemoryAccess,
+     TheSecondIsHandedItIncomplete) {
+  HostWithAStandInOnEachLink fixture{tlm::TLM_ADDRESS_ERROR_RESPONSE,
+                                     [](BusDriver& host) { WriteAhead(host); }};
+
+  fixture.platform.Run();
+
+  ASSERT_EQ(fixture.handed_to_second.size(), 1U);
+  EXPECT_EQ(fixture.handed_to_second[0].status, tlm::TLM_INCOMPLETE_RESPONSE);
+}
+
+// ⚠️ An answer other than an address error claims the access, even one
+// that is an error: one device's fault hides every device after it.
+TEST(WhenTheFirstOfTwoDevicesAnswersAMemoryAccessWithAnotherError,
+     TheHostGetsThatErrorAndTheSecondIsNotOfferedTheAccess) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  HostWithAStandInOnEachLink fixture{
+      tlm::TLM_GENERIC_ERROR_RESPONSE,
+      [&](BusDriver& host) { response = WriteAhead(host); }};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(response, tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_THAT(fixture.handed_to_second, ::testing::IsEmpty());
+}
+
+TEST(WhenARootComplexIsGivenMoreDevicesThanABusHasRoomFor, ItIsRefused) {
+  Platform platform{BuiltinComponents()};
+
+  EXPECT_THAT(
+      [&] {
+        platform.Add("rc", "pcie_root_complex",
+                     {{"mmio_base", 0}, {"devices", 33}});
+      },
+      ::testing::ThrowsMessage<std::invalid_argument>(
+          ::testing::HasSubstr("devices")));
+}
+
+TEST(WhenARootComplexIsGivenNoDevices, ItIsRefused) {
+  Platform platform{BuiltinComponents()};
+
+  EXPECT_THAT(
+      [&] {
+        platform.Add("rc", "pcie_root_complex",
+                     {{"mmio_base", 0}, {"devices", 0}});
+      },
+      ::testing::ThrowsMessage<std::invalid_argument>(
+          ::testing::HasSubstr("devices")));
 }
 
 }  // namespace socpuppet
