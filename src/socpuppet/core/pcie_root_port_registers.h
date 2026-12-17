@@ -52,6 +52,9 @@ class PcieRootPortRegisters {
   void WriteConfiguration(std::uint64_t offset,
                           std::span<const std::uint8_t> in);
 
+  // The bus on the port's link, as the host numbered it: 0 until it has.
+  std::uint8_t SecondaryBus() const;
+
  private:
   PcieConfigurationSpace configuration_;
 };

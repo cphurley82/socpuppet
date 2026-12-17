@@ -123,6 +123,16 @@ class PcieHost {
                 (ReadConfig(function, kCommand).value & 0xFFFFU) | bits);
   }
 
+  // 🎓 Tells a bridge which buses it joins: the one it is on (primary),
+  // the one beneath it (secondary), and the last one anywhere beneath it
+  // (subordinate), a byte each in the word at 0x18.
+  void NumberBuses(PciAddress bridge, std::uint8_t primary,
+                   std::uint8_t secondary, std::uint8_t subordinate) {
+    WriteConfig(bridge, kBusNumbers,
+                std::uint32_t{primary} | std::uint32_t{secondary} << 8U |
+                    std::uint32_t{subordinate} << 16U);
+  }
+
   // MSI-X: how a PCIe function interrupts. There is no wire. The function
   // has a table with an entry for each of its interrupt vectors, and the
   // host writes into an entry the address and the 32 bits of data that the
@@ -225,6 +235,7 @@ class PcieHost {
   // capabilities.
   static constexpr std::uint16_t kHasCapabilities = 1U << 4U;
   static constexpr std::uint64_t kBar0 = 0x10;
+  static constexpr std::uint64_t kBusNumbers = 0x18;
   static constexpr std::uint64_t kCapabilities = 0x34;
   static constexpr std::uint32_t kMsixCapability = 0x11;
   static constexpr std::uint64_t kMsixEntrySize = 16;

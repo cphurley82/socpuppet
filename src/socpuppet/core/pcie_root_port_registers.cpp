@@ -20,6 +20,7 @@ constexpr std::uint8_t kType1 = 0x01;
 // the one beneath it (secondary), and the last one anywhere beneath it
 // (subordinate).
 constexpr std::size_t kBusNumbers = 0x18;
+constexpr std::size_t kSecondaryBus = 0x19;
 constexpr std::uint32_t kEveryBusNumber = 0xFF'FF'FF;
 // The memory window: the first and the last MiB of it, as bits 31 to 20 of
 // an address in the top twelve bits of each register. The other kinds of
@@ -63,6 +64,10 @@ void PcieRootPortRegisters::ReadConfiguration(
 void PcieRootPortRegisters::WriteConfiguration(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
   configuration_.Write(offset, in);
+}
+
+std::uint8_t PcieRootPortRegisters::SecondaryBus() const {
+  return configuration_.Load<std::uint8_t>(kSecondaryBus);
 }
 
 }  // namespace socpuppet

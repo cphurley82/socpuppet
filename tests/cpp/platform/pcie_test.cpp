@@ -335,6 +335,9 @@ struct HostWithTwoEndpoints {
   // Where the two endpoints are on the flat bus.
   static constexpr PciAddress kFirst{.bus = 0, .device = 0, .function = 0};
   static constexpr PciAddress kSecond{.bus = 0, .device = 1, .function = 0};
+  // Room in the configuration window for three buses: the root complex's
+  // own, and one beneath each root port.
+  static constexpr std::uint64_t kEcamSize = 0x30'0000;
 
   struct Actors {
     std::function<void(PcieHost&)> host = [](PcieHost&) {};
@@ -354,7 +357,7 @@ struct HostWithTwoEndpoints {
                      {"out0.base", Host::kMemoryBase},
                      {"out0.size", Host::kMemorySize},
                      {"out1.base", Host::kEcamBase},
-                     {"out1.size", Host::kEcamSize},
+                     {"out1.size", kEcamSize},
                      {"out2.base", Host::kWindowBase},
                      {"out2.size", Host::kWindowSize},
                      {"out3.base", Host::kMessagesBase},
@@ -1292,6 +1295,18 @@ constexpr PciAddress kRootPort0{.bus = 0, .device = 0, .function = 0};
 constexpr PciAddress kRootPort1{.bus = 0, .device = 1, .function = 0};
 // The first device on that bus past them, where nobody is.
 constexpr PciAddress kPastTheRootPorts{.bus = 0, .device = 2, .function = 0};
+// Where the two endpoints are once the host has numbered the bus beneath
+// each port: device 0 of buses 1 and 2.
+constexpr PciAddress kBeneathPort0{.bus = 1, .device = 0, .function = 0};
+constexpr PciAddress kBeneathPort1{.bus = 2, .device = 0, .function = 0};
+
+// What a host does first with each root port: numbers the bus beneath it,
+// in the order it finds them, as Linux does. Neither has a bus beneath
+// its own, so each port's secondary bus is also its last.
+void NumberTheBusBeneathEachPort(PcieHost& host) {
+  host.NumberBuses(kRootPort0, 0, kBeneathPort0.bus, kBeneathPort0.bus);
+  host.NumberBuses(kRootPort1, 0, kBeneathPort1.bus, kBeneathPort1.bus);
+}
 
 TEST(WhenTheHostScansBus0OfARootComplexWithTwoRootPorts,
      ItFindsABridgeAtDevices0And1AndNobodyAfter) {
@@ -1325,6 +1340,103 @@ TEST(WhenTheHostReadsTheIdsOfARootPort, ItGetsSocpuppetsRootPorts) {
 
   EXPECT_EQ(ids.vendor, kRootPortVendorId);
   EXPECT_EQ(ids.device, kRootPortDeviceId);
+}
+
+// A debugger looks at a root port as it looks at an endpoint, through the
+// configuration window.
+TEST(WhenTheHostLooksAtARootPortsIdsByDebugAccess, ItSeesSocpuppetsRootPort) {
+  // Device 1 of bus 0: 32 KiB into the window, 4 KiB for each of the eight
+  // functions of device 0 before it.
+  constexpr std::uint64_t kRootPort1Ids =
+      HostWithAnEndpoint::kEcamBase + 0x8000 + kIds;
+  HostWithTwoEndpoints fixture{{}, Topology::kRootPorts};
+
+  const std::uint32_t ids = fixture.HostLooksAt(kRootPort1Ids);
+
+  EXPECT_EQ(ids, std::uint32_t{kRootPortDeviceId} << 16U | kRootPortVendorId);
+}
+
+TEST(WhenTheHostHasNumberedTheBusBeneathEachRootPort,
+     ItFindsEachEndpointOnTheBusBeneathItsPort) {
+  PcieHost::Identity first;
+  PcieHost::Identity second;
+  HostWithTwoEndpoints fixture{{
+                                   .host =
+                                       [&](PcieHost& host) {
+                                         NumberTheBusBeneathEachPort(host);
+                                         first = host.IdsOf(kBeneathPort0);
+                                         second = host.IdsOf(kBeneathPort1);
+                                       },
+                               },
+                               Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(first.device, HostWithTwoEndpoints::kFirstDeviceId);
+  EXPECT_EQ(second.device, HostWithTwoEndpoints::kSecondDeviceId);
+}
+
+// 🎓 A link has one device at its far end, so on the bus beneath a root
+// port there is only ever device 0.
+TEST(WhenTheHostReadsDevice1OnTheBusBeneathARootPort, ItReadsAsEmpty) {
+  PciAccess read{};
+  HostWithTwoEndpoints fixture{
+      {
+          .host =
+              [&](PcieHost& host) {
+                NumberTheBusBeneathEachPort(host);
+                read = host.ReadConfig({.bus = kBeneathPort1.bus, .device = 1},
+                                       kIds);
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(read.value, 0xFFFF'FFFFU);
+}
+
+TEST(WhenTheHostReadsABusThatIsBeneathNoRootPort, ItReadsAsEmpty) {
+  PciAccess read{};
+  HostWithTwoEndpoints fixture{{
+                                   .host =
+                                       [&](PcieHost& host) {
+                                         // Port 0 has bus 1 beneath it, and
+                                         // nobody has bus 2.
+                                         host.NumberBuses(kRootPort0, 0, 1, 1);
+                                         read = host.ReadConfig(
+                                             {.bus = 2, .device = 0}, kIds);
+                                       },
+                               },
+                               Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(read.value, 0xFFFF'FFFFU);
+}
+
+// A host may number the buses in any order it likes: what decides where a
+// configuration access goes is the bus number in each port.
+TEST(WhenTheHostNumbersTheRootPortsBusesTheOtherWayRound,
+     EachEndpointIsOnItsOwnPortsBus) {
+  PcieHost::Identity on_bus_1;
+  PcieHost::Identity on_bus_2;
+  HostWithTwoEndpoints fixture{
+      {
+          .host =
+              [&](PcieHost& host) {
+                host.NumberBuses(kRootPort0, 0, 2, 2);
+                host.NumberBuses(kRootPort1, 0, 1, 1);
+                on_bus_1 = host.IdsOf({.bus = 1, .device = 0});
+                on_bus_2 = host.IdsOf({.bus = 2, .device = 0});
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(on_bus_1.device, HostWithTwoEndpoints::kSecondDeviceId);
+  EXPECT_EQ(on_bus_2.device, HostWithTwoEndpoints::kFirstDeviceId);
 }
 
 }  // namespace socpuppet

@@ -4,8 +4,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include <systemc>
@@ -36,7 +36,10 @@ namespace socpuppet {
 // On the flat bus the devices are on bus 0, device 0 on the first link,
 // device 1 on the second, and so on, and each is function 0 of its device.
 // With root ports, devices 0, 1 and so on of bus 0 are root ports, one for
-// each link, and the device on a link is on the bus beneath its port.
+// each link, and the device on a link is on the bus beneath its port:
+//
+//   bus 0:  root port 0 ══ to_device[0] ══▶ bus 1 (as the host numbers it)
+//           root port 1 ══ to_device[1] ══▶ bus 2
 class PcieRootComplex : public sc_core::sc_module {
  public:
   // How many devices a bus has room for.
@@ -90,105 +93,118 @@ class PcieRootComplex : public sc_core::sc_module {
   static constexpr std::uint64_t kFunctionConfigurationSize = 0x1000;
   static constexpr std::uint64_t kFunctionsPerDevice = 8;
 
-  // Which link a configuration access goes down, if anybody is there to
-  // answer it: function 0 of a device on bus 0 that has a link. The window
-  // is laid out by bus, device and function in the order a requester ID
-  // packs them (bus << 8 | device << 3 | function), so a function's place
-  // in it, counted in 4 KiB, is who it is on the link.
-  std::optional<std::size_t> LinkTo(
-      const tlm::tlm_generic_payload& transaction) const {
+  // Who a configuration access is for: a function's bus, device and
+  // function numbers. The window is laid out by them in the order a
+  // requester ID packs them (bus << 8 | device << 3 | function), so a
+  // function's place in it, counted in 4 KiB, is who it is: its requester
+  // ID.
+  struct Function {
+    std::uint16_t requester_id = 0;
+    std::uint64_t bus = 0;
+    std::uint64_t device = 0;
+    std::uint64_t function = 0;
+  };
+  static Function FunctionAt(const tlm::tlm_generic_payload& transaction) {
     const std::uint64_t place =
         transaction.get_address() / kFunctionConfigurationSize;
-    const std::uint64_t bus = place >> 8U;
-    const std::uint64_t device = place / kFunctionsPerDevice;
-    const std::uint64_t function = place % kFunctionsPerDevice;
-    if (bus != 0 || function != 0 || device >= to_device.size()) {
-      return std::nullopt;
-    }
-    return device;
+    return {
+        .requester_id = static_cast<std::uint16_t>(place),
+        .bus = place >> 8U,
+        .device = (place / kFunctionsPerDevice) % kMostDevices,
+        .function = place % kFunctionsPerDevice,
+    };
   }
 
-  // Who the device on a link is: bus 0, that device, function 0, packed as
-  // a requester ID is.
-  static std::uint16_t RequesterIdOfDevice(std::size_t device) {
-    return static_cast<std::uint16_t>(device * kFunctionsPerDevice);
+  // Where a configuration access goes: nowhere, to a root port's own
+  // registers, or down a link to the function with that requester ID.
+  struct Nobody {};
+  struct ToARootPort {
+    std::size_t port = 0;
+  };
+  struct DownALink {
+    std::size_t link = 0;
+    std::uint16_t requester_id = 0;
+  };
+  using ConfigurationDestination = std::variant<Nobody, ToARootPort, DownALink>;
+
+  // Only function 0 of a device is ever there, since each device is one
+  // function. On the flat bus, the devices are on bus 0, a link each. With
+  // root ports, the ports are on bus 0, and the one device on a port's link
+  // is device 0 of the bus beneath it, which the host numbered.
+  ConfigurationDestination RouteConfiguration(
+      const tlm::tlm_generic_payload& transaction) const {
+    const Function to = FunctionAt(transaction);
+    if (to.function != 0) return Nobody{};
+    if (IsFlat()) {
+      if (to.bus != 0 || to.device >= to_device.size()) return Nobody{};
+      return DownALink{.link = to.device, .requester_id = to.requester_id};
+    }
+    if (to.bus == 0) {
+      if (to.device >= root_ports_.size()) return Nobody{};
+      return ToARootPort{.port = to.device};
+    }
+    if (to.device != 0) return Nobody{};
+    for (std::size_t port = 0; port < root_ports_.size(); ++port) {
+      if (root_ports_[port].SecondaryBus() == to.bus) {
+        return DownALink{.link = port, .requester_id = to.requester_id};
+      }
+    }
+    return Nobody{};
   }
+
+  // Whether the devices are all on bus 0, with no root ports.
+  bool IsFlat() const { return root_ports_.empty(); }
 
   static std::uint64_t OffsetOf(const tlm::tlm_generic_payload& transaction) {
     return transaction.get_address() % kFunctionConfigurationSize;
   }
 
-  // Nobody is there. A real bus answers a read of an empty slot with all
-  // ones and lets a write fall on the floor, and that is how a host finds
-  // out which slots are taken.
-  static void AnswerForAnEmptySlot(tlm::tlm_generic_payload& transaction) {
-    if (transaction.is_read()) {
-      std::fill_n(transaction.get_data_ptr(), transaction.get_data_length(),
-                  0xFF);
-    }
-    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
-  }
-
-  // Which root port a configuration access is for, if it is for one:
-  // function 0 of a device on bus 0 that is a root port.
-  std::optional<std::size_t> RootPortAt(
-      const tlm::tlm_generic_payload& transaction) const {
-    const std::uint64_t place =
-        transaction.get_address() / kFunctionConfigurationSize;
-    const std::uint64_t bus = place >> 8U;
-    const std::uint64_t device = place / kFunctionsPerDevice;
-    const std::uint64_t function = place % kFunctionsPerDevice;
-    if (bus != 0 || function != 0 || device >= root_ports_.size()) {
-      return std::nullopt;
-    }
-    return device;
-  }
-
-  // A root port's registers are the root complex's own, so an access to
-  // them goes down no link.
-  void ConfigureRootPort(PcieRootPortRegisters& port,
-                         tlm::tlm_generic_payload& transaction) {
+  // Answers a configuration access that goes down no link: a root port's
+  // registers are the root complex's own, and an empty slot is nobody's. A
+  // real bus answers a read of an empty slot with all ones and lets a
+  // write fall on the floor, and that is how a host finds out which slots
+  // are taken.
+  void AnswerHere(const ConfigurationDestination& destination,
+                  tlm::tlm_generic_payload& transaction) {
     const std::span data{transaction.get_data_ptr(),
                          transaction.get_data_length()};
-    if (transaction.is_read()) {
-      port.ReadConfiguration(OffsetOf(transaction), data);
-    } else {
-      port.WriteConfiguration(OffsetOf(transaction), data);
+    if (const auto* port = std::get_if<ToARootPort>(&destination)) {
+      if (transaction.is_read()) {
+        root_ports_[port->port].ReadConfiguration(OffsetOf(transaction), data);
+      } else {
+        root_ports_[port->port].WriteConfiguration(OffsetOf(transaction), data);
+      }
+    } else if (transaction.is_read()) {
+      std::ranges::fill(data, std::uint8_t{0xFF});
     }
     transaction.set_response_status(tlm::TLM_OK_RESPONSE);
   }
 
   void Configure(tlm::tlm_generic_payload& transaction,
                  sc_core::sc_time& delay) {
-    if (const std::optional<std::size_t> port = RootPortAt(transaction)) {
-      ConfigureRootPort(root_ports_[*port], transaction);
+    const ConfigurationDestination destination =
+        RouteConfiguration(transaction);
+    if (const auto* down = std::get_if<DownALink>(&destination)) {
+      AsConfigurationAccess access{transaction, OffsetOf(transaction),
+                                   down->requester_id};
+      to_device[down->link]->b_transport(transaction, delay);
       return;
     }
-    const std::optional<std::size_t> link = LinkTo(transaction);
-    if (!link) {
-      AnswerForAnEmptySlot(transaction);
-      return;
-    }
-    AsConfigurationAccess access{transaction, OffsetOf(transaction),
-                                 RequesterIdOfDevice(*link)};
-    to_device[*link]->b_transport(transaction, delay);
+    AnswerHere(destination, transaction);
   }
 
   // Debug transport: the same, in no simulated time and with no side
   // effects, the way a debugger looks. Returns the bytes transferred.
   unsigned ConfigureDebug(tlm::tlm_generic_payload& transaction) {
-    if (const std::optional<std::size_t> port = RootPortAt(transaction)) {
-      ConfigureRootPort(root_ports_[*port], transaction);
-      return transaction.get_data_length();
+    const ConfigurationDestination destination =
+        RouteConfiguration(transaction);
+    if (const auto* down = std::get_if<DownALink>(&destination)) {
+      AsConfigurationAccess access{transaction, OffsetOf(transaction),
+                                   down->requester_id};
+      return to_device[down->link]->transport_dbg(transaction);
     }
-    const std::optional<std::size_t> link = LinkTo(transaction);
-    if (!link) {
-      AnswerForAnEmptySlot(transaction);
-      return transaction.get_data_length();
-    }
-    AsConfigurationAccess access{transaction, OffsetOf(transaction),
-                                 RequesterIdOfDevice(*link)};
-    return to_device[*link]->transport_dbg(transaction);
+    AnswerHere(destination, transaction);
+    return transaction.get_data_length();
   }
 
   // 🎓 The root complex does not keep track of where the host put each
@@ -202,7 +218,7 @@ class PcieRootComplex : public sc_core::sc_module {
   // costs nothing in one kernel and
   // would cost a crossing each with a device in another process. A real
   // server routes by address instead, with a root port in front of each
-  // device, which this leaves out.
+  // device, and with root ports this does not yet.
   void AccessMemory(tlm::tlm_generic_payload& transaction,
                     sc_core::sc_time& delay) {
     // The device compares addresses on the host's bus, and the bus handed
