@@ -186,9 +186,11 @@ Whatever the device sends up, DMA and interrupt messages alike, carries a second
 
 `PcieRootComplex` (`src/socpuppet/models/pcie_root_complex.h`) has two target sockets the host's bus maps as windows:
 
-- **`ecam`**, the configuration window. 🎓 ECAM, the enhanced configuration access mechanism, gives every function a bus could hold 4 KiB, laid out by bus, device and function number. The root complex divides the address by 4 KiB: function 0 gets its access, marked as configuration with the remainder as the offset; any other slot reads all ones with no error, which is how a host learns what it has.
+- **`ecam`**, the configuration window. 🎓 ECAM, the enhanced configuration access mechanism, gives every function a bus could hold 4 KiB, laid out by bus, device and function number. The root complex divides the address by 4 KiB: function 0 of a device on bus 0 that has a link gets its access, down that link, marked as configuration with the remainder as the offset; any other slot reads all ones with no error, which is how a host learns what it has.
 - **`mmio`**, the memory window. A bus hands a target offsets into its window, and the device compares host-bus addresses, so the root complex adds the window's base back. 💡 It learns that base from where `mmio` is mapped when the platform is built.
 - **`from_device`**, the link up, goes out of **`dma`** onto the host's bus untouched: DMA and interrupt messages are just accesses at host addresses.
+
+A root complex has a link for each device on its bus, `sp.PcieRootComplex(devices=2)` two: device 0 on `to_device` and `from_device`, device 1 on `to_device1` and `from_device1`. A memory access is offered down each link in turn and the device whose BAR it falls in claims it, as devices on a shared PCI bus do; the others answer with an address error and nothing else. [The root complex's page](models/pcie-root-complex.md#more-than-one-device) has the rest.
 
 ### The endpoint: whose address is this?
 
@@ -465,7 +467,7 @@ uv run tools/pciem_guest.py -- env SOCPUPPET_REQUIRE_PCIEM=1 .venv/bin/python -m
 ## What it leaves out
 
 - **The link itself**: no packets, lanes, training, flow control or errors ([pcie-root-complex.md](models/pcie-root-complex.md#what-it-leaves-out)).
-- **A tree**: one device, function 0 of device 0 on bus 0; no bridges or switches.
+- **A tree**: up to 32 devices on bus 0, each function 0 of its device; no root ports, bridges or switches, and no bus beyond the first ([pcie-root-complex.md](models/pcie-root-complex.md#what-it-leaves-out)).
 - **More than one BAR**, I/O ports, an expansion ROM, or a capability other than MSI-X ([pcie-endpoint.md](models/pcie-endpoint.md#what-it-leaves-out)).
 - **Interrupts other than MSI-X**: no interrupt pin, no plain MSI.
 - **Confinement, unless asked**: every access up the link says which device sent it, and nothing checks it but an [IOMMU](models/iommu.md) in the way, which the host has with `host(iommu=True)`.

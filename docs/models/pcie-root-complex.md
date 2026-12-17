@@ -1,10 +1,10 @@
 # PCIe root complex
 
-`sp.PcieRootComplex()` · C++ `socpuppet::PcieRootComplex` · registry name `pcie_root_complex`
+`sp.PcieRootComplex(devices=1)` · C++ `socpuppet::PcieRootComplex` · registry name `pcie_root_complex`
 
 ## What it stands for
 
-The host's end of PCI Express. 🎓 PCIe is how a computer talks to its plug-in devices: graphics cards, network cards, and NVMe drives. A device is not at a fixed address. The host finds it, asks what it is, and gives its registers a place in memory. The root complex is the piece of the host that makes this possible: a bridge between the host's ordinary memory-mapped bus and the PCIe link to the device. [pcie.md](../pcie.md) has the whole path, from here to the function and back.
+The host's end of PCI Express. 🎓 PCIe is how a computer talks to its plug-in devices: graphics cards, network cards, and NVMe drives. A device is not at a fixed address. The host finds it, asks what it is, and gives its registers a place in memory. The root complex is the piece of the host that makes this possible: a bridge between the host's ordinary memory-mapped bus and the PCIe links to its devices. [pcie.md](../pcie.md) has the whole path, from here to the function and back.
 
 ## What it does
 
@@ -18,19 +18,35 @@ platform.connect(endpoint.to_host, rc.from_device)   # the link, up
 ```
 
 ```text
- host bus                                   the link
+ host bus                                   the links
  ecam ─────▶ configuration accesses ─┐
- mmio ─────▶ memory accesses ────────┴───▶ to_device
- dma  ◀───── the device's own accesses ◀── from_device
+ mmio ─────▶ memory accesses ────────┴───▶ to_device, to_device1, ...
+ dma  ◀───── the devices' own accesses ◀── from_device, from_device1, ...
 ```
 
 The host sees two windows in its address map.
 
 - **The configuration window, `ecam`.** Every function a bus could hold gets 4 KiB of it, laid out by bus, device and function number. 🎓 This layout is called ECAM, the enhanced configuration access mechanism. Reading the first register of each slot is how a host finds out what it has: an empty slot reads as all ones, with no error.
-- **The memory window, `mmio`.** The host places the device's registers somewhere inside it, by writing an address to the device's base address register. An access to the window goes down the link, and the device answers it if the address is one it was given.
-- **What comes up the link** goes out of `dma` onto the host's bus, untouched: the device's DMA into host memory (direct memory access: its own reads and writes of the host's memory), and its interrupts, which on PCIe are small writes too. What takes those is the [IMSIC](imsic.md) on a host that runs firmware, and the [MSI receiver](msi-receiver.md) on a scripted one.
+- **The memory window, `mmio`.** The host places each device's registers somewhere inside it, by writing an address to the device's base address register (BAR). An access to the window goes down a link, and the device answers it if the address is one it was given.
+- **What comes up a link** goes out of `dma` onto the host's bus, untouched: a device's DMA into host memory (direct memory access: its own reads and writes of the host's memory), and its interrupts, which on PCIe are small writes too. What takes those is the [IMSIC](imsic.md) on a host that runs firmware, and the [MSI receiver](msi-receiver.md) on a scripted one.
 
 💡 The root complex has to know where the host sees the memory window, because a bus hands a target offsets into its window and the device compares addresses on the host's bus. It works that out from where `mmio` is mapped, through routers and links, so there is nothing to tell it. A description that leaves `mmio` unmapped is refused when it is built, before the simulation exists.
+
+### More than one device
+
+`devices` is how many devices are on the root complex's bus, 1 to 32, each on a link of its own and each function 0 of its device: device 0, the one there always is, on `to_device` and `from_device`, as before there could be more, and each after it on ports with its number.
+
+```python
+rc = io.add("rc", sp.PcieRootComplex(devices=2))
+add_behavioral_drive(platform, rc, blocks=2048, group=platform.group("ssd"))             # device 0
+add_behavioral_drive(platform, rc, blocks=2048, group=platform.group("ssd1"), device=1)  # device 1: to_device1, from_device1
+```
+
+`sp.PcieRootComplex.link_ports(device)` names a device's two ports, and `socpuppet.boards.drive.connect_the_link` connects an endpoint to them.
+
+- **Configuration** goes down the link of the device it is addressed to, marked with that device's requester ID: bus 0, its device number, function 0. The endpoint learns who it is from that, as a real function learns its bus and device numbers from the configuration writes it is sent. Function 1 to 7 of a device, a device past the last link, and any bus but the first are empty slots.
+- **A memory access** is offered down each link in turn, and the device whose BAR it falls in claims it. 🎓 This is how devices on a shared PCI bus decide whose an access is: each decodes the address against its own BARs, and the root complex keeps no copy of them. A device an access is not for answers with an address error, in no time, and does nothing else, and the next device is offered the access as the host sent it; if every device refuses, the host gets the address error.
+- **What comes up** any link goes out of `dma` alike, and the requester ID the endpoint marked it with says which device sent it: device 1's DMA arrives as `0x0008`.
 
 ## In a devicetree
 
@@ -55,7 +71,9 @@ In Linux's dialect the compatible is `pci-host-ecam-generic`, Linux's driver for
 ## What it leaves out
 
 - **The link itself.** No packets, lanes, training, flow control or errors. The link is a pair of ordinary TLM sockets (🎓 TLM, transaction-level modeling, is how blocks here talk: a whole read or write handed over as one function call), and a transaction on it is marked only with whether it is a configuration access and for which function, and, on its way up, with which function sent it (its requester ID).
-- **A tree.** One device sits on the link, and it is function 0 of device 0 on bus 0. There are no root ports, bridges or switches, and no bus beyond the first.
+- **A tree.** The devices sit on bus 0, each function 0 of its device. There are no root ports, bridges or switches, and no bus beyond the first. 🎓 A server puts each device behind a root port of its own, a bridge with its own bus, whose registers tell the root complex which addresses are whose, so it routes an access instead of offering it round. Offering it round has two costs:
+  - ⚠️ **One device's fault can hide another.** Any answer but an address error claims the access, even another error: if device 0 answers an access in device 1's BAR with an error of its own, the host gets that error and device 1 never sees the access.
+  - ⚠️ **Each refusal is a round trip.** It costs nothing in one SystemC kernel, and would cost a crossing for each device that refuses it once a device is in another process.
 - **Checking who sent it.** What comes up the link names its sender, and the root complex passes it up untouched; confining a device to its own memory is the [IOMMU](iommu.md)'s job, behind `dma`.
 - **Translation.** An address means the same on the link as on the host's bus.
 - **Legacy.** No I/O ports and no interrupt pins.
