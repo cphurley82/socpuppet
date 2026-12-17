@@ -41,7 +41,9 @@ board.platform.load_elf("build/zephyr/zephyr.elf")
 
 The host's CPU sees the same address map as with one drive, and the same devicetree but behind an IOMMU, where Zephyr's names each drive's requester ID (`iommus = <&io_iommu 0x0>, <&io_iommu 0x8>;`). 🎓 A device on a PCIe bus is found by scanning, so the devicetree describes the root complex, not what is behind it, and each drive's registers go wherever the host's PCIe code places them in the memory window.
 
-🚧 Not with Zephyr yet: the shield `socpuppet_host_drive` has one drive's node and sets aside two identities, and the module's root complex driver gives every device the same ones.
+🐧 Linux's own drivers take both as they are: `pci-host-ecam-generic` finds them at `0000:00:00.0` and `0000:00:01.0`, places each one's registers and routes each one's MSI-X messages to the IMSIC, and `nvme` makes them `nvme0n1` and `nvme1n1`, each with queues and interrupts of its own (`tests/python/test_linux_nvme.py`). Each 🎭 stand-in drive says its device number as its serial number, since Linux refuses a second drive whose serial number it has seen.
+
+🚧 Not with Zephyr yet: the shield `socpuppet_host_drive` has one drive's node and sets aside two identities, and the module's root complex driver gives every device the same ones. Nor with two SSDs under Linux: the SSD's firmware says no serial number, so Linux refuses the second.
 
 ### Behind an IOMMU
 

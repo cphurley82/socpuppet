@@ -152,7 +152,7 @@ flowchart LR
 |---|---|---|---|
 | 🎭 A Python script in the CPU's place | the script: `sp.PcieHost` finds and places the drive, `sp.NvmeHost` drives it | 🎭 [an MSI receiver](models/msi-receiver.md), one register | `examples/nvme_hello.py`, `tests/python/test_nvme_over_pcie.py` |
 | The host CPU, Zephyr | Zephyr's own PCIe and NVMe drivers, with socpuppet's root complex driver | the [IMSIC](models/imsic.md), the interrupt controller RISC-V servers use | `examples/host_and_ssd_hello.py`, [boards.md](boards.md#with-a-drive) |
-| The host CPU, 🐧 Linux | a stock kernel: `pci-host-ecam-generic` finds the root complex, `nvme` the drive | the IMSIC, by `msi-parent` in the devicetree, the description of the hardware the kernel is given | `tests/python/test_linux_nvme.py`, [linux.md](linux.md#its-root-on-the-drive) |
+| The host CPU, 🐧 Linux | a stock kernel: `pci-host-ecam-generic` finds the root complex, `nvme` the drive, or two | the IMSIC, by `msi-parent` in the devicetree, the description of the hardware the kernel is given | `tests/python/test_linux_nvme.py`, [linux.md](linux.md#its-root-on-the-drive) |
 
 **Through pciem**, the host is the Linux you are running on. [pciem](https://github.com/cakehonolulu/pciem) is a kernel module that lets a program be a PCIe device on the machine's own bus: its kernel side plays configuration space, the BARs and the MSI-X table, and hands the program the rest. [`sp.PciemHost`](models/pciem-host.md) is the program's side, inside the SystemC kernel, with the function's three ports on its other face. Root complex, link and host CPU are gone, because this machine's are the real ones; the endpoint is in two halves, its registers in pciem and its three ports in `PciemHost`. The function cannot tell: `PcieEndpoint` and `PciemHost` are both a `PcieFunctionFront` in Python, with the same five parameters, and `connect_the_function` in `python/socpuppet/boards/drive.py` wires either to the function port for port.
 
@@ -439,7 +439,7 @@ The two consoles print as one story, in simulated milliseconds. Leave `drive=` o
 **3. Linux finds it.** A stock kernel on OpenSBI (the firmware a RISC-V operating system boots through): `pci-host-ecam-generic` reads the root complex's devicetree node, enumerates, places the BAR and routes MSI-X to the IMSIC, and `nvme` loads from the initramfs and finds the drive. Nothing of socpuppet's runs on the host.
 
 ```sh
-uv run pytest tests/python/test_linux_nvme.py -rs                  # the stand-in drive, three tests, about four minutes
+uv run pytest tests/python/test_linux_nvme.py -rs                  # the stand-in drive, then two, six tests, two boots of minutes each
 PYTHONPATH=python uv run python -m socpuppet linux --root drive    # the SSD as Linux's root filesystem, a shell at the end
 ```
 
