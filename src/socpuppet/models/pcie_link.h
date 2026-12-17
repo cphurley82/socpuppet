@@ -26,6 +26,14 @@ namespace socpuppet {
 //
 // A packet a function sends up the link also says who sent it, and that
 // rides along too, as PcieRequesterId below.
+//
+// A memory access that is not for the device at the far end of a link,
+// because it falls outside all of the device's BARs, is answered with
+// TLM_ADDRESS_ERROR_RESPONSE, takes no time, and has no other effect. A
+// root complex with several links relies on that to offer an access down
+// each in turn. Any other answer claims the access, an error included: a
+// device that answers an access that is not its own with some other error
+// keeps it from the devices after it.
 struct PcieConfigurationAccess : tlm::tlm_extension<PcieConfigurationAccess> {
   explicit PcieConfigurationAccess(std::uint16_t function) : to(function) {}
   tlm::tlm_extension_base* clone() const override {
