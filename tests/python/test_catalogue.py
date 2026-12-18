@@ -98,6 +98,8 @@ EXAMPLES = [
     sp.Rtc(),
     router_with_one_output(),
     router_with_two_inputs(),
+    sp.ScaleUpPort(),
+    sp.ScaleUpSwitch(port_count=3),
     sp.ScriptedBusMaster(),
     sp.SpiFlash(size=0x1000),
     sp.SystemController(die=1, boot_address=0x1020_0000),
@@ -228,6 +230,13 @@ class TestAClockGivenATime:
     def test_before_1970_is_refused(self):
         with pytest.raises(ValueError, match="1970"):
             sp.Rtc(time=-1)
+
+
+class TestAScaleUpSwitchOfMorePortsThanItsRegistersHoldOrNone:
+    @pytest.mark.parametrize("ports", [0, 9])
+    def test_is_refused_and_the_error_says_how_many_it_can_have(self, ports):
+        with pytest.raises(ValueError, match=r"room for 1 to 8"):
+            sp.ScaleUpSwitch(port_count=ports)
 
 
 class TestASpiFlashOfASizeTheChipCannotBe:

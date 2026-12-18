@@ -1,0 +1,59 @@
+# Scale-up link
+
+The link that joins accelerator cards to each other, so that one card's tensor engine reads, writes and atomically updates another card's memory: each card's [scale-up port](scale-up-port.md), 🎭 the [switch](scale-up-switch.md) they meet at, and what crosses between them.
+
+## What it stands for
+
+🎓 One server of an AI rack, a blade, has several accelerators, and a model too big for one is split across them. They then have to share their work fast, faster than through the host: a scale-up link lets each accelerator reach the others' memory directly, through switches, by an ID each has. NVIDIA's NVLink is one, and UALink (Ultra Accelerator Link) the open standard. This link is of UALink's kind, written from the consortium's public white paper and overview alone: accelerators known by a 10-bit accelerator ID, a switch that routes by it, and reads, writes and atomics. ⚠️ No specification text, no packet format and no claim of compliance: it is "the scale-up link", its "port" and its "switch".
+
+```text
+  card A                                  card B
+  engine ─▶ port ═══╗                ╔═══ port ─▶ memory, inside the window B opened
+                    ╠══ 🎭 switch ═══╣
+  card C ─▶ port ═══╝   ID ─▶ port   ╚═══ port ...
+                          ▲
+  the host ─ PCIe ─▶ the switch's management function
+```
+
+## How a fabric comes up
+
+The roles are UALink's public names, played as NVIDIA's Fabric Manager plays them (`docs/history/blade-software-spike.md` has the comparison):
+
+1. Each card's firmware brings its link up as it starts, telling the far end its serial number, and reads which of the switch's ports it is on.
+2. The host's **fabric manager** finds the cards and the switch's management function on PCIe, waits for every link, matches each card to its port by its serial number, gives each card an accelerator ID (a request on the card's rings, which its firmware writes to its port), writes the switch's routes, and marks the fabric ready.
+3. A program that uses the link may run only once the fabric is ready: the host's runtime refuses it until then, as CUDA does until NVIDIA's Fabric Manager has finished.
+
+## What crosses it
+
+An access is one TLM transaction, and what it carries beyond address and bytes are TLM extensions (`src/socpuppet/models/scale_up_link.h`):
+
+| Extension | What it says |
+|---|---|
+| `ScaleUpRoute` | Which accelerator ID it is from, and which it is for. The engine says the second, the sending port the first. |
+| `ScaleUpAtomic` | That it is an atomic, done at the far end in one go: add to a 32-bit word, or compare and swap it. It is a read of the word, and its answer is the word's old value. |
+| `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, and a switch taking it down. |
+
+`ScaleUpLinkExtensions()` lists them for a [process bridge](process-bridge.md), so that a bridge can stand where a link is when a card is a process of its own.
+
+### How an access is refused
+
+A refusal crosses as a TLM response status of its own, since that is all a process bridge carries back:
+
+| Refused because | Status | Where |
+|---|---|---|
+| It reaches outside the peer's window, or the window is closed | address error | the peer's port |
+| No route leads to its ID, or the sending card has no ID yet | command error | the switch, or the sending port |
+| A link on its way is down | generic error | the sending port, or the switch |
+
+The tensor engine says which one stopped a step (its `FAULT` register), and the card's firmware answers the host with a status of its own for each, with the step in `DETAIL`.
+
+## What it leaves out
+
+- **The physical and data-link layers.** No lanes, no flits, no credits, no retry, and no time: an access arrives or is refused, at once.
+- **Partitions and virtual pods.** Every card with a route reaches every other.
+- **More than one switch, and a switch's own processor.**
+- **Recovery.** A link taken down is seen by the card's firmware and by the host, and stays down: retraining it in the middle of a job is milestone M46's.
+
+## Under the hood
+
+- `tests/cpp/contracts/scale_up_link_contract.h` is the link's contract: what a port relies on of the switch and its peers. It runs twice, with the ports wired straight to the switch and with one of them across a process bridge.

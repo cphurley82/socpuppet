@@ -46,6 +46,8 @@
 #endif
 #include "socpuppet/models/rom.h"
 #include "socpuppet/models/rtc.h"
+#include "socpuppet/models/scale_up_port.h"
+#include "socpuppet/models/scale_up_switch.h"
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
 #include "socpuppet/models/system_controller.h"
@@ -246,6 +248,38 @@ Registry BuiltinComponents() {
         WireSourcePort("irq", module->irq,
                        /*required=*/false),
     };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("scale_up_port", [](const char* name, Parameters& parameters) {
+    auto module = std::make_unique<ScaleUpPort>(
+        name, Nanoseconds(parameters.Optional("training_ns", 1'000)));
+    std::vector<Port> ports{
+        TargetPort("cpu", module->cpu),
+        // A card's engine may never reach a peer.
+        TargetPort("engine", module->engine, /*required=*/false),
+        // With no switch at the far end, training finds nobody there.
+        InitiatorPort("link", module->link, /*required=*/false),
+        TargetPort("from_link", module->from_link, /*required=*/false),
+        InitiatorPort("local", module->local),
+        // Firmware may poll the status and leave the line alone.
+        WireSourcePort("irq", module->irq, /*required=*/false),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("scale_up_switch", [](const char* name, Parameters& parameters) {
+    auto module = std::make_unique<ScaleUpSwitch>(
+        name, static_cast<std::uint32_t>(parameters.Required(
+                  "port_count",
+                  {.least = 1, .most = ScaleUpSwitchLogic::kMostPorts})));
+    std::vector<Port> ports{TargetPort("host", module->host)};
+    // A port with nothing at its far end may be left unconnected.
+    for (std::size_t port = 0; port < module->from_port.size(); ++port) {
+      const std::string number = std::to_string(port);
+      ports.push_back(TargetPort("from_port" + number, module->from_port[port],
+                                 /*required=*/false));
+      ports.push_back(InitiatorPort("to_port" + number, module->to_port[port],
+                                    /*required=*/false));
+    }
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   registry.Add("flash_controller", [](const char* name, Parameters&) {
