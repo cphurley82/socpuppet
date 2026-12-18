@@ -118,15 +118,29 @@ tlm::tlm_response_status CrossUntilACrossingFails(BusDriver& side) {
 
 // ⚠️ A far side may end mid-run, its process gone and its socket closed:
 // a crossing to it fails rather than waiting for ever, and the run ends
-// with an error that names the bridge.
+// with an error that names the bridge. b leaves once a's first crossing has
+// written to its memory, and a crosses on without giving its kernel back,
+// so a crossing of a's is what finds b gone. 💡 Were b to leave at once, a
+// busy machine could have it gone before a's run began, and a's run, not a
+// crossing, would find it so: the same error, and no crossing to fail.
 TEST(OverALocalSocket,
      ACrossingToAFarSideThatHasGoneFailsAndTheRunSaysWhichBridge) {
+  constexpr std::uint64_t kLeaveAt = 0x30;
+  constexpr std::uint32_t kLeave = 0x1EA7'E5;
   tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
 
   const std::string error = ErrorEndingTheRun([&] {
-    RunTheScene<ProcessEach>(
-        {[&](BusDriver& a) { status = CrossUntilACrossingFails(a); },
-         [](BusDriver& /*b*/) { std::_Exit(0); }});
+    RunTheScene<ProcessEach>({[&](BusDriver& a) {
+                                a.Write32(kNextSide + kLeaveAt, kLeave);
+                                status = CrossUntilACrossingFails(a);
+                              },
+                              [&](BusDriver& b) {
+                                while (b.Read32(kLeaveAt) != kLeave) {
+                                  b.WaitFor(
+                                      sc_core::sc_time(1, sc_core::SC_NS));
+                                }
+                                std::_Exit(0);
+                              }});
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
