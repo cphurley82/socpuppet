@@ -12,7 +12,9 @@ import pytest
 
 import socpuppet as sp
 from boards_of_several_socs import (
+    SWITCH_PORT,
     WRITTEN,
+    a_scale_up_port_and_a_switch,
     a_script_a_relay_and_a_ram,
     a_script_and_a_ram,
 )
@@ -92,6 +94,21 @@ class TestAScriptWritingToARamTwoLinksAway:
         run = run_until_the_script_has_spoken(a_script_a_relay_and_a_ram, cores)
 
         assert the_script_said(run.transcript) == [f"read {WRITTEN:#x}"]
+
+
+@pytest.mark.platform
+class TestACardsScaleUpPortWithTheSwitchOnAnotherSoc:
+    # 🎓 Training is a message of the link's own, an extension of the
+    # access: a bridge that did not carry it would leave the link down.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_trains_the_link_and_finds_its_port_whatever_the_budget(
+        self, cores
+    ):
+        run = run_until_the_script_has_spoken(
+            a_scale_up_port_and_a_switch, cores
+        )
+
+        assert the_script_said(run.transcript) == [f"up on port {SWITCH_PORT}"]
 
 
 def run_the_script_and_the_ram(cores, tmp_path, **arguments):

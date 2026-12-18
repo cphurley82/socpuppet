@@ -121,6 +121,21 @@ constexpr Within kAtLeastOne{.least = 1};
 // the other counts have.
 constexpr Within kProcessBridgeWires{.most = 64};
 
+// The links whose extensions a process bridge's end may carry, by the
+// number its `extensions` parameter gives (sp.ProcessBridgeEnd has their
+// names): none, a PCIe link's, or a scale-up link's.
+constexpr std::uint64_t kLinksWithExtensions = 3;
+ProcessBridgeExtensions ExtensionsOfLink(std::uint64_t link) {
+  switch (link) {
+    case 1:
+      return PcieLinkExtensions();
+    case 2:
+      return ScaleUpLinkExtensions();
+    default:
+      return {};
+  }
+}
+
 // A MAC address, as a 48-bit number with its first byte highest.
 constexpr Within kMacAddresses{.most = (std::uint64_t{1} << 48U) - 1};
 
@@ -271,7 +286,9 @@ Registry BuiltinComponents() {
         name, static_cast<std::uint32_t>(parameters.Required(
                   "port_count",
                   {.least = 1, .most = ScaleUpSwitchLogic::kMostPorts})));
-    std::vector<Port> ports{TargetPort("host", module->host)};
+    // A switch nobody manages trains its links, and routes nothing.
+    std::vector<Port> ports{
+        TargetPort("host", module->host, /*required=*/false)};
     // A port with nothing at its far end may be left unconnected.
     for (std::size_t port = 0; port < module->from_port.size(); ++port) {
       const std::string number = std::to_string(port);
@@ -482,9 +499,10 @@ Registry BuiltinComponents() {
   });
   // 🧵 One end of a process bridge: its pipe is the connected local socket
   // numbered `socket`, which it takes and closes, or else the pipe handed
-  // over as `handed_pipe` (PipesHandedOverInThisProcess()); `pcie_extensions`
-  // is 1 if it carries a PCIe link's extensions; `wires` is how many wires
-  // it has each way. Its ends wait in ProcessBridgesOfThisProcess().
+  // over as `handed_pipe` (PipesHandedOverInThisProcess()); `extensions` is
+  // the link whose extensions it carries (ExtensionsOfLink); `wires` is how
+  // many wires it has each way. Its ends wait in
+  // ProcessBridgesOfThisProcess().
   registry.Add("process_bridge_end", [](const char* name,
                                         Parameters& parameters) {
     constexpr std::uint64_t kNone = std::numeric_limits<std::uint64_t>::max();
@@ -496,13 +514,13 @@ Registry BuiltinComponents() {
             ? std::make_unique<SocketPipe>(
                   static_cast<int>(parameters.Required("socket", kNumbers)))
             : PipesHandedOverInThisProcess().Take(static_cast<int>(handed));
-    const bool pcie =
-        parameters.Optional("pcie_extensions", 0, {.most = 1}) == 1;
+    const std::uint64_t link = parameters.Optional(
+        "extensions", 0, {.most = kLinksWithExtensions - 1});
     const std::uint64_t wires =
         parameters.Optional("wires", 0, kProcessBridgeWires);
     auto module = std::make_unique<ProcessBridgeEnd>(
         name, std::move(pipe), ProcessBridgesOfThisProcess(),
-        pcie ? PcieLinkExtensions() : ProcessBridgeExtensions{}, wires);
+        ExtensionsOfLink(link), wires);
     std::vector<Port> ports{
         TargetPort("target", module->target, /*required=*/false),
         InitiatorPort("initiator", module->initiator, /*required=*/false),

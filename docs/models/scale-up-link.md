@@ -33,7 +33,7 @@ An access is one TLM transaction, and what it carries beyond address and bytes a
 | `ScaleUpAtomic` | That it is an atomic, done at the far end in one go: add to a 32-bit word, or compare and swap it. It is a read of the word, and its answer is the word's old value. |
 | `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, and a switch taking it down. |
 
-`ScaleUpLinkExtensions()` lists them for a [process bridge](process-bridge.md), so that a bridge can stand where a link is when a card is a process of its own.
+`ScaleUpLinkExtensions()` lists them for a [process bridge](process-bridge.md), so that a bridge can stand where a link is when a card is a process of its own. 🧵 On a board of several SoCs ([placement.md](../placement.md)) a card's link is `board.link(name, card, fabric, to_b=..., to_a=..., extensions="scale_up")`, its ports `sp.ScaleUpPort.link_ports()` and `sp.ScaleUpSwitch.link_ports(n)`.
 
 ### How an access is refused
 

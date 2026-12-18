@@ -20,14 +20,14 @@
 | Port | What it is |
 |---|---|
 | `from_port0`, `from_port1` ... | What comes from the port at the far end of each link. |
-| `to_port0`, `to_port1` ... | What goes to it. A port with nothing on it may be left unconnected. |
-| `host` | The management registers, which the host reaches through a PCIe function of the switch's own. |
+| `to_port0`, `to_port1` ... | What goes to it. A port with nothing on it may be left unconnected. `sp.ScaleUpSwitch.link_ports(n)` names port `n`'s two. |
+| `host` | The management registers, which the host reaches through a PCIe function of the switch's own. A switch nobody manages may leave it unconnected: its links train all the same, and it routes nothing. |
 
 | Parameter | What it is |
 |---|---|
 | `port_count` | How many ports it has, 1 to 8. |
 
-An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged. It is refused, and nothing is sent, if its own port's link is down, if the ID has no route, or if the route's port's link is down. A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was. Holding a port that is up down takes its link down, and the far end is told.
+An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged. It is refused, and nothing is sent, if the ID has no route or the route's port's link is down. (A card's own port refuses to send while its link is down.) A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was. Holding a port that is up down takes its link down, and the far end is told.
 
 ### The management function
 
