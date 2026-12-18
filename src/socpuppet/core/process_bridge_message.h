@@ -24,6 +24,9 @@ struct ProcessBridgeMessage {
     kReply,
     // The far end will make no more requests: its own work is done.
     kGoodbye,
+    // One of the far end's wires has changed: `address` is which, and
+    // `data` its level, one byte, 1 or 0.
+    kWire,
   };
   enum class Command { kRead, kWrite };
 

@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <map>
 #include <optional>
@@ -25,6 +27,7 @@
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/models/process_bridge_extensions.h"
+#include "socpuppet/models/tie_low.h"
 #include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
@@ -54,9 +57,11 @@ class ProcessBridges {
   // Tells every far end that this process will make no more requests.
   void SayGoodbye();
 
-  // ⚠️ Throws std::runtime_error, naming the bridge, if a far end has gone
-  // mid-run: a crossing to it has failed, or would.
-  void ThrowIfAFarEndWentAway() const;
+  // ⚠️ Throws std::runtime_error, naming the bridge's end, if something
+  // went wrong with a far end: it went away mid-run, so a crossing to it
+  // has failed or would, or it set a wire this end does not have. Called
+  // between moments, never from inside a model's call.
+  void ThrowWhatWentWrong() const;
 
   // Whether every far end has said goodbye: none will make another
   // request.
@@ -89,20 +94,35 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   tlm_utils::simple_target_socket<ProcessBridgeEnd> target{"target"};
   // Transactions from the far process, made here.
   tlm_utils::simple_initiator_socket<ProcessBridgeEnd> initiator{"initiator"};
+  // One-bit wires, an interrupt line say: each one's level here is the far
+  // end's `wire_out` of the same number, and each of `wire_out` is the far
+  // end's `wire_in`.
+  sc_core::sc_vector<sc_core::sc_in<bool>> wire_in{"wire_in"};
+  sc_core::sc_vector<sc_core::sc_out<bool>> wire_out{"wire_out"};
 
   // `extensions` are what the link the bridge stands in for carries beyond
-  // its transactions' address and bytes, and are the same at both ends.
+  // its transactions' address and bytes, and `wires` how many wires it has
+  // each way: the same at both ends.
   ProcessBridgeEnd(const sc_core::sc_module_name& name, ProcessBridgePipe& pipe,
                    ProcessBridges& bridges,
-                   ProcessBridgeExtensions extensions = {})
+                   ProcessBridgeExtensions extensions = {},
+                   std::size_t wires = 0)
       : sc_module(name),
         pipe_(pipe),
         bridges_(bridges),
-        extensions_(std::move(extensions)) {
+        extensions_(std::move(extensions)),
+        sent_levels_(wires, false) {
     target.register_b_transport(this, &ProcessBridgeEnd::b_transport);
     target.register_transport_dbg(this, &ProcessBridgeEnd::transport_dbg);
+    wire_in.init(wires);
+    wire_out.init(wires);
     bridges_.Add(*this);
     SC_THREAD(AnswerWhenAsked);
+    if (wires > 0) {
+      SC_METHOD(SendWires);
+      for (sc_core::sc_in<bool>& wire : wire_in) sensitive << wire;
+      dont_initialize();
+    }
   }
 
   // Tells the far end that this process will make no more requests.
@@ -140,8 +160,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         replies_.emplace(message.id, std::move(message));
       } else if (message.kind == Message::Kind::kGoodbye) {
         far_end_said_goodbye_ = true;
+      } else if (message.kind == Message::Kind::kWire &&
+                 !IsAWireHere(message)) {
+        // Dropped: the run ends with the error, by name, between moments
+        // (ProcessBridges::ThrowWhatWentWrong).
       } else {
-        requests_.push_back(std::move(message));
+        to_do_.push_back(std::move(message));
         asked_.notify(sc_core::SC_ZERO_TIME);
       }
     }
@@ -149,17 +173,44 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   }
 
   // Answers the far end's requests that have come, in the calling process,
-  // or only debuggers' if `debuggers_only`. Whether it answered any.
+  // or only debuggers' if `debuggers_only`. Whether it answered any. ⚠️ The
+  // far end's wires are left to this end's own thread, the only writer of
+  // `wire_out`: a request answered here is made before the wires that came
+  // before it are set.
   bool AnswerWhatWasAsked(bool debuggers_only = false) {
     std::vector<Message> asked;
-    std::vector<Message> left;
-    for (Message& request : std::exchange(requests_, {})) {
-      const bool answer_now = !debuggers_only || request.debug;
-      (answer_now ? asked : left).push_back(std::move(request));
+    std::deque<Message> left;
+    for (Message& message : std::exchange(to_do_, {})) {
+      const bool answer_now = message.kind == Message::Kind::kRequest &&
+                              (!debuggers_only || message.debug);
+      if (answer_now) {
+        asked.push_back(std::move(message));
+      } else {
+        left.push_back(std::move(message));
+      }
     }
-    requests_ = std::move(left);
+    to_do_ = std::move(left);
     for (Message& request : asked) Answer(request);
     return !asked.empty();
+  }
+
+  // What went wrong with the far end, if anything: see
+  // ProcessBridges::ThrowWhatWentWrong.
+  std::optional<std::string> WhatWentWrong() const {
+    if (FarEndWentAwayMidRun()) {
+      return std::format(
+          "The far end of the process bridge `{}` went away mid-run, before "
+          "it said goodbye or with a crossing to it still to come: its "
+          "process ended, or closed its end of the pipe. What that process "
+          "wrote last says why.",
+          name());
+    }
+    return wrong_wire_;
+  }
+
+  // An unconnected wire input is tied low.
+  void before_end_of_elaboration() override {
+    TieLowIfUnconnected(wire_in, tied_low_);
   }
 
  private:
@@ -264,7 +315,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       }
       if (pipe_.FarEndHasGone()) {
         // Nothing more will come: the run ends with the error, by name
-        // (ProcessBridges::ThrowIfAFarEndWentAway).
+        // (ProcessBridges::ThrowWhatWentWrong).
         a_crossing_found_it_gone_ = true;
         return std::nullopt;
       }
@@ -297,11 +348,62 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     return std::nullopt;
   }
 
+  // 🎓 Does what the far end sent, in the order it came: makes its
+  // requests and sets its wires. The only process that drives `wire_out`,
+  // as a SystemC signal takes one writer. A wire it sets is seen a delta
+  // cycle later, so it waits that delta after each: a request that came
+  // after a wire sees it, and a wire's rise and fall that came together are
+  // each seen, as an edge-triggered interrupt needs.
   void AnswerWhenAsked() {
     for (;;) {
-      wait(asked_);
-      AnswerWhatWasAsked();
+      // On what is to do, not on the event alone: what came while this
+      // waited a delta is still to do.
+      while (to_do_.empty()) wait(asked_);
+      Message message = std::move(to_do_.front());
+      to_do_.pop_front();
+      if (message.kind == Message::Kind::kWire) {
+        wire_out[message.address].write(message.data[0] != 0);
+        wait(sc_core::SC_ZERO_TIME);
+      } else {
+        Answer(message);
+      }
     }
+  }
+
+  // Sends the far end each wire whose level has changed since it was last
+  // sent.
+  void SendWires() {
+    for (std::size_t wire = 0; wire < wire_in.size(); ++wire) {
+      const bool level = wire_in[wire].read();
+      if (level == sent_levels_[wire]) continue;
+      sent_levels_[wire] = level;
+      pipe_.Send({.kind = Message::Kind::kWire,
+                  .address = wire,
+                  .data = {static_cast<std::uint8_t>(level ? 1 : 0)}});
+    }
+  }
+
+  // Whether `message` sets a wire this end has, to a level of one byte;
+  // if not, it is kept as what went wrong. ⚠️ The far end is another
+  // process: the two ends were built otherwise, or do not speak the same
+  // frame.
+  bool IsAWireHere(const Message& message) {
+    if (message.address >= wire_out.size()) {
+      wrong_wire_ = std::format(
+          "The far end of the process bridge `{}` set its wire {}, and this "
+          "end has {}: give both ends of a bridge as many wires.",
+          name(), message.address, wire_out.size());
+      return false;
+    }
+    if (message.data.size() != 1) {
+      wrong_wire_ = std::format(
+          "The far end of the process bridge `{}` set a wire to a level of {} "
+          "bytes, not one: the two ends are not speaking the same frame. "
+          "Build both from the same socpuppet.",
+          name(), message.data.size());
+      return false;
+    }
+    return true;
   }
 
   // Makes the far end's transaction here and sends its reply. A request for
@@ -359,11 +461,19 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
   ProcessBridgeExtensions extensions_;
+  // Each wire's level as last sent to the far end.
+  std::vector<bool> sent_levels_;
+  // What the far end sent to be done here, its requests and wires, in the
+  // order they came.
+  std::deque<Message> to_do_;
+  // Why the far end's wires were not set, if one was not.
+  std::optional<std::string> wrong_wire_;
+  // What an unconnected wire input reads.
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
   std::uint64_t last_id_ = 0;
   // Replies that have come, by the id of the request they answer.
   std::map<std::uint64_t, Message> replies_;
   // The far end's requests that have come and are not yet answered.
-  std::vector<Message> requests_;
   // Notified when a request comes.
   sc_core::sc_event asked_;
   bool far_end_said_goodbye_ = false;
@@ -386,14 +496,11 @@ inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
   return answered;
 }
 
-inline void ProcessBridges::ThrowIfAFarEndWentAway() const {
+inline void ProcessBridges::ThrowWhatWentWrong() const {
   for (const ProcessBridgeEnd* end : ends_) {
-    if (!end->FarEndWentAwayMidRun()) continue;
-    throw std::runtime_error(std::format(
-        "The far end of the process bridge `{}` went away mid-run, before it "
-        "said goodbye: its process ended, or closed its end of the pipe. "
-        "What that process wrote last says why.",
-        end->name()));
+    if (std::optional<std::string> wrong = end->WhatWentWrong()) {
+      throw std::runtime_error(*wrong);
+    }
   }
 }
 

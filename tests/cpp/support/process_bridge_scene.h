@@ -34,8 +34,16 @@
 // A side's bus driver runs the test's script for it, if it has one.
 //
 //   <side>.driver ─▶ <side>.bus ─┬─ kMemoryBase ─▶ <side>.memory
-//                                └─ kNextSide ──▶ the end towards the next
+//                                ├─ kNextSide ──▶ the end towards the next
+//                                ├─ kSpamEcho ──▶ <side>.spam_echo
+//                                ├─ kWireSetter ─▶ <side>.wire_setter
+//                                └─ kWireReader ─▶ <side>.wire_reader
 //   the end from every neighbour ─▶ <side>.bus
+//
+// And one wire across each bridge, towards the next side:
+//
+//   <side>.wire_setter ─▶ the end towards the next ═▶ the next side's end
+//                                         from this one ─▶ its wire_reader
 //
 // Two sides are joined by one bridge, each crossing to the other; three or
 // more are a ring, each crossing to the next. Where each side runs, and the
@@ -94,6 +102,60 @@ class SpamEcho : public sc_core::sc_module {
   }
 };
 
+// 🎭 A wire a script can raise: a write sets its line to the bit 0 of the
+// first byte written.
+class WireSetter : public sc_core::sc_module {
+ public:
+  tlm_utils::simple_target_socket<WireSetter> socket{"socket"};
+  sc_core::sc_out<bool> line{"line"};
+
+  explicit WireSetter(const sc_core::sc_module_name& name) : sc_module(name) {
+    socket.register_b_transport(this, &WireSetter::b_transport);
+  }
+
+ private:
+  void b_transport(tlm::tlm_generic_payload& transaction,
+                   sc_core::sc_time& /*delay*/) {
+    if (transaction.is_write()) {
+      line.write((transaction.get_data_ptr()[0] & 1U) != 0);
+    }
+    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+  }
+};
+
+// 🎭 And one it can look at: a read at kLevel gives its line's level, 1
+// or 0, and at kRises how many times it has risen.
+class WireReader : public sc_core::sc_module {
+ public:
+  static constexpr std::uint64_t kLevel = 0;
+  static constexpr std::uint64_t kRises = 4;
+
+  tlm_utils::simple_target_socket<WireReader> socket{"socket"};
+  sc_core::sc_in<bool> line{"line"};
+
+  explicit WireReader(const sc_core::sc_module_name& name) : sc_module(name) {
+    socket.register_b_transport(this, &WireReader::b_transport);
+    SC_METHOD(CountARise);
+    sensitive << line.pos();
+    dont_initialize();
+  }
+
+ private:
+  void CountARise() { ++rises_; }
+
+  void b_transport(tlm::tlm_generic_payload& transaction,
+                   sc_core::sc_time& /*delay*/) {
+    const std::uint32_t value =
+        transaction.get_address() == kRises ? rises_ : line.read();
+    socpuppet::StoreLittleEndian(
+        value,
+        std::span{transaction.get_data_ptr(), transaction.get_data_length()});
+    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+  }
+
+  std::uint32_t rises_ = 0;
+};
+
 // What a side's bus driver does, or kNoScript for a side without one.
 using Script = std::function<void(BusDriver&)>;
 inline const Script kNoScript;
@@ -109,8 +171,10 @@ inline constexpr std::uint64_t kWindowSize = 0x100'0000;
 // An offset in the window that is past the far side's memory, where its bus
 // has nothing.
 inline constexpr std::uint64_t kNothingOnTheFarBus = kMemorySize;
-// Where a side's bus has its SpamEcho.
+// Where a side's bus has its SpamEcho, its WireSetter and its WireReader.
 inline constexpr std::uint64_t kSpamEcho = 0x20'0000;
+inline constexpr std::uint64_t kWireSetter = 0x20'1000;
+inline constexpr std::uint64_t kWireReader = 0x20'2000;
 
 // The name of the `index`th side: "a", "b", "c" ...
 inline std::string SideName(std::size_t index) {
@@ -167,12 +231,31 @@ void RunTheScene(const std::vector<Script>& scripts) {
                                          socpuppet::Parameters& parameters) {
     auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
         name, *pipes.at(parameters.Required("pipe")), process_bridges,
-        SceneExtensions());
+        SceneExtensions(), /*wires=*/1);
     std::vector<socpuppet::Port> ports{
         socpuppet::TargetPort("target", module->target, /*required=*/false),
         socpuppet::InitiatorPort("initiator", module->initiator,
                                  /*required=*/false),
+        socpuppet::WireSinkPort("wire_in0", module->wire_in[0]),
+        socpuppet::WireSourcePort("wire_out0", module->wire_out[0],
+                                  /*required=*/false),
     };
+    return socpuppet::Instance{.module = std::move(module),
+                               .ports = std::move(ports)};
+  });
+  registry.Add("wire_setter", [](const char* name, socpuppet::Parameters&) {
+    auto module = std::make_unique<WireSetter>(name);
+    std::vector<socpuppet::Port> ports{
+        socpuppet::TargetPort("socket", module->socket),
+        socpuppet::WireSourcePort("line", module->line)};
+    return socpuppet::Instance{.module = std::move(module),
+                               .ports = std::move(ports)};
+  });
+  registry.Add("wire_reader", [](const char* name, socpuppet::Parameters&) {
+    auto module = std::make_unique<WireReader>(name);
+    std::vector<socpuppet::Port> ports{
+        socpuppet::TargetPort("socket", module->socket),
+        socpuppet::WireSinkPort("line", module->line)};
     return socpuppet::Instance{.module = std::move(module),
                                .ports = std::move(ports)};
   });
@@ -205,6 +288,7 @@ void RunTheScene(const std::vector<Script>& scripts) {
       inputs.push_back(side + ".driver.socket");
     }
     std::string towards_the_next;
+    std::string from_the_previous;
     for (const SceneBridge& bridge : bridges) {
       if (bridge.one != i && bridge.other != i) continue;
       const std::size_t far = bridge.one == i ? bridge.other : bridge.one;
@@ -213,21 +297,34 @@ void RunTheScene(const std::vector<Script>& scripts) {
       platform.Add(end, "process_bridge_end", {{"pipe", pipes.size() - 1}});
       inputs.push_back(end + ".initiator");
       if (far == (i + 1) % sides.size()) towards_the_next = end;
+      if (far == (i + sides.size() - 1) % sides.size()) {
+        from_the_previous = end;
+      }
     }
     platform.Add(side + ".bus", "router",
                  {{"inputs", inputs.size()},
-                  {"outputs", 3},
+                  {"outputs", 5},
                   {"out0.base", kMemoryBase},
                   {"out0.size", kMemorySize},
                   {"out1.base", kNextSide},
                   {"out1.size", kWindowSize},
                   {"out2.base", kSpamEcho},
-                  {"out2.size", 4}});
+                  {"out2.size", 4},
+                  {"out3.base", kWireSetter},
+                  {"out3.size", 4},
+                  {"out4.base", kWireReader},
+                  {"out4.size", 8}});
     platform.Add(side + ".memory", "memory", {{"size", kMemorySize}});
     platform.Bind(side + ".bus.out0", side + ".memory.socket");
     platform.Bind(side + ".bus.out1", towards_the_next + ".target");
     platform.Add(side + ".spam_echo", "spam_echo");
     platform.Bind(side + ".bus.out2", side + ".spam_echo.socket");
+    platform.Add(side + ".wire_setter", "wire_setter");
+    platform.Bind(side + ".bus.out3", side + ".wire_setter.socket");
+    platform.Bind(side + ".wire_setter.line", towards_the_next + ".wire_in0");
+    platform.Add(side + ".wire_reader", "wire_reader");
+    platform.Bind(side + ".bus.out4", side + ".wire_reader.socket");
+    platform.Bind(from_the_previous + ".wire_out0", side + ".wire_reader.line");
     for (std::size_t input = 0; input < inputs.size(); ++input) {
       platform.Bind(inputs[input],
                     side + ".bus." +

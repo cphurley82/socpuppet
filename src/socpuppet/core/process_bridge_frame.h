@@ -19,7 +19,7 @@ namespace socpuppet {
 // ends agree whatever machine each runs on.
 //
 //   offset  bytes  what
-//        0      1  kind: 1 a request, 2 a reply, 3 a goodbye
+//        0      1  kind: 1 a request, 2 a reply, 3 a goodbye, 4 a wire
 //        1      1  command: 0 read, 1 write
 //        2      1  status: TLM's response status, a signed number
 //        3      1  flags: bit 0 a debugger's (debug transport)
@@ -141,9 +141,11 @@ class ProcessBridgeFrame {
       case ProcessBridgeMessage::Kind::kReply:
         return 2;
       case ProcessBridgeMessage::Kind::kGoodbye:
+        return 3;
+      case ProcessBridgeMessage::Kind::kWire:
         break;
     }
-    return 3;
+    return 4;
   }
   static ProcessBridgeMessage::Kind KindNumbered(std::uint8_t number) {
     switch (number) {
@@ -153,6 +155,8 @@ class ProcessBridgeFrame {
         return ProcessBridgeMessage::Kind::kReply;
       case 3:
         return ProcessBridgeMessage::Kind::kGoodbye;
+      case 4:
+        return ProcessBridgeMessage::Kind::kWire;
       default:
         throw std::runtime_error(std::format(
             "A process bridge's frame says its message is of kind {}, and "

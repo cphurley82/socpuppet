@@ -18,7 +18,8 @@ namespace socpuppet {
 // on, and may cross to it.
 //
 // ⚠️ Throws std::runtime_error, naming the bridge's end, if a far end goes
-// away before both ends have said goodbye.
+// away mid-run or sets a wire its end does not have
+// (ProcessBridges::ThrowWhatWentWrong).
 //
 // With nothing due, it waits for the pipes without spinning. 🎓 Before the
 // kernel's first run its processes are ready to start, which is something
@@ -36,7 +37,7 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
       said_goodbye = true;
     }
     bridges.TakeWhatHasCome();
-    bridges.ThrowIfAFarEndWentAway();
+    bridges.ThrowWhatWentWrong();
     if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
     if (platform.HasActivity()) {
       platform.Step();

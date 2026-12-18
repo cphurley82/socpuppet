@@ -88,6 +88,9 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
       case Kind::kGoodbye:
         coming_.push_back({.kind = Kind::kGoodbye, .data = {}});
         break;
+      case Kind::kWire:
+        // The stand-in has no wires to hear.
+        break;
     }
   }
 
@@ -112,9 +115,10 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
 };
 
 // A bus driver whose script crosses to the stand-in far end through a
-// process bridge end, whose far end's requests are made on a recording
-// target. Runs free until the script is done and the far end's requests
-// have been answered.
+// process bridge end, which has `wires` wires (none, unless a test says
+// otherwise) connected to nothing, and whose far end's requests are made on
+// a recording target. Runs free until the script is done and the
+// far end's requests have been answered.
 //
 //   driver ─▶ end ══ the stand-in far end
 //   end.initiator ─▶ made
@@ -125,6 +129,7 @@ class AnEndAndAStandInFarEnd {
   // What the link the end stands in for carries: nothing, unless a test
   // says otherwise.
   socpuppet::ProcessBridgeExtensions extensions;
+  std::size_t wires = 0;
 
   // Runs the end free until `script` is done and the far end's requests
   // answered, `before_running` having had the platform once it is built.
@@ -140,17 +145,25 @@ class AnEndAndAStandInFarEnd {
     });
     AddRecordingTarget(registry, "recording_target", made);
     socpuppet::ProcessBridges bridges;
-    registry.Add("process_bridge_end",
-                 [&](const char* name, socpuppet::Parameters&) {
-                   auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
-                       name, far_end, bridges, extensions);
-                   std::vector<socpuppet::Port> ports{
-                       socpuppet::TargetPort("target", module->target),
-                       socpuppet::InitiatorPort("initiator", module->initiator),
-                   };
-                   return socpuppet::Instance{.module = std::move(module),
-                                              .ports = std::move(ports)};
-                 });
+    registry.Add(
+        "process_bridge_end", [&](const char* name, socpuppet::Parameters&) {
+          auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+              name, far_end, bridges, extensions, wires);
+          std::vector<socpuppet::Port> ports{
+              socpuppet::TargetPort("target", module->target),
+              socpuppet::InitiatorPort("initiator", module->initiator),
+          };
+          for (std::size_t wire = 0; wire < wires; ++wire) {
+            const std::string number = std::to_string(wire);
+            ports.push_back(socpuppet::WireSinkPort("wire_in" + number,
+                                                    module->wire_in[wire]));
+            ports.push_back(socpuppet::WireSourcePort("wire_out" + number,
+                                                      module->wire_out[wire],
+                                                      /*required=*/false));
+          }
+          return socpuppet::Instance{.module = std::move(module),
+                                     .ports = std::move(ports)};
+        });
     socpuppet::Platform platform{std::move(registry)};
     platform.Add("driver", "bus_driver");
     platform.Add("end", "process_bridge_end");
@@ -573,6 +586,34 @@ TEST(WhenADebugReadWaitsForItsReply, AFarEndsOrdinaryRequestWaitsForTheKernel) {
   EXPECT_TRUE(debug_read);
   EXPECT_EQ(made_meanwhile, 0U);
   EXPECT_EQ(scene.made.size(), 1U);
+}
+
+// ⚠️ The two ends of a bridge are given as many wires each: a far end that
+// raises one this end does not have was built otherwise.
+TEST(WhenAFarEndRaisesAWireThisEndDoesNotHave,
+     TheRunEndsWithAnErrorNamingTheBridge) {
+  AnEndAndAStandInFarEnd scene;
+  // Sent, not asked: a wire has no reply. The scene's end has no wires, so
+  // wire 0 is one it does not have.
+  scene.far_end.ask.push_back({.kind = Kind::kWire, .address = 0, .data = {1}});
+
+  const std::string error =
+      ErrorEndingTheRun([&] { scene.Run([](BusDriver&) {}); });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
+}
+
+TEST(WhenAFarEndsWireCarriesOtherThanOneByteOfLevel,
+     TheRunEndsWithAnErrorNamingTheBridge) {
+  AnEndAndAStandInFarEnd scene;
+  scene.wires = 1;
+  scene.far_end.ask.push_back(
+      {.kind = Kind::kWire, .address = 0, .data = {1, 0}});
+
+  const std::string error =
+      ErrorEndingTheRun([&] { scene.Run([](BusDriver&) {}); });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

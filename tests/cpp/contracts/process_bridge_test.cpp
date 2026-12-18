@@ -172,4 +172,47 @@ TEST(OverALocalSocket, ASideLeftWaitingOnAFarSideThatHasGoneEndsSayingWhich) {
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
 }
 
+// 🎓 A one-bit wire, an interrupt line say, crosses too: free-running, one
+// raised or lowered in one process is so in the other before the next
+// crossing from it is made there. A wire crosses once it is seen on its
+// own side, a delta cycle after it is written; a delta alone could lose
+// the race with the script's crossing, so the script lets a moment pass.
+// ⚠️ Only between processes: in one kernel, the far side's request is
+// answered by the call waiting for it, before the far end's own thread can
+// set the wire (models/process_bridge_end.h).
+TEST(OverALocalSocket,
+     AWireRaisedOrLoweredInOneProcessIsSoInTheOtherBeforeTheNextCrossing) {
+  const sc_core::sc_time a_moment{1, sc_core::SC_NS};
+  RunTheScene<ProcessEach>(
+      {[&](BusDriver& a) {
+         a.Write32(kWireSetter, 1);
+         a.WaitFor(a_moment);
+         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
+         a.Write32(kWireSetter, 0);
+         a.WaitFor(a_moment);
+         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
+       },
+       kNoScript});
+}
+
+// A far process busy for a while takes a wire's rise and fall together:
+// they are still set one after the other there, so the rise is seen, as an
+// edge-triggered interrupt needs. The far side's script holds its kernel
+// for a while of the wall, so that both come before it looks.
+TEST(OverALocalSocket, AWirePulsedWhileTheFarProcessIsBusyIsSeenToRiseThere) {
+  constexpr std::chrono::milliseconds kTheFarSideIsBusyFor{200};
+  const sc_core::sc_time a_moment{1, sc_core::SC_NS};
+  RunTheScene<ProcessEach>(
+      {[&](BusDriver& a) {
+         a.Write32(kWireSetter, 1);
+         a.WaitFor(a_moment);
+         a.Write32(kWireSetter, 0);
+         a.WaitFor(a_moment);
+         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kRises), 1U);
+       },
+       [&](BusDriver& /*b*/) {
+         std::this_thread::sleep_for(kTheFarSideIsBusyFor);
+       }});
+}
+
 }  // namespace

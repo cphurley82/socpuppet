@@ -90,6 +90,8 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
        .length = 2,
        .id = 2,
        .data = {9, 8, 0, 0}},
+      // The far end's wire 3 raised: its level, one byte.
+      {.kind = Message::Kind::kWire, .address = 3, .data = {1}},
       // A request whose link has its own say: bytes the frame carries
       // whole and does not read.
       {.kind = Message::Kind::kRequest,
