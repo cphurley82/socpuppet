@@ -34,6 +34,7 @@
 #include "socpuppet/models/pciem_host.h"
 #include "socpuppet/models/process_bridge_end.h"
 #include "socpuppet/models/run_free.h"
+#include "socpuppet/models/run_in_step.h"
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
 #include "socpuppet/models/tensor_engine.h"
@@ -456,6 +457,25 @@ PYBIND11_MODULE(_core, m) {
                                     py::gil_scoped_acquire acquire;
                                     return until().cast<bool>();
                                   });
+             });
+           })
+      // Runs in step, `step` picoseconds at a time, until `until()`, then
+      // until every far end of this process's bridges has said goodbye
+      // (models/run_in_step.h).
+      .def("run_in_step",
+           [](NativePlatform& self, py::object until, std::uint64_t step,
+              double far_end_timeout) {
+             self.WithoutGil([&] {
+               socpuppet::RunInStep(
+                   self.platform, socpuppet::ProcessBridgesOfThisProcess(),
+                   [&] {
+                     py::gil_scoped_acquire acquire;
+                     return until().cast<bool>();
+                   },
+                   socpuppet::ToScTime(socpuppet::Picoseconds{step}),
+                   std::chrono::duration_cast<
+                       std::chrono::steady_clock::duration>(
+                       std::chrono::duration<double>(far_end_timeout)));
              });
            })
       // Whether every far end of this process's bridges has said goodbye,

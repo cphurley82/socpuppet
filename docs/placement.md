@@ -67,10 +67,28 @@ The SoCs in the order the board lists them, cut into as many runs as there are c
 
 🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. A list the user gives, and a placement chosen from the crossings counted in a one-kernel run, are for later.
 
+## Free, or in step
+
+On more than one core the processes run free unless told otherwise: each as fast as it can, on a clock of its own. `in_step=True` runs them in step instead: every process runs to the same simulated moment, a `step` at a time (1 ms unless told), and none goes past a step's end until all have reached it ([process-bridge.md](models/process-bridge.md#in-step)).
+
+```python
+run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
+                      in_step=True, step=sp.us(100), ssds=1, ...)
+```
+
+| | free (the default) | in step |
+|---|---|---|
+| clocks | each process its own, held to the wall while idle | one, a step at a time |
+| a crossing | answered at once, and takes no simulated time; its whole process waits | answered at the step's end; the rest of its side runs meanwhile |
+| a run again | the same verdict, but the far lines' times are the wall's say | the same lines at the same times, line for line |
+| the transcript | far lines in the order they were heard | in the order of their times, then of their consoles' names |
+
+`tests/python/test_in_step.py` runs Zephyr's disk test in step on two cores twice, in processes of their own, and checks the second run's transcript is the first's. ⚠️ In step `until` should rest on this process's own consoles: a far process's lines come as they are heard, and the last may not have been yet. On one core there is one kernel and nothing to keep in step, so `in_step` changes nothing.
+
 ## What changes from one placement to another
 
-- ⚠️ **Time.** SoCs in one kernel share a clock; in two processes running free, each keeps its own, and they do not agree. A transcript's line has its own process's time. Firmware should treat every neighbour as one whose clock is anywhere.
-- **A crossing stops its whole process**, every SoC in that kernel included, while it waits for its reply.
+- ⚠️ **Time.** SoCs in one kernel share a clock; in two processes running free, each keeps its own, and they do not agree. A transcript's line has its own process's time. Firmware should treat every neighbour as one whose clock is anywhere. In step the clocks agree at each step's end, and a crossing to another process takes up to a step.
+- **A crossing stops its whole process**, every SoC in that kernel included, while it waits for its reply: running free. In step only its caller waits.
 - **Nothing else**: the same board, the same firmware and the same verdict, whatever the budget.
 
 ## Not yet

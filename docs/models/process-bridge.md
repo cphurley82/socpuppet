@@ -29,6 +29,28 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 ⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
 
+## In step
+
+🎓 The other way to run: every process runs to the same simulated moment, a **step** at a time (`socpuppet::RunInStep`, `models/run_in_step.h`), and none goes past a step's end until all have reached it. What one process asks of another during a step is answered at the step's end, whenever it came on the wall, so a run repeats exactly: the same lines at the same simulated times. It is a read-through where nobody turns the page until the whole cast has reached its foot: each reads at their own pace on the page, and the cast is on the same page at every turn.
+
+```text
+step k:   run the kernel to the step's end, T
+mark 1:   send a mark on every pipe; wait for every far end's;
+          release what came before it: the far ends' requests are made here, at T
+mark 2:   send a mark; wait; release: the replies to this process's requests,
+          made over there at mark 1, wake the calls that wait for them, at T
+          then ask done(): once it is true, say goodbye
+```
+
+- **A mark** is a message of its own (`kMark`, numbered 5 in the frame), carrying how many marks its process has sent. What came through a pipe before a far end's mark is what it sent before reaching it, and is held until the mark is released (`ProcessBridgeEnd::ReleaseUpToMark`): so it is released at the same step's end however the wall interleaved the two processes.
+- **Who waits for whom:** every process for every far end it has a bridge to, at each mark. A process does not wait for a far end once both have said goodbye: neither will ask the other anything more, and it may have left.
+- **A crossing waits in the kernel**, not on the stack: its call waits for an event, and the rest of its side runs on. A crossing made during a step is answered at that step's end, and one made at a step's end, by a call that has just been answered say, at the next. ⚠️ So a crossing takes simulated time in step, up to a step, and a call from an `SC_METHOD` cannot cross: waiting is a thread's (SystemC says so). Every model that crosses here crosses from a thread.
+- **A debugger's crossing is answered at once**, on the stack, as running free: debug transport may not wait. Its reply says it is a debugger's, so that it is not held.
+- **Idle time is not held to the wall**: a step's end is a simulated moment, and a process with nothing to do gets there at once. The step is the only pacing.
+- ⚠️ **A far end that goes away**, before it said goodbye, ends the run with the error that names the bridge's end, as running free. **One that never reaches a step's end**, stuck or far slower, ends it after a timeout of the wall (60 s unless told): `` The far end of the process bridge `a.to_b` did not reach the end of the step at 1 us within 0.2 s of the wall… ``.
+- ⚠️ Every process runs with the same step: a mark says how many there have been, not when.
+- 🚧 The step is fixed for a run, 1 ms unless told. A crossing costs up to a step of simulated time, so a short step keeps a firmware's register reads quick and a long one keeps the marks few; a step that shrinks while the processes talk is for later.
+
 ## From Python
 
 🧵 Each process builds its own platform with a `sp.ProcessBridgeEnd` in it, given one half of a connected local socket, and runs it with `Platform.run_free(until=...)`. `extensions="pcie"` carries a PCIe link's extensions, and `wires=` gives it wires each way, the same at both ends. In C++ the registry's ends wait in `ProcessBridgesOfThisProcess()`: a process has one kernel, so one set of bridges.
@@ -78,12 +100,11 @@ The far end is another process, built from the same socpuppet, and is trusted to
 
 ## What it leaves out
 
-🚧 This is the first part of [M42](../roadmap.md). Still to come, and not designed out:
+🚧 Still to come, and not designed out:
 
-- **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
 - **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
 
 ## The contract
 
-Every kind of pipe must pass `ProcessBridgeContract` (`tests/cpp/contracts/process_bridge_contract.h`), run over each in `tests/cpp/contracts/process_bridge_test.cpp`: `InOneKernel`, and `OverALocalSocket`, whose test starts a copy of itself for each other side. That file also holds the socket's own tests: an idle side waits without spinning, a waiting call sleeps after a short spin, and the bridge adds no thread. `tests/cpp/platform/run_free_test.cpp` holds the busy far end's.
+Every kind of pipe must pass `ProcessBridgeContract` (`tests/cpp/contracts/process_bridge_contract.h`), run over each in `tests/cpp/contracts/process_bridge_test.cpp`, free and in step: `InOneKernel`, and `OverALocalSocket`, whose test starts a copy of itself for each other side. Running free each must pass `ProcessBridgeRunningFreeContract` too (a crossing takes no simulated time, and nothing else on its side runs meanwhile), and in step `ProcessBridgeInStepContract` (a crossing is answered at the end of its step, and the rest of its side runs meanwhile). That file also holds the socket's own tests: an idle side waits without spinning, a waiting call sleeps after a short spin, and the bridge adds no thread. `tests/cpp/platform/run_free_test.cpp` holds the busy far end's.

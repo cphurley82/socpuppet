@@ -15,8 +15,9 @@ class Line(NamedTuple):
     """One line that a console printed."""
 
     #: The simulated time when the transcript found the line whole, in the
-    #: unit `ns` and `us` return. A far side's line has its own process's
-    #: time, on a clock of its own.
+    #: unit `ns` and `us` return. A far process's line has its own
+    #: process's time: on a clock of its own running free, and on the same
+    #: clock in step.
     time: int
     #: Whose console it was, by the name the transcript was given for it.
     who: str
@@ -47,8 +48,9 @@ class Transcript:
 
     🧵 It hears the consoles of `far_processes` too, SoCs in processes of
     their own (`sp.run_on_cores`). ⚠️ Their lines are in the order they
-    were heard here, and each has its own process's time: the processes
-    run free, and their clocks do not agree.
+    were heard here, and each has its own process's time: running free,
+    the processes' clocks do not agree. In step they do, and
+    `put_in_order` puts the lines in the order of their times.
     """
 
     def __init__(
@@ -77,6 +79,16 @@ class Transcript:
             self._heard[who] = whole
         for far_process in self._far_processes:
             self.lines += far_process.hear()
+
+    def put_in_order(self) -> None:
+        """Put the lines in the order of their times, for processes in step.
+
+        Those of one time are in the order of their consoles' names: this
+        process cannot know in what order a far process's consoles were
+        given, and the names are the same each run. So two runs of a board
+        in step give the same lines in the same order.
+        """
+        self.lines.sort(key=lambda line: (line.time, line.who))
 
     def run_until(
         self, condition: Callable[[], bool], timeout: int | None = None

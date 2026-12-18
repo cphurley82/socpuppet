@@ -77,7 +77,7 @@ from socpuppet.placement import (
     place_onto_cores,
     run_on_cores,
 )
-from socpuppet.platform import Platform
+from socpuppet.platform import FAR_END_TIMEOUT, Platform
 from socpuppet.ssd_firmware import SsdFirmware
 from socpuppet.time import ms, ns, s, us
 from socpuppet.trace import TraceRecord
@@ -96,6 +96,7 @@ from socpuppet.virtio_host import (
 )
 
 __all__ = [
+    "FAR_END_TIMEOUT",
     "AcceleratorError",
     "AcceleratorFirmware",
     "AcceleratorFrontend",

@@ -41,6 +41,7 @@ from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
 from socpuppet.far_process import FarProcess, import_path_of, imported, teller
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
+from socpuppet.time import ms
 from socpuppet.transcript import Transcript
 
 #: Once this process's run is over, every far end has said goodbye, so a
@@ -54,6 +55,20 @@ _FAR_PROCESS = (
     "from socpuppet.placement import _run_far\n"
     "_run_far(int(sys.argv[1]), *sys.argv[2:])\n"
 )
+
+
+class _Pace(NamedTuple):
+    """How every process of a placed board runs: free, or in step."""
+
+    in_step: bool
+    step: int
+
+    def run(self, platform: Platform, done: Callable[[], bool]) -> None:
+        """Run `platform` until `done()`, then until every far end is done."""
+        if self.in_step:
+            platform.run_in_step(done, step=self.step)
+        else:
+            platform.run_free(until=done)
 
 
 class Soc(NamedTuple):
@@ -176,6 +191,8 @@ def run_on_cores(
     cores: int,
     until: Callable[[Transcript], bool],
     timeout: int | None = None,
+    in_step: bool = False,
+    step: int = ms(1),
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -185,11 +202,19 @@ def run_on_cores(
     so it is a function at the top of a module. This process holds the
     board's first SoC, and starts a process for each other place. On one
     core the board runs as one kernel does; on more, each process runs free
-    (`Platform.run_free`). `until` is asked of the transcript as the run
-    goes on, and the run ends too once `timeout`, if given, has passed on
-    this process's clock (see `ns`, `us`). ⚠️ A timeout is a stop for a run
-    that went wrong: one cut short by it may end with a crossing still to
-    come, and so with an error from a far end that went away.
+    (`Platform.run_free`), or `in_step`, `step` at a time
+    (`Platform.run_in_step`). `until` is asked
+    of the transcript as the run goes on, and the run ends too once
+    `timeout`, if given, has passed on this process's clock (see `ns`,
+    `us`). ⚠️ A timeout is a stop for a run that went wrong: one cut short
+    by it may end with a crossing still to come, and so with an error from
+    a far end that went away.
+
+    In step, a run repeats exactly: the transcript's lines are in the
+    order of their times, those of one time in the order of their consoles'
+    names (`Transcript.put_in_order`). ⚠️ So `until` decides on this
+    process's own consoles: the far processes' lines come as they are
+    heard, and may not have been yet.
 
     ⚠️ A far process that ends with a status other than 0, once its run is
     over, ends this one with a RuntimeError that names its SoCs.
@@ -203,6 +228,7 @@ def run_on_cores(
     placement = place_onto_cores(list(board.socs), cores)
     sockets_of = _sockets(board, placement)
     nearer = _links_nearer_the_first(board, placement)
+    pace = _Pace(in_step, step)
     far: list[FarProcess] = []
     try:
         for process in range(1, len(placement)):
@@ -215,6 +241,7 @@ def run_on_cores(
                         json.dumps(placement[process]),
                         json.dumps(sockets_of[process]),
                         json.dumps(nearer[process]),
+                        json.dumps(pace._asdict()),
                     ],
                     keep=tuple(sockets_of[process].values()),
                 )
@@ -224,7 +251,7 @@ def run_on_cores(
         platform, consoles, _ = _build(board, placement[0], sockets_of[0])
         transcript = Transcript(platform, consoles, far_processes=far)
         if far:
-            _run_free(platform, transcript, until, timeout)
+            _run(pace, platform, transcript, until, timeout)
         else:
             transcript.run_until(lambda: until(transcript), timeout)
         for socs, far_process in zip(placement[1:], far, strict=True):
@@ -235,6 +262,8 @@ def run_on_cores(
                     f"{status}. What it wrote last, above, says why."
                 )
         transcript.listen()
+        if far and in_step:
+            transcript.put_in_order()
     finally:
         for far_process in far:
             if far_process.returncode is None:
@@ -242,13 +271,14 @@ def run_on_cores(
     return BoardRun(transcript, placement)
 
 
-def _run_free(
+def _run(
+    pace: _Pace,
     platform: Platform,
     transcript: Transcript,
     until: Callable[[Transcript], bool],
     timeout: int | None,
 ) -> None:
-    """Run this process free until `until`, then until the far ends are done.
+    """Run this process until `until`, then until the far ends are done.
 
     Or until `timeout` has passed, if one is given.
     """
@@ -260,7 +290,7 @@ def _run_free(
             deadline is not None and platform.time >= deadline
         )
 
-    platform.run_free(until=done)
+    pace.run(platform, done)
 
 
 def _links_between_processes(
@@ -385,12 +415,13 @@ def _run_far(
     socs: str,
     sockets_of: str,
     nearer: str,
+    pace: str,
 ) -> None:
     """Build and run one far process of a placed board, as `run_on_cores` asks.
 
-    It holds the SoCs `socs`, and runs free until the far ends of the links
-    `nearer` the first process have said goodbye, then until every far end
-    has, writing each line its consoles print to `lines`.
+    It holds the SoCs `socs`, and runs at `pace` until the far ends of the
+    links `nearer` the first process have said goodbye, then until every
+    far end has, writing each line its consoles print to `lines`.
     """
     board = Board()
     imported(describe)(board, **json.loads(arguments))
@@ -406,5 +437,5 @@ def _run_far(
             tell()
             return all(end.far_end_has_said_goodbye for end in waited_on)
 
-        platform.run_free(until=the_nearer_far_ends_are_done)
+        _Pace(**json.loads(pace)).run(platform, the_nearer_far_ends_are_done)
         tell()

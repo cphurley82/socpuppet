@@ -74,6 +74,12 @@ class Group:
         return self._platform.group(f"{self.path}.{name}")
 
 
+#: How many seconds of the wall a process in step waits for a far end to
+#: reach a step's end before it gives up (`Platform.run_in_step`): as long
+#: as a platform test may take.
+FAR_END_TIMEOUT = 60.0
+
+
 class Platform:
     """A platform description, and once built, the running simulation.
 
@@ -221,6 +227,29 @@ class Platform:
         RuntimeError that names the bridge's end.
         """
         self.native().run_free(until)
+
+    def run_in_step(
+        self,
+        until: Callable[[], bool],
+        *,
+        step: int,
+        far_end_timeout: float = FAR_END_TIMEOUT,
+    ) -> None:
+        """Run in step until `until()`, then until every far end is done.
+
+        🧵 The other way one of several processes joined by process bridges
+        runs. In step, every process runs to the same simulated moment,
+        `step` at a time (see `ms`, `us`), and none goes past a step's end
+        until all have reached it: what crosses a bridge during a step is
+        answered at its end, so a run repeats exactly. `until()` is asked
+        at each step's end; once it is true, this process says goodbye
+        across every bridge and runs on, answering, until every far end has
+        said goodbye too, as `run_free` does. ⚠️ Every process runs with
+        the same `step`. A far end that goes away mid-run, or that has not
+        reached a step's end after `far_end_timeout` seconds of the wall,
+        ends the run with a RuntimeError that names the bridge's end.
+        """
+        self.native().run_in_step(until, step, far_end_timeout)
 
     def every_far_end_has_said_goodbye(self) -> bool:
         """Whether the far end of every process bridge here has said goodbye.
