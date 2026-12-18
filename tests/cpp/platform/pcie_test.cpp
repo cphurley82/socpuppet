@@ -8,6 +8,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -307,6 +308,11 @@ struct AnEndpointOnItsOwn {
 // a root port of its own.
 enum class Topology { kFlat, kRootPorts };
 
+// The least a root port's memory window can be, and what it is counted in.
+constexpr std::uint64_t kMiB = 0x10'0000;
+// Room in a memory window for a whole MiB for each of two root ports.
+constexpr std::uint64_t kTwoPortsWindowSize = 2 * kMiB;
+
 // A host with a PCIe root complex and two endpoints behind it, each with a
 // link of its own. On the flat bus they are devices 0 and 1 on bus 0; with
 // root ports, devices 0 and 1 on bus 0 are the ports, and the endpoints
@@ -359,7 +365,7 @@ struct HostWithTwoEndpoints {
                      {"out1.base", Host::kEcamBase},
                      {"out1.size", kEcamSize},
                      {"out2.base", Host::kWindowBase},
-                     {"out2.size", Host::kWindowSize},
+                     {"out2.size", kTwoPortsWindowSize},
                      {"out3.base", Host::kMessagesBase},
                      {"out3.size", Host::kMessagesSize},
                  });
@@ -429,6 +435,14 @@ struct HostWithTwoEndpoints {
     platform.DebugRead(device + ".endpoint.bar0", offset,
                        std::as_writable_bytes(std::span{&value, 1}));
     return value;
+  }
+
+  // Puts `value` in the RAM standing in for `device`'s function's
+  // registers, at `offset`, behind everybody's back.
+  void PutInFunctionRegister(const std::string& device, std::uint64_t offset,
+                             std::uint32_t value) {
+    platform.DebugWrite(device + ".endpoint.bar0", offset,
+                        std::as_bytes(std::span{&value, 1}));
   }
 
   // What the host sees at `address` when it looks the debugger's way: in
@@ -511,7 +525,8 @@ void AddStandInDevice(Registry& registry, std::string implementation,
 
 // A host with a root complex and a 🎭 stand-in device on each of its two
 // links, so a test can see what an access that the first device answers
-// looks like when it reaches the second.
+// looks like when it reaches the second, and with root ports, which device
+// an access is offered to at all.
 //
 //   host.driver ─▶ host.bus ─▶ host.rc ══ first.device   (device 0)
 //                                      ══ second.device  (device 1)
@@ -520,7 +535,8 @@ void AddStandInDevice(Registry& registry, std::string implementation,
 // the second answers every one.
 struct HostWithAStandInOnEachLink {
   HostWithAStandInOnEachLink(tlm::tlm_response_status first_answers,
-                             const std::function<void(BusDriver&)>& host)
+                             const std::function<void(BusDriver&)>& host,
+                             Topology topology = Topology::kFlat)
       : platform{WithHost(host, first_answers, handed_to_first,
                           handed_to_second, up)} {
     using Host = HostWithAnEndpoint;
@@ -532,11 +548,15 @@ struct HostWithAStandInOnEachLink {
                      {"out0.base", Host::kEcamBase},
                      {"out0.size", Host::kEcamSize},
                      {"out1.base", Host::kWindowBase},
-                     {"out1.size", Host::kWindowSize},
+                     {"out1.size", kTwoPortsWindowSize},
                  });
     platform.Add("host.up", "recorder");
     platform.Add("host.rc", "pcie_root_complex",
-                 {{"mmio_base", Host::kWindowBase}, {"devices", 2}});
+                 {
+                     {"mmio_base", Host::kWindowBase},
+                     {"devices", 2},
+                     {"root_ports", topology == Topology::kRootPorts ? 1 : 0},
+                 });
     platform.Bind("host.driver.socket", "host.bus.target");
     platform.Bind("host.bus.out0", "host.rc.ecam");
     platform.Bind("host.bus.out1", "host.rc.mmio");
@@ -577,12 +597,13 @@ struct HostWithAStandInOnEachLink {
 // access, as a CPU running ahead in its quantum is.
 const sc_core::sc_time kLead = sc_core::sc_time(7, sc_core::SC_NS);
 
-// A memory write by a host running kLead ahead, into the memory window.
-tlm::tlm_response_status WriteAhead(BusDriver& host) {
+// A memory write by a host running kLead ahead, at `address`: the start of
+// the memory window unless a test says.
+tlm::tlm_response_status WriteAhead(
+    BusDriver& bus, std::uint64_t address = HostWithAnEndpoint::kWindowBase) {
   std::array<std::uint8_t, 4> data{};
   sc_core::sc_time delay = kLead;
-  return Transport(host.socket, tlm::TLM_WRITE_COMMAND,
-                   HostWithAnEndpoint::kWindowBase, data, delay);
+  return Transport(bus.socket, tlm::TLM_WRITE_COMMAND, address, data, delay);
 }
 
 // A configuration write as a root complex sends it down the link: to the
@@ -1437,6 +1458,227 @@ TEST(WhenTheHostNumbersTheRootPortsBusesTheOtherWayRound,
 
   EXPECT_EQ(on_bus_1.device, HostWithTwoEndpoints::kSecondDeviceId);
   EXPECT_EQ(on_bus_2.device, HostWithTwoEndpoints::kFirstDeviceId);
+}
+
+// Where the tests of a root port's window open each port's: a MiB each,
+// the first two of the memory window.
+constexpr std::uint32_t kPort0Window = HostWithAnEndpoint::kWindowBase;
+constexpr std::uint32_t kPort1Window = HostWithAnEndpoint::kWindowBase + kMiB;
+
+// The host's PCI code, on a bus with nothing but configuration accesses
+// and memory accesses to make.
+PcieHost HostOn(BusDriver& bus) {
+  return PcieHost{bus, HostWithAnEndpoint::kEcamBase};
+}
+
+// Gives a root port the MiB at `base` as its memory window.
+void GiveAWindow(PcieHost& host, PciAddress port, std::uint32_t base) {
+  host.OpenMemoryWindow(port, base, base + kMiB - 1);
+}
+
+// What a host does to a root port before anything beneath it can be
+// reached in memory: gives it a window, and switches memory on in its
+// command register.
+void OpenAWindow(PcieHost& host, PciAddress port, std::uint32_t base) {
+  GiveAWindow(host, port, base);
+  host.Command(port, PcieHost::kMemoryDecoding);
+}
+
+// 🎓 With root ports nothing is offered round: the root complex reads each
+// port's window and sends an access down the one link whose port holds
+// it. So a device that answers everything with an error is not even asked
+// about an access that is another's.
+TEST(WhenAMemoryAccessFallsInTheSecondRootPortsWindow,
+     OnlyTheDeviceBeneathThatPortIsOfferedIt) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  HostWithAStandInOnEachLink fixture{
+      tlm::TLM_GENERIC_ERROR_RESPONSE,
+      [&](BusDriver& bus) {
+        PcieHost host = HostOn(bus);
+        OpenAWindow(host, kRootPort0, kPort0Window);
+        OpenAWindow(host, kRootPort1, kPort1Window);
+        response = WriteAhead(bus, kPort1Window);
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(response, tlm::TLM_OK_RESPONSE);
+  EXPECT_THAT(fixture.handed_to_first, ::testing::IsEmpty());
+  EXPECT_EQ(fixture.handed_to_second.size(), 1U);
+}
+
+TEST(WhenAMemoryAccessFallsInNoRootPortsWindow,
+     TheRootComplexAnswersItWithAnAddressErrorAndNoDeviceIsOfferedIt) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  HostWithAStandInOnEachLink fixture{tlm::TLM_OK_RESPONSE,
+                                     [&](BusDriver& bus) {
+                                       // Port 1's window is never opened.
+                                       PcieHost host = HostOn(bus);
+                                       OpenAWindow(host, kRootPort0,
+                                                   kPort0Window);
+                                       response = WriteAhead(bus, kPort1Window);
+                                     },
+                                     Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+  EXPECT_THAT(fixture.handed_to_first, ::testing::IsEmpty());
+  EXPECT_THAT(fixture.handed_to_second, ::testing::IsEmpty());
+}
+
+// A port's window means nothing until the host switches memory on in its
+// command register, as an endpoint's BAR means nothing until then.
+TEST(WhenARootPortHasAWindowAndMemoryIsNotSwitchedOn,
+     ItPassesNothingDownAndTheRootComplexAnswersWithAnAddressError) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  HostWithAStandInOnEachLink fixture{tlm::TLM_OK_RESPONSE,
+                                     [&](BusDriver& bus) {
+                                       PcieHost host = HostOn(bus);
+                                       GiveAWindow(host, kRootPort1,
+                                                   kPort1Window);
+                                       response = WriteAhead(bus, kPort1Window);
+                                     },
+                                     Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+  EXPECT_THAT(fixture.handed_to_first, ::testing::IsEmpty());
+  EXPECT_THAT(fixture.handed_to_second, ::testing::IsEmpty());
+}
+
+// What a driver does before it uses either endpoint beneath the root
+// ports: numbers each port's bus, opens each port's window (the first MiB
+// of the memory window for port 0's, the second for port 1's) and lets
+// each port be a bus master, then places each endpoint's registers at the
+// start of its port's window and switches on memory and bus mastering in
+// it.
+void BringUpBothBeneathRootPorts(PcieHost& host) {
+  constexpr std::uint32_t kBoth =
+      PcieHost::kMemoryDecoding | PcieHost::kBusMastering;
+  NumberTheBusBeneathEachPort(host);
+  for (const auto& [port, endpoint, window] :
+       {std::tuple{kRootPort0, kBeneathPort0, kPort0Window},
+        std::tuple{kRootPort1, kBeneathPort1, kPort1Window}}) {
+    GiveAWindow(host, port, window);
+    host.Command(port, kBoth);
+    host.PlaceBar0(endpoint, window);
+    host.Command(endpoint, kBoth);
+  }
+}
+
+TEST(WhenTheHostWritesInsideTheBarOfTheEndpointBeneathRootPort1,
+     TheWriteReachesTheSecondFunctionAndNotTheFirst) {
+  HostWithTwoEndpoints fixture{{
+                                   .host =
+                                       [](PcieHost& host) {
+                                         BringUpBothBeneathRootPorts(host);
+                                         host.Write(kPort1Window + 0x20,
+                                                    0xC0FFEE);
+                                       },
+                               },
+                               Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.FunctionRegister("second", 0x20), 0xC0FFEEU);
+  EXPECT_EQ(fixture.FunctionRegister("first", 0x20), 0U);
+}
+
+// The first endpoint's registers are placed where port 1's window is, and
+// so where port 0 passes nothing on: on the flat bus the first endpoint
+// would claim an access there, and beneath a root port it is never offered
+// it.
+void PlaceTheFirstEndpointInPort1sWindow(PcieHost& host) {
+  BringUpBothBeneathRootPorts(host);
+  // Port 1's endpoint moves away, and port 0's moves into port 1's window.
+  host.PlaceBar0(kBeneathPort1, kPort1Window + 0x8'0000);
+  host.PlaceBar0(kBeneathPort0, kPort1Window);
+}
+
+TEST(WhenTheHostWritesToAnEndpointsBarOutsideItsRootPortsWindow,
+     ItGetsAnAddressError) {
+  PciAccess write{};
+  HostWithTwoEndpoints fixture{
+      {
+          .host =
+              [&](PcieHost& host) {
+                PlaceTheFirstEndpointInPort1sWindow(host);
+                write = host.Write(kPort1Window, 0xC0FFEE);
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(write.response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+}
+
+TEST(WhenADebuggerLooksAtAnEndpointsBarOutsideItsRootPortsWindow,
+     ItSeesNothingThere) {
+  // The function's registers are a RAM, so a debugger that reached them
+  // would read back what was put there.
+  constexpr std::uint32_t kMarker = 0xC0FFEE;
+  HostWithTwoEndpoints fixture{{.host = PlaceTheFirstEndpointInPort1sWindow},
+                               Topology::kRootPorts};
+  fixture.platform.Run();
+  fixture.PutInFunctionRegister("first", 0, kMarker);
+
+  const std::uint32_t seen = fixture.HostLooksAt(kPort1Window);
+
+  EXPECT_NE(seen, kMarker);
+}
+
+TEST(WhenTheEndpointBeneathRootPort1OnBus2WritesToTheHostsBus,
+     TheWriteArrivesMarkedAsFromBus2Device0Function0) {
+  // Bus 2 << 8 | device 0 << 3 | function 0.
+  constexpr std::uint16_t kBus2Device0Function0 = 0x0200;
+  HostWithTwoEndpoints fixture{
+      {
+          .host = BringUpBothBeneathRootPorts,
+          .second_function =
+              [](BusDriver& function) {
+                function.WaitFor(DmaStartsAt());
+                function.Write32(HostWithAnEndpoint::kMessagesBase, 0x1234);
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_THAT(fixture.messages,
+              ::testing::ElementsAre(::testing::Field(
+                  &RecordedAccess::requester_id,
+                  ::testing::Optional(kBus2Device0Function0))));
+}
+
+// 🎓 A root port passes up what its device sends (DMA, and interrupt
+// messages) only once the host has let the port be a bus master, as an
+// endpoint sends nothing up until then.
+TEST(WhenARootPortIsNotABusMaster, WhatItsDeviceSendsUpIsRefused) {
+  tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
+  HostWithTwoEndpoints fixture{
+      {
+          .host =
+              [](PcieHost& host) {
+                BringUpBothBeneathRootPorts(host);
+                host.StopCommand(kRootPort1, PcieHost::kBusMastering);
+              },
+          .second_function =
+              [&](BusDriver& function) {
+                function.WaitFor(DmaStartsAt());
+                response =
+                    function.Write32(HostWithAnEndpoint::kMessagesBase, 0x1234);
+              },
+      },
+      Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(response, tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_THAT(fixture.messages, ::testing::IsEmpty());
 }
 
 }  // namespace socpuppet

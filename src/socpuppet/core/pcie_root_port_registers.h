@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_PCIE_ROOT_PORT_REGISTERS_H_
 #define SOCPUPPET_CORE_PCIE_ROOT_PORT_REGISTERS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -54,6 +55,15 @@ class PcieRootPortRegisters {
 
   // The bus on the port's link, as the host numbered it: 0 until it has.
   std::uint8_t SecondaryBus() const;
+
+  // Whether the port passes a memory access of `length` bytes at `address`
+  // down its link: whether the host has switched memory on, and the whole
+  // access is inside the port's window.
+  bool ForwardsMemory(std::uint64_t address, std::size_t length) const;
+
+  // Whether the port passes up what its device sends (DMA, and interrupt
+  // messages): whether the host has let it be a bus master.
+  bool IsBusMaster() const;
 
  private:
   PcieConfigurationSpace configuration_;

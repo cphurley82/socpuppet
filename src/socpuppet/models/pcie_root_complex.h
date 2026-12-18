@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -61,7 +62,7 @@ class PcieRootComplex : public sc_core::sc_module {
   // up from it.
   sc_core::sc_vector<tlm_utils::simple_initiator_socket<PcieRootComplex>>
       to_device;
-  sc_core::sc_vector<tlm_utils::simple_target_socket<PcieRootComplex>>
+  sc_core::sc_vector<tlm_utils::simple_target_socket_tagged<PcieRootComplex>>
       from_device;
 
   // `mmio_base` is where the memory window is on the host's bus. A bus
@@ -81,9 +82,14 @@ class PcieRootComplex : public sc_core::sc_module {
     ecam.register_transport_dbg(this, &PcieRootComplex::ConfigureDebug);
     mmio.register_b_transport(this, &PcieRootComplex::AccessMemory);
     mmio.register_transport_dbg(this, &PcieRootComplex::AccessMemoryDebug);
-    for (auto& up : from_device) {
-      up.register_b_transport(this, &PcieRootComplex::PassUp);
-      up.register_transport_dbg(this, &PcieRootComplex::PassUpDebug);
+    // Each link's way up is told apart by its number, which is its root
+    // port's.
+    for (std::size_t link = 0; link < from_device.size(); ++link) {
+      const int tag = static_cast<int>(link);
+      from_device[link].register_b_transport(this, &PcieRootComplex::PassUp,
+                                             tag);
+      from_device[link].register_transport_dbg(
+          this, &PcieRootComplex::PassUpDebug, tag);
     }
   }
 
@@ -207,24 +213,59 @@ class PcieRootComplex : public sc_core::sc_module {
     return transaction.get_data_length();
   }
 
-  // 🎓 The root complex does not keep track of where the host put each
-  // device's registers: each device knows its own BARs. So a memory access
-  // is offered down each link in turn, and the first device it falls
-  // inside claims it, as a device on a shared PCI bus claims an access by
-  // decoding it. A device refuses an access that is not its own as
-  // pcie_link.h says, and if every device does, so does the root complex.
-  // ⚠️ One device's fault can hide the devices after it, since any other
-  // answer claims the access. And each refusal is a round trip, which
-  // costs nothing in one kernel and
-  // would cost a crossing each with a device in another process. A real
-  // server routes by address instead, with a root port in front of each
-  // device, and with root ports this does not yet.
+  // Which link a memory access goes down, with root ports: the one whose
+  // port's window holds the whole of it, if any does.
+  std::optional<std::size_t> LinkWhoseWindowHolds(
+      const tlm::tlm_generic_payload& transaction) const {
+    for (std::size_t port = 0; port < root_ports_.size(); ++port) {
+      if (root_ports_[port].ForwardsMemory(transaction.get_address(),
+                                           transaction.get_data_length())) {
+        return port;
+      }
+    }
+    return std::nullopt;
+  }
+
+  // A memory access from the host. The ports and the devices compare
+  // addresses on the host's bus, and the bus handed over an offset into
+  // the window, so the window's base is added back first.
   void AccessMemory(tlm::tlm_generic_payload& transaction,
                     sc_core::sc_time& delay) {
-    // The device compares addresses on the host's bus, and the bus handed
-    // over an offset into the window.
     const AtAddress on_the_hosts_bus{transaction,
                                      mmio_base_ + transaction.get_address()};
+    if (IsFlat()) {
+      OfferRoundEveryLink(transaction, delay);
+    } else {
+      SendDownTheLinkWhoseWindowHoldsIt(transaction, delay);
+    }
+  }
+
+  // 🎓 With root ports, the root complex reads each port's window and
+  // sends a memory access down the one link whose port holds it, as a
+  // server does. One no port holds is answered here, with an address
+  // error, and goes down no link.
+  void SendDownTheLinkWhoseWindowHoldsIt(tlm::tlm_generic_payload& transaction,
+                                         sc_core::sc_time& delay) {
+    if (const std::optional<std::size_t> link =
+            LinkWhoseWindowHolds(transaction)) {
+      to_device[*link]->b_transport(transaction, delay);
+    } else {
+      transaction.set_response_status(tlm::TLM_ADDRESS_ERROR_RESPONSE);
+    }
+  }
+
+  // 🎓 On the flat bus the root complex keeps no copy of where the host
+  // put each device's registers: each device knows its own BARs. So a
+  // memory access is offered down each link in turn, and the first device
+  // it falls inside claims it, as a device on a shared PCI bus claims an
+  // access by decoding it. A device refuses an access that is not its own
+  // as pcie_link.h says, and if every device does, so does the root
+  // complex. ⚠️ One device's fault can hide the devices after it, since any
+  // other answer claims the access. And each refusal is a round trip, which
+  // costs nothing in one kernel and would cost a crossing each with a
+  // device in another process.
+  void OfferRoundEveryLink(tlm::tlm_generic_payload& transaction,
+                           sc_core::sc_time& delay) {
     for (auto& link : to_device) {
       // Each device is offered the access unanswered, marked incomplete as
       // TLM-2.0 has an initiator send it, and not still carrying the last
@@ -238,10 +279,15 @@ class PcieRootComplex : public sc_core::sc_module {
     }
   }
 
-  // A device a debug access is not for transfers nothing.
+  // Debug transport: the same, in no simulated time and with no side
+  // effects. A device a debug access is not for transfers nothing.
   unsigned AccessMemoryDebug(tlm::tlm_generic_payload& transaction) {
     const AtAddress on_the_hosts_bus{transaction,
                                      mmio_base_ + transaction.get_address()};
+    if (!IsFlat()) {
+      const std::optional<std::size_t> link = LinkWhoseWindowHolds(transaction);
+      return link ? to_device[*link]->transport_dbg(transaction) : 0;
+    }
     for (auto& link : to_device) {
       if (const unsigned transferred = link->transport_dbg(transaction)) {
         return transferred;
@@ -250,11 +296,22 @@ class PcieRootComplex : public sc_core::sc_module {
     return 0;
   }
 
-  void PassUp(tlm::tlm_generic_payload& transaction, sc_core::sc_time& delay) {
+  // What a device sends up goes out of `dma` as it came, marked with who
+  // sent it. With root ports, only once the host has let the device's port
+  // be a bus master, as an endpoint sends nothing until it is one itself.
+  void PassUp(int link, tlm::tlm_generic_payload& transaction,
+              sc_core::sc_time& delay) {
+    if (!IsFlat() &&
+        !root_ports_[static_cast<std::size_t>(link)].IsBusMaster()) {
+      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+      return;
+    }
     dma->b_transport(transaction, delay);
   }
 
-  unsigned PassUpDebug(tlm::tlm_generic_payload& transaction) {
+  // A debugger looking up a link is not the device being a bus master, so
+  // it is not held back by the port.
+  unsigned PassUpDebug(int /*link*/, tlm::tlm_generic_payload& transaction) {
     return dma->transport_dbg(transaction);
   }
 

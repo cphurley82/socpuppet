@@ -123,6 +123,12 @@ class PcieHost {
                 (ReadConfig(function, kCommand).value & 0xFFFFU) | bits);
   }
 
+  // Clears bits in the command register, leaving the others as they are.
+  void StopCommand(PciAddress function, std::uint32_t bits) {
+    WriteConfig(function, kCommand,
+                ReadConfig(function, kCommand).value & 0xFFFFU & ~bits);
+  }
+
   // 🎓 Tells a bridge which buses it joins: the one it is on (primary),
   // the one beneath it (secondary), and the last one anywhere beneath it
   // (subordinate), a byte each in the word at 0x18.
@@ -131,6 +137,16 @@ class PcieHost {
     WriteConfig(bridge, kBusNumbers,
                 std::uint32_t{primary} | std::uint32_t{secondary} << 8U |
                     std::uint32_t{subordinate} << 16U);
+  }
+
+  // 🎓 Gives a bridge its memory window, from the first byte of `base`'s
+  // MiB to the last of `limit`'s: the bridge passes on what falls inside.
+  // Each end is bits 31 to 20 of its address, in the top twelve bits of a
+  // 16-bit register, the base's at 0x20 and the limit's at 0x22.
+  void OpenMemoryWindow(PciAddress bridge, std::uint32_t base,
+                        std::uint32_t limit) {
+    WriteConfig(bridge, kMemoryBaseAndLimit,
+                (base >> 16U & 0xFFF0U) | (limit >> 16U & 0xFFF0U) << 16U);
   }
 
   // MSI-X: how a PCIe function interrupts. There is no wire. The function
@@ -236,6 +252,7 @@ class PcieHost {
   static constexpr std::uint16_t kHasCapabilities = 1U << 4U;
   static constexpr std::uint64_t kBar0 = 0x10;
   static constexpr std::uint64_t kBusNumbers = 0x18;
+  static constexpr std::uint64_t kMemoryBaseAndLimit = 0x20;
   static constexpr std::uint64_t kCapabilities = 0x34;
   static constexpr std::uint32_t kMsixCapability = 0x11;
   static constexpr std::uint64_t kMsixEntrySize = 16;

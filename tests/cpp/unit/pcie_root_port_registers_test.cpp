@@ -17,6 +17,7 @@ using ::testing::ElementsAre;
 // Offsets in a bridge's configuration space.
 constexpr std::uint64_t kVendorId = 0x00;
 constexpr std::uint64_t kDeviceId = 0x02;
+constexpr std::uint64_t kCommand = 0x04;
 constexpr std::uint64_t kRevisionAndClass = 0x08;
 constexpr std::uint64_t kHeaderType = 0x0E;
 constexpr std::uint64_t kBusNumbers = 0x18;
@@ -32,6 +33,17 @@ constexpr std::uint8_t kPciExpress = 0x10;
 // A root port, for the tests where who made it does not matter.
 PcieRootPortRegisters ARootPort() {
   return PcieRootPortRegisters{{.vendor_id = 0x5350, .device_id = 0x5250}};
+}
+
+// A root port whose window the host has set from `base` to `limit`, as
+// the registers hold them, with memory switched on.
+PcieRootPortRegisters WithAWindow(std::uint16_t base, std::uint16_t limit) {
+  constexpr std::uint16_t kMemory = 1U << 1U;
+  PcieRootPortRegisters registers = ARootPort();
+  WriteConfiguration<std::uint16_t>(registers, kMemoryBase, base);
+  WriteConfiguration<std::uint16_t>(registers, kMemoryLimit, limit);
+  WriteConfiguration<std::uint16_t>(registers, kCommand, kMemory);
+  return registers;
 }
 
 }  // namespace
@@ -117,6 +129,23 @@ TEST(WhenTheHostWritesOnesToARootPortsIoAndPrefetchableWindows,
   EXPECT_EQ(
       ReadConfiguration<std::uint32_t>(registers, kPrefetchableBaseAndLimit),
       0U);
+}
+
+// The window 0x1120_0000 to 0x112F_FFFF: one MiB.
+TEST(WhenAnAccessRunsPastTheEndOfARootPortsWindow, ThePortDoesNotPassItOn) {
+  const PcieRootPortRegisters registers = WithAWindow(0x1120, 0x1120);
+
+  EXPECT_TRUE(registers.ForwardsMemory(0x112F'FFFC, 4));
+  EXPECT_FALSE(registers.ForwardsMemory(0x112F'FFFE, 4));
+}
+
+// 🎓 A host closes a bridge's window it has no use for by putting its base
+// above its limit.
+TEST(WhenARootPortsBaseIsAboveItsLimit, ThePortPassesNothingOn) {
+  const PcieRootPortRegisters registers = WithAWindow(0xFFF0, 0x0000);
+
+  EXPECT_FALSE(registers.ForwardsMemory(0x0000'0000, 4));
+  EXPECT_FALSE(registers.ForwardsMemory(0xFFF0'0000, 4));
 }
 
 }  // namespace socpuppet
