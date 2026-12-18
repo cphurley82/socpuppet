@@ -617,6 +617,44 @@ inline ProcessBridges& ProcessBridgesOfThisProcess() {
   return bridges;
 }
 
+// Pipes made before the ends that are to hold them, each by a number. 💡 A
+// platform built by name takes only numbers, which name a socket but not a
+// SIL Kit pipe (core/silkit_pipe.h): so such a pipe is handed over here, and
+// the end's "handed_pipe" is the number it was given.
+class HandedOverPipes {
+ public:
+  // Keeps `pipe` until it is taken, and returns the number it is taken by.
+  int HandOver(std::unique_ptr<ProcessBridgePipe> pipe) {
+    const int number = next_++;
+    pipes_.emplace(number, std::move(pipe));
+    return number;
+  }
+
+  // The pipe handed over as `number`, which is then no longer here.
+  std::unique_ptr<ProcessBridgePipe> Take(int number) {
+    const auto found = pipes_.find(number);
+    if (found == pipes_.end()) {
+      throw std::invalid_argument(std::format(
+          "No pipe was handed over as {}, or it has been taken already: each "
+          "is held by one process bridge end.",
+          number));
+    }
+    std::unique_ptr<ProcessBridgePipe> pipe = std::move(found->second);
+    pipes_.erase(found);
+    return pipe;
+  }
+
+ private:
+  std::map<int, std::unique_ptr<ProcessBridgePipe>> pipes_;
+  int next_ = 0;
+};
+
+// This process's pipes handed over to ends to come.
+inline HandedOverPipes& PipesHandedOverInThisProcess() {
+  static HandedOverPipes pipes;
+  return pipes;
+}
+
 inline void ProcessBridges::ThrowWhatWentWrong() const {
   for (const ProcessBridgeEnd* end : ends_) {
     if (std::optional<std::string> wrong = end->WhatWentWrong()) {

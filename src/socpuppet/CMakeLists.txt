@@ -467,6 +467,11 @@ pybind11_add_module(_core bindings/core.cpp)
 target_link_libraries(_core PRIVATE
   socpuppet_bindings socpuppet_builtin_components socpuppet_models)
 socpuppet_dev_checks(_core)
+if(SOCPUPPET_HAS_SILKIT)
+  target_link_libraries(_core PRIVATE socpuppet_silkit_pipe)
+  target_compile_definitions(_core PRIVATE
+    SOCPUPPET_SILKIT_REGISTRY_PROGRAM="${SOCPUPPET_SILKIT_DIR}/bin/sil-kit-registry")
+endif()
 if(SKBUILD)
   # Building a wheel: the extension goes inside the installed package.
   install(TARGETS _core LIBRARY DESTINATION socpuppet)

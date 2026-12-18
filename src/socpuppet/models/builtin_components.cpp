@@ -447,33 +447,40 @@ Registry BuiltinComponents() {
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   // 🧵 One end of a process bridge: its pipe is the connected local socket
-  // numbered `socket`, which it takes and closes; `pcie_extensions` is 1 if
-  // it carries a PCIe link's extensions; `wires` is how many wires it has
-  // each way. Its ends wait in ProcessBridgesOfThisProcess().
-  registry.Add(
-      "process_bridge_end", [](const char* name, Parameters& parameters) {
-        const auto socket = static_cast<int>(parameters.Required(
-            "socket", {.most = std::numeric_limits<int>::max()}));
-        const bool pcie =
-            parameters.Optional("pcie_extensions", 0, {.most = 1}) == 1;
-        const std::uint64_t wires =
-            parameters.Optional("wires", 0, kProcessBridgeWires);
-        auto module = std::make_unique<ProcessBridgeEnd>(
-            name, std::make_unique<SocketPipe>(socket),
-            ProcessBridgesOfThisProcess(),
-            pcie ? PcieLinkExtensions() : ProcessBridgeExtensions{}, wires);
-        std::vector<Port> ports{
-            TargetPort("target", module->target, /*required=*/false),
-            InitiatorPort("initiator", module->initiator, /*required=*/false),
-        };
-        AddNumberedPorts(ports, "wire_in", 0, module->wire_in, WireSinkPort);
-        AddNumberedPorts(ports, "wire_out", 0, module->wire_out,
-                         [](std::string port, sc_core::sc_out<bool>& line) {
-                           return WireSourcePort(std::move(port), line,
-                                                 /*required=*/false);
-                         });
-        return Instance{.module = std::move(module), .ports = std::move(ports)};
-      });
+  // numbered `socket`, which it takes and closes, or else the pipe handed
+  // over as `handed_pipe` (PipesHandedOverInThisProcess()); `pcie_extensions`
+  // is 1 if it carries a PCIe link's extensions; `wires` is how many wires
+  // it has each way. Its ends wait in ProcessBridgesOfThisProcess().
+  registry.Add("process_bridge_end", [](const char* name,
+                                        Parameters& parameters) {
+    constexpr std::uint64_t kNone = std::numeric_limits<std::uint64_t>::max();
+    constexpr Within kNumbers{.most = std::numeric_limits<int>::max()};
+    const std::uint64_t handed =
+        parameters.Optional("handed_pipe", kNone, kNumbers);
+    std::unique_ptr<ProcessBridgePipe> pipe =
+        handed == kNone
+            ? std::make_unique<SocketPipe>(
+                  static_cast<int>(parameters.Required("socket", kNumbers)))
+            : PipesHandedOverInThisProcess().Take(static_cast<int>(handed));
+    const bool pcie =
+        parameters.Optional("pcie_extensions", 0, {.most = 1}) == 1;
+    const std::uint64_t wires =
+        parameters.Optional("wires", 0, kProcessBridgeWires);
+    auto module = std::make_unique<ProcessBridgeEnd>(
+        name, std::move(pipe), ProcessBridgesOfThisProcess(),
+        pcie ? PcieLinkExtensions() : ProcessBridgeExtensions{}, wires);
+    std::vector<Port> ports{
+        TargetPort("target", module->target, /*required=*/false),
+        InitiatorPort("initiator", module->initiator, /*required=*/false),
+    };
+    AddNumberedPorts(ports, "wire_in", 0, module->wire_in, WireSinkPort);
+    AddNumberedPorts(ports, "wire_out", 0, module->wire_out,
+                     [](std::string port, sc_core::sc_out<bool>& line) {
+                       return WireSourcePort(std::move(port), line,
+                                             /*required=*/false);
+                     });
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
   registry.Add("pcie_root_complex", [](const char* name,
                                        Parameters& parameters) {
     // With "root_ports" not 0, each device is beneath a root port of its

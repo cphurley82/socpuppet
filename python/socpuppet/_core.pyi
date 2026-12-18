@@ -14,6 +14,14 @@ def implementations() -> list[str]: ...
 
 has_qbox: bool
 has_pciem: bool
+has_silkit: bool
+
+# Only in a build with SIL Kit (has_silkit).
+silkit_registry_program: str
+
+class SilKitParticipant:
+    def __init__(self, name: str, registry: str) -> None: ...
+    def hand_over_pipe_to(self, far: str, link: str) -> int: ...
 
 def global_quantum_in_picoseconds() -> int: ...
 

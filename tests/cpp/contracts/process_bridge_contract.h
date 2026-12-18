@@ -497,6 +497,17 @@ TYPED_TEST_P(
   EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
 }
 
+// But one that leaves at once after its goodbye, with nothing to come, has
+// not: what it sent before its process ended is heard, as what is written
+// to a socket is once the writer has gone.
+TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
+             AFarSideThatLeavesAtOnceAfterItsGoodbyeHasNotLeftMidRun) {
+  const std::string error = ErrorEndingTheRun(
+      [] { RunTheScene<TypeParam>({kNoScript, SayGoodbyeThenLeave}); });
+
+  EXPECT_EQ(error, "");
+}
+
 // A side whose work waits on something only a far side could bring, once
 // that far side has gone, would wait for ever: its run ends saying which.
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
@@ -691,6 +702,7 @@ REGISTER_TYPED_TEST_SUITE_P(
     ACrossingToAFarSideThatHasGoneFailsAndTheRunSaysWhichBridge,
     AnIdleSideWhoseFarSideHasGoneEndsItsRunSayingWhich,
     AFarSideThatLeavesAfterItsGoodbyeWithACrossingToItToComeLeftMidRun,
+    AFarSideThatLeavesAtOnceAfterItsGoodbyeHasNotLeftMidRun,
     ASideLeftWaitingOnAFarSideThatHasGoneEndsSayingWhich,
     ASideWhoseNextThingIsAnHourAwayAnswersAFarSideAskingAMomentLaterFirst,
     ABusySideFasterThanTheWallIsNotHeldToIt,

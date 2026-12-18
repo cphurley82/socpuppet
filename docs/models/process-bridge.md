@@ -16,7 +16,7 @@ bus ─▶ end.target ─▶ a request ══ pipe ══▶ far end.initiator �
 bus ◀── end.initiator ◀── a request ══ pipe ══ far end.target ◀── far bus
 ```
 
-- **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are two kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data and of extensions follow, then the data, then the extensions).
+- **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are three kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data and of extensions follow, then the data, then the extensions). The third carries the frames over SIL Kit, in a build with it ([below](#the-second-pipe-sil-kit)).
 - **Two sides sending at once cannot wedge.** A socket holds only a few hundred KiB, and two processes each sending the other more than that would each wait for the other to make room. So a send that would wait reads what has come meanwhile, and waits in `poll()` for room or for more. ⚠️ What it read is no longer on the socket for `poll()` to see, so whoever waits on a pipe takes what has come after its last send; a call waiting for its reply sleeps only after a round in which it neither took nor answered anything.
 - **A crossing takes no simulated time.** The call that made it waits for its reply on the stack: it does not give its kernel back, so nothing else in its process runs and its clock stands still, as a call in one kernel does. ⚠️ So a crossing stops its whole process, every SoC in that kernel included.
 - **The thread that waits reads the pipes.** A process is one thread, and the bridge starts none of its own. A call waiting for its reply reads every pipe of its process and answers the far ends' requests itself, since a far end may be waiting on its own reply. It spins for 50 µs, as a reply often comes within microseconds, then sleeps in `poll()` until something comes, so that a process sharing a core gives it back.
@@ -65,6 +65,30 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
                       ssds=1, blocks=4096, host_image=..., ssd_image=...)
 ```
 
+## The second pipe: SIL Kit
+
+🎓 [SIL Kit](https://github.com/vectorgrp/sil-kit) is Vector's open-source middleware for joining simulators, MIT-licensed. Each process is a **participant**; a **registry**, a small program, introduces the participants to each other, and they then talk directly, by **publish and subscribe**: a participant publishes messages on a named topic, and whoever subscribes to that topic gets them, in order. socpuppet builds it from source beside itself, pinned to release 5.0.8 ([setup.md](../setup.md#7-sil-kit-optional)).
+
+`socpuppet::SilKitParticipant` (`core/silkit_pipe.h`) joins this process to a simulation through its registry, once, and makes a pipe to another participant for each link: a topic each way, named for the link and its two ends, which carries the bridge's frames as a socket does. Nothing above the pipe changes: the ends, the runs free and in step, the goodbyes and the errors are the same, and so is the contract it passes.
+
+- **SIL Kit's threads hand what comes to the kernel's.** SIL Kit receives on a thread of its own, which puts what came in the pipe's mailbox and writes a byte to a descriptor that `poll()` sees, as it sees a socket: so a waiting call and an idle run wait on a SIL Kit pipe as on a socket, and only the kernel's thread touches the bridge.
+- **A hello first.** ⚠️ SIL Kit drops what is published before the far end's subscriber is known, so each end says hello, and the first send waits, for up to a minute, until the far end's hello says it has heard this one's.
+- **A goodbye is heard before its process ends.** SIL Kit sends from a thread of its own, and what it has yet to send when its process ends is lost, where a socket's kernel would still deliver it. So a goodbye waits until the far end's SIL Kit says it came.
+- **A far end that goes** is told of by SIL Kit's system monitor, and is gone once what it sent first has been taken, as with a closed socket.
+- **In step it carries the bridge's own marks**, as a socket does: a mark is a message like any other, and SIL Kit delivers a topic's messages in order.
+
+| | a local socket | SIL Kit |
+|---|---|---|
+| needs | nothing | a build with SIL Kit, and a registry running |
+| a process's threads | one | one, and SIL Kit's own |
+| between machines | 🚧 no | 🚧 not yet: what it is for |
+| other simulators | no | any that speaks SIL Kit |
+| a crossing | the kernel's socket, with no copy of ours | a copy into SIL Kit's message, and its thread's hop |
+
+💡 Use the socket on one machine: it needs nothing and is the default. Use SIL Kit to rehearse a board that will span machines, or to meet another simulator that speaks it. ⚠️ A process joined to SIL Kit has SIL Kit's threads in it, so the bridge's own promise to add no thread holds only over a socket.
+
+🧵 From Python, `sp.run_on_cores(..., pipe="silkit")` does all of it for a placed board ([placement.md](../placement.md#over-sil-kit)). By hand, `socpuppet.silkit.Registry` runs a registry while it is open, `socpuppet.silkit.Participant(name, registry)` joins one, and its `hand_over_pipe_to(far, link)` makes a pipe and returns the number a `sp.ProcessBridgeEnd`'s `handed_pipe=` takes it by (in C++, `PipesHandedOverInThisProcess()`): a platform built by name takes only numbers, which name a socket but not a SIL Kit pipe.
+
 ## What a transaction carries across
 
 A read or a write, its address and its bytes, and the response status; any other command is refused with `TLM_COMMAND_ERROR_RESPONSE`. The rest of what TLM lets a transaction say is carried or refused, never dropped:
@@ -104,8 +128,8 @@ The far end is another process, built from the same socpuppet, and is trusted to
 🚧 Still to come, and not designed out:
 
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
-- **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
+- **Two machines**: a SIL Kit registry at a network address, and far processes started on another machine. The pipe is ready for it; the placement is not.
 
 ## The contract
 
-Every kind of pipe must pass `ProcessBridgeContract` (`tests/cpp/contracts/process_bridge_contract.h`), run over each in `tests/cpp/contracts/process_bridge_test.cpp`, free and in step: `InOneKernel`, and `OverALocalSocket`, whose test starts a copy of itself for each other side. Running free each must pass `ProcessBridgeRunningFreeContract` too (a crossing takes no simulated time, and nothing else on its side runs meanwhile), and in step `ProcessBridgeInStepContract` (a crossing is answered at the end of its step, and the rest of its side runs meanwhile). Every pipe between two processes must pass `ProcessBridgeBetweenProcessesContract` as well: an idle side waits without spinning, a waiting call sleeps after a short spin, a far side that goes away is noticed and named, idle time is held to the wall, wires cross between processes, and in step a far side that goes or sticks ends the run. That file also holds the socket's own test: the bridge adds no thread. `tests/cpp/platform/run_free_test.cpp` holds the busy far end's.
+Every kind of pipe must pass `ProcessBridgeContract` (`tests/cpp/contracts/process_bridge_contract.h`), run over each in `tests/cpp/contracts/process_bridge_test.cpp`, free and in step: `InOneKernel`; `OverALocalSocket`, whose test starts a copy of itself for each other side; and `OverSilKit`, which also starts a registry in the test's process, in a build with SIL Kit (one without skips it, saying how to get it). Running free each must pass `ProcessBridgeRunningFreeContract` too (a crossing takes no simulated time, and nothing else on its side runs meanwhile), and in step `ProcessBridgeInStepContract` (a crossing is answered at the end of its step, and the rest of its side runs meanwhile). Every pipe between two processes must pass `ProcessBridgeBetweenProcessesContract` as well: an idle side waits without spinning, a waiting call sleeps after a short spin, a far side that goes away is noticed and named, idle time is held to the wall, wires cross between processes, and in step a far side that goes or sticks ends the run. That file also holds the socket's own test: the bridge adds no thread. `tests/cpp/platform/run_free_test.cpp` holds the busy far end's.

@@ -26,6 +26,9 @@
 #include "socpuppet/bindings/python_tensor_operations.h"
 #include "socpuppet/core/elf_image.h"
 #include "socpuppet/core/pin_listener.h"
+#if SOCPUPPET_HAS_SILKIT
+#include "socpuppet/core/silkit_pipe.h"
+#endif
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/far_end.h"
 #include "socpuppet/models/gpio.h"
@@ -204,6 +207,28 @@ PYBIND11_MODULE(_core, m) {
   // Whether this build has pciem, for a real host. Every build has the
   // name "pciem_host", and one without pciem refuses it.
   m.attr("has_pciem") = SOCPUPPET_HAS_PCIEM != 0;
+  // Whether this build has SIL Kit, for the process bridge's second pipe
+  // (core/silkit_pipe.h). Only a build with it has what follows.
+  m.attr("has_silkit") = SOCPUPPET_HAS_SILKIT != 0;
+#if SOCPUPPET_HAS_SILKIT
+  // Where the program of the SIL Kit this was built with is that runs a
+  // registry.
+  m.attr("silkit_registry_program") = SOCPUPPET_SILKIT_REGISTRY_PROGRAM;
+  py::class_<socpuppet::SilKitParticipant>(m, "SilKitParticipant")
+      .def(py::init<const std::string&, const std::string&>(), py::arg("name"),
+           py::arg("registry"))
+      // This participant's end of the pipe `link` to the participant `far`,
+      // handed over (models/process_bridge_end.h): the number a
+      // process_bridge_end's "handed_pipe" takes it by.
+      .def(
+          "hand_over_pipe_to",
+          [](socpuppet::SilKitParticipant& self, const std::string& far,
+             const std::string& link) {
+            return socpuppet::PipesHandedOverInThisProcess().HandOver(
+                self.PipeTo(far, link));
+          },
+          py::arg("far"), py::arg("link"));
+#endif
 
   py::class_<NativePlatform>(m, "Platform")
       .def(py::init<bool>(), py::arg("color_log"))

@@ -239,7 +239,9 @@ uv run cmake --build --preset silkit
 SOCPUPPET_REQUIRE_FIRMWARE=1 uv run ctest --preset silkit
 ```
 
-💡 Its build takes about 230 MB under `build/silkit`, and the install 14 MB, of which the library is 7 MB stripped. The doctor checks what its build needs (`uv run python tools/doctor.py silkit`). A build without it skips the process bridge's tests over SIL Kit, saying so.
+🧵 With it, `sp.run_on_cores(..., pipe="silkit")` carries a placed board's bridges over SIL Kit, starting a registry for the run and stopping it at the end ([placement.md](placement.md#over-sil-kit)).
+
+💡 Its build takes about 230 MB under `build/silkit`, and the install 14 MB, of which the library is 7 MB stripped. The doctor checks what its build needs (`uv run python tools/doctor.py silkit`). A build without it skips the process bridge's tests over SIL Kit, saying so, and refuses `pipe="silkit"` with an error that says how to build it.
 
 ⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox: build `silkit` again after building `dev`, before the tests that need it.
 

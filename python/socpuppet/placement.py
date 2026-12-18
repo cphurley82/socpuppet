@@ -29,14 +29,16 @@ as they talk.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket as sockets
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
+from socpuppet import silkit
 from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
 from socpuppet.far_process import FarProcess, import_path_of, imported, teller
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
@@ -69,6 +71,48 @@ class _Pace(NamedTuple):
             platform.run_in_step(done, step=self.step)
         else:
             platform.run_free(until=done)
+
+
+#: What carries a placed board's process bridges: a local socket, or SIL Kit
+#: (`socpuppet.silkit`), in a build with it.
+type Pipe = Literal["socket", "silkit"]
+
+
+class _Carriage(NamedTuple):
+    """How a process's links to others are carried, as JSON takes it there.
+
+    By local sockets, `sockets`; or over SIL Kit, joining the registry at
+    `registry` as the participant `participant`, with `far` the participant
+    at the other end of each link.
+    """
+
+    #: This process's half of a socket for each link that leaves it, by
+    #: the link's name.
+    sockets: Mapping[str, int] = MappingProxyType({})
+    #: Where the SIL Kit registry listens, if the links are over SIL Kit.
+    registry: str | None = None
+    #: This process's name as a SIL Kit participant.
+    participant: str = ""
+    #: The participant at the other end of each link that leaves this
+    #: process, by the link's name.
+    far: Mapping[str, str] = MappingProxyType({})
+
+    def to_json(self) -> str:
+        """It, as JSON carries it to a far process (`from_json`)."""
+        # The mappings are read-only, which JSON cannot carry: as dicts.
+        return json.dumps(self._asdict(), default=dict)
+
+    @classmethod
+    def from_json(cls, carried: str) -> _Carriage:
+        """What `to_json` gave."""
+        return cls(**json.loads(carried))
+
+
+class _Pipe(NamedTuple):
+    """A process bridge end's pipe, as `sp.ProcessBridgeEnd` takes it."""
+
+    socket: int | None = None
+    handed_pipe: int | None = None
 
 
 class Soc(NamedTuple):
@@ -193,6 +237,8 @@ def run_on_cores(
     timeout: int | None = None,
     in_step: bool = False,
     step: int = ms(1),
+    pipe: Pipe = "socket",
+    registry: str | None = None,
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -218,56 +264,72 @@ def run_on_cores(
 
     ⚠️ A far process that ends with a status other than 0, once its run is
     over, ends this one with a RuntimeError that names its SoCs.
+
+    Each link between two processes is carried by `pipe`: a local socket,
+    or SIL Kit (`"silkit"`, docs/models/process-bridge.md), in a build with
+    it. Over SIL Kit the run starts a registry on this machine and stops it
+    at the end, or joins the one at `registry`, a URI such as
+    `silkit://localhost:8500`, and leaves it running.
     """
     # Refused on any budget, so that a board that runs on one core runs on
     # more.
+    if pipe not in ("socket", "silkit"):
+        raise ValueError(
+            f'A placed board\'s bridges are carried by "socket" or "silkit", '
+            f"and {pipe!r} was asked for."
+        )
+    if pipe == "silkit":
+        silkit.refuse_without_silkit()
     where = import_path_of(describe)
-    carried = json.dumps(arguments)
+    described = json.dumps(arguments)
     board = Board()
     describe(board, **arguments)
     placement = place_onto_cores(list(board.socs), cores)
-    sockets_of = _sockets(board, placement)
     nearer = _links_nearer_the_first(board, placement)
     pace = _Pace(in_step, step)
     far: list[FarProcess] = []
-    try:
-        for process in range(1, len(placement)):
-            far.append(
-                FarProcess.launch(
-                    _FAR_PROCESS,
-                    [
-                        where,
-                        carried,
-                        json.dumps(placement[process]),
-                        json.dumps(sockets_of[process]),
-                        json.dumps(nearer[process]),
-                        json.dumps(pace._asdict()),
-                    ],
-                    keep=tuple(sockets_of[process].values()),
+    with contextlib.ExitStack() as stack:
+        carriages = _carriages(pipe, registry, board, placement, stack)
+        try:
+            for process in range(1, len(placement)):
+                far.append(
+                    FarProcess.launch(
+                        _FAR_PROCESS,
+                        [
+                            where,
+                            described,
+                            json.dumps(placement[process]),
+                            carriages[process].to_json(),
+                            json.dumps(nearer[process]),
+                            json.dumps(pace._asdict()),
+                        ],
+                        keep=tuple(carriages[process].sockets.values()),
+                    )
                 )
+                for each in carriages[process].sockets.values():
+                    os.close(each)
+            platform, consoles, _ = _build(
+                board, placement[0], _pipes(carriages[0])
             )
-            for each in sockets_of[process].values():
-                os.close(each)
-        platform, consoles, _ = _build(board, placement[0], sockets_of[0])
-        transcript = Transcript(platform, consoles, far_processes=far)
-        if far:
-            _run(pace, platform, transcript, until, timeout)
-        else:
-            transcript.run_until(lambda: until(transcript), timeout)
-        for socs, far_process in zip(placement[1:], far, strict=True):
-            status = far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
-            if status != 0:
-                raise RuntimeError(
-                    f"The process holding {', '.join(socs)} ended with status "
-                    f"{status}. What it wrote last, above, says why."
-                )
-        transcript.listen()
-        if far and in_step:
-            transcript.put_in_order()
-    finally:
-        for far_process in far:
-            if far_process.returncode is None:
-                far_process.kill()
+            transcript = Transcript(platform, consoles, far_processes=far)
+            if far:
+                _run(pace, platform, transcript, until, timeout)
+            else:
+                transcript.run_until(lambda: until(transcript), timeout)
+            for socs, far_process in zip(placement[1:], far, strict=True):
+                status = far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
+                if status != 0:
+                    raise RuntimeError(
+                        f"The process holding {', '.join(socs)} ended with "
+                        f"status {status}. What it wrote last, above, says why."
+                    )
+            transcript.listen()
+            if far and in_step:
+                transcript.put_in_order()
+        finally:
+            for far_process in far:
+                if far_process.returncode is None:
+                    far_process.kill()
     return BoardRun(transcript, placement)
 
 
@@ -307,16 +369,75 @@ def _links_between_processes(
     ]
 
 
-def _sockets(
+def _carriages(
+    pipe: Pipe,
+    registry: str | None,
+    board: Board,
+    placement: tuple[tuple[str, ...], ...],
+    stack: contextlib.ExitStack,
+) -> list[_Carriage]:
+    """How each process's links to others are carried, over `pipe`.
+
+    Over SIL Kit, with no `registry` given, one is started on this machine
+    and stopped when `stack` closes; with no link between processes, none
+    is, and nothing is joined.
+    """
+    if pipe == "socket":
+        return _over_sockets(board, placement)
+    if not _links_between_processes(board, placement):
+        return [_Carriage() for _ in placement]
+    if registry is None:
+        registry = stack.enter_context(silkit.Registry()).uri
+    return _over_silkit(board, placement, registry)
+
+
+def _over_sockets(
     board: Board, placement: tuple[tuple[str, ...], ...]
-) -> list[dict[str, int]]:
-    """Each process's half of a socket for each link that leaves it, by name."""
+) -> list[_Carriage]:
+    """Each process's half of a socket for each link that leaves it."""
     halves: list[dict[str, int]] = [{} for _ in placement]
     for name, a, b in _links_between_processes(board, placement):
         one, other = sockets.socketpair()
         halves[a][name] = one.detach()
         halves[b][name] = other.detach()
-    return halves
+    return [_Carriage(sockets=each) for each in halves]
+
+
+def _over_silkit(
+    board: Board, placement: tuple[tuple[str, ...], ...], registry: str
+) -> list[_Carriage]:
+    """Each process's links over SIL Kit, through the registry `registry`.
+
+    Each process is a participant named for this process and its place, so
+    that two runs may share a registry.
+    """
+    named = [
+        f"socpuppet-{os.getpid()}-{place}" for place in range(len(placement))
+    ]
+    far: list[dict[str, str]] = [{} for _ in placement]
+    for name, a, b in _links_between_processes(board, placement):
+        far[a][name] = named[b]
+        far[b][name] = named[a]
+    return [
+        _Carriage(registry=registry, participant=named[place], far=far[place])
+        for place in range(len(placement))
+    ]
+
+
+def _pipes(carriage: _Carriage) -> dict[str, _Pipe]:
+    """Each link's pipe, by its name.
+
+    Over SIL Kit, this process joins the simulation to make them.
+    """
+    if carriage.registry is None:
+        return {
+            link: _Pipe(socket=each) for link, each in carriage.sockets.items()
+        }
+    participant = silkit.Participant(carriage.participant, carriage.registry)
+    return {
+        link: _Pipe(handed_pipe=participant.hand_over_pipe_to(far, link))
+        for link, far in carriage.far.items()
+    }
 
 
 def _links_nearer_the_first(
@@ -353,7 +474,7 @@ def _links_nearer_the_first(
 
 
 def _build(
-    board: Board, socs: Sequence[str], sockets_of: Mapping[str, int]
+    board: Board, socs: Sequence[str], pipes: Mapping[str, _Pipe]
 ) -> tuple[Platform, dict[str, PlacedUart], dict[str, PlacedProcessBridgeEnd]]:
     """Build a platform of `socs`, with a bridge for each link that leaves.
 
@@ -367,9 +488,7 @@ def _build(
         if link.a in added and link.b in added:
             _connect_directly(platform, link, added[link.a], added[link.b])
         elif link.a in added or link.b in added:
-            ends[link.name] = _bridge(
-                platform, link, sockets_of[link.name], added
-            )
+            ends[link.name] = _bridge(platform, link, pipes[link.name], added)
     platform.build()
     consoles: dict[str, PlacedUart] = {}
     for soc in added.values():
@@ -387,16 +506,24 @@ def _connect_directly(platform: Platform, link: Link, a: Soc, b: Soc) -> None:
 
 
 def _bridge(
-    platform: Platform, link: Link, socket: int, added: Mapping[str, Soc]
+    platform: Platform,
+    link: Link,
+    pipe: _Pipe,
+    added: Mapping[str, Soc],
 ) -> PlacedProcessBridgeEnd:
     """Put this process's end of a process bridge in `link`'s place.
 
-    `added` are the SoCs in this process, which hold one of the link's two.
+    `pipe` is its pipe, and `added` are the SoCs in this process, which
+    hold one of the link's two.
     """
     here = link.a if link.a in added else link.b
     end = platform.add(
         f"{link.name}.{here}",
-        ProcessBridgeEnd(socket=socket, extensions=link.extensions),
+        ProcessBridgeEnd(
+            socket=pipe.socket,
+            handed_pipe=pipe.handed_pipe,
+            extensions=link.extensions,
+        ),
     )
     going, coming = (
         (link.to_b, link.to_a) if here == link.a else (link.to_a, link.to_b)
@@ -413,7 +540,7 @@ def _run_far(
     describe: str,
     arguments: str,
     socs: str,
-    sockets_of: str,
+    carriage: str,
     nearer: str,
     pace: str,
 ) -> None:
@@ -426,7 +553,7 @@ def _run_far(
     board = Board()
     imported(describe)(board, **json.loads(arguments))
     platform, consoles, ends = _build(
-        board, json.loads(socs), json.loads(sockets_of)
+        board, json.loads(socs), _pipes(_Carriage.from_json(carriage))
     )
     with os.fdopen(lines, "w") as said:
         tell = teller(Transcript(platform, consoles), said)
