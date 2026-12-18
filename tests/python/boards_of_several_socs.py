@@ -54,6 +54,31 @@ def a_script_and_a_ram(
     board.link("link", "script", "ram", to_b=("window", "memory"))
 
 
+def a_script_a_relay_and_a_ram(board):
+    """The script and the RAM with a SoC between them that passes it on.
+
+        script ─▶ window ══ link ══▶ relay ══ onward ══▶ ram
+
+    A chain of three: with a process each, the relay's is joined to two far
+    processes, and the script's and the RAM's to one each.
+    """
+    board.soc("script", _the_script)
+    board.soc("relay", _the_relay)
+    board.soc("ram", _the_ram)
+    board.link("link", "script", "relay", to_b=("window", "in"))
+    board.link("onward", "relay", "ram", to_b=("out", "memory"))
+
+
+def _the_relay(platform):
+    bus = platform.group("relay").add("bus", sp.Router())
+    return sp.Soc(
+        ports={
+            "in": bus.target,
+            "out": bus.add_output(base=0, size=WINDOW_SIZE),
+        }
+    )
+
+
 def _the_script(platform):
     def script():
         yield sp.write32(WINDOW_BASE + OFFSET, WRITTEN)
@@ -73,8 +98,9 @@ def _the_script(platform):
     )
 
 
-def _the_ram(platform, *, write_to, ends_with):
-    pathlib.Path(write_to).write_text(str(os.getpid()))
+def _the_ram(platform, *, write_to=None, ends_with=0):
+    if write_to is not None:
+        pathlib.Path(write_to).write_text(str(os.getpid()))
     if ends_with:
         atexit.register(os._exit, ends_with)
     ram = platform.group("ram").add("ram", sp.Memory(size=WINDOW_SIZE))

@@ -251,6 +251,20 @@ class PlacedNand(Placed):
         self._platform.native().nand_load(self.path, image)
 
 
+class PlacedProcessBridgeEnd(Placed):
+    """🧵 One end of a process bridge at its place in a platform."""
+
+    @property
+    def far_end_has_said_goodbye(self) -> bool:
+        """Whether the far end has said it will make no more requests.
+
+        As far as this end has read its pipe, which it does as the platform
+        runs.
+        """
+        native = self._platform.native()
+        return native.process_bridge_far_end_has_said_goodbye(self.path)
+
+
 class PlacedPciemHost(Placed):
     """🐧 This machine as a drive's host, at its place in a platform.
 

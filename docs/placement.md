@@ -59,6 +59,7 @@ run.placement          # (("host",), ("ssd",)): who was where, this process firs
 - **Within a process, a link is connected directly**, as in one kernel today: a transaction crosses it as a function call, at no cost.
 - **Between two, it is a [process bridge](models/process-bridge.md)**: each process has an end where its SoC's port was, carrying the link's extensions.
 - **On one core** it is one kernel, with no bridge and no far process, and the run is the one kernel's (`Transcript.run_until`). On more, each process runs free (`Platform.run_free`).
+- **A run ends from this process outward.** When `until` is true this process says goodbye across its bridges, a promise that nothing here will cross one again, and each far process says goodbye once the far ends nearer this one have: so the goodbyes pass along a chain of processes, and every process ends. ⚠️ So the first process's goodbye ends the board's traffic: a far SoC that asks something of a nearer one after it, a drive's DMA through a switch on another SoC say, may find a nearer process gone.
 
 ## The rule
 

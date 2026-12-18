@@ -466,6 +466,13 @@ PYBIND11_MODULE(_core, m) {
              return socpuppet::ProcessBridgesOfThisProcess()
                  .EveryFarEndHasSaidGoodbye();
            })
+      // Whether the far end of the process bridge end at `path` has said
+      // goodbye, as far as has been taken from its pipe.
+      .def("process_bridge_far_end_has_said_goodbye",
+           [](NativePlatform& self, const std::string& path) {
+             return self.platform.ModuleAt<socpuppet::ProcessBridgeEnd>(path)
+                 .FarEndHasSaidGoodbye();
+           })
       .def("set_quantum",
            [](NativePlatform& self, std::uint64_t picoseconds) {
              self.platform.SetQuantum(

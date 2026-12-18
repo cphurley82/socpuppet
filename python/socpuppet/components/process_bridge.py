@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, override
+from typing import TYPE_CHECKING, Literal, override
 
 from socpuppet.components.base import (
     Component,
@@ -13,6 +13,10 @@ from socpuppet.components.base import (
     wire_in,
     wire_out,
 )
+from socpuppet.placed import PlacedProcessBridgeEnd
+
+if TYPE_CHECKING:
+    from socpuppet.platform import Platform
 
 #: What a process bridge carries beyond address and bytes, by the link it
 #: stands in for: nothing more, or a PCIe link's extensions.
@@ -49,6 +53,10 @@ class ProcessBridgeEnd(Component):
             **super().parameters,
             "pcie_extensions": int(self.extensions == "pcie"),
         }
+
+    @override
+    def place(self, platform: Platform, path: str) -> PlacedProcessBridgeEnd:
+        return PlacedProcessBridgeEnd(platform, path, self)
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:

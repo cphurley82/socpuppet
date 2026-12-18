@@ -11,7 +11,11 @@ import os
 import pytest
 
 import socpuppet as sp
-from boards_of_several_socs import WRITTEN, a_script_and_a_ram
+from boards_of_several_socs import (
+    WRITTEN,
+    a_script_a_relay_and_a_ram,
+    a_script_and_a_ram,
+)
 
 
 class TestPlacingSocsOntoABudgetOfCores:
@@ -80,13 +84,32 @@ class TestAScriptWritingToARamOnAnotherSoc:
             run_the_script_and_the_ram(2, tmp_path, ram_s_process_ends_with=3)
 
 
+@pytest.mark.platform
+class TestAScriptWritingToARamTwoLinksAway:
+    # 🎓 The goodbyes pass outward along the chain from this process.
+    @pytest.mark.parametrize("cores", [1, 2, 3])
+    def test_reads_back_what_it_wrote_and_every_process_ends(self, cores):
+        run = run_until_the_script_has_spoken(a_script_a_relay_and_a_ram, cores)
+
+        assert the_script_said(run.transcript) == [f"read {WRITTEN:#x}"]
+
+
 def run_the_script_and_the_ram(cores, tmp_path, **arguments):
-    """Runs the board on `cores` cores until the script has spoken."""
-    return sp.run_on_cores(
+    """Runs the script and the RAM on `cores` cores until the script speaks."""
+    return run_until_the_script_has_spoken(
         a_script_and_a_ram,
+        cores,
+        ram_writes_its_process_to=str(tmp_path / "ram"),
+        **arguments,
+    )
+
+
+def run_until_the_script_has_spoken(describe, cores, **arguments):
+    """Runs the board `describe` on `cores` cores until its script speaks."""
+    return sp.run_on_cores(
+        describe,
         cores=cores,
         until=lambda transcript: bool(the_script_said(transcript)),
-        ram_writes_its_process_to=str(tmp_path / "ram"),
         **arguments,
     )
 

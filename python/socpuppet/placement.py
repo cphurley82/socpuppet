@@ -32,13 +32,14 @@ from __future__ import annotations
 import json
 import os
 import socket as sockets
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import NamedTuple
 
 from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
 from socpuppet.far_side import FarProcess, import_path_of, imported, teller
-from socpuppet.placed import PlacedUart, Port
+from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
 from socpuppet.transcript import Transcript
 
@@ -201,6 +202,7 @@ def run_on_cores(
     describe(board, **arguments)
     placement = place_onto_cores(list(board.socs), cores)
     sockets_of = _sockets(board, placement)
+    nearer = _links_nearer_the_first(board, placement)
     far: list[FarProcess] = []
     try:
         for process in range(1, len(placement)):
@@ -212,13 +214,14 @@ def run_on_cores(
                         carried,
                         json.dumps(placement[process]),
                         json.dumps(sockets_of[process]),
+                        json.dumps(nearer[process]),
                     ],
                     keep=tuple(sockets_of[process].values()),
                 )
             )
             for each in sockets_of[process].values():
                 os.close(each)
-        platform, consoles = _build(board, placement[0], sockets_of[0])
+        platform, consoles, _ = _build(board, placement[0], sockets_of[0])
         transcript = Transcript(platform, consoles, far_sides=far)
         if far:
             _run_free(platform, transcript, until, timeout)
@@ -260,45 +263,90 @@ def _run_free(
     platform.run_free(until=done)
 
 
+def _links_between_processes(
+    board: Board, placement: tuple[tuple[str, ...], ...]
+) -> list[tuple[str, int, int]]:
+    """Each link whose SoCs are in two processes: its name, and those two."""
+    process_of = {
+        soc: process for process, socs in enumerate(placement) for soc in socs
+    }
+    return [
+        (link.name, process_of[link.a], process_of[link.b])
+        for link in board.links
+        if process_of[link.a] != process_of[link.b]
+    ]
+
+
 def _sockets(
     board: Board, placement: tuple[tuple[str, ...], ...]
 ) -> list[dict[str, int]]:
     """Each process's half of a socket for each link that leaves it, by name."""
-    process_of = {
-        soc: process for process, socs in enumerate(placement) for soc in socs
-    }
     halves: list[dict[str, int]] = [{} for _ in placement]
-    for link in board.links:
-        a, b = process_of[link.a], process_of[link.b]
-        if a == b:
-            continue
+    for name, a, b in _links_between_processes(board, placement):
         one, other = sockets.socketpair()
-        halves[a][link.name] = one.detach()
-        halves[b][link.name] = other.detach()
+        halves[a][name] = one.detach()
+        halves[b][name] = other.detach()
     return halves
+
+
+def _links_nearer_the_first(
+    board: Board, placement: tuple[tuple[str, ...], ...]
+) -> list[list[str]]:
+    """For each process, its links to processes nearer the first one.
+
+    Nearer is fewer links away, counting only links between processes. 🎓 A
+    far process says goodbye once every far end nearer the first has said
+    goodbye, so the first's goodbye, said when its run is over, passes out
+    along the links to every process. Two processes that waited each for
+    the other's goodbye would wait for ever.
+
+    ⚠️ So the first's goodbye ends the board's traffic: nothing crosses
+    towards the first once it has said goodbye. A board whose far SoCs ask
+    things of nearer ones after that, a drive's DMA through a switch on
+    another SoC say, may find a nearer process gone.
+    """
+    neighbours: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    for name, a, b in _links_between_processes(board, placement):
+        neighbours[a].append((name, b))
+        neighbours[b].append((name, a))
+    distance = {0: 0}
+    nearer: list[list[str]] = [[] for _ in placement]
+    reached = [0]
+    for process in reached:
+        for name, there in neighbours[process]:
+            if there not in distance:
+                distance[there] = distance[process] + 1
+                reached.append(there)
+            if distance[there] == distance[process] + 1:
+                nearer[there].append(name)
+    return nearer
 
 
 def _build(
     board: Board, socs: Sequence[str], sockets_of: Mapping[str, int]
-) -> tuple[Platform, dict[str, PlacedUart]]:
+) -> tuple[Platform, dict[str, PlacedUart], dict[str, PlacedProcessBridgeEnd]]:
     """Build a platform of `socs`, with a bridge for each link that leaves.
 
-    Returns it, loaded, and the SoCs' consoles.
+    Returns it, loaded, the SoCs' consoles, and the bridges' ends by the
+    name of the link each is in.
     """
     platform = Platform()
     added = {name: board.socs[name](platform) for name in socs}
+    ends = {}
     for link in board.links:
         if link.a in added and link.b in added:
             _connect_directly(platform, link, added[link.a], added[link.b])
         elif link.a in added or link.b in added:
-            _bridge(platform, link, sockets_of[link.name], added)
+            ends[link.name] = _bridge(
+                platform, link, sockets_of[link.name], added
+            )
     platform.build()
     consoles: dict[str, PlacedUart] = {}
     for soc in added.values():
         if soc.load is not None:
             soc.load()
         consoles |= soc.consoles
-    return platform, consoles
+    return platform, consoles, ends
 
 
 def _connect_directly(platform: Platform, link: Link, a: Soc, b: Soc) -> None:
@@ -310,7 +358,7 @@ def _connect_directly(platform: Platform, link: Link, a: Soc, b: Soc) -> None:
 
 def _bridge(
     platform: Platform, link: Link, socket: int, added: Mapping[str, Soc]
-) -> None:
+) -> PlacedProcessBridgeEnd:
     """Put this process's end of a process bridge in `link`'s place.
 
     `added` are the SoCs in this process, which hold one of the link's two.
@@ -327,25 +375,36 @@ def _bridge(
         platform.connect(added[here].ports[going[0]], end.target)
     if coming is not None:
         platform.connect(end.initiator, added[here].ports[coming[1]])
+    return end
 
 
 def _run_far(
-    lines: int, describe: str, arguments: str, socs: str, sockets_of: str
+    lines: int,
+    describe: str,
+    arguments: str,
+    socs: str,
+    sockets_of: str,
+    nearer: str,
 ) -> None:
     """Build and run one far process of a placed board, as `run_on_cores` asks.
 
-    It holds the SoCs `socs`, and runs free until every far end has said
-    goodbye, writing each line its consoles print to `lines`.
+    It holds the SoCs `socs`, and runs free until the far ends of the links
+    `nearer` the first process have said goodbye, then until every far end
+    has, writing each line its consoles print to `lines`.
     """
     board = Board()
     imported(describe)(board, **json.loads(arguments))
-    platform, consoles = _build(board, json.loads(socs), json.loads(sockets_of))
+    platform, consoles, ends = _build(
+        board, json.loads(socs), json.loads(sockets_of)
+    )
     with os.fdopen(lines, "w") as said:
         tell = teller(Transcript(platform, consoles), said)
 
-        def every_far_end_is_done() -> bool:
-            tell()
-            return platform.every_far_end_has_said_goodbye()
+        waited_on = [ends[link] for link in json.loads(nearer)]
 
-        platform.run_free(until=every_far_end_is_done)
+        def the_nearer_far_ends_are_done() -> bool:
+            tell()
+            return all(end.far_end_has_said_goodbye for end in waited_on)
+
+        platform.run_free(until=the_nearer_far_ends_are_done)
         tell()
