@@ -3,7 +3,8 @@
     link ══ endpoint ─▶ frontend ◀─ registers ─ cpu ─ registers ─▶ dma, engine
                ▲                                                   │     │
                └──────────────────────────────────── dma ◀─────────┘     │
-                                        dma, engine ─▶ bus ─▶ memory ◀───┘
+                                  dma, engine, port ─▶ bus ─▶ memory ◀───┘
+                                     engine ─▶ port ══ the scale-up link
 
 The card as a device, without a host: its parts, where each is on its own
 CPU's bus, and the PCIe function a host finds. `socpuppet.boards.accelerator`
@@ -26,6 +27,7 @@ from socpuppet.components import (
     Memory,
     PcieEndpoint,
     Router,
+    ScaleUpPort,
     Script,
     ScriptedBusMaster,
     TensorEngine,
@@ -50,10 +52,13 @@ VECTORS = 1
 FRONTEND_SOURCE = 1
 DMA_SOURCE = 2
 ENGINE_SOURCE = 3
-#: The registers of the frontend, the DMA engine and the tensor engine.
+PORT_SOURCE = 4
+#: The registers of the frontend, the DMA engine, the tensor engine and the
+#: scale-up port.
 FRONTEND_BASE = 0x1001_0000
 DMA_BASE = 0x1002_0000
 ENGINE_BASE = 0x1003_0000
+PORT_BASE = 0x1004_0000
 #: The card's memory, for its programs, their weights and their tensors:
 #: 16 MiB unless the board says otherwise, and up to the top of the CPU's
 #: 32-bit address map.
@@ -74,6 +79,9 @@ class AcceleratorCard(NamedTuple):
     dma: Placed
     engine: Placed
     memory: Placed
+    #: Its end of the scale-up link to other cards, which a board joins to
+    #: a switch (`socpuppet.boards.scale_up`), or leaves alone.
+    port: Placed
     #: What a real CPU has around it. None when a script is in its place.
     cpu_kit: CpuKit | None = None
     #: The flash the card's CPU boots from, which is its own. None when a
@@ -164,6 +172,7 @@ def add_accelerator_function(
     dma = place.add("dma", DmaEngine())
     engine = place.add("engine", TensorEngine(operations=operations))
     memory = place.add("memory", Memory(size=memory_size))
+    port = place.add("port", ScaleUpPort())
     cpu_kit = None
     boot_flash = None
     if firmware is None:
@@ -176,24 +185,30 @@ def add_accelerator_function(
                 FRONTEND_SOURCE: frontend.cpu_irq,
                 DMA_SOURCE: dma.irq,
                 ENGINE_SOURCE: engine.irq,
+                PORT_SOURCE: port.irq,
             },
             gdb_port=gdb_port,
             boot=boot,
         )
     else:
         # The frontend's line goes straight to the script, which has one
-        # interrupt input and no interrupt controller.
+        # interrupt input and no interrupt controller: it polls the rest.
         cpu = place.add("cpu", ScriptedBusMaster(script=firmware))
         platform.connect(frontend.cpu_irq, cpu.irq)
-    # What the CPU sees: the three devices' registers, and the memory.
+    # What the CPU sees: the four devices' registers, and the memory.
     platform.connect(cpu.socket, bus.target)
     bus.map(frontend.cpu, base=FRONTEND_BASE)
     bus.map(dma.cpu, base=DMA_BASE)
     bus.map(engine.cpu, base=ENGINE_BASE)
+    bus.map(port.cpu, base=PORT_BASE)
     bus.map(memory.socket, base=MEMORY_BASE)
-    # The two devices that move data reach the memory over the same bus.
+    # The devices that move data reach the memory over the same bus: a
+    # peer's access, through the port, among them.
     platform.connect(dma.local, bus.add_input())
     platform.connect(engine.local, bus.add_input())
+    platform.connect(port.local, bus.add_input())
+    # The engine reaches other cards through the port.
+    platform.connect(engine.remote, port.engine)
     return AcceleratorCard(
         cpu=cpu,
         bus=bus,
@@ -201,6 +216,7 @@ def add_accelerator_function(
         dma=dma,
         engine=engine,
         memory=memory,
+        port=port,
         cpu_kit=cpu_kit,
         boot_flash=boot_flash,
     )

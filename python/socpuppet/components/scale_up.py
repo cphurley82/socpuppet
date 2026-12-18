@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, ClassVar, override
 
 from socpuppet.components.base import (
     Component,
+    DeviceNode,
+    Dialect,
     PortSpec,
     initiator,
     target,
@@ -14,7 +17,7 @@ from socpuppet.components.base import (
 from socpuppet.regs import scale_up_port, scale_up_switch
 
 if TYPE_CHECKING:
-    pass
+    from socpuppet.address_map import Reached
 
 
 class ScaleUpPort(Component):
@@ -68,6 +71,16 @@ class ScaleUpPort(Component):
         # Only the registers have a size of their own: what the engine
         # sends is for a peer's window, as big as the peer says.
         return self.mapped_size if port == "cpu" else None
+
+    @override
+    def device_node(
+        self, reached: Mapping[str, Reached], *, dialect: Dialect
+    ) -> DeviceNode:
+        return DeviceNode(
+            "scale-up-port",
+            ((reached["cpu"].address, self.mapped_size),),
+            ('compatible = "socpuppet,scale-up-port";',),
+        )
 
 
 class ScaleUpSwitch(Component):

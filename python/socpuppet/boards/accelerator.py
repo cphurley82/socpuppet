@@ -59,6 +59,8 @@ from socpuppet.boards.accelerator_card import (
     MEMORY_BASE,
     MEMORY_SIZE,
     MOST_MEMORY,
+    PORT_BASE,
+    PORT_SOURCE,
     VECTORS,
     VENDOR_ID,
     AcceleratorCard,
@@ -70,6 +72,11 @@ from socpuppet.boards.accelerator_card import (
     scripted_firmware,
 )
 from socpuppet.boards.boot import Boot
+from socpuppet.boards.scale_up import (
+    SWITCH_DEVICE_ID,
+    ScaleUpFabric,
+    add_scale_up_switch,
+)
 from socpuppet.boards.scripted_host import (
     MSI_BASE,
     PCIE_WINDOW_BASE,
@@ -84,6 +91,7 @@ from socpuppet.boards.scripted_host import (
 )
 from socpuppet.components import Script, TensorOperation
 from socpuppet.errors import PcieError
+from socpuppet.fabric_manager import PcieSwitchDriver
 from socpuppet.msi_host import MsiHost
 from socpuppet.ops import Steps
 from socpuppet.pcie_host import PcieFunction, PcieHost
@@ -106,6 +114,8 @@ __all__ = [
     "MEMORY_SIZE",
     "MOST_CARDS",
     "MOST_MEMORY",
+    "PORT_BASE",
+    "PORT_SOURCE",
     "VECTORS",
     "VENDOR_ID",
     "AcceleratorBoard",
@@ -117,6 +127,7 @@ __all__ = [
     "add_scripted_accelerator",
     "bring_up_the_card",
     "bring_up_the_cards",
+    "bring_up_the_switch",
     "scripted_firmware",
 ]
 
@@ -134,6 +145,9 @@ class AcceleratorBoard(NamedTuple):
     host: ScriptedHost
     #: Every card, in the order of the root ports they are beneath.
     cards: tuple[AcceleratorCard, ...]
+    #: 🎭 The switch the cards' scale-up ports meet at, and its management
+    #: function, if the board was asked for one (`scale_up`).
+    fabric: ScaleUpFabric | None = None
 
 
 def accelerator(
@@ -146,6 +160,7 @@ def accelerator(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     trace: bool = False,
+    scale_up: bool = False,
 ) -> AcceleratorBoard:
     """Describe the cards and a 🎭 scripted host in front of them.
 
@@ -164,7 +179,19 @@ def accelerator(
     has (see `add_accelerator_function`). With
     `trace`, everything the cards send up to the host is recorded in
     `platform.trace`.
+
+    With `scale_up`, the cards' scale-up ports meet at 🎭 a switch, card n
+    on its port n, and the host manages the switch through a PCIe function
+    of its own beneath the root port after the cards'
+    (`bring_up_the_switch`): it takes one of the host's root ports.
     """
+    if scale_up and cards >= MOST_CARDS:
+        raise ValueError(
+            f"The board was asked for {cards} cards on a scale-up link, and "
+            f"the host has room for {MOST_CARDS - 1} cards beside the "
+            "switch: the switch's management function takes a root port of "
+            f"its own. Give it 1 to {MOST_CARDS - 1} cards."
+        )
     if not 1 <= cards <= MOST_CARDS:
         raise ValueError(
             f"The board was asked for {cards} cards, and the host has room "
@@ -204,7 +231,7 @@ def accelerator(
         group=platform.group("host"),
         trace=trace,
         root_ports=True,
-        devices=cards,
+        devices=cards + 1 if scale_up else cards,
     )
     placed = tuple(
         add_accelerator(
@@ -220,7 +247,18 @@ def accelerator(
         )
         for device, script in enumerate(scripts)
     )
-    return AcceleratorBoard(platform, placed[0], scripted_host, placed)
+    fabric = (
+        add_scale_up_switch(
+            platform,
+            scripted_host.root_complex,
+            placed,
+            group=platform.group("fabric"),
+            device=cards,
+        )
+        if scale_up
+        else None
+    )
+    return AcceleratorBoard(platform, placed[0], scripted_host, placed, fabric)
 
 
 def bring_up_the_card(
@@ -299,6 +337,46 @@ def bring_up_the_cards(
             )
         )
     return opened
+
+
+def bring_up_the_switch(
+    *,
+    ecam: int = ROOT_PORTS_ECAM_BASE,
+    window: int = PCIE_WINDOW_BASE,
+) -> Steps[PcieSwitchDriver]:
+    """What the scripted host does to reach 🎭 the scale-up switch.
+
+    A piece of a host script, as `bring_up_the_card` is. It scans the bus
+    for the switch's management function, opens the window of the root
+    port above it, and places the function's registers there: the window
+    of root port n is a MiB of the host's from `window`, as each card's is.
+    What comes back is the driver the 🧵 fabric manager reaches the switch
+    through.
+    """
+    pci = PcieHost(ecam=ecam)
+    found = yield from pci.scan()
+    switches = [
+        function
+        for function in found
+        if (function.vendor_id, function.device_id)
+        == (VENDOR_ID, SWITCH_DEVICE_ID)
+    ]
+    if not switches:
+        raise PcieError(
+            f"No scale-up switch ({VENDOR_ID:04x}:{SWITCH_DEVICE_ID:04x}) "
+            "was found on the host's PCIe bus. Was the board asked for one, "
+            "with scale_up=True?"
+        )
+    (switch,) = switches
+    # The bus beneath root port n is n + 1.
+    registers = window + (switch.bus - 1) * ROOT_PORT_WINDOW_SIZE
+    for port in found:
+        if port.secondary_bus == switch.bus:
+            yield from pci.open_window(
+                port, base=registers, size=ROOT_PORT_WINDOW_SIZE
+            )
+    yield from pci.place(switch, registers)
+    return PcieSwitchDriver(registers=registers)
 
 
 def _cards_in(found: Sequence[PcieFunction]) -> list[PcieFunction]:

@@ -60,7 +60,7 @@
 			compatible = "sifive,wdt";
 			reg = <0x0 0x101000 0x0 0x1000>;
 			interrupt-parent = <&card_plic>;
-			interrupts = <4 1>;
+			interrupts = <5 1>;
 		};
 
 		card_timer: timer@200bff8 {
@@ -104,6 +104,12 @@
 			compatible = "socpuppet,tensor-engine";
 			reg = <0x0 0x10030000 0x0 0x20>;
 			interrupts-extended = <&card_plic 3 1>;
+		};
+
+		card_port: scale-up-port@10040000 {
+			compatible = "socpuppet,scale-up-port";
+			reg = <0x0 0x10040000 0x0 0x40>;
+			interrupts-extended = <&card_plic 4 1>;
 		};
 	};
 };
