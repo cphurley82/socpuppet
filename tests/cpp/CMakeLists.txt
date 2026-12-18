@@ -111,6 +111,12 @@ socpuppet_dev_checks(kernel_tests)
 # What the CPU tests expect a CPU to run with when nothing says.
 target_compile_definitions(kernel_tests PRIVATE
   SOCPUPPET_DBT_RISE_DEFAULT_BACKEND="${SOCPUPPET_DBT_RISE_DEFAULT_BACKEND}")
+# The process bridge's contract over SIL Kit, in a build with it: the tests
+# run a registry of their own (tests/cpp/support/silkit_registry.h).
+if(SOCPUPPET_HAS_SILKIT)
+  target_link_libraries(kernel_tests PRIVATE
+    socpuppet_silkit_pipe SilKit::SilKit)
+endif()
 gtest_discover_tests(kernel_tests
   PROPERTIES ${SOCPUPPET_CPP_TEST_PROPERTIES})
 

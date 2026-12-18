@@ -9,8 +9,9 @@
 namespace socpuppet {
 
 // One end of what carries a process bridge's messages between its two
-// ends, in order: an in-process pipe (core/in_process_pipe.h), or a socket
-// between two processes (core/socket_pipe.h).
+// ends, in order: an in-process pipe (core/in_process_pipe.h), a socket
+// between two processes (core/socket_pipe.h), or SIL Kit between two
+// processes, in a build with it (core/silkit_pipe.h).
 class ProcessBridgePipe {
  public:
   virtual ~ProcessBridgePipe() = default;
@@ -27,8 +28,8 @@ class ProcessBridgePipe {
   // A descriptor that becomes readable when something comes, for a process
   // with nothing else to do to wait on. Nothing, if what comes is sent from
   // this process, which cannot send while it waits. 💡 A pipe that is read
-  // by a thread of its own, as a library's may be, would give one that
-  // thread makes readable.
+  // by a thread of its own, as SIL Kit's is, gives one that thread makes
+  // readable.
   virtual std::optional<int> Descriptor() const = 0;
 
   // Whether the far end has closed its end, its process gone: nothing more

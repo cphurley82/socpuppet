@@ -364,8 +364,9 @@ class ProcessBridgeBetweenProcessesContract : public ::testing::Test {};
 TYPED_TEST_SUITE_P(ProcessBridgeBetweenProcessesContract);
 
 // A side with nothing to do waits, neither ending its run nor spinning,
-// and answers a crossing that comes a second of the wall later. Only over
-// a socket: in one kernel, a side slow to ask holds up the others with it.
+// and answers a crossing that comes a second of the wall later. Only
+// between processes: in one kernel, a side slow to ask holds up the others
+// with it.
 // ⚠️ What is measured is the processor time the idle side's process
 // takes, not how long the run takes.
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
@@ -424,7 +425,7 @@ inline tlm::tlm_response_status CrossUntilACrossingFails(BusDriver& side) {
   return status;
 }
 
-// ⚠️ A far side may end mid-run, its process gone and its socket closed:
+// ⚠️ A far side may end mid-run, its process gone and its pipe closed:
 // a crossing to it fails rather than waiting for ever, and the run ends
 // with an error that names the bridge. b leaves once a's first crossing has
 // written to its memory, and a crosses on without giving its kernel back,
@@ -454,9 +455,10 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
 }
 
-// 🎓 A closed socket is always readable, so a side that only waited on it
-// would spin for ever: one with nothing to do whose far side has gone ends
-// its run with the same error.
+// 🎓 A side with nothing to do waits on its pipes, and a closed socket is
+// always readable, so a side that only waited on it would spin for ever:
+// one with nothing to do whose far side has gone ends its run with the
+// same error.
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
              AnIdleSideWhoseFarSideHasGoneEndsItsRunSayingWhich) {
   const std::string error = ErrorEndingTheRun([] {

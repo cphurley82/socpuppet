@@ -5,9 +5,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -24,6 +26,10 @@
 #include "socpuppet/core/socket_pipe.h"
 #include "tests/cpp/support/process_bridge_scene.h"
 #include "tests/cpp/support/side_process.h"
+#if SOCPUPPET_HAS_SILKIT
+#include "socpuppet/core/silkit_pipe.h"
+#include "tests/cpp/support/silkit_registry.h"
+#endif
 
 // Where a process bridge scene's sides run, and what joins the two ends of
 // each of its bridges (tests/cpp/support/process_bridge_scene.h). A rig is
@@ -146,6 +152,78 @@ class ProcessEach {
   std::map<std::string, int> sockets_;
   std::vector<std::unique_ptr<SideProcess>> far_sides_;
 };
+
+#if SOCPUPPET_HAS_SILKIT
+// A process for each side, as ProcessEach, each bridge's two ends joined by
+// a SIL Kit pipe (core/silkit_pipe.h). The test's own process runs a SIL Kit
+// registry, joins the simulation first, and hands the copies the registry's
+// address; each side is a participant named for it.
+class OverSilKit {
+ public:
+  static constexpr bool kInStep = false;
+  static constexpr std::uint32_t kCrossings = kCrossingsToMeetInFlight;
+
+  OverSilKit(const std::vector<std::string>& sides,
+             const std::vector<SceneBridge>& /*bridges*/) {
+    if (std::optional<PlayedSide> played = ThisProcessesSide()) {
+      mine_ = played->side;
+      // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread exists.
+      participant_ = std::make_unique<socpuppet::SilKitParticipant>(
+          mine_, std::getenv(kRegistryVariable));
+      return;
+    }
+    mine_ = sides.front();
+    registry_ = std::make_unique<SilKitRegistryHere>();
+    // Joined before any far side is started, so that one that comes and
+    // goes at once is seen to go.
+    participant_ =
+        std::make_unique<socpuppet::SilKitParticipant>(mine_, registry_->Uri());
+    for (const std::string& side : sides) {
+      if (side == mine_) continue;
+      far_sides_.push_back(std::make_unique<SideProcess>(
+          side, std::map<std::string, int>{},
+          std::map<std::string, std::string>{
+              {kRegistryVariable, registry_->Uri()},
+          }));
+    }
+  }
+
+  ~OverSilKit() {
+    // A far side still running when the test has failed here is killed.
+    if (::testing::Test::HasFailure()) return;
+    for (const auto& far_side : far_sides_) {
+      EXPECT_TRUE(far_side->Passed())
+          << "side " << far_side->Side()
+          << " failed in its own process: its output is above";
+    }
+  }
+
+  OverSilKit(const OverSilKit&) = delete;
+  OverSilKit& operator=(const OverSilKit&) = delete;
+
+  bool Holds(const std::string& side) const { return side == mine_; }
+
+  // The link is named for its two sides, in order, so both ends name it
+  // the same.
+  std::unique_ptr<socpuppet::ProcessBridgePipe> EndAt(const std::string& near,
+                                                      const std::string& far) {
+    return participant_->PipeTo(far, std::string(std::min(near, far))
+                                         .append(".")
+                                         .append(std::max(near, far)));
+  }
+
+ private:
+  // Where a copy finds the registry's address.
+  static constexpr const char* kRegistryVariable = "SOCPUPPET_SCENE_REGISTRY";
+
+  std::string mine_;
+  // In the order they end in: the far sides, then this participant, then
+  // the registry.
+  std::unique_ptr<SilKitRegistryHere> registry_;
+  std::unique_ptr<socpuppet::SilKitParticipant> participant_;
+  std::vector<std::unique_ptr<SideProcess>> far_sides_;
+};
+#endif
 
 // The same placement, run in step: every side runs to the end of each step
 // of kSceneStep before any goes past it. A far side that has not reached a
