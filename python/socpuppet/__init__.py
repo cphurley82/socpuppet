@@ -71,6 +71,13 @@ from socpuppet.ops import (
     write64,
 )
 from socpuppet.pcie_host import PcieFunction, PcieHost
+from socpuppet.placement import (
+    Board,
+    BoardRun,
+    Soc,
+    place_onto_cores,
+    run_on_cores,
+)
 from socpuppet.platform import Platform
 from socpuppet.ssd_firmware import SsdFirmware
 from socpuppet.time import ms, ns, s, us
@@ -95,6 +102,8 @@ __all__ = [
     "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",
+    "Board",
+    "BoardRun",
     "BusError",
     "Card",
     "D2dLink",
@@ -139,6 +148,7 @@ __all__ = [
     "Rtc",
     "ScriptedBusMaster",
     "SlirpUnavailable",
+    "Soc",
     "SpiFlash",
     "SsdFirmware",
     "Steps",
@@ -164,12 +174,14 @@ __all__ = [
     "expect32",
     "ms",
     "ns",
+    "place_onto_cores",
     "read",
     "read32",
     "read64",
     "render_sideband",
     "render_trace",
     "render_transcript",
+    "run_on_cores",
     "s",
     "us",
     "wait",

@@ -1,0 +1,92 @@
+"""🧵 A board of several SoCs, described once and placed onto a budget of cores.
+
+A board says what its SoCs are and what joins them, and `sp.run_on_cores`
+places it: with a core for each SoC, each gets a process of its own; with
+fewer, neighbours share a process and its kernel, joined there directly,
+and only a link that leaves a process is a process bridge.
+"""
+
+import os
+
+import pytest
+
+import socpuppet as sp
+from boards_of_several_socs import WRITTEN, a_script_and_a_ram
+
+
+class TestPlacingSocsOntoABudgetOfCores:
+    def test_with_a_core_for_each_soc_each_has_a_process_of_its_own(self):
+        assert sp.place_onto_cores(["host", "ssd0", "ssd1"], cores=3) == (
+            ("host",),
+            ("ssd0",),
+            ("ssd1",),
+        )
+
+    def test_with_fewer_cores_neighbours_share_runs_of_nearly_equal_size(
+        self,
+    ):
+        # 🎓 Eight into three is three, three and two, as the blade spike
+        # placed them: the SoCs in the order the board lists them, so that
+        # neighbours in the list share a kernel.
+        assert sp.place_onto_cores(list("abcdefgh"), cores=3) == (
+            ("a", "b", "c"),
+            ("d", "e", "f"),
+            ("g", "h"),
+        )
+
+    def test_a_budget_of_one_is_one_kernel(self):
+        assert sp.place_onto_cores(["host", "ssd"], cores=1) == (
+            ("host", "ssd"),
+        )
+
+    def test_cores_beyond_one_for_each_soc_go_unused(self):
+        assert sp.place_onto_cores(["host", "ssd"], cores=8) == (
+            ("host",),
+            ("ssd",),
+        )
+
+    def test_a_budget_of_no_cores_is_refused(self):
+        with pytest.raises(ValueError, match="at least one core"):
+            sp.place_onto_cores(["host"], cores=0)
+
+
+@pytest.mark.platform
+class TestAScriptWritingToARamOnAnotherSoc:
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_reads_back_what_it_wrote_whatever_the_budget(
+        self, cores, tmp_path
+    ):
+        run = run_the_script_and_the_ram(cores, tmp_path)
+
+        assert the_script_said(run.transcript) == [f"read {WRITTEN:#x}"]
+
+    def test_on_one_core_the_ram_is_in_this_process(self, tmp_path):
+        run_the_script_and_the_ram(1, tmp_path)
+
+        assert the_ram_s_process(tmp_path) == os.getpid()
+
+    def test_on_two_cores_the_ram_is_in_a_process_of_its_own(self, tmp_path):
+        run = run_the_script_and_the_ram(2, tmp_path)
+
+        assert the_ram_s_process(tmp_path) != os.getpid()
+        assert run.placement == (("script",), ("ram",))
+
+
+def run_the_script_and_the_ram(cores, tmp_path):
+    """Runs the board on `cores` cores until the script has spoken."""
+    return sp.run_on_cores(
+        a_script_and_a_ram,
+        cores=cores,
+        until=lambda transcript: bool(the_script_said(transcript)),
+        ram_writes_its_process_to=str(tmp_path / "ram"),
+    )
+
+
+def the_ram_s_process(tmp_path):
+    """The id of the process the RAM's SoC was built in."""
+    return int((tmp_path / "ram").read_text())
+
+
+def the_script_said(transcript):
+    """What the script's console has said, line by line."""
+    return [line.text for line in transcript.lines if line.who == "script"]

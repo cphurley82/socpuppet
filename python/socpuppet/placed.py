@@ -87,6 +87,19 @@ class PlacedRouter(Placed):
         self._platform.refuse_if_built("add an input")
         return Port(self, self.component.add_input())
 
+    def add_output(self, base: int, size: int) -> Port:
+        """Add an output for the range `size` long from `base`, unconnected.
+
+        `map` connects the output it adds. This one is for a target that is
+        on another SoC of a board, which the board's link connects to it
+        (`sp.Board.link`): the target sees addresses as offsets from `base`.
+        """
+        self._platform.refuse_if_built("add an output")
+        output = self.component.add_output(
+            base, size, label="an output to another SoC"
+        )
+        return Port(self, output)
+
 
 class PlacedFarEnd(Placed):
     """The far end of a serial transport at its place in a platform.
