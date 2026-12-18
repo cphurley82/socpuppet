@@ -27,6 +27,9 @@ struct ProcessBridgeMessage {
     // One of the far end's wires has changed: `address` is which, and
     // `data` its level, one byte, 1 or 0.
     kWire,
+    // In step, the far end has reached a mark: `id` is how many it has
+    // sent, this one counted (models/run_in_step.h).
+    kMark,
   };
   enum class Command { kRead, kWrite };
 
@@ -37,11 +40,12 @@ struct ProcessBridgeMessage {
   std::uint32_t length = 0;
   // A reply's: TLM's response status, as its number.
   std::int8_t status = 0;
-  // A request's number; in a reply, the number of the request it answers.
+  // A request's number; in a reply, the number of the request it answers;
+  // in a mark, its count.
   std::uint64_t id = 0;
   // Whether a request is a debugger's (debug transport: no simulated time,
-  // no side effects). The reply to one says in its `length` how many bytes
-  // the far target gave.
+  // no side effects), or a reply is to one. The reply to one says in its
+  // `length` how many bytes the far target gave.
   bool debug = false;
   // A write request's bytes, or a read reply's.
   std::vector<std::uint8_t> data = {};

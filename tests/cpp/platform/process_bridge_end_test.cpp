@@ -91,6 +91,9 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
       case Kind::kWire:
         // The stand-in has no wires to hear.
         break;
+      case Kind::kMark:
+        // Nor steps: it runs free.
+        break;
     }
   }
 

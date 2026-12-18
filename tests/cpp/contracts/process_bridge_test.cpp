@@ -26,6 +26,20 @@ INSTANTIATE_TYPED_TEST_SUITE_P(InOneKernel, ProcessBridgeContract,
                                ::testing::Types<InOneKernel>);
 INSTANTIATE_TYPED_TEST_SUITE_P(OverALocalSocket, ProcessBridgeContract,
                                ::testing::Types<ProcessEach>);
+INSTANTIATE_TYPED_TEST_SUITE_P(InOneKernel, ProcessBridgeRunningFreeContract,
+                               ::testing::Types<InOneKernel>);
+INSTANTIATE_TYPED_TEST_SUITE_P(OverALocalSocket,
+                               ProcessBridgeRunningFreeContract,
+                               ::testing::Types<ProcessEach>);
+INSTANTIATE_TYPED_TEST_SUITE_P(InOneKernelInStep, ProcessBridgeContract,
+                               ::testing::Types<InStep<InOneKernel>>);
+INSTANTIATE_TYPED_TEST_SUITE_P(OverALocalSocketInStep, ProcessBridgeContract,
+                               ::testing::Types<InStep<ProcessEach>>);
+INSTANTIATE_TYPED_TEST_SUITE_P(InOneKernelInStep, ProcessBridgeInStepContract,
+                               ::testing::Types<InStep<InOneKernel>>);
+INSTANTIATE_TYPED_TEST_SUITE_P(OverALocalSocketInStep,
+                               ProcessBridgeInStepContract,
+                               ::testing::Types<InStep<ProcessEach>>);
 
 // A side with nothing to do waits, neither ending its run nor spinning,
 // and answers a crossing that comes a second of the wall later. Only over
@@ -303,6 +317,38 @@ TEST(OverALocalSocket, AWirePulsedWhileTheFarProcessIsBusyIsSeenToRiseThere) {
        [&](BusDriver& /*b*/) {
          std::this_thread::sleep_for(kTheFarSideIsBusyFor);
        }});
+}
+
+// ⚠️ In step, a side waits at each step's end for its far sides to reach
+// it: one whose far side has gone ends its run saying which, rather than
+// waiting for ever.
+TEST(OverALocalSocketInStep, ASideWhoseFarSideHasGoneEndsItsRunSayingWhich) {
+  const std::string error = ErrorEndingTheRun([] {
+    RunTheScene<InStep<ProcessEach>>(
+        {kNoScript, [](BusDriver& /*b*/) { std::_Exit(0); }});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
+  EXPECT_THAT(error, ::testing::HasSubstr("went away mid-run"));
+}
+
+// And one whose far side is there but does not reach the step's end, its
+// process stuck say, ends its run saying which once it has waited as long
+// as it was told to. b's script holds its kernel for a second of the wall,
+// and a waits a fifth of one.
+TEST(OverALocalSocketInStep,
+     ASideWhoseFarSideDoesNotReachTheStepsEndEndsItsRunSayingWhich) {
+  constexpr std::chrono::milliseconds kTheFarSideIsStuckFor{1000};
+  const std::string error = ErrorEndingTheRun([&] {
+    RunTheScene<InStep<ProcessEach, /*kFarEndTimeoutMs=*/200>>(
+        {kNoScript, [&](BusDriver& /*b*/) {
+           std::this_thread::sleep_for(kTheFarSideIsStuckFor);
+           std::_Exit(0);
+         }});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
+  EXPECT_THAT(error, ::testing::HasSubstr("did not reach the end of"));
 }
 
 }  // namespace

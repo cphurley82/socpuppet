@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -30,12 +32,25 @@
 //   std::unique_ptr<socpuppet::ProcessBridgePipe> EndAt(near, far)
 //       this process's end of the pipe between `near` and `far`, for the
 //       end at `near`
+//   static constexpr bool kInStep         whether the scene runs in step
+//                                          (models/run_in_step.h), or free
+//   static constexpr std::uint32_t kCrossings
+//       how many times a side crosses for the two sides' requests to be
+//       sure to meet in flight
 // It is made before anything else of the scene, and so ends after it.
+
+// Running free, enough crossings that, over a socket, the sides' requests
+// are sure to meet in flight: each side is asked while it waits for its
+// own reply.
+inline constexpr std::uint32_t kCrossingsToMeetInFlight = 10'000;
 
 // 🎭 Every side in this one kernel, each bridge's two ends joined by an
 // in-process pipe: the reference the other placements are held to.
 class InOneKernel {
  public:
+  static constexpr bool kInStep = false;
+  static constexpr std::uint32_t kCrossings = kCrossingsToMeetInFlight;
+
   InOneKernel(const std::vector<std::string>& /*sides*/,
               const std::vector<SceneBridge>& /*bridges*/) {}
 
@@ -68,6 +83,9 @@ class InOneKernel {
 // and once its own run is over it waits for each copy's test to pass.
 class ProcessEach {
  public:
+  static constexpr bool kInStep = false;
+  static constexpr std::uint32_t kCrossings = kCrossingsToMeetInFlight;
+
   ProcessEach(const std::vector<std::string>& sides,
               const std::vector<SceneBridge>& bridges) {
     if (std::optional<PlayedSide> played = ThisProcessesSide()) {
@@ -127,6 +145,22 @@ class ProcessEach {
   std::string mine_;
   std::map<std::string, int> sockets_;
   std::vector<std::unique_ptr<SideProcess>> far_sides_;
+};
+
+// The same placement, run in step: every side runs to the end of each step
+// of kSceneStep before any goes past it. A far side that has not reached a
+// step's end after `kFarEndTimeoutMs` of the wall ends the run: by default
+// the time a platform test may take, so that a side stuck in a step ends its
+// test the same way.
+template <typename Placement, int kFarEndTimeoutMs = 60'000>
+class InStep : public Placement {
+ public:
+  using Placement::Placement;
+  static constexpr bool kInStep = true;
+  static constexpr std::chrono::milliseconds kFarEndTimeout{kFarEndTimeoutMs};
+  // A crossing waits for its step's end, where the two sides' requests are
+  // released together: they meet in flight on the first.
+  static constexpr std::uint32_t kCrossings = 10;
 };
 
 #endif  // TESTS_CPP_SUPPORT_PROCESS_BRIDGE_RIGS_H_

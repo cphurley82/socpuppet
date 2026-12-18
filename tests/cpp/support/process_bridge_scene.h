@@ -22,6 +22,7 @@
 #include "socpuppet/models/process_bridge_end.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/run_free.h"
+#include "socpuppet/models/run_in_step.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
 #include "socpuppet/platform/registry.h"
@@ -176,6 +177,9 @@ inline constexpr std::uint64_t kSpamEcho = 0x20'0000;
 inline constexpr std::uint64_t kWireSetter = 0x20'1000;
 inline constexpr std::uint64_t kWireReader = 0x20'2000;
 
+// How long a step is when a scene runs in step.
+inline const sc_core::sc_time kSceneStep{1, sc_core::SC_US};
+
 // The name of the `index`th side: "a", "b", "c" ...
 inline std::string SideName(std::size_t index) {
   return std::string(1, static_cast<char>('a' + index));
@@ -215,8 +219,9 @@ inline std::vector<SceneBridge> BridgesOf(std::size_t sides) {
 }
 
 // Builds the sides of the scene that this process holds, and runs them
-// free until every script in the scene is done. `Rig` says which sides this
-// process holds and makes this process's end of each bridge's pipe.
+// until every script in the scene is done: free, or in step if the rig
+// says so. `Rig` says which sides this process holds and makes this
+// process's end of each bridge's pipe.
 template <typename Rig>
 void RunTheScene(const std::vector<Script>& scripts) {
   std::vector<std::string> sides;
@@ -344,8 +349,13 @@ void RunTheScene(const std::vector<Script>& scripts) {
                         std::as_bytes(std::span{pattern}));
   }
 
-  socpuppet::RunFree(platform, process_bridges,
-                     [&] { return scripts_done == scripts_here; });
+  const auto done = [&] { return scripts_done == scripts_here; };
+  if constexpr (Rig::kInStep) {
+    socpuppet::RunInStep(platform, process_bridges, done, kSceneStep,
+                         Rig::kFarEndTimeout);
+  } else {
+    socpuppet::RunFree(platform, process_bridges, done);
+  }
 }
 
 #endif  // TESTS_CPP_SUPPORT_PROCESS_BRIDGE_SCENE_H_

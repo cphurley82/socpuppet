@@ -89,6 +89,7 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       {.kind = Message::Kind::kReply,
        .length = 2,
        .id = 2,
+       .debug = true,
        .data = {9, 8, 0, 0}},
       // The far end's wire 3 raised: its level, one byte.
       {.kind = Message::Kind::kWire, .address = 3, .data = {1}},
@@ -101,6 +102,8 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
        .id = 3,
        .data = {},
        .extensions = {7, 0, 2, 0xBE, 0xEF}},
+      // In step, the far end's fifth mark.
+      {.kind = Message::Kind::kMark, .id = 5, .data = {}},
       {.kind = Message::Kind::kGoodbye, .data = {}},
   };
   EXPECT_EQ(ReadBackOneByteAtATime(sent), sent);

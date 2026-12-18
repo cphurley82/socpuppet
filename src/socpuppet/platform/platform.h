@@ -81,6 +81,9 @@ class Platform {
   // scheduled.
   bool Step();
 
+  // Runs delta cycles until nothing more is scheduled for the current time.
+  void FinishThisMoment();
+
   // How far away the next scheduled activity is, once everything scheduled
   // for the current moment has happened. Nothing, if nothing is scheduled.
   std::optional<sc_core::sc_time> TimeToNextActivity();
@@ -136,8 +139,6 @@ class Platform {
                tlm::tlm_target_socket<>& target, const std::string& source,
                const std::string& sink, bool traced);
   void TieOffUnconnectedPorts();
-  // Runs delta cycles until nothing more is scheduled for the current time.
-  void FinishThisMoment();
   // SystemC would also object to an unbound port, but only once the
   // simulation starts and in its own terms.
   void CheckWiring() const;

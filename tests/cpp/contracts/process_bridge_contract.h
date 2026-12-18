@@ -66,9 +66,8 @@ class ProcessBridgeContract : public ::testing::Test {
   // Runs a scene with a side for each script, until every script is done.
   void Run(const std::vector<Script>& scripts) { RunTheScene<Rig>(scripts); }
 
-  // Enough crossings that, over a socket, the sides' requests are sure to
-  // meet in flight: each side is asked while it waits for its own reply.
-  static constexpr std::uint32_t kCrossings = 10'000;
+  // Enough crossings that the sides' requests are sure to meet in flight.
+  static constexpr std::uint32_t kCrossings = Rig::kCrossings;
 
   // A script that crosses to the next side `times` times, each time
   // writing a number there and reading it back, and expects each to come
@@ -125,7 +124,8 @@ TYPED_TEST_P(ProcessBridgeContract, TheFarEndsResponseStatusComesBackAsItWas) {
 }
 
 // 🎓 While one side waits for its reply, the far side's own request comes
-// to it, and must be answered there and then: the far side is waiting too.
+// to it, and must be answered while it waits, at once running free or at
+// the step's end in step: the far side is waiting too.
 // And each side's replies are its own: every number it writes comes back.
 TYPED_TEST_P(ProcessBridgeContract,
              TwoSidesCrossingToEachOtherAtOnceBothFinish) {
@@ -143,34 +143,6 @@ TYPED_TEST_P(ProcessBridgeContract,
 TYPED_TEST_P(ProcessBridgeContract,
              ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing) {
   this->Run({this->CrossToTheNext(1), this->CrossToTheNext(this->kCrossings)});
-}
-
-// 🎓 Running free, each process keeps its own clock: a crossing is made
-// and answered between one moment of the side that made it and the next.
-TYPED_TEST_P(ProcessBridgeContract,
-             ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt) {
-  this->Run({[&](BusDriver& a) {
-               const sc_core::sc_time before = sc_core::sc_time_stamp();
-               a.Read32(kNextSide + 0x10);
-               EXPECT_EQ(sc_core::sc_time_stamp(), before);
-             },
-             kNoScript});
-}
-
-TYPED_TEST_P(ProcessBridgeContract,
-             NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits) {
-  this->Run({[&](BusDriver& a) {
-               SecondHart second_hart;
-               second_hart.MakeReady();
-               a.Read32(kNextSide + 0x10);
-               EXPECT_FALSE(second_hart.Ran());
-               // Once this side lets time go on, it does run. A delta would
-               // not do: within one, which of the two runs first is not
-               // fixed.
-               sc_core::wait(sc_core::sc_time(1, sc_core::SC_NS));
-               EXPECT_TRUE(second_hart.Ran());
-             },
-             kNoScript});
 }
 
 // 🚧 A far memory offers direct memory access (DMI), but a pointer into
@@ -272,12 +244,84 @@ REGISTER_TYPED_TEST_SUITE_P(
     TwoSidesCrossingToEachOtherAtOnceBothFinish,
     ThreeSidesInARingEachCrossingToTheNextAllFinish,
     ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing,
-    ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
-    NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits,
     ACrossingNeitherOffersNorGrantsDirectMemory,
     AnExtensionTheLinkCarriesCrossesWithItsValue,
     TwoSidesEachWritingTheOtherMoreThanAPipeHoldsAtOnceBothLandWhole,
     ADebugReadComesBackWithTheFarEndsBytes, ADebugWriteIsMadeOnTheFarEnd,
     ADebugReadOfNothingOnTheFarBusTransfersNoBytes);
+
+// What a process bridge running free must do besides: a run's two sides'
+// clocks are their own.
+template <typename Rig>
+class ProcessBridgeRunningFreeContract : public ProcessBridgeContract<Rig> {};
+
+TYPED_TEST_SUITE_P(ProcessBridgeRunningFreeContract);
+
+// 🎓 Running free, each process keeps its own clock: a crossing is made
+// and answered between one moment of the side that made it and the next.
+TYPED_TEST_P(ProcessBridgeRunningFreeContract,
+             ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt) {
+  this->Run({[&](BusDriver& a) {
+               const sc_core::sc_time before = sc_core::sc_time_stamp();
+               a.Read32(kNextSide + 0x10);
+               EXPECT_EQ(sc_core::sc_time_stamp(), before);
+             },
+             kNoScript});
+}
+
+TYPED_TEST_P(ProcessBridgeRunningFreeContract,
+             NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits) {
+  this->Run({[&](BusDriver& a) {
+               SecondHart second_hart;
+               second_hart.MakeReady();
+               a.Read32(kNextSide + 0x10);
+               EXPECT_FALSE(second_hart.Ran());
+               // Once this side lets time go on, it does run. A delta would
+               // not do: within one, which of the two runs first is not
+               // fixed.
+               sc_core::wait(sc_core::sc_time(1, sc_core::SC_NS));
+               EXPECT_TRUE(second_hart.Ran());
+             },
+             kNoScript});
+}
+
+REGISTER_TYPED_TEST_SUITE_P(
+    ProcessBridgeRunningFreeContract,
+    ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
+    NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits);
+
+// What a process bridge in step must do besides (models/run_in_step.h).
+// 🎓 In step, every side runs to the end of a step before any goes past
+// it, and what crosses during a step is answered at its end, so a run
+// repeats exactly.
+template <typename Rig>
+class ProcessBridgeInStepContract : public ProcessBridgeContract<Rig> {};
+
+TYPED_TEST_SUITE_P(ProcessBridgeInStepContract);
+
+TYPED_TEST_P(ProcessBridgeInStepContract,
+             ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn) {
+  this->Run({[&](BusDriver& a) {
+               a.WaitFor(kSceneStep / 4);
+               a.Read32(kNextSide + 0x10);
+               EXPECT_EQ(sc_core::sc_time_stamp(), kSceneStep);
+             },
+             kNoScript});
+}
+
+TYPED_TEST_P(ProcessBridgeInStepContract,
+             TheRestOfTheSideThatMadeACrossingRunsWhileItWaits) {
+  this->Run({[&](BusDriver& a) {
+               SecondHart second_hart;
+               second_hart.MakeReady();
+               a.Read32(kNextSide + 0x10);
+               EXPECT_TRUE(second_hart.Ran());
+             },
+             kNoScript});
+}
+
+REGISTER_TYPED_TEST_SUITE_P(ProcessBridgeInStepContract,
+                            ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn,
+                            TheRestOfTheSideThatMadeACrossingRunsWhileItWaits);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_

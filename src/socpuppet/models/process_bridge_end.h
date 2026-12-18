@@ -40,15 +40,16 @@ class ProcessBridgeEnd;
 // Every process bridge end in this process. 💡 A process is one thread,
 // and no thread of its own reads the ends' pipes: whoever is waiting reads
 // them all, a call waiting on its reply or the loop that runs the platform
-// (models/run_free.h).
+// (models/run_free.h). In step, a call waits in the kernel, and only the
+// loop reads them, at each step's end (models/run_in_step.h).
 class ProcessBridges {
  public:
   // For an end: its pipe is read with the others' from now on.
   void Add(ProcessBridgeEnd& end) { ends_.push_back(&end); }
 
   // Takes what has come through every pipe: replies are put by for the
-  // calls that wait for them, and the far ends' requests for answering.
-  // Whether anything had come.
+  // calls that wait for them, and the far ends' requests for answering; in
+  // step, held until their mark is released. Whether anything had come.
   bool TakeWhatHasCome();
 
   // Answers, in the calling process, the far ends' requests that have
@@ -59,6 +60,26 @@ class ProcessBridges {
 
   // Tells every far end that this process will make no more requests.
   void SayGoodbye();
+
+  // From now on the ends are in step (models/run_in_step.h): what comes
+  // from a far end is held until the mark that follows it is released, and
+  // a crossing waits for its reply in the kernel, not on the stack.
+  void KeepInStep() { in_step_ = true; }
+  bool InStep() const { return in_step_; }
+
+  // In step: sends every far end this process's `count`th mark.
+  void SendMark(std::uint64_t count);
+
+  // In step: waits until every far end's `count`th mark has come, answering
+  // debuggers meanwhile, then releases what came before it. A far end that
+  // has said goodbye is not waited for once this process has too: neither
+  // will ask the other anything more, and it may have left. ⚠️ Throws
+  // std::runtime_error, naming the bridge's end, if a far end goes away
+  // first, or its mark has not come after `timeout` of the wall; `step_end`
+  // is the simulated time the mark stands for, to say so.
+  void WaitForMarks(std::uint64_t count,
+                    std::chrono::steady_clock::duration timeout,
+                    const sc_core::sc_time& step_end);
 
   // ⚠️ Throws std::runtime_error, naming the bridge's end, if something
   // went wrong with a far end: it went away mid-run, so a crossing to it
@@ -81,6 +102,8 @@ class ProcessBridges {
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
+  bool in_step_ = false;
+  bool said_goodbye_ = false;
 };
 
 // One end of a process bridge: a connection whose two ends are in two
@@ -146,10 +169,43 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     pipe_.Send({.kind = Message::Kind::kGoodbye, .data = {}});
   }
 
+  // In step: tells the far end this process has reached its `count`th mark.
+  void SendMark(std::uint64_t count) {
+    pipe_.Send({.kind = Message::Kind::kMark, .id = count, .data = {}});
+  }
+
+  // In step: whether the far end's `count`th mark has come.
+  bool HasReachedMark(std::uint64_t count) const {
+    return marks_come_ >= count;
+  }
+
+  // Whether the far end's goodbye has arrived, released or not.
+  bool FarEndsGoodbyeHasArrived() const { return goodbye_has_arrived_; }
+
+  // In step: releases what the far end sent before its `count`th mark,
+  // in the order it came, or all that is held if that mark has not come:
+  // its requests and wires are made by this end's own thread, the replies
+  // wake the calls that wait for them, and its goodbye is heard.
+  void ReleaseUpToMark(std::uint64_t count) {
+    while (!held_.empty()) {
+      Message message = std::move(held_.front());
+      held_.pop_front();
+      if (message.kind == Message::Kind::kMark) {
+        if (message.id == count) return;
+        continue;
+      }
+      if (message.kind == Message::Kind::kReply) {
+        replied_.notify(sc_core::SC_ZERO_TIME);
+      }
+      Take(std::move(message));
+    }
+  }
+
   // The pipe's descriptor to wait on, if it has one.
   std::optional<int> Descriptor() const { return pipe_.Descriptor(); }
 
-  // Whether the far end has said goodbye.
+  // Whether the far end has said goodbye: in step, at a mark that has been
+  // released.
   bool FarEndHasSaidGoodbye() const { return far_end_said_goodbye_; }
 
   // Whether the far end has gone, its process ended.
@@ -160,29 +216,25 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // more, not that it will answer nothing more.
   bool FarEndWentAwayMidRun() const {
     return pipe_.FarEndHasGone() &&
-           (!far_end_said_goodbye_ || a_crossing_found_it_gone_);
+           (!goodbye_has_arrived_ || a_crossing_found_it_gone_);
   }
 
   // Takes what has come through the pipe: a reply is put by for the call
   // that waits for it, and a far end's request is answered by this end's
   // own process once the kernel runs, unless a waiting call answers it
-  // first. ⚠️ A transaction is made in a process: a model may wait in it,
-  // or notify an event, and neither works from outside one. Whether
-  // anything had come.
+  // first. In step, all but a debugger's is held until its mark is
+  // released (ReleaseUpToMark). ⚠️ A transaction is made in a process: a
+  // model may wait in it, or notify an event, and neither works from
+  // outside one. Whether anything had come.
   bool TakeWhatHasCome() {
     std::vector<Message> come = pipe_.TakeWhatHasCome();
     for (Message& message : come) {
-      if (message.kind == Message::Kind::kReply) {
-        replies_.emplace(message.id, std::move(message));
-      } else if (message.kind == Message::Kind::kGoodbye) {
-        far_end_said_goodbye_ = true;
-      } else if (message.kind == Message::Kind::kWire &&
-                 !IsAWireHere(message)) {
-        // Dropped: the run ends with the error, by name, between moments
-        // (ProcessBridges::ThrowWhatWentWrong).
+      if (message.kind == Message::Kind::kGoodbye) goodbye_has_arrived_ = true;
+      if (bridges_.InStep() && !message.debug) {
+        if (message.kind == Message::Kind::kMark) ++marks_come_;
+        held_.push_back(std::move(message));
       } else {
-        to_do_.push_back(std::move(message));
-        asked_.notify(sc_core::SC_ZERO_TIME);
+        Take(std::move(message));
       }
     }
     return !come.empty();
@@ -232,10 +284,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
  private:
   using Message = ProcessBridgeMessage;
 
-  // 🎓 The call waits for its reply on the stack: it reads the pipes, and
-  // answers the far ends' requests, until the reply has come. It spins a
-  // little, as a reply often comes within microseconds, then sleeps until
-  // something comes, so that a process sharing a core gives it back.
+  // 🎓 Running free, the call waits for its reply on the stack: it reads
+  // the pipes, and answers the far ends' requests, until the reply has
+  // come. It spins a little, as a reply often comes within microseconds,
+  // then sleeps until something comes, so that a process sharing a core
+  // gives it back. In step, it waits in the kernel (ReplyInStep).
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
     // 🚧 A pointer into another process's memory means nothing here: no
@@ -288,9 +341,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   }
 
   // Sends `transaction` to the far end as a request, a debugger's if
-  // `debug`, and waits on the stack for its reply. Nothing if it cannot
-  // cross: it carries an extension the link does not, or the far end has
-  // gone.
+  // `debug`, and waits on the stack for its reply, or, in step and not a
+  // debugger's, in the kernel. Nothing if it cannot cross: it carries an
+  // extension the link does not, or, running free, the far end has gone.
+  // In step, a crossing to a far end that has gone waits until the run
+  // ends with the error, at the step's end.
   std::optional<Message> Cross(const tlm::tlm_generic_payload& transaction,
                                bool debug) {
     std::optional<std::vector<std::uint8_t>> extensions =
@@ -312,6 +367,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                             transaction.get_data_ptr(),
                             transaction.get_data_ptr() + length),
          .extensions = std::move(*extensions)});
+    if (bridges_.InStep() && !debug) return ReplyInStep(id);
     const auto stop_spinning =
         std::chrono::steady_clock::now() + kSpinBeforeSleeping;
     for (;;) {
@@ -324,11 +380,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       // accesses, and theirs wait for the kernel.
       const bool answered =
           bridges_.AnswerWhatWasAsked(/*debuggers_only=*/debug);
-      if (const auto reply = replies_.find(id); reply != replies_.end()) {
-        Message answer = std::move(reply->second);
-        replies_.erase(reply);
-        return answer;
-      }
+      if (std::optional<Message> reply = TakeReply(id)) return reply;
       if (pipe_.FarEndHasGone()) {
         // Nothing more will come: the run ends with the error, by name
         // (ProcessBridges::ThrowWhatWentWrong).
@@ -339,6 +391,41 @@ class ProcessBridgeEnd : public sc_core::sc_module {
           std::chrono::steady_clock::now() >= stop_spinning) {
         bridges_.WaitForWhatComes();
       }
+    }
+  }
+
+  // 🎓 In step, a crossing's reply comes at a step's end: the call waits
+  // for it in the kernel, and the rest of its side runs meanwhile. ⚠️ So it
+  // waits as a thread does, and a crossing made from a method is SystemC's
+  // error.
+  std::optional<Message> ReplyInStep(std::uint64_t id) {
+    for (;;) {
+      if (std::optional<Message> reply = TakeReply(id)) return reply;
+      wait(replied_);
+    }
+  }
+
+  // The reply to request `id`, taken from those that have come, if it has.
+  std::optional<Message> TakeReply(std::uint64_t id) {
+    const auto reply = replies_.find(id);
+    if (reply == replies_.end()) return std::nullopt;
+    Message answer = std::move(reply->second);
+    replies_.erase(reply);
+    return answer;
+  }
+
+  // Takes one message from the far end, as TakeWhatHasCome says.
+  void Take(Message&& message) {
+    if (message.kind == Message::Kind::kReply) {
+      replies_.emplace(message.id, std::move(message));
+    } else if (message.kind == Message::Kind::kGoodbye) {
+      far_end_said_goodbye_ = true;
+    } else if (message.kind == Message::Kind::kWire && !IsAWireHere(message)) {
+      // Dropped: the run ends with the error, by name, between moments
+      // (ProcessBridges::ThrowWhatWentWrong).
+    } else {
+      to_do_.push_back(std::move(message));
+      asked_.notify(sc_core::SC_ZERO_TIME);
     }
   }
 
@@ -467,6 +554,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                 .length = given,
                 .status = static_cast<std::int8_t>(status),
                 .id = request.id,
+                .debug = request.debug,
                 .data = std::move(data)});
   }
 
@@ -494,7 +582,14 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // The far end's requests that have come and are not yet answered.
   // Notified when a request comes.
   sc_core::sc_event asked_;
+  // In step: notified when replies are released.
+  sc_core::sc_event replied_;
+  // In step: what the far end sent and is held until its mark is released,
+  // in the order it came, the marks among it; and how many marks have come.
+  std::deque<Message> held_;
+  std::uint64_t marks_come_ = 0;
   bool far_end_said_goodbye_ = false;
+  bool goodbye_has_arrived_ = false;
   bool a_crossing_found_it_gone_ = false;
 };
 
@@ -532,6 +627,7 @@ inline void ProcessBridges::ThrowWhatWentWrong() const {
 
 inline void ProcessBridges::SayGoodbye() {
   for (ProcessBridgeEnd* end : ends_) end->SayGoodbye();
+  said_goodbye_ = true;
 }
 
 inline void ProcessBridges::WaitForWhatComes(
@@ -577,6 +673,38 @@ inline void ProcessBridges::WaitForWhatComes(
         std::string("cannot wait for a process bridge's far ends: ") +
         std::strerror(errno));
   }
+}
+
+inline void ProcessBridges::SendMark(std::uint64_t count) {
+  for (ProcessBridgeEnd* end : ends_) end->SendMark(count);
+}
+
+inline void ProcessBridges::WaitForMarks(
+    std::uint64_t count, std::chrono::steady_clock::duration timeout,
+    const sc_core::sc_time& step_end) {
+  const auto give_up = std::chrono::steady_clock::now() + timeout;
+  for (;;) {
+    TakeWhatHasCome();
+    AnswerWhatWasAsked(/*debuggers_only=*/true);
+    ThrowWhatWentWrong();
+    const auto waited_for =
+        std::ranges::find_if(ends_, [&](const ProcessBridgeEnd* end) {
+          return !end->HasReachedMark(count) &&
+                 !(said_goodbye_ && end->FarEndsGoodbyeHasArrived());
+        });
+    if (waited_for == ends_.end()) break;
+    if (std::chrono::steady_clock::now() >= give_up) {
+      throw std::runtime_error(std::format(
+          "The far end of the process bridge `{}` did not reach the end of "
+          "the step at {} within {} s of the wall: in step, no process goes "
+          "past a step's end until every one has reached it, and its process "
+          "is stuck there, or far slower than this one.",
+          (*waited_for)->name(), step_end.to_string(),
+          std::chrono::duration<double>(timeout).count()));
+    }
+    WaitForWhatComes(give_up);
+  }
+  for (ProcessBridgeEnd* end : ends_) end->ReleaseUpToMark(count);
 }
 
 inline bool ProcessBridges::EveryFarEndHasSaidGoodbye() const {
