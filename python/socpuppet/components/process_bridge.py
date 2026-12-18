@@ -32,27 +32,41 @@ class ProcessBridgeEnd(Component):
     end's `wire_out` of the same number. Run a platform with ends in it
     with `Platform.run_free()`. See docs/models/process-bridge.md.
 
-    `socket` is the number of a connected local stream socket, whose other
-    end the far end holds: the end takes it, and closes it when done.
-    `extensions` names the link whose extensions it carries, and is the same
-    at both ends: `"none"`, or `"pcie"` for a bridge in a PCIe link's place.
-    `wires` is how many wires it has each way.
+    What carries its messages is one of two pipes. `socket` is the number
+    of a connected local stream socket, whose other end the far end holds:
+    the end takes it, and closes it when done. Or `handed_pipe` is the
+    number a SIL Kit pipe was handed over by
+    (`socpuppet.silkit.Participant.hand_over_pipe_to`), in a build with SIL
+    Kit. `extensions` names the link whose extensions it carries, and is the
+    same at both ends: `"none"`, or `"pcie"` for a bridge in a PCIe link's
+    place. `wires` is how many wires it has each way.
     """
 
     implementation = "process_bridge_end"
 
-    socket: int
+    socket: int | None = None
+    handed_pipe: int | None = None
     extensions: BridgeExtensions = not_a_parameter("none")
     wires: int = 0
+
+    def __post_init__(self) -> None:
+        if (self.socket is None) == (self.handed_pipe is None):
+            raise ValueError(
+                "A process bridge end has one pipe: give it a socket= or a "
+                "handed_pipe=, and not both."
+            )
 
     @property
     @override
     def parameters(self) -> dict[str, int]:
-        # The simulator takes numbers, so the link goes as a flag.
-        return {
-            **super().parameters,
-            "pcie_extensions": int(self.extensions == "pcie"),
+        # The simulator takes numbers, so the link goes as a flag, and the
+        # pipe not given is left out.
+        given = {
+            name: value
+            for name, value in super().parameters.items()
+            if value is not None
         }
+        return {**given, "pcie_extensions": int(self.extensions == "pcie")}
 
     @override
     def place(self, platform: Platform, path: str) -> PlacedProcessBridgeEnd:

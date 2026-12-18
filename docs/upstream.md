@@ -1464,6 +1464,40 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: build.
 - **When it lands**: the pin, the Dependabot ignore and the silenced warnings go.
 
+## SIL Kit
+
+[vectorgrp/sil-kit](https://github.com/vectorgrp/sil-kit), pinned at `52ad61d5` (release 5.0.8) in `tools/build_silkit.py`. socpuppet uses its publish and subscribe to carry a process bridge between processes (`src/socpuppet/core/silkit_pipe.cpp`, [process-bridge.md](models/process-bridge.md#the-second-pipe-sil-kit)).
+
+### What is published before a subscriber is known is dropped
+
+- **Where**: `IDataPublisher::Publish`, at the pin.
+- **What is wrong**: a message published before the far participant's subscriber has been announced to the publisher is not delivered to it, and the publisher has no way to learn when a subscriber has matched it. Two processes that start together cannot tell when the first message will arrive.
+- **How to see it**: as the blade spike found (`spikes/blade/silkit/silkit_wire.h`): two participants, each making a publisher and a subscriber on the other's topic and publishing at once with history 0, may lose the first messages. Not measured again here.
+- **What we do**: each end publishes a hello on a publisher with history 1, which keeps its last message for a subscriber that comes later, and sends nothing of the bridge's until the far end's hello says it has heard this one's (`SilKitPipe`).
+- **Upstream fix**: a handler on the publisher for a subscriber that matches it, or a count of matched subscribers.
+- **Kind**: missing feature.
+- **When it lands**: the hello and its history go; the first send waits for the handler.
+
+### Nothing says when a published message has been sent
+
+- **Where**: `IDataPublisher::Publish` and the participant's I/O thread, at the pin.
+- **What is wrong**: publishing queues the message for SIL Kit's own thread to send, and nothing waits for the queue to empty: a process that ends just after publishing loses what was still queued.
+- **How to see it**: a far process that says its goodbye and ends at once. Without our wait, `test_over_silkit.py`'s script and RAM in step failed about one run in sixteen with ``The far end of the process bridge `link.script` went away mid-run``.
+- **What we do**: a goodbye is published with a tag that asks the far end's SIL Kit thread to answer, and the sender waits for the answer, or for the far end to go, for up to a minute (`SilKitPipe::Send`).
+- **Upstream fix**: a call that waits until what a participant has published is sent, or a participant whose destruction sends it first.
+- **Kind**: missing feature.
+- **When it lands**: the goodbye's answer goes.
+
+### Whether a participant's leaving comes after what it sent is not said
+
+- **Where**: `ISystemMonitor::SetParticipantDisconnectedHandler`, at the pin.
+- **What is wrong**: the documentation does not say whether a participant's disconnection is reported after every message it sent has been delivered, or may overtake them.
+- **How to see it**: not seen: the bridge's contract (`ProcessBridgeBetweenProcessesContract`) has held over SIL Kit in every run.
+- **What we do**: rely on it: a pipe's far end is gone only once what came before is taken.
+- **Upstream fix**: say so in the documentation, or give the order as a promise.
+- **Kind**: documentation.
+- **When it lands**: nothing changes; the assumption becomes a promise.
+
 ## pytest-xdist
 
 [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist), version `3.8.0` in `uv.lock`. Not part of socpuppet: it is how the Python tests run on every core, and `--dist loadgroup` is how the tests of a class that shares one boot stay in one process.

@@ -40,12 +40,17 @@ enum class Tag : std::uint8_t {
   // This end's subscriber is listening, and the next byte says whether it
   // has heard the far end: 1 if it has.
   kHello = 1,
+  // The rest is the frame of this end's goodbye: answer that it came.
+  kGoodbye = 2,
+  // The far end's goodbye came.
+  kGoodbyeCame = 3,
 };
 
 // How long a pipe's first send waits for the far end to be listening: for
 // its process to start, join the simulation and make its end, which a far
-// process building a large platform may take seconds to.
-constexpr std::chrono::seconds kFarEndJoinsWithin{60};
+// process building a large platform may take seconds to. And how long a
+// goodbye waits to be heard, which SIL Kit's thread there answers at once.
+constexpr std::chrono::seconds kFarEndAnswersWithin{60};
 
 // What a hello says after its tag: whether this end has heard the far end.
 constexpr std::array<std::uint8_t, 1> kNotHeard{0};
@@ -104,6 +109,15 @@ class Mailbox {
     changed_.notify_all();
   }
 
+  // From SIL Kit's thread: this end's goodbye came to the far end.
+  void GoodbyeCame() {
+    {
+      const std::scoped_lock lock(mutex_);
+      goodbye_came_ = true;
+    }
+    changed_.notify_all();
+  }
+
   // From SIL Kit's thread: the far end's participant has gone.
   void FarEndGone() {
     {
@@ -126,6 +140,13 @@ class Mailbox {
     std::unique_lock lock(mutex_);
     changed_.wait_for(lock, within, [this] { return answered_ || gone_; });
     return answered_;
+  }
+
+  // Waits `within` for this end's goodbye to come to the far end, or for
+  // the far end to go.
+  void WaitUntilGoodbyeCame(std::chrono::steady_clock::duration within) {
+    std::unique_lock lock(mutex_);
+    changed_.wait_for(lock, within, [this] { return goodbye_came_ || gone_; });
   }
 
   // The frames that have come since the last call, and whether the far end
@@ -152,6 +173,7 @@ class Mailbox {
   std::condition_variable changed_;
   std::vector<std::vector<std::uint8_t>> come_;
   bool heard_ = false;
+  bool goodbye_came_ = false;
   bool answered_ = false;
   bool gone_ = false;
   int wake_read_;
@@ -223,6 +245,13 @@ class SilKitPipe final : public ProcessBridgePipe {
             case Tag::kFrame:
               mailbox->Deliver(data.subspan(1));
               break;
+            case Tag::kGoodbye:
+              mailbox->Deliver(data.subspan(1));
+              Publish(*answer, Tag::kGoodbyeCame, {});
+              break;
+            case Tag::kGoodbyeCame:
+              mailbox->GoodbyeCame();
+              break;
             case Tag::kHello: {
               const bool heard_here = data.size() > 1 && data[1] != 0;
               const bool first = mailbox->NoteHello();
@@ -242,9 +271,18 @@ class SilKitPipe final : public ProcessBridgePipe {
 
   // ⚠️ Waits, the first time, until the far end is listening. Throws
   // std::runtime_error, naming the link, if it is not within a minute.
+  //
+  // And waits, sending a goodbye, until it has come, or the far end has
+  // gone, or a minute has passed: SIL Kit sends from a thread of its own,
+  // and what it has yet to send when this process ends is lost, where a
+  // socket's kernel would still deliver it. 💡 The goodbye is the one
+  // message that must come before a process ends. What was sent before it
+  // came first; the replies sent after it answer requests whose asker waits
+  // for them before its own goodbye; and a far end that has this end's
+  // goodbye waits for none of its marks (ProcessBridges::WaitForMarks).
   void Send(const ProcessBridgeMessage& message) override {
     if (!answered_) {
-      answered_ = mailbox_->WaitUntilAnswered(kFarEndJoinsWithin);
+      answered_ = mailbox_->WaitUntilAnswered(kFarEndAnswersWithin);
       // A far end that has gone hears nothing more.
       if (!answered_ && mailbox_->FarEndHasGone()) return;
       if (!answered_) {
@@ -252,10 +290,13 @@ class SilKitPipe final : public ProcessBridgePipe {
             "The far end of the SIL Kit pipe `{}`, the participant `{}`, did "
             "not answer within {} s: its process has not joined the "
             "simulation at the same registry, or did not make its end.",
-            link_, far_, kFarEndJoinsWithin.count()));
+            link_, far_, kFarEndAnswersWithin.count()));
       }
     }
-    Publish(*publisher_, Tag::kFrame, ProcessBridgeFrame::Of(message));
+    const bool goodbye = message.kind == ProcessBridgeMessage::Kind::kGoodbye;
+    Publish(*publisher_, goodbye ? Tag::kGoodbye : Tag::kFrame,
+            ProcessBridgeFrame::Of(message));
+    if (goodbye) mailbox_->WaitUntilGoodbyeCame(kFarEndAnswersWithin);
   }
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {

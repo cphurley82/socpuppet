@@ -91,6 +91,17 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
 - **A crossing stops its whole process**, every SoC in that kernel included, while it waits for its reply: running free. In step only its caller waits.
 - **Nothing else**: the same board, the same firmware and the same verdict, whatever the budget.
 
+## Over SIL Kit
+
+Between two processes a link's bridge is carried by a local socket unless told otherwise. `pipe="silkit"`, in a build with SIL Kit ([setup.md](setup.md#7-sil-kit-optional)), carries it over SIL Kit, Vector's open middleware for simulators that talk to each other, instead ([process-bridge.md](models/process-bridge.md#the-second-pipe-sil-kit)): the run starts a SIL Kit registry on this machine and stops it at the end, and each process joins it. `registry=` names one already running instead, which the run leaves running.
+
+```python
+run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
+                      pipe="silkit", in_step=True, ssds=1, ...)
+```
+
+The board, the firmware and the verdict are the same as over a socket, free or in step. `tests/python/test_over_silkit.py` runs the disk test and the scripted host and its accelerator card so.
+
 ## Not yet
 
 - 🚧 More than one machine: placed the same way, machine by machine, a later milestone.
