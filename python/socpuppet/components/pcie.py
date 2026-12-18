@@ -108,17 +108,24 @@ class PciemHost(PcieFunctionFront):
 
 
 class PcieRootComplex(Component):
-    """Where a host's bus meets PCIe links, one for each device on its bus.
+    """Where a host's bus meets PCIe links, one for each device.
 
     The host reaches the devices on the links through two windows that are
     mapped onto its bus: `ecam`, the configuration window, and `mmio`, the
     memory window. Whatever a device sends up its link (DMA, and
     interrupts as messages) comes out of `dma`.
 
-    `devices` is how many devices are on its bus, 1 to 32, each function 0
-    of its device. Device 0's link is `to_device` (down) and `from_device`
-    (up), and each after it has its number: `to_device1`, `from_device1`.
+    `devices` is how many devices it has, 1 to 32, each function 0 of its
+    device. Device 0's link is `to_device` (down) and `from_device` (up),
+    and each after it has its number: `to_device1`, `from_device1`.
     `link_ports(device)` names them.
+
+    On the flat bus, the default, each device is that device of the root
+    complex's own bus, bus 0. With `root_ports`, each device is beneath a
+    root port of its own instead: device n of bus 0 is a root port, a
+    bridge, and device n's link is to the bus beneath it, which the host
+    numbers. A host has to number the buses and open each port's memory
+    window before it can reach what is beneath.
 
     💡 The root complex has to know the address at which the host sees the
     start of the memory window, because a bus hands a target offsets into
@@ -130,6 +137,7 @@ class PcieRootComplex(Component):
     implementation = "pcie_root_complex"
 
     devices: int = 1
+    root_ports: bool = False
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:
@@ -151,13 +159,18 @@ class PcieRootComplex(Component):
         number = str(device) if device else ""
         return f"to_device{number}", f"from_device{number}"
 
-    @staticmethod
-    def requester_id(device: int) -> int:
+    def requester_id(self, device: int) -> int:
         """Who device `device` is on its link: its requester ID.
 
-        That is bus 0, the device, function 0, packed as bus << 8 |
-        device << 3 | function. It is the device's ID at an IOMMU too.
+        That is its bus, its device and function 0, packed as bus << 8 |
+        device << 3 | function. It is the device's ID at an IOMMU too. On
+        the flat bus it is that device of bus 0. With root ports it is
+        device 0 of the bus beneath its port, and that bus is n + 1 for
+        port n: the number a host gives it scanning as Linux and
+        `PcieHost` do, beneath each bridge before along the bus.
         """
+        if self.root_ports:
+            return (device + 1) << 8
         return device << 3
 
     @override
