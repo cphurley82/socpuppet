@@ -45,22 +45,22 @@ class Transcript:
     anything said within a quantum, the time one CPU may run ahead of
     another.
 
-    🧵 It hears the consoles of `far_sides` too, boards in processes of
-    their own (`sp.FarSide`). ⚠️ Their lines are in the order they were
-    heard here, and each has its own process's time: the processes run
-    free, and their clocks do not agree.
+    🧵 It hears the consoles of `far_processes` too, SoCs in processes of
+    their own (`sp.run_on_cores`). ⚠️ Their lines are in the order they
+    were heard here, and each has its own process's time: the processes
+    run free, and their clocks do not agree.
     """
 
     def __init__(
         self,
         platform: Platform,
         consoles: Mapping[str, PlacedUart],
-        far_sides: Iterable[FarConsoles] = (),
+        far_processes: Iterable[FarConsoles] = (),
     ) -> None:
         self.lines: list[Line] = []
         self._platform = platform
         self._consoles = consoles
-        self._far_sides = tuple(far_sides)
+        self._far_processes = tuple(far_processes)
         # How much of each console's output has been noted.
         self._heard = dict.fromkeys(consoles, 0)
 
@@ -75,8 +75,8 @@ class Transcript:
                 for text in output[self._heard[who] : whole].splitlines()
             ]
             self._heard[who] = whole
-        for far_side in self._far_sides:
-            self.lines += far_side.hear()
+        for far_process in self._far_processes:
+            self.lines += far_process.hear()
 
     def run_until(
         self, condition: Callable[[], bool], timeout: int | None = None

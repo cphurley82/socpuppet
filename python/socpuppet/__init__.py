@@ -54,7 +54,6 @@ from socpuppet.errors import (
     VirtioError,
 )
 from socpuppet.ethernet_cable import EthernetCable
-from socpuppet.far_side import FarBoard, FarSide
 from socpuppet.io_manager import IoManager
 from socpuppet.msi_host import MsiHost
 from socpuppet.nvme_host import NvmeHost, NvmeNamespace
@@ -111,8 +110,6 @@ __all__ = [
     "DmaEngine",
     "EthernetCable",
     "ExpectationFailed",
-    "FarBoard",
-    "FarSide",
     "FlashController",
     "Gpio",
     "I2cController",

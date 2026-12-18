@@ -38,7 +38,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
-from socpuppet.far_side import FarProcess, import_path_of, imported, teller
+from socpuppet.far_process import FarProcess, import_path_of, imported, teller
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
 from socpuppet.transcript import Transcript
@@ -222,7 +222,7 @@ def run_on_cores(
             for each in sockets_of[process].values():
                 os.close(each)
         platform, consoles, _ = _build(board, placement[0], sockets_of[0])
-        transcript = Transcript(platform, consoles, far_sides=far)
+        transcript = Transcript(platform, consoles, far_processes=far)
         if far:
             _run_free(platform, transcript, until, timeout)
         else:
