@@ -12,6 +12,7 @@
 #include "socpuppet/core/tensor_engine_logic.h"
 #include "socpuppet/core/tensor_operations.h"
 #include "socpuppet/models/command_device.h"
+#include "socpuppet/models/scale_up_link.h"
 #include "socpuppet/models/socket_memory.h"
 
 namespace socpuppet {
@@ -23,10 +24,13 @@ namespace socpuppet {
 // in TensorEngineLogic.
 //
 // `cpu` is its register block and `irq` its interrupt line (see
-// CommandDevice). `local` is how it reads and writes the card's memory.
+// CommandDevice). `local` is how it reads and writes the card's memory,
+// and `remote` how it reaches other cards' memory, through the card's
+// scale-up port.
 class TensorEngine : public CommandDevice<TensorEngineLogic> {
  public:
   tlm_utils::simple_initiator_socket<TensorEngine> local{"local"};
+  tlm_utils::simple_initiator_socket<TensorEngine> remote{"remote"};
 
   explicit TensorEngine(const sc_core::sc_module_name& name)
       : CommandDevice(name, logic_) {}
@@ -53,8 +57,10 @@ class TensorEngine : public CommandDevice<TensorEngineLogic> {
 
   // The card's memory, as the logic reaches it.
   SocketMemory<tlm_utils::simple_initiator_socket<TensorEngine>> memory_{local};
+  // The other cards' memory, as the logic reaches it.
+  SocketPeers<tlm_utils::simple_initiator_socket<TensorEngine>> peers_{remote};
   OperationsOnceSet once_set_;
-  TensorEngineLogic logic_{memory_, once_set_};
+  TensorEngineLogic logic_{memory_, peers_, once_set_};
 };
 
 }  // namespace socpuppet

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <vector>
@@ -10,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "socpuppet/core/little_endian.h"
+#include "socpuppet/core/scale_up_link.h"
 #include "socpuppet/core/tensor_operations.h"
 #include "socpuppet/regs/tensor_descriptor.h"
 #include "socpuppet/regs/tensor_engine.h"
@@ -58,6 +60,58 @@ class SomeOperations : public TensorOperations {
   }
 };
 
+// The other cards on the scale-up link, in the place of the card's port:
+// each peer's window, by its accelerator ID, which refuses as it is told.
+class SomePeers : public PeerMemory {
+ public:
+  static constexpr std::size_t kWindowSize = 0x100;
+
+  // Peer `id`'s window, which every access to it reaches.
+  MemoryAt& Window(std::uint16_t id) {
+    return windows_.try_emplace(id, 0, kWindowSize).first->second;
+  }
+  // From now on, every access to peer `id` is refused as `refusal` says.
+  void Refuse(std::uint16_t id, ScaleUpOutcome refusal) {
+    refusals_[id] = refusal;
+  }
+
+  ScaleUpOutcome Read(std::uint16_t peer, std::uint64_t address,
+                      std::span<std::uint8_t> out) override {
+    return Refusal(peer).value_or(Window(peer).Read(address, out)
+                                      ? ScaleUpOutcome::kDone
+                                      : ScaleUpOutcome::kOutsideWindow);
+  }
+  ScaleUpOutcome Write(std::uint16_t peer, std::uint64_t address,
+                       std::span<const std::uint8_t> in) override {
+    return Refusal(peer).value_or(Window(peer).Write(address, in)
+                                      ? ScaleUpOutcome::kDone
+                                      : ScaleUpOutcome::kOutsideWindow);
+  }
+  ScaleUpOutcome Atomic(std::uint16_t peer, std::uint64_t address,
+                        ScaleUpAtomicOperation operation, std::uint32_t operand,
+                        std::uint32_t compare, std::uint32_t& old) override {
+    if (const auto refusal = Refusal(peer)) return *refusal;
+    std::array<std::uint8_t, 4> word{};
+    if (!Window(peer).Read(address, word)) {
+      return ScaleUpOutcome::kOutsideWindow;
+    }
+    old = LoadLittleEndian<std::uint32_t>(word);
+    Window(peer).Write(address, LittleEndianBytes(AfterAtomic(
+                                    operation, old, operand, compare)));
+    return ScaleUpOutcome::kDone;
+  }
+
+ private:
+  std::optional<ScaleUpOutcome> Refusal(std::uint16_t peer) const {
+    const auto refusal = refusals_.find(peer);
+    if (refusal == refusals_.end()) return std::nullopt;
+    return refusal->second;
+  }
+
+  std::map<std::uint16_t, MemoryAt> windows_;
+  std::map<std::uint16_t, ScaleUpOutcome> refusals_;
+};
+
 // One step of a list: an operation on tensors at addresses in the card's
 // memory, each `length` bytes.
 struct Step {
@@ -70,7 +124,30 @@ struct Step {
   std::optional<std::uint32_t> result_length;
   // How many operands the step is said to have, if not as many as it has.
   std::optional<std::uint32_t> operands_said;
+  // Its REMOTE word: which tensors are in which peer's window.
+  std::uint32_t remote = 0;
 };
+
+// The REMOTE word of a step whose operands `operands` (a bit each) and, if
+// `result`, result are in peer `peer`'s window.
+std::uint32_t Remote(std::uint16_t peer, std::uint32_t operands,
+                     bool result = false) {
+  return peer | (operands << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT) |
+         (result ? TENSOR_DESCRIPTOR_REMOTE_RESULT : 0U);
+}
+
+// The engine's atomic `operation` on the word at `word`, with `parameter`
+// and `compare`, its result, the word's old value, at `old`.
+Step Atomic(std::uint32_t operation, std::uint32_t word,
+            std::uint32_t parameter, std::uint32_t old,
+            std::uint32_t compare = 0) {
+  Step step;
+  step.operation = operation;
+  step.operands = {word};
+  step.result = old;
+  step.parameters = {parameter, compare, 0, 0};
+  return step;
+}
 
 // Adding the tensors at `a` and `b`, into `result`.
 Step Add(std::uint32_t a, std::uint32_t b, std::uint32_t result) {
@@ -95,8 +172,9 @@ struct Rig {
       : memory(kMemory, memory_size) {}
 
   MemoryAt memory;
+  SomePeers peers;
   SomeOperations operations;
-  TensorEngineLogic engine{memory, operations};
+  TensorEngineLogic engine{memory, peers, operations};
 
   bool Write32(std::uint64_t offset, std::uint32_t value) {
     return engine.WriteRegister(offset, LittleEndianBytes(value));
@@ -153,6 +231,7 @@ struct Rig {
       PutWord(at + TENSOR_DESCRIPTOR_PARAMETER + kWordBytes * index,
               step.parameters[index]);
     }
+    PutWord(at + TENSOR_DESCRIPTOR_REMOTE, step.remote);
   }
 };
 
@@ -161,6 +240,12 @@ constexpr std::uint32_t kA = kMemory + 0x1000;
 constexpr std::uint32_t kB = kMemory + 0x1010;
 constexpr std::uint32_t kC = kMemory + 0x1020;
 constexpr std::uint32_t kD = kMemory + 0x1030;
+// A peer on the scale-up link, and two tensors' places in its window,
+// which the list of two descriptors at kList does not reach in the card's
+// own memory.
+constexpr std::uint16_t kPeer = 0x2B;
+constexpr std::uint32_t kInPeer = 0xC0;
+constexpr std::uint32_t kAlsoInPeer = 0xD0;
 
 }  // namespace
 
@@ -321,6 +406,169 @@ TEST(WhenTheCpuHasEnabledDoneAndAListIsRun, TheEngineInterrupts) {
   rig.Run({Add(kA, kB, kC)});
 
   EXPECT_TRUE(rig.engine.Interrupting());
+}
+
+TEST(WhenAStepsOperandIsInAPeersWindow, ItIsReadFromThere) {
+  Rig rig;
+  rig.Put(kA, {1, 2, 3, 4});
+  rig.peers.Window(kPeer).Write(kInPeer,
+                                std::vector<std::uint8_t>{10, 20, 30, 40});
+  Step step = Add(kA, kInPeer, kC);
+  step.remote = Remote(kPeer, /*operands=*/0b10);
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.At(kC, 4), (std::vector<std::uint8_t>{11, 22, 33, 44}));
+}
+
+TEST(WhenAStepsResultGoesToAPeer, ItLandsInThePeersWindow) {
+  Rig rig;
+  rig.Put(kA, {1, 2, 3, 4});
+  rig.Put(kB, {10, 20, 30, 40});
+  Step step = Add(kA, kB, kInPeer);
+  step.remote = Remote(kPeer, /*operands=*/0, /*result=*/true);
+
+  rig.Run({step});
+
+  std::vector<std::uint8_t> landed(4);
+  rig.peers.Window(kPeer).Read(kInPeer, landed);
+  EXPECT_EQ(landed, (std::vector<std::uint8_t>{11, 22, 33, 44}));
+}
+
+TEST(WhenAStepsResultGoesToAPeer, NothingLandsInTheCardsOwnMemoryThere) {
+  Rig rig;
+  rig.Put(kInPeer, {0, 0, 0, 0});
+  Step step = Add(kA, kB, kInPeer);
+  step.remote = Remote(kPeer, /*operands=*/0, /*result=*/true);
+  rig.Put(kA, {1, 2, 3, 4});
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.At(kInPeer, 4), (std::vector<std::uint8_t>{0, 0, 0, 0}));
+}
+
+TEST(WhenAStepIsAnAtomicAddOnAPeersWord,
+     ThePeersWordIsAddedToAndItsOldValueIsInTheCardsMemory) {
+  Rig rig;
+  rig.peers.Window(kPeer).Write(kInPeer, LittleEndianBytes(std::uint32_t{37}));
+  Step step = Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kInPeer, 5, kD);
+  step.remote = Remote(kPeer, /*operands=*/0b1);
+
+  rig.Run({step});
+
+  std::array<std::uint8_t, 4> word{};
+  rig.peers.Window(kPeer).Read(kInPeer, word);
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(word), 42U);
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{37, 0, 0, 0}));
+}
+
+TEST(WhenAStepIsACompareAndSwapOnAPeersWord,
+     TheWordIsSwappedOnlyIfItWasWhatTheStepExpected) {
+  Rig rig;
+  rig.peers.Window(kPeer).Write(kInPeer, LittleEndianBytes(std::uint32_t{7}));
+  rig.peers.Window(kPeer).Write(kAlsoInPeer,
+                                LittleEndianBytes(std::uint32_t{8}));
+  Step swaps = Atomic(TENSOR_DESCRIPTOR_OPERATION_COMPARE_AND_SWAP, kInPeer, 9,
+                      kC, /*compare=*/7);
+  swaps.remote = Remote(kPeer, /*operands=*/0b1);
+  Step does_not = Atomic(TENSOR_DESCRIPTOR_OPERATION_COMPARE_AND_SWAP,
+                         kAlsoInPeer, 9, kD, /*compare=*/7);
+  does_not.remote = swaps.remote;
+
+  rig.Run({swaps, does_not});
+
+  std::array<std::uint8_t, 4> swapped{};
+  std::array<std::uint8_t, 4> kept{};
+  rig.peers.Window(kPeer).Read(kInPeer, swapped);
+  rig.peers.Window(kPeer).Read(kAlsoInPeer, kept);
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(swapped), 9U);
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(kept), 8U);
+}
+
+TEST(WhenAStepIsAnAtomicOnAWordOfTheCardsOwn, ItIsDoneThere) {
+  Rig rig;
+  rig.Put(kA, {37, 0, 0, 0});
+
+  rig.Run({Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kA, 5, kD)});
+
+  EXPECT_EQ(rig.At(kA, 4), (std::vector<std::uint8_t>{42, 0, 0, 0}));
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{37, 0, 0, 0}));
+}
+
+TEST(WhenAnAtomicStepNamesMoreThanItsWord, TheStepFails) {
+  Rig rig;
+  Step step = Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kA, 5, kD);
+  step.operands = {kA, kB};
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
+
+TEST(WhenAnAtomicStepsWordIsNotOneWord, TheStepFails) {
+  Rig rig;
+  Step step = Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kA, 5, kD);
+  step.length = 8;
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
+
+struct ARefusal {
+  ScaleUpOutcome refusal;
+  std::uint32_t fault;
+};
+
+class WhenAPeerRefusesAStep : public ::testing::TestWithParam<ARefusal> {};
+
+TEST_P(WhenAPeerRefusesAStep, TheStepFailsAndTheFaultSaysWhy) {
+  Rig rig;
+  rig.peers.Refuse(kPeer, GetParam().refusal);
+  Step step = Add(kA, kInPeer, kC);
+  step.remote = Remote(kPeer, /*operands=*/0b10);
+
+  rig.Run({Add(kA, kB, kC), step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAILED_AT), 1U);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), GetParam().fault);
+}
+
+TEST_P(WhenAPeerRefusesAStep, AnAtomicOnItsWordFailsAndTheFaultSaysWhy) {
+  Rig rig;
+  rig.peers.Refuse(kPeer, GetParam().refusal);
+  Step step = Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kInPeer, 5, kD);
+  step.remote = Remote(kPeer, /*operands=*/0b1);
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), GetParam().fault);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EachRefusal, WhenAPeerRefusesAStep,
+    ::testing::Values(
+        ARefusal{ScaleUpOutcome::kOutsideWindow,
+                 TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW},
+        ARefusal{ScaleUpOutcome::kNoRoute, TENSOR_ENGINE_FAULT_NO_ROUTE},
+        ARefusal{ScaleUpOutcome::kLinkDown, TENSOR_ENGINE_FAULT_LINK_DOWN}));
+
+TEST(WhenAStepFailsOfItself, TheFaultSaysTheStep) {
+  Rig rig;
+
+  rig.Run({Absent(kA, kC)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_STEP);
+}
+
+TEST(WhenAListRunsWholeAfterOneFailed, TheFaultSaysNone) {
+  Rig rig;
+  rig.Run({Absent(kA, kC)});
+
+  rig.Run({Add(kA, kB, kC)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_NONE);
 }
 
 }  // namespace socpuppet

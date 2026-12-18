@@ -43,3 +43,21 @@ LIST_LENGTH = 0x10
 #: when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list,
 #: which is an error too.
 FAILED_AT = 0x14
+
+#: Why the descriptor `FAILED_AT` names could not be carried out, when
+#: `STATUS` says `ERROR`: a refusal across the scale-up link says which.
+#: `NONE` otherwise.
+FAULT = 0x18
+#: Nothing failed: the last list was carried out whole.
+FAULT_NONE = 0
+#: The step itself could not be carried out: its descriptor, its operation, or
+#: the card's own memory.
+FAULT_STEP = 1
+#: A peer refused the step's access across the scale-up link: it reached
+#: outside the window the peer opened, or the peer's window is closed.
+FAULT_OUTSIDE_WINDOW = 2
+#: The scale-up link has no route to the peer the step named, or this card has
+#: no accelerator ID yet.
+FAULT_NO_ROUTE = 3
+#: A link on the way to the peer is down.
+FAULT_LINK_DOWN = 4

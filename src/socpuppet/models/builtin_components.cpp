@@ -259,6 +259,8 @@ Registry BuiltinComponents() {
     std::vector<Port> ports{
         TargetPort("cpu", module->cpu),
         InitiatorPort("local", module->local),
+        // A card with no scale-up port: a step for a peer is refused.
+        InitiatorPort("remote", module->remote, /*required=*/false),
         // Firmware may poll the status and leave the line alone.
         WireSourcePort("irq", module->irq,
                        /*required=*/false),

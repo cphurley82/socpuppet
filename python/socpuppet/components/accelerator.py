@@ -18,6 +18,7 @@ from socpuppet.components.base import (
 from socpuppet.regs import (
     accelerator_frontend,
     accelerator_rings,
+    tensor_descriptor,
     tensor_engine,
 )
 
@@ -98,6 +99,13 @@ class AcceleratorFrontend(Component):
         )
 
 
+#: The engine's own operations, which no table may have: its atomics.
+_ENGINES_OWN = {
+    tensor_descriptor.OPERATION_ATOMIC_ADD: "atomic add",
+    tensor_descriptor.OPERATION_COMPARE_AND_SWAP: "compare and swap",
+}
+
+
 class TensorEngine(Component):
     """🎭 The accelerator card's tensor engine: the behavioral NPU.
 
@@ -108,8 +116,9 @@ class TensorEngine(Component):
     engine carries the steps out one after the other and interrupts.
 
     `cpu` is its register block, `local` is how it reads and writes the
-    card's memory, and `irq` is high while it has something to tell the
-    CPU, if the CPU asked to be told. `operations` is its table, by
+    card's memory, `remote` is how it reaches other cards' memory through
+    the card's `ScaleUpPort`, and `irq` is high while it has something to
+    tell the CPU, if the CPU asked to be told. `operations` is its table, by
     number: 🧵 the arithmetic is Python's, a callable for each operation
     (`TensorOperation`), and `socpuppet.tensor_operations` has numpy's.
     With none, every step fails.
@@ -119,6 +128,8 @@ class TensorEngine(Component):
     port_specs = (
         target("cpu"),
         initiator("local"),
+        # A card with no scale-up port: a step for a peer is refused.
+        initiator("remote", required=False),
         # Firmware may poll the status register and leave the line alone.
         wire_out("irq", required=False),
     )
@@ -144,6 +155,13 @@ class TensorEngine(Component):
                     f"The tensor engine's table has operation {number:#x}, "
                     "and a descriptor's OPERATION is 32 bits. Number it from "
                     "0 to 0xFFFFFFFF."
+                )
+            if number in _ENGINES_OWN:
+                raise ValueError(
+                    f"The tensor engine's table has operation {number:#x}, "
+                    f"which is the engine's own {_ENGINES_OWN[number]}. "
+                    "Number the table's operations below it, as "
+                    "socpuppet.tensor_operations does."
                 )
             if not callable(operation):
                 raise ValueError(

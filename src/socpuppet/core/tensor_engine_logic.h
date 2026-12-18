@@ -2,10 +2,12 @@
 #define SOCPUPPET_CORE_TENSOR_ENGINE_LOGIC_H_
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "socpuppet/core/command_status.h"
 #include "socpuppet/core/memory_port.h"
+#include "socpuppet/core/scale_up_link.h"
 #include "socpuppet/core/tensor_operations.h"
 
 namespace socpuppet {
@@ -16,7 +18,10 @@ namespace socpuppet {
 // a descriptor (regs/tensor_descriptor.rdl): an operation, its operands
 // and where its result goes, all tensors in the card's memory. The engine
 // reads the operands, has its TensorOperations work out the result, and
-// writes it. It fits the CommandLogic concept, so its SystemC shell is a
+// writes it. A step's tensors may instead be in another card's memory,
+// reached through the card's scale-up port (PeerMemory), and a step may
+// be one of the engine's own atomics on a word, here or there. It fits the
+// CommandLogic concept, so its SystemC shell is a
 // CommandDevice, as the DMA engine's is.
 //
 // 🎭 It is the behavioral NPU the NPU spike chose
@@ -28,7 +33,8 @@ class TensorEngineLogic {
   // says the firmware is being reasonable, and the engine reads each
   // operand whole before the operation sees it.
   static constexpr std::uint32_t kLargestTensor = 64U * 1024U * 1024U;
-  TensorEngineLogic(MemoryPort& memory, TensorOperations& operations);
+  TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
+                    TensorOperations& operations);
 
   // Reads and writes of the register block, by the CPU. Each returns false,
   // and touches nothing, if the access is refused.
@@ -49,22 +55,34 @@ class TensorEngineLogic {
     std::uint32_t list_length;
   };
 
+  // Where a step's tensor is: the card's own memory, or a peer's window.
+  struct Place {
+    std::optional<std::uint16_t> peer;
+    std::uint32_t address;
+  };
+
   // Carries out a list's steps, one after the other, until one cannot be.
   // Returns whether every one was.
   bool Run(const Job& job);
 
-  // Carries out the step whose descriptor is at `descriptor`. Returns
-  // whether it could be.
-  bool Step(std::uint32_t descriptor);
+  // Carries out the step whose descriptor is at `descriptor`. Each returns
+  // why it could not be (TENSOR_ENGINE_FAULT_*), or NONE.
+  std::uint32_t Step(std::uint32_t descriptor);
+  std::uint32_t Atomically(std::span<const std::uint8_t> descriptor,
+                           const Place& word, const Place& result);
+  std::uint32_t Read(const Place& place, std::span<std::uint8_t> out);
+  std::uint32_t Write(const Place& place, std::span<const std::uint8_t> in);
 
   MemoryPort& memory_;
+  PeerMemory& peers_;
   TensorOperations& operations_;
   CommandStatus status_;
   Job job_{};
   std::uint32_t list_address_ = 0;
   std::uint32_t list_length_ = 0;
-  // Which step of the last list failed, if one did.
+  // Which step of the last list failed, if one did, and why.
   std::uint32_t failed_at_ = 0;
+  std::uint32_t fault_ = 0;
 };
 
 }  // namespace socpuppet

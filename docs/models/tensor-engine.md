@@ -35,9 +35,10 @@ platform.connect(engine.irq, plic.source3)              # its interrupt to the C
 |---|---|
 | `cpu` | Its register block, 32 bytes. |
 | `local` | How it reads descriptors and operands from the card's memory and writes results to it. |
+| `remote` | How it reaches other cards' memory, through the card's [scale-up port](scale-up-port.md). A card with no port leaves it unconnected, and a step for a peer is refused (`FAULT` says `OUTSIDE_WINDOW`, the answer of nothing at all). |
 | `irq` | High while a bit of `STATUS` that `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 
-`operations` is the table: a mapping from an operation's number, 32 bits, to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of `bytes`, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array, even a view whose elements are not side by side, which is taken in order), or `None` to say the step cannot be carried out. A table whose key is not a number or whose operation cannot be called is refused when the engine is described, with what to do about it.
+`operations` is the table: a mapping from an operation's number, 32 bits, to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of `bytes`, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array, even a view whose elements are not side by side, which is taken in order), or `None` to say the step cannot be carried out. A table whose key is not a number, is one of the engine's own (its atomics, below), or whose operation cannot be called is refused when the engine is described, with what to do about it.
 
 ### What `socpuppet.tensor_operations` has
 
@@ -51,6 +52,12 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 
+### Another card's tensors, and atomics
+
+On a card with a [scale-up link](scale-up-link.md), a step's operands and its result may be in another card's memory: its descriptor's `REMOTE` word names the other card by its accelerator ID and says which of the step's tensors are there, each at an address counted from the start of the window that card opened. The engine fetches those operands across the link before the operation and stores the result after it, through `remote`, with no CPU in the way. 💡 The card's own 32-bit map stays as it is: another card's memory is never mapped into it, so firmware that relocates a program's addresses leaves a remote one alone.
+
+Two operations are the engine's own, at the top of the numbers, so a table never has them: `ATOMIC_ADD` adds `PARAMETER[0]` to a 32-bit word, and `COMPARE_AND_SWAP` makes it `PARAMETER[0]` if it was `PARAMETER[1]`. The word is the step's one operand, and its result is the word's old value, each 4 bytes; each is done in one go, at the far end when `REMOTE` says the word is a peer's. 🎓 Two cards adding to one counter at once is how one tells another it has finished: neither add is lost.
+
 ### A step that cannot be carried out
 
 The engine stops at the first step that cannot be, sets `ERROR`, and says in `FAILED_AT` which step it was; the steps before it were carried out. A step cannot be when:
@@ -59,7 +66,11 @@ The engine stops at the first step that cannot be, sets `ERROR`, and says in `FA
 - it says it has more than three operands, or an operand is longer than 64 MiB;
 - an operand is where nothing answers;
 - the result is not as long as `RESULT_LENGTH` says (and then nothing is written);
-- the list is empty, which is more likely the firmware's mistake than its meaning.
+- the list is empty, which is more likely the firmware's mistake than its meaning;
+- an atomic has other than one operand, or its operand or result is not one word;
+- another card's port, or the switch between, refuses an access across the scale-up link.
+
+`FAULT` says which: `STEP` for the step itself, or the link's refusal (`OUTSIDE_WINDOW`, `NO_ROUTE` or `LINK_DOWN`), so that the firmware and then the host can tell a refusal from a bug.
 
 An operation that raises is a bug in the arithmetic, not something for the firmware to hear about: the run stops with its exception, as it does when a script raises.
 
@@ -75,6 +86,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 | `0x0C` | `LIST_ADDRESS` | read, write | Where in the card's memory the list of descriptors starts. Each is 64 bytes, laid out as `tensor_descriptor` says, and the next follows at once. |
 | `0x10` | `LIST_LENGTH` | read, write | How many descriptors the list has. |
 | `0x14` | `FAILED_AT` | read | Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too. |
+| `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. |
 
 <!-- regs:tensor_engine end -->
 
@@ -84,13 +96,14 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `OPERATION` | read, write | Which operation: a number the engine looks up in its table of operations, which Python sets. |
+| `0x00` | `OPERATION` | read, write | Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own atomics, at the top of the numbers. 4294967041 `ATOMIC_ADD`: The engine's own, not its table's: adds `PARAMETER[0]` to the 32-bit word that is operand 0, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. 4294967042 `COMPARE_AND_SWAP`: The engine's own: makes the 32-bit word that is operand 0 `PARAMETER[0]` if it was `PARAMETER[1]`, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. |
 | `0x04` | `OPERANDS` | read, write | How many operands it takes, 0 to 3: the first that many of `OPERAND_ADDRESS` and `OPERAND_LENGTH`. |
-| `0x08` | `RESULT_ADDRESS` | read, write | Where in the card's memory the result goes. |
+| `0x08` | `RESULT_ADDRESS` | read, write | Where in the card's memory the result goes, or in the peer's window if `REMOTE` says so. |
 | `0x0C` | `RESULT_LENGTH` | read, write | How many bytes the result is. An operation whose result is another length has failed. |
-| `0x10` | `OPERAND_ADDRESS[3]` | read, write | Where in the card's memory each operand is. |
+| `0x10` | `OPERAND_ADDRESS[3]` | read, write | Where in the card's memory each operand is, or in the peer's window if `REMOTE` says so. |
 | `0x1C` | `OPERAND_LENGTH[3]` | read, write | How many bytes each operand is. |
 | `0x28` | `PARAMETER[4]` | read, write | Four numbers the engine hands the operation as they are, which it reads as it likes: a matrix multiply, its three dimensions. |
+| `0x38` | `REMOTE` | read, write | Which of the step's tensors are in another card's memory, across the scale-up link, and which card's. Each such address counts from the start of the window that card opened. 0: every tensor is in this card's memory. Bits 9 to 0 `PEER`: The other card's accelerator ID. Bits 18 to 16 `OPERANDS`: One bit for each operand, operand 0 lowest: it is in the peer's window. Bit 24 `RESULT`: The result goes to the peer's window. |
 
 <!-- regs:tensor_descriptor end -->
 
@@ -101,6 +114,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 - **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know only 32-bit floats.
 - **More than one list at a time.** A command is refused while one is being carried out.
 - **A debugger's hands.** A debugger can read the registers and cannot write them.
+- **Atomics from the card's CPU.** The engine's atomics are atomic against each other's, here and across the link, but the card's CPU reads and writes its memory as it likes: a word that peers add to is the engine's to touch.
 
 ## Under the hood
 
