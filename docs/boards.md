@@ -429,8 +429,9 @@ The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerato
 | [Accelerator frontend](models/accelerator-frontend.md) | `0x1001_0000`, PLIC source 1 | `socpuppet,accelerator-frontend` |
 | [DMA engine](models/dma-engine.md) | `0x1002_0000`, PLIC source 2 | `socpuppet,dma-engine` |
 | 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
+| [Scale-up port](models/scale-up-port.md) | `0x1004_0000`, PLIC source 4 | `socpuppet,scale-up-port` |
 
-The machine timer, the PLIC, the UART, the system controller and the watchdog are where the SSD's are. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):
+The machine timer, the PLIC, the UART and the system controller are where the SSD's are, and the watchdog too but for its interrupt, PLIC source 5, the one after the card's own. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):
 
 ```sh
 west build -b socpuppet_accelerator firmware/accelerator -- \
@@ -453,6 +454,8 @@ print(board.card.cpu_kit.uart.output)
 🎭 The host is a script, and `idle_host` asks nothing of the card. A host that loads a program and runs it is on [the card's page](models/accelerator-card.md#-a-host-in-python).
 
 `accelerator(host=..., cards=4)` has four cards, each beneath a root port of its own, and an image loaded into each: `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🐧 And the host board carries cards in its PCIe slots, beside its drives or instead of them, with 🎭 the stand-in for their firmware: `host(cards=4, root_ports=True)`. Linux finds them and binds no driver, since it has none for them yet. [The card's page](models/accelerator-card.md#four-cards) has both.
+
+`accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. Not on the host board yet.
 
 ## The whole cast: three firmwares
 

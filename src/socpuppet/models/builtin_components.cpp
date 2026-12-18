@@ -494,7 +494,8 @@ Registry BuiltinComponents() {
         TargetPort("from_host", module->from_host),
         InitiatorPort("to_host", module->to_host),
         InitiatorPort("bar0", module->bar0),
-        TargetPort("dma", module->dma),
+        // A function that does no DMA leaves it unconnected.
+        TargetPort("dma", module->dma, /*required=*/false),
     };
     AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};

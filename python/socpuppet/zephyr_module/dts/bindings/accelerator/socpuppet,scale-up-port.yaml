@@ -1,0 +1,18 @@
+description: |
+  The scale-up port of socpuppet's accelerator card: the card's end of the
+  link to the switch that joins it to other cards. The firmware brings the
+  link up, gives the port the card's accelerator ID, and opens the window
+  of card memory that the other cards may reach.
+
+  `interrupts-extended` names the PLIC source of its line, which is high
+  while the link has changed (come up, or gone down) and the firmware
+  asked to be told. A driver that polls the status register instead has
+  no use for it.
+
+compatible: "socpuppet,scale-up-port"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
