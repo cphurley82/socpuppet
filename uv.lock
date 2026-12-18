@@ -1406,6 +1406,11 @@ dependencies = [
     { name = "platformdirs" },
 ]
 
+[package.optional-dependencies]
+numpy = [
+    { name = "numpy" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "cibuildwheel" },
@@ -1416,6 +1421,7 @@ dev = [
     { name = "gcovr" },
     { name = "jsonschema" },
     { name = "ninja" },
+    { name = "numpy" },
     { name = "pyfatfs" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -1438,7 +1444,11 @@ spike = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "platformdirs", specifier = ">=4" }]
+requires-dist = [
+    { name = "numpy", marker = "extra == 'numpy'", specifier = ">=2.3" },
+    { name = "platformdirs", specifier = ">=4" },
+]
+provides-extras = ["numpy"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1450,6 +1460,7 @@ dev = [
     { name = "gcovr", specifier = ">=8.6" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "ninja", specifier = ">=1.11" },
+    { name = "numpy", specifier = ">=2.3" },
     { name = "pyfatfs", specifier = ">=1.1" },
     { name = "pytest", specifier = ">=9,<9.2" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },

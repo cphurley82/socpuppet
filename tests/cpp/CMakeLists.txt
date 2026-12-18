@@ -27,6 +27,7 @@ add_executable(unit_tests
   unit/rtc_logic_test.cpp
   unit/script_test.cpp
   unit/spi_nor_chip_test.cpp
+  unit/tensor_engine_logic_test.cpp
   unit/system_controller_logic_test.cpp
   unit/ucie_link_registers_test.cpp
   unit/ucie_link_state_test.cpp

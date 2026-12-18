@@ -48,6 +48,7 @@
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
 #include "socpuppet/models/system_controller.h"
+#include "socpuppet/models/tensor_engine.h"
 #include "socpuppet/models/virtio_9p.h"
 #include "socpuppet/models/virtio_blk.h"
 #include "socpuppet/models/virtio_console.h"
@@ -230,6 +231,17 @@ Registry BuiltinComponents() {
         InitiatorPort("local", module->local),
         // Firmware may poll the status and leave the
         // line alone.
+        WireSourcePort("irq", module->irq,
+                       /*required=*/false),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("tensor_engine", [](const char* name, Parameters&) {
+    auto module = std::make_unique<TensorEngine>(name);
+    std::vector<Port> ports{
+        TargetPort("cpu", module->cpu),
+        InitiatorPort("local", module->local),
+        // Firmware may poll the status and leave the line alone.
         WireSourcePort("irq", module->irq,
                        /*required=*/false),
     };

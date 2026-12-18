@@ -14,6 +14,8 @@ target_sources(socpuppet_regs INTERFACE
     ${_socpuppet_regs}/socpuppet/regs/nvme_frontend.h
     ${_socpuppet_regs}/socpuppet/regs/rtc.h
     ${_socpuppet_regs}/socpuppet/regs/system_controller.h
+    ${_socpuppet_regs}/socpuppet/regs/tensor_descriptor.h
+    ${_socpuppet_regs}/socpuppet/regs/tensor_engine.h
     ${_socpuppet_regs}/socpuppet/regs/ucie_link.h
     ${_socpuppet_regs}/socpuppet/regs/virtio_mmio.h)
 
@@ -103,6 +105,17 @@ target_sources(socpuppet_ssd_devices PUBLIC
 target_link_libraries(socpuppet_ssd_devices PUBLIC socpuppet_regs)
 socpuppet_dev_checks(socpuppet_ssd_devices)
 target_link_libraries(socpuppet_core INTERFACE socpuppet_ssd_devices)
+
+# The accelerator card's tensor engine: its registers, and the list of
+# steps it carries out with the operations it is given.
+add_library(socpuppet_tensor_engine STATIC core/tensor_engine_logic.cpp)
+target_sources(socpuppet_tensor_engine PUBLIC
+  FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    core/tensor_engine_logic.h
+    core/tensor_operations.h)
+target_link_libraries(socpuppet_tensor_engine PUBLIC socpuppet_regs)
+socpuppet_dev_checks(socpuppet_tensor_engine)
+target_link_libraries(socpuppet_core INTERFACE socpuppet_tensor_engine)
 
 # What an I2C controller does: its registers, and the commands it carries
 # out on its bus.
@@ -362,6 +375,7 @@ target_sources(socpuppet_models INTERFACE
     models/scripted_bus_master.h
     models/socket_memory.h
     models/system_controller.h
+    models/tensor_engine.h
     models/tie_low.h
     models/far_end.h
     models/i2c_controller.h
@@ -400,7 +414,7 @@ endif()
 
 socpuppet_check_headers(
   socpuppet_regs socpuppet_core socpuppet_elf_image socpuppet_nvme_controller
-  socpuppet_ssd_devices socpuppet_ucie_link socpuppet_pcie_registers socpuppet_platform socpuppet_models socpuppet_builtin_components
+  socpuppet_ssd_devices socpuppet_tensor_engine socpuppet_ucie_link socpuppet_pcie_registers socpuppet_platform socpuppet_models socpuppet_builtin_components
   socpuppet_aplic socpuppet_dbt_rise_cpu socpuppet_gpio socpuppet_machine_timer
   socpuppet_ns16550 socpuppet_plic socpuppet_spi_controller socpuppet_spi_flash
   socpuppet_watchdog)
@@ -416,7 +430,8 @@ target_sources(socpuppet_bindings INTERFACE
     bindings/python_executor.h
     bindings/python_i2c_device.h
     bindings/python_script.h
-    bindings/python_spi_device.h)
+    bindings/python_spi_device.h
+    bindings/python_tensor_operations.h)
 target_link_libraries(socpuppet_bindings INTERFACE
   socpuppet_models pybind11::module)
 socpuppet_check_headers(socpuppet_bindings)

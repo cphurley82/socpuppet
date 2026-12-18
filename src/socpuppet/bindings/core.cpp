@@ -4,6 +4,7 @@
 #include <exception>
 #include <functional>
 #include <list>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include "socpuppet/bindings/python_i2c_device.h"
 #include "socpuppet/bindings/python_script.h"
 #include "socpuppet/bindings/python_spi_device.h"
+#include "socpuppet/bindings/python_tensor_operations.h"
 #include "socpuppet/core/elf_image.h"
 #include "socpuppet/core/pin_listener.h"
 #include "socpuppet/models/builtin_components.h"
@@ -34,6 +36,7 @@
 #include "socpuppet/models/run_free.h"
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
+#include "socpuppet/models/tensor_engine.h"
 #include "socpuppet/models/virtio_9p.h"
 #include "socpuppet/models/virtio_blk.h"
 #include "socpuppet/models/virtio_fs.h"
@@ -141,6 +144,7 @@ struct NativePlatform {
   std::list<socpuppet::PythonSpiDevice> python_spi_devices;
   std::list<socpuppet::PythonI2cDevice> python_i2c_devices;
   std::list<socpuppet::PythonScript> python_scripts;
+  std::list<socpuppet::PythonTensorOperations> python_tensor_operations;
   std::list<py::object> python_callables;
 };
 
@@ -257,6 +261,18 @@ PYBIND11_MODULE(_core, m) {
              self.platform.ModuleAt<socpuppet::I2cController>(path).Attach(
                  address, wrapped);
            })
+      // Has `table`, Python callables by number, be the operations of the
+      // tensor engine at `path` (python_tensor_operations.h says how each
+      // is called).
+      .def(
+          "tensor_engine_operations",
+          [](NativePlatform& self, const std::string& path,
+             std::map<std::uint32_t, py::object> table) {
+            auto& wrapped = self.python_tensor_operations.emplace_back(
+                std::move(table), self.python_executor);
+            self.platform.ModuleAt<socpuppet::TensorEngine>(path).SetOperations(
+                wrapped);
+          })
       // What the GPIO at `path` drives on `pin`: True, False, or None.
       .def("gpio_level",
            [](NativePlatform& self, const std::string& path, unsigned pin) {

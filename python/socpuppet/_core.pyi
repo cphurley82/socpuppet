@@ -6,7 +6,7 @@ describes it to type checkers, which cannot read a compiled extension.
 
 from collections.abc import Callable
 
-from socpuppet.components import Script
+from socpuppet.components import Script, TensorOperation
 from socpuppet.i2c import I2cDevice
 from socpuppet.spi import SpiDevice
 
@@ -36,6 +36,9 @@ class Platform:
     ) -> None: ...
     def i2c_controller_attach(
         self, path: str, address: int, device: I2cDevice
+    ) -> None: ...
+    def tensor_engine_operations(
+        self, path: str, table: dict[int, TensorOperation]
     ) -> None: ...
     def gpio_level(self, path: str, pin: int) -> bool | None: ...
     def gpio_drive(self, path: str, pin: int, level: bool | None) -> None: ...

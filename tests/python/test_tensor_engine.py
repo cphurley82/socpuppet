@@ -1,0 +1,199 @@
+"""🎭 The tensor engine, with 🧵 its arithmetic in Python.
+
+ script ─▶ bus ─┬─▶ memory    (the card's: the steps, and their tensors)
+  (the  ▲       └─▶ engine    (its registers)
+   CPU) └───────── engine     (its way into the memory)
+
+A script stands in for the card's CPU: it writes a step into the memory,
+tells the engine where it is, and reads the result back.
+"""
+
+import struct
+
+import numpy as np
+import pytest
+
+import socpuppet as sp
+from socpuppet import tensor_operations
+from socpuppet.regs import tensor_descriptor, tensor_engine
+
+MEMORY = 0x4000_0000
+ENGINE = 0x1004_0000
+#: Where the script puts the one step, and the tensors after it.
+STEP = MEMORY
+A = MEMORY + 0x1000
+B = MEMORY + 0x2000
+RESULT = MEMORY + 0x3000
+#: Each word of a descriptor is 32 bits wide.
+WORD = 4
+
+
+@pytest.mark.platform
+class TestWhenTheEngineRunsAStepWhoseOperationIsAPythonFunction:
+    def test_the_result_is_what_the_function_returned(self):
+        def reversed_operand(operands, parameters):
+            return operands[0][::-1]
+
+        result = result_of_one_step({7: reversed_operand}, 7, [b"spam"], 4)
+
+        assert result == b"maps"
+
+    def test_the_function_is_handed_the_steps_parameters(self):
+        def parameters_as_bytes(operands, parameters):
+            return bytes(parameters)
+
+        result = result_of_one_step(
+            {7: parameters_as_bytes}, 7, [], 4, parameters=(1, 2, 3, 4)
+        )
+
+        assert result == b"\x01\x02\x03\x04"
+
+
+@pytest.mark.platform
+class TestWhenAStepNamesAnOperationTheTableHasNot:
+    def test_the_engine_says_it_failed(self):
+        result = result_of_one_step({7: lambda *_: b"eggs"}, 8, [b"spam"], 4)
+
+        assert result is None
+
+
+@pytest.mark.platform
+class TestWhenAnOperationAnswersNone:
+    def test_the_engine_says_the_step_failed(self):
+        result = result_of_one_step({7: lambda *_: None}, 7, [b"spam"], 4)
+
+        assert result is None
+
+
+@pytest.mark.platform
+class TestWhenAnOperationRaises:
+    def test_the_run_stops_with_its_exception(self):
+        def broken(operands, parameters):
+            raise ZeroDivisionError("spam")
+
+        with pytest.raises(ZeroDivisionError, match="spam"):
+            result_of_one_step({7: broken}, 7, [b"spam"], 4)
+
+
+@pytest.mark.platform
+class TestWhenTheEngineHasTheStandardOperations:
+    def test_a_matrix_multiply_is_numpys(self):
+        a = np.arange(6, dtype=np.float32).reshape(2, 3)
+        b = np.arange(12, dtype=np.float32).reshape(3, 4) - 5
+
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.MATMUL,
+            [a.tobytes(), b.tobytes()],
+            (a @ b).nbytes,
+            parameters=(2, 3, 4, 0),
+        )
+
+        assert result == (a @ b).tobytes()
+
+    def test_a_matrix_multiply_of_shapes_its_operands_are_not_fails(self):
+        # Two numbers, and parameters that say a 2 by 3 times a 3 by 4.
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.MATMUL,
+            [floats(1, 2), floats(3, 4)],
+            2 * 4 * 4,
+            parameters=(2, 3, 4, 0),
+        )
+
+        assert result is None
+
+    def test_adding_a_row_adds_it_to_every_row(self):
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.ADD,
+            [floats(1, 2, 3, 4), floats(10, 20)],
+            len(floats(1, 2, 3, 4)),
+            parameters=(2, 2, 0, 0),
+        )
+
+        assert result == floats(11, 22, 13, 24)
+
+    def test_relu_makes_every_number_below_0_a_0(self):
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.RELU,
+            [floats(-1.5, 0, 2.5)],
+            len(floats(-1.5, 0, 2.5)),
+        )
+
+        assert result == floats(0, 0, 2.5)
+
+
+def result_of_one_step(
+    operations, operation, operands, result_length, parameters=(0, 0, 0, 0)
+):
+    """Builds a card with an engine with `operations`, runs one step of
+    `operation` on `operands`, and returns its result, or None if the
+    engine said the step failed."""
+    results = []
+
+    def script():
+        results.append(
+            (
+                yield from run_one_step(
+                    operation, operands, result_length, parameters
+                )
+            )
+        )
+
+    card_with_an_engine(script, operations).run()
+    (result,) = results
+    return result
+
+
+def card_with_an_engine(script, operations):
+    """The card's memory and its tensor engine, with a script in the CPU's
+    place. Built."""
+    platform = sp.Platform()
+    cpu = platform.add("cpu", sp.ScriptedBusMaster(script))
+    bus = platform.add("bus", sp.Router())
+    memory = platform.add("memory", sp.Memory(size=0x1_0000))
+    engine = platform.add("engine", sp.TensorEngine(operations=operations))
+    platform.connect(cpu.socket, bus.target)
+    bus.map(memory.socket, base=MEMORY)
+    bus.map(engine.cpu, base=ENGINE)
+    platform.connect(engine.local, bus.add_input())
+    platform.build()
+    return platform
+
+
+def run_one_step(operation, operands, result_length, parameters):
+    """Steps that put `operands` at A and B, run one step of `operation` on
+    them, and return its result, or None if the engine said it failed."""
+    at = (A, B)
+    for address, operand in zip(at, operands, strict=False):
+        yield sp.write(address, operand)
+    words = {
+        tensor_descriptor.OPERATION: operation,
+        tensor_descriptor.OPERANDS: len(operands),
+        tensor_descriptor.RESULT_ADDRESS: RESULT,
+        tensor_descriptor.RESULT_LENGTH: result_length,
+    }
+    for index, operand in enumerate(operands):
+        words[tensor_descriptor.OPERAND_ADDRESS + WORD * index] = at[index]
+        words[tensor_descriptor.OPERAND_LENGTH + WORD * index] = len(operand)
+    for index, parameter in enumerate(parameters):
+        words[tensor_descriptor.PARAMETER + WORD * index] = parameter
+    for offset, value in words.items():
+        yield sp.write32(STEP + offset, value)
+    yield sp.write32(ENGINE + tensor_engine.LIST_ADDRESS, STEP)
+    yield sp.write32(ENGINE + tensor_engine.LIST_LENGTH, 1)
+    yield sp.write32(ENGINE + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
+    while (status := (yield sp.read32(ENGINE + tensor_engine.STATUS))) & (
+        tensor_engine.STATUS_BUSY
+    ):
+        pass
+    if status & tensor_engine.STATUS_ERROR:
+        return None
+    return (yield sp.read(RESULT, result_length))
+
+
+def floats(*values):
+    """Numbers as 32-bit floats, one after the other."""
+    return struct.pack(f"<{len(values)}f", *values)

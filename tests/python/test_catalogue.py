@@ -100,6 +100,7 @@ EXAMPLES = [
     sp.ScriptedBusMaster(),
     sp.SpiFlash(size=0x1000),
     sp.SystemController(die=1, boot_address=0x1020_0000),
+    sp.TensorEngine(),
     sp.Virtio9p(tag="spam", directory="."),
     sp.VirtioBlk(blocks=8),
     sp.VirtioConsole(),

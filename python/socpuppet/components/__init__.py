@@ -4,8 +4,8 @@ Each class here describes one implementation in the C++ registry: its name
 there, its parameters and its ports. Describing a platform uses only these
 classes, so it works without loading the simulator. They live in a module
 for each area (`base` has `Component` itself, and `cpu`, `memory`,
-`storage`, `interrupts`, `peripherals`, `virtio`, `links` and `pcie` the
-rest), and every one is a name of this package.
+`storage`, `accelerator`, `interrupts`, `peripherals`, `virtio`, `links`
+and `pcie` the rest), and every one is a name of this package.
 
 A component's parameters are its fields, written as a dataclass's are, and
 its ports are a tuple of `PortSpec`:
@@ -17,6 +17,7 @@ its ports are a tuple of `PortSpec`:
         frequency_hz: int = 10_000_000
 """
 
+from socpuppet.components.accelerator import TensorEngine, TensorOperation
 from socpuppet.components.base import (
     Component,
     DeviceNode,
@@ -123,6 +124,8 @@ __all__ = [
     "ScriptedBusMaster",
     "SpiFlash",
     "SystemController",
+    "TensorEngine",
+    "TensorOperation",
     "Virtio9p",
     "VirtioBlk",
     "VirtioChild",

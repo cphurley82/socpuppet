@@ -30,6 +30,12 @@ classifiers = [
     "Topic :: System :: Emulators",
 ]
 
+[project.optional-dependencies]
+# 🧵 The accelerator card's tensor engine does its arithmetic in Python,
+# and its standard operations are numpy's (socpuppet.tensor_operations).
+# A table of one's own, in torch say, needs nothing from here.
+numpy = ["numpy>=2.3"]
+
 [project.urls]
 Repository = "https://github.com/cphurley82/socpuppet"
 Documentation = "https://github.com/cphurley82/socpuppet/tree/main/docs"
@@ -56,6 +62,9 @@ dev = [
     "ext4>=1.4",
     "gcovr>=8.6",
     "jsonschema>=4.26.0",
+    # The accelerator card's standard operations, and the tests that check
+    # its answers (the `numpy` extra).
+    "numpy>=2.3",
     "ninja>=1.11",
     # Makes the FAT disk images the virtio disk is booted with, and
     # reads back what firmware wrote to them.

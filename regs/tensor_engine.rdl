@@ -1,0 +1,44 @@
+// The tensor engine of socpuppet's accelerator card: docs/models/tensor-engine.md.
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+`include "command_device.rdl"
+
+enum tensor_engine_command_e {
+    RUN = 1 {
+        desc = "Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other.";
+    };
+};
+
+addrmap tensor_engine {
+    name = "Tensor engine";
+    desc = "Carries out a list of operations on tensors in the card's memory, one list for each command.";
+    // Six registers, and room for two more.
+    block_size = 0x20;
+    default regwidth = 32;
+
+    // The three registers of a command device, with what this one's
+    // command register can be told.
+    command_r COMMAND @ 0x00;
+    COMMAND->desc = "Write a command to have the list the other registers say carried out. Reads as zero.";
+    COMMAND.VALUE->encode = tensor_engine_command_e;
+    command_status_r STATUS @ 0x04;
+    command_interrupt_enable_r INTERRUPT_ENABLE @ 0x08;
+
+    reg {
+        desc = "Where in the card's memory the list of descriptors starts. Each is 64 bytes, laid out as `tensor_descriptor` says, and the next follows at once.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } LIST_ADDRESS @ 0x0C;
+
+    reg {
+        desc = "How many descriptors the list has.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } LIST_LENGTH @ 0x10;
+
+    reg {
+        desc = "Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } FAILED_AT @ 0x14;
+};

@@ -1,0 +1,62 @@
+#ifndef SOCPUPPET_MODELS_TENSOR_ENGINE_H_
+#define SOCPUPPET_MODELS_TENSOR_ENGINE_H_
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <systemc>
+#include <tlm_utils/simple_initiator_socket.h>
+
+#include "socpuppet/core/tensor_engine_logic.h"
+#include "socpuppet/core/tensor_operations.h"
+#include "socpuppet/models/command_device.h"
+#include "socpuppet/models/socket_memory.h"
+
+namespace socpuppet {
+
+// 🎭 The tensor engine of socpuppet's accelerator card: the behavioral NPU.
+// The card's CPU writes a list of steps into the card's memory and tells
+// the engine where it is, and the engine carries the steps out with the
+// operations it was given. This is the SystemC wrapper, and the logic is
+// in TensorEngineLogic.
+//
+// `cpu` is its register block and `irq` its interrupt line (see
+// CommandDevice). `local` is how it reads and writes the card's memory.
+class TensorEngine : public CommandDevice<TensorEngineLogic> {
+ public:
+  tlm_utils::simple_initiator_socket<TensorEngine> local{"local"};
+
+  explicit TensorEngine(const sc_core::sc_module_name& name)
+      : CommandDevice(name, logic_) {}
+
+  // Has `operations` work out every step from now on. Until it is called
+  // the engine has no operations at all, and every step fails.
+  void SetOperations(TensorOperations& operations) {
+    once_set_.operations = &operations;
+  }
+
+ private:
+  // The operations that were set, or none: the logic is given these when
+  // it is built, before Python has set any.
+  struct OperationsOnceSet : TensorOperations {
+    std::optional<std::vector<std::uint8_t>> Perform(
+        std::uint32_t operation,
+        std::span<const std::vector<std::uint8_t>> operands,
+        std::span<const std::uint32_t> parameters) override {
+      if (operations == nullptr) return std::nullopt;
+      return operations->Perform(operation, operands, parameters);
+    }
+    TensorOperations* operations = nullptr;
+  };
+
+  // The card's memory, as the logic reaches it.
+  SocketMemory<tlm_utils::simple_initiator_socket<TensorEngine>> memory_{local};
+  OperationsOnceSet once_set_;
+  TensorEngineLogic logic_{memory_, once_set_};
+};
+
+}  // namespace socpuppet
+
+#endif  // SOCPUPPET_MODELS_TENSOR_ENGINE_H_
