@@ -1983,3 +1983,13 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: the patch, or a `tests` option of meson's that says whether `test/` is built.
 - **Kind**: build.
 - **When it lands**: the patch goes.
+
+### Its headers do not compile as C++
+
+- **Where**: `include/pci_caps/*.h`, `include/pci_defs.h` and `include/vfio-user.h`, each structure's layout checked with `_Static_assert`; `libvfio-user.h` includes the capabilities' headers.
+- **What is wrong**: `_Static_assert` is C11's keyword, which C++ does not have, and GCC's C++ refuses it, so a C++ program cannot include `libvfio-user.h` at all.
+- **How to see it**: `echo '#include <libvfio-user.h>' | g++ -x c++ -fsyntax-only -I build/vfio-user/install/include/vfio-user -`: `expected constructor, destructor, or type conversion before '(' token`, once for each check.
+- **What we do**: `cmake/patches/libvfio-user-static-assert-for-cxx.patch` spells each check `static_assert`, with `<assert.h>`, which is a macro for `_Static_assert` in C11 (and in C99 with `_GNU_SOURCE`, as the library builds) and the keyword in C++.
+- **Upstream fix**: the patch.
+- **Kind**: build.
+- **When it lands**: the patch goes.

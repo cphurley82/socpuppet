@@ -1,0 +1,446 @@
+diff --git a/include/pci_caps/common.h b/include/pci_caps/common.h
+index e648013..ef004a5 100644
+--- a/include/pci_caps/common.h
++++ b/include/pci_caps/common.h
+@@ -31,6 +31,7 @@
+ #ifndef LIB_VFIO_USER_PCI_CAPS_COMMON_H
+ #define LIB_VFIO_USER_PCI_CAPS_COMMON_H
+ 
++#include <assert.h>
+ #include <linux/pci_regs.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -43,9 +44,9 @@ struct cap_hdr {
+     uint8_t id;
+     uint8_t next;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct cap_hdr) == 0x2, "bad PCI capability header size");
+-_Static_assert(offsetof(struct cap_hdr, id) == PCI_CAP_LIST_ID, "bad offset");
+-_Static_assert(offsetof(struct cap_hdr, next) == PCI_CAP_LIST_NEXT, "bad offset");
++static_assert(sizeof(struct cap_hdr) == 0x2, "bad PCI capability header size");
++static_assert(offsetof(struct cap_hdr, id) == PCI_CAP_LIST_ID, "bad offset");
++static_assert(offsetof(struct cap_hdr, next) == PCI_CAP_LIST_NEXT, "bad offset");
+ 
+ /*
+  * Vendor-specific capability
+diff --git a/include/pci_caps/dsn.h b/include/pci_caps/dsn.h
+index b393466..e4e34ef 100644
+--- a/include/pci_caps/dsn.h
++++ b/include/pci_caps/dsn.h
+@@ -48,7 +48,7 @@ struct dsncap {
+     uint32_t sn_lo;
+     uint32_t sn_hi;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct dsncap) == PCI_EXT_CAP_DSN_SIZEOF,
++static_assert(sizeof(struct dsncap) == PCI_EXT_CAP_DSN_SIZEOF,
+                "bad DSN Capability size");
+ 
+ #ifdef __cplusplus
+diff --git a/include/pci_caps/msi.h b/include/pci_caps/msi.h
+index 481abee..3f6aa77 100644
+--- a/include/pci_caps/msi.h
++++ b/include/pci_caps/msi.h
+@@ -48,14 +48,14 @@ struct mc {
+     unsigned int pvm:1;     /* RO */
+     unsigned int res1:7;    /* not implemented, extended message data control */
+ } __attribute__ ((packed));
+-_Static_assert(sizeof(struct mc) == 0x2, "bad MC size");
++static_assert(sizeof(struct mc) == 0x2, "bad MC size");
+ 
+ /* Message Address for MSI */
+ struct ma {
+     unsigned int res1:2;    /* read must return 0, write has no effect */
+     unsigned int addr:30;   /* RW */
+ } __attribute__ ((packed));
+-_Static_assert(sizeof(struct ma) == 0x4, "bad MA size");
++static_assert(sizeof(struct ma) == 0x4, "bad MA size");
+ 
+ #define VFIO_USER_PCI_CAP_MSI_SIZEOF (0x18)
+ 
+@@ -69,9 +69,9 @@ struct msicap {
+     uint32_t mmask;         /* RW */
+     uint32_t mpend;         /* RO */
+ }  __attribute__ ((packed));
+-_Static_assert(sizeof(struct msicap) == VFIO_USER_PCI_CAP_MSI_SIZEOF,
++static_assert(sizeof(struct msicap) == VFIO_USER_PCI_CAP_MSI_SIZEOF,
+         "bad MSICAP size");
+-_Static_assert(offsetof(struct msicap, hdr) == 0, "bad offset");
++static_assert(offsetof(struct msicap, hdr) == 0, "bad offset");
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/include/pci_caps/msix.h b/include/pci_caps/msix.h
+index c336e3d..b2a35d5 100644
+--- a/include/pci_caps/msix.h
++++ b/include/pci_caps/msix.h
+@@ -50,21 +50,21 @@ struct mxc {
+ 	uint16_t fm:1;          /* RW */
+ 	uint16_t mxe:1;         /* RW */
+ } __attribute__ ((packed));
+-_Static_assert(sizeof(struct mxc) == PCI_MSIX_FLAGS, "bad MXC size");
++static_assert(sizeof(struct mxc) == PCI_MSIX_FLAGS, "bad MXC size");
+ 
+ /* Table Offset / Table BIR for MSI-X */
+ struct mtab {
+ 	uint32_t tbir:3;    /* RO */
+ 	uint32_t to:29;     /* RO */
+ } __attribute__ ((packed));
+-_Static_assert(sizeof(struct mtab) == PCI_MSIX_TABLE, "bad MTAB size");
++static_assert(sizeof(struct mtab) == PCI_MSIX_TABLE, "bad MTAB size");
+ 
+ /* PBA Offset / PBA BIR for MSI-X */
+ struct mpba {
+ 	uint32_t pbir:3;    /* RO */
+ 	uint32_t pbao:29;   /* RO */
+ } __attribute__ ((packed));
+-_Static_assert(sizeof(struct mtab) == PCI_MSIX_PBA - PCI_MSIX_TABLE,
++static_assert(sizeof(struct mtab) == PCI_MSIX_PBA - PCI_MSIX_TABLE,
+                "bad MPBA size");
+ 
+ struct msixcap {
+@@ -73,8 +73,8 @@ struct msixcap {
+ 	struct mtab mtab;
+ 	struct mpba mpba;
+ } __attribute__ ((packed)) __attribute__ ((aligned(4)));
+-_Static_assert(sizeof(struct msixcap) == PCI_CAP_MSIX_SIZEOF, "bad MSI-X size");
+-_Static_assert(offsetof(struct msixcap, hdr) == 0, "bad offset");
++static_assert(sizeof(struct msixcap) == PCI_CAP_MSIX_SIZEOF, "bad MSI-X size");
++static_assert(offsetof(struct msixcap, hdr) == 0, "bad offset");
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/include/pci_caps/pm.h b/include/pci_caps/pm.h
+index 365ecfc..df95e87 100644
+--- a/include/pci_caps/pm.h
++++ b/include/pci_caps/pm.h
+@@ -52,7 +52,7 @@ struct pc {
+     uint16_t d2s:1;
+     uint16_t psup:5;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pc) == 0x2, "bad PC size");
++static_assert(sizeof(struct pc) == 0x2, "bad PC size");
+ 
+ /*
+  * Power Management Status and Control Register
+@@ -72,7 +72,7 @@ struct pmcs {
+         };
+     };
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pmcs) == 0x2, "bad PMCS size");
++static_assert(sizeof(struct pmcs) == 0x2, "bad PMCS size");
+ 
+ struct pmcap {
+     struct cap_hdr hdr;
+@@ -81,8 +81,8 @@ struct pmcap {
+     uint8_t pmcsr_bse;
+     uint8_t data;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pmcap) == PCI_PM_SIZEOF, "bad pmcap size");
+-_Static_assert(offsetof(struct pmcap, hdr) == 0, "bad offset");
++static_assert(sizeof(struct pmcap) == PCI_PM_SIZEOF, "bad pmcap size");
++static_assert(offsetof(struct pmcap, hdr) == 0, "bad offset");
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/include/pci_caps/px.h b/include/pci_caps/px.h
+index 88fbe85..66e35b0 100644
+--- a/include/pci_caps/px.h
++++ b/include/pci_caps/px.h
+@@ -50,7 +50,7 @@ struct pxcaps {
+     uint16_t imn:5;
+     uint16_t res1:2;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxcaps) == 0x2, "bad PXCAPS size");
++static_assert(sizeof(struct pxcaps) == 0x2, "bad PXCAPS size");
+ 
+ struct pxdcap {
+     uint32_t mps:3;
+@@ -66,7 +66,7 @@ struct pxdcap {
+     uint32_t flrc:1;
+     uint32_t res3:3;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxdcap) == 0x4, "bad PXDCAP size");
++static_assert(sizeof(struct pxdcap) == 0x4, "bad PXDCAP size");
+ 
+ union pxdc {
+     uint16_t raw;
+@@ -85,18 +85,18 @@ union pxdc {
+         uint16_t iflr:1;
+      } __attribute__((packed));
+ } __attribute__((packed));
+-_Static_assert(sizeof(union pxdc) == 0x2, "bad PXDC size");
++static_assert(sizeof(union pxdc) == 0x2, "bad PXDC size");
+ 
+ /* TODO not defining for now since all values are 0 for reset */
+ struct pxds {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxds) == 0x2, "bad PXDS size");
++static_assert(sizeof(struct pxds) == 0x2, "bad PXDS size");
+ 
+ struct pxlcap {
+     uint32_t stuff:32;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxlcap) == 0x4, "bad PXLCAP size");
++static_assert(sizeof(struct pxlcap) == 0x4, "bad PXLCAP size");
+ 
+ union pxlc {
+     uint16_t raw;
+@@ -115,42 +115,42 @@ union pxlc {
+         uint16_t rsvdp2:4;
+     };
+ } __attribute__((packed));
+-_Static_assert(sizeof(union pxlc) == 0x2, "bad PXLC size");
++static_assert(sizeof(union pxlc) == 0x2, "bad PXLC size");
+ 
+ struct pxls {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxls) == 0x2, "bad PXLS size");
++static_assert(sizeof(struct pxls) == 0x2, "bad PXLS size");
+ 
+ struct pxscap {
+     uint32_t stuff:32;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxscap) == 0x4, "bad PXSCAP size");
++static_assert(sizeof(struct pxscap) == 0x4, "bad PXSCAP size");
+ 
+ struct pxsc {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxsc) == 0x2, "bad PXSC size");
++static_assert(sizeof(struct pxsc) == 0x2, "bad PXSC size");
+ 
+ struct pxss {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxss) == 0x2, "bad PXSS size");
++static_assert(sizeof(struct pxss) == 0x2, "bad PXSS size");
+ 
+ struct pxrc {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxrc) == 0x2, "bad PXRC size");
++static_assert(sizeof(struct pxrc) == 0x2, "bad PXRC size");
+ 
+ struct pxrcap {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxrcap) == 0x2, "bad PXRCAP size");
++static_assert(sizeof(struct pxrcap) == 0x2, "bad PXRCAP size");
+ 
+ struct pxrs {
+     uint32_t stuff:32;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxrs) == 0x4, "bad PXRS size");
++static_assert(sizeof(struct pxrs) == 0x4, "bad PXRS size");
+ 
+ /*
+  * Device Capabilities 2 Register
+@@ -184,7 +184,7 @@ struct pxdcap2 {
+     uint32_t dmwls:2;
+     uint32_t frss:1;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxdcap2) == 0x4, "bad PXDCAP2 size");
++static_assert(sizeof(struct pxdcap2) == 0x4, "bad PXDCAP2 size");
+ 
+ union pxdc2 {
+     uint16_t raw;
+@@ -201,42 +201,42 @@ union pxdc2 {
+         uint32_t end_end_tlp_prefix_block:1;
+     } __attribute__((packed));
+ } __attribute__((packed));
+-_Static_assert(sizeof(union pxdc2) == 0x2, "bad PXDC2 size");
++static_assert(sizeof(union pxdc2) == 0x2, "bad PXDC2 size");
+ 
+ struct pxds2 {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxds2) == 0x2, "bad PXDS2 size");
++static_assert(sizeof(struct pxds2) == 0x2, "bad PXDS2 size");
+ 
+ struct pxlcap2 {
+     uint32_t stuff:32;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxlcap2) == 0x4, "bad PXLCAP2 size");
++static_assert(sizeof(struct pxlcap2) == 0x4, "bad PXLCAP2 size");
+ 
+ struct pxlc2 {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxlc2) == 0x2, "bad PXLC2 size");
++static_assert(sizeof(struct pxlc2) == 0x2, "bad PXLC2 size");
+ 
+ struct pxls2 {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxls2) == 0x2, "bad PXLS2 size");
++static_assert(sizeof(struct pxls2) == 0x2, "bad PXLS2 size");
+ 
+ struct pxscap2 {
+     uint32_t stuff:32;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxscap2) == 0x4, "bad PXSCAP2 size");
++static_assert(sizeof(struct pxscap2) == 0x4, "bad PXSCAP2 size");
+ 
+ struct pxsc2 {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxsc2) == 0x2, "bad PXSC2 size");
++static_assert(sizeof(struct pxsc2) == 0x2, "bad PXSC2 size");
+ 
+ struct pxss2 {
+     uint16_t stuff:16;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxss2) == 0x2, "bad PXSS2 size");
++static_assert(sizeof(struct pxss2) == 0x2, "bad PXSS2 size");
+ 
+ /*
+  * PCI_CAP_EXP_ENDPOINT_SIZEOF_V2 from pci_regs.h is a false friend: earlier
+@@ -302,9 +302,9 @@ struct pxcap {
+     /* Slot Status 2 */
+     struct pxss2 pxss2;
+ } __attribute__((packed));
+-_Static_assert(sizeof(struct pxcap) == VFIO_USER_PCI_CAP_EXP_SIZEOF,
++static_assert(sizeof(struct pxcap) == VFIO_USER_PCI_CAP_EXP_SIZEOF,
+ 		"bad PCI Express Capability size");
+-_Static_assert(offsetof(struct pxcap, hdr) == 0, "bad offset");
++static_assert(offsetof(struct pxcap, hdr) == 0, "bad offset");
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/include/pci_defs.h b/include/pci_defs.h
+index 11ab919..b012e30 100644
+--- a/include/pci_defs.h
++++ b/include/pci_defs.h
+@@ -33,6 +33,7 @@
+ #ifndef LIBVFIO_USER_PCI_DEFS_H
+ #define LIBVFIO_USER_PCI_DEFS_H
+ 
++#include <assert.h>
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include <linux/pci_regs.h>
+@@ -59,12 +60,12 @@ typedef union {
+         uint16_t sid;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_ss_t;
+-_Static_assert(sizeof(vfu_pci_hdr_ss_t) == 0x4, "bad SS size");
++static_assert(sizeof(vfu_pci_hdr_ss_t) == 0x4, "bad SS size");
+ 
+ typedef union {
+     uint8_t raw;
+ } __attribute__ ((packed)) vfu_pci_hdr_bist_t;
+-_Static_assert(sizeof(vfu_pci_hdr_bist_t) == 0x1, "bad BIST size");
++static_assert(sizeof(vfu_pci_hdr_bist_t) == 0x1, "bad BIST size");
+ 
+ typedef union {
+     uint32_t raw;
+@@ -82,12 +83,12 @@ typedef union {
+         } __attribute__ ((packed)) io;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_bar_t;
+-_Static_assert(sizeof(vfu_bar_t) == 0x4, "bad BAR size");
++static_assert(sizeof(vfu_bar_t) == 0x4, "bad BAR size");
+ 
+ typedef union {
+     uint8_t raw;
+ } __attribute__ ((packed)) vfu_pci_hdr_htype_t;
+-_Static_assert(sizeof(vfu_pci_hdr_htype_t) == 0x1, "bad HTYPE size");
++static_assert(sizeof(vfu_pci_hdr_htype_t) == 0x1, "bad HTYPE size");
+ 
+ typedef union {
+     uint8_t raw[3];
+@@ -97,7 +98,7 @@ typedef union {
+         uint8_t bcc;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_cc_t;
+-_Static_assert(sizeof(vfu_pci_hdr_cc_t) == 0x3, "bad CC size");
++static_assert(sizeof(vfu_pci_hdr_cc_t) == 0x3, "bad CC size");
+ 
+ /* device status */
+ typedef union {
+@@ -118,7 +119,7 @@ typedef union {
+         unsigned int dpe:1;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_sts_t;
+-_Static_assert(sizeof(vfu_pci_hdr_sts_t) == 0x2, "bad STS size");
++static_assert(sizeof(vfu_pci_hdr_sts_t) == 0x2, "bad STS size");
+ 
+ typedef union {
+     uint16_t raw;
+@@ -137,7 +138,7 @@ typedef union {
+         uint8_t res1:5;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_cmd_t;
+-_Static_assert(sizeof(vfu_pci_hdr_cmd_t) == 0x2, "bad CMD size");
++static_assert(sizeof(vfu_pci_hdr_cmd_t) == 0x2, "bad CMD size");
+ 
+ typedef union {
+     uint32_t raw;
+@@ -146,7 +147,7 @@ typedef union {
+         uint16_t did;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_id_t;
+-_Static_assert(sizeof(vfu_pci_hdr_id_t) == 0x4, "bad ID size");
++static_assert(sizeof(vfu_pci_hdr_id_t) == 0x4, "bad ID size");
+ 
+ typedef union {
+     uint16_t raw;
+@@ -155,7 +156,7 @@ typedef union {
+         uint8_t ipin;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_intr_t;
+-_Static_assert(sizeof(vfu_pci_hdr_intr_t) == 0x2, "bad INTR size");
++static_assert(sizeof(vfu_pci_hdr_intr_t) == 0x2, "bad INTR size");
+ 
+ typedef union {
+     uint8_t raw[PCI_STD_HEADER_SIZEOF];
+@@ -181,7 +182,7 @@ typedef union {
+         uint8_t mlat;
+     } __attribute__ ((packed));
+ } __attribute__ ((packed)) vfu_pci_hdr_t;
+-_Static_assert(sizeof(vfu_pci_hdr_t) == 0x40, "bad PCI header size");
++static_assert(sizeof(vfu_pci_hdr_t) == 0x40, "bad PCI header size");
+ 
+ /*
+  * Note that extended config space is 4096 bytes.
+@@ -193,7 +194,7 @@ typedef struct {
+     } __attribute__ ((packed));
+     uint8_t extended[];
+ } __attribute__ ((packed)) vfu_pci_config_space_t;
+-_Static_assert(sizeof(vfu_pci_config_space_t) == 0x100,
++static_assert(sizeof(vfu_pci_config_space_t) == 0x100,
+                "bad PCI configuration space size");
+ 
+ #ifdef __cplusplus
+diff --git a/include/vfio-user.h b/include/vfio-user.h
+index eb1b141..1ab91ba 100644
+--- a/include/vfio-user.h
++++ b/include/vfio-user.h
+@@ -42,6 +42,7 @@
+  * Shared definitions for the vfio-user protocol.
+  */
+ 
++#include <assert.h>
+ #include <inttypes.h>
+ #include <linux/vfio.h>
+ #include <linux/version.h>
+@@ -264,7 +265,7 @@ struct vfio_user_device_feature_migration {
+ #ifndef VFIO_REGION_TYPE_MIGRATION_DEPRECATED
+ #define VFIO_DEVICE_FEATURE_MIGRATION 1
+ #endif
+-_Static_assert(sizeof(struct vfio_user_device_feature_migration) == 8,
++static_assert(sizeof(struct vfio_user_device_feature_migration) == 8,
+                "bad vfio_user_device_feature_migration size");
+ 
+ /* Analogous to struct vfio_device_feature_mig_state */
+@@ -275,7 +276,7 @@ struct vfio_user_device_feature_mig_state {
+ #ifndef VFIO_DEVICE_FEATURE_MIG_DEVICE_STATE
+ #define VFIO_DEVICE_FEATURE_MIG_DEVICE_STATE 2
+ #endif
+-_Static_assert(sizeof(struct vfio_user_device_feature_migration) == 8,
++static_assert(sizeof(struct vfio_user_device_feature_migration) == 8,
+                "bad vfio_user_device_feature_mig_state size");
+ 
+ /* Analogous to enum vfio_device_mig_state */
