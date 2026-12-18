@@ -208,15 +208,17 @@ class Platform:
     def run_free(self, until: Callable[[], bool]) -> None:
         """Run free until `until()` is true, then until every far end is done.
 
-        🧵 This is how one of several processes joined by process bridges
-        runs. Free-running, a process keeps its own clock and runs as fast as
-        it can, with no regard for the clocks of the processes its process
-        bridges (`ProcessBridgeEnd`) join it to, and answers what they ask
-        as it goes. Once `until()` is true, it says goodbye across every
-        bridge and runs on, answering, until every far end has said goodbye
-        too. `until()` promises that nothing here will cross a bridge
-        again. A far end that goes away mid-run ends it with a RuntimeError
-        that names the bridge's end.
+        🧵 This is how one of several processes joined by process bridges runs.
+        Free-running, a process keeps its own clock, with no regard for the
+        clocks of the processes its process bridges (`ProcessBridgeEnd`) join it
+        to, and answers what they ask as it goes. While it works it runs as fast
+        as it can; while it is idle, with nothing due within twice the global
+        quantum, its clock moves as the wall's does, so a firmware asleep
+        between timers does not leap ahead. Once `until()` is true, it says
+        goodbye across every bridge and runs on, answering, until every far end
+        has said goodbye too. `until()` promises that nothing here will cross a
+        bridge again. A far end that goes away mid-run ends it with a
+        RuntimeError that names the bridge's end.
         """
         self.native().run_free(until)
 

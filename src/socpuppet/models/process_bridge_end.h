@@ -11,12 +11,14 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -69,10 +71,13 @@ class ProcessBridges {
   bool EveryFarEndHasSaidGoodbye() const;
 
   // Waits, without spinning, until something may have come through a pipe
-  // that another process sends on, from a far end that has not gone. ⚠️
-  // Throws if every far end is in this process or has gone, as nothing can
-  // come.
-  void WaitForWhatComes() const;
+  // that another process sends on, from a far end that has not gone; or,
+  // given `until`, until then at the latest, which is what a run whose clock
+  // is ahead of the wall waits for (models/run_free.h). ⚠️ Without `until`,
+  // throws if every far end is in this process or has gone, as nothing can
+  // come; with it, it waits out the time.
+  void WaitForWhatComes(
+      std::optional<std::chrono::steady_clock::time_point> until = {}) const;
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
@@ -529,7 +534,8 @@ inline void ProcessBridges::SayGoodbye() {
   for (ProcessBridgeEnd* end : ends_) end->SayGoodbye();
 }
 
-inline void ProcessBridges::WaitForWhatComes() const {
+inline void ProcessBridges::WaitForWhatComes(
+    std::optional<std::chrono::steady_clock::time_point> until) const {
   std::vector<pollfd> pipes;
   for (const ProcessBridgeEnd* end : ends_) {
     // A closed socket is always readable: waiting on it would spin.
@@ -537,6 +543,10 @@ inline void ProcessBridges::WaitForWhatComes() const {
     if (const std::optional<int> descriptor = end->Descriptor()) {
       pipes.push_back({.fd = *descriptor, .events = POLLIN, .revents = 0});
     }
+  }
+  if (pipes.empty() && until) {
+    std::this_thread::sleep_until(*until);
+    return;
   }
   if (pipes.empty()) {
     for (const ProcessBridgeEnd* end : ends_) {
@@ -552,7 +562,16 @@ inline void ProcessBridges::WaitForWhatComes() const {
         "is in this process, so nothing will come: a call waiting for its "
         "reply, or a run waiting for its far ends, would wait for ever.");
   }
-  while (::poll(pipes.data(), pipes.size(), -1) < 0) {
+  // Milliseconds until `until`, rounded up so as not to wake before it, or
+  // for ever without one.
+  const auto timeout = [&until] {
+    if (!until) return -1;
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        *until - std::chrono::steady_clock::now());
+    return static_cast<int>(std::clamp<std::chrono::milliseconds::rep>(
+        left.count(), 0, std::numeric_limits<int>::max()));
+  };
+  while (::poll(pipes.data(), pipes.size(), timeout()) < 0) {
     if (errno == EINTR) continue;
     throw std::runtime_error(
         std::string("cannot wait for a process bridge's far ends: ") +

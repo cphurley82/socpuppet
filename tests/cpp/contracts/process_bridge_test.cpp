@@ -172,6 +172,96 @@ TEST(OverALocalSocket, ASideLeftWaitingOnAFarSideThatHasGoneEndsSayingWhich) {
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
 }
 
+// 🎓 Free-running, a side's idle time passes as the wall's does: one whose
+// next thing to do is an hour away waits for the wall to get there, or for
+// a far side to ask, rather than leaping to it. Else a firmware that sleeps
+// from one timer to the next would be hours ahead of its far sides in a
+// moment, and past the end of SystemC's time in seconds. a's only thing to
+// do is an hour away, and b asks a moment of the wall later, then says
+// goodbye. ⚠️ What is checked is a's own clock, not the wall's.
+TEST(OverALocalSocket,
+     ASideWhoseNextThingIsAnHourAwayAnswersAFarSideAskingAMomentLaterFirst) {
+  const sc_core::sc_time kAnHour{3600, sc_core::SC_SEC};
+  constexpr std::chrono::milliseconds kAMoment{100};
+
+  RunTheScene<ProcessEach>(
+      {[&](BusDriver& /*a*/) {
+         sc_core::sc_spawn([&] {
+           sc_core::wait(kAnHour);
+           ADD_FAILURE() << "a's clock reached its hour before b had asked "
+                            "and said goodbye";
+         });
+       },
+       [&](BusDriver& b) {
+         std::this_thread::sleep_for(kAMoment);
+         EXPECT_EQ(b.Write32(kNextSide + 0x20, 1), tlm::TLM_OK_RESPONSE);
+       }});
+}
+
+// 🎓 Only idle time is held to the wall: a side whose next thing is due
+// within a quantum or just past it, as a busy hart's is, runs at once,
+// however far ahead of the wall its clock is. a ticks every quantum, 10 ms,
+// and 96 ns, as QBox's busy hart is due again, and writes its clock down
+// each time; b is idle until its own 100 ms, then reads a's clock.
+// ⚠️ What is checked is a's clock against b's, not the wall.
+TEST(OverALocalSocket, ABusySideFasterThanTheWallIsNotHeldToIt) {
+  const sc_core::sc_time kQuantum{10, sc_core::SC_MS};
+  const sc_core::sc_time kATicks =
+      kQuantum + sc_core::sc_time(96, sc_core::SC_NS);
+  const sc_core::sc_time kBIsIdleFor{100, sc_core::SC_MS};
+  constexpr std::uint64_t kAsClock = 0x30;
+  // Ten times b's wait: a held to the wall would be near b's 100 ms, and
+  // one that is not is far past it.
+  constexpr std::uint32_t kFarAheadInMs = 1000;
+
+  RunTheScene<ProcessEach>(
+      {[&](BusDriver& a) {
+         tlm::tlm_global_quantum::instance().set(kQuantum);
+         sc_core::sc_spawn([bus = &a, kATicks] {
+           for (;;) {
+             sc_core::wait(kATicks);
+             bus->Write32(kAsClock,
+                          static_cast<std::uint32_t>(
+                              sc_core::sc_time_stamp().to_seconds() * 1000));
+           }
+         });
+       },
+       [&](BusDriver& b) {
+         tlm::tlm_global_quantum::instance().set(kQuantum);
+         sc_core::wait(kBIsIdleFor);
+         EXPECT_GE(b.Read32(kNextSide + kAsClock), kFarAheadInMs)
+             << "a's clock, in ms, when b's idle 100 ms were over";
+       }});
+}
+
+// 🎓 Idle time is waited out on the wall from when the wait for that
+// moment began: what a far side asks meanwhile is answered, and does not
+// put off what is due. a's one thing to do is at 300 ms; b asks every
+// 20 ms of the wall until it sees a's mark, or has asked a hundred times.
+TEST(OverALocalSocket, AnIdleSidesTimerFiresWhileAFarSideKeepsAsking) {
+  const sc_core::sc_time kATimer{300, sc_core::SC_MS};
+  constexpr std::chrono::milliseconds kBetweenAsks{20};
+  constexpr int kAsks = 100;
+  constexpr std::uint64_t kMark = 0x40;
+  constexpr std::uint32_t kMarked = 0x5EED'5EED;
+
+  RunTheScene<ProcessEach>({[&](BusDriver& a) {
+                              sc_core::sc_spawn([bus = &a, kATimer] {
+                                sc_core::wait(kATimer);
+                                bus->Write32(kMark, kMarked);
+                              });
+                            },
+                            [&](BusDriver& b) {
+                              bool marked = false;
+                              for (int ask = 0; ask < kAsks && !marked; ++ask) {
+                                std::this_thread::sleep_for(kBetweenAsks);
+                                marked = b.Read32(kNextSide + kMark) == kMarked;
+                              }
+                              EXPECT_TRUE(marked)
+                                  << "a's timer had not fired after b's asks";
+                            }});
+}
+
 // 🎓 A one-bit wire, an interrupt line say, crosses too: free-running, one
 // raised or lowered in one process is so in the other before the next
 // crossing from it is made there. A wire crosses once it is seen on its

@@ -1,18 +1,23 @@
 #ifndef SOCPUPPET_MODELS_RUN_FREE_H_
 #define SOCPUPPET_MODELS_RUN_FREE_H_
 
+#include <chrono>
 #include <functional>
+#include <optional>
+
+#include <systemc>
+#include <tlm>
 
 #include "socpuppet/models/process_bridge_end.h"
 #include "socpuppet/platform/platform.h"
 
 namespace socpuppet {
 
-// Runs `platform` free: as fast as it can, with no regard for the clocks
-// of the processes its process bridges join it to, reading the bridges'
-// pipes as it goes so that the far ends are answered. Once `done()`, it
-// says goodbye across every bridge and runs on until every far end has
-// said goodbye too. ⚠️ `done()` promises that nothing here will cross a
+// Runs `platform` free: as fast as it can while it works, with no regard
+// for the clocks of the processes its process bridges join it to, reading
+// the bridges' pipes as it goes so that the far ends are answered. Once
+// `done()`, it says goodbye across every bridge and runs on until every far end
+// has said goodbye too. ⚠️ `done()` promises that nothing here will cross a
 // bridge again: a far end may leave once each of its own has said goodbye. 💡 A
 // process whose own work is done may still be asked: the far ends' work goes
 // on, and may cross to it.
@@ -20,6 +25,23 @@ namespace socpuppet {
 // ⚠️ Throws std::runtime_error, naming the bridge's end, if a far end goes
 // away mid-run or sets a wire its end does not have
 // (ProcessBridges::ThrowWhatWentWrong).
+//
+// 🎓 Idle time passes as the wall's does. A gap to the next thing due that is
+// longer than twice the global quantum is idle time, since a busy hart is due
+// again within its quantum, or a little past it (QBox's, a quantum and 96 ns in
+// the disk test): twice the quantum leaves room for that. The run waits idle
+// time out on the wall, for as long as the gap is, or until something comes
+// through a pipe, as QEMU's `-icount sleep=on` does with a guest that is idle.
+// Else a firmware that sleeps from one timer to the next would leap from each
+// to the next, hours ahead of its far ends in a moment and past the end of
+// SystemC's time in seconds. Anything due within twice the quantum runs at
+// once, however far ahead of the wall the clock is, so a process that works is
+// never held, and one slower than the wall owes nothing. What a far end asks
+// during the wait is answered without putting off the moment waited for: its
+// wall deadline holds until the clock moves on. ⚠️ With a global quantum of
+// zero, every gap is idle time, so the clock moves no faster than the wall's;
+// with one shorter than a busy hart's overshoot (QBox's 96 ns), a busy hart is
+// held to the wall.
 //
 // With nothing due, it waits for the pipes without spinning. 🎓 Before the
 // kernel's first run its processes are ready to start, which is something
@@ -31,6 +53,12 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
   // before it can wait: a far end in this process, whose goodbye comes
   // through an in-process pipe, gives nothing to wait on.
   bool said_goodbye = false;
+  // The idle moment being waited for, and when on the wall it is due.
+  struct IdleWait {
+    sc_core::sc_time moment;
+    std::chrono::steady_clock::time_point due;
+  };
+  std::optional<IdleWait> idle;
   for (;;) {
     if (!said_goodbye && done()) {
       bridges.SayGoodbye();
@@ -42,6 +70,27 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
     // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
     // which nothing else will come after: it is looked at before waiting.
     if (platform.HasActivity()) {
+      const std::optional<sc_core::sc_time> gap = platform.TimeToNextActivity();
+      const sc_core::sc_time now = sc_core::sc_time_stamp();
+      // The clock has moved on since: that moment's wait is over.
+      if (idle && idle->moment <= now) idle.reset();
+      // A busy hart is due again within its quantum, or a little past it.
+      const sc_core::sc_time busy_within =
+          2 * tlm::tlm_global_quantum::instance().get();
+      if (gap && *gap > busy_within) {
+        const sc_core::sc_time moment = now + *gap;
+        if (!idle || idle->moment != moment) {
+          idle = IdleWait{
+              .moment = moment,
+              .due = std::chrono::steady_clock::now() +
+                     std::chrono::ceil<std::chrono::steady_clock::duration>(
+                         std::chrono::duration<double>(gap->to_seconds()))};
+        }
+        if (std::chrono::steady_clock::now() < idle->due) {
+          if (!something_came) bridges.WaitForWhatComes(idle->due);
+          continue;
+        }
+      }
       platform.Step();
     } else if (!something_came) {
       bridges.WaitForWhatComes();
