@@ -191,4 +191,10 @@ Recommended: **a kernel module in the accel subsystem's shape**, `qaic`'s uAPI a
 
 ## Decisions
 
-None yet. The maintainer decides after the report.
+Made on 2026-12-18 by the maintainer, after the report: the recommendation, whole.
+
+- **The Linux host that runs vLLM is a QEMU guest of the machine's own architecture, joined to the cards by vfio-user**: x86-64 on an x86 machine, under KVM where `/dev/kvm` is open. The maintainer would have had Arm unless x86 measurably won, and here it wins five times over under translation; the host's CPU is not what a blade is about. The component that serves the cards to QEMU, in `sp.PciemHost`'s place, is a milestone of its own before M50: M51.
+- **The simulated RISC-V host stays, as the one that verifies.** The driver, the runtime and the fabric manager run there in one kernel with the cards' firmware; vLLM there is a nightly test at most.
+- **A card plugs into vLLM as a platform plugin with a `torch.compile` backend**, shape B: the model becomes a program a card keeps, and the host talks to the card once a step.
+- **The collectives go through a communicator of ours to a library of ours**, the part NCCL plays, and the cards carry them out over the scale-up link.
+- **The host's driver is a kernel module in the accel subsystem's shape, `qaic`'s pattern, after its stand-ins**: the Python host, then VFIO from user space.
