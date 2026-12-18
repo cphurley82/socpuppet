@@ -29,7 +29,7 @@ bus.map(rc.mmio, base=0x4000_0000, size=0x20_0000)   # a MiB for each port
 
 🧵 `sp.PcieHost` scans beneath each bridge before it goes on along the bus, numbering buses as it finds them, as Linux does, and `open_window(port, base=, size=)` opens a port's window and switches it on ([pcie-host.md](pcie-host.md)).
 
-🐧 Linux's own PCI core needs nothing of socpuppet's: it finds the ports as `PCIe Root Port`, says `bridge configuration invalid ([bus 00-00]), reconfiguring` since no firmware numbered the buses before it, numbers them, opens a MiB window in each port, and finds two drives as `0000:01:00.0` and `0000:02:00.0`, each taking its MSI-X interrupts on queues of its own (`tests/python/test_linux_nvme.py`). It calls each drive a `conventional PCI endpoint`, since the [endpoint](pcie-endpoint.md) has no PCI Express capability of its own.
+🐧 Linux's own PCI core needs nothing of socpuppet's: it finds the ports as `PCIe Root Port`, says `bridge configuration invalid ([bus 00-00]), reconfiguring` since no firmware numbered the buses before it, numbers them, opens a MiB window in each port, and finds two drives as `0000:01:00.0` and `0000:02:00.0`, each taking its MSI-X interrupts on queues of its own (`tests/python/test_linux_nvme.py`). It calls each drive a `conventional PCI endpoint`, since the [endpoint](pcie-endpoint.md) has no PCI Express capability of its own. It does the same on QBox's hart, and behind the [IOMMU](iommu.md), where it gives each drive a context at its own requester ID, `0x100` and `0x200` (`tests/python/test_iommu.py`).
 
 ## In a devicetree
 
