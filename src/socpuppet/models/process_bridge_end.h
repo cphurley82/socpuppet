@@ -138,10 +138,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                    sc_core::sc_time& /*delay*/) {
     const bool read = transaction.is_read();
     const std::uint32_t length = transaction.get_data_length();
-    // Not only saves a crossing: a larger write's frame would end the far
-    // end's reader, not be answered.
-    if (length > kLargestProcessBridgeTransaction) {
-      transaction.set_response_status(tlm::TLM_BURST_ERROR_RESPONSE);
+    // 🚧 A pointer into another process's memory means nothing here: no
+    // DMI until memory is shared between processes. Said outright, as a
+    // payload used before may still carry another target's hint.
+    transaction.set_dmi_allowed(false);
+    if (const std::optional<tlm::tlm_response_status> refusal =
+            RefusalOf(transaction)) {
+      transaction.set_response_status(*refusal);
       return;
     }
     const std::uint64_t id = ++last_id_;
@@ -180,6 +183,28 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       transaction.set_response_status(status);
     }
     replies_.erase(reply);
+  }
+
+  // Why `transaction` cannot cross, if it cannot. What a transaction says
+  // beyond its command, address and bytes is carried or refused, never
+  // dropped: neither byte enables nor streaming cross yet.
+  static std::optional<tlm::tlm_response_status> RefusalOf(
+      const tlm::tlm_generic_payload& transaction) {
+    if (!transaction.is_read() && !transaction.is_write()) {
+      return tlm::TLM_COMMAND_ERROR_RESPONSE;
+    }
+    if (transaction.get_byte_enable_ptr() != nullptr) {
+      return tlm::TLM_BYTE_ENABLE_ERROR_RESPONSE;
+    }
+    if (transaction.get_streaming_width() < transaction.get_data_length()) {
+      return tlm::TLM_BURST_ERROR_RESPONSE;
+    }
+    // Not only saves a crossing: a larger write's frame would end the far
+    // end's reader, not be answered.
+    if (transaction.get_data_length() > kLargestProcessBridgeTransaction) {
+      return tlm::TLM_BURST_ERROR_RESPONSE;
+    }
+    return std::nullopt;
   }
 
   void AnswerWhenAsked() {

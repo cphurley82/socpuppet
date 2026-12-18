@@ -42,7 +42,16 @@ using Command = ProcessBridgeMessage::Command;
 // `ask` is sent to this end as the far end's requests, once.
 class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
  public:
-  std::function<ProcessBridgeMessage(const ProcessBridgeMessage&)> answer;
+  // A request succeeds, with a read's bytes, unless a test says otherwise.
+  std::function<ProcessBridgeMessage(const ProcessBridgeMessage&)> answer =
+      [](const ProcessBridgeMessage& request) {
+        return ProcessBridgeMessage{
+            .kind = Kind::kReply,
+            .status = static_cast<std::int8_t>(tlm::TLM_OK_RESPONSE),
+            .id = request.id,
+            .data = std::vector<std::uint8_t>(
+                request.command == Command::kRead ? request.length : 0)};
+      };
   std::vector<ProcessBridgeMessage> ask;
   // The replies this end has sent to the far end's requests.
   std::vector<ProcessBridgeMessage> replies;
@@ -259,6 +268,69 @@ TEST(WhenAFarEndsWriteCarriesOtherThanTheBytesItNames, ItIsRefusedAndNotMade) {
   EXPECT_EQ(scene.far_end.replies.front().status,
             tlm::TLM_GENERIC_ERROR_RESPONSE);
   EXPECT_TRUE(scene.made.empty());
+}
+
+// Reads 4 bytes across in a payload that `shape` changes first, as an
+// initiator with more to say than an address and its bytes would make it.
+tlm::tlm_response_status ReadShapedAcross(
+    BusDriver& bus,
+    const std::function<void(tlm::tlm_generic_payload&)>& shape) {
+  std::array<std::uint8_t, 4> bytes{};
+  tlm::tlm_generic_payload transaction;
+  socpuppet::SetUpAccess(transaction, tlm::TLM_READ_COMMAND, 0x40, bytes);
+  shape(transaction);
+  sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+  bus.socket->b_transport(transaction, delay);
+  return transaction.get_response_status();
+}
+
+// What a transaction says beyond its address and bytes is carried or
+// refused, never dropped: byte enables do not cross yet.
+TEST(WhenATransactionHasByteEnables,
+     ItIsRefusedWithAByteEnableErrorAndDoesNotCross) {
+  AnEndAndAStandInFarEnd scene;
+  std::array<std::uint8_t, 4> enables{0xFF, 0, 0xFF, 0};
+  tlm::tlm_response_status status{};
+
+  scene.Run([&](BusDriver& bus) {
+    status = ReadShapedAcross(bus, [&](tlm::tlm_generic_payload& read) {
+      read.set_byte_enable_ptr(enables.data());
+      read.set_byte_enable_length(enables.size());
+    });
+  });
+
+  EXPECT_EQ(status, tlm::TLM_BYTE_ENABLE_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.far_end.requests.empty());
+}
+
+// Nor does streaming: the same few bytes of the target read over and over.
+TEST(WhenATransactionStreams, ItIsRefusedWithABurstErrorAndDoesNotCross) {
+  AnEndAndAStandInFarEnd scene;
+  tlm::tlm_response_status status{};
+
+  scene.Run([&](BusDriver& bus) {
+    status = ReadShapedAcross(bus, [](tlm::tlm_generic_payload& read) {
+      read.set_streaming_width(1);
+    });
+  });
+
+  EXPECT_EQ(status, tlm::TLM_BURST_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.far_end.requests.empty());
+}
+
+TEST(WhenATransactionIsNeitherAReadNorAWrite,
+     ItIsRefusedWithACommandErrorAndDoesNotCross) {
+  AnEndAndAStandInFarEnd scene;
+  tlm::tlm_response_status status{};
+
+  scene.Run([&](BusDriver& bus) {
+    status = ReadShapedAcross(bus, [](tlm::tlm_generic_payload& access) {
+      access.set_command(tlm::TLM_IGNORE_COMMAND);
+    });
+  });
+
+  EXPECT_EQ(status, tlm::TLM_COMMAND_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.far_end.requests.empty());
 }
 
 }  // namespace

@@ -24,6 +24,14 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 ⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
 
+## What a transaction carries across
+
+A read or a write, its address and its bytes, and the response status; any other command is refused with `TLM_COMMAND_ERROR_RESPONSE`. The rest of what TLM lets a transaction say is carried or refused, never dropped:
+
+- **Byte enables** are refused with `TLM_BYTE_ENABLE_ERROR_RESPONSE`, and **streaming** (a streaming width less than the data length) with `TLM_BURST_ERROR_RESPONSE`; neither crosses. 🚧 Nothing that crosses a bridge yet makes either.
+- **DMI** (direct memory interface: a pointer to a memory's bytes) is neither offered nor granted: a pointer into another process's memory means nothing here. 🚧 Memory shared between processes is to bring it back.
+- **`delay`**, how far ahead of its kernel's clock the initiator is running, is neither carried nor changed. Running free, the two kernels' clocks are not each other's, so there is no time on the far side to be ahead of: the far end makes the transaction at its own kernel's time, with no delay of its own, and its target's delay goes no further. A crossing adds no time to the initiator's.
+
 ## What it trusts of its far end
 
 The far end is another process, built from the same socpuppet, and is trusted to follow the frame; nothing it sends is trusted to be small or to match what was asked:

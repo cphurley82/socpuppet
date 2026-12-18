@@ -172,6 +172,19 @@ TYPED_TEST_P(ProcessBridgeContract,
              kNoScript});
 }
 
+// 🚧 A far memory offers direct memory access (DMI), but a pointer into
+// another process's memory means nothing here: until memory is shared
+// between processes, a crossing neither offers DMI nor grants it.
+TYPED_TEST_P(ProcessBridgeContract,
+             ACrossingNeitherOffersNorGrantsDirectMemory) {
+  this->Run({[&](BusDriver& a) {
+               a.Read32(kNextSide + 0x10);
+               EXPECT_FALSE(a.DirectMemoryWasOffered());
+               EXPECT_FALSE(a.RequestDirectMemory(kNextSide + 0x10).Granted());
+             },
+             kNoScript});
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
     AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
@@ -179,6 +192,7 @@ REGISTER_TYPED_TEST_SUITE_P(
     ThreeSidesInARingEachCrossingToTheNextAllFinish,
     ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing,
     ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
-    NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits);
+    NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits,
+    ACrossingNeitherOffersNorGrantsDirectMemory);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_
