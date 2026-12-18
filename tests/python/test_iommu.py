@@ -28,6 +28,7 @@ from disk_access import assert_it_read_and_wrote, run_to_a_verdict
 from link_trace import sent_to_the_compute_die
 from linux_shell import (
     a_host_with_its_root_on_the_drive,
+    a_host_with_the_initramfs,
     run_to_the_prompt,
     type_and_wait_for_the_prompt,
 )
@@ -162,8 +163,9 @@ class TestWhenTheIommuDriversOwnTestRuns:
         assert report.case(THE_FAULT).result == "PASS", board.uart.output
 
 
-def the_drives_context(board):
-    """The drive's device context, as (tc, fsc), read out of memory.
+def the_drives_context(board, drive=DRIVE):
+    """The device context of the drive whose ID is `drive`, as (tc, fsc),
+    read out of memory.
 
     The directory is where ddtp says, with as many levels as it says: one,
     the driver's, or three, Linux's. The drive's ID indexes each level by
@@ -173,15 +175,16 @@ def the_drives_context(board):
     levels = (ddtp & 0xF) - ONE_LEVEL + 1
     table = page_named_by(ddtp)
     for low, width in ((16, 8), (7, 9))[3 - levels :]:
-        index = (DRIVE >> low) & ((1 << width) - 1)
+        index = (drive >> low) & ((1 << width) - 1)
         table = page_named_by(peek64(board, table + index * 8))
-    context = table + (DRIVE & 0x7F) * CONTEXT_SIZE
+    context = table + (drive & 0x7F) * CONTEXT_SIZE
     return peek64(board, context), peek64(board, context + FSC)
 
 
-def the_drives_pci_address():
-    """The drive's address as Linux writes it: domain, bus, device, function."""
-    return f"0000:{DRIVE >> 8:02x}:{(DRIVE >> 3) & 0x1F:02x}.{DRIVE & 7}"
+def the_drives_pci_address(drive=DRIVE):
+    """The address of the drive whose ID is `drive` as Linux writes it:
+    domain, bus, device, function."""
+    return f"0000:{drive >> 8:02x}:{(drive >> 3) & 0x1F:02x}.{drive & 7}"
 
 
 def the_drives_page_tables(board):
@@ -307,3 +310,78 @@ class TestWhenLinuxBootsWithItsRootOnTheDriveBehindTheIommu:
 
         assert tc & TC_V
         assert fsc >> 60 == BARE
+
+
+#: ⚠️ RAM for Linux with two drives beneath root ports and the IOMMU. In
+#: the board's 64 MiB, of which the kernel has 14 MiB to give out, its
+#: `mount` of the root runs out of memory after both drives are up; the
+#: flat bus behind the IOMMU, and root ports without it, still fit.
+RAM_FOR_ROOT_PORTS_AND_THE_IOMMU = 128 * 1024 * 1024
+#: The requester IDs of two drives, each beneath a root port of its own:
+#: device 0 of bus 1, and of bus 2 (bus << 8 | device << 3 | function).
+BENEATH_ROOT_PORTS = (1 << 8, 2 << 8)
+
+
+@pytest.fixture(scope="class")
+def linux_with_root_ports_behind_an_iommu(firmware):
+    """Two stand-in drives, each beneath a root port of its own and behind
+    the IOMMU, booted through the initramfs to Linux's shell."""
+    board = a_host_with_the_initramfs(
+        firmware,
+        drive_blocks=BLOCKS,
+        drives=2,
+        root_ports=True,
+        iommu=True,
+        ram=RAM_FOR_ROOT_PORTS_AND_THE_IOMMU,
+    )
+    prompted = run_to_the_prompt(board)
+    assert prompted, (
+        "Linux never prompted. OpenSBI's console:\n"
+        f"{plain(board.uart.output)[-3000:]}\nThe virtio console:\n"
+        f"{plain(board.virtio.console.output)[-3000:]}"
+    )
+    return board
+
+
+@needs_dtc
+@pytest.mark.platform(scope="class")
+@pytest.mark.long
+class TestWhenLinuxBootsWithDrivesBeneathRootPortsBehindTheIommu:
+    # 💡 One boot for the class: its tests look at the same booted board.
+    def test_each_drive_is_in_an_iommu_group(
+        self, linux_with_root_ports_behind_an_iommu
+    ):
+        members = type_and_wait_for_the_prompt(
+            linux_with_root_ports_behind_an_iommu,
+            "ls /sys/kernel/iommu_groups/*/devices",
+        )
+
+        for drive in BENEATH_ROOT_PORTS:
+            assert the_drives_pci_address(drive) in members
+
+    def test_linux_gives_each_a_context_at_its_requester_id_with_its_bus(
+        self, linux_with_root_ports_behind_an_iommu
+    ):
+        # 🎓 The IOMMU finds a device's context by the requester ID its
+        # accesses carry, and beneath a root port that has the bus in it.
+        board = linux_with_root_ports_behind_an_iommu
+
+        for drive in BENEATH_ROOT_PORTS:
+            tc, _ = the_drives_context(board, drive)
+            assert tc & TC_V, f"Linux gave {drive:#06x} no valid context."
+
+    def test_each_drives_namespace_reads_back_through_it_and_nothing_was_refused(
+        self, linux_with_root_ports_behind_an_iommu
+    ):
+        # The drives' admin queues are DMA, and their interrupts messages,
+        # through the IOMMU: a namespace read back says both got through.
+        board = linux_with_root_ports_behind_an_iommu
+
+        sizes = type_and_wait_for_the_prompt(
+            board, "cat /sys/block/nvme0n1/size /sys/block/nvme1n1/size"
+        )
+        dmesg = type_and_wait_for_the_prompt(board, "dmesg")
+
+        assert sizes.split() == [str(BLOCKS)] * 2
+        # Linux's driver says "Fault" for each record it takes.
+        assert "Fault" not in dmesg

@@ -24,7 +24,7 @@ from cast import (
 from console import plain
 from opensbi_boots import a_host_with_opensbi, loaded_by_python
 from socpuppet import ftl, gpt, linux
-from socpuppet.boards.host import switched_off
+from socpuppet.boards.host import RAM_SIZE, switched_off
 from socpuppet.boards.manager import add_manager
 from socpuppet.boards.ssd import add_ssd
 from socpuppet.boards.virtio import SECTOR, Virtio
@@ -115,8 +115,10 @@ def a_host_with_the_initramfs(
     drive_blocks=None,
     drives=1,
     root_ports=False,
+    iommu=False,
     drive=None,
     manager=None,
+    ram=RAM_SIZE,
 ):
     """A host built with the kernel and the initramfs, its root on the
     virtio disk.
@@ -125,8 +127,9 @@ def a_host_with_the_initramfs(
     `/init` loads the kernel's NVMe modules and mounts the root
     `linux.BOOTARGS` names. `drive_blocks`, if any, is how big the host's
     drive is, `drives` how many it has, `root_ports` whether each is
-    beneath a root port of its own, and `drive` and `manager` are what
-    `host()` adds the drive and the IO manager with.
+    beneath a root port of its own, `iommu` whether they are behind an
+    IOMMU, and `drive` and `manager` are what `host()` adds the drive and
+    the IO manager with. `ram` is how many bytes of RAM the host has.
     """
     rootfs = firmware(ROOTFS_EXT4).read_bytes()
     board, layout = a_host_with_opensbi(
@@ -138,8 +141,10 @@ def a_host_with_the_initramfs(
         drive_blocks=drive_blocks,
         drives=drives,
         root_ports=root_ports,
+        iommu=iommu,
         drive=drive,
         manager=manager,
+        ram=ram,
     )
     board.virtio.blk.load(rootfs)
     loaded_by_python(board, layout, firmware)
