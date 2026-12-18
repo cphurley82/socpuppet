@@ -161,6 +161,25 @@ class PcieRootComplex : public sc_core::sc_module {
   // Whether the devices are all on bus 0, with no root ports.
   bool IsFlat() const { return root_ports_.empty(); }
 
+  // 🎓 A root complex ends the host's access and makes a transaction of its
+  // own on the link, as a real one makes a TLP: the access's command,
+  // address, bytes, byte enables and streaming width, and none of what the
+  // host's side put on it for its own bus (DBT-RISE puts its hart's
+  // number), which a PCIe link does not carry. `on_the_link` is new, and
+  // goes to `address`. The device's response is the access's.
+  static void MakeTheTransactionOnTheLink(
+      const tlm::tlm_generic_payload& access, std::uint64_t address,
+      tlm::tlm_generic_payload& on_the_link) {
+    on_the_link.set_command(access.get_command());
+    on_the_link.set_address(address);
+    on_the_link.set_data_ptr(access.get_data_ptr());
+    on_the_link.set_data_length(access.get_data_length());
+    on_the_link.set_byte_enable_ptr(access.get_byte_enable_ptr());
+    on_the_link.set_byte_enable_length(access.get_byte_enable_length());
+    on_the_link.set_streaming_width(access.get_streaming_width());
+    on_the_link.set_response_status(tlm::TLM_INCOMPLETE_RESPONSE);
+  }
+
   static std::uint64_t OffsetOf(const tlm::tlm_generic_payload& transaction) {
     return transaction.get_address() % kFunctionConfigurationSize;
   }
@@ -191,9 +210,13 @@ class PcieRootComplex : public sc_core::sc_module {
     const ConfigurationDestination destination =
         RouteConfiguration(transaction);
     if (const auto* down = std::get_if<DownALink>(&destination)) {
-      AsConfigurationAccess access{transaction, OffsetOf(transaction),
+      tlm::tlm_generic_payload on_the_link;
+      MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
+                                  on_the_link);
+      AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
                                    down->requester_id};
-      to_device[down->link]->b_transport(transaction, delay);
+      to_device[down->link]->b_transport(on_the_link, delay);
+      transaction.set_response_status(on_the_link.get_response_status());
       return;
     }
     AnswerHere(destination, transaction);
@@ -205,9 +228,12 @@ class PcieRootComplex : public sc_core::sc_module {
     const ConfigurationDestination destination =
         RouteConfiguration(transaction);
     if (const auto* down = std::get_if<DownALink>(&destination)) {
-      AsConfigurationAccess access{transaction, OffsetOf(transaction),
+      tlm::tlm_generic_payload on_the_link;
+      MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
+                                  on_the_link);
+      AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
                                    down->requester_id};
-      return to_device[down->link]->transport_dbg(transaction);
+      return to_device[down->link]->transport_dbg(on_the_link);
     }
     AnswerHere(destination, transaction);
     return transaction.get_data_length();
@@ -226,18 +252,21 @@ class PcieRootComplex : public sc_core::sc_module {
     return std::nullopt;
   }
 
-  // A memory access from the host. The ports and the devices compare
-  // addresses on the host's bus, and the bus handed over an offset into
-  // the window, so the window's base is added back first.
+  // A memory access from the host, which goes down a link as the root
+  // complex's own transaction. The ports and the devices compare addresses
+  // on the host's bus, and the bus handed over an offset into the window,
+  // so the window's base is added back first.
   void AccessMemory(tlm::tlm_generic_payload& transaction,
                     sc_core::sc_time& delay) {
-    const AtAddress on_the_hosts_bus{transaction,
-                                     mmio_base_ + transaction.get_address()};
+    tlm::tlm_generic_payload on_the_link;
+    MakeTheTransactionOnTheLink(
+        transaction, mmio_base_ + transaction.get_address(), on_the_link);
     if (IsFlat()) {
-      OfferRoundEveryLink(transaction, delay);
+      OfferRoundEveryLink(on_the_link, delay);
     } else {
-      SendDownTheLinkWhoseWindowHoldsIt(transaction, delay);
+      SendDownTheLinkWhoseWindowHoldsIt(on_the_link, delay);
     }
+    transaction.set_response_status(on_the_link.get_response_status());
   }
 
   // 🎓 With root ports, the root complex reads each port's window and
@@ -282,14 +311,15 @@ class PcieRootComplex : public sc_core::sc_module {
   // Debug transport: the same, in no simulated time and with no side
   // effects. A device a debug access is not for transfers nothing.
   unsigned AccessMemoryDebug(tlm::tlm_generic_payload& transaction) {
-    const AtAddress on_the_hosts_bus{transaction,
-                                     mmio_base_ + transaction.get_address()};
+    tlm::tlm_generic_payload on_the_link;
+    MakeTheTransactionOnTheLink(
+        transaction, mmio_base_ + transaction.get_address(), on_the_link);
     if (!IsFlat()) {
-      const std::optional<std::size_t> link = LinkWhoseWindowHolds(transaction);
-      return link ? to_device[*link]->transport_dbg(transaction) : 0;
+      const std::optional<std::size_t> link = LinkWhoseWindowHolds(on_the_link);
+      return link ? to_device[*link]->transport_dbg(on_the_link) : 0;
     }
     for (auto& link : to_device) {
-      if (const unsigned transferred = link->transport_dbg(transaction)) {
+      if (const unsigned transferred = link->transport_dbg(on_the_link)) {
         return transferred;
       }
     }

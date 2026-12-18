@@ -519,12 +519,23 @@ void PlaceBoth(PcieHost& host) {
   host.Command(HostWithTwoEndpoints::kSecond, PcieHost::kMemoryDecoding);
 }
 
-// What a stand-in device on a link was handed with a memory access: the
-// response status the access carried, and how far ahead of the
-// simulation's clock it was.
+// What a host's CPU puts on its own accesses for its own bus, as DBT-RISE
+// puts its hart's number: nothing a PCIe link carries.
+struct HartsOwn : tlm::tlm_extension<HartsOwn> {
+  tlm::tlm_extension_base* clone() const override {
+    return new HartsOwn(*this);
+  }
+  void copy_from(const tlm::tlm_extension_base& /*other*/) override {}
+};
+
+// What a stand-in device on a link was handed with an access: the
+// response status the access carried, how far ahead of the simulation's
+// clock it was, and whether it carried what the host's CPU put on it for
+// its own bus.
 struct Handed {
   tlm::tlm_response_status status;
   sc_core::sc_time delay;
+  bool carried_the_hosts_own = false;
 };
 
 // 🎭 A stand-in for a device on a link: it writes down what it is handed
@@ -539,14 +550,33 @@ class StandInDevice : public sc_core::sc_module {
                 tlm::tlm_response_status answer, std::vector<Handed>& handed)
       : sc_module(name), answer_(answer), handed_(handed) {
     from_host.register_b_transport(this, &StandInDevice::FromHost);
+    from_host.register_transport_dbg(this, &StandInDevice::FromHostDebug);
   }
 
  private:
   void FromHost(tlm::tlm_generic_payload& transaction,
                 sc_core::sc_time& delay) {
     handed_.push_back(
-        {.status = transaction.get_response_status(), .delay = delay});
+        {.status = transaction.get_response_status(),
+         .delay = delay,
+         .carried_the_hosts_own = CarriesTheHostsOwn(transaction)});
     transaction.set_response_status(answer_);
+  }
+
+  // A debugger's access, which it writes down too, and answers whole,
+  // unless it refuses accesses: then it transfers nothing.
+  unsigned FromHostDebug(tlm::tlm_generic_payload& transaction) {
+    handed_.push_back(
+        {.status = transaction.get_response_status(),
+         .delay = sc_core::SC_ZERO_TIME,
+         .carried_the_hosts_own = CarriesTheHostsOwn(transaction)});
+    return answer_ == tlm::TLM_ADDRESS_ERROR_RESPONSE
+               ? 0
+               : transaction.get_data_length();
+  }
+
+  static bool CarriesTheHostsOwn(const tlm::tlm_generic_payload& transaction) {
+    return transaction.get_extension<HartsOwn>() != nullptr;
   }
 
   tlm::tlm_response_status answer_;
@@ -590,7 +620,7 @@ struct HostWithAStandInOnEachLink {
                      {"inputs", 1},
                      {"outputs", 2},
                      {"out0.base", Host::kEcamBase},
-                     {"out0.size", Host::kEcamSize},
+                     {"out0.size", HostWithTwoEndpoints::kEcamSize},
                      {"out1.base", Host::kWindowBase},
                      {"out1.size", kTwoPortsWindowSize},
                  });
@@ -860,6 +890,31 @@ TEST(WhenTheLinkIsAProcessBridge, TheFunctionsWriteArrivesMarkedAsFromIt) {
   EXPECT_THAT(fixture.messages,
               ::testing::ElementsAre(::testing::Field(
                   &RecordedAccess::requester_id, ::testing::Optional(0))));
+}
+
+// 🎓 A root complex ends the CPU's access and makes a transaction of its
+// own on the link, a TLP, so what the CPU put on its access for its own bus
+// stays there: a link that carries only PCIe's, as a process bridge does,
+// takes the access all the same.
+TEST(WhenTheLinkIsAProcessBridge,
+     AnAccessCarryingTheHostCpusOwnExtensionIsAnsweredAcrossIt) {
+  std::array<std::uint8_t, 4> ids{};
+  HartsOwn harts_own;
+  HostWithAnEndpoint fixture{
+      {.host =
+           [&](PcieHost& host) {
+             host.Bus().ReadShaped(HostWithAnEndpoint::kEcamBase + kIds, ids,
+                                   [&](tlm::tlm_generic_payload& access) {
+                                     access.set_extension(&harts_own);
+                                   });
+           }},
+      Link::kAcrossAProcessBridge};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(socpuppet::LoadLittleEndian<std::uint32_t>(ids),
+            (std::uint32_t{HostWithAnEndpoint::kDeviceId} << 16U) |
+                HostWithAnEndpoint::kVendorId);
 }
 
 TEST(WhenTheLinkIsAProcessBridge,
@@ -1793,5 +1848,108 @@ TEST(WhenARootPortIsNotABusMaster, WhatItsDeviceSendsUpIsRefused) {
   EXPECT_EQ(response, tlm::TLM_GENERIC_ERROR_RESPONSE);
   EXPECT_THAT(fixture.messages, ::testing::IsEmpty());
 }
+
+// 🎓 Whatever way an access goes down a link, it goes as the root
+// complex's own transaction, as a real one makes a TLP: what the host's CPU
+// put on its access for its own bus (DBT-RISE puts its hart's number) does
+// not go with it. Flat and with root ports, by transport and by a
+// debugger's.
+class WhenTheHostsAccessCarriesSomethingOfItsOwn
+    : public ::testing::TestWithParam<std::tuple<Topology, bool>> {
+ protected:
+  // A read of `address` carrying the CPU's own note, by debug transport if
+  // the test's second parameter says so.
+  void ReadCarryingTheHostsOwn(BusDriver& bus, std::uint64_t address) const {
+    std::array<std::uint8_t, 4> data{};
+    HartsOwn harts_own;
+    tlm::tlm_generic_payload access;
+    SetUpAccess(access, tlm::TLM_READ_COMMAND, address, data);
+    access.set_extension(&harts_own);
+    if (std::get<1>(GetParam())) {
+      bus.socket->transport_dbg(access);
+    } else {
+      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+      bus.socket->b_transport(access, delay);
+    }
+    access.clear_extension(&harts_own);
+  }
+
+  Topology GivenTopology() const { return std::get<0>(GetParam()); }
+
+  // The second device: on bus 0 of the flat bus, and with root ports on
+  // the bus beneath port 1, once the host has set the ports up.
+  PciAddress SecondDevice() const {
+    return GivenTopology() == Topology::kRootPorts
+               ? kBeneathPort1
+               : PciAddress{.bus = 0, .device = 1, .function = 0};
+  }
+
+  void SetUpThePorts(PcieHost& host) const {
+    if (GivenTopology() != Topology::kRootPorts) return;
+    NumberTheBusBeneathEachPort(host);
+    OpenAWindow(host, kRootPort0, kPort0Window);
+    OpenAWindow(host, kRootPort1, kPort1Window);
+  }
+
+  // Every access either device was handed.
+  static std::vector<Handed> AllHanded(
+      const HostWithAStandInOnEachLink& fixture) {
+    std::vector<Handed> all = fixture.handed_to_first;
+    all.insert(all.end(), fixture.handed_to_second.begin(),
+               fixture.handed_to_second.end());
+    return all;
+  }
+};
+
+TEST_P(WhenTheHostsAccessCarriesSomethingOfItsOwn,
+       AConfigurationAccessGoesDownALinkWithoutIt) {
+  HostWithAStandInOnEachLink fixture{
+      tlm::TLM_ADDRESS_ERROR_RESPONSE,
+      [&](BusDriver& bus) {
+        PcieHost host = HostOn(bus);
+        SetUpThePorts(host);
+        ReadCarryingTheHostsOwn(bus,
+                                host.ConfigAddressOf(SecondDevice(), kIds));
+      },
+      GivenTopology()};
+
+  fixture.platform.Run();
+
+  ASSERT_THAT(fixture.handed_to_second, ::testing::Not(::testing::IsEmpty()));
+  EXPECT_THAT(AllHanded(fixture), ::testing::Each(::testing::Field(
+                                      &Handed::carried_the_hosts_own, false)));
+}
+
+TEST_P(WhenTheHostsAccessCarriesSomethingOfItsOwn,
+       AMemoryAccessGoesDownALinkWithoutIt) {
+  HostWithAStandInOnEachLink fixture{tlm::TLM_ADDRESS_ERROR_RESPONSE,
+                                     [&](BusDriver& bus) {
+                                       PcieHost host = HostOn(bus);
+                                       SetUpThePorts(host);
+                                       ReadCarryingTheHostsOwn(bus,
+                                                               kPort1Window);
+                                     },
+                                     GivenTopology()};
+
+  fixture.platform.Run();
+
+  ASSERT_THAT(fixture.handed_to_second, ::testing::Not(::testing::IsEmpty()));
+  EXPECT_THAT(AllHanded(fixture), ::testing::Each(::testing::Field(
+                                      &Handed::carried_the_hosts_own, false)));
+}
+
+// "FlatByTransport", "WithRootPortsByDebug" and so on.
+std::string TopologyAndHow(
+    const ::testing::TestParamInfo<std::tuple<Topology, bool>>& param) {
+  const auto [topology, debug] = param.param;
+  return std::string(topology == Topology::kFlat ? "Flat" : "WithRootPorts") +
+         (debug ? "ByDebug" : "ByTransport");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    , WhenTheHostsAccessCarriesSomethingOfItsOwn,
+    ::testing::Combine(::testing::Values(Topology::kFlat, Topology::kRootPorts),
+                       ::testing::Bool()),
+    TopologyAndHow);
 
 }  // namespace socpuppet

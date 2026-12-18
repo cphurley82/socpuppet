@@ -38,6 +38,16 @@ class PcieHost {
   // `ecam` is where the configuration window is on the host's bus.
   PcieHost(BusDriver& bus, std::uint64_t ecam) : bus_(bus), ecam_(ecam) {}
 
+  // The bus the host reaches its root complex through.
+  BusDriver& Bus() { return bus_; }
+
+  // Where `offset` of a function's configuration space is on the host's
+  // bus.
+  std::uint64_t ConfigAddressOf(PciAddress function,
+                                std::uint64_t offset) const {
+    return Config(function, offset);
+  }
+
   // Reads 32 bits of a function's configuration space. The window gives
   // every function 4 KiB, laid out by bus, then device, then function
   // (ECAM, the enhanced configuration access mechanism).
