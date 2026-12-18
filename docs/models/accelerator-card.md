@@ -6,7 +6,7 @@
 
 An AI accelerator card: a PCIe card that a server hands a neural network to, and then the network's inputs, and gets its answers back. 🎓 Qualcomm's Cloud AI 100 is one, and Linux's `qaic` driver is how a host speaks to it; the shape of this card's host interface is borrowed from that driver's public description, and from NVMe's queues. It claims compliance with neither.
 
-The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU running Zephyr firmware, memory for programs and their tensors, and three devices the firmware drives.
+The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU running Zephyr firmware, memory for programs and their tensors, and four devices the firmware drives.
 
 ```text
   the host                │ the card
@@ -30,6 +30,7 @@ The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU ru
 - The [accelerator frontend](accelerator-frontend.md) is what the host's registers are: where the rings are, and the slot at each end of them.
 - The [DMA engine](dma-engine.md) is the SSD's, borrowed whole: the firmware copies each request in with it, and each response, each program and each input and output across.
 - 🎭 The [tensor engine](tensor-engine.md) is a stand-in for an NPU, a simplified model that carries out a list of steps on tensors in the card's memory, with Python doing the arithmetic.
+- The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`); the picture leaves it out.
 - The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them, and everything the host sends crosses by DMA.
 - The frontend also holds the card's straps (🎓 what a real card's firmware reads from fuses and pins set when it is made): its serial number and how much memory it has. The board sets them, and the firmware reads them as it starts, so one firmware image runs on a card of any size.
 
@@ -114,6 +115,8 @@ Each card's firmware is loaded through its own CPU, `for card in board.cards: bo
 
 In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish.
 
+A program may also use the [scale-up link](scale-up-link.md#a-program-that-uses-the-link): a step's tensor may be another card's, and the program may export a piece of its own memory for other cards to reach. Such a program is in the header's second layout. A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports. The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it. `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
+
 ### Messages
 
 Every request carries an `ID`, which its response echoes, and every response a `STATUS`. Requests are answered in the order they come.
@@ -133,9 +136,10 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `OPCODE` | read, write | What the host asks for. 1 `IDENTIFY`: Write the card's identity (regs/accelerator_identity.rdl) into the buffer `TO_HOST` says. 2 `LOAD`: Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it. 3 `UNLOAD`: Forget the program `HANDLE` names, and give its memory back. 4 `EXECUTE`: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says. |
+| `0x00` | `OPCODE` | read, write | What the host asks for. 1 `IDENTIFY`: Write the card's identity (regs/accelerator_identity.rdl) into the buffer `TO_HOST` says. 2 `LOAD`: Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it. 3 `UNLOAD`: Forget the program `HANDLE` names, and give its memory back. 4 `EXECUTE`: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says. 5 `ASSIGN_ID`: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it. |
 | `0x04` | `ID` | read, write | The host's own number for the request, which the response to it has too. |
 | `0x08` | `HANDLE` | read, write | Which program: the handle the card answered a `LOAD` with. |
+| `0x0C` | `ACCELERATOR_ID` | read, write | An `ASSIGN_ID`'s accelerator ID, ten bits. |
 | `0x10` | `FROM_HOST_LOW` | read, write | Where in the host's memory the buffer the card reads is, the low 32 bits: a `LOAD`'s program, an `EXECUTE`'s input. |
 | `0x14` | `FROM_HOST_HIGH` | read, write | The high 32 bits of where it is. |
 | `0x18` | `FROM_HOST_LENGTH` | read, write | How many bytes the buffer the card reads is. |
@@ -152,7 +156,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
 | `0x00` | `ID` | read, write | The `ID` of the request this answers. |
-| `0x04` | `STATUS` | read, write | How the request went. 0 `OK`: Done as asked. 1 `UNKNOWN_OPCODE`: The request's opcode is not one the card knows. 2 `BAD_HANDLE`: No program the card holds has the request's handle. 3 `BAD_LENGTH`: A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program says, and an `IDENTIFY`'s has room for the card's identity. 4 `BAD_PROGRAM`: What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own. 5 `NO_ROOM`: The card has no room for the program: not enough of its memory is free, or it holds as many programs as it can. 6 `HOST_MEMORY`: The card could not read or write a buffer in the host's memory. 7 `ENGINE_FAULT`: The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0. |
+| `0x04` | `STATUS` | read, write | How the request went. 0 `OK`: Done as asked. 1 `UNKNOWN_OPCODE`: The request's opcode is not one the card knows. 2 `BAD_HANDLE`: No program the card holds has the request's handle. 3 `BAD_LENGTH`: A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program says, and an `IDENTIFY`'s has room for the card's identity. 4 `BAD_PROGRAM`: What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own. 5 `NO_ROOM`: The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window. 6 `HOST_MEMORY`: The card could not read or write a buffer in the host's memory. 7 `ENGINE_FAULT`: The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0. 8 `OUTSIDE_WINDOW`: Another card refused a step's access across the scale-up link: it reached outside the window that card's program exported, or that card exports none. `DETAIL` says which step. 9 `NO_ROUTE`: The scale-up link has no route to the card a step named, or this card has no accelerator ID yet. `DETAIL` says which step. 10 `LINK_DOWN`: A link on the way to the card a step named is down. `DETAIL` says which step. 11 `BAD_ID`: An `ASSIGN_ID`'s ID does not fit in ten bits. |
 | `0x08` | `HANDLE` | read, write | A `LOAD`'s answer: the handle the program is known by from now on. Never 0. |
 | `0x0C` | `DETAIL` | read, write | More about a failure, where `STATUS` says what. |
 
@@ -169,9 +173,12 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `0x08` | `PROGRAMS` | read, write | How many programs the card holds. |
 | `0x0C` | `MOST_PROGRAMS` | read, write | The most programs it can hold at once. |
 | `0x10` | `SERIAL_NUMBER` | read, write | Which card it is: no other card on the host says the same number. |
-| `0x14` | `INTERFACE_VERSION` | read, write | Which version of the host interface it speaks: of its requests, responses, identity and program image. 1 `FIRST`: The requests, responses, identity and program image these maps lay out. |
+| `0x14` | `INTERFACE_VERSION` | read, write | Which version of the host interface it speaks: of its requests, responses, identity and program image. 1 `FIRST`: The requests, responses, identity and program image these maps lay out, before the scale-up link. 2 `SECOND`: The first's, and the scale-up link: `ASSIGN_ID`, the identity's `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the link's three refusals. |
 | `0x18` | `FIRMWARE_VERSION` | read, write | Which version of its firmware it runs, as the firmware numbers them. |
 | `0x20` | `FIRMWARE_NAME[4]` | read, write | Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros after it if it is shorter. |
+| `0x30` | `ACCELERATOR_ID` | read, write | The card's accelerator ID on the scale-up link, as its port has it. Bits 9 to 0 `ID`: The ID, ten bits. Bit 31 `ASSIGNED`: The host has given the card an ID: until then it has none. |
+| `0x34` | `LINK` | read, write | How the card's scale-up link is. Bit 0 `UP`: It is up. |
+| `0x38` | `SWITCH_PORT` | read, write | Which of the switch's ports the card's link is on, while it is up. |
 
 <!-- regs:accelerator_identity end -->
 
@@ -182,7 +189,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
 | `0x00` | `MAGIC` | read, write | What says this is a program at all. 1296519251 `NUMBER`: The four bytes `SPGM`, which as a little-endian number is 0x4D475053. |
-| `0x04` | `VERSION` | read, write | Which layout the image is in. 1 `FIRST`: The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights. |
+| `0x04` | `VERSION` | read, write | Which layout the image is in. 1 `FIRST`: The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights. 2 `SECOND`: The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its memory the program lets other cards reach across the scale-up link. |
 | `0x08` | `MEMORY` | read, write | How many bytes of the card's memory the program takes: its image, and the room after it for its input, its output and what it works out on the way. No less than `IMAGE_LENGTH`. |
 | `0x0C` | `STEPS_OFFSET` | read, write | Where its steps start, counted from the image's first byte: a list of tensor descriptors, each 64 bytes. |
 | `0x10` | `STEPS` | read, write | How many steps it has. |
@@ -191,6 +198,8 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `0x1C` | `OUTPUT_OFFSET` | read, write | Where its output is once its steps are done, counted from the image's first byte. |
 | `0x20` | `OUTPUT_LENGTH` | read, write | How many bytes the output is. |
 | `0x24` | `IMAGE_LENGTH` | read, write | How many bytes the image is, this header among them: what a `LOAD` copies, and the length of its buffer. |
+| `0x28` | `EXPORT_OFFSET` | read, write | Where the piece of the program's memory that other cards may reach starts, counted from the image's first byte. A card's remote addresses count from here. `SECOND` and after. |
+| `0x2C` | `EXPORT_LENGTH` | read, write | How many bytes of it other cards may reach. 0: the program exports nothing. `SECOND` and after. |
 
 <!-- regs:accelerator_program end -->
 
@@ -198,7 +207,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
 - **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
-- **A link between cards.** 🚧 Cards reach each other only through the host. A scale-up port, by which one card's engine reaches another's memory, comes in milestone M44.
+- **Recovery of a link.** 🚧 A [scale-up link](scale-up-link.md) taken down stays down, and a step that needs it is refused. Bringing it back in the middle of a job is milestone M46's.
 - **A Linux driver.** 🚧 Linux finds the cards on the host board and leaves them alone; a driver comes later.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when there is no IOMMU. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, and its steps are the tensor engine's own.
@@ -210,4 +219,4 @@ Every request carries an `ID`, which its response echoes, and every response a `
 - `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
 - `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
 - `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl` and `accelerator_program.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
-- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, and `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board. `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
+- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, and `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board. `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.

@@ -8,20 +8,29 @@
  * addresses the card's: in the image they are counted from its first
  * byte. An EXECUTE copies the input in, has the tensor engine carry the
  * steps out, and copies the output back.
+ *
+ * A program of the second layout may also export a piece of its memory:
+ * other cards on the scale-up link may reach it while it is loaded. The
+ * scale-up port has one window, so one program at a time may export, and
+ * its unload closes the window. A step's tensor in another card's memory
+ * is left as it is: what that card exports is that card's to know.
  */
 
 #include <stdbool.h>
 
+#include <zephyr/sys/util.h>
 #include <zephyr/toolchain.h>
 
 #include <socpuppet/drivers/accelerator_frontend.h>
 #include <socpuppet/drivers/dma_engine.h>
+#include <socpuppet/drivers/scale_up_port.h>
 #include <socpuppet/drivers/tensor_engine.h>
 #include <socpuppet/regs/accelerator_identity.h>
 #include <socpuppet/regs/accelerator_program.h>
 #include <socpuppet/regs/accelerator_request.h>
 #include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/tensor_descriptor.h>
+#include <socpuppet/regs/tensor_engine.h>
 
 #include "card.h"
 
@@ -52,6 +61,9 @@ struct program {
 	uint32_t input_length;
 	uint32_t output_offset;
 	uint32_t output_length;
+	/* The piece of its memory other cards may reach: none if 0 long. */
+	uint32_t export_offset;
+	uint32_t export_length;
 };
 
 /* How many bytes of memory there are for programs: what the straps say,
@@ -59,6 +71,9 @@ struct program {
 static uint32_t arena_size;
 static struct program programs[MOST_PROGRAMS];
 static uint32_t last_handle;
+/* The handle of the program whose export the port's window is: 0 for
+ * none. */
+static uint32_t exporter;
 
 void programs_start(uint32_t memory_size)
 {
@@ -73,6 +88,10 @@ uint32_t programs_memory_size(void)
 void programs_forget(void)
 {
 	memset(programs, 0, sizeof(programs));
+	if (exporter != 0) {
+		scale_up_port_close_window(card_port);
+		exporter = 0;
+	}
 }
 
 static uint32_t held(void)
@@ -172,7 +191,9 @@ static uint32_t identify(const struct host_buffer *into)
 		return ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
 	}
 	uintptr_t at = CARD_IDENTITY_AT;
+	struct scale_up_port_state link;
 
+	scale_up_port_state(card_port, &link);
 	memset((void *)at, 0, ACCELERATOR_IDENTITY_SIZE);
 	put_word(at, ACCELERATOR_IDENTITY_MEMORY_SIZE, arena_size);
 	put_word(at, ACCELERATOR_IDENTITY_MEMORY_FREE, memory_free());
@@ -181,7 +202,13 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND);
+	if (link.assigned) {
+		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
+			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
+	}
+	put_word(at, ACCELERATOR_IDENTITY_LINK, link.up ? ACCELERATOR_IDENTITY_LINK_UP : 0);
+	put_word(at, ACCELERATOR_IDENTITY_SWITCH_PORT, link.far_end);
 	put_word(at, ACCELERATOR_IDENTITY_FIRMWARE_VERSION, FIRMWARE_VERSION);
 	/* Without its terminating zero: the name may fill its 16 bytes, and
 	 * the zeros after a shorter one are there already. */
@@ -211,8 +238,9 @@ static bool relocate_tensor(const struct program *program, uintptr_t step, uint3
 }
 
 /*
- * Makes each step's addresses the card's, from the image's. Returns false
- * if a step names memory outside the program's own.
+ * Makes each step's addresses the card's, from the image's, but for a
+ * tensor in another card's memory. Returns false if a step names memory
+ * outside the program's own.
  */
 static bool relocate(const struct program *program)
 {
@@ -224,7 +252,12 @@ static bool relocate(const struct program *program)
 		if (operands > MOST_OPERANDS) {
 			return false;
 		}
+		uint32_t remote = word_at(step, TENSOR_DESCRIPTOR_REMOTE);
+
 		for (uint32_t i = 0; i < operands; i++) {
+			if ((remote & BIT(TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT + i)) != 0) {
+				continue;
+			}
 			if (!relocate_tensor(
 				    program, step,
 				    TENSOR_DESCRIPTOR_OPERAND_ADDRESS + i * sizeof(uint32_t),
@@ -232,7 +265,8 @@ static bool relocate(const struct program *program)
 				return false;
 			}
 		}
-		if (!relocate_tensor(program, step, TENSOR_DESCRIPTOR_RESULT_ADDRESS,
+		if ((remote & TENSOR_DESCRIPTOR_REMOTE_RESULT) == 0 &&
+		    !relocate_tensor(program, step, TENSOR_DESCRIPTOR_RESULT_ADDRESS,
 				     TENSOR_DESCRIPTOR_RESULT_LENGTH)) {
 			return false;
 		}
@@ -255,8 +289,11 @@ static struct response load(const struct request *request)
 		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		return response;
 	}
+	uint32_t version = word_at(header, ACCELERATOR_PROGRAM_VERSION);
+
 	if (word_at(header, ACCELERATOR_PROGRAM_MAGIC) != ACCELERATOR_PROGRAM_MAGIC_NUMBER ||
-	    word_at(header, ACCELERATOR_PROGRAM_VERSION) != ACCELERATOR_PROGRAM_VERSION_FIRST) {
+	    (version != ACCELERATOR_PROGRAM_VERSION_FIRST &&
+	     version != ACCELERATOR_PROGRAM_VERSION_SECOND)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
 		return response;
 	}
@@ -274,12 +311,24 @@ static struct response load(const struct request *request)
 		.output_length = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_LENGTH),
 	};
 
+	/* The first layout has no export: those words are not its. */
+	if (version != ACCELERATOR_PROGRAM_VERSION_FIRST) {
+		program.export_offset = word_at(header, ACCELERATOR_PROGRAM_EXPORT_OFFSET);
+		program.export_length = word_at(header, ACCELERATOR_PROGRAM_EXPORT_LENGTH);
+	}
+
 	if (program.memory < image->length || program.steps == 0 ||
 	    !inside(program.steps_offset, (uint64_t)program.steps * TENSOR_DESCRIPTOR_SIZE,
 		    image->length) ||
 	    !inside(program.input_offset, program.input_length, program.memory) ||
-	    !inside(program.output_offset, program.output_length, program.memory)) {
+	    !inside(program.output_offset, program.output_length, program.memory) ||
+	    !inside(program.export_offset, program.export_length, program.memory)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+		return response;
+	}
+	if (program.export_length != 0 && exporter != 0) {
+		/* The port has one window, and another program's memory is in it. */
+		response.status = ACCELERATOR_RESPONSE_STATUS_NO_ROOM;
 		return response;
 	}
 	struct program *slot = a_free_slot();
@@ -304,6 +353,11 @@ static struct response load(const struct request *request)
 	program.handle = last_handle;
 	program.allocated = (uint32_t)rounded;
 	*slot = program;
+	if (program.export_length != 0) {
+		scale_up_port_open_window(card_port, (uint32_t)(program.at + program.export_offset),
+					  program.export_length);
+		exporter = program.handle;
+	}
 	response.status = ACCELERATOR_RESPONSE_STATUS_OK;
 	response.handle = program.handle;
 	return response;
@@ -316,8 +370,28 @@ static uint32_t unload(uint32_t handle)
 	if (program == NULL) {
 		return ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 	}
+	if (handle == exporter) {
+		/* Its memory is no longer its: no other card may reach it. */
+		scale_up_port_close_window(card_port);
+		exporter = 0;
+	}
 	program->handle = 0;
 	return ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+/* What the engine's fault says, as the status the host is answered with. */
+static uint32_t status_of_fault(uint32_t fault)
+{
+	switch (fault) {
+	case TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW:
+		return ACCELERATOR_RESPONSE_STATUS_OUTSIDE_WINDOW;
+	case TENSOR_ENGINE_FAULT_NO_ROUTE:
+		return ACCELERATOR_RESPONSE_STATUS_NO_ROUTE;
+	case TENSOR_ENGINE_FAULT_LINK_DOWN:
+		return ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+	default:
+		return ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT;
+	}
 }
 
 static struct response execute(const struct request *request)
@@ -346,7 +420,7 @@ static struct response execute(const struct request *request)
 				  program->steps, &failed_at);
 
 	if (ran != 0) {
-		response.status = ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT;
+		response.status = status_of_fault(tensor_engine_fault(card_engine));
 		response.detail = failed_at;
 		return response;
 	}
@@ -371,6 +445,13 @@ struct response programs_answer(const struct request *request)
 		return (struct response){.id = request->id, .status = unload(request->handle)};
 	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
 		return execute(request);
+	case ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID:
+		return (struct response){
+			.id = request->id,
+			.status = scale_up_port_assign_id(card_port, request->accelerator_id) == 0
+					  ? ACCELERATOR_RESPONSE_STATUS_OK
+					  : ACCELERATOR_RESPONSE_STATUS_BAD_ID,
+		};
 	default:
 		return (struct response){.id = request->id,
 					 .status = ACCELERATOR_RESPONSE_STATUS_UNKNOWN_OPCODE};

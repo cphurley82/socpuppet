@@ -24,6 +24,7 @@
 
 #include <socpuppet/drivers/accelerator_frontend.h>
 #include <socpuppet/drivers/dma_engine.h>
+#include <socpuppet/drivers/scale_up_port.h>
 #include <socpuppet/regs/accelerator_request.h>
 #include <socpuppet/regs/accelerator_response.h>
 
@@ -32,6 +33,7 @@
 const struct device *const card_frontend = DEVICE_DT_GET_ONE(socpuppet_accelerator_frontend);
 const struct device *const card_dma = DEVICE_DT_GET_ONE(socpuppet_dma_engine);
 const struct device *const card_engine = DEVICE_DT_GET_ONE(socpuppet_tensor_engine);
+const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port);
 
 /* How long the firmware waits for the host to make room in a full
  * response ring before it looks again. */
@@ -63,6 +65,7 @@ static bool take(uint32_t slot, struct request *request)
 	request->to_host.address = (uint64_t)word_at(at, ACCELERATOR_REQUEST_TO_HOST_HIGH) << 32 |
 				   word_at(at, ACCELERATOR_REQUEST_TO_HOST_LOW);
 	request->to_host.length = word_at(at, ACCELERATOR_REQUEST_TO_HOST_LENGTH);
+	request->accelerator_id = word_at(at, ACCELERATOR_REQUEST_ACCELERATOR_ID);
 	return true;
 }
 
@@ -136,6 +139,9 @@ int main(void)
 {
 	programs_start(accelerator_frontend_memory_size(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
+	/* The scale-up link comes up as the card does, saying which card
+	 * this is. */
+	scale_up_port_train(card_port, accelerator_frontend_serial_number(card_frontend));
 
 	for (;;) {
 		uint32_t happened = accelerator_frontend_wait(card_frontend);

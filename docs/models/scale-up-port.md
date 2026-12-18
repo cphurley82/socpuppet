@@ -74,4 +74,5 @@ A peer's access is served from the card's memory with no firmware in its path, b
 - `src/socpuppet/core/scale_up_link.h` is what every end of the link agrees on: the IDs and the atomics.
 - `src/socpuppet/core/scale_up_port_logic.h` is what its registers do and where a peer's access lands, with no simulator; `src/socpuppet/models/scale_up_port.h` is the SystemC shell around it.
 - `regs/scale_up_port.rdl` says the registers once.
+- `python/socpuppet/zephyr_module/drivers/accelerator/scale_up_port.c` is the Zephyr driver, its functions in `<socpuppet/drivers/scale_up_port.h>`: train the link, give the card its ID, say the port's state, and open and close the window. It leaves the port's interrupt off: the firmware reads the link's state when the host asks.
 - `tests/cpp/contracts/scale_up_link_contract.h` is what a port relies on of the switch and its peers.

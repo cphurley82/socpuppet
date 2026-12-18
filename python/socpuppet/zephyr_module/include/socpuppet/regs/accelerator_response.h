@@ -37,8 +37,9 @@
  */
 #define ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM    4U
 /*
- * The card has no room for the program: not enough of its memory is free, or
- * it holds as many programs as it can.
+ * The card has no room for the program: not enough of its memory is free, it
+ * holds as many programs as it can, or the program exports memory while
+ * another program it holds does: the scale-up port has one window.
  */
 #define ACCELERATOR_RESPONSE_STATUS_NO_ROOM        5U
 /* The card could not read or write a buffer in the host's memory. */
@@ -48,6 +49,24 @@
  * which, counted from 0.
  */
 #define ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT   7U
+/*
+ * Another card refused a step's access across the scale-up link: it reached
+ * outside the window that card's program exported, or that card exports none.
+ * `DETAIL` says which step.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_OUTSIDE_WINDOW 8U
+/*
+ * The scale-up link has no route to the card a step named, or this card has
+ * no accelerator ID yet. `DETAIL` says which step.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_NO_ROUTE       9U
+/*
+ * A link on the way to the card a step named is down. `DETAIL` says which
+ * step.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_LINK_DOWN      10U
+/* An `ASSIGN_ID`'s ID does not fit in ten bits. */
+#define ACCELERATOR_RESPONSE_STATUS_BAD_ID         11U
 
 /*
  * A `LOAD`'s answer: the handle the program is known by from now on. Never 0.

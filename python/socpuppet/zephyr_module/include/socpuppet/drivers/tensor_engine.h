@@ -26,4 +26,11 @@
 int tensor_engine_run(const struct device *dev, const void *list, uint32_t steps,
 		      uint32_t *failed_at);
 
+/*
+ * Why the last step that could not be carried out could not: one of
+ * TENSOR_ENGINE_FAULT_* in <socpuppet/regs/tensor_engine.h>, such as a
+ * step for another card that the scale-up link refused.
+ */
+uint32_t tensor_engine_fault(const struct device *dev);
+
 #endif /* SOCPUPPET_DRIVERS_TENSOR_ENGINE_H_ */

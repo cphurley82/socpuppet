@@ -40,6 +40,7 @@ from socpuppet.regs import (
     accelerator_request,
     accelerator_response,
     dma_engine,
+    scale_up_port,
     tensor_descriptor,
     tensor_engine,
 )
@@ -67,6 +68,21 @@ _MOST_OPERANDS = tensor_descriptor.OPERAND_ADDRESS_SIZE // WORD.size
 _A_MOMENT = ns(100)
 
 
+#: What the engine's FAULT says, as the status the host is answered with.
+_STATUS_OF_FAULT = {
+    tensor_engine.FAULT_OUTSIDE_WINDOW: (
+        accelerator_response.STATUS_OUTSIDE_WINDOW
+    ),
+    tensor_engine.FAULT_NO_ROUTE: accelerator_response.STATUS_NO_ROUTE,
+    tensor_engine.FAULT_LINK_DOWN: accelerator_response.STATUS_LINK_DOWN,
+}
+#: The program layouts the firmware takes.
+_VERSIONS = (
+    accelerator_program.VERSION_FIRST,
+    accelerator_program.VERSION_SECOND,
+)
+
+
 class _Program(NamedTuple):
     """A program the card holds: where its image is, and its header."""
 
@@ -77,6 +93,9 @@ class _Program(NamedTuple):
     input_length: int
     output_offset: int
     output_length: int
+    #: The piece of its memory other cards may reach: none if 0 long.
+    export_offset: int = 0
+    export_length: int = 0
 
 
 class _Ring(NamedTuple):
@@ -93,11 +112,11 @@ class _Disabled(Exception):
 class AcceleratorFirmware:
     """🎭 Stand-in for the accelerator card's firmware.
 
-    `frontend`, `dma` and `engine` are where the three devices' register
-    blocks are on the card's bus, and `memory` where the card's own memory
-    starts: how big it is, the firmware reads from the frontend's straps
-    as it starts. `script` is the generator function to hand to a
-    `ScriptedBusMaster`.
+    `frontend`, `dma`, `engine` and `port` are where the four devices'
+    register blocks are on the card's bus, and `memory` where the card's
+    own memory starts: how big it is, the firmware reads from the
+    frontend's straps as it starts. `script` is the generator function to
+    hand to a `ScriptedBusMaster`.
     """
 
     def __init__(
@@ -106,11 +125,15 @@ class AcceleratorFirmware:
         frontend: int,
         dma: int,
         engine: int,
+        port: int,
         memory: int,
     ) -> None:
         self._frontend = frontend
         self._dma = dma
         self._engine = engine
+        self._port = port
+        #: The program whose export the port's window is, if one's is.
+        self._exporter: int | None = None
         self._own = memory
         # No room until the script has read how much memory the card has.
         self._arena = Arena(memory + _OWN, 0)
@@ -125,6 +148,14 @@ class AcceleratorFirmware:
         # A card too small for the firmware's own area has no room for
         # programs, as the Zephyr firmware says too.
         self._arena = Arena(self._own + _OWN, max(memory_size - _OWN, 0))
+        # The scale-up link comes up as the card does, saying which card
+        # this is. The firmware leaves the port's interrupt off: it reads
+        # the link's state when an IDENTIFY asks.
+        serial_number = yield from self._get(accelerator_frontend.SERIAL_NUMBER)
+        yield write32(self._port + scale_up_port.SERIAL_NUMBER, serial_number)
+        yield write32(
+            self._port + scale_up_port.CONTROL, scale_up_port.CONTROL_TRAIN
+        )
         yield write32(
             self._frontend + accelerator_frontend.INTERRUPT_ENABLE,
             accelerator_frontend.INTERRUPT_ENABLE_ENABLED
@@ -149,6 +180,9 @@ class AcceleratorFirmware:
     def _the_host_disabled_the_card(self) -> Steps[None]:
         self._programs.clear()
         self._arena.release_everything()
+        if self._exporter is not None:
+            yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+            self._exporter = None
         self._requests = self._responses = _Ring()
         yield from self._acknowledge(accelerator_frontend.STATUS_DISABLED)
 
@@ -214,21 +248,39 @@ class AcceleratorFirmware:
             status, handle = yield from self._load(request.from_host)
             return Response(request.id, status, handle=handle)
         if request.opcode == accelerator_request.OPCODE_UNLOAD:
-            return Response(request.id, self._unload(request.handle))
+            return Response(
+                request.id, (yield from self._unload(request.handle))
+            )
         if request.opcode == accelerator_request.OPCODE_EXECUTE:
             status, detail = yield from self._execute(
                 request.handle, request.from_host, request.to_host
             )
             return Response(request.id, status, detail=detail)
+        if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
+            status = yield from self._assign_id(request.accelerator_id)
+            return Response(request.id, status)
         return Response(request.id, accelerator_response.STATUS_UNKNOWN_OPCODE)
 
     # ---- The requests.
+
+    def _assign_id(self, accelerator_id: int) -> Steps[int]:
+        """Give the port the card's ID. Returns the status."""
+        if accelerator_id > scale_up_port.ACCELERATOR_ID_ID_MASK:
+            return accelerator_response.STATUS_BAD_ID
+        yield write32(
+            self._port + scale_up_port.ACCELERATOR_ID,
+            accelerator_id | scale_up_port.ACCELERATOR_ID_ASSIGNED,
+        )
+        return accelerator_response.STATUS_OK
 
     def _identify(self, into: HostBuffer) -> Steps[int]:
         """Write the card's identity for the host. Returns the status."""
         if into.length < accelerator_identity.SIZE:
             return accelerator_response.STATUS_BAD_LENGTH
         at = self._own + _IDENTITY_AT
+        # What the port says now, link and all.
+        given = yield read32(self._port + scale_up_port.ACCELERATOR_ID)
+        link = yield read32(self._port + scale_up_port.STATUS)
         identity = Identity(
             memory_size=self._arena.size,
             memory_free=self._arena.free,
@@ -237,9 +289,16 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_FIRST,
+            interface_version=accelerator_identity.INTERFACE_VERSION_SECOND,
             firmware_name=NAME,
             firmware_version=VERSION,
+            accelerator_id=(
+                given & scale_up_port.ACCELERATOR_ID_ID_MASK
+                if given & scale_up_port.ACCELERATOR_ID_ASSIGNED
+                else None
+            ),
+            link_up=bool(link & scale_up_port.STATUS_UP),
+            switch_port=(yield read32(self._port + scale_up_port.FAR_END)),
         )
         yield write(at, identity.to_bytes())
         if not (
@@ -266,10 +325,11 @@ class AcceleratorFirmware:
         ):
             return accelerator_response.STATUS_HOST_MEMORY, 0
         header = yield read(header_at, accelerator_program.SIZE)
-        if word(header, accelerator_program.MAGIC) != (
-            accelerator_program.MAGIC_NUMBER
-        ) or word(header, accelerator_program.VERSION) != (
-            accelerator_program.VERSION_FIRST
+        version = word(header, accelerator_program.VERSION)
+        if (
+            word(header, accelerator_program.MAGIC)
+            != accelerator_program.MAGIC_NUMBER
+            or version not in _VERSIONS
         ):
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         if word(header, accelerator_program.IMAGE_LENGTH) != image.length:
@@ -284,6 +344,12 @@ class AcceleratorFirmware:
             output_offset=word(header, accelerator_program.OUTPUT_OFFSET),
             output_length=word(header, accelerator_program.OUTPUT_LENGTH),
         )
+        # The first layout has no export: those words are not its.
+        if version != accelerator_program.VERSION_FIRST:
+            program = program._replace(
+                export_offset=word(header, accelerator_program.EXPORT_OFFSET),
+                export_length=word(header, accelerator_program.EXPORT_LENGTH),
+            )
         if (
             memory < image.length
             or program.steps == 0
@@ -294,8 +360,12 @@ class AcceleratorFirmware:
             )
             or not _inside(program.input_offset, program.input_length, memory)
             or not _inside(program.output_offset, program.output_length, memory)
+            or not _inside(program.export_offset, program.export_length, memory)
         ):
             return accelerator_response.STATUS_BAD_PROGRAM, 0
+        if program.export_length and self._exporter is not None:
+            # The port has one window, and another program's memory is in it.
+            return accelerator_response.STATUS_NO_ROOM, 0
         at = (
             self._arena.allocate(memory)
             if len(self._programs) < _MOST_PROGRAMS
@@ -312,12 +382,30 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
         self._programs[self._last_handle] = program
+        if program.export_length:
+            yield from self._open_the_window(program)
+            self._exporter = self._last_handle
         return accelerator_response.STATUS_OK, self._last_handle
+
+    def _open_the_window(self, program: _Program) -> Steps[None]:
+        """Let other cards reach what `program` exports, and nothing else."""
+        port = self._port
+        yield write32(
+            port + scale_up_port.WINDOW_BASE,
+            program.at + program.export_offset,
+        )
+        yield write32(port + scale_up_port.WINDOW_LENGTH, program.export_length)
+        yield write32(
+            port + scale_up_port.WINDOW_CONTROL,
+            scale_up_port.WINDOW_CONTROL_ENABLED,
+        )
 
     def _relocate(self, program: _Program, memory: int) -> Steps[bool]:
         """Make each step's addresses the card's, from the image's.
 
-        False if a step names memory outside the program's own.
+        False if a step names memory outside the program's own. A tensor
+        in another card's memory is left as it is: what that card exports
+        is that card's to know.
         """
         for index in range(program.steps):
             step = (
@@ -329,19 +417,23 @@ class AcceleratorFirmware:
             operands = word(descriptor, tensor_descriptor.OPERANDS)
             if operands > _MOST_OPERANDS:
                 return False
+            remote = word(descriptor, tensor_descriptor.REMOTE)
             tensors = [
                 (
                     tensor_descriptor.OPERAND_ADDRESS + i * WORD.size,
                     tensor_descriptor.OPERAND_LENGTH + i * WORD.size,
                 )
                 for i in range(operands)
+                if not remote
+                & (1 << (tensor_descriptor.REMOTE_OPERANDS_SHIFT + i))
             ]
-            tensors.append(
-                (
-                    tensor_descriptor.RESULT_ADDRESS,
-                    tensor_descriptor.RESULT_LENGTH,
+            if not remote & tensor_descriptor.REMOTE_RESULT:
+                tensors.append(
+                    (
+                        tensor_descriptor.RESULT_ADDRESS,
+                        tensor_descriptor.RESULT_LENGTH,
+                    )
                 )
-            )
             for address, length in tensors:
                 offset = word(descriptor, address)
                 if not _inside(offset, word(descriptor, length), memory):
@@ -350,10 +442,14 @@ class AcceleratorFirmware:
             yield write(step, bytes(descriptor))
         return True
 
-    def _unload(self, handle: int) -> int:
+    def _unload(self, handle: int) -> Steps[int]:
         program = self._programs.pop(handle, None)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE
+        if handle == self._exporter:
+            # Its memory is no longer its: no other card may reach it.
+            yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+            self._exporter = None
         self._arena.release(program.at)
         return accelerator_response.STATUS_OK
 
@@ -387,7 +483,13 @@ class AcceleratorFirmware:
             yield from command_device.do(engine, tensor_engine.COMMAND_RUN)
         ):
             failed_at = yield read32(engine + tensor_engine.FAILED_AT)
-            return accelerator_response.STATUS_ENGINE_FAULT, failed_at
+            fault = yield read32(engine + tensor_engine.FAULT)
+            return (
+                _STATUS_OF_FAULT.get(
+                    fault, accelerator_response.STATUS_ENGINE_FAULT
+                ),
+                failed_at,
+            )
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_TO_HOST,

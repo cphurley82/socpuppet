@@ -55,6 +55,8 @@ class Request(NamedTuple):
     #: The buffer the card reads, and the one it writes.
     from_host: HostBuffer = HostBuffer()
     to_host: HostBuffer = HostBuffer()
+    #: An `ASSIGN_ID`'s accelerator ID.
+    accelerator_id: int = 0
 
     def to_bytes(self) -> bytes:
         """The request as it goes in a slot of the ring."""
@@ -64,6 +66,7 @@ class Request(NamedTuple):
                 accelerator_request.OPCODE: self.opcode,
                 accelerator_request.ID: self.id,
                 accelerator_request.HANDLE: self.handle,
+                accelerator_request.ACCELERATOR_ID: self.accelerator_id,
                 accelerator_request.FROM_HOST_LOW: (
                     self.from_host.address & 0xFFFF_FFFF
                 ),
@@ -85,6 +88,7 @@ class Request(NamedTuple):
             opcode=word(data, accelerator_request.OPCODE),
             id=word(data, accelerator_request.ID),
             handle=word(data, accelerator_request.HANDLE),
+            accelerator_id=word(data, accelerator_request.ACCELERATOR_ID),
             from_host=HostBuffer(
                 word(data, accelerator_request.FROM_HOST_LOW)
                 | word(data, accelerator_request.FROM_HOST_HIGH) << 32,
@@ -150,6 +154,13 @@ class Identity(NamedTuple):
     #: version of it.
     firmware_name: str
     firmware_version: int
+    #: Its accelerator ID on the scale-up link, once the host has given it
+    #: one.
+    accelerator_id: int | None = None
+    #: Whether its scale-up link is up, and which of the switch's ports it
+    #: is on while it is.
+    link_up: bool = False
+    switch_port: int = 0
 
     def to_bytes(self) -> bytes:
         """The identity as the card writes it in the host's buffer."""
@@ -168,6 +179,16 @@ class Identity(NamedTuple):
                     accelerator_identity.FIRMWARE_VERSION: (
                         self.firmware_version
                     ),
+                    accelerator_identity.ACCELERATOR_ID: (
+                        0
+                        if self.accelerator_id is None
+                        else self.accelerator_id
+                        | accelerator_identity.ACCELERATOR_ID_ASSIGNED
+                    ),
+                    accelerator_identity.LINK: (
+                        accelerator_identity.LINK_UP if self.link_up else 0
+                    ),
+                    accelerator_identity.SWITCH_PORT: self.switch_port,
                 },
             )
         )
@@ -181,6 +202,7 @@ class Identity(NamedTuple):
         """The identity from the bytes the card wrote."""
         at = accelerator_identity.FIRMWARE_NAME
         name = data[at : at + accelerator_identity.FIRMWARE_NAME_SIZE]
+        accelerator_id = word(data, accelerator_identity.ACCELERATOR_ID)
         return cls(
             memory_size=word(data, accelerator_identity.MEMORY_SIZE),
             memory_free=word(data, accelerator_identity.MEMORY_FREE),
@@ -192,4 +214,14 @@ class Identity(NamedTuple):
             ),
             firmware_name=name.rstrip(b"\0").decode("ascii"),
             firmware_version=word(data, accelerator_identity.FIRMWARE_VERSION),
+            accelerator_id=(
+                accelerator_id & accelerator_identity.ACCELERATOR_ID_ID_MASK
+                if accelerator_id & accelerator_identity.ACCELERATOR_ID_ASSIGNED
+                else None
+            ),
+            link_up=bool(
+                word(data, accelerator_identity.LINK)
+                & accelerator_identity.LINK_UP
+            ),
+            switch_port=word(data, accelerator_identity.SWITCH_PORT),
         )

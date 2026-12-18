@@ -35,6 +35,13 @@ int tensor_engine_run(const struct device *dev, const void *list, uint32_t steps
 	return done;
 }
 
+uint32_t tensor_engine_fault(const struct device *dev)
+{
+	const struct tensor_engine_config *config = dev->config;
+
+	return sys_read32(config->base + TENSOR_ENGINE_FAULT);
+}
+
 #define TENSOR_ENGINE_DEFINE(n)                                                                    \
 	static const struct tensor_engine_config tensor_engine_config##n = {                       \
 		.base = DT_INST_REG_ADDR(n),                                                       \

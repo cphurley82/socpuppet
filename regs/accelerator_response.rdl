@@ -17,9 +17,13 @@ enum accelerator_response_status_e {
     BAD_HANDLE = 2 { desc = "No program the card holds has the request's handle."; };
     BAD_LENGTH = 3 { desc = "A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program says, and an `IDENTIFY`'s has room for the card's identity."; };
     BAD_PROGRAM = 4 { desc = "What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own."; };
-    NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, or it holds as many programs as it can."; };
+    NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window."; };
     HOST_MEMORY = 6 { desc = "The card could not read or write a buffer in the host's memory."; };
     ENGINE_FAULT = 7 { desc = "The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0."; };
+    OUTSIDE_WINDOW = 8 { desc = "Another card refused a step's access across the scale-up link: it reached outside the window that card's program exported, or that card exports none. `DETAIL` says which step."; };
+    NO_ROUTE = 9 { desc = "The scale-up link has no route to the card a step named, or this card has no accelerator ID yet. `DETAIL` says which step."; };
+    LINK_DOWN = 10 { desc = "A link on the way to the card a step named is down. `DETAIL` says which step."; };
+    BAD_ID = 11 { desc = "An `ASSIGN_ID`'s ID does not fit in ten bits."; };
 };
 
 addrmap accelerator_response {

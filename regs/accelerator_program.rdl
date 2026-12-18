@@ -20,6 +20,7 @@ enum accelerator_program_magic_e {
 
 enum accelerator_program_version_e {
     FIRST = 1 { desc = "The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights."; };
+    SECOND = 2 { desc = "The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its memory the program lets other cards reach across the scale-up link."; };
 };
 
 addrmap accelerator_program {
@@ -77,4 +78,14 @@ addrmap accelerator_program {
         desc = "How many bytes the image is, this header among them: what a `LOAD` copies, and the length of its buffer.";
         field { sw = rw; } VALUE[31:0] = 0;
     } IMAGE_LENGTH @ 0x24;
+
+    reg {
+        desc = "Where the piece of the program's memory that other cards may reach starts, counted from the image's first byte. A card's remote addresses count from here. `SECOND` and after.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } EXPORT_OFFSET @ 0x28;
+
+    reg {
+        desc = "How many bytes of it other cards may reach. 0: the program exports nothing. `SECOND` and after.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } EXPORT_LENGTH @ 0x2C;
 };

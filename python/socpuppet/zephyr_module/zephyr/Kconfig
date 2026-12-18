@@ -63,6 +63,15 @@ config SOCPUPPET_TENSOR_ENGINE
 	  a list of steps on tensors in the card's memory. The driver's
 	  functions are in <socpuppet/drivers/tensor_engine.h>.
 
+config SOCPUPPET_SCALE_UP_PORT
+	bool "socpuppet accelerator card scale-up port"
+	default y
+	depends on DT_HAS_SOCPUPPET_SCALE_UP_PORT_ENABLED
+	help
+	  The scale-up port of socpuppet's accelerator card: its end of a link
+	  to a switch that joins it to other cards' memory. The driver's
+	  functions are in <socpuppet/drivers/scale_up_port.h>.
+
 # The flash controller is a driver of Zephyr's flash class, so it is built
 # when the application has asked for flash drivers at all.
 config SOCPUPPET_FLASH_CONTROLLER
