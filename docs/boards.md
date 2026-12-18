@@ -425,7 +425,7 @@ The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerato
 |---|---|---|
 | CPU | RV32IMAC, machine mode, starts at `0x2000_0000` | |
 | SRAM, which the firmware runs from | `0x2000_0000`, 256 KiB | |
-| The card's memory, for programs and their tensors | `0x4000_0000`, 16 MiB | (a second `memory` node, `card_memory`) |
+| The card's memory, for programs and their tensors | `0x4000_0000`, 16 MiB unless the board says otherwise, up to 3 GiB | (a second `memory` node, `card_memory`; the firmware reads its size from the frontend) |
 | [Accelerator frontend](models/accelerator-frontend.md) | `0x1001_0000`, PLIC source 1 | `socpuppet,accelerator-frontend` |
 | [DMA engine](models/dma-engine.md) | `0x1002_0000`, PLIC source 2 | `socpuppet,dma-engine` |
 | 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
@@ -451,6 +451,8 @@ print(board.card.cpu_kit.uart.output)
 ```
 
 🎭 The host is a script, and `idle_host` asks nothing of the card. A host that loads a program and runs it is on [the card's page](models/accelerator-card.md#-a-host-in-python).
+
+`accelerator(host=..., cards=4)` has four cards, each beneath a root port of its own, and an image loaded into each: `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🐧 And the host board carries cards in its PCIe slots, beside its drives or instead of them, with 🎭 the stand-in for their firmware: `host(cards=4, root_ports=True)`. Linux finds them and binds no driver, since it has none for them yet. [The card's page](models/accelerator-card.md#four-cards) has both.
 
 ## The whole cast: three firmwares
 

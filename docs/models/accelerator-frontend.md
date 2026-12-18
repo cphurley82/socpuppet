@@ -75,6 +75,10 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 ⚠️ The firmware may be in the middle of a request when the host disables the card, and the host may enable it again before the firmware has noticed. So the frontend keeps the two apart, as the NVMe frontend does: until the firmware writes a one to `DISABLED`, what it writes to `REQUEST_HEAD` or `RESPONSE_TAIL` is taken and dropped, and `READY` is not heard. Writing the one is a promise that the firmware holds nothing from before.
 
+#### The card's straps
+
+`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host.
+
 #### The CPU's registers
 
 <!-- regs:accelerator_frontend start -->
