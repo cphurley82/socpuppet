@@ -21,17 +21,26 @@ namespace socpuppet {
 
 class ProcessBridgeEnd;
 
-// Every process bridge end in this process. 💡 A process is one thread:
-// nothing else reads the ends' pipes, so whoever is waiting reads them all,
-// takes what has come, and answers the far ends' requests.
+// Every process bridge end in this process. 💡 A process is one thread,
+// and no thread of its own reads the ends' pipes: whoever is waiting reads
+// them all, a call waiting on its reply or the loop that runs the platform
+// (models/run_free.h).
 class ProcessBridges {
  public:
-  // For an end: its pipe is read by whoever waits from now on.
+  // For an end: its pipe is read with the others' from now on.
   void Add(ProcessBridgeEnd& end) { ends_.push_back(&end); }
 
   // Takes what has come through every pipe: replies are put by for the
-  // ends that wait for them, and the far ends' requests are answered.
+  // calls that wait for them, and the far ends' requests for answering.
   void TakeWhatHasCome();
+
+  // Answers, in the calling process, the far ends' requests that have
+  // come: what a call waiting on its reply does, since the far end may be
+  // waiting on its own reply to one of them.
+  void AnswerWhatWasAsked();
+
+  // Whether the far end of every pipe has been seen to close its end.
+  bool EveryFarEndHasGone() const;
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
@@ -60,18 +69,31 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       : sc_module(name), pipe_(pipe), bridges_(bridges) {
     target.register_b_transport(this, &ProcessBridgeEnd::b_transport);
     bridges_.Add(*this);
+    SC_THREAD(AnswerWhenAsked);
   }
 
+  // Whether the far end has been seen to close its end of the pipe.
+  bool FarEndHasGone() const { return pipe_.FarEndHasGone(); }
+
   // Takes what has come through the pipe: a reply is put by for the call
-  // that waits for it, and a far end's request is answered.
+  // that waits for it, and a far end's request is answered by this end's
+  // own process once the kernel runs, unless a waiting call answers it
+  // first. ⚠️ A transaction is made in a process: a model may wait in it,
+  // or notify an event, and neither works from outside one.
   void TakeWhatHasCome() {
     for (Message& message : pipe_.TakeWhatHasCome()) {
       if (message.kind == Message::Kind::kReply) {
         replies_.emplace(message.id, std::move(message));
       } else {
-        Answer(message);
+        requests_.push_back(std::move(message));
+        asked_.notify(sc_core::SC_ZERO_TIME);
       }
     }
+  }
+
+  // Answers the far end's requests that have come, in the calling process.
+  void AnswerWhatWasAsked() {
+    for (Message& request : std::exchange(requests_, {})) Answer(request);
   }
 
  private:
@@ -97,6 +119,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     auto reply = replies_.end();
     while ((reply = replies_.find(id)) == replies_.end()) {
       bridges_.TakeWhatHasCome();
+      bridges_.AnswerWhatWasAsked();
     }
     if (read) {
       std::ranges::copy(reply->second.data, transaction.get_data_ptr());
@@ -104,6 +127,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     transaction.set_response_status(
         static_cast<tlm::tlm_response_status>(reply->second.status));
     replies_.erase(reply);
+  }
+
+  void AnswerWhenAsked() {
+    for (;;) {
+      wait(asked_);
+      AnswerWhatWasAsked();
+    }
   }
 
   // Makes the far end's transaction here and sends its reply.
@@ -126,10 +156,23 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   std::uint64_t last_id_ = 0;
   // Replies that have come, by the id of the request they answer.
   std::map<std::uint64_t, Message> replies_;
+  // The far end's requests that have come and are not yet answered.
+  std::vector<Message> requests_;
+  // Notified when a request comes.
+  sc_core::sc_event asked_;
 };
 
 inline void ProcessBridges::TakeWhatHasCome() {
   for (ProcessBridgeEnd* end : ends_) end->TakeWhatHasCome();
+}
+
+inline void ProcessBridges::AnswerWhatWasAsked() {
+  for (ProcessBridgeEnd* end : ends_) end->AnswerWhatWasAsked();
+}
+
+inline bool ProcessBridges::EveryFarEndHasGone() const {
+  return std::ranges::all_of(
+      ends_, [](const ProcessBridgeEnd* end) { return end->FarEndHasGone(); });
 }
 
 }  // namespace socpuppet

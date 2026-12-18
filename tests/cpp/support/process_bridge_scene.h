@@ -16,6 +16,7 @@
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_end.h"
+#include "socpuppet/models/run_free.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
 #include "socpuppet/platform/registry.h"
@@ -89,7 +90,7 @@ inline std::vector<SceneBridge> BridgesOf(std::size_t sides) {
 }
 
 // Builds the sides of the scene that this process holds, and runs them
-// until every script here is done. `Rig` says which sides this process
+// free until every script here is done. `Rig` says which sides this process
 // holds and makes this process's end of each bridge's pipe.
 template <typename Rig>
 void RunTheScene(const std::vector<Script>& scripts) {
@@ -113,10 +114,16 @@ void RunTheScene(const std::vector<Script>& scripts) {
     return socpuppet::Instance{.module = std::move(module),
                                .ports = std::move(ports)};
   });
+  std::size_t scripts_here = 0;
+  std::size_t scripts_done = 0;
   for (std::size_t i = 0; i < sides.size(); ++i) {
-    if (rig.Holds(sides[i]) && scripts[i]) {
-      AddBusDriver(registry, sides[i] + "_driver", scripts[i]);
-    }
+    if (!rig.Holds(sides[i]) || !scripts[i]) continue;
+    ++scripts_here;
+    AddBusDriver(registry, sides[i] + "_driver",
+                 [&scripts_done, script = scripts[i]](BusDriver& bus) {
+                   script(bus);
+                   ++scripts_done;
+                 });
   }
 
   socpuppet::Platform platform{std::move(registry)};
@@ -165,8 +172,10 @@ void RunTheScene(const std::vector<Script>& scripts) {
                         std::as_bytes(std::span{pattern}));
   }
 
-  platform.Run();
-  rig.Finish();
+  socpuppet::RunFree(platform, process_bridges, [&] {
+    return scripts_done == scripts_here &&
+           (!rig.WaitsForTheFarEnds() || process_bridges.EveryFarEndHasGone());
+  });
 }
 
 #endif  // TESTS_CPP_SUPPORT_PROCESS_BRIDGE_SCENE_H_

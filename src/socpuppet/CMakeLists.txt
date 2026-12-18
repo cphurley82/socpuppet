@@ -44,6 +44,7 @@ target_sources(socpuppet_core INTERFACE
     core/process_bridge_frame.h
     core/process_bridge_message.h
     core/script.h
+    core/socket_pipe.h
     core/pin_listener.h
     core/spi_device.h
     core/system_controller_logic.h
@@ -355,6 +356,7 @@ target_sources(socpuppet_models INTERFACE
     models/process_bridge_end.h
     models/rom.h
     models/rtc.h
+    models/run_free.h
     models/scripted_bus_master.h
     models/socket_memory.h
     models/system_controller.h

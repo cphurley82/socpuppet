@@ -9,7 +9,7 @@ namespace socpuppet {
 
 // One end of what carries a process bridge's messages between its two
 // ends, in order: an in-process pipe (core/in_process_pipe.h), or a socket
-// between two processes.
+// between two processes (core/socket_pipe.h).
 class ProcessBridgePipe {
  public:
   virtual ~ProcessBridgePipe() = default;
@@ -20,6 +20,10 @@ class ProcessBridgePipe {
   // Every message that has come whole since the last call, in order,
   // without waiting for any.
   virtual std::vector<ProcessBridgeMessage> TakeWhatHasCome() = 0;
+
+  // Whether the far end has been seen to close its end, by the last
+  // TakeWhatHasCome(): nothing more will come.
+  virtual bool FarEndHasGone() const = 0;
 };
 
 }  // namespace socpuppet
