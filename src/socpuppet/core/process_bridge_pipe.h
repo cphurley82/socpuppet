@@ -15,7 +15,9 @@ class ProcessBridgePipe {
  public:
   virtual ~ProcessBridgePipe() = default;
 
-  // Sends a message to the far end.
+  // Sends a message to the far end. ⚠️ A send that would wait for room may
+  // take what has come meanwhile, which the descriptor then no longer
+  // shows: take what has come after the last send, before waiting on it.
   virtual void Send(const ProcessBridgeMessage& message) = 0;
 
   // Every message that has come whole since the last call, in order,

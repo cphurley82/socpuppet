@@ -100,14 +100,16 @@ inline const Script kNoScript;
 // Where a side's bus has its own memory, and its window onto the next side.
 // An address in the window is the same offset on the next side's bus.
 inline constexpr std::uint64_t kMemoryBase = 0;
-inline constexpr std::uint64_t kMemorySize = 0x100;
-inline constexpr std::uint64_t kNextSide = 0x1'0000;
-inline constexpr std::uint64_t kWindowSize = 0x1'0000;
+// As large as the largest transaction, so that one write can fill it.
+inline constexpr std::uint64_t kMemorySize =
+    socpuppet::kLargestProcessBridgeTransaction;
+inline constexpr std::uint64_t kNextSide = 0x100'0000;
+inline constexpr std::uint64_t kWindowSize = 0x100'0000;
 // An offset in the window that is past the far side's memory, where its bus
 // has nothing.
 inline constexpr std::uint64_t kNothingOnTheFarBus = kMemorySize;
 // Where a side's bus has its SpamEcho.
-inline constexpr std::uint64_t kSpamEcho = 0x1000;
+inline constexpr std::uint64_t kSpamEcho = 0x20'0000;
 
 // The name of the `index`th side: "a", "b", "c" ...
 inline std::string SideName(std::size_t index) {
@@ -234,7 +236,7 @@ void RunTheScene(const std::vector<Script>& scripts) {
   platform.Elaborate();
   for (const std::string& side : sides) {
     if (!rig.Holds(side)) continue;
-    std::array<std::uint8_t, kMemorySize> pattern{};
+    std::vector<std::uint8_t> pattern(kMemorySize);
     for (std::size_t offset = 0; offset < pattern.size(); ++offset) {
       pattern[offset] = PatternAt(side, offset);
     }

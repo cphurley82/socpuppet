@@ -47,7 +47,8 @@ class ProcessBridges {
   // Answers, in the calling process, the far ends' requests that have
   // come: what a call waiting on its reply does, since the far end may be
   // waiting on its own reply to one of them.
-  void AnswerWhatWasAsked();
+  // Answers the far ends' requests that have come; whether there were any.
+  bool AnswerWhatWasAsked();
 
   // Tells every far end that this process will make no more requests.
   void SayGoodbye();
@@ -130,8 +131,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   }
 
   // Answers the far end's requests that have come, in the calling process.
-  void AnswerWhatWasAsked() {
-    for (Message& request : std::exchange(requests_, {})) Answer(request);
+  bool AnswerWhatWasAsked() {
+    std::vector<Message> asked = std::exchange(requests_, {});
+    for (Message& request : asked) Answer(request);
+    return !asked.empty();
   }
 
  private:
@@ -178,8 +181,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     auto reply = replies_.end();
     while ((reply = replies_.find(id)) == replies_.end()) {
       const bool something_came = bridges_.TakeWhatHasCome();
-      bridges_.AnswerWhatWasAsked();
-      if (!something_came &&
+      // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
+      // Send), which the pipe's descriptor no longer shows: only a round
+      // that neither took nor answered anything may wait on it.
+      const bool answered = bridges_.AnswerWhatWasAsked();
+      if (!something_came && !answered &&
           std::chrono::steady_clock::now() >= stop_spinning) {
         bridges_.WaitForWhatComes();
       }
@@ -295,8 +301,12 @@ inline bool ProcessBridges::TakeWhatHasCome() {
   return something_came;
 }
 
-inline void ProcessBridges::AnswerWhatWasAsked() {
-  for (ProcessBridgeEnd* end : ends_) end->AnswerWhatWasAsked();
+inline bool ProcessBridges::AnswerWhatWasAsked() {
+  bool answered = false;
+  for (ProcessBridgeEnd* end : ends_) {
+    if (end->AnswerWhatWasAsked()) answered = true;
+  }
+  return answered;
 }
 
 inline void ProcessBridges::SayGoodbye() {

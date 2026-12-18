@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_SOCKET_PIPE_H_
 #define SOCPUPPET_CORE_SOCKET_PIPE_H_
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -36,29 +37,30 @@ class SocketPipe final : public ProcessBridgePipe {
   SocketPipe(const SocketPipe&) = delete;
   SocketPipe& operator=(const SocketPipe&) = delete;
 
+  // ⚠️ A socket holds only so much, and the far end may be sending too: a
+  // send that would wait for room reads what has come meanwhile, so that
+  // the far end's own send can finish and it can read this one.
   void Send(const ProcessBridgeMessage& message) override {
     const std::vector<std::uint8_t> frame = ProcessBridgeFrame::Of(message);
     std::span<const std::uint8_t> left{frame};
     while (!left.empty()) {
-      const ssize_t sent = ::send(socket_, left.data(), left.size(), 0);
-      if (sent < 0 && errno == EINTR) continue;
-      if (sent < 0) {
+      const ssize_t sent =
+          ::send(socket_, left.data(), left.size(), MSG_DONTWAIT);
+      if (sent >= 0) {
+        left = left.subspan(static_cast<std::size_t>(sent));
+      } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        ReadWhatHasCome();
+        WaitForRoomOrWhatComes();
+      } else if (errno != EINTR) {
         throw std::runtime_error(
             std::string("cannot send to the far end of a process bridge: ") +
             std::strerror(errno));
       }
-      left = left.subspan(static_cast<std::size_t>(sent));
     }
   }
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
-    for (;;) {
-      const ssize_t got =
-          ::recv(socket_, incoming_.data(), incoming_.size(), MSG_DONTWAIT);
-      if (got < 0 && errno == EINTR) continue;
-      if (got <= 0) break;
-      reader_.Add(std::span{incoming_}.first(static_cast<std::size_t>(got)));
-    }
+    ReadWhatHasCome();
     std::vector<ProcessBridgeMessage> whole;
     while (std::optional<ProcessBridgeMessage> message = reader_.Next()) {
       whole.push_back(*std::move(message));
@@ -69,6 +71,26 @@ class SocketPipe final : public ProcessBridgePipe {
   std::optional<int> Descriptor() const override { return socket_; }
 
  private:
+  // Reads what has come into the frame reader, without waiting.
+  void ReadWhatHasCome() {
+    for (;;) {
+      const ssize_t got =
+          ::recv(socket_, incoming_.data(), incoming_.size(), MSG_DONTWAIT);
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) return;
+      reader_.Add(std::span{incoming_}.first(static_cast<std::size_t>(got)));
+    }
+  }
+
+  void WaitForRoomOrWhatComes() const {
+    pollfd socket{.fd = socket_, .events = POLLIN | POLLOUT, .revents = 0};
+    if (::poll(&socket, 1, -1) < 0 && errno != EINTR) {
+      throw std::runtime_error(
+          std::string("cannot wait on the far end of a process bridge: ") +
+          std::strerror(errno));
+    }
+  }
+
   int socket_;
   // Where each read puts what has come.
   std::array<std::uint8_t, 64 * 1024> incoming_;

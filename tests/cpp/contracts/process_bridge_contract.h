@@ -206,6 +206,29 @@ TYPED_TEST_P(ProcessBridgeContract,
              kNoScript});
 }
 
+// ⚠️ A pipe holds only so much: a socket's buffer is a few hundred KiB.
+// Two sides each sending the other more than that at once must not each
+// wait for the other to make room, nor mix their bytes up.
+TYPED_TEST_P(ProcessBridgeContract,
+             TwoSidesEachWritingTheOtherMoreThanAPipeHoldsAtOnceBothLandWhole) {
+  // More than once, so that the two sides' writes overlap though their
+  // processes start at slightly different times.
+  constexpr std::size_t kTimes = 4;
+  const auto write_the_next_side_whole = [](BusDriver& side) {
+    std::vector<std::uint8_t> bytes(kMemorySize);
+    for (std::size_t time = 0; time < kTimes; ++time) {
+      for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::uint8_t>(i * 13 + time);
+      }
+      ASSERT_EQ(side.Write(kNextSide, bytes), tlm::TLM_OK_RESPONSE);
+    }
+    std::vector<std::uint8_t> back(kMemorySize);
+    ASSERT_EQ(side.Read(kNextSide, back), tlm::TLM_OK_RESPONSE);
+    EXPECT_EQ(back, bytes);
+  };
+  this->Run({write_the_next_side_whole, write_the_next_side_whole});
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
     AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
@@ -215,6 +238,7 @@ REGISTER_TYPED_TEST_SUITE_P(
     ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
     NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits,
     ACrossingNeitherOffersNorGrantsDirectMemory,
-    AnExtensionTheLinkCarriesCrossesWithItsValue);
+    AnExtensionTheLinkCarriesCrossesWithItsValue,
+    TwoSidesEachWritingTheOtherMoreThanAPipeHoldsAtOnceBothLandWhole);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_
