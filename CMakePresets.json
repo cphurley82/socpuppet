@@ -80,6 +80,15 @@
       "cacheVariables": {
         "SOCPUPPET_PCIEM_DIR": "${sourceDir}/build/pciem"
       }
+    },
+    {
+      "name": "silkit",
+      "displayName": "Development build with SIL Kit's pipe for the process bridge, from tools/build_silkit.py",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build/silkit-dev",
+      "cacheVariables": {
+        "SOCPUPPET_SILKIT_DIR": "${sourceDir}/build/silkit/install"
+      }
     }
   ],
   "buildPresets": [
@@ -94,7 +103,8 @@
     { "name": "spike", "configurePreset": "spike" },
     { "name": "linux", "configurePreset": "linux" },
     { "name": "qbox", "configurePreset": "qbox" },
-    { "name": "pciem", "configurePreset": "pciem" }
+    { "name": "pciem", "configurePreset": "pciem" },
+    { "name": "silkit", "configurePreset": "silkit" }
   ],
   "testPresets": [
     {
@@ -154,6 +164,13 @@
       "name": "pciem",
       "configurePreset": "pciem",
       "output": { "outputOnFailure": true },
+      "execution": { "jobs": 8 }
+    },
+    {
+      "name": "silkit",
+      "configurePreset": "silkit",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "qbox" } },
       "execution": { "jobs": 8 }
     },
     {

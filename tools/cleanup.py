@@ -87,6 +87,8 @@ TREES = (
     Tree("build/qbox-dev", PRESETS, "minutes", Level.TREES),
     Tree("build/pciem-dev", PRESETS, "minutes", Level.TREES),
     Tree("build/pciem", "tools/build_pciem.py", "minutes", Level.TREES),
+    Tree("build/silkit-dev", PRESETS, "minutes", Level.TREES),
+    Tree("build/silkit", "tools/build_silkit.py", "minutes", Level.TREES),
     Tree("build/twister", "firmware/twister.py", "minutes", Level.TREES),
     Tree("build/container", DEVCONTAINER, "tens of minutes", Level.TREES),
     Tree("build/linux-venv", DEVCONTAINER, "minutes", Level.TREES),

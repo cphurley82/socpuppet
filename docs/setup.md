@@ -1,6 +1,6 @@
 # Setting up a machine for development
 
-This page takes a fresh machine to one that builds socpuppet, passes every test, builds the firmware the tests boot, and (if you want them) has the two optional extras built and ready: QBox, which puts QEMU's faster CPU in the simulation (step 5), and pciem, a Linux kernel module that puts the simulated SSD on this machine's own PCIe bus (step 6). It was last walked through from a bare Ubuntu 26.04 install, and every timing below comes from that run, on a 24-core Intel machine (a Core Ultra 9 285K).
+This page takes a fresh machine to one that builds socpuppet, passes every test, builds the firmware the tests boot, and (if you want them) has the optional extras built and ready: QBox, which puts QEMU's faster CPU in the simulation (step 5), pciem, a Linux kernel module that puts the simulated SSD on this machine's own PCIe bus (step 6), and SIL Kit, a second pipe for the process bridge between simulations (step 7). It was last walked through from a bare Ubuntu 26.04 install, and every timing below comes from that run, on a 24-core Intel machine (a Core Ultra 9 285K).
 
 🧦 Once it is done, [Building and testing](development.md) is the everyday page.
 
@@ -19,6 +19,8 @@ This page takes a fresh machine to one that builds socpuppet, passes every test,
                        (tools/qbox.py: that, socpuppet with it, and Linux)
   tools/build_pciem.py ▶ pciem's kernel module, if you want         (build/pciem)
                        this machine's Linux as the SSD's host
+  tools/build_silkit.py ▶ SIL Kit, if you want the process bridge   (build/silkit)
+                       over it
   Docker Desktop  ──▶  the devcontainer's image: the firmware      (Docker's own disk)
                        on an Intel Mac, and QBox for Linux, if wanted
 ```
@@ -224,7 +226,24 @@ PYTHONPATH=python uv run python -m socpuppet drive    # the SSD with its Zephyr 
 lsblk                                                  # a new 64 MiB NVMe drive
 ```
 
-## 7. Before your first push
+## 7. SIL Kit (optional)
+
+🎓 A **process bridge** joins two SoCs that run in two processes, each with a SystemC kernel of its own ([models/process-bridge.md](models/process-bridge.md)), and a **pipe** carries its messages. The everyday pipe is a local socket, and needs nothing. [SIL Kit](https://github.com/vectorgrp/sil-kit) is Vector's open middleware for simulators that talk to each other, and the bridge's second pipe: a **registry**, a small program, introduces the processes to each other, and they then talk directly, on one machine or across a network. It is what will join processes on two machines.
+
+⚠️ SIL Kit is MIT-licensed, a shared library of its own, and not part of the wheel: it is built from source beside socpuppet, with no root and nothing to install but the compiler from step 1. It is pinned to release 5.0.8.
+
+```sh
+uv run tools/build_silkit.py          # SIL Kit at its pin, into build/silkit/install: about 2 minutes
+uv run cmake --preset silkit          # socpuppet with SIL Kit's pipe, in build/silkit-dev
+uv run cmake --build --preset silkit
+SOCPUPPET_REQUIRE_FIRMWARE=1 uv run ctest --preset silkit
+```
+
+💡 Its build takes about 230 MB under `build/silkit`, and the install 14 MB, of which the library is 7 MB stripped. The doctor checks what its build needs (`uv run python tools/doctor.py silkit`).
+
+⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox: build `silkit` again after building `dev`, before the tests that need it.
+
+## 8. Before your first push
 
 CI runs two checks that `ctest` does not, on Linux on every push and on a Mac every night. Run them once now to be sure the toolchain is complete:
 

@@ -567,6 +567,31 @@ def test_without_scp_the_cable_warns_without_failing_and_names_its_package(
         assert DOCTOR_MODULE.MACOS_HAS_IT.what in result.stdout
 
 
+SILKIT = "SIL Kit's build, for the process bridge's second pipe"
+
+
+def test_without_ninja_silkit_warns_without_failing_and_names_its_package(
+    doctor,
+):
+    doctor.without("ninja")
+
+    result = doctor("silkit")
+
+    assert result.returncode == 0, result.stdout
+    assert marks(result.stdout)[SILKIT] == "⚠️"
+    assert "ninja is not installed" in problems(result.stdout)[SILKIT]
+    on_linux = platform.system() == "Linux"
+    installer = APT if on_linux else "brew install"
+    install = next(
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip().startswith(installer)
+    )
+    assert install.removeprefix(installer).split() == [
+        "ninja-build" if on_linux else "ninja"
+    ]
+
+
 def test_a_library_that_cannot_be_loaded_is_a_problem_naming_it():
     problem = DOCTOR_MODULE.loadable("spam", "/nowhere/libspam.so")
 

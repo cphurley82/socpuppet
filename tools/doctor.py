@@ -264,6 +264,7 @@ def load(path: str) -> ModuleType:
 
 # The scripts whose lists of what they need are the ones checked here.
 BUILD_QBOX = load("tools/build_qbox.py")
+BUILD_SILKIT = load("tools/build_silkit.py")
 FIRMWARE_BUILD = load("firmware/build.py")
 PCIEM_GUEST = load("tools/pciem_guest.py")
 
@@ -536,6 +537,17 @@ AREAS = (
             *(library(*each) for each in BUILD_QBOX.LIBRARIES),
         ),
         # QBox's CPU is a second hart, which few need.
+        optional=True,
+    ),
+    # SIL Kit is the process bridge's second pipe, which will join
+    # processes on two machines, and few need yet (tools/build_silkit.py).
+    Area(
+        "silkit",
+        "SIL Kit's build, for the process bridge's second pipe",
+        tuple(
+            program(name, apt, Fix(brew, BREW))
+            for name, apt, brew in BUILD_SILKIT.PROGRAMS
+        ),
         optional=True,
     ),
     Area(

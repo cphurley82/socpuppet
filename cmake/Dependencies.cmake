@@ -80,6 +80,29 @@ else()
   set(SOCPUPPET_HAS_PCIEM FALSE)
 endif()
 
+# --- SIL Kit, the process bridge's second pipe ---------------------------------
+# Vector's SIL Kit (MIT) carries messages between simulators, on one machine
+# or across a network: a process bridge can carry its own over it
+# (core/silkit_pipe.h), which is what joins processes on two machines.
+# tools/build_silkit.py builds it from source; it is a shared library of its
+# own and never goes into the wheel.
+set(SOCPUPPET_SILKIT_DIR "" CACHE PATH
+  "A SIL Kit install made by tools/build_silkit.py, for the process bridge's SIL Kit pipe")
+if(SOCPUPPET_SILKIT_DIR)
+  if(NOT EXISTS ${SOCPUPPET_SILKIT_DIR}/lib/cmake/SilKit/SilKitConfig.cmake)
+    message(FATAL_ERROR "SOCPUPPET_SILKIT_DIR is \"${SOCPUPPET_SILKIT_DIR}\", "
+      "and there is no SIL Kit installed there. Build it with "
+      "tools/build_silkit.py, which installs it in build/silkit/install.")
+  endif()
+  find_package(SilKit CONFIG REQUIRED PATHS ${SOCPUPPET_SILKIT_DIR}
+    NO_DEFAULT_PATH)
+  set(SOCPUPPET_HAS_SILKIT TRUE)
+  message(STATUS "socpuppet: SIL Kit ${SilKit_VERSION} from "
+    "${SOCPUPPET_SILKIT_DIR}")
+else()
+  set(SOCPUPPET_HAS_SILKIT FALSE)
+endif()
+
 if(SOCPUPPET_BUILD_TESTS)
   set(INSTALL_GTEST OFF)
   FetchContent_Declare(googletest
