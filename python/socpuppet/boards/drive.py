@@ -12,7 +12,12 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from socpuppet.components import BehavioralNvme, PcieEndpoint, PcieRootComplex
+from socpuppet.components import (
+    BehavioralNvme,
+    PcieEndpoint,
+    PcieRootComplex,
+    ProcessBridgeEnd,
+)
 from socpuppet.placed import Placed
 from socpuppet.platform import Group, Platform
 
@@ -69,6 +74,47 @@ def add_behavioral_drive(
     connect_the_link(platform, root_complex, endpoint, device=device)
     connect_the_function(platform, nvme, endpoint)
     return BehavioralDrive(nvme, endpoint)
+
+
+class DriveAcrossAProcessBridge(NamedTuple):
+    """A drive in another process, as its host sees it: a bridge's end."""
+
+    #: This process's end of the process bridge in the PCIe link's place.
+    bridge: Placed
+    #: The drive's PCIe endpoint, which is in the other process.
+    endpoint: Placed | None = None
+
+
+def add_drive_across_a_process_bridge(
+    platform: Platform,
+    root_complex: Placed,
+    *,
+    socket: int,
+    blocks: int,
+    group: Group | None = None,
+    device: int = 0,
+) -> DriveAcrossAProcessBridge:
+    """🧵 Describe a process bridge where a drive's PCIe link would be.
+
+    The drive is in another process, at the far end of the bridge, behind
+    a PCIe endpoint of its own (`socpuppet.boards.ssd`'s
+    `add_ssd_across_a_process_bridge`, say). `socket` is this end's half of the
+    two processes' socket (`sp.FarSide.socket`). The bridge carries the PCIe
+    link's extensions, so the drive finds its configuration accesses and
+    the host which function sent what. `blocks` is the far side's to know,
+    and is here so that a host can take this as its `drive`:
+    `host(drive_blocks=4096, drive=functools.partial(
+    add_drive_across_a_process_bridge, socket=...))`.
+    """
+    del blocks
+    place = platform if group is None else group
+    bridge = place.add(
+        "bridge", ProcessBridgeEnd(socket=socket, extensions="pcie")
+    )
+    down, up = PcieRootComplex.link_ports(device)
+    platform.connect(getattr(root_complex, down), bridge.target)
+    platform.connect(bridge.initiator, getattr(root_complex, up))
+    return DriveAcrossAProcessBridge(bridge)
 
 
 def connect_the_link(

@@ -222,6 +222,14 @@ class Platform:
         """
         self.native().run_free(until)
 
+    def every_far_end_has_said_goodbye(self) -> bool:
+        """Whether the far end of every process bridge here has said goodbye.
+
+        It is what a process whose work is answering the others' runs free
+        until: `platform.run_free(platform.every_far_end_has_said_goodbye)`.
+        """
+        return self.native().every_far_end_has_said_goodbye()
+
     def step(self) -> bool:
         """Move to the next moment anything is scheduled for, and let it happen.
 

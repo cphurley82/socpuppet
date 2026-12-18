@@ -31,7 +31,28 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 ## From Python
 
-🧵 Each process builds its own platform with a `sp.ProcessBridgeEnd` in it, given a connected local socket (`socket.socketpair()`, one end passed to the far process, as `subprocess.Popen(..., pass_fds=...)` does), and runs it with `Platform.run_free(until=...)`. `extensions="pcie"` carries a PCIe link's extensions, and `wires=` gives it wires each way, the same at both ends. In C++ the registry's ends wait in `ProcessBridgesOfThisProcess()`: a process has one kernel, so one set of bridges.
+🧵 Each process builds its own platform with a `sp.ProcessBridgeEnd` in it, given one half of a connected local socket, and runs it with `Platform.run_free(until=...)`. `extensions="pcie"` carries a PCIe link's extensions, and `wires=` gives it wires each way, the same at both ends. In C++ the registry's ends wait in `ProcessBridgesOfThisProcess()`: a process has one kernel, so one set of bridges.
+
+`sp.FarSide.start(build, **arguments)` starts the second process and makes the socket: the far process imports `build`, a function at the top of a module, and calls it with its half and the arguments, builds the `sp.FarBoard` it returns, and runs it free until every far end of its bridges has said goodbye (`Platform.every_far_end_has_said_goodbye`), as a process whose work is answering others' does. Its consoles' lines come back over a pipe, and a `sp.Transcript` given `far_sides=` hears them with this process's own. ⚠️ They are in the order they were heard here, each with its own process's time: the two clocks do not agree.
+
+A board's PCIe link can be a bridge. The host takes `drive=functools.partial(add_drive_across_a_process_bridge, socket=far_side.socket)` (`socpuppet.boards.drive`), which puts a bridge's end where the drive's endpoint would be, and the far side's build function describes `add_ssd_across_a_process_bridge(platform, socket, blocks=...)` (`socpuppet.boards.ssd`), the SSD and its endpoint behind the other end. `tests/python/test_host_and_ssd_in_two_processes.py` runs Zephyr's disk test so, the host in one process and the SSD in another, with the images unchanged.
+
+```python
+ssd = sp.FarSide.start(ssd_with_its_firmware, blocks=4096, image=str(ssd_image))
+board = host(drive_blocks=4096,
+             drive=functools.partial(add_drive_across_a_process_bridge,
+                                     socket=ssd.socket))
+transcript = sp.Transcript(board.platform, {"host": board.uart}, far_sides=[ssd])
+
+
+def a_verdict():
+    transcript.listen()
+    return ztest.verdict_of(board.uart.output) is not None
+
+
+board.platform.run_free(until=a_verdict)
+ssd.wait()
+```
 
 ## What a transaction carries across
 
@@ -74,7 +95,7 @@ The far end is another process, built from the same socpuppet, and is trusted to
 - **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
 - **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
-- **A board in two processes**: a `ProcessBridgeEnd` is placed and its platform run free (`Platform.run_free()`) by hand, given a socket whose other end the far process holds; nothing yet makes a board's connection a bridge, starts a process for an SoC, or gathers both consoles in one transcript. Nor is there placement by a budget of cores.
+- **Placement**: which SoCs share a process, by a budget of cores. A board is split by hand, one far side at a time, and only its PCIe link can be made a bridge yet.
 
 ## The contract
 

@@ -442,6 +442,14 @@ PYBIND11_MODULE(_core, m) {
                                   });
              });
            })
+      // Whether every far end of this process's bridges has said goodbye,
+      // as far as has been taken from their pipes: what a far side's run
+      // waits for, as its own work is answering theirs.
+      .def("every_far_end_has_said_goodbye",
+           [](NativePlatform&) {
+             return socpuppet::ProcessBridgesOfThisProcess()
+                 .EveryFarEndHasSaidGoodbye();
+           })
       .def("set_quantum",
            [](NativePlatform& self, std::uint64_t picoseconds) {
              self.platform.SetQuantum(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 from socpuppet import terminal
 from socpuppet.placed import PlacedUart
@@ -15,12 +15,21 @@ class Line(NamedTuple):
     """One line that a console printed."""
 
     #: The simulated time when the transcript found the line whole, in the
-    #: unit `ns` and `us` return.
+    #: unit `ns` and `us` return. A far side's line has its own process's
+    #: time, on a clock of its own.
     time: int
     #: Whose console it was, by the name the transcript was given for it.
     who: str
     #: What it said, without the end of the line.
     text: str
+
+
+class FarConsoles(Protocol):
+    """What a transcript hears another process's consoles through."""
+
+    def hear(self) -> list[Line]:
+        """The lines printed since last asked."""
+        ...
 
 
 class Transcript:
@@ -35,14 +44,23 @@ class Transcript:
     says which came first. With a CPU behind each console that is
     anything said within a quantum, the time one CPU may run ahead of
     another.
+
+    🧵 It hears the consoles of `far_sides` too, boards in processes of
+    their own (`sp.FarSide`). ⚠️ Their lines are in the order they were
+    heard here, and each has its own process's time: the processes run
+    free, and their clocks do not agree.
     """
 
     def __init__(
-        self, platform: Platform, consoles: Mapping[str, PlacedUart]
+        self,
+        platform: Platform,
+        consoles: Mapping[str, PlacedUart],
+        far_sides: Iterable[FarConsoles] = (),
     ) -> None:
         self.lines: list[Line] = []
         self._platform = platform
         self._consoles = consoles
+        self._far_sides = tuple(far_sides)
         # How much of each console's output has been noted.
         self._heard = dict.fromkeys(consoles, 0)
 
@@ -57,6 +75,8 @@ class Transcript:
                 for text in output[self._heard[who] : whole].splitlines()
             ]
             self._heard[who] = whole
+        for far_side in self._far_sides:
+            self.lines += far_side.hear()
 
     def run_until(
         self, condition: Callable[[], bool], timeout: int | None = None

@@ -67,6 +67,7 @@ from socpuppet.components import (
     Memory,
     NvmeFrontend,
     PcieEndpoint,
+    ProcessBridgeEnd,
     Router,
     Script,
     ScriptedBusMaster,
@@ -309,6 +310,65 @@ def add_ssd(
     does, so a host cannot tell the two apart by looking. It is device
     `device` on the root complex's bus, on that device's link.
     """
+    ssd = _add_ssd_behind_an_endpoint(
+        platform,
+        blocks=blocks,
+        group=group,
+        firmware=firmware,
+        gdb_port=gdb_port,
+        boot=boot,
+    )
+    assert ssd.endpoint is not None
+    connect_the_link(platform, root_complex, ssd.endpoint, device=device)
+    return ssd
+
+
+def add_ssd_across_a_process_bridge(
+    platform: Platform,
+    socket: int,
+    *,
+    blocks: int,
+    group: Group | None = None,
+    firmware: Script | None = None,
+    gdb_port: int = 0,
+    boot: Boot | None = None,
+) -> tuple[Ssd, Placed]:
+    """🧵 Describe an SSD whose host is in another process.
+
+    It is `add_ssd` with a process bridge in the PCIe link's place: the
+    host is at the far end (`socpuppet.boards.drive`'s
+    `add_drive_across_a_process_bridge`). `socket` is this end's half of
+    the two processes' socket: what a `sp.FarSide`'s build function is
+    given. Returns the SSD and this process's end of the bridge, which is
+    at the top of the platform.
+    """
+    ssd = _add_ssd_behind_an_endpoint(
+        platform,
+        blocks=blocks,
+        group=group,
+        firmware=firmware,
+        gdb_port=gdb_port,
+        boot=boot,
+    )
+    assert ssd.endpoint is not None
+    bridge = platform.add(
+        "bridge", ProcessBridgeEnd(socket=socket, extensions="pcie")
+    )
+    platform.connect(bridge.initiator, ssd.endpoint.from_host)
+    platform.connect(ssd.endpoint.to_host, bridge.target)
+    return ssd, bridge
+
+
+def _add_ssd_behind_an_endpoint(
+    platform: Platform,
+    *,
+    blocks: int,
+    group: Group | None,
+    firmware: Script | None,
+    gdb_port: int,
+    boot: Boot | None,
+) -> Ssd:
+    """`add_ssd_function` with a PCIe endpoint around it, on no link yet."""
     ssd = add_ssd_function(
         platform,
         blocks=blocks,
@@ -328,7 +388,6 @@ def add_ssd(
             vectors=VECTORS,
         ),
     )
-    connect_the_link(platform, root_complex, endpoint, device=device)
     _connect_the_function(platform, ssd, endpoint)
     return ssd._replace(endpoint=endpoint)
 
