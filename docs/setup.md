@@ -23,6 +23,7 @@ This page takes a fresh machine to one that builds socpuppet, passes every test,
                        over it
   tools/build_vfio_user.py ▶ libvfio-user, if you want a QEMU       (build/vfio-user)
                        guest as the cards' host
+  tools/build_guest.py ▶ that guest: Linux and busybox              (build/guest)
   Docker Desktop  ──▶  the devcontainer's image: the firmware      (Docker's own disk)
                        on an Intel Mac, and QBox for Linux, if wanted
 ```
@@ -62,10 +63,10 @@ sudo apt-get install -y \
   ocl-icd-opencl-dev pkg-config python3-dev python3-pip python3-venv
 ```
 
-For a QEMU guest as the accelerator cards' host (step 8), add libvfio-user's build packages and the QEMU of this machine's own architecture (`qemu-system-arm` on an Arm machine):
+For a QEMU guest as the accelerator cards' host (step 8), add libvfio-user's build packages, what the guest's kernel is built with, and the QEMU of this machine's own architecture (`qemu-system-arm` on an Arm machine):
 
 ```sh
-sudo apt-get install -y libjson-c-dev meson ninja-build pkg-config qemu-system-x86
+sudo apt-get install -y libjson-c-dev meson ninja-build pkg-config qemu-system-x86 libelf-dev libssl-dev
 ```
 
 ### macOS
@@ -263,8 +264,11 @@ libvfio-user is BSD-3-Clause. It is built from source, as a static library, with
 uv run tools/build_vfio_user.py       # libvfio-user at its pin, into build/vfio-user/install
 uv run cmake --preset vfio-user       # socpuppet with libvfio-user, in build/vfio-user-dev
 uv run cmake --build --preset vfio-user
+uv run tools/build_guest.py           # the guest QEMU boots, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
+
+🚧 The guest is Linux, at the firmware's pin, and Alpine's busybox, built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far.
 
 ✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
 

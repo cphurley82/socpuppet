@@ -33,6 +33,8 @@ time.sleep(float(os.environ.get("SLOW", "0")))
 if os.environ.get("FAIL_ON", "@") in command.split():
     print("spam: no eggs", file=sys.stderr)
     sys.exit(1)
+if "qemu-system" in command and "--version" in sys.argv:
+    print(os.environ.get("QEMU_SAYS", "QEMU emulator version 10.2.1"))
 """
 
 
@@ -65,6 +67,7 @@ PROGRAMS = (
     *(name for name, _ in DOCTOR_MODULE.PCIEM_GUEST.PROGRAMS),
     *("ssh", "scp"),
     *(name for name, _ in DOCTOR_MODULE.BUILD_VFIO_USER.PROGRAMS),
+    *(name for name, _ in DOCTOR_MODULE.BUILD_GUEST.PROGRAMS),
     DOCTOR_MODULE.QEMU_SYSTEM[0],
 )
 
@@ -558,6 +561,15 @@ def test_without_json_c_the_vfio_user_area_warns_without_failing_and_names_its_p
     assert f"{APT} libjson-c-dev" in result.stdout
 
 
+def test_without_libelf_the_vfio_user_area_names_the_package_the_guests_kernel_needs(
+    doctor,
+):
+    result = doctor("vfio-user", FAIL_ON="libelf")
+
+    assert problems(result.stdout)[VFIO_USER] == "pkg-config cannot find libelf"
+    assert f"{APT} libelf-dev" in result.stdout
+
+
 def test_without_meson_the_vfio_user_area_names_its_package(doctor):
     doctor.without("meson")
 
@@ -577,6 +589,18 @@ def test_without_qemu_for_this_machine_the_vfio_user_area_names_its_package(
 
     assert problems(result.stdout)[VFIO_USER] == f"{program} is not installed"
     assert f"{APT} {package}" in result.stdout
+
+
+def test_with_a_qemu_older_than_vfio_user_pci_the_vfio_user_area_says_which_it_needs(
+    doctor,
+):
+    program, _ = DOCTOR_MODULE.QEMU_SYSTEM
+
+    result = doctor("vfio-user", QEMU_SAYS="QEMU emulator version 8.2.2")
+
+    assert problems(result.stdout)[VFIO_USER] == (
+        f"{program} is 8.2, and vfio-user-pci came in QEMU 10.1"
+    )
 
 
 def test_on_a_machine_that_is_not_linux_the_vfio_user_area_says_so_and_nothing_else(

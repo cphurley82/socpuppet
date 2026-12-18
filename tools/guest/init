@@ -1,0 +1,36 @@
+#!/bin/sh
+# 🐧 The first program Linux runs in the QEMU guest that is the
+# accelerator cards' host (tools/build_guest.py). It says what it finds on
+# its PCI bus, a line for each function, and for each card writes a
+# register and reads it back, which crosses to the simulation and back
+# (docs/models/vfio-user-host.md), then powers the guest off. Its tools are
+# busybox's.
+
+/bin/busybox mkdir -p /proc /sys /dev /sbin /usr/bin /usr/sbin
+/bin/busybox --install -s
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+echo "guest: up"
+for function in /sys/bus/pci/devices/*; do
+	echo "guest: pci ${function##*/} $(cat "$function/vendor")" \
+		"$(cat "$function/device") $(cat "$function/class")"
+done
+
+# A card is vendor 0x5350's device 0xacc0. Its first BAR holds its
+# registers (regs/accelerator_rings.rdl): REQUEST_BASE_LOW, at 0x8, is
+# one the host writes and the card keeps. `register` is
+# tools/guest/register.c.
+for function in /sys/bus/pci/devices/*; do
+	[ "$(cat "$function/vendor")" = 0x5350 ] || continue
+	[ "$(cat "$function/device")" = 0xacc0 ] || continue
+	echo 1 >"$function/enable"
+	wrote=0x5350acc0
+	register "${function##*/}" 0x8 "$wrote"
+	echo "guest: card ${function##*/} wrote $wrote" \
+		"kept $(register "${function##*/}" 0x8)"
+done
+
+echo "guest: done"
+poweroff -f

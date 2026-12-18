@@ -1,0 +1,231 @@
+"""tools/build_guest.py, which builds the QEMU guest the cards' host runs.
+
+The tool runs in this process, with what it would fetch and run stood in
+for: its downloads come from files the test made, and each command it runs
+is noted and played by a stand-in that makes what the real one would. So
+the tests say what it asks for without fetching or building Linux.
+"""
+
+import hashlib
+import importlib.util
+import io
+import shutil
+import sys
+import tarfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "tools" / "build_guest.py"
+
+
+def _tool():
+    if str(SCRIPT.parent) not in sys.path:  # for its sibling, tools/needs.py
+        sys.path.insert(0, str(SCRIPT.parent))
+    spec = importlib.util.spec_from_file_location("build_guest", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+#: The kernel's options the tool asks for (tools/guest/linux.config).
+WANTED = [
+    line
+    for line in (REPO / "tools" / "guest" / "linux.config")
+    .read_text()
+    .splitlines()
+    if line.startswith("CONFIG_")
+]
+
+
+def tarball(files: dict[str, bytes], compression: str) -> bytes:
+    """A tarball of `files`, by name, compressed by `compression`."""
+    made = io.BytesIO()
+    with tarfile.open(fileobj=made, mode=f"w:{compression}") as archive:
+        for name, data in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            entry.mode = 0o755
+            archive.addfile(entry, io.BytesIO(data))
+    return made.getvalue()
+
+
+@dataclass
+class Machine:
+    """What the tool fetches from and runs on, stood in for."""
+
+    tool: object
+    root: Path
+    #: What each URL serves.
+    served: dict[str, bytes] = field(default_factory=dict)
+    #: The URLs fetched, and the commands run, in order.
+    fetched: list[str] = field(default_factory=list)
+    ran: list[tuple[str, ...]] = field(default_factory=list)
+    #: The kernel's options its configuration leaves out, whatever is asked.
+    refused: frozenset[str] = frozenset()
+
+    def download(self, url: str, to: Path) -> None:
+        self.fetched.append(url)
+        to.write_bytes(self.served[url])
+
+    def command(self, *argv: str) -> None:
+        """Note a command, and make what it would."""
+        self.ran.append(argv)
+        out = next(
+            (Path(arg[2:]) for arg in argv if arg.startswith("O=")), None
+        )
+        if "x86_64_defconfig" in argv:
+            (out / ".config").write_text("CONFIG_64BIT=y\n")
+        elif Path(argv[0]).name == "merge_config.sh":
+            out = Path(argv[argv.index("-O") + 1])
+            fragment = Path(argv[-1]).read_text().splitlines()
+            with (out / ".config").open("a") as config:
+                for line in fragment:
+                    if line.startswith("CONFIG_") and not any(
+                        line.startswith(f"{option}=") for option in self.refused
+                    ):
+                        config.write(line + "\n")
+        elif "bzImage" in argv:
+            (out / "arch/x86/boot").mkdir(parents=True, exist_ok=True)
+            (out / "arch/x86/boot/bzImage").write_bytes(b"kernel")
+            (out / "usr").mkdir(exist_ok=True)
+            (out / "usr/gen_init_cpio").write_text("")
+        elif argv[0] == "cc":
+            Path(argv[argv.index("-o") + 1]).write_text("register")
+        elif Path(argv[0]).name == "gen_init_cpio":
+            Path(argv[argv.index("-o") + 1]).write_text(
+                Path(argv[-1]).read_text()
+            )
+
+    def run(self):
+        """Build; returns what stopped it, if anything did."""
+        try:
+            self.tool.build(self.root)
+        except self.tool.Failed as failure:
+            return failure
+        return None
+
+    def commands_of(self, program: str) -> list[tuple[str, ...]]:
+        return [argv for argv in self.ran if Path(argv[0]).name == program]
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """An x86_64 Linux machine with what the tool needs, and pins of files
+    the test made: a kernel's tarball and Alpine's busybox."""
+    tool = _tool()
+    stand_ins = Machine(tool=tool, root=tmp_path / "guest")
+    kernel = tarball(
+        {
+            "linux-6.0.1/Makefile": b"",
+            "linux-6.0.1/scripts/kconfig/merge_config.sh": b"",
+        },
+        "xz",
+    )
+    busybox = tarball({"bin/busybox.static": b"busybox"}, "gz")
+    monkeypatch.setattr(
+        tool,
+        "LINUX",
+        {"version": "6.0.1", "sha256": hashlib.sha256(kernel).hexdigest()},
+    )
+    monkeypatch.setattr(
+        tool,
+        "BUSYBOX",
+        {"version": "1.0-r0", "sha256": hashlib.sha256(busybox).hexdigest()},
+    )
+    stand_ins.served = {
+        tool.kernel_url("6.0.1"): kernel,
+        tool.busybox_url("1.0-r0"): busybox,
+    }
+    monkeypatch.setattr(tool, "download", stand_ins.download)
+    monkeypatch.setattr(tool, "command", stand_ins.command)
+    monkeypatch.setattr(tool, "machine", lambda: "x86_64")
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tool, "pkg_config_finds", lambda library: True)
+    return stand_ins
+
+
+def test_it_puts_the_kernel_it_built_under_the_root(machine):
+    assert machine.run() is None
+
+    assert (machine.root / "bzImage").read_bytes() == b"kernel"
+
+
+def test_its_linux_is_the_one_the_firmware_pins():
+    pins = tomllib.loads((REPO / "firmware" / "versions.toml").read_text())
+
+    assert pins["linux"] == _tool().LINUX
+
+
+def test_its_initramfs_has_alpines_busybox_and_the_guests_init(machine):
+    assert machine.run() is None
+
+    listed = (machine.root / "initramfs.cpio").read_text()
+    assert "/bin/busybox " in listed
+    assert f"/init {REPO / 'tools' / 'guest' / 'init'} " in listed
+
+
+def test_its_initramfs_has_the_register_tool_built_static(machine):
+    assert machine.run() is None
+
+    (compiled,) = machine.commands_of("cc")
+    assert "-static" in compiled
+    assert str(REPO / "tools" / "guest" / "register.c") in compiled
+    built = compiled[compiled.index("-o") + 1]
+    listed = (machine.root / "initramfs.cpio").read_text()
+    assert f"/bin/register {built} " in listed
+
+
+def test_a_second_run_fetches_nothing(machine):
+    machine.run()
+    fetched = len(machine.fetched)
+
+    assert machine.run() is None
+    assert len(machine.fetched) == fetched
+
+
+def test_a_download_that_is_not_what_was_pinned_is_refused(
+    machine, monkeypatch
+):
+    monkeypatch.setitem(machine.tool.LINUX, "sha256", "0" * 64)
+
+    failure = machine.run()
+
+    assert "0" * 64 in str(failure)
+    assert not (machine.root / "linux-6.0.1").exists()
+
+
+def test_a_kernel_that_leaves_out_an_option_asked_for_is_refused(machine):
+    option = WANTED[0].partition("=")[0]
+    machine.refused = frozenset({option})
+
+    failure = machine.run()
+
+    assert option in str(failure)
+    assert not (machine.root / "bzImage").exists()
+
+
+def test_on_a_machine_that_is_not_x86_64_it_stops_saying_which_it_builds(
+    machine, monkeypatch
+):
+    monkeypatch.setattr(machine.tool, "machine", lambda: "aarch64")
+
+    failure = machine.run()
+
+    assert "x86_64" in str(failure)
+    assert "aarch64" in str(failure)
+    assert not machine.fetched
+
+
+def test_without_flex_it_stops_and_names_the_package(machine, monkeypatch):
+    monkeypatch.setattr(
+        shutil, "which", lambda name: None if name == "flex" else name
+    )
+
+    failure = machine.run()
+
+    assert "sudo apt install flex" in str(failure)
+    assert not machine.fetched

@@ -279,6 +279,7 @@ BUILD_SILKIT = load("tools/build_silkit.py")
 FIRMWARE_BUILD = load("firmware/build.py")
 PCIEM_GUEST = load("tools/pciem_guest.py")
 BUILD_VFIO_USER = load("tools/build_vfio_user.py")
+BUILD_GUEST = load("tools/build_guest.py")
 
 
 def needs_of(part: str, host: str) -> tuple[Need, ...]:
@@ -508,12 +509,41 @@ QEMU_SYSTEMS = {
     "aarch64": ("qemu-system-aarch64", "qemu-system-arm"),
 }
 QEMU_SYSTEM = QEMU_SYSTEMS.get(platform.machine(), QEMU_SYSTEMS["x86_64"])
+#: The first QEMU whose `vfio-user-pci` is a vfio-user client.
+OLDEST_QEMU = (10, 1)
+
+
+def qemu_too_old(name: str) -> Callable[[], str | None]:
+    """What is wrong with QEMU's version, if anything.
+
+    A QEMU that is not installed is a need of its own.
+    """
+
+    def problem() -> str | None:
+        if not shutil.which(name):
+            return None
+        said = subprocess.run(
+            [name, "--version"], capture_output=True, text=True
+        ).stdout
+        found = re.search(r"version (\d+)\.(\d+)", said)
+        if found is None:
+            return f"{name} does not say its version"
+        version = (int(found[1]), int(found[2]))
+        if version >= OLDEST_QEMU:
+            return None
+        return (
+            f"{name} is {version[0]}.{version[1]}, and vfio-user-pci came in "
+            f"QEMU {OLDEST_QEMU[0]}.{OLDEST_QEMU[1]}"
+        )
+
+    return problem
 
 
 # 🐧 What a QEMU guest of this machine's own, as the host of the puppet's
 # cards, needs: libvfio-user's build (tools/build_vfio_user.py), which
-# serves each card to QEMU over a socket, and QEMU itself. Linux's alone,
-# so each need is Linux's, as the real host's are.
+# serves each card to QEMU over a socket, the guest's build
+# (tools/build_guest.py), and QEMU itself. Linux's alone, so each need is
+# Linux's, as the real host's are.
 VFIO_USER = (
     Need(
         "Linux",
@@ -522,16 +552,25 @@ VFIO_USER = (
     ),
     *(
         Need(name, on_linux(installed(name)), Fix(apt, APT))
-        for name, apt in BUILD_VFIO_USER.PROGRAMS
+        for name, apt in dict(
+            BUILD_VFIO_USER.PROGRAMS + BUILD_GUEST.PROGRAMS
+        ).items()
     ),
     *(
         Need(name, on_linux(pkg_config_lacks(name)), Fix(apt, APT))
-        for name, apt in BUILD_VFIO_USER.LIBRARIES
+        for name, apt in BUILD_VFIO_USER.LIBRARIES + BUILD_GUEST.LIBRARIES
     ),
     Need(
         QEMU_SYSTEM[0],
         on_linux(installed(QEMU_SYSTEM[0])),
         Fix(QEMU_SYSTEM[1], APT),
+    ),
+    Need(
+        f"QEMU {OLDEST_QEMU[0]}.{OLDEST_QEMU[1]}",
+        on_linux(qemu_too_old(QEMU_SYSTEM[0])),
+        Fix(
+            "a newer QEMU: Ubuntu 26.04's, or one built from QEMU's own source"
+        ),
     ),
 )
 
