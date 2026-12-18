@@ -60,6 +60,13 @@ ECAM_BASE = host_board.IO_BASE + host_board.ECAM_OFFSET
 ECAM_SIZE = host_board.ECAM_SIZE
 PCIE_WINDOW_BASE = host_board.IO_BASE + host_board.PCIE_WINDOW_OFFSET
 PCIE_WINDOW_SIZE = host_board.PCIE_WINDOW_SIZE
+#: With root ports, the two windows are where the host board has them with
+#: root ports: the memory window starts where it always does and is a MiB
+#: for each port, and the configuration window, after it, has room for
+#: eight buses.
+ROOT_PORTS_ECAM_BASE = host_board.IO_BASE + host_board.ROOT_PORTS_ECAM_OFFSET
+ROOT_PORTS_ECAM_SIZE = host_board.ROOT_PORTS_ECAM_SIZE
+ROOT_PORTS_WINDOW_SIZE = host_board.ROOT_PORTS_WINDOW_SIZE
 
 
 class ScriptedHost(NamedTuple):
@@ -81,6 +88,7 @@ def add_scripted_host(
     *,
     group: Group | None = None,
     trace: bool = False,
+    root_ports: bool = False,
 ) -> ScriptedHost:
     """Describe a scripted host with a PCIe link and nothing on it yet.
 
@@ -89,19 +97,30 @@ def add_scripted_host(
     none. With `trace`, everything the drive sends up to the host is
     recorded in `platform.trace`: its DMA, and its interrupts, which are
     messages.
+
+    With `root_ports=True`, the device is beneath a PCIe root port, as on
+    a server, and the root complex's windows are where the host board has
+    them with root ports: its configuration window at
+    `ROOT_PORTS_ECAM_BASE`, and its memory window from `PCIE_WINDOW_BASE`,
+    `ROOT_PORTS_WINDOW_SIZE` long.
     """
     place = platform if group is None else group
     cpu = place.add("cpu", ScriptedBusMaster(script=script))
     bus = place.add("bus", Router())
     ram = place.add("ram", Memory(size=RAM_SIZE))
     msi = place.add("msi", MsiReceiver())
-    root_complex = place.add("rc", PcieRootComplex())
+    root_complex = place.add("rc", PcieRootComplex(root_ports=root_ports))
 
     platform.connect(cpu.socket, bus.target)
     bus.map(ram.socket, base=RAM_BASE)
     bus.map(msi.socket, base=MSI_BASE)
-    bus.map(root_complex.ecam, base=ECAM_BASE, size=ECAM_SIZE)
-    bus.map(root_complex.mmio, base=PCIE_WINDOW_BASE, size=PCIE_WINDOW_SIZE)
+    ecam_base, ecam_size, window_size = (
+        (ROOT_PORTS_ECAM_BASE, ROOT_PORTS_ECAM_SIZE, ROOT_PORTS_WINDOW_SIZE)
+        if root_ports
+        else (ECAM_BASE, ECAM_SIZE, PCIE_WINDOW_SIZE)
+    )
+    bus.map(root_complex.ecam, base=ecam_base, size=ecam_size)
+    bus.map(root_complex.mmio, base=PCIE_WINDOW_BASE, size=window_size)
     platform.connect(msi.irq, cpu.irq)
     # What the drive sends up (DMA, and interrupts as messages) comes onto
     # the host's bus.
