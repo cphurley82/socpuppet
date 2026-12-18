@@ -309,7 +309,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [PCIe host (this machine's, through pciem)](models/pciem-host.md), 🐧 this machine's own Linux as a drive's host, in a build with pciem, a Linux kernel module that lets a program be a PCIe device
 - [PCIe root complex](models/pcie-root-complex.md)
 - [PCIe root port](models/pcie-root-port.md)
-- 🚧 [Process bridge](models/process-bridge.md), a connection whose two ends are in two processes, each with a kernel of its own
+- [Process bridge](models/process-bridge.md), a connection whose two ends are in two processes, each with a kernel of its own
 - [Real-time clock](models/rtc.md)
 - [ROM](models/rom.md)
 - [Router](models/router.md)

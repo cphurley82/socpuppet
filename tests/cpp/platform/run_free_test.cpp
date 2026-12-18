@@ -82,7 +82,7 @@ struct ABusyHartAndABridge {
                   {"out1.size", 4}});
     platform.Add("ram", "memory", {{"size", 0x1000}});
     platform.Add("doorbell", "doorbell");
-    platform.Add("end", "process_bridge_end");
+    platform.Add("end", "process_bridge_end_on_a_test_pipe");
     platform.Add("answered", "recording_target");
     platform.Bind("cpu.socket", "bus.target");
     platform.Bind("bus.out0", "ram.socket");
@@ -100,7 +100,7 @@ struct ABusyHartAndABridge {
       return socpuppet::Instance{.module = std::move(module),
                                  .ports = std::move(ports)};
     });
-    registry.Add("process_bridge_end",
+    registry.Add("process_bridge_end_on_a_test_pipe",
                  [this](const char* name, socpuppet::Parameters&) {
                    auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
                        name, *near_end, bridges);

@@ -227,22 +227,23 @@ void RunTheScene(const std::vector<Script>& scripts) {
   socpuppet::ProcessBridges process_bridges;
   std::vector<std::unique_ptr<socpuppet::ProcessBridgePipe>> pipes;
   socpuppet::Registry registry = socpuppet::BuiltinComponents();
-  registry.Add("process_bridge_end", [&](const char* name,
-                                         socpuppet::Parameters& parameters) {
-    auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
-        name, *pipes.at(parameters.Required("pipe")), process_bridges,
-        SceneExtensions(), /*wires=*/1);
-    std::vector<socpuppet::Port> ports{
-        socpuppet::TargetPort("target", module->target, /*required=*/false),
-        socpuppet::InitiatorPort("initiator", module->initiator,
-                                 /*required=*/false),
-        socpuppet::WireSinkPort("wire_in0", module->wire_in[0]),
-        socpuppet::WireSourcePort("wire_out0", module->wire_out[0],
-                                  /*required=*/false),
-    };
-    return socpuppet::Instance{.module = std::move(module),
-                               .ports = std::move(ports)};
-  });
+  registry.Add(
+      "process_bridge_end_on_a_test_pipe",
+      [&](const char* name, socpuppet::Parameters& parameters) {
+        auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+            name, *pipes.at(parameters.Required("pipe")), process_bridges,
+            SceneExtensions(), /*wires=*/1);
+        std::vector<socpuppet::Port> ports{
+            socpuppet::TargetPort("target", module->target, /*required=*/false),
+            socpuppet::InitiatorPort("initiator", module->initiator,
+                                     /*required=*/false),
+            socpuppet::WireSinkPort("wire_in0", module->wire_in[0]),
+            socpuppet::WireSourcePort("wire_out0", module->wire_out[0],
+                                      /*required=*/false),
+        };
+        return socpuppet::Instance{.module = std::move(module),
+                                   .ports = std::move(ports)};
+      });
   registry.Add("wire_setter", [](const char* name, socpuppet::Parameters&) {
     auto module = std::make_unique<WireSetter>(name);
     std::vector<socpuppet::Port> ports{
@@ -294,7 +295,8 @@ void RunTheScene(const std::vector<Script>& scripts) {
       const std::size_t far = bridge.one == i ? bridge.other : bridge.one;
       const std::string end = side + ".to_" + sides[far];
       pipes.push_back(rig.EndAt(side, sides[far]));
-      platform.Add(end, "process_bridge_end", {{"pipe", pipes.size() - 1}});
+      platform.Add(end, "process_bridge_end_on_a_test_pipe",
+                   {{"pipe", pipes.size() - 1}});
       inputs.push_back(end + ".initiator");
       if (far == (i + 1) % sides.size()) towards_the_next = end;
       if (far == (i + sides.size() - 1) % sides.size()) {

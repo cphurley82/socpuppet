@@ -1,6 +1,6 @@
 # Process bridge
 
-🚧 No Python class yet · C++ `socpuppet::ProcessBridgeEnd` · no registry name yet
+🧵 `sp.ProcessBridgeEnd` · C++ `socpuppet::ProcessBridgeEnd` · registry name `process_bridge_end`
 
 ## What it is for
 
@@ -27,6 +27,10 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 - **A far end that goes away** mid-run, its process ended or its pipe closed before it said goodbye or with a crossing to it still to come (its goodbye promises it will ask nothing more, not that it will answer nothing more), is noticed by the next look at its pipe: a crossing waiting for it fails with `TLM_GENERIC_ERROR_RESPONSE`, nothing more is sent to it, and the run ends with a `std::runtime_error` that names the bridge's end (`` The far end of the process bridge `a.to_b` went away mid-run… ``). A closed socket is always readable, so it is no longer waited on: nothing spins on it. 💡 On macOS, where a far process has no signal of its parent's death, this is also what ends a stray copy: its first look at its pipe finds the parent gone.
 
 ⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
+
+## From Python
+
+🧵 Each process builds its own platform with a `sp.ProcessBridgeEnd` in it, given a connected local socket (`socket.socketpair()`, one end passed to the far process, as `subprocess.Popen(..., pass_fds=...)` does), and runs it with `Platform.run_free(until=...)`. `extensions="pcie"` carries a PCIe link's extensions, and `wires=` gives it wires each way, the same at both ends. In C++ the registry's ends wait in `ProcessBridgesOfThisProcess()`: a process has one kernel, so one set of bridges.
 
 ## What a transaction carries across
 
@@ -69,7 +73,7 @@ The far end is another process, built from the same socpuppet, and is trusted to
 - **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
 - **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
-- **Python**, the registry and placement: nothing builds a bridge by name yet, and nothing starts a process for an SoC.
+- **A board in two processes**: a `ProcessBridgeEnd` is placed and its platform run free (`Platform.run_free()`) by hand, given a socket whose other end the far process holds; nothing yet makes a board's connection a bridge, starts a process for an SoC, or gathers both consoles in one transcript. Nor is there placement by a budget of cores.
 
 ## The contract
 

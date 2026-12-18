@@ -63,6 +63,7 @@ from socpuppet.components.peripherals import (
     SystemController,
     Watchdog,
 )
+from socpuppet.components.process_bridge import ProcessBridgeEnd
 from socpuppet.components.storage import (
     BehavioralNvme,
     DmaEngine,
@@ -112,6 +113,7 @@ __all__ = [
     "PciemHost",
     "Plic",
     "PortSpec",
+    "ProcessBridgeEnd",
     "QboxCpu",
     "RiscvCpu",
     "Rom",

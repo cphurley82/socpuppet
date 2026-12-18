@@ -6,6 +6,7 @@ why they look inside socpuppet._core.
 """
 
 import datetime
+import socket
 
 import pytest
 
@@ -28,6 +29,17 @@ def component_classes():
         if "implementation" in vars(each):
             found.add(each)
     return found
+
+
+def process_bridge_end_with_two_wires():
+    """An end given a real socket, as it must be, which it takes and closes.
+
+    The far half is dropped: the catalogue's tests only make the end, never
+    run it. A selection that never makes it leaves the socket open until
+    the session ends, which is harmless.
+    """
+    near, _far = socket.socketpair()
+    return sp.ProcessBridgeEnd(socket=near.detach(), wires=2)
 
 
 def router_with_one_output():
@@ -79,6 +91,7 @@ EXAMPLES = [
     ),
     sp.PcieRootComplex(),
     sp.Plic(),
+    process_bridge_end_with_two_wires(),
     sp.QboxCpu(xlen=64, reset_vector=0x8000_0000),
     sp.Rom(size=0x100),
     sp.Rtc(),

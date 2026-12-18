@@ -145,28 +145,28 @@ class AnEndAndAStandInFarEnd {
     });
     AddRecordingTarget(registry, "recording_target", made);
     socpuppet::ProcessBridges bridges;
-    registry.Add(
-        "process_bridge_end", [&](const char* name, socpuppet::Parameters&) {
-          auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
-              name, far_end, bridges, extensions, wires);
-          std::vector<socpuppet::Port> ports{
-              socpuppet::TargetPort("target", module->target),
-              socpuppet::InitiatorPort("initiator", module->initiator),
-          };
-          for (std::size_t wire = 0; wire < wires; ++wire) {
-            const std::string number = std::to_string(wire);
-            ports.push_back(socpuppet::WireSinkPort("wire_in" + number,
-                                                    module->wire_in[wire]));
-            ports.push_back(socpuppet::WireSourcePort("wire_out" + number,
-                                                      module->wire_out[wire],
-                                                      /*required=*/false));
-          }
-          return socpuppet::Instance{.module = std::move(module),
-                                     .ports = std::move(ports)};
-        });
+    registry.Add("process_bridge_end_on_a_test_pipe",
+                 [&](const char* name, socpuppet::Parameters&) {
+                   auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+                       name, far_end, bridges, extensions, wires);
+                   std::vector<socpuppet::Port> ports{
+                       socpuppet::TargetPort("target", module->target),
+                       socpuppet::InitiatorPort("initiator", module->initiator),
+                   };
+                   for (std::size_t wire = 0; wire < wires; ++wire) {
+                     const std::string number = std::to_string(wire);
+                     ports.push_back(socpuppet::WireSinkPort(
+                         "wire_in" + number, module->wire_in[wire]));
+                     ports.push_back(socpuppet::WireSourcePort(
+                         "wire_out" + number, module->wire_out[wire],
+                         /*required=*/false));
+                   }
+                   return socpuppet::Instance{.module = std::move(module),
+                                              .ports = std::move(ports)};
+                 });
     socpuppet::Platform platform{std::move(registry)};
     platform.Add("driver", "bus_driver");
-    platform.Add("end", "process_bridge_end");
+    platform.Add("end", "process_bridge_end_on_a_test_pipe");
     platform.Add("made", "recording_target");
     platform.Bind("driver.socket", "end.target");
     platform.Bind("end.initiator", "made.socket");

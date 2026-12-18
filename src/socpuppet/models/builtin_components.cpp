@@ -12,6 +12,7 @@
 
 #include <scc/router.h>
 
+#include "socpuppet/core/socket_pipe.h"
 #include "socpuppet/core/time.h"
 #include "socpuppet/models/aplic.h"
 #include "socpuppet/models/behavioral_nvme.h"
@@ -31,7 +32,9 @@
 #include "socpuppet/models/nvme_frontend.h"
 #include "socpuppet/models/pass_through_link.h"
 #include "socpuppet/models/pcie_endpoint.h"
+#include "socpuppet/models/pcie_link_extensions.h"
 #include "socpuppet/models/pcie_root_complex.h"
+#include "socpuppet/models/process_bridge_end.h"
 #if SOCPUPPET_HAS_PCIEM
 #include "socpuppet/core/pciem_device.h"
 #include "socpuppet/models/pciem_host.h"
@@ -108,6 +111,11 @@ constexpr Within kInterruptIdentities{.least = 63, .most = 2047};
 // carrying no bytes in a nanosecond would never carry anything. A time of
 // zero means something, so no latency or training time has a range.
 constexpr Within kAtLeastOne{.least = 1};
+
+// How many wires a process bridge's end may have each way. Nothing in a
+// wire's message sets it (its number is 64 bits): it is a sane bound, as
+// the other counts have.
+constexpr Within kProcessBridgeWires{.most = 64};
 
 // A MAC address, as a 48-bit number with its first byte highest.
 constexpr Within kMacAddresses{.most = (std::uint64_t{1} << 48U) - 1};
@@ -406,6 +414,34 @@ Registry BuiltinComponents() {
     AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
+  // 🧵 One end of a process bridge: its pipe is the connected local socket
+  // numbered `socket`, which it takes and closes; `pcie_extensions` is 1 if
+  // it carries a PCIe link's extensions; `wires` is how many wires it has
+  // each way. Its ends wait in ProcessBridgesOfThisProcess().
+  registry.Add(
+      "process_bridge_end", [](const char* name, Parameters& parameters) {
+        const auto socket = static_cast<int>(parameters.Required(
+            "socket", {.most = std::numeric_limits<int>::max()}));
+        const bool pcie =
+            parameters.Optional("pcie_extensions", 0, {.most = 1}) == 1;
+        const std::uint64_t wires =
+            parameters.Optional("wires", 0, kProcessBridgeWires);
+        auto module = std::make_unique<ProcessBridgeEnd>(
+            name, std::make_unique<SocketPipe>(socket),
+            ProcessBridgesOfThisProcess(),
+            pcie ? PcieLinkExtensions() : ProcessBridgeExtensions{}, wires);
+        std::vector<Port> ports{
+            TargetPort("target", module->target, /*required=*/false),
+            InitiatorPort("initiator", module->initiator, /*required=*/false),
+        };
+        AddNumberedPorts(ports, "wire_in", 0, module->wire_in, WireSinkPort);
+        AddNumberedPorts(ports, "wire_out", 0, module->wire_out,
+                         [](std::string port, sc_core::sc_out<bool>& line) {
+                           return WireSourcePort(std::move(port), line,
+                                                 /*required=*/false);
+                         });
+        return Instance{.module = std::move(module), .ports = std::move(ports)};
+      });
   registry.Add("pcie_root_complex", [](const char* name,
                                        Parameters& parameters) {
     // With "root_ports" not 0, each device is beneath a root port of its

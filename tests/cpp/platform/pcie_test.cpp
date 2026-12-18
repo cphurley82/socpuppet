@@ -141,8 +141,10 @@ struct HostWithAnEndpoint {
       platform.Bind("host.rc.to_device", "device.endpoint.from_host");
       platform.Bind("device.endpoint.to_host", "host.rc.from_device");
     } else {
-      platform.Add("host.bridge", "process_bridge_end", {{"pipe", 0}});
-      platform.Add("device.bridge", "process_bridge_end", {{"pipe", 1}});
+      platform.Add("host.bridge", "process_bridge_end_on_a_test_pipe",
+                   {{"pipe", 0}});
+      platform.Add("device.bridge", "process_bridge_end_on_a_test_pipe",
+                   {{"pipe", 1}});
       platform.Bind("host.rc.to_device", "host.bridge.target");
       platform.Bind("host.bridge.initiator", "host.rc.from_device");
       platform.Bind("device.endpoint.to_host", "device.bridge.target");
@@ -159,16 +161,17 @@ struct HostWithAnEndpoint {
                              const InProcessPipes& pipes,
                              ProcessBridges& bridges) {
     Registry registry = BuiltinComponents();
-    registry.Add("process_bridge_end", [&pipes, &bridges](
-                                           const char* name,
-                                           Parameters& parameters) {
-      auto end = std::make_unique<ProcessBridgeEnd>(
-          name, parameters.Required("pipe") == 0 ? *pipes.first : *pipes.second,
-          bridges, PcieLinkExtensions());
-      std::vector<Port> ports{TargetPort("target", end->target),
-                              InitiatorPort("initiator", end->initiator)};
-      return Instance{.module = std::move(end), .ports = std::move(ports)};
-    });
+    registry.Add(
+        "process_bridge_end_on_a_test_pipe",
+        [&pipes, &bridges](const char* name, Parameters& parameters) {
+          auto end = std::make_unique<ProcessBridgeEnd>(
+              name,
+              parameters.Required("pipe") == 0 ? *pipes.first : *pipes.second,
+              bridges, PcieLinkExtensions());
+          std::vector<Port> ports{TargetPort("target", end->target),
+                                  InitiatorPort("initiator", end->initiator)};
+          return Instance{.module = std::move(end), .ports = std::move(ports)};
+        });
     AddBusDriver(registry, "host_driver", [host = actors.host](BusDriver& bus) {
       PcieHost pci{bus, kEcamBase};
       host(pci);

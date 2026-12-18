@@ -12,6 +12,7 @@
 #include <deque>
 #include <format>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -123,6 +124,16 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       for (sc_core::sc_in<bool>& wire : wire_in) sensitive << wire;
       dont_initialize();
     }
+  }
+
+  // The same, owning `pipe`.
+  ProcessBridgeEnd(const sc_core::sc_module_name& name,
+                   std::unique_ptr<ProcessBridgePipe> pipe,
+                   ProcessBridges& bridges,
+                   ProcessBridgeExtensions extensions = {},
+                   std::size_t wires = 0)
+      : ProcessBridgeEnd(name, *pipe, bridges, std::move(extensions), wires) {
+    owned_pipe_ = std::move(pipe);
   }
 
   // Tells the far end that this process will make no more requests.
@@ -461,6 +472,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
   ProcessBridgeExtensions extensions_;
+  // The pipe, if this end owns it.
+  std::unique_ptr<ProcessBridgePipe> owned_pipe_;
   // Each wire's level as last sent to the far end.
   std::vector<bool> sent_levels_;
   // What the far end sent to be done here, its requests and wires, in the
@@ -494,6 +507,14 @@ inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
     if (end->AnswerWhatWasAsked(debuggers_only)) answered = true;
   }
   return answered;
+}
+
+// 🎓 This process's bridges: a process has one SystemC kernel, so one set
+// of bridges for its calls and its run to wait on. What a platform built
+// by name, from Python say, puts its ends in (models/builtin_components.h).
+inline ProcessBridges& ProcessBridgesOfThisProcess() {
+  static ProcessBridges bridges;
+  return bridges;
 }
 
 inline void ProcessBridges::ThrowWhatWentWrong() const {

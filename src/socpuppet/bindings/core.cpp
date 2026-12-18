@@ -30,6 +30,8 @@
 #include "socpuppet/models/i2c_controller.h"
 #include "socpuppet/models/ideal_nand.h"
 #include "socpuppet/models/pciem_host.h"
+#include "socpuppet/models/process_bridge_end.h"
+#include "socpuppet/models/run_free.h"
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
 #include "socpuppet/models/virtio_9p.h"
@@ -426,6 +428,19 @@ PYBIND11_MODULE(_core, m) {
       .def("run",
            [](NativePlatform& self) {
              self.WithoutGil([&] { self.platform.Run(); });
+           })
+      // Runs free until `until()`, then until every far end of this
+      // process's bridges has said goodbye (models/run_free.h).
+      .def("run_free",
+           [](NativePlatform& self, py::object until) {
+             self.WithoutGil([&] {
+               socpuppet::RunFree(self.platform,
+                                  socpuppet::ProcessBridgesOfThisProcess(),
+                                  [&] {
+                                    py::gil_scoped_acquire acquire;
+                                    return until().cast<bool>();
+                                  });
+             });
            })
       .def("set_quantum",
            [](NativePlatform& self, std::uint64_t picoseconds) {

@@ -1,0 +1,60 @@
+"""🧵 One end of a process bridge, for a platform in a process of its own."""
+
+from __future__ import annotations
+
+from typing import Literal, override
+
+from socpuppet.components.base import (
+    Component,
+    PortSpec,
+    initiator,
+    not_a_parameter,
+    target,
+    wire_in,
+    wire_out,
+)
+
+
+class ProcessBridgeEnd(Component):
+    """One end of a process bridge: what joins two SoCs in two processes.
+
+    An access made at `target` is made at the far end's `initiator`, in the
+    other process, at the same address and with the same data, and its
+    response comes back; each of `wire_in0`, `wire_in1` ... is the far
+    end's `wire_out` of the same number. Run a platform with ends in it
+    with `Platform.run_free()`. See docs/models/process-bridge.md.
+
+    `socket` is the number of a connected local stream socket, whose other
+    end the far end holds: the end takes it, and closes it when done.
+    `extensions` names the link whose extensions it carries, and is the same
+    at both ends: `"none"`, or `"pcie"` for a bridge in a PCIe link's place.
+    `wires` is how many wires it has each way.
+    """
+
+    implementation = "process_bridge_end"
+
+    socket: int
+    extensions: Literal["none", "pcie"] = not_a_parameter("none")
+    wires: int = 0
+
+    @property
+    @override
+    def parameters(self) -> dict[str, int]:
+        # The simulator takes numbers, so the link goes as a flag.
+        return {
+            **super().parameters,
+            "pcie_extensions": int(self.extensions == "pcie"),
+        }
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """The two buses, then each wire in, then each wire out."""
+        return (
+            target("target", required=False),
+            initiator("initiator", required=False),
+            *(wire_in(f"wire_in{index}") for index in range(self.wires)),
+            *(
+                wire_out(f"wire_out{index}", required=False)
+                for index in range(self.wires)
+            ),
+        )
