@@ -36,12 +36,14 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
       bridges.SayGoodbye();
       said_goodbye = true;
     }
-    bridges.TakeWhatHasCome();
+    const bool something_came = bridges.TakeWhatHasCome();
     bridges.ThrowWhatWentWrong();
     if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
+    // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
+    // which nothing else will come after: it is looked at before waiting.
     if (platform.HasActivity()) {
       platform.Step();
-    } else {
+    } else if (!something_came) {
       bridges.WaitForWhatComes();
     }
   }

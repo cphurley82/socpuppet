@@ -168,4 +168,59 @@ TEST(WhenAFarProcessAsksWhileTheHartHereComputes,
   EXPECT_LE(scene.answered.front().Time(), scene.rung_at);
 }
 
+// A process bridge end with nothing behind it, whose far process the test
+// plays through the other end of an in-process pipe.
+struct AnIdleSideAndABridge {
+  AnIdleSideAndABridge() : platform{Components()} {
+    platform.Add("end", "process_bridge_end_on_a_test_pipe");
+    platform.Elaborate();
+  }
+
+  socpuppet::Registry Components() {
+    socpuppet::Registry registry = socpuppet::BuiltinComponents();
+    registry.Add("process_bridge_end_on_a_test_pipe",
+                 [this](const char* name, socpuppet::Parameters&) {
+                   auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+                       name, *near_end, bridges);
+                   std::vector<socpuppet::Port> ports{
+                       socpuppet::TargetPort("target", module->target,
+                                             /*required=*/false),
+                       socpuppet::InitiatorPort("initiator", module->initiator,
+                                                /*required=*/false),
+                   };
+                   return socpuppet::Instance{.module = std::move(module),
+                                              .ports = std::move(ports)};
+                 });
+    return registry;
+  }
+
+  std::pair<std::unique_ptr<socpuppet::ProcessBridgePipe>,
+            std::unique_ptr<socpuppet::ProcessBridgePipe>>
+      pipe = socpuppet::InProcessPipe::Pair();
+  std::unique_ptr<socpuppet::ProcessBridgePipe>& near_end = pipe.first;
+  std::unique_ptr<socpuppet::ProcessBridgePipe>& far_process = pipe.second;
+  socpuppet::ProcessBridges bridges;
+  socpuppet::Platform platform;
+};
+
+// A side whose work is answering its far ends, an SSD's whose host is in
+// another process say, runs until every far end has said goodbye. A
+// goodbye that comes alone is seen before the run waits again, or the run
+// would wait for ever for what has already come.
+TEST(WhenASideRunsUntilEveryFarEndHasSaidGoodbye,
+     AGoodbyeComingAloneWhileItIsIdleIsAnsweredAndTheRunEnds) {
+  AnIdleSideAndABridge scene;
+  scene.platform.Run();  // to where nothing is due
+  scene.far_process->Send(
+      {.kind = ProcessBridgeMessage::Kind::kGoodbye, .data = {}});
+
+  socpuppet::RunFree(scene.platform, scene.bridges,
+                     [&] { return scene.bridges.EveryFarEndHasSaidGoodbye(); });
+
+  const std::vector<ProcessBridgeMessage> said =
+      scene.far_process->TakeWhatHasCome();
+  ASSERT_EQ(said.size(), 1U);
+  EXPECT_EQ(said.front().kind, ProcessBridgeMessage::Kind::kGoodbye);
+}
+
 }  // namespace
