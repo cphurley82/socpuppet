@@ -48,6 +48,33 @@ class TestWhenTheEngineRunsAStepWhoseOperationIsAPythonFunction:
 
         assert result == b"\x01\x02\x03\x04"
 
+    def test_a_result_whose_elements_are_not_side_by_side_is_taken_in_order(
+        self,
+    ):
+        # Every other float of an array: a view numpy makes without
+        # copying, whose buffer is not one piece of memory.
+        every_other = np.arange(8, dtype="<f4")[::2]
+
+        result = result_of_one_step(
+            {7: lambda *_: every_other}, 7, [], every_other.nbytes
+        )
+
+        assert result == every_other.tobytes()
+
+
+class TestATableOfOperations:
+    def test_whose_key_is_not_a_number_is_refused_and_told_why(self):
+        with pytest.raises(ValueError, match=r"'relu'.*a number"):
+            sp.TensorEngine(operations={"relu": lambda *_: b""})
+
+    def test_whose_key_is_more_than_32_bits_is_refused(self):
+        with pytest.raises(ValueError, match=r"0x100000000.*32 bits"):
+            sp.TensorEngine(operations={1 << 32: lambda *_: b""})
+
+    def test_whose_operation_cannot_be_called_is_refused_and_told_why(self):
+        with pytest.raises(ValueError, match=r"Operation 7 .*callable"):
+            sp.TensorEngine(operations={7: b"spam"})
+
 
 @pytest.mark.platform
 class TestWhenAStepNamesAnOperationTheTableHasNot:

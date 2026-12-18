@@ -130,6 +130,29 @@ class TensorEngine(Component):
         default=MappingProxyType({})
     )
 
+    def __post_init__(self) -> None:
+        for number, operation in self.operations.items():
+            if not isinstance(number, int):
+                raise ValueError(
+                    f"The tensor engine's table has an operation called "
+                    f"{number!r}, and a descriptor names its operation by a "
+                    "number. Key the table by numbers, as "
+                    "socpuppet.tensor_operations does: {1: matmul}."
+                )
+            if not 0 <= number < 1 << 32:
+                raise ValueError(
+                    f"The tensor engine's table has operation {number:#x}, "
+                    "and a descriptor's OPERATION is 32 bits. Number it from "
+                    "0 to 0xFFFFFFFF."
+                )
+            if not callable(operation):
+                raise ValueError(
+                    f"Operation {number} of the tensor engine's table is "
+                    f"{operation!r}, which is not callable. Give it a "
+                    "function that takes the operands and the parameters and "
+                    "returns the result (`TensorOperation`)."
+                )
+
     @override
     def configure(self, native: _core.Platform, path: str) -> None:
         native.tensor_engine_operations(path, dict(self.operations))

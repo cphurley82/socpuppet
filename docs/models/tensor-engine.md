@@ -37,7 +37,7 @@ platform.connect(engine.irq, plic.source3)              # its interrupt to the C
 | `local` | How it reads descriptors and operands from the card's memory and writes results to it. |
 | `irq` | High while a bit of `STATUS` that `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 
-`operations` is the table: a mapping from an operation's number to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of `bytes`, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array), or `None` to say the step cannot be carried out.
+`operations` is the table: a mapping from an operation's number, 32 bits, to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of `bytes`, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array, even a view whose elements are not side by side, which is taken in order), or `None` to say the step cannot be carried out. A table whose key is not a number or whose operation cannot be called is refused when the engine is described, with what to do about it.
 
 ### What `socpuppet.tensor_operations` has
 
