@@ -1,6 +1,7 @@
 """socpuppet: a whole SoC in SystemC, with Python pulling the strings."""
 
 from socpuppet.components import (
+    AcceleratorFrontend,
     Aplic,
     BehavioralNvme,
     D2dLink,
@@ -84,6 +85,7 @@ from socpuppet.virtio_host import (
 )
 
 __all__ = [
+    "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",
     "BusError",

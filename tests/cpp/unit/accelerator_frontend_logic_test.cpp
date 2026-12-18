@@ -1,0 +1,295 @@
+#include "socpuppet/core/accelerator_frontend_logic.h"
+
+#include <array>
+#include <cstdint>
+
+#include <gtest/gtest.h>
+
+#include "socpuppet/core/little_endian.h"
+#include "socpuppet/regs/accelerator_frontend.h"
+#include "socpuppet/regs/accelerator_rings.h"
+
+namespace socpuppet {
+
+namespace {
+
+// The host's interrupt vector for its response ring: the card's one.
+constexpr std::size_t kResponses = 0;
+
+// A frontend, and both its sides: the host's registers and its CPU's.
+struct Rig {
+  AcceleratorFrontendLogic frontend;
+
+  bool HostWrite(std::uint64_t offset, std::uint32_t value) {
+    return frontend.WriteHostRegister(offset, LittleEndianBytes(value));
+  }
+  // The bytes do not start out as zeros, so that a register the frontend
+  // leaves untouched is not taken for one that reads as zero.
+  std::uint32_t HostRead(std::uint64_t offset) const {
+    std::array<std::uint8_t, 4> bytes{0xA5, 0xA5, 0xA5, 0xA5};
+    EXPECT_TRUE(frontend.ReadHostRegister(offset, bytes));
+    return LoadLittleEndian<std::uint32_t>(bytes);
+  }
+  bool CpuWrite(std::uint64_t offset, std::uint32_t value) {
+    return frontend.WriteCpuRegister(offset, LittleEndianBytes(value));
+  }
+  std::uint32_t CpuRead(std::uint64_t offset) const {
+    std::array<std::uint8_t, 4> bytes{0xA5, 0xA5, 0xA5, 0xA5};
+    EXPECT_TRUE(frontend.ReadCpuRegister(offset, bytes));
+    return LoadLittleEndian<std::uint32_t>(bytes);
+  }
+
+  // What a host does to set the card up: says where its rings are, and
+  // how many slots each has, and enables it.
+  void HostSetsUp() {
+    HostWrite(ACCELERATOR_RINGS_REQUEST_BASE_LOW, 0x8000'1000);
+    HostWrite(ACCELERATOR_RINGS_REQUEST_BASE_HIGH, 0x1);
+    HostWrite(ACCELERATOR_RINGS_REQUEST_SLOTS, 8);
+    HostWrite(ACCELERATOR_RINGS_RESPONSE_BASE_LOW, 0x8000'2000);
+    HostWrite(ACCELERATOR_RINGS_RESPONSE_BASE_HIGH, 0x2);
+    HostWrite(ACCELERATOR_RINGS_RESPONSE_SLOTS, 4);
+    HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+  }
+  // What firmware does once it sees that: acknowledges, and is ready.
+  void FirmwareGetsReady() {
+    CpuWrite(ACCELERATOR_FRONTEND_STATUS, ACCELERATOR_FRONTEND_STATUS_ENABLED);
+    CpuWrite(ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);
+  }
+
+  bool HostInterrupted() {
+    return frontend.HostInterrupts().Interrupting(kResponses);
+  }
+  // What the host's interrupt lines do once a fall has had its chance to
+  // be seen.
+  void LineHasFallen() { frontend.HostInterrupts().Rearm(); }
+  bool CpuStatusSays(std::uint32_t bit) const {
+    return (CpuRead(ACCELERATOR_FRONTEND_STATUS) & bit) != 0;
+  }
+};
+
+}  // namespace
+
+TEST(WhenTheHostHasSetUpItsRings, TheCpuReadsWhereTheyAreAndHowBig) {
+  Rig rig;
+
+  rig.HostSetsUp();
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_REQUEST_BASE_LOW), 0x8000'1000U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_REQUEST_BASE_HIGH), 0x1U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_REQUEST_SLOTS), 8U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_RESPONSE_BASE_LOW), 0x8000'2000U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_RESPONSE_BASE_HIGH), 0x2U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_RESPONSE_SLOTS), 4U);
+}
+
+TEST(WhenTheHostEnablesTheCard, TheCpuIsToldItWasEnabled) {
+  Rig rig;
+
+  rig.HostSetsUp();
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_STATUS),
+            ACCELERATOR_FRONTEND_STATUS_ENABLED);
+}
+
+TEST(WhenTheCpuHasEnabledTheEnabledInterruptAndTheHostEnablesTheCard,
+     TheFrontendAsksForTheCpusAttention) {
+  Rig rig;
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_ENABLED);
+
+  rig.HostSetsUp();
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenTheFirmwareSaysItIsReady, TheHostSeesReady) {
+  Rig rig;
+  rig.HostSetsUp();
+
+  rig.FirmwareGetsReady();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_READY);
+}
+
+TEST(WhenTheFirmwareSaysItIsReadyBeforeTheHostHasEnabledTheCard,
+     TheHostDoesNotSeeReady) {
+  Rig rig;
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_CONTROL,
+               ACCELERATOR_FRONTEND_CONTROL_READY);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
+}
+
+TEST(WhenTheHostDisablesTheCard, TheCpuIsToldAndTheHostNoLongerSeesReady) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.FirmwareGetsReady();
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  EXPECT_TRUE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_DISABLED));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
+}
+
+TEST(WhenTheFirmwareSaysItIsReadyBeforeItAcknowledgesADisable,
+     TheHostDoesNotSeeReadyWhenItEnablesTheCardAgain) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_CONTROL,
+               ACCELERATOR_FRONTEND_CONTROL_READY);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
+}
+
+TEST(WhenTheHostRingsTheDoorbell, TheCpuIsToldAndReadsTheTail) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.FirmwareGetsReady();
+
+  rig.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 3);
+
+  EXPECT_TRUE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_DOORBELL));
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_REQUEST_TAIL), 3U);
+}
+
+TEST(WhenTheFirmwareHasTakenRequests, TheHostReadsTheHeadItWrote) {
+  Rig rig;
+  rig.HostSetsUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_REQUEST_HEAD, 3);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_REQUEST_HEAD), 3U);
+}
+
+TEST(WhenTheFirmwareWritesTheResponseTail, TheHostReadsIt) {
+  Rig rig;
+  rig.HostSetsUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_RESPONSE_TAIL), 1U);
+}
+
+TEST(WhenTheFirmwareWritesAResponseIntoAnEmptyRing, TheHostIsInterrupted) {
+  Rig rig;
+  rig.HostSetsUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  EXPECT_TRUE(rig.HostInterrupted());
+}
+
+TEST(WhenTheFirmwareWritesAResponseTailWhileTheCardIsDisabled,
+     TheWriteIsDroppedAndTheHostIsNotInterrupted) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_RESPONSE_TAIL), 0U);
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
+TEST(WhenTheFirmwareMovesARingBeforeItAcknowledgesADisable,
+     TheRingsTheHostEnabledAgainAreUntouched) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_REQUEST_HEAD, 1);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_REQUEST_HEAD), 0U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_RESPONSE_TAIL), 0U);
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
+TEST(WhenTheFirmwareWritesAResponseIntoARingTheHostHasNotEmptied,
+     TheHostIsNotInterruptedAgain) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+  // The host takes its interrupt, and reads nothing yet.
+  rig.HostWrite(ACCELERATOR_RINGS_RESPONSE_HEAD, 0);
+  rig.LineHasFallen();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 2);
+
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostReadsResponses, ItsInterruptStopsAndTheCpuIsTold) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESPONSE_HEAD, 1);
+
+  EXPECT_FALSE(rig.HostInterrupted());
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_RESPONSE_HEAD), 1U);
+  EXPECT_TRUE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_RESPONSES_READ));
+}
+
+TEST(WhenTheRingIsEmptiedAndAResponseArrivesBeforeTheLineHasFallen,
+     TheHostIsInterruptedOnlyOnceItHas) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+  rig.HostWrite(ACCELERATOR_RINGS_RESPONSE_HEAD, 1);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 2);
+
+  EXPECT_FALSE(rig.HostInterrupted());
+  ASSERT_TRUE(rig.frontend.HostInterrupts().Quieted());
+  rig.LineHasFallen();
+  EXPECT_TRUE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostEnablesTheCardAgain, BothRingsAreEmptyFromTheirFirstSlot) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 3);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_REQUEST_HEAD, 3);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 2);
+  rig.HostWrite(ACCELERATOR_RINGS_RESPONSE_HEAD, 2);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  for (const auto index :
+       {ACCELERATOR_FRONTEND_REQUEST_HEAD, ACCELERATOR_FRONTEND_REQUEST_TAIL,
+        ACCELERATOR_FRONTEND_RESPONSE_HEAD,
+        ACCELERATOR_FRONTEND_RESPONSE_TAIL}) {
+    EXPECT_EQ(rig.CpuRead(index), 0U) << "at " << index;
+  }
+}
+
+TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
+  Rig rig;
+
+  for (const auto offset :
+       {ACCELERATOR_RINGS_STATUS, ACCELERATOR_RINGS_REQUEST_HEAD,
+        ACCELERATOR_RINGS_RESPONSE_TAIL}) {
+    EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
+  }
+}
+
+TEST(WhenTheCpuWritesARegisterOnlyTheHostWrites, TheWriteIsRefused) {
+  Rig rig;
+
+  for (const auto offset : {ACCELERATOR_FRONTEND_REQUEST_BASE_LOW,
+                            ACCELERATOR_FRONTEND_REQUEST_TAIL,
+                            ACCELERATOR_FRONTEND_RESPONSE_HEAD}) {
+    EXPECT_FALSE(rig.CpuWrite(offset, 1)) << "at " << offset;
+  }
+}
+
+}  // namespace socpuppet

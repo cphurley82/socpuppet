@@ -58,6 +58,7 @@ def router_with_two_inputs():
 # it needs. Where a count decides how many ports there are, it is not
 # the default, so that the ports are seen to follow it.
 EXAMPLES = [
+    sp.AcceleratorFrontend(),
     sp.Aplic(),
     sp.BehavioralNvme(blocks=64, vectors=3),
     D2dLinkEndpoint(),

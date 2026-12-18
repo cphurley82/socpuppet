@@ -1,0 +1,242 @@
+#include "socpuppet/core/accelerator_frontend_logic.h"
+
+#include "socpuppet/core/little_endian.h"
+#include "socpuppet/regs/accelerator_frontend.h"
+#include "socpuppet/regs/accelerator_rings.h"
+
+namespace socpuppet {
+
+namespace {
+
+// Each register is 32 bits wide. Where each one is, and what its bits
+// mean, are the register maps' names for them, which the firmware, the
+// host's runtime and the docs go by as well.
+constexpr std::size_t kRegisterBytes = 4;
+
+std::uint32_t Low(std::uint64_t value) {
+  return static_cast<std::uint32_t>(value);
+}
+std::uint32_t High(std::uint64_t value) {
+  return static_cast<std::uint32_t>(value >> 32U);
+}
+void SetLow(std::uint64_t& into, std::uint32_t value) {
+  into = (into & ~std::uint64_t{0xFFFF'FFFF}) | value;
+}
+void SetHigh(std::uint64_t& into, std::uint32_t value) {
+  into = (into & 0xFFFF'FFFF) | (std::uint64_t{value} << 32U);
+}
+
+// The bits of the status register that may interrupt the CPU, which are
+// all of them.
+constexpr std::uint32_t kCanInterrupt =
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_ENABLED |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ;
+
+}  // namespace
+
+bool AcceleratorFrontendLogic::ReadHostRegister(
+    std::uint64_t offset, std::span<std::uint8_t> out) const {
+  if (out.size() != kRegisterBytes) return false;
+  std::uint32_t value = 0;
+  switch (offset) {
+    case ACCELERATOR_RINGS_CONTROL:
+      value = enabled_ ? ACCELERATOR_RINGS_CONTROL_ENABLE : 0U;
+      break;
+    case ACCELERATOR_RINGS_STATUS:
+      value = ready_ ? ACCELERATOR_RINGS_STATUS_READY : 0U;
+      break;
+    case ACCELERATOR_RINGS_REQUEST_BASE_LOW:
+      value = Low(requests_.base);
+      break;
+    case ACCELERATOR_RINGS_REQUEST_BASE_HIGH:
+      value = High(requests_.base);
+      break;
+    case ACCELERATOR_RINGS_REQUEST_SLOTS:
+      value = requests_.slots;
+      break;
+    case ACCELERATOR_RINGS_REQUEST_HEAD:
+      value = requests_.head;
+      break;
+    case ACCELERATOR_RINGS_REQUEST_TAIL:
+      value = requests_.tail;
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_BASE_LOW:
+      value = Low(responses_.base);
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_BASE_HIGH:
+      value = High(responses_.base);
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_SLOTS:
+      value = responses_.slots;
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_HEAD:
+      value = responses_.head;
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_TAIL:
+      value = responses_.tail;
+      break;
+    default:
+      return false;
+  }
+  StoreLittleEndian(value, out);
+  return true;
+}
+
+bool AcceleratorFrontendLogic::WriteHostRegister(
+    std::uint64_t offset, std::span<const std::uint8_t> in) {
+  if (in.size() != kRegisterBytes) return false;
+  const auto value = LoadLittleEndian<std::uint32_t>(in);
+  switch (offset) {
+    case ACCELERATOR_RINGS_CONTROL:
+      WriteControl(value);
+      break;
+    case ACCELERATOR_RINGS_REQUEST_BASE_LOW:
+      SetLow(requests_.base, value);
+      break;
+    case ACCELERATOR_RINGS_REQUEST_BASE_HIGH:
+      SetHigh(requests_.base, value);
+      break;
+    case ACCELERATOR_RINGS_REQUEST_SLOTS:
+      requests_.slots = value;
+      break;
+    case ACCELERATOR_RINGS_REQUEST_TAIL:
+      requests_.tail = value;
+      events_ |= ACCELERATOR_FRONTEND_STATUS_DOORBELL;
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_BASE_LOW:
+      SetLow(responses_.base, value);
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_BASE_HIGH:
+      SetHigh(responses_.base, value);
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_SLOTS:
+      responses_.slots = value;
+      break;
+    case ACCELERATOR_RINGS_RESPONSE_HEAD:
+      responses_.head = value;
+      events_ |= ACCELERATOR_FRONTEND_STATUS_RESPONSES_READ;
+      // The acknowledgement: the vector falls, and may rise again only
+      // once the host has seen it fall.
+      asking_ = false;
+      quieted_ = true;
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
+  const bool enable = (value & ACCELERATOR_RINGS_CONTROL_ENABLE) != 0;
+  if (enable == enabled_) return;
+  enabled_ = enable;
+  asking_ = false;
+  if (enable) {
+    requests_.head = requests_.tail = 0;
+    responses_.head = responses_.tail = 0;
+    events_ |= ACCELERATOR_FRONTEND_STATUS_ENABLED;
+  } else {
+    ready_ = false;
+    events_ |= ACCELERATOR_FRONTEND_STATUS_DISABLED;
+  }
+}
+
+bool AcceleratorFrontendLogic::ReadCpuRegister(
+    std::uint64_t offset, std::span<std::uint8_t> out) const {
+  if (out.size() != kRegisterBytes) return false;
+  std::uint32_t value = 0;
+  switch (offset) {
+    case ACCELERATOR_FRONTEND_CONTROL:
+      value = ready_ ? ACCELERATOR_FRONTEND_CONTROL_READY : 0U;
+      break;
+    case ACCELERATOR_FRONTEND_STATUS:
+      value = events_;
+      break;
+    case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
+      value = interrupt_enable_;
+      break;
+    case ACCELERATOR_FRONTEND_REQUEST_BASE_LOW:
+      value = Low(requests_.base);
+      break;
+    case ACCELERATOR_FRONTEND_REQUEST_BASE_HIGH:
+      value = High(requests_.base);
+      break;
+    case ACCELERATOR_FRONTEND_REQUEST_SLOTS:
+      value = requests_.slots;
+      break;
+    case ACCELERATOR_FRONTEND_REQUEST_HEAD:
+      value = requests_.head;
+      break;
+    case ACCELERATOR_FRONTEND_REQUEST_TAIL:
+      value = requests_.tail;
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_BASE_LOW:
+      value = Low(responses_.base);
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_BASE_HIGH:
+      value = High(responses_.base);
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_SLOTS:
+      value = responses_.slots;
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_HEAD:
+      value = responses_.head;
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_TAIL:
+      value = responses_.tail;
+      break;
+    default:
+      return false;
+  }
+  StoreLittleEndian(value, out);
+  return true;
+}
+
+bool AcceleratorFrontendLogic::WriteCpuRegister(
+    std::uint64_t offset, std::span<const std::uint8_t> in) {
+  if (in.size() != kRegisterBytes) return false;
+  const auto value = LoadLittleEndian<std::uint32_t>(in);
+  switch (offset) {
+    case ACCELERATOR_FRONTEND_CONTROL:
+      // Until a reset is acknowledged the firmware may be saying it of the
+      // card as it was before.
+      ready_ =
+          (value & ACCELERATOR_FRONTEND_CONTROL_READY) != 0 && HeldForTheHost();
+      break;
+    case ACCELERATOR_FRONTEND_STATUS:
+      events_ &= ~value;
+      break;
+    case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
+      interrupt_enable_ = value & kCanInterrupt;
+      break;
+    // The rings are the host's only while it has the card enabled, and
+    // the firmware's word about them counts only once it has let go of
+    // the rings it had before. A write that comes too soon is taken and
+    // dropped: it is late news of a reset, not the firmware's mistake.
+    case ACCELERATOR_FRONTEND_REQUEST_HEAD:
+      if (HeldForTheHost()) requests_.head = value;
+      break;
+    case ACCELERATOR_FRONTEND_RESPONSE_TAIL:
+      if (!HeldForTheHost()) break;
+      if (responses_.tail == responses_.head && value != responses_.tail) {
+        asking_ = true;
+      }
+      responses_.tail = value;
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+bool AcceleratorFrontendLogic::HeldForTheHost() const {
+  return enabled_ && (events_ & ACCELERATOR_FRONTEND_STATUS_DISABLED) == 0;
+}
+
+bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
+  return vector == 0 && asking_ && !quieted_;
+}
+
+}  // namespace socpuppet

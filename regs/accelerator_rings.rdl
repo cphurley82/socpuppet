@@ -1,0 +1,82 @@
+// The accelerator card's registers as its host has them, behind its PCIe
+// function's first BAR: docs/models/accelerator-frontend.md. The card's
+// own CPU has the frontend's other side (regs/accelerator_frontend.rdl).
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+addrmap accelerator_rings {
+    name = "Accelerator rings";
+    desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
+    // Twelve registers, and the rest of a page spare.
+    block_size = 0x1000;
+    default regwidth = 32;
+
+    reg {
+        desc = "What the host asks of the card.";
+        field {
+            sw = rw;
+            desc = "The host has set its rings up and wants the card to take requests. Setting it puts both rings' heads and tails at 0; clearing it is a reset, after which the card holds nothing from before.";
+        } ENABLE[0:0] = 0;
+    } CONTROL @ 0x00;
+
+    reg {
+        desc = "What the card says of itself.";
+        field {
+            sw = r;
+            desc = "The card's firmware has seen the host enable it and takes requests. Clear while the host has not enabled it.";
+        } READY[0:0] = 0;
+    } STATUS @ 0x04;
+
+    reg {
+        desc = "Where the request ring is in the host's memory, the low 32 bits. Set it before `ENABLE`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } REQUEST_BASE_LOW @ 0x08;
+
+    reg {
+        desc = "The high 32 bits of where it is.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } REQUEST_BASE_HIGH @ 0x0C;
+
+    reg {
+        desc = "How many requests of 64 bytes the ring has room for, one of them always empty. Set it before `ENABLE`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } REQUEST_SLOTS @ 0x10;
+
+    reg {
+        desc = "The card's: the slot of the next request it will take. The slots from here up to the tail hold requests it has not taken yet.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } REQUEST_HEAD @ 0x14;
+
+    reg {
+        desc = "The host's: the slot after the last request it has put in the ring. Writing it is the doorbell, which tells the card there is something new.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } REQUEST_TAIL @ 0x18;
+
+    reg {
+        desc = "Where the response ring is in the host's memory, the low 32 bits. Set it before `ENABLE`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } RESPONSE_BASE_LOW @ 0x1C;
+
+    reg {
+        desc = "The high 32 bits of where it is.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } RESPONSE_BASE_HIGH @ 0x20;
+
+    reg {
+        desc = "How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } RESPONSE_SLOTS @ 0x24;
+
+    reg {
+        desc = "The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the interrupt. After writing it, read `RESPONSE_TAIL` again: a response the card wrote while the head lagged behind raises no interrupt of its own.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } RESPONSE_HEAD @ 0x28;
+
+    reg {
+        desc = "The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on its vector 0.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } RESPONSE_TAIL @ 0x2C;
+};

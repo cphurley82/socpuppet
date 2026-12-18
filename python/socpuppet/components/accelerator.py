@@ -1,10 +1,10 @@
-"""The accelerator card's own blocks: 🎭 its tensor engine."""
+"""The accelerator card's own blocks: its frontend, and 🎭 its tensor engine."""
 
 from __future__ import annotations
 
 from collections.abc import Buffer, Callable, Mapping, Sequence
 from types import MappingProxyType
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from socpuppet.components.base import (
     Component,
@@ -15,7 +15,11 @@ from socpuppet.components.base import (
     target,
     wire_out,
 )
-from socpuppet.regs import tensor_engine
+from socpuppet.regs import (
+    accelerator_frontend,
+    accelerator_rings,
+    tensor_engine,
+)
 
 if TYPE_CHECKING:
     from socpuppet import _core
@@ -29,6 +33,60 @@ if TYPE_CHECKING:
 type TensorOperation = Callable[
     [Sequence[bytes], tuple[int, ...]], Buffer | None
 ]
+
+
+class AcceleratorFrontend(Component):
+    """The frontend of socpuppet's accelerator card.
+
+    The hardware between the host and the card's firmware. The host keeps
+    a ring of requests and a ring of responses in its own memory, and says
+    in the frontend's registers where they are; the firmware reads the
+    requests and writes the responses there itself, with the card's DMA
+    engine. The frontend keeps each ring's head and tail, tells the
+    firmware when the host rings the doorbell, and interrupts the host
+    when its response ring goes from empty to not.
+
+    To the host it is a function with no PCIe around it: `bar0` is its
+    register block, and `irq0` is the line for its one interrupt vector.
+    To the card's own CPU it is a device on its bus: `cpu` is a second
+    register block, and `cpu_irq` is high while the frontend has something
+    to tell the CPU that the CPU asked to be told.
+    """
+
+    implementation = "accelerator_frontend"
+    #: The host's register block, as big as its register map says.
+    BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
+    #: The CPU's register block, as big as its register map says.
+    CPU_SIZE: ClassVar[int] = accelerator_frontend.SIZE
+
+    port_specs = (
+        target("bar0"),
+        target("cpu"),
+        # Firmware may poll the status register and leave the line alone.
+        wire_out("cpu_irq", required=False),
+        # A host may poll its response ring instead.
+        wire_out("irq0", required=False),
+    )
+
+    @override
+    def size_at(self, port: str) -> int | None:
+        return {"bar0": self.BAR0_SIZE, "cpu": self.CPU_SIZE}.get(port)
+
+    @override
+    def device_node(
+        self, reached: Mapping[str, Reached], *, dialect: Dialect
+    ) -> DeviceNode | None:
+        # The node is for the card's own firmware, which reaches the CPU's
+        # register block. A host finds the other one by scanning its PCIe
+        # bus.
+        cpu = reached.get("cpu")
+        if cpu is None:
+            return None
+        return DeviceNode(
+            "accelerator-frontend",
+            ((cpu.address, self.CPU_SIZE),),
+            ('compatible = "socpuppet,accelerator-frontend";',),
+        )
 
 
 class TensorEngine(Component):

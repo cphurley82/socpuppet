@@ -17,7 +17,11 @@ its ports are a tuple of `PortSpec`:
         frequency_hz: int = 10_000_000
 """
 
-from socpuppet.components.accelerator import TensorEngine, TensorOperation
+from socpuppet.components.accelerator import (
+    AcceleratorFrontend,
+    TensorEngine,
+    TensorOperation,
+)
 from socpuppet.components.base import (
     Component,
     DeviceNode,
@@ -85,6 +89,7 @@ from socpuppet.components.virtio import (
 
 __all__ = [
     "PERIPHERAL_CLOCK_HZ",
+    "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",
     "Component",

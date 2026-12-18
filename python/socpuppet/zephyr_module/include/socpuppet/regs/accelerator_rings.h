@@ -1,0 +1,91 @@
+/*
+ * Accelerator rings: the registers.
+ *
+ * The host's side of the card's frontend: whether the card is on, and where
+ * the host's two rings are, with the head and the tail of each.
+ *
+ * Generated from regs/accelerator_rings.rdl by tools/regs.py. Do not edit:
+ * change the register map and run `uv run python tools/lint.py --fix`.
+ */
+
+#ifndef SOCPUPPET_REGS_ACCELERATOR_RINGS_H_
+#define SOCPUPPET_REGS_ACCELERATOR_RINGS_H_
+
+/* How many bytes of address space the block takes. */
+#define ACCELERATOR_RINGS_SIZE 0x1000U
+
+/* What the host asks of the card. */
+#define ACCELERATOR_RINGS_CONTROL        0x000U
+/*
+ * The host has set its rings up and wants the card to take requests. Setting
+ * it puts both rings' heads and tails at 0; clearing it is a reset, after
+ * which the card holds nothing from before.
+ */
+#define ACCELERATOR_RINGS_CONTROL_ENABLE (1U << 0U)
+
+/* What the card says of itself. */
+#define ACCELERATOR_RINGS_STATUS       0x004U
+/*
+ * The card's firmware has seen the host enable it and takes requests. Clear
+ * while the host has not enabled it.
+ */
+#define ACCELERATOR_RINGS_STATUS_READY (1U << 0U)
+
+/*
+ * Where the request ring is in the host's memory, the low 32 bits. Set it
+ * before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_REQUEST_BASE_LOW 0x008U
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_REQUEST_BASE_HIGH 0x00CU
+
+/*
+ * How many requests of 64 bytes the ring has room for, one of them always
+ * empty. Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_REQUEST_SLOTS 0x010U
+
+/*
+ * The card's: the slot of the next request it will take. The slots from here
+ * up to the tail hold requests it has not taken yet.
+ */
+#define ACCELERATOR_RINGS_REQUEST_HEAD 0x014U
+
+/*
+ * The host's: the slot after the last request it has put in the ring. Writing
+ * it is the doorbell, which tells the card there is something new.
+ */
+#define ACCELERATOR_RINGS_REQUEST_TAIL 0x018U
+
+/*
+ * Where the response ring is in the host's memory, the low 32 bits. Set it
+ * before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_RESPONSE_BASE_LOW 0x01CU
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_RESPONSE_BASE_HIGH 0x020U
+
+/*
+ * How many responses of 32 bytes the ring has room for, one of them always
+ * empty. Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_RESPONSE_SLOTS 0x024U
+
+/*
+ * The host's: the slot of the next response it will read. Writing it gives
+ * the slots before it back to the card, and acknowledges the interrupt. After
+ * writing it, read `RESPONSE_TAIL` again: a response the card wrote while the
+ * head lagged behind raises no interrupt of its own.
+ */
+#define ACCELERATOR_RINGS_RESPONSE_HEAD 0x028U
+
+/*
+ * The card's: the slot after the last response it has written. When it moves
+ * on from the head, the ring was empty and is not, the card interrupts on its
+ * vector 0.
+ */
+#define ACCELERATOR_RINGS_RESPONSE_TAIL 0x02CU
+
+#endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

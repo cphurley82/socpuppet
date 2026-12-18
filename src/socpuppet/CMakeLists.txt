@@ -6,6 +6,8 @@ set(_socpuppet_regs ${PROJECT_SOURCE_DIR}/python/socpuppet/zephyr_module/include
 add_library(socpuppet_regs INTERFACE)
 target_sources(socpuppet_regs INTERFACE
   FILE_SET HEADERS BASE_DIRS ${_socpuppet_regs} FILES
+    ${_socpuppet_regs}/socpuppet/regs/accelerator_frontend.h
+    ${_socpuppet_regs}/socpuppet/regs/accelerator_rings.h
     ${_socpuppet_regs}/socpuppet/regs/boot_image_header.h
     ${_socpuppet_regs}/socpuppet/regs/command_device.h
     ${_socpuppet_regs}/socpuppet/regs/dma_engine.h
@@ -106,16 +108,20 @@ target_link_libraries(socpuppet_ssd_devices PUBLIC socpuppet_regs)
 socpuppet_dev_checks(socpuppet_ssd_devices)
 target_link_libraries(socpuppet_core INTERFACE socpuppet_ssd_devices)
 
-# The accelerator card's tensor engine: its registers, and the list of
-# steps it carries out with the operations it is given.
-add_library(socpuppet_tensor_engine STATIC core/tensor_engine_logic.cpp)
-target_sources(socpuppet_tensor_engine PUBLIC
+# The accelerator card's own blocks: its frontend, between the host and
+# the card's firmware, and its tensor engine, which carries out a list of
+# steps with the operations it is given.
+add_library(socpuppet_accelerator_devices STATIC
+  core/accelerator_frontend_logic.cpp
+  core/tensor_engine_logic.cpp)
+target_sources(socpuppet_accelerator_devices PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    core/accelerator_frontend_logic.h
     core/tensor_engine_logic.h
     core/tensor_operations.h)
-target_link_libraries(socpuppet_tensor_engine PUBLIC socpuppet_regs)
-socpuppet_dev_checks(socpuppet_tensor_engine)
-target_link_libraries(socpuppet_core INTERFACE socpuppet_tensor_engine)
+target_link_libraries(socpuppet_accelerator_devices PUBLIC socpuppet_regs)
+socpuppet_dev_checks(socpuppet_accelerator_devices)
+target_link_libraries(socpuppet_core INTERFACE socpuppet_accelerator_devices)
 
 # What an I2C controller does: its registers, and the commands it carries
 # out on its bus.
@@ -347,6 +353,7 @@ endif()
 add_library(socpuppet_models INTERFACE)
 target_sources(socpuppet_models INTERFACE
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    models/accelerator_frontend.h
     models/behavioral_nvme.h
     models/command_device.h
     models/d2d_link.h
@@ -414,7 +421,7 @@ endif()
 
 socpuppet_check_headers(
   socpuppet_regs socpuppet_core socpuppet_elf_image socpuppet_nvme_controller
-  socpuppet_ssd_devices socpuppet_tensor_engine socpuppet_ucie_link socpuppet_pcie_registers socpuppet_platform socpuppet_models socpuppet_builtin_components
+  socpuppet_ssd_devices socpuppet_accelerator_devices socpuppet_ucie_link socpuppet_pcie_registers socpuppet_platform socpuppet_models socpuppet_builtin_components
   socpuppet_aplic socpuppet_dbt_rise_cpu socpuppet_gpio socpuppet_machine_timer
   socpuppet_ns16550 socpuppet_plic socpuppet_spi_controller socpuppet_spi_flash
   socpuppet_watchdog)

@@ -1,0 +1,90 @@
+#ifndef SOCPUPPET_CORE_ACCELERATOR_FRONTEND_LOGIC_H_
+#define SOCPUPPET_CORE_ACCELERATOR_FRONTEND_LOGIC_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "socpuppet/core/interrupt_requests.h"
+
+namespace socpuppet {
+
+// What the frontend of socpuppet's accelerator card does, with no
+// simulator attached. It is the hardware between the host and the card's
+// firmware, and it is mostly registers: the host's request ring and
+// response ring are in the host's memory, and the firmware reads and
+// writes them itself, by DMA. What the frontend keeps is where they are,
+// the head and the tail of each, and who must be told when one moves.
+//
+// It has two register blocks. The host's (regs/accelerator_rings.rdl) is
+// behind the card's PCIe function. The other (regs/accelerator_frontend.rdl)
+// is for the card's own CPU.
+//
+// It asks for the host's attention on its one vector when the firmware
+// moves the response ring's tail on from its head: when the ring goes from
+// empty to not empty, and not for every response, as Linux's `qaic` driver
+// expects of Qualcomm's cards. The host's write of the head is the
+// acknowledgement, so a host reads the tail again after writing it: a
+// response written while the head lagged behind raises nothing.
+class AcceleratorFrontendLogic : private InterruptRequests {
+ public:
+  // Reads and writes of the host's register block. Each returns false, and
+  // touches nothing, if the access is refused.
+  bool ReadHostRegister(std::uint64_t offset,
+                        std::span<std::uint8_t> out) const;
+  bool WriteHostRegister(std::uint64_t offset,
+                         std::span<const std::uint8_t> in);
+
+  // Reads and writes of the register block of the card's own CPU.
+  bool ReadCpuRegister(std::uint64_t offset, std::span<std::uint8_t> out) const;
+  bool WriteCpuRegister(std::uint64_t offset, std::span<const std::uint8_t> in);
+
+  // Whether the frontend is asking for its own CPU's attention.
+  bool CpuInterrupting() const { return (events_ & interrupt_enable_) != 0; }
+
+  // What the frontend asks of the host on its interrupt vector.
+  InterruptRequests& HostInterrupts() { return *this; }
+
+ private:
+  // One of the host's rings: where it is, how many slots it has, and the
+  // slot at each end.
+  struct Ring {
+    std::uint64_t base = 0;
+    std::uint32_t slots = 0;
+    std::uint32_t head = 0;
+    std::uint32_t tail = 0;
+  };
+
+  // InterruptRequests, for the host's one vector.
+  bool Interrupting(std::size_t vector) const override;
+  bool Quieted() const override { return quieted_; }
+  void Rearm() override { quieted_ = false; }
+
+  void WriteControl(std::uint32_t value);
+  // Whether the host has the card enabled and the firmware has
+  // acknowledged the last time it was disabled, so that what the firmware
+  // says of the rings is said of these ones.
+  bool HeldForTheHost() const;
+
+  // Whether the host has the card enabled.
+  bool enabled_ = false;
+  // Whether the firmware has said it takes requests.
+  bool ready_ = false;
+  // What the host has done that the CPU has not yet acknowledged, as the
+  // CPU's status register's bits.
+  std::uint32_t events_ = 0;
+  // Which of those interrupt the CPU.
+  std::uint32_t interrupt_enable_ = 0;
+  Ring requests_;
+  Ring responses_;
+  // Whether the response ring has gone from empty to not since the host
+  // last moved its head.
+  bool asking_ = false;
+  // Whether the host's write of the head has quieted the vector, which
+  // may not rise again until the host has had the chance to see it fall.
+  bool quieted_ = false;
+};
+
+}  // namespace socpuppet
+
+#endif  // SOCPUPPET_CORE_ACCELERATOR_FRONTEND_LOGIC_H_

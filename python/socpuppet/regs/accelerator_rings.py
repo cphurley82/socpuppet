@@ -1,0 +1,65 @@
+"""Accelerator rings: the registers.
+
+The host's side of the card's frontend: whether the card is on, and where the
+host's two rings are, with the head and the tail of each.
+
+Generated from regs/accelerator_rings.rdl by tools/regs.py. Do not edit:
+change the register map and run `uv run python tools/lint.py --fix`.
+"""
+
+#: How many bytes of address space the block takes.
+SIZE = 0x1000
+
+#: What the host asks of the card.
+CONTROL = 0x000
+#: The host has set its rings up and wants the card to take requests. Setting
+#: it puts both rings' heads and tails at 0; clearing it is a reset, after
+#: which the card holds nothing from before.
+CONTROL_ENABLE = 1 << 0
+
+#: What the card says of itself.
+STATUS = 0x004
+#: The card's firmware has seen the host enable it and takes requests. Clear
+#: while the host has not enabled it.
+STATUS_READY = 1 << 0
+
+#: Where the request ring is in the host's memory, the low 32 bits. Set it
+#: before `ENABLE`.
+REQUEST_BASE_LOW = 0x008
+
+#: The high 32 bits of where it is.
+REQUEST_BASE_HIGH = 0x00C
+
+#: How many requests of 64 bytes the ring has room for, one of them always
+#: empty. Set it before `ENABLE`.
+REQUEST_SLOTS = 0x010
+
+#: The card's: the slot of the next request it will take. The slots from here
+#: up to the tail hold requests it has not taken yet.
+REQUEST_HEAD = 0x014
+
+#: The host's: the slot after the last request it has put in the ring. Writing
+#: it is the doorbell, which tells the card there is something new.
+REQUEST_TAIL = 0x018
+
+#: Where the response ring is in the host's memory, the low 32 bits. Set it
+#: before `ENABLE`.
+RESPONSE_BASE_LOW = 0x01C
+
+#: The high 32 bits of where it is.
+RESPONSE_BASE_HIGH = 0x020
+
+#: How many responses of 32 bytes the ring has room for, one of them always
+#: empty. Set it before `ENABLE`.
+RESPONSE_SLOTS = 0x024
+
+#: The host's: the slot of the next response it will read. Writing it gives
+#: the slots before it back to the card, and acknowledges the interrupt. After
+#: writing it, read `RESPONSE_TAIL` again: a response the card wrote while the
+#: head lagged behind raises no interrupt of its own.
+RESPONSE_HEAD = 0x028
+
+#: The card's: the slot after the last response it has written. When it moves
+#: on from the head, the ring was empty and is not, the card interrupts on its
+#: vector 0.
+RESPONSE_TAIL = 0x02C

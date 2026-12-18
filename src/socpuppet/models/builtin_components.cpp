@@ -14,6 +14,7 @@
 
 #include "socpuppet/core/socket_pipe.h"
 #include "socpuppet/core/time.h"
+#include "socpuppet/models/accelerator_frontend.h"
 #include "socpuppet/models/aplic.h"
 #include "socpuppet/models/behavioral_nvme.h"
 #include "socpuppet/models/d2d_link.h"
@@ -344,6 +345,18 @@ Registry BuiltinComponents() {
         // alone.
         WireSourcePort("irq", module->irq,
                        /*required=*/false),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("accelerator_frontend", [](const char* name, Parameters&) {
+    auto module = std::make_unique<AcceleratorFrontend>(name);
+    std::vector<Port> ports{
+        TargetPort("bar0", module->bar0),
+        TargetPort("cpu", module->cpu),
+        // Firmware may poll the status and leave the line alone.
+        WireSourcePort("cpu_irq", module->cpu_irq, /*required=*/false),
+        // A host may poll the response ring instead.
+        WireSourcePort("irq0", module->irq[0], /*required=*/false),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
