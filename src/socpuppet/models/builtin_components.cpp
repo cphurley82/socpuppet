@@ -50,6 +50,10 @@
 #include "socpuppet/models/scale_up_switch.h"
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
+#if SOCPUPPET_HAS_VFIO_USER
+#include "socpuppet/core/vfio_user_device.h"
+#include "socpuppet/models/vfio_user_host.h"
+#endif
 #include "socpuppet/models/system_controller.h"
 #include "socpuppet/models/tensor_engine.h"
 #include "socpuppet/models/virtio_9p.h"
@@ -244,6 +248,9 @@ Registry BuiltinComponents() {
   // libvfio-user is Linux's alone, and built from source by whoever asks
   // for a QEMU guest as the host (tools/build_vfio_user.py). The name is
   // here either way, so that a build without it says how to get one.
+#if SOCPUPPET_HAS_VFIO_USER
+  AddVfioUserHost(registry, "vfio_user_host", OpenVfioUserDevice);
+#else
   registry.Add("vfio_user_host", [](const char*, Parameters&) -> Instance {
     throw std::invalid_argument(
         "This build of socpuppet has no vfio_user_host. Build libvfio-user "
@@ -251,6 +258,7 @@ Registry BuiltinComponents() {
         "vfio-user`, which sets SOCPUPPET_VFIO_USER_DIR to where the tool "
         "installs it.");
   });
+#endif
   registry.Add("dma_engine", [](const char* name, Parameters&) {
     auto module = std::make_unique<DmaEngine>(name);
     std::vector<Port> ports{

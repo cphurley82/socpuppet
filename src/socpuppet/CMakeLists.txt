@@ -252,6 +252,17 @@ if(SOCPUPPET_HAS_SILKIT)
   socpuppet_dev_checks(socpuppet_silkit_pipe)
 endif()
 
+# What serves a function to a QEMU guest through libvfio-user, in a build
+# with it only (cmake/Dependencies.cmake): the one source file that
+# includes libvfio-user's headers.
+if(SOCPUPPET_HAS_VFIO_USER)
+  add_library(socpuppet_vfio_user_device STATIC core/vfio_user_device.cpp)
+  target_link_libraries(socpuppet_vfio_user_device
+    PUBLIC socpuppet_core
+    PRIVATE socpuppet_libvfio_user)
+  socpuppet_dev_checks(socpuppet_vfio_user_device)
+endif()
+
 # One of our models, models/<name>.cpp with its header: the library
 # socpuppet_<name>, linking SystemC and what PUBLIC and PRIVATE name, and
 # held to our warnings and clang-tidy (cmake/DevChecks.cmake).
@@ -443,6 +454,10 @@ target_compile_definitions(socpuppet_builtin_components PUBLIC
 if(SOCPUPPET_HAS_PCIEM)
   target_link_libraries(socpuppet_builtin_components PRIVATE
     socpuppet_pciem_device)
+endif()
+if(SOCPUPPET_HAS_VFIO_USER)
+  target_link_libraries(socpuppet_builtin_components PRIVATE
+    socpuppet_vfio_user_device)
 endif()
 
 socpuppet_check_headers(
