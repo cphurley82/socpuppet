@@ -27,6 +27,7 @@ def a_host_with_opensbi(
     drive_blocks=None,
     drives=1,
     root_ports=False,
+    cards=0,
     iommu=False,
     drive=None,
     manager=None,
@@ -40,8 +41,9 @@ def a_host_with_opensbi(
     it, if any. `ram` is how many bytes of RAM the host has. With a
     `gdb_port`, the CPU waits for a debugger on it. `drive_blocks`, if
     any, is how big the host's drive is, `drives` how many it has,
-    `root_ports` whether each is beneath a root port of its own, `iommu`
-    whether they are behind an IOMMU, and `drive` and `manager` are what
+    `root_ports` whether each is beneath a root port of its own, `cards`
+    how many 🎭 accelerator cards it has beneath ports of their own,
+    `iommu` whether they are behind an IOMMU, and `drive` and `manager` are what
     `host()` adds the drive and the IO manager with.
     """
     board = host(
@@ -53,6 +55,7 @@ def a_host_with_opensbi(
         drive_blocks=drive_blocks,
         drives=drives,
         root_ports=root_ports,
+        cards=cards,
         iommu=iommu,
         drive=drive,
         manager=manager,

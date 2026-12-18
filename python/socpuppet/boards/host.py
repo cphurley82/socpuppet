@@ -86,6 +86,11 @@ from types import MappingProxyType
 from typing import Any, Literal, NamedTuple, Protocol, overload
 
 from socpuppet import devicetree
+from socpuppet.boards.accelerator_card import (
+    AcceleratorCard,
+    add_scripted_accelerator,
+    card_group,
+)
 from socpuppet.boards.boot import ROM_BASE, Boot
 from socpuppet.boards.cpu_kit import (
     BOOT_FLASH_BASE,
@@ -202,7 +207,10 @@ PCIE_WINDOW_SIZE = 0x10_0000
 ROOT_PORTS_WINDOW_SIZE = 0x60_0000
 ROOT_PORTS_ECAM_OFFSET = PCIE_WINDOW_OFFSET + ROOT_PORTS_WINDOW_SIZE
 ROOT_PORTS_ECAM_SIZE = 0x80_0000
-ROOT_PORTS_MOST_DRIVES = ROOT_PORTS_WINDOW_SIZE >> 20
+#: Each root port's window, and so how many ports there are room for: a
+#: drive or a card beneath each.
+ROOT_PORT_WINDOW_SIZE = 0x10_0000
+ROOT_PORTS_MOST_LINKS = ROOT_PORTS_WINDOW_SIZE // ROOT_PORT_WINDOW_SIZE
 #: With an IOMMU: where its registers are, counted from the start of the IO
 #: die's window, the page after the boot flash's controller; and which
 #: source of the IO die's APLIC its line is, the number after the virtio
@@ -361,6 +369,9 @@ class Host[Drive: PcieDrive](NamedTuple):
     rtc: Placed
     #: The SSD and its way in, if the host was described with one.
     drive: HostDrive[Drive] | None = None
+    #: The accelerator cards, in the order of their links, if the host was
+    #: described with them.
+    cards: tuple[AcceleratorCard, ...] = ()
     #: The IO die's manager, if the host was described with one.
     manager: Manager | None = None
     #: The boot ROM the CPU starts in, if the host was described with one.
@@ -384,6 +395,7 @@ def host(
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    cards: int = 0,
     manager: AddManager | None = None,
     trace: bool = False,
     ram: int = RAM_SIZE,
@@ -404,6 +416,7 @@ def host[Drive: PcieDrive](
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    cards: int = 0,
     drive: AddDrive[Drive],
     manager: AddManager | None = None,
     trace: bool = False,
@@ -424,6 +437,7 @@ def host(
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    cards: int = 0,
     drive: AddDrive[Any] | None = None,
     manager: AddManager | None = None,
     trace: bool = False,
@@ -468,6 +482,13 @@ def host(
     on buses 1, 2 and so on. The configuration window then has room for
     eight buses, and the memory window is 6 MiB, a MiB for each of up to
     six ports, the least a root port's window can be.
+
+    With `cards` as well, the host has that many accelerator cards beneath
+    root ports of their own, on the links after the SSDs', in the groups
+    `card`, `card1` and on: `root_ports=True` and no more than six SSDs
+    and cards in all. 🎭 Each is a card with the stand-in for its
+    firmware (`socpuppet.boards.accelerator_card.add_scripted_accelerator`),
+    which needs no image.
 
     `drive` is the function that describes each SSD. 🎭 With none it is
     the stand-in drive, `add_behavioral_drive`. `drive=add_ssd`, from
@@ -532,19 +553,28 @@ def host(
             "are. Say how many 512-byte blocks each holds: "
             f"host(drive_blocks=4096, drives={drives})."
         )
-    if root_ports and drive_blocks is None:
+    if root_ports and drive_blocks is None and not cards:
         raise ValueError(
             "The host was given root ports and no drive to put beneath "
             "them. Give it a drive too: "
             "host(drive_blocks=4096, root_ports=True)."
         )
-    if root_ports and drives > ROOT_PORTS_MOST_DRIVES:
+    if cards and not root_ports:
         raise ValueError(
-            f"The host was given {drives} drives, each beneath a root port, "
-            f"and has room for {ROOT_PORTS_MOST_DRIVES}: a root port's "
-            "memory window is a MiB at least, and the host's has "
-            f"{ROOT_PORTS_MOST_DRIVES} MiB. Give it "
-            f"{ROOT_PORTS_MOST_DRIVES} drives or fewer."
+            f"The host was given {cards} accelerator cards, and a card goes "
+            "beneath a root port of its own, as in a server. Give it root "
+            f"ports too: host(cards={cards}, root_ports=True)."
+        )
+    # A drive or a card on each of the root complex's links.
+    ssds_on_links = 0 if drive_blocks is None else drives
+    links = ssds_on_links + cards
+    if root_ports and links > ROOT_PORTS_MOST_LINKS:
+        raise ValueError(
+            f"The host was given {links} drives and cards, each beneath a "
+            f"root port, and has room for {ROOT_PORTS_MOST_LINKS}: a root "
+            "port's memory window is a MiB at least, and the host's has "
+            f"{ROOT_PORTS_MOST_LINKS} MiB. Give it {ROOT_PORTS_MOST_LINKS} "
+            "drives and cards or fewer."
         )
     if iommu and drive_blocks is None:
         raise ValueError(
@@ -629,6 +659,43 @@ def host(
     # And up it: what the IO die sends comes onto the compute die's bus.
     io.up.map(d2d.b.target, base=0, size=UPLINK_REACH)
     platform.connect(d2d.a.initiator, compute.bus.add_input())
+    host_drive: HostDrive[Any] | None = None
+    host_cards: tuple[AcceleratorCard, ...] = ()
+    if links:
+        root_complex, placed_iommu = _root_complex(
+            platform,
+            io_group,
+            io,
+            links=links,
+            root_ports=root_ports,
+            iommu=iommu,
+        )
+        if drive_blocks is not None:
+            add_drive = drive or add_behavioral_drive
+            ssds = tuple(
+                add_drive(
+                    platform,
+                    root_complex,
+                    blocks=drive_blocks,
+                    # Device 0's group is `ssd`, as it was when there could
+                    # be one, as its link's ports are `to_device` and
+                    # `from_device`.
+                    group=platform.group(f"ssd{device or ''}"),
+                    device=device,
+                )
+                for device in range(drives)
+            )
+            host_drive = HostDrive(ssds, root_complex, placed_iommu)
+        # The cards are on the links after the drives'.
+        host_cards = tuple(
+            add_scripted_accelerator(
+                platform,
+                root_complex,
+                group=card_group(platform, number),
+                device=ssds_on_links + number,
+            )
+            for number in range(cards)
+        )
     return Host(
         platform,
         compute.cpu,
@@ -641,20 +708,8 @@ def host(
         io.gpio,
         io.i2c,
         io.rtc,
-        drive=(
-            None
-            if drive_blocks is None
-            else _drive(
-                platform,
-                io_group,
-                io,
-                blocks=drive_blocks,
-                drives=drives,
-                root_ports=root_ports,
-                add=drive or add_behavioral_drive,
-                iommu=iommu,
-            )
-        ),
+        drive=host_drive,
+        cards=host_cards,
         manager=placed_manager,
         rom=compute.rom,
         virtio=slots,
@@ -824,24 +879,23 @@ def _io_die(
     )
 
 
-def _drive[Drive: PcieDrive](
+def _root_complex(
     platform: Platform,
     place: Group,
     io: _IoDie,
     *,
-    blocks: int,
-    drives: int,
+    links: int,
     root_ports: bool,
-    add: AddDrive[Drive],
     iommu: bool,
-) -> HostDrive[Drive]:
-    """Describe a PCIe root complex on the IO die, and `drives` SSDs on it.
+) -> tuple[Placed, Placed | None]:
+    """Describe a PCIe root complex on the IO die, with `links` links.
 
-    With `root_ports`, each SSD is beneath a root port of its own. With
-    `iommu`, what the SSDs send up goes through an IOMMU.
+    With `root_ports`, each link is beneath a root port of its own. With
+    `iommu`, what comes up them goes through an IOMMU, which is returned
+    with the root complex.
     """
     root_complex = place.add(
-        "rc", PcieRootComplex(devices=drives, root_ports=root_ports)
+        "rc", PcieRootComplex(devices=links, root_ports=root_ports)
     )
     # The memory window starts where it always has, and with root ports it
     # is bigger and the configuration window is after it.
@@ -852,9 +906,9 @@ def _drive[Drive: PcieDrive](
     )
     io.bus.map(root_complex.ecam, base=ecam_offset, size=ecam_size)
     io.bus.map(root_complex.mmio, base=PCIE_WINDOW_OFFSET, size=window_size)
-    # What the drive sends up goes the way the APLIC's messages do: its
+    # What a device sends up goes the way the APLIC's messages do: its
     # DMA to the RAM, and its interrupt messages to the IMSIC's page. With
-    # an IOMMU, through it, messages too: it translates whatever the drive
+    # an IOMMU, through it, messages too: it translates whatever a device
     # sends.
     sends_up = root_complex.dma
     placed_iommu = None
@@ -867,19 +921,7 @@ def _drive[Drive: PcieDrive](
         )
         sends_up = placed_iommu.initiator
     platform.connect(sends_up, io.up.add_input())
-    ssds = tuple(
-        add(
-            platform,
-            root_complex,
-            blocks=blocks,
-            # Device 0's group is `ssd`, as it was when there could be one,
-            # as its link's ports are `to_device` and `from_device`.
-            group=platform.group(f"ssd{device or ''}"),
-            device=device,
-        )
-        for device in range(drives)
-    )
-    return HostDrive(ssds, root_complex, placed_iommu)
+    return root_complex, placed_iommu
 
 
 def switched_off(board: Host[Any]) -> bool:

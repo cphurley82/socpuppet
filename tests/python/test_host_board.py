@@ -1151,12 +1151,63 @@ class TestTheHostWithTwoDrivesBeneathRootPorts:
         assert window.size >= 6 * 0x10_0000
 
     def test_is_refused_with_more_drives_than_the_window_has_mibs_for(self):
-        with pytest.raises(ValueError, match="6 drives or fewer"):
+        with pytest.raises(ValueError, match="6 drives and cards or fewer"):
             host(drive_blocks=64, drives=7, root_ports=True)
 
     def test_is_refused_without_a_drive(self):
         with pytest.raises(ValueError, match="drive_blocks"):
             host(root_ports=True)
+
+
+class TestTheHostWithAcceleratorCardsBeneathRootPorts:
+    def test_has_the_cards_asked_for_each_in_a_group_of_its_own(self):
+        board = host(cards=4, root_ports=True)
+
+        assert [card.endpoint.path for card in board.cards] == [
+            "card.endpoint",
+            "card1.endpoint",
+            "card2.endpoint",
+            "card3.endpoint",
+        ]
+
+    def test_puts_them_on_the_links_after_the_drives(self):
+        # The drive is device 0, and the cards' serial numbers are their
+        # device numbers.
+        board = host(drive_blocks=64, cards=2, root_ports=True)
+
+        assert [
+            card.frontend.component.parameters["serial_number"]
+            for card in board.cards
+        ] == [1, 2]
+        assert len(board.drive.ssds) == 1
+
+    @pytest.mark.platform
+    def test_shows_a_root_port_for_each_on_bus_0(self):
+        board = host(cards=2, root_ports=True)
+        board.platform.build()
+
+        # Beneath ports 0 and 1, buses 1 and 2 once a host numbers them:
+        # before it does, the ports are on bus 0 and show as bridges.
+        # 💡 Each card's 🎭 firmware is a bus master too, so the view is
+        # the host CPU's.
+        classes = [
+            board.platform.peek32(
+                IO_BASE + ROOT_PORTS_ECAM_OFFSET + (device << 15) + 0x08,
+                via=board.cpu.socket,
+            )
+            >> 8
+            for device in (0, 1)
+        ]
+
+        assert classes == [PCI_TO_PCI_BRIDGE] * 2
+
+    def test_is_refused_without_root_ports(self):
+        with pytest.raises(ValueError, match="root_ports=True"):
+            host(cards=1)
+
+    def test_is_refused_more_drives_and_cards_than_there_are_ports(self):
+        with pytest.raises(ValueError, match="6 drives and cards or fewer"):
+            host(drive_blocks=64, drives=2, cards=5, root_ports=True)
 
 
 class TestTheHostAskedForADriveOfNoSize:
