@@ -314,6 +314,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [Real-time clock](models/rtc.md)
 - [ROM](models/rom.md)
 - [Router](models/router.md)
+- [Scale-up link](models/scale-up-link.md), between accelerator cards, and each card's [scale-up port](models/scale-up-port.md)
 - [SPI flash](models/spi-flash.md)
 - [System controller](models/system-controller.md)
 - [UART (16550)](models/ns16550.md)
@@ -326,6 +327,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - 🎭 [NVMe host driver](models/nvme-host.md)
 - 🎭 [PCIe host](models/pcie-host.md)
 - 🎭 [Pass-through link](models/pass-through-link.md)
+- 🎭 [Scale-up switch](models/scale-up-switch.md), where the cards' scale-up links meet
 - 🎭 [Scripted bus master](models/scripted-bus-master.md)
 - 🎭 [SSD firmware](models/ssd-firmware.md)
 - 🎭 [Tensor engine](models/tensor-engine.md), the accelerator card's NPU, with Python's arithmetic

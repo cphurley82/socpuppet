@@ -113,10 +113,15 @@ target_link_libraries(socpuppet_core INTERFACE socpuppet_ssd_devices)
 # steps with the operations it is given.
 add_library(socpuppet_accelerator_devices STATIC
   core/accelerator_frontend_logic.cpp
+  core/scale_up_port_logic.cpp
+  core/scale_up_switch_logic.cpp
   core/tensor_engine_logic.cpp)
 target_sources(socpuppet_accelerator_devices PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
     core/accelerator_frontend_logic.h
+    core/scale_up_link.h
+    core/scale_up_port_logic.h
+    core/scale_up_switch_logic.h
     core/tensor_engine_logic.h
     core/tensor_operations.h)
 target_link_libraries(socpuppet_accelerator_devices PUBLIC socpuppet_regs)
@@ -393,6 +398,9 @@ target_sources(socpuppet_models INTERFACE
     models/rom.h
     models/rtc.h
     models/run_free.h
+    models/scale_up_link.h
+    models/scale_up_port.h
+    models/scale_up_switch.h
     models/scripted_bus_master.h
     models/socket_memory.h
     models/system_controller.h

@@ -1,0 +1,60 @@
+# Scale-up switch
+
+`sp.ScaleUpSwitch(port_count=n)` · C++ `socpuppet::ScaleUpSwitch` · registry name `scale_up_switch`
+
+## What it stands for
+
+🎭 A stand-in for the switch of a [scale-up link](scale-up-link.md): a simplified model where the cards' [ports](scale-up-port.md) meet, which passes each access on to the port of the accelerator it is for.
+
+🎓 A real scale-up switch, UALink's or NVIDIA's NVSwitch, is a chip of its own with many ports, a processor beside it running a management agent, routing tables, partitions and a great deal of buffering. This one has `port_count` ports, a table from accelerator ID to port, and nothing else. It is written from the UALink consortium's public material alone and claims no compliance.
+
+```text
+ card 0's port ═══▶ from_port0 ─┐              ┌─▶ to_port0 ═══▶ card 0's port
+ card 1's port ═══▶ from_port1 ─┼─ the routes ─┼─▶ to_port1 ═══▶ card 1's port
+                                │  ID ─▶ port  │
+ the host ─ PCIe ─▶ host ───────┘ (management) └─ ...
+```
+
+## What it does
+
+| Port | What it is |
+|---|---|
+| `from_port0`, `from_port1` ... | What comes from the port at the far end of each link. |
+| `to_port0`, `to_port1` ... | What goes to it. A port with nothing on it may be left unconnected. |
+| `host` | The management registers, which the host reaches through a PCIe function of the switch's own. |
+
+| Parameter | What it is |
+|---|---|
+| `port_count` | How many ports it has, 1 to 8. |
+
+An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged. It is refused, and nothing is sent, if its own port's link is down, if the ID has no route, or if the route's port's link is down. A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was. Holding a port that is up down takes its link down, and the far end is told.
+
+### The management function
+
+🎓 A real switch is managed by software on a processor of its own, which the fabric manager talks to over a network. Here the host reaches the switch through a PCIe function beneath a root port, as it reaches the cards: class 0x0680, a bridge of no standard kind, and the registers below at its BAR0. It is what Linux will find, and what socpuppet's 🧵 `FabricManager` drives.
+
+<!-- regs:scale_up_switch start -->
+
+| Offset | Name | Access | What it is |
+| --- | --- | --- | --- |
+| `0x00` | `PORTS` | read | How many ports the switch has, 1 to 8. |
+| `0x04` | `READY` | read, write | The fabric manager's mark that it has finished. Bit 0 `READY`: The fabric is ready: every card has its ID and every route is written. The switch routes whether or not this is set; the host's runtime reads it before it lets a program use the link. |
+| `0x08` | `ROUTE_ID` | read, write | Which accelerator ID `ROUTE` is about. Bits 9 to 0 `ID`: The ID, ten bits. |
+| `0x0C` | `ROUTE` | read, write | The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it. Bits 7 to 0 `PORT`: Which port an access for the ID goes out of. Bit 31 `VALID`: There is a route. An access for an ID with none is refused as having no route. |
+| `0x20` | `PORT_STATUS[8]` | read | How each port's link is. Bit 0 `UP`: The link is up: the far end trained it, and the port has not been held down since. |
+| `0x40` | `PORT_FAR_END[8]` | read | What the far end of each port said it was, as it trained the link: a card's serial number. Zero for a port whose link has never come up. |
+| `0x60` | `PORT_CONTROL[8]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. |
+
+<!-- regs:scale_up_switch end -->
+
+## What it leaves out
+
+- **Partitions.** Every port may reach every other that has a route; a real switch splits its ports into groups.
+- **Buffering and arbitration.** An access passes straight through, in no time.
+- **Its own processor.** The host writes the routes itself.
+- **More than one switch.** One switch joins every card; a real fabric has several, and routes across them.
+
+## Under the hood
+
+- `src/socpuppet/core/scale_up_switch_logic.h` is the switch's state and registers with no simulator, and `src/socpuppet/models/scale_up_switch.h` its SystemC shell.
+- `regs/scale_up_switch.rdl` says the registers once.

@@ -1,0 +1,57 @@
+"""Scale-up switch: the registers.
+
+What the host's fabric manager reads and writes of the switch: how many ports
+it has, how each port's link is and what said it was at the far end, the route
+table from accelerator ID to port, and whether the fabric is ready.
+
+Generated from regs/scale_up_switch.rdl by tools/regs.py. Do not edit: change
+the register map and run `uv run python tools/lint.py --fix`.
+"""
+
+#: How many bytes of address space the block takes.
+SIZE = 0x80
+
+#: How many ports the switch has, 1 to 8.
+PORTS = 0x00
+
+#: The fabric manager's mark that it has finished.
+READY = 0x04
+#: The fabric is ready: every card has its ID and every route is written. The
+#: switch routes whether or not this is set; the host's runtime reads it
+#: before it lets a program use the link.
+READY_READY = 1 << 0
+
+#: Which accelerator ID `ROUTE` is about.
+ROUTE_ID = 0x08
+#: The ID, ten bits.
+ROUTE_ID_ID_MASK = 0x000003FF
+ROUTE_ID_ID_SHIFT = 0
+
+#: The route to the accelerator ID `ROUTE_ID` names: writing it writes the
+#: table, and reading it reads it.
+ROUTE = 0x0C
+#: Which port an access for the ID goes out of.
+ROUTE_PORT_MASK = 0x000000FF
+ROUTE_PORT_SHIFT = 0
+#: There is a route. An access for an ID with none is refused as having no
+#: route.
+ROUTE_VALID = 1 << 31
+
+#: How each port's link is.
+PORT_STATUS = 0x20
+PORT_STATUS_SIZE = 0x20
+#: The link is up: the far end trained it, and the port has not been held down
+#: since.
+PORT_STATUS_UP = 1 << 0
+
+#: What the far end of each port said it was, as it trained the link: a card's
+#: serial number. Zero for a port whose link has never come up.
+PORT_FAR_END = 0x40
+PORT_FAR_END_SIZE = 0x20
+
+#: What the host asks of each port.
+PORT_CONTROL = 0x60
+PORT_CONTROL_SIZE = 0x20
+#: Hold the link down: a link that is up goes down, and the far end is told;
+#: none comes up while this is set.
+PORT_CONTROL_DOWN = 1 << 0

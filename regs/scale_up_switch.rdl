@@ -1,0 +1,66 @@
+// The management function of socpuppet's 🎭 scale-up switch stand-in, as
+// the host reaches it through PCIe: docs/models/scale-up-switch.md.
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+addrmap scale_up_switch {
+    name = "Scale-up switch";
+    desc = "What the host's fabric manager reads and writes of the switch: how many ports it has, how each port's link is and what said it was at the far end, the route table from accelerator ID to port, and whether the fabric is ready.";
+    // Four registers, then three of eight, one for each port it can have.
+    block_size = 0x80;
+    default regwidth = 32;
+
+    reg {
+        desc = "How many ports the switch has, 1 to 8.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORTS @ 0x00;
+
+    reg {
+        desc = "The fabric manager's mark that it has finished.";
+        field {
+            sw = rw;
+            desc = "The fabric is ready: every card has its ID and every route is written. The switch routes whether or not this is set; the host's runtime reads it before it lets a program use the link.";
+        } READY[0:0] = 0;
+    } READY @ 0x04;
+
+    reg {
+        desc = "Which accelerator ID `ROUTE` is about.";
+        field { sw = rw; desc = "The ID, ten bits."; } ID[9:0] = 0;
+    } ROUTE_ID @ 0x08;
+
+    reg {
+        desc = "The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it.";
+        field {
+            sw = rw;
+            desc = "Which port an access for the ID goes out of.";
+        } PORT[7:0] = 0;
+        field {
+            sw = rw;
+            desc = "There is a route. An access for an ID with none is refused as having no route.";
+        } VALID[31:31] = 0;
+    } ROUTE @ 0x0C;
+
+    reg {
+        desc = "How each port's link is.";
+        field {
+            sw = r;
+            desc = "The link is up: the far end trained it, and the port has not been held down since.";
+        } UP[0:0] = 0;
+    } PORT_STATUS[8] @ 0x20 += 0x4;
+
+    reg {
+        desc = "What the far end of each port said it was, as it trained the link: a card's serial number. Zero for a port whose link has never come up.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_FAR_END[8] @ 0x40 += 0x4;
+
+    reg {
+        desc = "What the host asks of each port.";
+        field {
+            sw = rw;
+            desc = "Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set.";
+        } DOWN[0:0] = 0;
+    } PORT_CONTROL[8] @ 0x60 += 0x4;
+};

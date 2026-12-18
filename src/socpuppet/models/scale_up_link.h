@@ -1,0 +1,158 @@
+#ifndef SOCPUPPET_MODELS_SCALE_UP_LINK_H_
+#define SOCPUPPET_MODELS_SCALE_UP_LINK_H_
+
+#include <cstdint>
+#include <span>
+
+#include <tlm>
+
+#include "socpuppet/core/little_endian.h"
+#include "socpuppet/core/scale_up_link.h"
+#include "socpuppet/models/process_bridge_extensions.h"
+
+namespace socpuppet {
+
+// What a scale-up link's transactions carry beyond address and bytes
+// (docs/models/scale-up-link.md). Each is a TLM extension that a process
+// bridge can carry too (ScaleUpLinkExtensions() below), so that a bridge
+// may stand where a link is.
+
+// Who an access across the link is from and who it is for, by accelerator
+// ID. The card's tensor engine says who it is for; the card's port says
+// who it is from.
+struct ScaleUpRoute : tlm::tlm_extension<ScaleUpRoute> {
+  ScaleUpRoute(std::uint16_t from, std::uint16_t to)
+      : source(from), destination(to) {}
+  tlm::tlm_extension_base* clone() const override {
+    return new ScaleUpRoute(*this);
+  }
+  void copy_from(const tlm::tlm_extension_base& other) override {
+    *this = static_cast<const ScaleUpRoute&>(other);
+  }
+  std::uint16_t source;
+  std::uint16_t destination;
+};
+
+// An atomic: a read of one 32-bit word, which the far end answers with the
+// word's old value, having written its new one (AfterAtomic) in the same
+// go.
+struct ScaleUpAtomic : tlm::tlm_extension<ScaleUpAtomic> {
+  ScaleUpAtomic(ScaleUpAtomicOperation what, std::uint32_t with,
+                std::uint32_t if_it_was)
+      : operation(what), operand(with), compare(if_it_was) {}
+  tlm::tlm_extension_base* clone() const override {
+    return new ScaleUpAtomic(*this);
+  }
+  void copy_from(const tlm::tlm_extension_base& other) override {
+    *this = static_cast<const ScaleUpAtomic&>(other);
+  }
+  ScaleUpAtomicOperation operation;
+  std::uint32_t operand;
+  std::uint32_t compare;
+};
+
+// What a port and a switch's port say to each other about the link itself.
+enum class ScaleUpLinkMessage : std::uint8_t {
+  // A card's port asks to bring the link up. It is a read of four bytes,
+  // which the switch answers with the number of its port.
+  kTrain = 1,
+  // The switch has taken the link down.
+  kDown = 2,
+};
+
+struct ScaleUpLinkControl : tlm::tlm_extension<ScaleUpLinkControl> {
+  ScaleUpLinkControl(ScaleUpLinkMessage said, std::uint32_t serial)
+      : message(said), serial_number(serial) {}
+  tlm::tlm_extension_base* clone() const override {
+    return new ScaleUpLinkControl(*this);
+  }
+  void copy_from(const tlm::tlm_extension_base& other) override {
+    *this = static_cast<const ScaleUpLinkControl&>(other);
+  }
+  ScaleUpLinkMessage message;
+  // A training port's: what it says it is, the card's serial number.
+  std::uint32_t serial_number;
+};
+
+// How an access across the link went. A refusal crosses as a TLM response
+// status of its own, which is all a process bridge carries back, so each
+// has one: a peer's window refuses as an address error, a switch with no
+// route as a command error, and a link that is down as a generic error,
+// which is also what a bridge whose far end has gone answers.
+enum class ScaleUpOutcome {
+  kDone,
+  kOutsideWindow,
+  kNoRoute,
+  kLinkDown,
+};
+
+inline tlm::tlm_response_status StatusOf(ScaleUpOutcome outcome) {
+  switch (outcome) {
+    case ScaleUpOutcome::kDone:
+      return tlm::TLM_OK_RESPONSE;
+    case ScaleUpOutcome::kOutsideWindow:
+      return tlm::TLM_ADDRESS_ERROR_RESPONSE;
+    case ScaleUpOutcome::kNoRoute:
+      return tlm::TLM_COMMAND_ERROR_RESPONSE;
+    case ScaleUpOutcome::kLinkDown:
+      return tlm::TLM_GENERIC_ERROR_RESPONSE;
+  }
+  return tlm::TLM_GENERIC_ERROR_RESPONSE;
+}
+
+inline ScaleUpOutcome OutcomeOf(tlm::tlm_response_status status) {
+  switch (status) {
+    case tlm::TLM_OK_RESPONSE:
+      return ScaleUpOutcome::kDone;
+    case tlm::TLM_ADDRESS_ERROR_RESPONSE:
+      return ScaleUpOutcome::kOutsideWindow;
+    case tlm::TLM_COMMAND_ERROR_RESPONSE:
+      return ScaleUpOutcome::kNoRoute;
+    default:
+      return ScaleUpOutcome::kLinkDown;
+  }
+}
+
+// The link's extensions, for a process bridge in its place.
+inline ProcessBridgeExtensions ScaleUpLinkExtensions() {
+  ProcessBridgeExtensions extensions;
+  extensions.Carry<ScaleUpRoute>(
+      4,
+      [](const ScaleUpRoute& route, std::span<std::uint8_t> bytes) {
+        StoreLittleEndian(route.source, bytes.first(2));
+        StoreLittleEndian(route.destination, bytes.subspan(2));
+      },
+      [](std::span<const std::uint8_t> bytes) {
+        return ScaleUpRoute(LoadLittleEndian<std::uint16_t>(bytes.first(2)),
+                            LoadLittleEndian<std::uint16_t>(bytes.subspan(2)));
+      });
+  extensions.Carry<ScaleUpAtomic>(
+      9,
+      [](const ScaleUpAtomic& atomic, std::span<std::uint8_t> bytes) {
+        bytes[0] = static_cast<std::uint8_t>(atomic.operation);
+        StoreLittleEndian(atomic.operand, bytes.subspan(1, 4));
+        StoreLittleEndian(atomic.compare, bytes.subspan(5));
+      },
+      [](std::span<const std::uint8_t> bytes) {
+        return ScaleUpAtomic(
+            static_cast<ScaleUpAtomicOperation>(bytes[0]),
+            LoadLittleEndian<std::uint32_t>(bytes.subspan(1, 4)),
+            LoadLittleEndian<std::uint32_t>(bytes.subspan(5)));
+      });
+  extensions.Carry<ScaleUpLinkControl>(
+      5,
+      [](const ScaleUpLinkControl& control, std::span<std::uint8_t> bytes) {
+        bytes[0] = static_cast<std::uint8_t>(control.message);
+        StoreLittleEndian(control.serial_number, bytes.subspan(1));
+      },
+      [](std::span<const std::uint8_t> bytes) {
+        return ScaleUpLinkControl(
+            static_cast<ScaleUpLinkMessage>(bytes[0]),
+            LoadLittleEndian<std::uint32_t>(bytes.subspan(1)));
+      });
+  return extensions;
+}
+
+}  // namespace socpuppet
+
+#endif  // SOCPUPPET_MODELS_SCALE_UP_LINK_H_

@@ -4,8 +4,8 @@ Each class here describes one implementation in the C++ registry: its name
 there, its parameters and its ports. Describing a platform uses only these
 classes, so it works without loading the simulator. They live in a module
 for each area (`base` has `Component` itself, and `cpu`, `memory`,
-`storage`, `accelerator`, `interrupts`, `peripherals`, `virtio`, `links`
-and `pcie` the rest), and every one is a name of this package.
+`storage`, `accelerator`, `scale_up`, `interrupts`, `peripherals`,
+`virtio`, `links` and `pcie` the rest), and every one is a name of this package.
 
 A component's parameters are its fields, written as a dataclass's are, and
 its ports are a tuple of `PortSpec`:
@@ -72,6 +72,7 @@ from socpuppet.components.process_bridge import (
     BridgeExtensions,
     ProcessBridgeEnd,
 )
+from socpuppet.components.scale_up import ScaleUpPort, ScaleUpSwitch
 from socpuppet.components.storage import (
     BehavioralNvme,
     DmaEngine,
@@ -129,6 +130,8 @@ __all__ = [
     "Rom",
     "Router",
     "Rtc",
+    "ScaleUpPort",
+    "ScaleUpSwitch",
     "Script",
     "ScriptedBusMaster",
     "SpiFlash",
