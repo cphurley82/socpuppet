@@ -81,24 +81,55 @@ def _the_ram(platform, *, write_to, ends_with):
     return sp.Soc(ports={"memory": ram.socket})
 
 
-def the_host_and_an_ssd(board, *, blocks, host_image, ssd_image):
-    """The host and an SSD, each with its firmware, and the PCIe link between.
+def the_host_and_its_ssds(
+    board, *, ssds, blocks, host_image, ssd_image, processes_to=None
+):
+    """The host and `ssds` SSDs, each with its firmware, on PCIe links.
 
-        host ─▶ root complex ══ pcie ══ endpoint ─▶ ssd     (another SoC)
+        host ─▶ root complex ═╦═ pcie ══ endpoint ─▶ ssd      (another SoC)
+                              ╚═ pcie1 ═ endpoint ─▶ ssd1     (and another)
 
-    It is `host(drive=add_ssd)` as two SoCs. The host's console is "host",
-    and the SSD's "ssd".
+    It is `host(drives=ssds, drive=add_ssd)` as `1 + ssds` SoCs, each SSD
+    device 0, 1 and so on of the host's bus. The host's console is "host",
+    and each SSD's is named as its SoC is: "ssd", then "ssd1" and so on.
+    The board lists the host, then the SSDs from the last device to the
+    first: so device 0, the drive the host's firmware uses, is last, and on
+    fewer cores than SoCs it is the one across a process bridge.
+    With `processes_to`, a directory, each SoC writes the id of the process
+    it is built in to a file there named as the SoC is.
     """
     board.soc(
-        "host", functools.partial(_the_host, blocks=blocks, image=host_image)
+        "host",
+        functools.partial(
+            _the_host,
+            ssds=ssds,
+            blocks=blocks,
+            image=host_image,
+            processes_to=processes_to,
+        ),
     )
-    board.soc("ssd", functools.partial(_an_ssd, blocks=blocks, image=ssd_image))
-    pcie_link(board, "pcie", "host", "ssd")
+    for device in reversed(range(ssds)):
+        name = f"ssd{device or ''}"
+        board.soc(
+            name,
+            functools.partial(
+                _an_ssd,
+                name=name,
+                blocks=blocks,
+                image=ssd_image,
+                processes_to=processes_to,
+            ),
+        )
+        pcie_link(board, f"pcie{device or ''}", "host", name, device=device)
 
 
-def _the_host(platform, *, blocks, image):
+def _the_host(platform, *, ssds, blocks, image, processes_to):
+    _say_where("host", processes_to)
     board = host(
-        platform=platform, drive_blocks=blocks, drive=add_drive_on_another_soc
+        platform=platform,
+        drive_blocks=blocks,
+        drives=ssds,
+        drive=add_drive_on_another_soc,
     )
     return sp.Soc(
         consoles={"host": board.uart},
@@ -107,12 +138,19 @@ def _the_host(platform, *, blocks, image):
     )
 
 
-def _an_ssd(platform, *, blocks, image):
+def _an_ssd(platform, *, name, blocks, image, processes_to):
+    _say_where(name, processes_to)
     ssd = add_ssd_behind_an_endpoint(
-        platform, blocks=blocks, group=platform.group("ssd")
+        platform, blocks=blocks, group=platform.group(name)
     )
     return sp.Soc(
-        consoles={"ssd": ssd.cpu_kit.uart},
+        consoles={name: ssd.cpu_kit.uart},
         ports=endpoint_ports(ssd.endpoint),
         load=lambda: platform.load_elf(image, via=ssd.cpu.socket),
     )
+
+
+def _say_where(soc, processes_to):
+    """Write this process's id to a file named for `soc`, if asked to."""
+    if processes_to is not None:
+        (pathlib.Path(processes_to) / soc).write_text(str(os.getpid()))

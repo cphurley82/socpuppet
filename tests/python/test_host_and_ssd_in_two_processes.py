@@ -1,7 +1,7 @@
 """🧵 The host's firmware with the SSD's, one board placed onto one or two cores.
 
 It is test_host_and_ssd_firmware_together.py with the board described once,
-as two SoCs and the PCIe link between them (`the_host_and_an_ssd`), and
+as two SoCs and the PCIe link between them (`the_host_and_its_ssds`), and
 placed by `sp.run_on_cores`: on one core both are in this process's kernel,
 joined as they always were; on two the SSD is in a process of its own, and
 the link is a process bridge. Neither image was built again: the host cannot
@@ -15,7 +15,7 @@ not agree. What the test can say is what each firmware says.
 import pytest
 
 import socpuppet as sp
-from boards_of_several_socs import the_host_and_an_ssd
+from boards_of_several_socs import the_host_and_its_ssds
 from cast import DISK_TEST, SSD
 from disk_access import LIMIT, assert_it_read_and_wrote
 from socpuppet import ztest
@@ -34,10 +34,11 @@ def the_disk_test_on(firmware):
 
     def run(cores):
         return sp.run_on_cores(
-            the_host_and_an_ssd,
+            the_host_and_its_ssds,
             cores=cores,
             until=the_host_has_given_its_verdict,
             timeout=LIMIT,
+            ssds=1,
             blocks=BLOCKS,
             host_image=str(firmware(DISK_TEST)),
             ssd_image=str(firmware(SSD)),

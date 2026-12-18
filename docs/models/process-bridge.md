@@ -38,8 +38,8 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 A board's PCIe link can be a bridge, and a board need not be written twice for it: [placement.md](../placement.md) describes the host and the SSD once, as two SoCs and the link between them, and places them onto one core or two. `tests/python/test_host_and_ssd_in_two_processes.py` runs Zephyr's disk test so, with the images unchanged.
 
 ```python
-run = sp.run_on_cores(the_host_and_an_ssd, cores=2, until=a_verdict,
-                      blocks=4096, host_image=..., ssd_image=...)
+run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
+                      ssds=1, blocks=4096, host_image=..., ssd_image=...)
 ```
 
 ## What a transaction carries across
