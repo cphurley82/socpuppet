@@ -85,6 +85,11 @@ class Platform {
   // for the current moment has happened. Nothing, if nothing is scheduled.
   std::optional<sc_core::sc_time> TimeToNextActivity();
 
+  // Whether anything is due, without running anything: something scheduled,
+  // or a CPU stopped in its debugger with the clock held, which a run waits
+  // for. Before the first run, the processes about to start are due.
+  bool HasActivity() const;
+
   // Everything recorded on traced connections so far.
   const Trace& RecordedTrace() const { return trace_; }
 

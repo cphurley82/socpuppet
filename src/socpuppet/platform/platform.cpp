@@ -205,6 +205,10 @@ std::optional<sc_core::sc_time> Platform::TimeToNextActivity() {
   return sc_core::sc_time_to_pending_activity();
 }
 
+bool Platform::HasActivity() const {
+  return sc_core::sc_pending_activity() || CpusHoldingTheClock() > 0;
+}
+
 sc_core::sc_time Platform::Time() const { return sc_core::sc_time_stamp(); }
 
 bool Platform::DebugRead(const std::string& via, std::uint64_t address,

@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_PROCESS_BRIDGE_PIPE_H_
 #define SOCPUPPET_CORE_PROCESS_BRIDGE_PIPE_H_
 
+#include <optional>
 #include <vector>
 
 #include "socpuppet/core/process_bridge_message.h"
@@ -20,6 +21,13 @@ class ProcessBridgePipe {
   // Every message that has come whole since the last call, in order,
   // without waiting for any.
   virtual std::vector<ProcessBridgeMessage> TakeWhatHasCome() = 0;
+
+  // A descriptor that becomes readable when something comes, for a process
+  // with nothing else to do to wait on. Nothing, if what comes is sent from
+  // this process, which cannot send while it waits. 💡 A pipe that is read
+  // by a thread of its own, as a library's may be, would give one that
+  // thread makes readable.
+  virtual std::optional<int> Descriptor() const = 0;
 };
 
 }  // namespace socpuppet

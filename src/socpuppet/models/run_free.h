@@ -16,15 +16,30 @@ namespace socpuppet {
 // bridge again: a far end may leave once each of its own has said goodbye. 💡 A
 // process whose own work is done may still be asked: the far ends' work goes
 // on, and may cross to it.
+//
+// With nothing due, it waits for the pipes without spinning. 🎓 Before the
+// kernel's first run its processes are ready to start, which is something
+// due: a process that took that for idle would wait to be asked, and two
+// such would wait for each other for ever (the blade spike's hang).
 inline void RunFree(Platform& platform, ProcessBridges& bridges,
                     const std::function<bool()>& done) {
-  const auto step = [&] {
+  // ⚠️ One loop, so that the goodbyes are said and what has come is taken
+  // before it can wait: a far end in this process, whose goodbye comes
+  // through an in-process pipe, gives nothing to wait on.
+  bool said_goodbye = false;
+  for (;;) {
+    if (!said_goodbye && done()) {
+      bridges.SayGoodbye();
+      said_goodbye = true;
+    }
     bridges.TakeWhatHasCome();
-    platform.Step();
-  };
-  while (!done()) step();
-  bridges.SayGoodbye();
-  while (!bridges.EveryFarEndHasSaidGoodbye()) step();
+    if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
+    if (platform.HasActivity()) {
+      platform.Step();
+    } else {
+      bridges.WaitForWhatComes();
+    }
+  }
 }
 
 }  // namespace socpuppet

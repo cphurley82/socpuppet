@@ -34,6 +34,9 @@ class InProcessPipe final : public ProcessBridgePipe {
     return std::exchange((*mailboxes_)[mine_], {});
   }
 
+  // What comes is sent from this process.
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+
  private:
   // What has come to each end and not been taken.
   using Mailboxes = std::array<std::vector<ProcessBridgeMessage>, 2>;

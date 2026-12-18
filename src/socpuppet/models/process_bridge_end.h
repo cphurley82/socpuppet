@@ -1,10 +1,17 @@
 #ifndef SOCPUPPET_MODELS_PROCESS_BRIDGE_END_H_
 #define SOCPUPPET_MODELS_PROCESS_BRIDGE_END_H_
 
+#include <poll.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <map>
+#include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -46,6 +53,10 @@ class ProcessBridges {
   // request.
   bool EveryFarEndHasSaidGoodbye() const;
 
+  // Waits, without spinning, until something may have come through a pipe
+  // that another process sends on.
+  void WaitForWhatComes() const;
+
  private:
   std::vector<ProcessBridgeEnd*> ends_;
 };
@@ -80,6 +91,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   void SayGoodbye() {
     pipe_.Send({.kind = Message::Kind::kGoodbye, .data = {}});
   }
+
+  // The pipe's descriptor to wait on, if it has one.
+  std::optional<int> Descriptor() const { return pipe_.Descriptor(); }
 
   // Whether the far end has said goodbye.
   bool FarEndHasSaidGoodbye() const { return far_end_said_goodbye_; }
@@ -184,6 +198,27 @@ inline void ProcessBridges::AnswerWhatWasAsked() {
 
 inline void ProcessBridges::SayGoodbye() {
   for (ProcessBridgeEnd* end : ends_) end->SayGoodbye();
+}
+
+inline void ProcessBridges::WaitForWhatComes() const {
+  std::vector<pollfd> pipes;
+  for (const ProcessBridgeEnd* end : ends_) {
+    if (const std::optional<int> descriptor = end->Descriptor()) {
+      pipes.push_back({.fd = *descriptor, .events = POLLIN, .revents = 0});
+    }
+  }
+  if (pipes.empty()) {
+    throw std::logic_error(
+        "A process has nothing due and waits for its process bridges' far "
+        "ends, and every one is in this process, so nothing will come: what "
+        "the run was waiting for to be done never was.");
+  }
+  while (::poll(pipes.data(), pipes.size(), -1) < 0) {
+    if (errno == EINTR) continue;
+    throw std::runtime_error(
+        std::string("cannot wait for a process bridge's far ends: ") +
+        std::strerror(errno));
+  }
 }
 
 inline bool ProcessBridges::EveryFarEndHasSaidGoodbye() const {

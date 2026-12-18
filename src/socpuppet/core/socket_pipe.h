@@ -66,6 +66,8 @@ class SocketPipe final : public ProcessBridgePipe {
     return whole;
   }
 
+  std::optional<int> Descriptor() const override { return socket_; }
+
  private:
   int socket_;
   // Where each read puts what has come.
