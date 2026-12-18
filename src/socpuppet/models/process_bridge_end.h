@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -39,7 +40,8 @@ class ProcessBridges {
 
   // Takes what has come through every pipe: replies are put by for the
   // calls that wait for them, and the far ends' requests for answering.
-  void TakeWhatHasCome();
+  // Whether anything had come.
+  bool TakeWhatHasCome();
 
   // Answers, in the calling process, the far ends' requests that have
   // come: what a call waiting on its reply does, since the far end may be
@@ -54,7 +56,8 @@ class ProcessBridges {
   bool EveryFarEndHasSaidGoodbye() const;
 
   // Waits, without spinning, until something may have come through a pipe
-  // that another process sends on.
+  // that another process sends on. ⚠️ Throws if every far end is in this
+  // process, as nothing can come.
   void WaitForWhatComes() const;
 
  private:
@@ -102,9 +105,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // that waits for it, and a far end's request is answered by this end's
   // own process once the kernel runs, unless a waiting call answers it
   // first. ⚠️ A transaction is made in a process: a model may wait in it,
-  // or notify an event, and neither works from outside one.
-  void TakeWhatHasCome() {
-    for (Message& message : pipe_.TakeWhatHasCome()) {
+  // or notify an event, and neither works from outside one. Whether
+  // anything had come.
+  bool TakeWhatHasCome() {
+    std::vector<Message> come = pipe_.TakeWhatHasCome();
+    for (Message& message : come) {
       if (message.kind == Message::Kind::kReply) {
         replies_.emplace(message.id, std::move(message));
       } else if (message.kind == Message::Kind::kGoodbye) {
@@ -114,6 +119,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         asked_.notify(sc_core::SC_ZERO_TIME);
       }
     }
+    return !come.empty();
   }
 
   // Answers the far end's requests that have come, in the calling process.
@@ -125,7 +131,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   using Message = ProcessBridgeMessage;
 
   // 🎓 The call waits for its reply on the stack: it reads the pipes, and
-  // answers the far ends' requests, until the reply has come.
+  // answers the far ends' requests, until the reply has come. It spins a
+  // little, as a reply often comes within microseconds, then sleeps until
+  // something comes, so that a process sharing a core gives it back.
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
     const std::uint64_t id = ++last_id_;
@@ -141,10 +149,16 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                       : std::vector<std::uint8_t>(
                             transaction.get_data_ptr(),
                             transaction.get_data_ptr() + length)});
+    const auto stop_spinning =
+        std::chrono::steady_clock::now() + kSpinBeforeSleeping;
     auto reply = replies_.end();
     while ((reply = replies_.find(id)) == replies_.end()) {
-      bridges_.TakeWhatHasCome();
+      const bool something_came = bridges_.TakeWhatHasCome();
       bridges_.AnswerWhatWasAsked();
+      if (!something_came &&
+          std::chrono::steady_clock::now() >= stop_spinning) {
+        bridges_.WaitForWhatComes();
+      }
     }
     if (read) {
       std::ranges::copy(reply->second.data, transaction.get_data_ptr());
@@ -176,6 +190,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                 .data = read ? std::move(data) : std::vector<std::uint8_t>{}});
   }
 
+  // How long a call waiting for its reply spins before it sleeps: the blade
+  // spike's figure, at which one thread a process was as fast as three.
+  static constexpr std::chrono::microseconds kSpinBeforeSleeping{50};
+
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
   std::uint64_t last_id_ = 0;
@@ -188,8 +206,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   bool far_end_said_goodbye_ = false;
 };
 
-inline void ProcessBridges::TakeWhatHasCome() {
-  for (ProcessBridgeEnd* end : ends_) end->TakeWhatHasCome();
+inline bool ProcessBridges::TakeWhatHasCome() {
+  bool something_came = false;
+  for (ProcessBridgeEnd* end : ends_) {
+    if (end->TakeWhatHasCome()) something_came = true;
+  }
+  return something_came;
 }
 
 inline void ProcessBridges::AnswerWhatWasAsked() {
@@ -209,9 +231,9 @@ inline void ProcessBridges::WaitForWhatComes() const {
   }
   if (pipes.empty()) {
     throw std::logic_error(
-        "A process has nothing due and waits for its process bridges' far "
-        "ends, and every one is in this process, so nothing will come: what "
-        "the run was waiting for to be done never was.");
+        "A process waits for its process bridges' far ends, and every one "
+        "is in this process, so nothing will come: a call waiting for its "
+        "reply, or a run waiting for its far ends, would wait for ever.");
   }
   while (::poll(pipes.data(), pipes.size(), -1) < 0) {
     if (errno == EINTR) continue;
