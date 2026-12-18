@@ -6,6 +6,11 @@
 
 namespace socpuppet {
 
+// The most bytes one transaction across a process bridge may read or write.
+// An end refuses a transaction for more, its own or its far end's, and a
+// frame reader refuses a frame that says more data follows.
+inline constexpr std::uint32_t kLargestProcessBridgeTransaction = 1U << 20U;
+
 // What the two ends of a process bridge say to each other through their
 // pipe (core/process_bridge_pipe.h).
 struct ProcessBridgeMessage {

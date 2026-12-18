@@ -89,6 +89,7 @@ add_executable(kernel_tests
   platform/pcie_test.cpp
   platform/pciem_host_test.cpp
   platform/qbox_cpu_test.cpp
+  platform/process_bridge_end_test.cpp
   platform/router_test.cpp
   platform/run_free_test.cpp
   platform/rtc_test.cpp

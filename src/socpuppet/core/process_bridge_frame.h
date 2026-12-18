@@ -64,8 +64,16 @@ class ProcessBridgeFrame {
     std::optional<ProcessBridgeMessage> Next() {
       if (unread_.size() < kHeaderSize) return std::nullopt;
       const std::span<const std::uint8_t> header{unread_.data(), kHeaderSize};
-      const std::size_t size = kHeaderSize + LoadLittleEndian<std::uint32_t>(
-                                                 header.subspan(kDataLengthAt));
+      const std::uint32_t data_length =
+          LoadLittleEndian<std::uint32_t>(header.subspan(kDataLengthAt));
+      if (data_length > kLargestProcessBridgeTransaction) {
+        throw std::runtime_error(std::format(
+            "A process bridge's frame says {} bytes of data follow, more "
+            "than the {} of the largest transaction: the far end is not "
+            "speaking the same frame, or not a process bridge at all.",
+            data_length, kLargestProcessBridgeTransaction));
+      }
+      const std::size_t size = kHeaderSize + data_length;
       if (unread_.size() < size) return std::nullopt;
       ProcessBridgeMessage message{
           .kind = KindNumbered(header[kKindAt]),

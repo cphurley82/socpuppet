@@ -136,9 +136,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // something comes, so that a process sharing a core gives it back.
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
-    const std::uint64_t id = ++last_id_;
     const bool read = transaction.is_read();
     const std::uint32_t length = transaction.get_data_length();
+    // Not only saves a crossing: a larger write's frame would end the far
+    // end's reader, not be answered.
+    if (length > kLargestProcessBridgeTransaction) {
+      transaction.set_response_status(tlm::TLM_BURST_ERROR_RESPONSE);
+      return;
+    }
+    const std::uint64_t id = ++last_id_;
     pipe_.Send(
         {.kind = Message::Kind::kRequest,
          .command = read ? Message::Command::kRead : Message::Command::kWrite,
@@ -160,11 +166,19 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         bridges_.WaitForWhatComes();
       }
     }
-    if (read) {
-      std::ranges::copy(reply->second.data, transaction.get_data_ptr());
+    const Message& answer = reply->second;
+    const auto status = static_cast<tlm::tlm_response_status>(answer.status);
+    const bool bytes_to_copy = read && status == tlm::TLM_OK_RESPONSE;
+    if (bytes_to_copy && answer.data.size() != length) {
+      // ⚠️ The far end is another process: a reply that does not carry the
+      // bytes asked for is not copied into a buffer of that many.
+      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+    } else {
+      if (bytes_to_copy) {
+        std::ranges::copy(answer.data, transaction.get_data_ptr());
+      }
+      transaction.set_response_status(status);
     }
-    transaction.set_response_status(
-        static_cast<tlm::tlm_response_status>(reply->second.status));
     replies_.erase(reply);
   }
 
@@ -175,19 +189,36 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     }
   }
 
-  // Makes the far end's transaction here and sends its reply.
+  // Makes the far end's transaction here and sends its reply. A request for
+  // more than the largest transaction, or a write whose bytes are not as
+  // many as it says, is refused and not made.
   void Answer(Message& request) {
     const bool read = request.command == Message::Command::kRead;
+    if (request.length > kLargestProcessBridgeTransaction) {
+      Reply(request.id, tlm::TLM_BURST_ERROR_RESPONSE, {});
+      return;
+    }
+    if (!read && request.data.size() != request.length) {
+      Reply(request.id, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
+      return;
+    }
     std::vector<std::uint8_t> data =
         read ? std::vector<std::uint8_t>(request.length)
              : std::move(request.data);
     const tlm::tlm_response_status status = Transport(
         initiator, read ? tlm::TLM_READ_COMMAND : tlm::TLM_WRITE_COMMAND,
         request.address, std::span{data});
+    Reply(request.id, status,
+          read ? std::move(data) : std::vector<std::uint8_t>{});
+  }
+
+  // Answers the far end's request `id` with `status`, and a read's bytes.
+  void Reply(std::uint64_t id, tlm::tlm_response_status status,
+             std::vector<std::uint8_t> data) {
     pipe_.Send({.kind = Message::Kind::kReply,
                 .status = static_cast<std::int8_t>(status),
-                .id = request.id,
-                .data = read ? std::move(data) : std::vector<std::uint8_t>{}});
+                .id = id,
+                .data = std::move(data)});
   }
 
   // How long a call waiting for its reply spins before it sleeps: the blade

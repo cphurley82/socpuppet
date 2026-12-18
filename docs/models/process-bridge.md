@@ -24,6 +24,14 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 ⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
 
+## What it trusts of its far end
+
+The far end is another process, built from the same socpuppet, and is trusted to follow the frame; nothing it sends is trusted to be small or to match what was asked:
+
+- ⚠️ **No transaction is larger than `kLargestProcessBridgeTransaction`, 1 MiB.** A transaction here that is larger is refused with `TLM_BURST_ERROR_RESPONSE` and does not cross; a far end's request for more is refused the same way and is not made; and a frame whose header says more data follows is refused as soon as its header has come, by an exception that says so, as the stream cannot be read past it.
+- **A read's reply that says it succeeded must carry exactly the bytes asked.** One that carries more or fewer fails the read with `TLM_GENERIC_ERROR_RESPONSE`, and nothing is written to its buffer. An error reply's bytes are not looked at, and its status is the read's.
+- **A far end's write must carry exactly the bytes it names**, or it is refused with `TLM_GENERIC_ERROR_RESPONSE` and not made.
+
 ## What it leaves out
 
 🚧 This is the first part of [M42](../roadmap.md). Still to come, and not designed out:

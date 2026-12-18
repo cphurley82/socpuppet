@@ -1,0 +1,264 @@
+#include "socpuppet/models/process_bridge_end.h"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <systemc>
+#include <tlm>
+
+#include "socpuppet/core/process_bridge_message.h"
+#include "socpuppet/core/process_bridge_pipe.h"
+#include "socpuppet/models/builtin_components.h"
+#include "socpuppet/models/run_free.h"
+#include "socpuppet/platform/platform.h"
+#include "socpuppet/platform/port.h"
+#include "socpuppet/platform/registry.h"
+#include "socpuppet/platform/transport.h"
+#include "tests/cpp/support/bus_driver.h"
+#include "tests/cpp/support/recording_target.h"
+#include "tests/cpp/support/test_components.h"
+
+// What one process bridge end does with what its far end sends, whatever
+// that is: the far end is another process, and this end trusts it no
+// further than it must.
+
+namespace {
+
+using socpuppet::ProcessBridgeMessage;
+using ::testing::Each;
+using Kind = ProcessBridgeMessage::Kind;
+using Command = ProcessBridgeMessage::Command;
+
+// 🎭 A far end that is a function of what it is sent: each request this end
+// sends is answered with what `answer` gives, a goodbye with a goodbye, and
+// `ask` is sent to this end as the far end's requests, once.
+class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
+ public:
+  std::function<ProcessBridgeMessage(const ProcessBridgeMessage&)> answer;
+  std::vector<ProcessBridgeMessage> ask;
+  // The replies this end has sent to the far end's requests.
+  std::vector<ProcessBridgeMessage> replies;
+  // The requests this end has sent.
+  std::vector<ProcessBridgeMessage> requests;
+
+  void Send(const ProcessBridgeMessage& message) override {
+    switch (message.kind) {
+      case Kind::kRequest:
+        requests.push_back(message);
+        coming_.push_back(answer(message));
+        break;
+      case Kind::kReply:
+        replies.push_back(message);
+        break;
+      case Kind::kGoodbye:
+        coming_.push_back({.kind = Kind::kGoodbye, .data = {}});
+        break;
+    }
+  }
+
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    for (ProcessBridgeMessage& request : std::exchange(ask, {})) {
+      coming_.push_back(std::move(request));
+    }
+    return std::exchange(coming_, {});
+  }
+
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+
+ private:
+  std::vector<ProcessBridgeMessage> coming_;
+};
+
+// A bus driver whose script crosses to the stand-in far end through a
+// process bridge end, whose far end's requests are made on a recording
+// target. Runs free until the script is done and the far end's requests
+// have been answered.
+//
+//   driver ─▶ end ══ the stand-in far end
+//   end.initiator ─▶ made
+class AnEndAndAStandInFarEnd {
+ public:
+  StandInFarEnd far_end;
+  std::vector<RecordedAccess> made;
+
+  void Run(const std::function<void(BusDriver&)>& script) {
+    socpuppet::Registry registry = socpuppet::BuiltinComponents();
+    bool done = false;
+    AddBusDriver(registry, "bus_driver", [&](BusDriver& bus) {
+      script(bus);
+      done = true;
+    });
+    AddRecordingTarget(registry, "recording_target", made);
+    socpuppet::ProcessBridges bridges;
+    registry.Add("process_bridge_end",
+                 [&](const char* name, socpuppet::Parameters&) {
+                   auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+                       name, far_end, bridges);
+                   std::vector<socpuppet::Port> ports{
+                       socpuppet::TargetPort("target", module->target),
+                       socpuppet::InitiatorPort("initiator", module->initiator),
+                   };
+                   return socpuppet::Instance{.module = std::move(module),
+                                              .ports = std::move(ports)};
+                 });
+    socpuppet::Platform platform{std::move(registry)};
+    platform.Add("driver", "bus_driver");
+    platform.Add("end", "process_bridge_end");
+    platform.Add("made", "recording_target");
+    platform.Bind("driver.socket", "end.target");
+    platform.Bind("end.initiator", "made.socket");
+    platform.Elaborate();
+    socpuppet::RunFree(platform, bridges, [&] {
+      return done && far_end.replies.size() == asked_;
+    });
+  }
+
+  // Has the far end send `request`, as its first.
+  void FarEndAsks(ProcessBridgeMessage request) {
+    far_end.ask.push_back(std::move(request));
+    ++asked_;
+  }
+
+ private:
+  std::size_t asked_ = 0;
+};
+
+// What a reply to `request` carries: `status`, and `bytes` of data.
+ProcessBridgeMessage ReplyWithBytes(
+    const ProcessBridgeMessage& request, std::size_t bytes,
+    tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE) {
+  return {.kind = Kind::kReply,
+          .status = static_cast<std::int8_t>(status),
+          .id = request.id,
+          .data = std::vector<std::uint8_t>(bytes, 0x5A)};
+}
+
+// A far end's request to read `length` bytes.
+ProcessBridgeMessage FarEndRead(std::uint32_t length) {
+  return {.kind = Kind::kRequest,
+          .command = Command::kRead,
+          .address = 0x40,
+          .length = length,
+          .id = 1,
+          .data = {}};
+}
+
+// A far end's request to write `data`, saying it is `length` bytes.
+ProcessBridgeMessage FarEndWrite(std::uint32_t length,
+                                 std::vector<std::uint8_t> data) {
+  return {.kind = Kind::kRequest,
+          .command = Command::kWrite,
+          .address = 0x40,
+          .length = length,
+          .id = 1,
+          .data = std::move(data)};
+}
+
+constexpr std::uint8_t kUntouched = 0xAA;
+
+struct ReadAcrossResult {
+  tlm::tlm_response_status status;
+  // The read's buffer, and as many bytes again past it: all kUntouched
+  // before the read.
+  std::vector<std::uint8_t> buffer;
+};
+
+// Reads `asked` bytes across into the front of a buffer twice that size.
+ReadAcrossResult ReadAcross(BusDriver& bus, std::size_t asked) {
+  std::vector<std::uint8_t> buffer(2 * asked, kUntouched);
+  const tlm::tlm_response_status status =
+      bus.Read(0x40, std::span{buffer}.first(asked));
+  return {.status = status, .buffer = buffer};
+}
+
+TEST(WhenAReadsReplyCarriesMoreBytesThanAsked,
+     TheReadFailsAndNothingIsWrittenToItsBuffer) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answer = [](const ProcessBridgeMessage& request) {
+    return ReplyWithBytes(request, request.length + 4);
+  };
+  ReadAcrossResult read{};
+
+  scene.Run([&](BusDriver& bus) { read = ReadAcross(bus, 4); });
+
+  EXPECT_EQ(read.status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_THAT(read.buffer, Each(kUntouched));
+}
+
+TEST(WhenAReadsReplyCarriesFewerBytesThanAsked,
+     TheReadFailsAndNothingIsWrittenToItsBuffer) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answer = [](const ProcessBridgeMessage& request) {
+    return ReplyWithBytes(request, request.length - 1);
+  };
+  ReadAcrossResult read{};
+
+  scene.Run([&](BusDriver& bus) { read = ReadAcross(bus, 4); });
+
+  EXPECT_EQ(read.status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_THAT(read.buffer, Each(kUntouched));
+}
+
+TEST(WhenAReadsReplySaysItFailed,
+     ItsStatusIsTheReadsAndItsBytesAreNotLookedAt) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answer = [](const ProcessBridgeMessage& request) {
+    return ReplyWithBytes(request, 0, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+  };
+  ReadAcrossResult read{};
+
+  scene.Run([&](BusDriver& bus) { read = ReadAcross(bus, 4); });
+
+  EXPECT_EQ(read.status, tlm::TLM_ADDRESS_ERROR_RESPONSE);
+  EXPECT_THAT(read.buffer, Each(kUntouched));
+}
+
+TEST(WhenATransactionHereIsLargerThanTheLargestThatCrosses,
+     ItIsRefusedWithABurstErrorAndDoesNotCross) {
+  AnEndAndAStandInFarEnd scene;
+  tlm::tlm_response_status status{};
+
+  scene.Run([&](BusDriver& bus) {
+    std::vector<std::uint8_t> buffer(
+        socpuppet::kLargestProcessBridgeTransaction + 1);
+    status = bus.Read(0x40, buffer);
+  });
+
+  EXPECT_EQ(status, tlm::TLM_BURST_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.far_end.requests.empty());
+}
+
+TEST(WhenAFarEndAsksToReadMoreThanTheLargestTransaction,
+     ItIsRefusedWithABurstErrorAndNotMade) {
+  AnEndAndAStandInFarEnd scene;
+  scene.FarEndAsks(FarEndRead(socpuppet::kLargestProcessBridgeTransaction + 1));
+
+  scene.Run([](BusDriver&) {});
+
+  ASSERT_EQ(scene.far_end.replies.size(), 1U);
+  EXPECT_EQ(scene.far_end.replies.front().status,
+            tlm::TLM_BURST_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.made.empty());
+}
+
+TEST(WhenAFarEndsWriteCarriesOtherThanTheBytesItNames, ItIsRefusedAndNotMade) {
+  AnEndAndAStandInFarEnd scene;
+  scene.FarEndAsks(FarEndWrite(8, {1, 2, 3, 4}));
+
+  scene.Run([](BusDriver&) {});
+
+  ASSERT_EQ(scene.far_end.replies.size(), 1U);
+  EXPECT_EQ(scene.far_end.replies.front().status,
+            tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.made.empty());
+}
+
+}  // namespace

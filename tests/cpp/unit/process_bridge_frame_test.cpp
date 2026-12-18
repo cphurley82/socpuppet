@@ -1,8 +1,10 @@
 #include "socpuppet/core/process_bridge_frame.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -78,6 +80,22 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       {.kind = Message::Kind::kGoodbye, .data = {}},
   };
   EXPECT_EQ(ReadBackOneByteAtATime(sent), sent);
+}
+
+// ⚠️ The far end is another process, and its frames are not trusted to be
+// small: a frame that says more data follows than the largest transaction
+// is refused as soon as its header has come, before the data is waited for.
+TEST(AProcessBridgeFrameReaderGivenAHeaderSayingTooMuchFollows,
+     RefusesItWithoutWaitingForTheData) {
+  constexpr std::size_t kTooMuch =
+      socpuppet::kLargestProcessBridgeTransaction + 1;
+  const std::vector<std::uint8_t> frame =
+      ProcessBridgeFrame::Of(WriteRequest(std::vector<std::uint8_t>(kTooMuch)));
+  const std::size_t header_only = frame.size() - kTooMuch;
+  ProcessBridgeFrame::Reader reader;
+  reader.Add(std::span{frame}.first(header_only));
+
+  EXPECT_THROW(reader.Next(), std::runtime_error);
 }
 
 }  // namespace
