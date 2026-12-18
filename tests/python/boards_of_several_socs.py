@@ -32,6 +32,7 @@ from socpuppet.boards.scripted_host import (
     add_scripted_host,
 )
 from socpuppet.boards.ssd import add_ssd_behind_an_endpoint
+from socpuppet.regs import scale_up_port
 
 #: Where the script's SoC has its console, and its window onto the far SoC.
 UART_BASE = 0x1000_0000
@@ -40,6 +41,11 @@ WINDOW_SIZE = 0x1000
 #: What the script writes across, and where.
 WRITTEN = 0xC0FFEE
 OFFSET = 0x10
+#: Where the scale-up port's SoC has its port's registers, and its memory.
+PORT_BASE = 0x1001_0000
+MEMORY_BASE = 0x4000_0000
+#: Which of the switch's ports the card's link is joined to.
+SWITCH_PORT = 2
 #: What the scripted host has the card run its program on: four floats,
 #: two of them below 0.
 RELU_INPUT = np.array([-2.0, -0.5, 0.5, 2.0], dtype=np.float32).tobytes()
@@ -123,6 +129,73 @@ def _the_ram(platform, *, write_to=None, ends_with=0):
         atexit.register(os._exit, ends_with)
     ram = platform.group("ram").add("ram", sp.Memory(size=WINDOW_SIZE))
     return sp.Soc(ports={"memory": ram.socket})
+
+
+def a_scale_up_port_and_a_switch(board):
+    """A card's scale-up port, its firmware a script, and 🎭 a switch.
+
+        script ─▶ bus ─┬─▶ uart
+                       └─▶ port ══ scale_up ══▶ switch    (another SoC)
+
+    The script trains the link and prints what came of it on its console,
+    "script": whether it is up, and which of the switch's ports it is on.
+    """
+    board.soc("card", _the_card_s_port)
+    board.soc("switch", _the_switch)
+    to_switch, from_switch = sp.ScaleUpPort.link_ports()
+    down, up = sp.ScaleUpSwitch.link_ports(SWITCH_PORT)
+    board.link(
+        "scale_up",
+        "card",
+        "switch",
+        to_b=(to_switch, up),
+        to_a=(down, from_switch),
+        extensions="scale_up",
+    )
+
+
+def _the_card_s_port(platform):
+    def script():
+        yield sp.write32(
+            PORT_BASE + scale_up_port.CONTROL, scale_up_port.CONTROL_TRAIN
+        )
+        status = 0
+        while not status & scale_up_port.STATUS_CHANGED:
+            yield sp.wait(sp.us(1))
+            status = yield sp.read32(PORT_BASE + scale_up_port.STATUS)
+        far_end = yield sp.read32(PORT_BASE + scale_up_port.FAR_END)
+        up = "up" if status & scale_up_port.STATUS_UP else "down"
+        for byte in f"{up} on port {far_end}\n".encode():
+            yield sp.write(UART_BASE, bytes([byte]))
+
+    place = platform.group("card")
+    cpu = place.add("cpu", sp.ScriptedBusMaster(script))
+    bus = place.add("bus", sp.Router())
+    uart = place.add("uart", sp.Ns16550())
+    memory = place.add("memory", sp.Memory(size=WINDOW_SIZE))
+    port = place.add("port", sp.ScaleUpPort())
+    platform.connect(cpu.socket, bus.target)
+    bus.map(uart.socket, base=UART_BASE)
+    bus.map(port.cpu, base=PORT_BASE)
+    bus.map(memory.socket, base=MEMORY_BASE)
+    platform.connect(port.local, bus.add_input())
+    to_switch, from_switch = sp.ScaleUpPort.link_ports()
+    return sp.Soc(
+        consoles={"script": uart},
+        ports={
+            to_switch: getattr(port, to_switch),
+            from_switch: getattr(port, from_switch),
+        },
+    )
+
+
+def _the_switch(platform):
+    switch = platform.group("fabric").add(
+        "switch", sp.ScaleUpSwitch(port_count=SWITCH_PORT + 1)
+    )
+    # Nothing manages it: its links train all the same.
+    down, up = sp.ScaleUpSwitch.link_ports(SWITCH_PORT)
+    return sp.Soc(ports={down: getattr(switch, down), up: getattr(switch, up)})
 
 
 def the_host_and_its_ssds(

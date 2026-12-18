@@ -19,8 +19,16 @@ if TYPE_CHECKING:
     from socpuppet.platform import Platform
 
 #: What a process bridge carries beyond address and bytes, by the link it
-#: stands in for: nothing more, or a PCIe link's extensions.
-type BridgeExtensions = Literal["none", "pcie"]
+#: stands in for: nothing more, a PCIe link's extensions, or a scale-up
+#: link's.
+type BridgeExtensions = Literal["none", "pcie", "scale_up"]
+
+#: The number the simulator knows each by.
+_EXTENSIONS_NUMBER: dict[BridgeExtensions, int] = {
+    "none": 0,
+    "pcie": 1,
+    "scale_up": 2,
+}
 
 
 class ProcessBridgeEnd(Component):
@@ -35,7 +43,8 @@ class ProcessBridgeEnd(Component):
     `socket` is the number of a connected local stream socket, whose other
     end the far end holds: the end takes it, and closes it when done.
     `extensions` names the link whose extensions it carries, and is the same
-    at both ends: `"none"`, or `"pcie"` for a bridge in a PCIe link's place.
+    at both ends: `"none"`, `"pcie"` for a bridge in a PCIe link's place, or
+    `"scale_up"` for one in a scale-up link's.
     `wires` is how many wires it has each way.
     """
 
@@ -48,10 +57,10 @@ class ProcessBridgeEnd(Component):
     @property
     @override
     def parameters(self) -> dict[str, int]:
-        # The simulator takes numbers, so the link goes as a flag.
+        # The simulator takes numbers, so the link goes as one.
         return {
             **super().parameters,
-            "pcie_extensions": int(self.extensions == "pcie"),
+            "extensions": _EXTENSIONS_NUMBER[self.extensions],
         }
 
     @override

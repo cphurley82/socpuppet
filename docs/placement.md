@@ -9,7 +9,7 @@ This page is for running a board of several SoCs on more than one core of this m
 A board is a function at the top of a module that is given an `sp.Board` and says two things:
 
 - **What its SoCs are** (`board.soc(name, add)`): each is a function that adds the SoC's parts to a platform and returns an `sp.Soc`, which names its consoles, the ports a link may join (as a board's connector names its pins), and what to do once the platform is built, such as loading its firmware. The platform may hold other SoCs too, so a SoC's parts go in groups of its own.
-- **What joins them** (`board.link(name, a, b, to_b=..., to_a=..., extensions=...)`): a bus connection from SoC `a` to SoC `b` and, if the link has one, one back, each as a port name of each SoC's, and what the link's transactions carry beyond address and bytes (`"pcie"` for a PCIe link's).
+- **What joins them** (`board.link(name, a, b, to_b=..., to_a=..., extensions=...)`): a bus connection from SoC `a` to SoC `b` and, if the link has one, one back, each as a port name of each SoC's, and what the link's transactions carry beyond address and bytes (`"pcie"` for a PCIe link's, `"scale_up"` for a [scale-up link's](models/scale-up-link.md)).
 
 ```python
 import functools

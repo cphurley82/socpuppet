@@ -28,8 +28,8 @@ namespace socpuppet {
 // 🎓 A PCIe link's configuration access says which function it is for, and
 // a packet up the link says which function sent it:
 // models/pcie_link_extensions.h gives PcieLinkExtensions() for a bridge in
-// a PCIe link's place. The
-// bridge itself knows no link.
+// a PCIe link's place, and models/scale_up_link.h ScaleUpLinkExtensions()
+// for one in a scale-up link's. The bridge itself knows no link.
 //
 // On the way, a transaction's extensions are records, one after another:
 //

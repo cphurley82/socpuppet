@@ -52,6 +52,17 @@ class ScaleUpPort(Component):
     #: being up.
     training_ns: int = 1_000
 
+    @staticmethod
+    def link_ports() -> tuple[str, str]:
+        """The ports of its link: up to the switch, then down from it.
+
+        They are `link` and `from_link`, a switch's `link_ports` seen from
+        the other end. 💡 Hand them to `board.link` with
+        `extensions="scale_up"`, and a process bridge may stand in the
+        link's place.
+        """
+        return "link", "from_link"
+
     @override
     def size_at(self, port: str) -> int | None:
         # Only the registers have a size of their own: what the engine
@@ -92,7 +103,8 @@ class ScaleUpSwitch(Component):
     def port_specs(self) -> tuple[PortSpec, ...]:
         """`host`, then each port's two sockets, which may be left alone."""
         return (
-            target("host"),
+            # A switch nobody manages trains its links, and routes nothing.
+            target("host", required=False),
             *(
                 spec
                 for port in range(self.port_count)
@@ -102,6 +114,15 @@ class ScaleUpSwitch(Component):
                 )
             ),
         )
+
+    @staticmethod
+    def link_ports(port: int) -> tuple[str, str]:
+        """The ports of port `port`'s link: down to the card, then up from it.
+
+        They are `to_port<n>` and `from_port<n>`, a card's
+        `ScaleUpPort.link_ports` seen from the other end.
+        """
+        return f"to_port{port}", f"from_port{port}"
 
     @override
     def size_at(self, port: str) -> int | None:

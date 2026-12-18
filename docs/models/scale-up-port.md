@@ -24,7 +24,7 @@ The accelerator card's end of its [scale-up link](scale-up-link.md): the block t
 | `cpu` | Its registers, as the card's CPU reaches them. |
 | `engine` | Accesses for peers, from the [tensor engine](tensor-engine.md): each says which accelerator ID it is for. |
 | `link` | Towards the switch: what the card sends, and the link's own messages. |
-| `from_link` | From the switch: a peer's accesses, and the link going down. |
+| `from_link` | From the switch: a peer's accesses, and the link going down. `sp.ScaleUpPort.link_ports()` names it and `link`, for `board.link`. |
 | `local` | Into the card's memory, where a peer's access lands. |
 | `irq` | High while the link has changed and the firmware asked to be told. |
 
