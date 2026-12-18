@@ -102,6 +102,7 @@ def scripted_firmware() -> AcceleratorFirmware:
         frontend=FRONTEND_BASE,
         dma=DMA_BASE,
         engine=ENGINE_BASE,
+        port=PORT_BASE,
         memory=MEMORY_BASE,
     )
 

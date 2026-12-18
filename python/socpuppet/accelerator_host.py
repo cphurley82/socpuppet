@@ -32,8 +32,9 @@ from socpuppet.accelerator_messages import (
     Request,
     Response,
 )
+from socpuppet.accelerator_program import uses_the_link
 from socpuppet.arena import Arena
-from socpuppet.errors import AcceleratorError
+from socpuppet.errors import AcceleratorError, FabricNotReady
 from socpuppet.ops import Steps, read, read32, wait, write, write32
 from socpuppet.regs import (
     accelerator_identity,
@@ -76,6 +77,17 @@ class CardDriver(Protocol):
         ...
 
 
+class Fabric(Protocol):
+    """🧵 What `Card` needs of the scale-up fabric its card is on.
+
+    Whether it is ready: `socpuppet.fabric_manager.FabricManager` says so.
+    """
+
+    def ready(self) -> Steps[bool]:
+        """Whether every card has its ID, and the switch its routes."""
+        ...
+
+
 class Job(NamedTuple):
     """A run of a program the card has been sent, and its two buffers."""
 
@@ -87,11 +99,14 @@ class Job(NamedTuple):
 class Card:
     """🧵 The accelerator card, from its host: programs and their runs.
 
-    `driver` is how this host reaches the card (`CardDriver`).
+    `driver` is how this host reaches the card (`CardDriver`). `fabric` is
+    the scale-up fabric the card is on, once a fabric manager has made it:
+    until it is ready, a program that uses the link is refused.
     """
 
     def __init__(self, driver: CardDriver) -> None:
         self._driver = driver
+        self.fabric: Fabric | None = None
         self._last_id = 0
         #: Responses received before anyone asked for them, by ID.
         self._early: dict[int, Response] = {}
@@ -136,7 +151,18 @@ class Card:
         """Load a program, and return the handle the card knows it by.
 
         `image` is the program as `socpuppet.accelerator_program` makes it.
+        ⚠️ A program that reaches other cards is refused with
+        FabricNotReady until the card's fabric is ready.
         """
+        if uses_the_link(image) and not (
+            self.fabric is not None and (yield from self.fabric.ready())
+        ):
+            raise FabricNotReady(
+                "This program reaches other cards across the scale-up link, "
+                "and the fabric is not ready: no fabric manager has given "
+                "the cards their IDs and the switch its routes. Bring the "
+                "fabric up first, with socpuppet.FabricManager's bring_up()."
+            )
         buffer = self._driver.allocate(len(image))
         try:
             yield from self._driver.fill(buffer, image)
@@ -148,6 +174,18 @@ class Card:
         finally:
             self._driver.free(buffer)
         return response.handle
+
+    def assign_id(self, accelerator_id: int) -> Steps[None]:
+        """Give the card its accelerator ID on the scale-up link.
+
+        The fabric manager does this for every card it finds.
+        """
+        yield from self._ask_expecting_ok(
+            Request(
+                opcode=accelerator_request.OPCODE_ASSIGN_ID,
+                accelerator_id=accelerator_id,
+            )
+        )
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""

@@ -19,6 +19,16 @@ class AcceleratorError(RuntimeError):
         self.detail = detail
 
 
+class FabricNotReady(RuntimeError):
+    """A program that uses the scale-up link was refused: no fabric yet.
+
+    🎓 Until the host's fabric manager has given every card its ID and the
+    switch its routes, a program's step for another card could go nowhere,
+    so the runtime will not load one, as CUDA will not start on a machine
+    whose NVIDIA Fabric Manager has not finished.
+    """
+
+
 class BusError(RuntimeError):
     """A script's read or write was refused by the bus.
 

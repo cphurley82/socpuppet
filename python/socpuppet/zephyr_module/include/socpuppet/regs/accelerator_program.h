@@ -21,12 +21,17 @@
 #define ACCELERATOR_PROGRAM_MAGIC_NUMBER 1296519251U
 
 /* Which layout the image is in. */
-#define ACCELERATOR_PROGRAM_VERSION       0x04U
+#define ACCELERATOR_PROGRAM_VERSION        0x04U
 /*
  * The header, then the rest of the program's image, laid out as its offsets
  * say: its steps, as tensor descriptors, and its weights.
  */
-#define ACCELERATOR_PROGRAM_VERSION_FIRST 1U
+#define ACCELERATOR_PROGRAM_VERSION_FIRST  1U
+/*
+ * The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its
+ * memory the program lets other cards reach across the scale-up link.
+ */
+#define ACCELERATOR_PROGRAM_VERSION_SECOND 2U
 
 /*
  * How many bytes of the card's memory the program takes: its image, and the
@@ -64,5 +69,18 @@
  * and the length of its buffer.
  */
 #define ACCELERATOR_PROGRAM_IMAGE_LENGTH 0x24U
+
+/*
+ * Where the piece of the program's memory that other cards may reach starts,
+ * counted from the image's first byte. A card's remote addresses count from
+ * here. `SECOND` and after.
+ */
+#define ACCELERATOR_PROGRAM_EXPORT_OFFSET 0x28U
+
+/*
+ * How many bytes of it other cards may reach. 0: the program exports nothing.
+ * `SECOND` and after.
+ */
+#define ACCELERATOR_PROGRAM_EXPORT_LENGTH 0x2CU
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_PROGRAM_H_ */

@@ -138,7 +138,7 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
         identity, _ = a_card_runs(lambda card: card.identify())
 
         assert identity.interface_version == (
-            accelerator_identity.INTERFACE_VERSION_FIRST
+            accelerator_identity.INTERFACE_VERSION_SECOND
         )
         assert identity.firmware_name == a_card_runs.firmware_name
         assert identity.firmware_version > 0
@@ -314,7 +314,7 @@ NOT_A_PROGRAM = {
         accelerator_program.MAGIC: int.from_bytes(b"spam", "little")
     },
     "the version is not one the card knows": lambda header: {
-        accelerator_program.VERSION: accelerator_program.VERSION_FIRST + 1
+        accelerator_program.VERSION: accelerator_program.VERSION_SECOND + 1
     },
     "it has no steps": lambda header: {accelerator_program.STEPS: 0},
     "its memory is smaller than its image": lambda header: {
@@ -329,6 +329,12 @@ NOT_A_PROGRAM = {
     },
     "its output is outside its memory": lambda header: {
         accelerator_program.OUTPUT_OFFSET: header[accelerator_program.MEMORY]
+    },
+    "it exports memory outside its own": lambda header: {
+        accelerator_program.VERSION: accelerator_program.VERSION_SECOND,
+        accelerator_program.EXPORT_LENGTH: (
+            header[accelerator_program.MEMORY] + 1
+        ),
     },
 }
 
@@ -451,6 +457,81 @@ class TestWhenAStepNamesAnOperationTheEngineHasNot:
 
 
 @pytest.mark.platform
+class TestTheScaleUpLinkOfACardWithNoSwitch:
+    # 🎓 The board here has one card and no switch: its link never comes
+    # up, and nothing routes to it. tests/python/test_scale_up_link.py has
+    # two cards and a switch.
+    def test_a_fresh_card_has_no_id_and_its_link_is_down(
+        self, what_the_host_gets
+    ):
+        identity = what_the_host_gets(lambda card: card.identify())
+
+        assert identity.accelerator_id is None
+        assert not identity.link_up
+
+    def test_an_id_the_host_gives_is_the_one_the_card_says_it_has(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            yield from card.assign_id(0x2A5)
+            return (yield from card.identify())
+
+        assert what_the_host_gets(steps).accelerator_id == 0x2A5
+
+    def test_an_id_of_more_than_ten_bits_is_refused(self, what_the_host_gets):
+        failure = what_the_host_gets(
+            lambda card: failure_of(card.assign_id(1 << 10))
+        )
+
+        assert failure.status == accelerator_response.STATUS_BAD_ID
+
+    def test_a_second_program_that_exports_is_refused_with_no_room(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            yield from card.load(exporting().image())
+            return (yield from failure_of(card.load(exporting().image())))
+
+        failure = what_the_host_gets(steps)
+
+        assert failure.status == accelerator_response.STATUS_NO_ROOM
+
+    def test_once_the_exporting_program_is_unloaded_another_may_export(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            yield from card.unload((yield from card.load(exporting().image())))
+            return (yield from card.load(exporting().image()))
+
+        assert what_the_host_gets(steps) > 0
+
+    def test_a_step_for_another_card_is_refused_with_no_route_and_its_step(
+        self, what_the_host_gets
+    ):
+        # The other card's address is far past this program's memory: the
+        # firmware leaves a remote address alone, and checks nothing it
+        # cannot know.
+        program = Program()
+        x = program.input(16)
+        y = program.scratch(16)
+        program.step(tensor_operations.RELU, [x], y)
+        program.step(
+            tensor_operations.RELU, [program.peer(7, 0x7FFF_0000, 16)], y
+        )
+        program.output(y)
+
+        def steps(card):
+            card.fabric = AReadyFabric()
+            handle = yield from card.load(program.image())
+            return (yield from failure_of(card.run(handle, bytes(16), 16)))
+
+        failure = what_the_host_gets(steps)
+
+        assert failure.status == accelerator_response.STATUS_NO_ROUTE
+        assert failure.detail == 1
+
+
+@pytest.mark.platform
 class TestWhenARequestNamesHostMemoryTheCardCannotReach:
     def test_the_card_says_so(self, what_the_host_gets):
         # Nothing on the scripted host answers just past its RAM.
@@ -563,6 +644,26 @@ def executing(mlp, inputs):
         return outputs
 
     return steps
+
+
+def exporting():
+    """A program that exports 16 bytes of its memory."""
+    program = Program()
+    x = program.input(16)
+    program.export(16)
+    program.step(tensor_operations.RELU, [x], x)
+    program.output(x)
+    return program
+
+
+class AReadyFabric:
+    """🎭 A fabric that says it is ready, so that the runtime lets a
+    program that uses the link through to the card: here the card's
+    firmware is what is being held to the contract, not the runtime."""
+
+    def ready(self):
+        return True
+        yield
 
 
 def failure_of(steps):

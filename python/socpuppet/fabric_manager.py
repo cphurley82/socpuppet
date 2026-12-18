@@ -11,9 +11,18 @@ management function.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
-from socpuppet.ops import Steps, read32, write32
+from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_messages import WORD
+from socpuppet.ops import Steps, read32, wait, write32
+from socpuppet.regs import scale_up_switch
+from socpuppet.time import ms, us
+
+#: How long the manager waits between looks at the links: training takes
+#: a microsecond or so, and booting the cards' firmware milliseconds.
+_A_MOMENT = us(100)
 
 
 class SwitchDriver(Protocol):
@@ -50,3 +59,95 @@ class PcieSwitchDriver:
     def write(self, register: int, value: int) -> Steps[None]:
         """Write `value` to the register at offset `register`."""
         yield write32(self._registers + register, value)
+
+
+class FabricManager:
+    """🧵 Makes the scale-up fabric of `cards`, through `switch`.
+
+    `bring_up` waits for each card's link, finds which of the switch's
+    ports each card is on, gives each card its accelerator ID, writes the
+    switch's routes, and marks the fabric ready, as NVIDIA's Fabric
+    Manager does for NVLink. Until then each `Card` refuses a program that
+    uses the link (`FabricNotReady`).
+    """
+
+    def __init__(self, switch: SwitchDriver, cards: Sequence[Card]) -> None:
+        self._switch = switch
+        self._cards = tuple(cards)
+        # From now on each card asks the switch whether the fabric is
+        # ready before it loads a program that uses the link.
+        for card in self._cards:
+            card.fabric = self
+
+    def bring_up(
+        self, ids: Sequence[int], *, timeout: int = ms(100)
+    ) -> Steps[None]:
+        """Make the fabric: the cards' IDs are `ids`, in the cards' order.
+
+        ⚠️ Raises TimeoutError, naming the cards by serial number, if a
+        link is not up within `timeout` of simulated time.
+        """
+        if len(ids) != len(self._cards):
+            raise ValueError(
+                f"The fabric manager was given {len(ids)} IDs for "
+                f"{len(self._cards)} cards. Give it one for each card."
+            )
+        serials = []
+        for card in self._cards:
+            serials.append((yield from card.identify()).serial_number)
+        port_of = yield from self._wait_for_links(serials, timeout)
+        for card, id_, serial in zip(self._cards, ids, serials, strict=True):
+            yield from card.assign_id(id_)
+            yield from self._switch.write(scale_up_switch.ROUTE_ID, id_)
+            yield from self._switch.write(
+                scale_up_switch.ROUTE,
+                port_of[serial] | scale_up_switch.ROUTE_VALID,
+            )
+        yield from self._switch.write(
+            scale_up_switch.READY, scale_up_switch.READY_READY
+        )
+
+    def ready(self) -> Steps[bool]:
+        """Whether the fabric is ready: the switch's mark that it is."""
+        return bool(
+            (yield from self._switch.read(scale_up_switch.READY))
+            & scale_up_switch.READY_READY
+        )
+
+    def links(self) -> Steps[list[bool]]:
+        """Whether each of the switch's ports' links is up."""
+        ports = yield from self._switch.read(scale_up_switch.PORTS)
+        up = []
+        for port in range(ports):
+            status = yield from self._switch.read(
+                scale_up_switch.PORT_STATUS + port * WORD.size
+            )
+            up.append(bool(status & scale_up_switch.PORT_STATUS_UP))
+        return up
+
+    def _wait_for_links(
+        self, serials: Sequence[int], timeout: int
+    ) -> Steps[dict[int, int]]:
+        """Which port each card is on, by serial number, once all are up."""
+        waited = 0
+        while True:
+            links = yield from self.links()
+            port_of = {}
+            for port, up in enumerate(links):
+                if up:
+                    far_end = yield from self._switch.read(
+                        scale_up_switch.PORT_FAR_END + port * WORD.size
+                    )
+                    port_of[far_end] = port
+            missing = [serial for serial in serials if serial not in port_of]
+            if not missing:
+                return port_of
+            if waited >= timeout:
+                raise TimeoutError(
+                    "The scale-up links of the cards with serial numbers "
+                    f"{missing} did not come up within {timeout // ms(1)} "
+                    "ms. Is each card's port joined to the switch, and its "
+                    "firmware running?"
+                )
+            yield wait(_A_MOMENT)
+            waited += _A_MOMENT

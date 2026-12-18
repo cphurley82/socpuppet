@@ -16,6 +16,7 @@ enum accelerator_request_opcode_e {
     LOAD = 2 { desc = "Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it."; };
     UNLOAD = 3 { desc = "Forget the program `HANDLE` names, and give its memory back."; };
     EXECUTE = 4 { desc = "Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says."; };
+    ASSIGN_ID = 5 { desc = "Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it."; };
 };
 
 addrmap accelerator_request {
@@ -38,6 +39,11 @@ addrmap accelerator_request {
         desc = "Which program: the handle the card answered a `LOAD` with.";
         field { sw = rw; } VALUE[31:0] = 0;
     } HANDLE @ 0x08;
+
+    reg {
+        desc = "An `ASSIGN_ID`'s accelerator ID, ten bits.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ACCELERATOR_ID @ 0x0C;
 
     reg {
         desc = "Where in the host's memory the buffer the card reads is, the low 32 bits: a `LOAD`'s program, an `EXECUTE`'s input.";

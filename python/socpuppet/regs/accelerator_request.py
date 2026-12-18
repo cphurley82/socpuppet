@@ -23,12 +23,18 @@ OPCODE_UNLOAD = 3
 #: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST`
 #: says, and put its output in the buffer `TO_HOST` says.
 OPCODE_EXECUTE = 4
+#: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
+#: by on the scale-up link from now on: the host's fabric manager sends it.
+OPCODE_ASSIGN_ID = 5
 
 #: The host's own number for the request, which the response to it has too.
 ID = 0x04
 
 #: Which program: the handle the card answered a `LOAD` with.
 HANDLE = 0x08
+
+#: An `ASSIGN_ID`'s accelerator ID, ten bits.
+ACCELERATOR_ID = 0x0C
 
 #: Where in the host's memory the buffer the card reads is, the low 32 bits: a
 #: `LOAD`'s program, an `EXECUTE`'s input.

@@ -114,14 +114,14 @@ class ScaleUpPort : public sc_core::sc_module {
       transaction.set_response_status(StatusOf(ScaleUpOutcome::kNoRoute));
       return;
     }
-    if (!logic_.Up()) {
-      transaction.set_response_status(StatusOf(ScaleUpOutcome::kLinkDown));
-      return;
-    }
     const std::optional<std::uint16_t> id = logic_.AcceleratorId();
     if (!id) {
-      // No route leads back to a card with no ID.
+      // No route leads back to a card with no ID, whatever its link.
       transaction.set_response_status(StatusOf(ScaleUpOutcome::kNoRoute));
+      return;
+    }
+    if (!logic_.Up()) {
+      transaction.set_response_status(StatusOf(ScaleUpOutcome::kLinkDown));
       return;
     }
     route->source = *id;

@@ -32,9 +32,18 @@
  * Which version of the host interface it speaks: of its requests, responses,
  * identity and program image.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION       0x14U
-/* The requests, responses, identity and program image these maps lay out. */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST 1U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION        0x14U
+/*
+ * The requests, responses, identity and program image these maps lay out,
+ * before the scale-up link.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST  1U
+/*
+ * The first's, and the scale-up link: `ASSIGN_ID`, the identity's
+ * `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the
+ * link's three refusals.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND 2U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U
@@ -45,5 +54,21 @@
  */
 #define ACCELERATOR_IDENTITY_FIRMWARE_NAME      0x20U
 #define ACCELERATOR_IDENTITY_FIRMWARE_NAME_SIZE 0x10U
+
+/* The card's accelerator ID on the scale-up link, as its port has it. */
+#define ACCELERATOR_IDENTITY_ACCELERATOR_ID          0x30U
+/* The ID, ten bits. */
+#define ACCELERATOR_IDENTITY_ACCELERATOR_ID_ID_MASK  0x000003FFU
+#define ACCELERATOR_IDENTITY_ACCELERATOR_ID_ID_SHIFT 0U
+/* The host has given the card an ID: until then it has none. */
+#define ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED (1U << 31U)
+
+/* How the card's scale-up link is. */
+#define ACCELERATOR_IDENTITY_LINK    0x34U
+/* It is up. */
+#define ACCELERATOR_IDENTITY_LINK_UP (1U << 0U)
+
+/* Which of the switch's ports the card's link is on, while it is up. */
+#define ACCELERATOR_IDENTITY_SWITCH_PORT 0x38U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_IDENTITY_H_ */

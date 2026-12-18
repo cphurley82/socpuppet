@@ -14,7 +14,8 @@
 `include "properties.rdl"
 
 enum accelerator_identity_interface_e {
-    FIRST = 1 { desc = "The requests, responses, identity and program image these maps lay out."; };
+    FIRST = 1 { desc = "The requests, responses, identity and program image these maps lay out, before the scale-up link."; };
+    SECOND = 2 { desc = "The first's, and the scale-up link: `ASSIGN_ID`, the identity's `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the link's three refusals."; };
 };
 
 addrmap accelerator_identity {
@@ -62,4 +63,20 @@ addrmap accelerator_identity {
         desc = "Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros after it if it is shorter.";
         field { sw = rw; } VALUE[31:0] = 0;
     } FIRMWARE_NAME[4] @ 0x20 += 0x4;
+
+    reg {
+        desc = "The card's accelerator ID on the scale-up link, as its port has it.";
+        field { sw = rw; desc = "The ID, ten bits."; } ID[9:0] = 0;
+        field { sw = rw; desc = "The host has given the card an ID: until then it has none."; } ASSIGNED[31:31] = 0;
+    } ACCELERATOR_ID @ 0x30;
+
+    reg {
+        desc = "How the card's scale-up link is.";
+        field { sw = rw; desc = "It is up."; } UP[0:0] = 0;
+    } LINK @ 0x34;
+
+    reg {
+        desc = "Which of the switch's ports the card's link is on, while it is up.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } SWITCH_PORT @ 0x38;
 };

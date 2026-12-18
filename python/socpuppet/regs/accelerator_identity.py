@@ -27,8 +27,13 @@ SERIAL_NUMBER = 0x10
 #: Which version of the host interface it speaks: of its requests, responses,
 #: identity and program image.
 INTERFACE_VERSION = 0x14
-#: The requests, responses, identity and program image these maps lay out.
+#: The requests, responses, identity and program image these maps lay out,
+#: before the scale-up link.
 INTERFACE_VERSION_FIRST = 1
+#: The first's, and the scale-up link: `ASSIGN_ID`, the identity's
+#: `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the
+#: link's three refusals.
+INTERFACE_VERSION_SECOND = 2
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18
@@ -37,3 +42,19 @@ FIRMWARE_VERSION = 0x18
 #: after it if it is shorter.
 FIRMWARE_NAME = 0x20
 FIRMWARE_NAME_SIZE = 0x10
+
+#: The card's accelerator ID on the scale-up link, as its port has it.
+ACCELERATOR_ID = 0x30
+#: The ID, ten bits.
+ACCELERATOR_ID_ID_MASK = 0x000003FF
+ACCELERATOR_ID_ID_SHIFT = 0
+#: The host has given the card an ID: until then it has none.
+ACCELERATOR_ID_ASSIGNED = 1 << 31
+
+#: How the card's scale-up link is.
+LINK = 0x34
+#: It is up.
+LINK_UP = 1 << 0
+
+#: Which of the switch's ports the card's link is on, while it is up.
+SWITCH_PORT = 0x38

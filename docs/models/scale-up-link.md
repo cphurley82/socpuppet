@@ -23,6 +23,32 @@ The roles are UALink's public names, played as NVIDIA's Fabric Manager plays the
 2. The host's **fabric manager** finds the cards and the switch's management function on PCIe, waits for every link, matches each card to its port by its serial number, gives each card an accelerator ID (a request on the card's rings, which its firmware writes to its port), writes the switch's routes, and marks the fabric ready.
 3. A program that uses the link may run only once the fabric is ready: the host's runtime refuses it until then, as CUDA does until NVIDIA's Fabric Manager has finished.
 
+🧵 In Python, on a board from `accelerator(host=..., cards=2, scale_up=True)`:
+
+```python
+def host():
+    cards = yield from bring_up_the_cards()      # socpuppet.boards.accelerator
+    switch = yield from bring_up_the_switch()    # its management function
+    fabric = sp.FabricManager(switch, cards)
+    yield from fabric.bring_up([0x0A, 0x2B])     # each card's ID, in order
+```
+
+`bring_up` waits for every card's link, and raises `TimeoutError`, naming the cards' serial numbers, if one never comes up. Until it has finished, each of its cards' `load` of a program that uses the link raises `sp.FabricNotReady`: the card asks the switch's `READY`, which the fabric manager sets last. `fabric.links()` says whether each of the switch's ports is up, and `fabric.ready()` whether the fabric is.
+
+## A program that uses the link
+
+A program names another card's memory by that card's accelerator ID and an offset into what that card's program exports, and lays out what it exports itself as one tensor with parts:
+
+```python
+shared = program.export(48)                # what other cards may reach
+program.step(RELU, [x], program.part(shared, 0, 16))
+theirs = program.peer(0x2B, 0, 16)         # card 0x2B's export, from its start
+program.step(ADD, [x, theirs], y, parameters=(1, 4))
+program.atomic_add(program.peer(0x2B, 32, 4), 5, old)   # old gets the word before
+```
+
+A step may name one other card's tensors, beside the program's own. `atomic_add` and `compare_and_swap` are steps of their own: done at the far end in one go, so two cards adding to one word lose neither's add. The image says which tensors are another card's in each step's `REMOTE` word ([tensor engine](tensor-engine.md)), so that the firmware leaves their addresses alone when it places the program, and the runtime knows the program uses the link.
+
 ## What crosses it
 
 An access is one TLM transaction, and what it carries beyond address and bytes are TLM extensions (`src/socpuppet/models/scale_up_link.h`):

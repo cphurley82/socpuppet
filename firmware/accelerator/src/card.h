@@ -13,13 +13,15 @@
 #include <zephyr/devicetree.h>
 
 /*
- * The three devices: the frontend, which keeps the host's rings, the DMA
- * engine, which copies to and from the host's memory, and the tensor
- * engine, which carries out a program's steps.
+ * The four devices: the frontend, which keeps the host's rings, the DMA
+ * engine, which copies to and from the host's memory, the tensor engine,
+ * which carries out a program's steps, and the scale-up port, which joins
+ * the card to other cards' memory.
  */
 extern const struct device *const card_frontend;
 extern const struct device *const card_dma;
 extern const struct device *const card_engine;
+extern const struct device *const card_port;
 
 /*
  * The card's memory, for its programs, their weights and their tensors.
@@ -50,6 +52,7 @@ struct request {
 	uint32_t handle;
 	struct host_buffer from_host;
 	struct host_buffer to_host;
+	uint32_t accelerator_id;
 };
 
 /* A response, as regs/accelerator_response.rdl lays it out. */

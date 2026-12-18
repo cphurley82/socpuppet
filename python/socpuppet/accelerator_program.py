@@ -19,6 +19,14 @@ address in a step is counted from the image's first byte; the card's
 firmware copies the image into its memory and adds where it put it. After
 the image the program has room for its input and its scratch tensors,
 which the image does not carry: `MEMORY` says how much it takes in all.
+
+On a card with a scale-up link a program may also reach other cards'
+memory, and let them reach a piece of its own (docs/models/scale-up-link.md):
+
+    shared = program.export(4 * 1024)       # what other cards may reach
+    theirs = program.peer(1, 0, 4 * 1024)   # card 1's export, from its start
+    program.step(ADD, [x, theirs], y, parameters=(1, 1024))
+    program.atomic_add(program.peer(1, 0x40, 4), 1, old)
 """
 
 from __future__ import annotations
@@ -26,7 +34,7 @@ from __future__ import annotations
 from collections.abc import Buffer, Sequence
 from dataclasses import dataclass
 
-from socpuppet.accelerator_messages import WORD, words
+from socpuppet.accelerator_messages import WORD, word, words
 from socpuppet.regs import accelerator_program, tensor_descriptor
 
 #: The most operands a step has, and the most parameters: as many as a
@@ -52,11 +60,30 @@ class Tensor:
 
 
 @dataclass(frozen=True)
+class PeerTensor:
+    """A tensor in another card's memory, across the scale-up link.
+
+    `peer` is that card's accelerator ID, and `offset` where the tensor is
+    in the memory that card's program exports, counted from its start.
+    """
+
+    peer: int
+    offset: int
+    length: int
+
+
+#: Where a step's tensor may be: in the program's memory, or another card's.
+type AnyTensor = Tensor | PeerTensor
+
+
+@dataclass(frozen=True)
 class _Step:
     operation: int
-    operands: tuple[Tensor, ...]
-    result: Tensor
+    operands: tuple[AnyTensor, ...]
+    result: AnyTensor
     parameters: tuple[int, ...]
+    #: The card whose memory the step reaches, if it reaches one.
+    peer: int | None
 
 
 class _Layout:
@@ -67,7 +94,11 @@ class _Layout:
     """
 
     def __init__(
-        self, steps: int, carried: list[Tensor], uncarried: list[Tensor]
+        self,
+        steps: int,
+        carried: list[Tensor],
+        uncarried: list[Tensor],
+        parts: dict[Tensor, tuple[Tensor, int]],
     ) -> None:
         self.steps_offset = _aligned(accelerator_program.SIZE)
         end = self.steps_offset + steps * tensor_descriptor.SIZE
@@ -80,6 +111,9 @@ class _Layout:
             self.at[tensor] = end = _aligned(end)
             end += tensor.length
         self.memory = end
+        # A part is where its whole is, so far in.
+        for part, (whole, offset) in parts.items():
+            self.at[part] = self.at[whole] + offset
 
 
 class Program:
@@ -93,6 +127,9 @@ class Program:
         self._steps: list[_Step] = []
         self._input: Tensor | None = None
         self._output: Tensor | None = None
+        self._export: Tensor | None = None
+        #: Each part of another tensor: its whole, and how far into it.
+        self._parts: dict[Tensor, tuple[Tensor, int]] = {}
 
     def input(self, length: int) -> Tensor:
         """The program's input: `length` bytes, which each `EXECUTE` gives.
@@ -120,11 +157,60 @@ class Program:
         self._uncarried.append(tensor)
         return tensor
 
+    def export(self, length: int) -> Tensor:
+        """A tensor of `length` bytes that other cards may reach.
+
+        It is what the program lets other cards on the scale-up link read,
+        write and update atomically, while it is loaded: their addresses
+        count from its start. A program has one at most.
+        """
+        if self._export is not None:
+            raise ValueError(
+                "This program exports a tensor already, and a card lets "
+                "other cards reach one piece of its memory. Export one "
+                "tensor, and lay out what goes in it yourself."
+            )
+        self._export = self.scratch(length)
+        return self._export
+
+    def part(self, tensor: Tensor, offset: int, length: int) -> Tensor:
+        """`length` bytes of `tensor`, from `offset` of it.
+
+        To a step it is a tensor of its own, and it is the same bytes.
+        💡 What a program exports is one tensor, and its parts are what it
+        lays out in it.
+        """
+        if tensor in self._parts or not (
+            offset >= 0 and offset + length <= tensor.length
+        ):
+            raise ValueError(
+                f"A part of {length} bytes from {offset} was asked of a "
+                f"tensor of {tensor.length}. A part is inside a tensor "
+                "that is not itself a part."
+            )
+        part = Tensor(length)
+        self._parts[part] = (tensor, offset)
+        return part
+
+    @staticmethod
+    def peer(card: int, offset: int, length: int) -> PeerTensor:
+        """`length` bytes at `offset` of what card `card` exports.
+
+        `card` is its accelerator ID on the scale-up link. A step may name
+        one card's tensors, beside the program's own.
+        """
+        if not 0 <= card <= tensor_descriptor.REMOTE_PEER_MASK:
+            raise ValueError(
+                f"Card {card} was named as a peer, and an accelerator ID is "
+                f"ten bits: 0 to {tensor_descriptor.REMOTE_PEER_MASK}."
+            )
+        return PeerTensor(card, offset, length)
+
     def step(
         self,
         operation: int,
-        operands: Sequence[Tensor],
-        result: Tensor,
+        operands: Sequence[AnyTensor],
+        result: AnyTensor,
         *,
         parameters: Sequence[int] = (),
     ) -> None:
@@ -133,6 +219,8 @@ class Program:
         `operation` is the number the card's tensor engine knows it by
         (`socpuppet.tensor_operations` has the standard ones), and
         `parameters` are up to four numbers it is handed, such as shapes.
+        Any of the tensors may be another card's (`peer`), so long as they
+        are all one card's.
         """
         if len(operands) > _MOST_OPERANDS:
             raise ValueError(
@@ -144,8 +232,53 @@ class Program:
                 f"A step has at most {_MOST_PARAMETERS} parameters, and this "
                 f"one was given {len(parameters)}."
             )
+        peers = {
+            tensor.peer
+            for tensor in (*operands, result)
+            if isinstance(tensor, PeerTensor)
+        }
+        if len(peers) > 1:
+            raise ValueError(
+                f"A step reaches one other card at most, and this one names "
+                f"cards {sorted(peers)}. Split it into steps, or copy one "
+                "card's tensor here first."
+            )
         self._steps.append(
-            _Step(operation, tuple(operands), result, tuple(parameters))
+            _Step(
+                operation,
+                tuple(operands),
+                result,
+                tuple(parameters),
+                peers.pop() if peers else None,
+            )
+        )
+
+    def atomic_add(self, target: AnyTensor, value: int, old: AnyTensor) -> None:
+        """A step that adds `value` to the 32-bit word `target`, in one go.
+
+        `old` is where the word's value before goes: 4 bytes. 🎓 Done on
+        another card's word, no add of another card's is lost.
+        """
+        self.step(
+            tensor_descriptor.OPERATION_ATOMIC_ADD,
+            [target],
+            old,
+            parameters=(value,),
+        )
+
+    def compare_and_swap(
+        self, target: AnyTensor, new: int, expected: int, old: AnyTensor
+    ) -> None:
+        """A step that swaps the 32-bit word `target` for `new`, in one go.
+
+        It does if the word was `expected`, and leaves it if not. `old` is
+        where the word's value before goes: 4 bytes.
+        """
+        self.step(
+            tensor_descriptor.OPERATION_COMPARE_AND_SWAP,
+            [target],
+            old,
+            parameters=(new, expected),
         )
 
     def output(self, tensor: Tensor) -> None:
@@ -167,11 +300,26 @@ class Program:
             )
         layout = self._layout()
         image = bytearray(layout.image_length)
+        # 💡 A program that knows nothing of the link is in the first
+        # layout, which every card takes.
+        export = (
+            {}
+            if self._export is None
+            else {
+                accelerator_program.EXPORT_OFFSET: layout.at[self._export],
+                accelerator_program.EXPORT_LENGTH: self._export.length,
+            }
+        )
         image[: accelerator_program.SIZE] = words(
             accelerator_program.SIZE,
             {
                 accelerator_program.MAGIC: accelerator_program.MAGIC_NUMBER,
-                accelerator_program.VERSION: accelerator_program.VERSION_FIRST,
+                accelerator_program.VERSION: (
+                    accelerator_program.VERSION_SECOND
+                    if export
+                    else accelerator_program.VERSION_FIRST
+                ),
+                **export,
                 accelerator_program.MEMORY: layout.memory,
                 accelerator_program.STEPS_OFFSET: layout.steps_offset,
                 accelerator_program.STEPS: len(self._steps),
@@ -194,27 +342,64 @@ class Program:
         return bytes(image)
 
     def _layout(self) -> _Layout:
-        return _Layout(len(self._steps), self._constants, self._uncarried)
+        return _Layout(
+            len(self._steps), self._constants, self._uncarried, self._parts
+        )
+
+
+def uses_the_link(image: bytes) -> bool:
+    """Whether a program's image reaches other cards: a step of it does.
+
+    `image` is the program as `Program.image` makes it. 💡 Of an image that
+    is not one, only what is there is looked at: whether it is a program
+    at all is the card's to say.
+    """
+    if len(image) < accelerator_program.SIZE:
+        return False
+    steps_offset = word(image, accelerator_program.STEPS_OFFSET)
+    for index in range(word(image, accelerator_program.STEPS)):
+        at = (
+            steps_offset
+            + index * tensor_descriptor.SIZE
+            + tensor_descriptor.REMOTE
+        )
+        if at + WORD.size > len(image):
+            return False
+        if word(image, at) != 0:
+            return True
+    return False
 
 
 def _descriptor(step: _Step, at: dict[Tensor, int]) -> bytes:
     """A step as the tensor engine's descriptor.
 
-    Its addresses are counted from the image's first byte.
+    Its addresses are counted from the image's first byte, or from the
+    start of what the other card exports for a tensor of another card's.
     """
+
+    def address(tensor: AnyTensor) -> int:
+        return tensor.offset if isinstance(tensor, PeerTensor) else at[tensor]
+
     values = {
         tensor_descriptor.OPERATION: step.operation,
         tensor_descriptor.OPERANDS: len(step.operands),
-        tensor_descriptor.RESULT_ADDRESS: at[step.result],
+        tensor_descriptor.RESULT_ADDRESS: address(step.result),
         tensor_descriptor.RESULT_LENGTH: step.result.length,
     }
+    remote = 0 if step.peer is None else step.peer
     for index, operand in enumerate(step.operands):
-        values[tensor_descriptor.OPERAND_ADDRESS + index * WORD.size] = at[
+        values[tensor_descriptor.OPERAND_ADDRESS + index * WORD.size] = address(
             operand
-        ]
+        )
         values[tensor_descriptor.OPERAND_LENGTH + index * WORD.size] = (
             operand.length
         )
+        if isinstance(operand, PeerTensor):
+            remote |= 1 << (tensor_descriptor.REMOTE_OPERANDS_SHIFT + index)
+    if isinstance(step.result, PeerTensor):
+        remote |= tensor_descriptor.REMOTE_RESULT
+    if remote:
+        values[tensor_descriptor.REMOTE] = remote
     for index, parameter in enumerate(step.parameters):
         values[tensor_descriptor.PARAMETER + index * WORD.size] = parameter
     return words(tensor_descriptor.SIZE, values)

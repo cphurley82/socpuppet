@@ -4,91 +4,390 @@
          ══ root port 1 ══ card 1 ─ port ═══╬══ 🎭 switch
          ══ root port 2 ══ the switch's management function
 
-Each card's firmware brings its link up. The host finds the switch's
-management function by scanning, as it finds the cards, and through it
-sees each card's link and writes the routes (docs/models/scale-up-link.md).
+Each card's firmware brings its link up as it starts. The host finds the
+switch's management function by scanning, as it finds the cards, and its
+🧵 fabric manager gives each card its ID and writes the switch's routes
+(docs/models/scale-up-link.md). Then one card's program reaches the
+other's memory with no CPU in the way.
+
+Every test runs twice: with 🎭 the Python stand-in for the cards'
+firmware, and with the Zephyr application on each card's own CPU.
 """
 
+import numpy as np
 import pytest
 
 import socpuppet as sp
+from socpuppet import tensor_operations
+from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import (
-    PORT_BASE,
     accelerator,
+    bring_up_the_cards,
     bring_up_the_switch,
+    scripted_firmware,
 )
 from socpuppet.boards.scripted_host import idle_host
-from socpuppet.regs import scale_up_port, scale_up_switch
+from socpuppet.errors import AcceleratorError
+from socpuppet.regs import accelerator_response, scale_up_switch
+
+#: The cards' firmware, built for their board.
+IMAGE = "accelerator_socpuppet_accelerator.elf"
+CARDS = 2
+#: The IDs the fabric manager gives the two cards, and the switch's port
+#: card B is on: the board joins card n to port n.
+A, B = 0x0A, 0x2B
+B_S_PORT = 1
+#: What card B exports, as its program lays it out: four floats for A to
+#: read, four for A to write, and a counter for atomics.
+SOURCE, LANDING, COUNTER = 0, 16, 32
+EXPORTED = 48
+#: What B's program puts in SOURCE.
+B_SOURCE = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+#: An ID no route leads to.
+NOBODY = 0x3FF
+#: How long a test waits for a change on the link to show: training takes
+#: a microsecond, and the switch tells a port its link is down at once.
+SOON = sp.ms(1)
 
 
-def training_firmware(serial_number):
-    """A firmware that brings its card's link up, saying it is
-    `serial_number`, and does nothing else."""
+@pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
+def two_cards_run(request, firmware):
+    """Runs `steps(cards, fabric, switch)` as the host, with both cards and
+    the switch's function open and a fabric manager for them, the fabric
+    not yet brought up. Returns what the steps return."""
+    image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
 
-    def firmware():
-        yield sp.write32(PORT_BASE + scale_up_port.SERIAL_NUMBER, serial_number)
-        yield sp.write32(
-            PORT_BASE + scale_up_port.CONTROL, scale_up_port.CONTROL_TRAIN
+    def run(steps):
+        returned = []
+
+        def host():
+            cards = yield from bring_up_the_cards()
+            switch = yield from bring_up_the_switch()
+            fabric = sp.FabricManager(switch, cards)
+            returned.append((yield from steps(cards, fabric, switch)))
+
+        board = accelerator(
+            host=host,
+            cards=CARDS,
+            scale_up=True,
+            firmware=(
+                None
+                if image
+                else [scripted_firmware().script for _ in range(CARDS)]
+            ),
         )
+        board.platform.build()
+        if image:
+            for card in board.cards:
+                board.platform.load_elf(image, via=card.cpu.socket)
+        # A script takes no simulated time, and the firmware a few
+        # milliseconds to boot and less for a request. A second is far
+        # more than either, and still ends a run that would never finish.
+        board.platform.run_until(lambda: bool(returned), timeout=sp.ms(1000))
+        assert returned, "The host's script did not get to its end."
+        (value,) = returned
+        return value
 
-    return firmware
-
-
-def run_as_the_host(steps, *, cards=2, firmware=None):
-    """Runs `steps(switch)` as the host, with the switch's function open,
-    and returns what they return."""
-    returned = []
-
-    def host():
-        switch = yield from bring_up_the_switch()
-        returned.append((yield from steps(switch)))
-
-    board = accelerator(
-        host=host,
-        cards=cards,
-        scale_up=True,
-        firmware=firmware
-        or [training_firmware(0x5E00 + card) for card in range(cards)],
-    )
-    board.platform.build()
-    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(100))
-    assert returned, "The host's script did not get to its end."
-    (value,) = returned
-    return value
-
-
-def wait_for_every_link(switch):
-    """Steps that wait until every port of the switch is up."""
-    ports = yield from switch.read(scale_up_switch.PORTS)
-    for port in range(ports):
-        while not (
-            (yield from switch.read(scale_up_switch.PORT_STATUS + 4 * port))
-            & scale_up_switch.PORT_STATUS_UP
-        ):
-            yield sp.wait(sp.us(1))
-    return ports
+    return run
 
 
 @pytest.mark.platform
 class TestTwoCardsOnAScaleUpLink:
-    def test_the_host_sees_each_link_come_up_and_which_card_is_on_it(self):
-        def steps(switch):
-            ports = yield from wait_for_every_link(switch)
-            far_ends = []
-            for port in range(ports):
-                far_ends.append(
-                    (
-                        yield from switch.read(
-                            scale_up_switch.PORT_FAR_END + 4 * port
-                        )
-                    )
-                )
-            return far_ends
+    def test_each_cards_firmware_brings_its_link_up_and_the_host_sees_it(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            links = yield from soon(fabric.links, all)
+            identities = []
+            for card in cards:
+                identities.append((yield from card.identify()))
+            return links, identities
 
-        assert run_as_the_host(steps) == [0x5E00, 0x5E01]
+        links, identities = two_cards_run(steps)
+
+        assert links == [True, True]
+        assert [identity.link_up for identity in identities] == [True, True]
+
+    def test_each_card_knows_which_of_the_switchs_ports_it_is_on(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from soon(fabric.links, all)
+            identities = []
+            for card in cards:
+                identities.append((yield from card.identify()))
+            return [identity.switch_port for identity in identities]
+
+        assert two_cards_run(steps) == [0, B_S_PORT]
+
+    def test_each_card_has_the_id_the_fabric_manager_gave_it(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            ids = []
+            for card in cards:
+                ids.append((yield from card.identify()).accelerator_id)
+            return ids
+
+        assert two_cards_run(steps) == [A, B]
+
+    def test_once_brought_up_the_fabric_is_ready(self, two_cards_run):
+        def steps(cards, fabric, switch):
+            before = yield from fabric.ready()
+            yield from fabric.bring_up([A, B])
+            return before, (yield from fabric.ready())
+
+        assert two_cards_run(steps) == (False, True)
+
+    def test_a_program_reads_writes_and_updates_another_cards_memory(
+        self, two_cards_run
+    ):
+        x = np.array([1.0, -10.0, 1.0, 1.0], dtype=np.float32)
+
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            on_b = yield from card_b.load(b_s_program().image())
+            # B's run puts B_SOURCE where A reads it.
+            yield from what_b_exports(card_b, on_b)
+            on_a = yield from card_a.load(a_reads_writes_and_adds().image())
+            total = yield from card_a.run(on_a, x.tobytes(), 16)
+            return total, (yield from what_b_exports(card_b, on_b))
+
+        total, (landed, counter) = two_cards_run(steps)
+
+        expected = x + B_SOURCE
+        assert np.frombuffer(total, dtype=np.float32) == pytest.approx(expected)
+        assert landed == pytest.approx(np.maximum(expected, 0))
+        assert counter == 5
+
+    def test_two_cards_adding_to_one_word_lose_no_update(self, two_cards_run):
+        adds = 8
+
+        def adding():
+            program = Program()
+            program.input(16)
+            old = program.scratch(4)
+            for _ in range(adds):
+                program.atomic_add(program.peer(B, COUNTER, 4), 1, old)
+            program.output(old)
+            return program
+
+        def steps(cards, fabric, switch):
+            card_b = cards[1]
+            yield from fabric.bring_up([A, B])
+            on_b = yield from card_b.load(b_s_program().image())
+            handles = []
+            for card in cards:
+                handles.append((yield from card.load(adding().image())))
+            # Both are started before either is waited for, so that their
+            # adds can interleave.
+            jobs = []
+            for card, handle in zip(cards, handles, strict=True):
+                jobs.append((yield from card.execute(handle, bytes(16), 4)))
+            for card, job in zip(cards, jobs, strict=True):
+                yield from card.wait(job)
+            return (yield from what_b_exports(card_b, on_b))[1]
+
+        assert two_cards_run(steps) == 2 * adds
+
+
+@pytest.mark.platform
+class TestWhatTheLinkRefuses:
+    def test_an_access_outside_the_window_is_refused_with_its_step(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            yield from card_b.load(b_s_program().image())
+            handle = yield from card_a.load(reading(B, EXPORTED - 8).image())
+            return (yield from failure_of(card_a.run(handle, bytes(16), 16)))
+
+        failure = two_cards_run(steps)
+
+        assert failure.status == accelerator_response.STATUS_OUTSIDE_WINDOW
+        assert failure.detail == 1
+
+    def test_an_access_after_the_exporting_program_is_unloaded_is_refused(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            yield from card_b.unload(
+                (yield from card_b.load(b_s_program().image()))
+            )
+            handle = yield from card_a.load(reading(B, SOURCE).image())
+            return (yield from failure_of(card_a.run(handle, bytes(16), 16)))
+
+        failure = two_cards_run(steps)
+
+        assert failure.status == accelerator_response.STATUS_OUTSIDE_WINDOW
+
+    def test_an_access_to_an_id_with_no_route_is_refused_with_its_step(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            handle = yield from cards[0].load(reading(NOBODY, 0).image())
+            return (yield from failure_of(cards[0].run(handle, bytes(16), 16)))
+
+        failure = two_cards_run(steps)
+
+        assert failure.status == accelerator_response.STATUS_NO_ROUTE
+        assert failure.detail == 1
+
+    def test_a_program_that_uses_the_link_before_the_fabric_is_ready_is_refused(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            try:
+                yield from cards[0].load(reading(B, 0).image())
+            except sp.FabricNotReady as refusal:
+                return refusal
+            return None
+
+        assert isinstance(two_cards_run(steps), sp.FabricNotReady)
+
+    def test_a_link_taken_down_is_seen_by_the_firmware_and_the_host(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from take_down(switch, B_S_PORT)
+            links = yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            b_says = yield from soon(
+                cards[1].identify, lambda identity: not identity.link_up
+            )
+            return links, b_says.link_up
+
+        links, b_s_link_up = two_cards_run(steps)
+
+        assert links == [True, False]
+        assert not b_s_link_up
+
+    def test_a_step_across_a_link_that_is_down_is_refused_with_its_step(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            yield from card_b.load(b_s_program().image())
+            yield from take_down(switch, B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            handle = yield from card_a.load(reading(B, SOURCE).image())
+            return (yield from failure_of(card_a.run(handle, bytes(16), 16)))
+
+        failure = two_cards_run(steps)
+
+        assert failure.status == accelerator_response.STATUS_LINK_DOWN
+        assert failure.detail == 1
+
+    def test_a_fabric_whose_link_never_comes_up_names_the_card(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from take_down(switch, B_S_PORT)
+            try:
+                yield from fabric.bring_up([A, B], timeout=SOON)
+            except TimeoutError as refusal:
+                return str(refusal)
+            return None
+
+        # The board gives card n the serial number n.
+        assert "[1]" in two_cards_run(steps)
 
 
 class TestAScaleUpBoard:
     def test_with_more_cards_than_root_ports_left_for_them_is_refused(self):
         with pytest.raises(ValueError, match=r"5 cards.*switch"):
             accelerator(host=idle_host, cards=6, scale_up=True)
+
+
+def b_s_program():
+    """Card B's: it exports its memory for A, and puts B_SOURCE in it.
+
+    Its output is the whole of what it exports, as B sees it.
+    """
+    program = Program()
+    source = program.input(len(B_SOURCE.tobytes()))
+    exported = program.export(EXPORTED)
+    # B_SOURCE is all above 0, so a ReLU of it is a copy.
+    program.step(
+        tensor_operations.RELU,
+        [source],
+        program.part(exported, SOURCE, 16),
+    )
+    program.output(exported)
+    return program
+
+
+def what_b_exports(card, handle):
+    """Steps that run B's program, and return what B sees of its export:
+    the floats at LANDING, and the counter."""
+    seen = yield from card.run(handle, B_SOURCE.tobytes(), EXPORTED)
+    landed = np.frombuffer(seen[LANDING:COUNTER], dtype=np.float32)
+    return landed, int.from_bytes(seen[COUNTER : COUNTER + 4], "little")
+
+
+def a_reads_writes_and_adds():
+    """Card A's: reads B's SOURCE, adds its input, writes a ReLU of that to
+    B's LANDING, and adds 5 to B's COUNTER. Its output is the sum."""
+    program = Program()
+    x = program.input(16)
+    total = program.scratch(16)
+    old = program.scratch(4)
+    program.step(
+        tensor_operations.ADD,
+        [x, program.peer(B, SOURCE, 16)],
+        total,
+        parameters=(1, 4),
+    )
+    program.step(tensor_operations.RELU, [total], program.peer(B, LANDING, 16))
+    program.atomic_add(program.peer(B, COUNTER, 4), 5, old)
+    program.output(total)
+    return program
+
+
+def reading(peer, offset):
+    """A program whose second step reads 16 bytes at `offset` of what card
+    `peer` exports."""
+    program = Program()
+    x = program.input(16)
+    y = program.scratch(16)
+    program.step(tensor_operations.RELU, [x], y)
+    program.step(tensor_operations.RELU, [program.peer(peer, offset, 16)], y)
+    program.output(y)
+    return program
+
+
+def take_down(switch, port):
+    """Steps that have the switch hold one of its ports' links down."""
+    yield from switch.write(
+        scale_up_switch.PORT_CONTROL + port * 4,
+        scale_up_switch.PORT_CONTROL_DOWN,
+    )
+
+
+def soon(look, until):
+    """Steps that call `look` until what it gives satisfies `until`, for
+    SOON at most, and return the last it gave."""
+    waited = 0
+    while True:
+        seen = yield from look()
+        if until(seen) or waited >= SOON:
+            return seen
+        yield sp.wait(sp.us(1))
+        waited += sp.us(1)
+
+
+def failure_of(steps):
+    """Steps that carry out `steps` and return the AcceleratorError they
+    raise, or fail if they raise none."""
+    try:
+        yield from steps
+    except AcceleratorError as error:
+        return error
+    raise AssertionError("The card did what it was asked, and should not.")

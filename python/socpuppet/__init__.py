@@ -50,12 +50,14 @@ from socpuppet.errors import (
     AcceleratorError,
     BusError,
     ExpectationFailed,
+    FabricNotReady,
     NvmeError,
     PcieError,
     SlirpUnavailable,
     VirtioError,
 )
 from socpuppet.ethernet_cable import EthernetCable
+from socpuppet.fabric_manager import FabricManager
 from socpuppet.io_manager import IoManager
 from socpuppet.msi_host import MsiHost
 from socpuppet.nvme_host import NvmeHost, NvmeNamespace
@@ -113,6 +115,8 @@ __all__ = [
     "DmaEngine",
     "EthernetCable",
     "ExpectationFailed",
+    "FabricManager",
+    "FabricNotReady",
     "FlashController",
     "Gpio",
     "I2cController",

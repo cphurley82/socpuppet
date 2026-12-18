@@ -455,7 +455,7 @@ print(board.card.cpu_kit.uart.output)
 
 `accelerator(host=..., cards=4)` has four cards, each beneath a root port of its own, and an image loaded into each: `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🐧 And the host board carries cards in its PCIe slots, beside its drives or instead of them, with 🎭 the stand-in for their firmware: `host(cards=4, root_ports=True)`. Linux finds them and binds no driver, since it has none for them yet. [The card's page](models/accelerator-card.md#four-cards) has both.
 
-`accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. Not on the host board yet.
+`accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. `bring_up_the_switch()` opens that function, and 🧵 `sp.FabricManager` makes the fabric ([the link's page](models/scale-up-link.md#how-a-fabric-comes-up)). Not on the host board yet.
 
 ## The whole cast: three firmwares
 

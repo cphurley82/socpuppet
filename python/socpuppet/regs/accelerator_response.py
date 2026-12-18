@@ -28,14 +28,27 @@ STATUS_BAD_LENGTH = 3
 #: What a `LOAD` was given is not a program the card can run: its header is
 #: not one, or it names memory outside its own.
 STATUS_BAD_PROGRAM = 4
-#: The card has no room for the program: not enough of its memory is free, or
-#: it holds as many programs as it can.
+#: The card has no room for the program: not enough of its memory is free, it
+#: holds as many programs as it can, or the program exports memory while
+#: another program it holds does: the scale-up port has one window.
 STATUS_NO_ROOM = 5
 #: The card could not read or write a buffer in the host's memory.
 STATUS_HOST_MEMORY = 6
 #: The tensor engine could not carry out a step of the program. `DETAIL` says
 #: which, counted from 0.
 STATUS_ENGINE_FAULT = 7
+#: Another card refused a step's access across the scale-up link: it reached
+#: outside the window that card's program exported, or that card exports none.
+#: `DETAIL` says which step.
+STATUS_OUTSIDE_WINDOW = 8
+#: The scale-up link has no route to the card a step named, or this card has
+#: no accelerator ID yet. `DETAIL` says which step.
+STATUS_NO_ROUTE = 9
+#: A link on the way to the card a step named is down. `DETAIL` says which
+#: step.
+STATUS_LINK_DOWN = 10
+#: An `ASSIGN_ID`'s ID does not fit in ten bits.
+STATUS_BAD_ID = 11
 
 #: A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
 HANDLE = 0x08

@@ -21,6 +21,9 @@ VERSION = 0x04
 #: The header, then the rest of the program's image, laid out as its offsets
 #: say: its steps, as tensor descriptors, and its weights.
 VERSION_FIRST = 1
+#: The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its
+#: memory the program lets other cards reach across the scale-up link.
+VERSION_SECOND = 2
 
 #: How many bytes of the card's memory the program takes: its image, and the
 #: room after it for its input, its output and what it works out on the way.
@@ -50,3 +53,12 @@ OUTPUT_LENGTH = 0x20
 #: How many bytes the image is, this header among them: what a `LOAD` copies,
 #: and the length of its buffer.
 IMAGE_LENGTH = 0x24
+
+#: Where the piece of the program's memory that other cards may reach starts,
+#: counted from the image's first byte. A card's remote addresses count from
+#: here. `SECOND` and after.
+EXPORT_OFFSET = 0x28
+
+#: How many bytes of it other cards may reach. 0: the program exports nothing.
+#: `SECOND` and after.
+EXPORT_LENGTH = 0x2C
