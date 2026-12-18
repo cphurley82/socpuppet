@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <systemc>
 #include <tlm>
 
 #include "tests/cpp/support/bus_driver.h"
@@ -31,6 +33,32 @@
 // (tests/cpp/support/process_bridge_rigs.h has the two there are) and
 //   INSTANTIATE_TYPED_TEST_SUITE_P(Mine, ProcessBridgeContract,
 //                                  ::testing::Types<MyRig>);
+// A process standing for a second hart on a side, made in that side's
+// script. It waits until MakeReady(), then runs at the next delta, if the
+// kernel gets that far.
+class SecondHart {
+ public:
+  SecondHart() {
+    sc_core::sc_spawn([state = state_] {
+      sc_core::wait(state->ready);
+      state->ran = true;
+    });
+    // Lets it run as far as its wait, so that it is waiting when told.
+    sc_core::wait(sc_core::SC_ZERO_TIME);
+  }
+
+  void MakeReady() { state_->ready.notify(sc_core::SC_ZERO_TIME); }
+  bool Ran() const { return state_->ran; }
+
+ private:
+  // Shared with the process, which may outlive this.
+  struct State {
+    sc_core::sc_event ready;
+    bool ran = false;
+  };
+  std::shared_ptr<State> state_ = std::make_shared<State>();
+};
+
 template <typename Rig>
 class ProcessBridgeContract : public ::testing::Test {
  protected:
@@ -116,11 +144,41 @@ TYPED_TEST_P(ProcessBridgeContract,
   this->Run({this->CrossToTheNext(1), this->CrossToTheNext(this->kCrossings)});
 }
 
+// 🎓 Running free, each process keeps its own clock: a crossing is made
+// and answered between one moment of the side that made it and the next.
+TYPED_TEST_P(ProcessBridgeContract,
+             ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt) {
+  this->Run({[&](BusDriver& a) {
+               const sc_core::sc_time before = sc_core::sc_time_stamp();
+               a.Read32(kNextSide + 0x10);
+               EXPECT_EQ(sc_core::sc_time_stamp(), before);
+             },
+             kNoScript});
+}
+
+TYPED_TEST_P(ProcessBridgeContract,
+             NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits) {
+  this->Run({[&](BusDriver& a) {
+               SecondHart second_hart;
+               second_hart.MakeReady();
+               a.Read32(kNextSide + 0x10);
+               EXPECT_FALSE(second_hart.Ran());
+               // Once this side lets time go on, it does run. A delta would
+               // not do: within one, which of the two runs first is not
+               // fixed.
+               sc_core::wait(sc_core::sc_time(1, sc_core::SC_NS));
+               EXPECT_TRUE(second_hart.Ran());
+             },
+             kNoScript});
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
     AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
     TwoSidesCrossingToEachOtherAtOnceBothFinish,
     ThreeSidesInARingEachCrossingToTheNextAllFinish,
-    ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing);
+    ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing,
+    ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
+    NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_
