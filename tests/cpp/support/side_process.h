@@ -70,9 +70,11 @@ inline std::optional<PlayedSide> ThisProcessesSide() {
 class SideProcess {
  public:
   // Starts the copy that plays `side`, giving it `sockets`, this process's
-  // descriptors for its ends, each by the side at the far end.
+  // descriptors for its ends, each by the side at the far end, and
+  // `extra` variables in its environment besides this process's, by name.
   SideProcess(const std::string& side,
-              const std::map<std::string, int>& sockets)
+              const std::map<std::string, int>& sockets,
+              const std::map<std::string, std::string>& extra = {})
       : side_(side) {
     const ::testing::TestInfo& test =
         *::testing::UnitTest::GetInstance()->current_test_info();
@@ -94,6 +96,9 @@ class SideProcess {
     }
     environment.push_back(std::string(kSideVariable) + "=" + side);
     environment.push_back(std::string(kSocketsVariable) + "=" + handed);
+    for (const auto& [name, value] : extra) {
+      environment.push_back(std::string(name).append("=").append(value));
+    }
     std::vector<char*> arguments{const_cast<char*>(program.c_str()),
                                  const_cast<char*>(filter.c_str()), nullptr};
     std::vector<char*> variables;

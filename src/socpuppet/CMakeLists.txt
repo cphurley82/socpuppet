@@ -232,6 +232,20 @@ if(SOCPUPPET_HAS_PCIEM)
   socpuppet_dev_checks(socpuppet_pciem_device)
 endif()
 
+# The process bridge's pipe over SIL Kit, in a build with SIL Kit only. Its
+# source file is the one that sees SIL Kit's headers; SIL Kit is a shared
+# library of its own (cmake/Dependencies.cmake).
+if(SOCPUPPET_HAS_SILKIT)
+  add_library(socpuppet_silkit_pipe STATIC core/silkit_pipe.cpp)
+  target_sources(socpuppet_silkit_pipe PUBLIC
+    FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+      core/silkit_pipe.h)
+  target_link_libraries(socpuppet_silkit_pipe
+    PUBLIC socpuppet_core
+    PRIVATE SilKit::SilKit)
+  socpuppet_dev_checks(socpuppet_silkit_pipe)
+endif()
+
 # One of our models, models/<name>.cpp with its header: the library
 # socpuppet_<name>, linking SystemC and what PUBLIC and PRIVATE name, and
 # held to our warnings and clang-tidy (cmake/DevChecks.cmake).
@@ -409,11 +423,12 @@ target_link_libraries(socpuppet_builtin_components
   PUBLIC socpuppet_platform
   PRIVATE socpuppet_models)
 socpuppet_dev_checks(socpuppet_builtin_components)
-# Whether the build has QBox's CPU and pciem (cmake/Dependencies.cmake), for
-# the registry and for whatever asks it.
+# Whether the build has QBox's CPU, pciem and SIL Kit
+# (cmake/Dependencies.cmake), for the registry, the tests and Python to ask.
 target_compile_definitions(socpuppet_builtin_components PUBLIC
   SOCPUPPET_HAS_QBOX=$<BOOL:${SOCPUPPET_HAS_QBOX}>
-  SOCPUPPET_HAS_PCIEM=$<BOOL:${SOCPUPPET_HAS_PCIEM}>)
+  SOCPUPPET_HAS_PCIEM=$<BOOL:${SOCPUPPET_HAS_PCIEM}>
+  SOCPUPPET_HAS_SILKIT=$<BOOL:${SOCPUPPET_HAS_SILKIT}>)
 if(SOCPUPPET_HAS_PCIEM)
   target_link_libraries(socpuppet_builtin_components PRIVATE
     socpuppet_pciem_device)
@@ -427,6 +442,9 @@ socpuppet_check_headers(
   socpuppet_watchdog)
 if(SOCPUPPET_HAS_QBOX)
   socpuppet_check_headers(socpuppet_qbox_cpu)
+endif()
+if(SOCPUPPET_HAS_SILKIT)
+  socpuppet_check_headers(socpuppet_silkit_pipe)
 endif()
 
 # What the extension below is made of, besides its one source file. Listed
