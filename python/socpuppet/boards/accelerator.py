@@ -43,7 +43,7 @@ messages with an ID the answer carries back. It claims to be neither.
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 from socpuppet.accelerator_firmware import AcceleratorFirmware
@@ -57,6 +57,7 @@ from socpuppet.boards.scripted_host import (
     RAM_BASE,
     RAM_SIZE,
     ROOT_PORTS_ECAM_BASE,
+    ROOT_PORTS_WINDOW_SIZE,
     ScriptedHost,
     add_scripted_host,
     idle_host,
@@ -75,7 +76,7 @@ from socpuppet.components import (
 from socpuppet.errors import PcieError
 from socpuppet.msi_host import MsiHost
 from socpuppet.ops import Steps
-from socpuppet.pcie_host import PcieHost
+from socpuppet.pcie_host import PcieFunction, PcieHost
 from socpuppet.placed import Placed, PlacedRouter
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
@@ -103,6 +104,12 @@ ENGINE_BASE = 0x1003_0000
 #: The card's memory, for its programs, their weights and their tensors.
 MEMORY_BASE = 0x4000_0000
 MEMORY_SIZE = 16 * 1024 * 1024
+
+# ---- Where a host puts each card.
+#: A root port's window is whole MiBs, and a card's registers fit in one.
+PORT_WINDOW_SIZE = 1 << 20
+#: How many cards the scripted host has room for: a port's window each.
+MOST_CARDS = ROOT_PORTS_WINDOW_SIZE // PORT_WINDOW_SIZE
 
 
 class AcceleratorCard(NamedTuple):
@@ -275,34 +282,75 @@ def add_accelerator(
 
 
 class AcceleratorBoard(NamedTuple):
-    """The card with a 🎭 scripted host in front of it, and their parts."""
+    """The cards with a 🎭 scripted host in front of them, and their parts."""
 
     platform: Platform
+    #: The first card: the only one, unless the board was given more.
     card: AcceleratorCard
     host: ScriptedHost
+    #: Every card, in the order of the root ports they are beneath.
+    cards: tuple[AcceleratorCard, ...]
 
 
 def accelerator(
     *,
     host: Script,
-    firmware: Script | None = None,
+    cards: int = 1,
+    firmware: Script | Sequence[Script] | None = None,
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
     boot: Boot | None = None,
     trace: bool = False,
 ) -> AcceleratorBoard:
-    """Describe the card and a 🎭 scripted host in front of it.
+    """Describe the cards and a 🎭 scripted host in front of them.
 
     Nothing is simulated until `platform.build()`. `host` is the script
-    that plays the host: it starts with `bring_up_the_card()`. The card is
-    beneath a root port of the host's, as a card in a server is.
+    that plays the host: it starts with `bring_up_the_card()`, or
+    `bring_up_the_cards()` for several. Each card is beneath a root port
+    of the host's own, as a card in a server is: card n is device n of the
+    root complex, and its parts are in the group `card`, then `card1`,
+    `card2` and on.
 
-    The card has its own CPU, and firmware is loaded into it with
-    `platform.load_elf(file, via=board.card.cpu.socket)`. 🎭 Or `firmware`
-    is a script that stands in for it. `boot` is what its CPU starts in
-    (see `add_accelerator_function`). With `trace`, everything the card
-    sends up to the host is recorded in `platform.trace`.
+    Each card has its own CPU, and firmware is loaded into each with
+    `platform.load_elf(file, via=card.cpu.socket)` for each of
+    `board.cards`. 🎭 Or `firmware` is a script that stands in for it: one
+    for each card, since each keeps what it knows of its own card. `boot`
+    is what the CPUs start in (see `add_accelerator_function`). With
+    `trace`, everything the cards send up to the host is recorded in
+    `platform.trace`.
     """
+    if not 1 <= cards <= MOST_CARDS:
+        raise ValueError(
+            f"The board was asked for {cards} cards, and the host has room "
+            f"for 1 to {MOST_CARDS}: each card is beneath a root port whose "
+            "window is a MiB, and the host's window is "
+            f"{MOST_CARDS} MiB. Give it 1 to {MOST_CARDS}."
+        )
+    scripts: Sequence[Script | None]
+    if firmware is None:
+        scripts = [None] * cards
+    elif callable(firmware):
+        if cards != 1:
+            raise ValueError(
+                f"The board was given one script for the firmware of {cards} "
+                "cards. Each card's firmware keeps what it knows of its own "
+                "card, so give each a script of its own: firmware="
+                f"[scripted_firmware().script for _ in range({cards})]."
+            )
+        scripts = [firmware]
+    else:
+        scripts = firmware
+        if len(scripts) != cards:
+            raise ValueError(
+                f"The board was given {len(scripts)} scripts for the firmware "
+                f"of {cards} cards. Give it one for each card."
+            )
+    if gdb_port and cards != 1:
+        raise ValueError(
+            f"gdb_port={gdb_port} was asked for, and one port is for one "
+            f"CPU. The board has {cards} cards, each with a CPU of its own. "
+            "Leave out `gdb_port`, or give the board one card."
+        )
     platform = Platform()
     scripted_host = add_scripted_host(
         platform,
@@ -310,17 +358,23 @@ def accelerator(
         group=platform.group("host"),
         trace=trace,
         root_ports=True,
+        devices=cards,
     )
-    card = add_accelerator(
-        platform,
-        scripted_host.root_complex,
-        group=platform.group("card"),
-        firmware=firmware,
-        operations=operations,
-        gdb_port=gdb_port,
-        boot=boot,
+    placed = tuple(
+        add_accelerator(
+            platform,
+            scripted_host.root_complex,
+            # Card 0's group is `card`, as it was when there could be one.
+            group=platform.group(f"card{device or ''}"),
+            firmware=script,
+            operations=operations,
+            gdb_port=gdb_port,
+            boot=boot,
+            device=device,
+        )
+        for device, script in enumerate(scripts)
     )
-    return AcceleratorBoard(platform, card, scripted_host)
+    return AcceleratorBoard(platform, placed[0], scripted_host, placed)
 
 
 def bring_up_the_card(
@@ -339,9 +393,70 @@ def bring_up_the_card(
     `memory_size` bytes of the host's memory from `memory` for its rings
     and buffers, and enables the card. What comes back is the 🧵 runtime's
     `Card`, ready to load programs.
+
+    On a host with several cards it opens the first it finds, and
+    `bring_up_the_cards` opens them all.
     """
     pci = PcieHost(ecam=ecam)
     found = yield from pci.scan()
+    card = _cards_in(found)[0]
+    return (
+        yield from _open(
+            pci,
+            found,
+            card,
+            window=window,
+            msi=MsiHost(receiver=MSI_BASE),
+            memory=memory,
+            memory_size=memory_size,
+        )
+    )
+
+
+def bring_up_the_cards(
+    *,
+    ecam: int = ROOT_PORTS_ECAM_BASE,
+    window: int = PCIE_WINDOW_BASE,
+    memory: int = RAM_BASE,
+    memory_size: int = RAM_SIZE,
+) -> Steps[list[Card]]:
+    """`bring_up_the_card` for every card on the host's bus.
+
+    Each has a MiB of the host's window of its own, from `window`, for its
+    registers, and interrupt numbers of its own at the host's MSI
+    receiver. The host's memory from `memory` is shared out between their
+    drivers, `memory_size` bytes in all. The `Card`s come back in the
+    order the scan found them.
+
+    💡 A script can have jobs on every card at once. A card's interrupt
+    may wake the host while it waits for another's, and is taken then;
+    that does no harm, because a `Card` looks at its card's ring before it
+    waits, and a card interrupts only once its answer is in the ring.
+    """
+    pci = PcieHost(ecam=ecam)
+    found = yield from pci.scan()
+    cards = _cards_in(found)
+    share = memory_size // len(cards)
+    opened = []
+    for number, card in enumerate(cards):
+        opened.append(
+            (
+                yield from _open(
+                    pci,
+                    found,
+                    card,
+                    window=window + number * PORT_WINDOW_SIZE,
+                    msi=MsiHost(receiver=MSI_BASE, first=number * VECTORS),
+                    memory=memory + number * share,
+                    memory_size=share,
+                )
+            )
+        )
+    return opened
+
+
+def _cards_in(found: Sequence[PcieFunction]) -> list[PcieFunction]:
+    """The accelerator cards among the functions a scan `found`."""
     cards = [
         function
         for function in found
@@ -353,14 +468,29 @@ def bring_up_the_card(
             "found on the host's PCIe bus. Is one connected to the root "
             "complex?"
         )
-    card = cards[0]
-    # A root port's window is whole MiBs.
-    port_window = 1 << 20
+    return cards
+
+
+def _open(
+    pci: PcieHost,
+    found: Sequence[PcieFunction],
+    card: PcieFunction,
+    *,
+    window: int,
+    msi: MsiHost,
+    memory: int,
+    memory_size: int,
+) -> Steps[Card]:
+    """Open `card`, and return its `Card`.
+
+    Its port's window is at `window`, its registers at the start of it,
+    its interrupts go to `msi`, and its driver has `memory_size` bytes of
+    the host's memory from `memory`.
+    """
     for port in found:
         if port.secondary_bus == card.bus:
-            yield from pci.open_window(port, base=window, size=port_window)
+            yield from pci.open_window(port, base=window, size=PORT_WINDOW_SIZE)
     yield from pci.place(card, window)
-    msi = MsiHost(receiver=MSI_BASE)
     yield from pci.route_interrupts(card, to=msi)
     driver = PcieCardDriver(
         registers=window,

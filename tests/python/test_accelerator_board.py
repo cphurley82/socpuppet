@@ -68,6 +68,22 @@ class TestACardWithAScriptForItsFirmware:
         assert "a debugger attaches to a CPU" in str(refused.value)
 
 
+class TestABoardOfSeveralCards:
+    def test_is_refused_more_cards_than_the_hosts_window_has_ports_for(self):
+        with pytest.raises(ValueError, match=r"room\s+for 1 to 6"):
+            accelerator(host=idle_host, cards=7)
+
+    def test_is_refused_one_script_for_the_firmware_of_them_all(self):
+        with pytest.raises(ValueError, match=r"a script of its own"):
+            accelerator(
+                host=idle_host, cards=2, firmware=scripted_firmware().script
+            )
+
+    def test_is_refused_a_gdb_port_since_each_card_has_a_cpu(self):
+        with pytest.raises(ValueError, match=r"gdb_port=1234"):
+            accelerator(host=idle_host, cards=2, gdb_port=1234)
+
+
 @pytest.mark.platform
 class TestAHostScanningItsBus:
     def test_finds_the_card_beneath_a_root_port_by_its_ids_and_class(self):

@@ -89,6 +89,7 @@ def add_scripted_host(
     group: Group | None = None,
     trace: bool = False,
     root_ports: bool = False,
+    devices: int = 1,
 ) -> ScriptedHost:
     """Describe a scripted host with a PCIe link and nothing on it yet.
 
@@ -102,14 +103,18 @@ def add_scripted_host(
     a server, and the root complex's windows are where the host board has
     them with root ports: its configuration window at
     `ROOT_PORTS_ECAM_BASE`, and its memory window from `PCIE_WINDOW_BASE`,
-    `ROOT_PORTS_WINDOW_SIZE` long.
+    `ROOT_PORTS_WINDOW_SIZE` long. `devices` is how many links the root
+    complex has, each beneath a port of its own: as many as there are
+    MiBs in the window, since a port's window is a MiB at least.
     """
     place = platform if group is None else group
     cpu = place.add("cpu", ScriptedBusMaster(script=script))
     bus = place.add("bus", Router())
     ram = place.add("ram", Memory(size=RAM_SIZE))
     msi = place.add("msi", MsiReceiver())
-    root_complex = place.add("rc", PcieRootComplex(root_ports=root_ports))
+    root_complex = place.add(
+        "rc", PcieRootComplex(devices=devices, root_ports=root_ports)
+    )
 
     platform.connect(cpu.socket, bus.target)
     bus.map(ram.socket, base=RAM_BASE)
