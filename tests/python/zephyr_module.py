@@ -8,7 +8,12 @@ import socpuppet
 ZEPHYR_MODULE = pathlib.Path(socpuppet.__file__).parent / "zephyr_module"
 
 #: The boards the module carries, by the names Zephyr builds for.
-BOARDS = ("socpuppet_host", "socpuppet_ssd", "socpuppet_iomgr")
+BOARDS = (
+    "socpuppet_host",
+    "socpuppet_ssd",
+    "socpuppet_iomgr",
+    "socpuppet_accelerator",
+)
 
 
 def kconfig_default(name, under=None):

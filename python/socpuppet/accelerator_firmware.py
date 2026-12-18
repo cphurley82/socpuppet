@@ -4,9 +4,10 @@ The card's hardware keeps the rings' heads and tails, copies data and
 does the arithmetic; its firmware makes the decisions
 (docs/models/accelerator-card.md). `AcceleratorFirmware` is those
 decisions as a Python script, for a `ScriptedBusMaster` in the place of
-the card's CPU. 🚧 The Zephyr application in firmware/accelerator is to
-make the same ones in the same order, so this is also the place to read
-how the card answers its host:
+the card's CPU. The Zephyr application in firmware/accelerator makes the
+same ones in the same order, and the two are held to the same contract
+(tests/python/test_accelerator_contract.py), so this is also the place to
+read how the card answers its host:
 
 1. Wait for the frontend to say something has happened.
 2. If the host has disabled the card, forget every program, and say so.

@@ -1,0 +1,6 @@
+# The console prints through the UART.
+CONFIG_CONSOLE=y
+CONFIG_SERIAL=y
+CONFIG_UART_CONSOLE=y
+# The image is loaded into the SRAM and runs from there.
+CONFIG_XIP=n

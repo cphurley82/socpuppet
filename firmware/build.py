@@ -182,9 +182,11 @@ IMAGES = [
         options=("CONFIG_PCIE=n",),
         overlay="firmware/virtiofs_sample.overlay",
     ),
-    # The IO die's manager firmware, and the SSD's own.
+    # The IO die's manager firmware, the SSD's own and the accelerator
+    # card's.
     Image("firmware/iomgr", "socpuppet_iomgr"),
     Image("firmware/ssd", "socpuppet_ssd"),
+    Image("firmware/accelerator", "socpuppet_accelerator"),
     # Zephyr's test of a flash driver, which here is the driver for the
     # SSD's NAND. The application says how to build it for the board, and
     # adds nothing to it.

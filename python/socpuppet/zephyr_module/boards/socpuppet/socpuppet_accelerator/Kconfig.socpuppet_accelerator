@@ -1,0 +1,3 @@
+# The accelerator card's control CPU is socpuppet's 32-bit SoC.
+config BOARD_SOCPUPPET_ACCELERATOR
+	select SOC_SOCPUPPET_RV32

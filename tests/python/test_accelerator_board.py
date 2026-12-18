@@ -1,0 +1,148 @@
+"""The accelerator card as a board: how it is described, and its firmware's
+first words."""
+
+import pathlib
+import re
+
+import pytest
+
+import socpuppet as sp
+from devicetree_compiler import dtc_errors, needs_dtc
+from processes import run_socpuppet
+from socpuppet.boards import accelerator as boards_accelerator
+from socpuppet.boards.accelerator import (
+    ACCELERATOR_CLASS,
+    DEVICE_ID,
+    MEMORY_SIZE,
+    VENDOR_ID,
+    accelerator,
+    scripted_firmware,
+)
+from socpuppet.boards.boot import ROM_BASE, from_rom
+from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
+from socpuppet.pcie_host import PcieFunction
+from zephyr_module import ZEPHYR_MODULE, clock_rate
+
+ACCELERATOR_BOARD = ZEPHYR_MODULE / "boards/socpuppet/socpuppet_accelerator"
+ACCELERATOR_DESCRIPTION = pathlib.Path(boards_accelerator.__file__)
+#: The card's firmware, built for its board.
+IMAGE = "accelerator_socpuppet_accelerator.elf"
+PCI_TO_PCI_BRIDGE = 0x06_04_00
+
+
+class TestACardDescribedToBootFromARom:
+    def test_starts_its_cpu_in_a_rom_of_its_own_where_a_boot_rom_is_linked_to_run(
+        self,
+    ):
+        board = accelerator(host=idle_host, boot=from_rom)
+        [rom] = [
+            each
+            for each in board.platform.address_map(via=board.card.cpu.socket)
+            if each.component == board.card.cpu_kit.rom.path
+        ]
+
+        assert board.card.cpu.component.reset_vector == rom.address
+        assert rom.address == ROM_BASE
+        assert rom.group == "card"
+
+    def test_with_a_script_for_its_firmware_is_refused_since_it_has_no_cpu(
+        self,
+    ):
+        with pytest.raises(ValueError, match=r"`boot`.*no CPU"):
+            accelerator(
+                host=idle_host,
+                firmware=scripted_firmware().script,
+                boot=from_rom,
+            )
+
+
+class TestACardWithAScriptForItsFirmware:
+    def test_is_refused_a_gdb_port_and_told_there_is_no_cpu_to_debug(self):
+        with pytest.raises(ValueError, match=r"gdb_port=1234") as refused:
+            accelerator(
+                host=idle_host,
+                firmware=scripted_firmware().script,
+                gdb_port=1234,
+            )
+
+        assert "a debugger attaches to a CPU" in str(refused.value)
+
+
+@pytest.mark.platform
+class TestAHostScanningItsBus:
+    def test_finds_the_card_beneath_a_root_port_by_its_ids_and_class(self):
+        found = []
+
+        def host():
+            pci = sp.PcieHost(ecam=ROOT_PORTS_ECAM_BASE)
+            found.extend((yield from pci.scan()))
+
+        board = accelerator(host=host, firmware=scripted_firmware().script)
+        board.platform.build()
+
+        board.platform.run()
+
+        assert [f for f in found if f.class_code != PCI_TO_PCI_BRIDGE] == [
+            PcieFunction(
+                bus=1,
+                device=0,
+                function=0,
+                vendor_id=VENDOR_ID,
+                device_id=DEVICE_ID,
+                class_code=ACCELERATOR_CLASS,
+            )
+        ]
+
+
+class TestTheZephyrBoardForTheCard:
+    # The firmware's view of the card is its own CPU's: the host is not in
+    # it. The command is the one that writes the file again.
+    def test_its_devicetree_is_what_the_devicetree_command_prints(self):
+        printed = run_socpuppet(
+            "devicetree",
+            str(ACCELERATOR_DESCRIPTION),
+            "--via",
+            "card.cpu.socket",
+        ).stdout
+
+        assert (
+            ACCELERATOR_BOARD / "socpuppet_accelerator.dts"
+        ).read_text() == printed
+
+    def test_its_clock_rate_is_the_rate_the_cards_timer_counts_at(self):
+        timer = accelerator(host=idle_host).card.cpu_kit.timer.component
+
+        assert clock_rate() == timer.parameters["frequency_hz"]
+
+    @needs_dtc
+    def test_the_devicetree_compiler_accepts_it(self, tmp_path):
+        board = (ACCELERATOR_BOARD / "socpuppet_accelerator.dts").read_text()
+
+        assert dtc_errors(board, tmp_path) == ""
+
+
+@pytest.mark.platform
+class TestTheCardsFirmware:
+    def test_says_how_much_of_the_cards_memory_it_has_for_programs(
+        self, firmware
+    ):
+        board = accelerator(host=idle_host)
+        board.platform.build()
+        board.platform.load_elf(firmware(IMAGE), via=board.card.cpu.socket)
+        console = board.card.cpu_kit.uart
+
+        # Zephyr boots and says it in well under a millisecond of simulated
+        # time: the limit is for firmware that never does.
+        board.platform.run_until(
+            lambda: FIRST_WORDS.search(console.output), timeout=sp.ms(10)
+        )
+
+        said = FIRST_WORDS.search(console.output)
+        assert said, console.output
+        assert 0 < int(said["bytes"]) <= MEMORY_SIZE
+
+
+#: The line the card's firmware starts with, whole.
+FIRST_WORDS = re.compile(
+    r"socpuppet accelerator firmware: (?P<bytes>\d+) bytes for programs\r?\n"
+)

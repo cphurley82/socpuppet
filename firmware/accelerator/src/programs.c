@@ -1,0 +1,356 @@
+/*
+ * The requests the card answers, and the programs it holds.
+ *
+ * A program's image is a header (regs/accelerator_program.rdl), its steps
+ * as the tensor engine's descriptors (regs/tensor_descriptor.rdl), and its
+ * constants. A LOAD copies the image whole into a piece of the card's
+ * memory as big as the header's MEMORY says, and makes each step's
+ * addresses the card's: in the image they are counted from its first
+ * byte. An EXECUTE copies the input in, has the tensor engine carry the
+ * steps out, and copies the output back.
+ */
+
+#include <stdbool.h>
+
+#include <socpuppet/drivers/dma_engine.h>
+#include <socpuppet/drivers/tensor_engine.h>
+#include <socpuppet/regs/accelerator_identity.h>
+#include <socpuppet/regs/accelerator_program.h>
+#include <socpuppet/regs/accelerator_request.h>
+#include <socpuppet/regs/accelerator_response.h>
+#include <socpuppet/regs/tensor_descriptor.h>
+
+#include "card.h"
+
+/* The most programs the card holds at once. */
+#define MOST_PROGRAMS 16
+/* The most operands a step has, as many as a descriptor has room for. */
+#define MOST_OPERANDS (TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / sizeof(uint32_t))
+/* Where each program starts: at a multiple of this, so that a tensor of
+ * floats in it is aligned however it is read. */
+#define ALIGNMENT     16U
+/* The memory for programs: all the card's but what the firmware keeps. */
+#define ARENA_BASE    (CARD_MEMORY_BASE + CARD_OWN)
+#define ARENA_SIZE    (CARD_MEMORY_SIZE - CARD_OWN)
+
+struct program {
+	/* The handle the host knows it by: 0 for a slot with no program. */
+	uint32_t handle;
+	/* Where its image is, and how much memory it has from there: the
+	 * header's MEMORY, and that rounded up to the next program's start. */
+	uintptr_t at;
+	uint32_t memory;
+	uint32_t allocated;
+	uint32_t steps_offset;
+	uint32_t steps;
+	uint32_t input_offset;
+	uint32_t input_length;
+	uint32_t output_offset;
+	uint32_t output_length;
+};
+
+static struct program programs[MOST_PROGRAMS];
+static uint32_t last_handle;
+
+uint32_t programs_memory_size(void)
+{
+	return ARENA_SIZE;
+}
+
+void programs_forget(void)
+{
+	memset(programs, 0, sizeof(programs));
+}
+
+static uint32_t held(void)
+{
+	uint32_t count = 0;
+
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		count += programs[i].handle != 0;
+	}
+	return count;
+}
+
+static uint32_t memory_free(void)
+{
+	uint32_t free = ARENA_SIZE;
+
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		if (programs[i].handle != 0) {
+			free -= programs[i].allocated;
+		}
+	}
+	return free;
+}
+
+static struct program *find(uint32_t handle)
+{
+	/* 0 is the handle of a slot with no program, never a program's. */
+	if (handle == 0) {
+		return NULL;
+	}
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		if (programs[i].handle == handle) {
+			return &programs[i];
+		}
+	}
+	return NULL;
+}
+
+/* Whether `length` bytes from `offset` are within `size` bytes. */
+static bool inside(uint32_t offset, uint64_t length, uint32_t size)
+{
+	return (uint64_t)offset + length <= size;
+}
+
+/*
+ * Whether `length` bytes at `at` are in the arena, and overlap no
+ * program's.
+ */
+static bool fits(uintptr_t at, uint64_t length)
+{
+	if (at + length > (uint64_t)ARENA_BASE + ARENA_SIZE) {
+		return false;
+	}
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		const struct program *other = &programs[i];
+
+		if (other->handle != 0 && at < other->at + other->allocated &&
+		    other->at < at + length) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+ * Where `length` bytes fit: the lowest of the arena's start and the ends of
+ * the programs it holds that has room, or 0 if none has. It is first fit,
+ * the simplest way there is.
+ */
+static uintptr_t room_for(uint64_t length)
+{
+	uintptr_t lowest = fits(ARENA_BASE, length) ? ARENA_BASE : 0;
+
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		uintptr_t end = programs[i].at + programs[i].allocated;
+
+		if (programs[i].handle != 0 && (lowest == 0 || end < lowest) && fits(end, length)) {
+			lowest = end;
+		}
+	}
+	return lowest;
+}
+
+static struct program *a_free_slot(void)
+{
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		if (programs[i].handle == 0) {
+			return &programs[i];
+		}
+	}
+	return NULL;
+}
+
+static uint32_t identify(const struct host_buffer *into)
+{
+	if (into->length < ACCELERATOR_IDENTITY_SIZE) {
+		return ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
+	}
+	uintptr_t at = CARD_IDENTITY_AT;
+
+	memset((void *)at, 0, ACCELERATOR_IDENTITY_SIZE);
+	put_word(at, ACCELERATOR_IDENTITY_MEMORY_SIZE, ARENA_SIZE);
+	put_word(at, ACCELERATOR_IDENTITY_MEMORY_FREE, memory_free());
+	put_word(at, ACCELERATOR_IDENTITY_PROGRAMS, held());
+	put_word(at, ACCELERATOR_IDENTITY_MOST_PROGRAMS, MOST_PROGRAMS);
+	if (dma_engine_copy_to_host(card_dma, into->address, (const void *)at,
+				    ACCELERATOR_IDENTITY_SIZE) != 0) {
+		return ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+	}
+	return ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+/*
+ * Makes the address of one tensor of a step the card's, from the image's.
+ * Returns false if the tensor is outside the program's memory.
+ */
+static bool relocate_tensor(const struct program *program, uintptr_t step, uint32_t address,
+			    uint32_t length)
+{
+	uint32_t offset = word_at(step, address);
+
+	if (!inside(offset, word_at(step, length), program->memory)) {
+		return false;
+	}
+	put_word(step, address, (uint32_t)(program->at + offset));
+	return true;
+}
+
+/*
+ * Makes each step's addresses the card's, from the image's. Returns false
+ * if a step names memory outside the program's own.
+ */
+static bool relocate(const struct program *program)
+{
+	for (uint32_t index = 0; index < program->steps; index++) {
+		uintptr_t step =
+			program->at + program->steps_offset + index * TENSOR_DESCRIPTOR_SIZE;
+		uint32_t operands = word_at(step, TENSOR_DESCRIPTOR_OPERANDS);
+
+		if (operands > MOST_OPERANDS) {
+			return false;
+		}
+		for (uint32_t i = 0; i < operands; i++) {
+			if (!relocate_tensor(
+				    program, step,
+				    TENSOR_DESCRIPTOR_OPERAND_ADDRESS + i * sizeof(uint32_t),
+				    TENSOR_DESCRIPTOR_OPERAND_LENGTH + i * sizeof(uint32_t))) {
+				return false;
+			}
+		}
+		if (!relocate_tensor(program, step, TENSOR_DESCRIPTOR_RESULT_ADDRESS,
+				     TENSOR_DESCRIPTOR_RESULT_LENGTH)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static struct response load(const struct request *request)
+{
+	struct response response = {.id = request->id};
+	const struct host_buffer *image = &request->from_host;
+	uintptr_t header = CARD_HEADER_AT;
+
+	if (image->length < ACCELERATOR_PROGRAM_SIZE) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+		return response;
+	}
+	if (dma_engine_copy_from_host(card_dma, image->address, (void *)header,
+				      ACCELERATOR_PROGRAM_SIZE) != 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+		return response;
+	}
+	if (word_at(header, ACCELERATOR_PROGRAM_MAGIC) != ACCELERATOR_PROGRAM_MAGIC_NUMBER ||
+	    word_at(header, ACCELERATOR_PROGRAM_VERSION) != ACCELERATOR_PROGRAM_VERSION_FIRST) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+		return response;
+	}
+	if (word_at(header, ACCELERATOR_PROGRAM_IMAGE_LENGTH) != image->length) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
+		return response;
+	}
+	struct program program = {
+		.memory = word_at(header, ACCELERATOR_PROGRAM_MEMORY),
+		.steps_offset = word_at(header, ACCELERATOR_PROGRAM_STEPS_OFFSET),
+		.steps = word_at(header, ACCELERATOR_PROGRAM_STEPS),
+		.input_offset = word_at(header, ACCELERATOR_PROGRAM_INPUT_OFFSET),
+		.input_length = word_at(header, ACCELERATOR_PROGRAM_INPUT_LENGTH),
+		.output_offset = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_OFFSET),
+		.output_length = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_LENGTH),
+	};
+
+	if (program.memory < image->length || program.steps == 0 ||
+	    !inside(program.steps_offset, (uint64_t)program.steps * TENSOR_DESCRIPTOR_SIZE,
+		    image->length) ||
+	    !inside(program.input_offset, program.input_length, program.memory) ||
+	    !inside(program.output_offset, program.output_length, program.memory)) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+		return response;
+	}
+	struct program *slot = a_free_slot();
+	uint64_t rounded = ((uint64_t)program.memory + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
+
+	program.at = slot != NULL ? room_for(rounded) : 0;
+	if (program.at == 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_NO_ROOM;
+		return response;
+	}
+	if (dma_engine_copy_from_host(card_dma, image->address, (void *)program.at,
+				      image->length) != 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+		return response;
+	}
+	if (!relocate(&program)) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+		return response;
+	}
+	/* Handles go from 1, and 0 is never one. */
+	last_handle = last_handle % UINT32_MAX + 1;
+	program.handle = last_handle;
+	program.allocated = (uint32_t)rounded;
+	*slot = program;
+	response.status = ACCELERATOR_RESPONSE_STATUS_OK;
+	response.handle = program.handle;
+	return response;
+}
+
+static uint32_t unload(uint32_t handle)
+{
+	struct program *program = find(handle);
+
+	if (program == NULL) {
+		return ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
+	}
+	program->handle = 0;
+	return ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+static struct response execute(const struct request *request)
+{
+	struct response response = {.id = request->id};
+	const struct program *program = find(request->handle);
+
+	if (program == NULL) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
+		return response;
+	}
+	if (request->from_host.length != program->input_length ||
+	    request->to_host.length != program->output_length) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
+		return response;
+	}
+	if (dma_engine_copy_from_host(card_dma, request->from_host.address,
+				      (void *)(program->at + program->input_offset),
+				      program->input_length) != 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+		return response;
+	}
+	uint32_t failed_at = 0;
+	int ran =
+		tensor_engine_run(card_engine, (const void *)(program->at + program->steps_offset),
+				  program->steps, &failed_at);
+
+	if (ran != 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT;
+		response.detail = failed_at;
+		return response;
+	}
+	if (dma_engine_copy_to_host(card_dma, request->to_host.address,
+				    (const void *)(program->at + program->output_offset),
+				    program->output_length) != 0) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+		return response;
+	}
+	response.status = ACCELERATOR_RESPONSE_STATUS_OK;
+	return response;
+}
+
+struct response programs_answer(const struct request *request)
+{
+	switch (request->opcode) {
+	case ACCELERATOR_REQUEST_OPCODE_IDENTIFY:
+		return (struct response){.id = request->id, .status = identify(&request->to_host)};
+	case ACCELERATOR_REQUEST_OPCODE_LOAD:
+		return load(request);
+	case ACCELERATOR_REQUEST_OPCODE_UNLOAD:
+		return (struct response){.id = request->id, .status = unload(request->handle)};
+	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
+		return execute(request);
+	default:
+		return (struct response){.id = request->id,
+					 .status = ACCELERATOR_RESPONSE_STATUS_UNKNOWN_OPCODE};
+	}
+}

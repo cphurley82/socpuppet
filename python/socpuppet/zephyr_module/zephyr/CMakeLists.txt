@@ -18,6 +18,13 @@ zephyr_sources_ifdef(CONFIG_SOCPUPPET_DMA_ENGINE
 zephyr_sources_ifdef(CONFIG_SOCPUPPET_FLASH_CONTROLLER
   ${CMAKE_CURRENT_LIST_DIR}/../drivers/ssd/flash_controller.c)
 
+# The drivers for the two devices of socpuppet's accelerator card that its
+# firmware drives besides the SSD's DMA engine.
+zephyr_sources_ifdef(CONFIG_SOCPUPPET_ACCELERATOR_FRONTEND
+  ${CMAKE_CURRENT_LIST_DIR}/../drivers/accelerator/accelerator_frontend.c)
+zephyr_sources_ifdef(CONFIG_SOCPUPPET_TENSOR_ENGINE
+  ${CMAKE_CURRENT_LIST_DIR}/../drivers/accelerator/tensor_engine.c)
+
 # The driver for the Goldfish real-time clock, which Zephyr has none for.
 zephyr_sources_ifdef(CONFIG_SOCPUPPET_RTC_GOLDFISH
   ${CMAKE_CURRENT_LIST_DIR}/../drivers/rtc/rtc_goldfish.c)

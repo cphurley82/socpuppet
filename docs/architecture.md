@@ -289,6 +289,7 @@ The real die-to-die link passes `LinkContract` beside the stand-in, and the plat
 
 Each has a page saying what real hardware it stands for and what it leaves out. A page opens with the block's three names: its Python class (`sp.Memory`), its C++ class, and its **registry name** (`memory`), which is the name the Python class asks the C++ registry for when `build()` creates the block, and the name a board or `socpuppet run --cpu` picks an implementation by.
 
+- [Accelerator frontend](models/accelerator-frontend.md), the host's way into the [accelerator card](models/accelerator-card.md)
 - [Command device](models/command-device.md), which is what the DMA engine and the flash controller share
 - [CPU (DBT-RISE-RISCV)](models/dbt-rise-cpu.md)
 - [CPU (QBox)](models/qbox-cpu.md), QEMU's, in a build with QBox, which wraps QEMU's CPUs as SystemC models
@@ -327,6 +328,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - 🎭 [Pass-through link](models/pass-through-link.md)
 - 🎭 [Scripted bus master](models/scripted-bus-master.md)
 - 🎭 [SSD firmware](models/ssd-firmware.md)
+- 🎭 [Tensor engine](models/tensor-engine.md), the accelerator card's NPU, with Python's arithmetic
 - 🎭 [Virtio 9P transport](models/virtio-9p.md), served by Python's `socpuppet.ninep`
 - 🎭 [Virtio block device](models/virtio-blk.md)
 - 🎭 [Virtio console](models/virtio-console.md)

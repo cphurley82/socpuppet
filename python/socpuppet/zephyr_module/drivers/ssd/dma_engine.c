@@ -20,7 +20,7 @@
 #include <socpuppet/drivers/dma_engine.h>
 #include <socpuppet/regs/dma_engine.h>
 
-#include "command_status.h"
+#include "../command_device.h"
 
 struct dma_engine_config {
 	mm_reg_t base;
@@ -36,7 +36,7 @@ static int dma_engine_copy(const struct device *dev, uint32_t direction, uint64_
 	sys_write32((uint32_t)(uintptr_t)local, config->base + DMA_ENGINE_LOCAL_ADDRESS);
 	sys_write32((uint32_t)length, config->base + DMA_ENGINE_LENGTH);
 
-	return ssd_device_do(config->base, direction);
+	return command_device_do(config->base, direction);
 }
 
 int dma_engine_copy_from_host(const struct device *dev, uint64_t host_address, void *local,

@@ -1,0 +1,85 @@
+/*
+ * The accelerator card's hardware, as its firmware reaches it, and the
+ * parts of the firmware as they call each other.
+ */
+
+#ifndef FIRMWARE_ACCELERATOR_CARD_H_
+#define FIRMWARE_ACCELERATOR_CARD_H_
+
+#include <stdint.h>
+#include <string.h>
+
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+
+/*
+ * The three devices: the frontend, which keeps the host's rings, the DMA
+ * engine, which copies to and from the host's memory, and the tensor
+ * engine, which carries out a program's steps.
+ */
+extern const struct device *const card_frontend;
+extern const struct device *const card_dma;
+extern const struct device *const card_engine;
+
+/*
+ * The card's memory, for its programs, their weights and their tensors.
+ * The firmware keeps the first part of it for itself, for what passes
+ * through on its way between the host and the card: a request, a response,
+ * a program's header and the card's identity, in that order. The programs
+ * have the rest.
+ */
+#define CARD_MEMORY_BASE ((uintptr_t)DT_REG_ADDR(DT_NODELABEL(card_memory)))
+#define CARD_MEMORY_SIZE ((uint32_t)DT_REG_SIZE(DT_NODELABEL(card_memory)))
+#define CARD_OWN         0x1000U
+#define CARD_REQUEST_AT  (CARD_MEMORY_BASE + 0x000U)
+#define CARD_RESPONSE_AT (CARD_MEMORY_BASE + 0x040U)
+#define CARD_HEADER_AT   (CARD_MEMORY_BASE + 0x080U)
+#define CARD_IDENTITY_AT (CARD_MEMORY_BASE + 0x0C0U)
+
+/* A buffer in the host's memory, as a request names it. */
+struct host_buffer {
+	uint64_t address;
+	uint32_t length;
+};
+
+/* A request, as regs/accelerator_request.rdl lays it out. */
+struct request {
+	uint32_t opcode;
+	uint32_t id;
+	uint32_t handle;
+	struct host_buffer from_host;
+	struct host_buffer to_host;
+};
+
+/* A response, as regs/accelerator_response.rdl lays it out. */
+struct response {
+	uint32_t id;
+	uint32_t status;
+	uint32_t handle;
+	uint32_t detail;
+};
+
+/* The 32-bit word at `offset` of a message, a header or a descriptor in
+ * the card's memory, and the other way. Both ends are little-endian. */
+static inline uint32_t word_at(uintptr_t at, uint32_t offset)
+{
+	uint32_t value;
+
+	memcpy(&value, (const void *)(at + offset), sizeof(value));
+	return value;
+}
+
+static inline void put_word(uintptr_t at, uint32_t offset, uint32_t value)
+{
+	memcpy((void *)(at + offset), &value, sizeof(value));
+}
+
+/* programs.c: the requests, and the programs the card holds. */
+/* What the card does with `request`. */
+struct response programs_answer(const struct request *request);
+/* The host has disabled the card: every program is gone. */
+void programs_forget(void);
+/* How many bytes of memory there are for programs. */
+uint32_t programs_memory_size(void);
+
+#endif /* FIRMWARE_ACCELERATOR_CARD_H_ */

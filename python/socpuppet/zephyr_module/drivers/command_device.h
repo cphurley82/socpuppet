@@ -1,15 +1,16 @@
 /*
- * What the DMA engine and the flash controller of a socpuppet SSD have in
- * common: a command register, and a status register that says busy until
- * the command has been carried out, and then done or error.
+ * What socpuppet's command devices have in common: the SSD's DMA engine and
+ * flash controller, and the accelerator card's tensor engine. Each has a
+ * command register, and a status register that says busy until the command
+ * has been carried out, and then done or error.
  *
  * The registers are a command device's, <socpuppet/regs/command_device.h>,
- * which both devices begin with. docs/models/command-device.md in
+ * which each device begins with. docs/models/command-device.md in
  * socpuppet says what they do.
  */
 
-#ifndef SOCPUPPET_DRIVERS_SSD_COMMAND_STATUS_H_
-#define SOCPUPPET_DRIVERS_SSD_COMMAND_STATUS_H_
+#ifndef SOCPUPPET_DRIVERS_COMMAND_DEVICE_H_
+#define SOCPUPPET_DRIVERS_COMMAND_DEVICE_H_
 
 #include <errno.h>
 #include <stdint.h>
@@ -25,7 +26,7 @@
  * How long a device is given to carry a command out, in microseconds: a
  * tenth of a second. A device that is still busy after that is broken.
  */
-#define SSD_DEVICE_PATIENCE 100000
+#define COMMAND_DEVICE_PATIENCE 100000
 
 /*
  * Gives the device at `base` a command and waits for it. Returns 0, -EIO
@@ -37,14 +38,14 @@
  * time yet, and the answer comes at the first time of asking. The device
  * has an interrupt for when asking would take too long.
  */
-static inline int ssd_device_do(mm_reg_t base, uint32_t command)
+static inline int command_device_do(mm_reg_t base, uint32_t command)
 {
 	uint32_t status;
 
 	sys_write32(command, base + COMMAND_DEVICE_COMMAND);
 	if (!WAIT_FOR(((status = sys_read32(base + COMMAND_DEVICE_STATUS)) &
 		       COMMAND_DEVICE_STATUS_BUSY) == 0,
-		      SSD_DEVICE_PATIENCE,
+		      COMMAND_DEVICE_PATIENCE,
 		      /* ask again at once */)) {
 		return -ETIMEDOUT;
 	}
@@ -52,4 +53,4 @@ static inline int ssd_device_do(mm_reg_t base, uint32_t command)
 	return (status & COMMAND_DEVICE_STATUS_ERROR) != 0 ? -EIO : 0;
 }
 
-#endif /* SOCPUPPET_DRIVERS_SSD_COMMAND_STATUS_H_ */
+#endif /* SOCPUPPET_DRIVERS_COMMAND_DEVICE_H_ */

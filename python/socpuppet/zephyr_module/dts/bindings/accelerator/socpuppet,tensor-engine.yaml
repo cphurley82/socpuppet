@@ -1,0 +1,16 @@
+description: |
+  The tensor engine of socpuppet's accelerator card: a stand-in for an NPU,
+  which carries out a list of steps, each an operation on tensors in the
+  card's memory. The firmware says where the list is and how long.
+
+  `interrupts-extended` names the PLIC source of its line, which is high
+  while a list is done, or has failed, and the CPU asked to be told. A
+  driver that asks the status register instead has no use for it.
+
+compatible: "socpuppet,tensor-engine"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true

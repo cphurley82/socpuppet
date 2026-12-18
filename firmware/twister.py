@@ -53,7 +53,12 @@ OUT = REPOSITORY / "build" / "twister" / "out"
 REQUIREMENTS = REPOSITORY / "firmware" / "twister-requirements.txt"
 
 # Every board, unless the command names some.
-BOARDS = ("socpuppet_host", "socpuppet_ssd", "socpuppet_iomgr")
+BOARDS = (
+    "socpuppet_host",
+    "socpuppet_ssd",
+    "socpuppet_iomgr",
+    "socpuppet_accelerator",
+)
 
 # What twister imports beyond what a build needs, by the names of the
 # modules: firmware/twister-requirements.txt has them by their packages'.

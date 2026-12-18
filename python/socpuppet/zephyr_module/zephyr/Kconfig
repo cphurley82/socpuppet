@@ -39,8 +39,29 @@ config SOCPUPPET_DMA_ENGINE
 	depends on DT_HAS_SOCPUPPET_DMA_ENGINE_ENABLED
 	help
 	  The DMA engine of a socpuppet SSD, which copies between the host's
-	  memory and the SSD's own. The driver's functions are in
+	  memory and the SSD's own. The accelerator card has the same one. The driver's functions are in
 	  <socpuppet/drivers/dma_engine.h>.
+
+# The two devices of the accelerator card that its firmware drives besides
+# the DMA engine. Each driver is built whenever the devicetree has its
+# device.
+config SOCPUPPET_ACCELERATOR_FRONTEND
+	bool "socpuppet accelerator card frontend"
+	default y
+	depends on DT_HAS_SOCPUPPET_ACCELERATOR_FRONTEND_ENABLED
+	help
+	  The frontend of socpuppet's accelerator card, which keeps the heads
+	  and tails of the host's request and response rings. The driver's
+	  functions are in <socpuppet/drivers/accelerator_frontend.h>.
+
+config SOCPUPPET_TENSOR_ENGINE
+	bool "socpuppet accelerator card tensor engine"
+	default y
+	depends on DT_HAS_SOCPUPPET_TENSOR_ENGINE_ENABLED
+	help
+	  The tensor engine of socpuppet's accelerator card, which carries out
+	  a list of steps on tensors in the card's memory. The driver's
+	  functions are in <socpuppet/drivers/tensor_engine.h>.
 
 # The flash controller is a driver of Zephyr's flash class, so it is built
 # when the application has asked for flash drivers at all.

@@ -80,25 +80,25 @@ west twister -p socpuppet_host -T tests/kernel/sleep
 
 `firmware/twister-suites.txt` is the list. With Zephyr 4.4.2, in scenarios passed of scenarios run (a suite has a scenario for each configuration it is built in, and twister runs some scenarios on one board of each architecture only):
 
-| Suite | `socpuppet_host` | `socpuppet_ssd` | `socpuppet_iomgr` |
-|---|---|---|---|
-| `tests/kernel/common` | ✅ 2/2 | ✅ 2/2 | ✅ 9/9 |
-| `tests/kernel/threads/thread_apis` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| `tests/kernel/sched/schedule_api` | ✅ 7/7 | ✅ 7/7 | ✅ 7/7 |
-| `tests/kernel/timer/timer_api` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| `tests/kernel/sleep` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
-| `tests/kernel/context` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
-| `tests/kernel/workq/work` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| `tests/kernel/fatal/exception` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| `tests/arch/riscv/fatal` | ✅ 4/4 | left out | left out |
-| `tests/drivers/watchdog/wdt_basic_api` | left out | left out | left out |
-| `tests/subsys/shell/shell` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
-| `tests/lib/c_lib` | ✅ 7/7 | ✅ 7/7 | ✅ 9/9 |
-| `samples/hello_world` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| `samples/synchronization` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
-| **Scenarios** | **32** | **28** | **37** |
+| Suite | `socpuppet_host` | `socpuppet_ssd` | `socpuppet_iomgr` | `socpuppet_accelerator` |
+|---|---|---|---|---|
+| `tests/kernel/common` | ✅ 2/2 | ✅ 2/2 | ✅ 9/9 | ✅ 9/9 |
+| `tests/kernel/threads/thread_apis` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| `tests/kernel/sched/schedule_api` | ✅ 7/7 | ✅ 7/7 | ✅ 7/7 | ✅ 7/7 |
+| `tests/kernel/timer/timer_api` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| `tests/kernel/sleep` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
+| `tests/kernel/context` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
+| `tests/kernel/workq/work` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| `tests/kernel/fatal/exception` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| `tests/arch/riscv/fatal` | ✅ 4/4 | left out | left out | left out |
+| `tests/drivers/watchdog/wdt_basic_api` | left out | left out | left out | left out |
+| `tests/subsys/shell/shell` | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 | ✅ 2/2 |
+| `tests/lib/c_lib` | ✅ 7/7 | ✅ 7/7 | ✅ 9/9 | ✅ 9/9 |
+| `samples/hello_world` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| `samples/synchronization` | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 | ✅ 1/1 |
+| **Scenarios** | **32** | **28** | **37** | **37** |
 
-That is 97 scenarios of Zephyr's own, and none fails. With socpuppet's own suites, below, the whole run is 113 scenarios and 2153 test cases. It was not always so. The first time these suites ran, in the spike that began this ([twister-spike.md](history/twister-spike.md)), 46 scenarios of 126 did not pass, and they found two bugs in socpuppet that none of its own tests had: firmware could clear an interrupt's pending bit that a real CPU keeps read-only, and the timer charged a CPU for time it had already spent. Both are mended, and both were in borrowed models ([upstream.md](upstream.md)).
+That is 134 scenarios of Zephyr's own, and none fails. With socpuppet's own suites, below, the whole run is 151 scenarios and 3167 test cases. It was not always so. The first time these suites ran, in the spike that began this ([twister-spike.md](history/twister-spike.md)), 46 scenarios of 126 did not pass, and they found two bugs in socpuppet that none of its own tests had: firmware could clear an interrupt's pending bit that a real CPU keeps read-only, and the timer charged a CPU for time it had already spent. Both are mended, and both were in borrowed models ([upstream.md](upstream.md)).
 
 ## socpuppet's own suites
 
@@ -109,11 +109,12 @@ Two more lines of the list are directories of this repository, and every suite u
 | Suite | Boards | How twister judges it |
 |---|---|---|
 | `firmware/flash_test` | `socpuppet_ssd` | It is a ztest suite: Zephyr's own test of a flash driver, and six cases of ours for what only a NAND does |
-| `firmware/watchdog` | all three | By its console: `reset cause: power-on`, then `software`, then `watchdog`, with the lines between them in their order |
+| `firmware/watchdog` | `socpuppet_host`, `socpuppet_ssd`, `socpuppet_iomgr` | By its console: `reset cause: power-on`, then `software`, then `watchdog`, with the lines between them in their order |
 | `firmware/iomgr` | `socpuppet_iomgr` | By its console: the link is up, and then the compute die is released |
 | `firmware/ssd` | `socpuppet_ssd` | By its console: the line that says how big its drive is |
+| `firmware/accelerator` | `socpuppet_accelerator` | By its console: the line that says how much memory it has for programs |
 
-🎓 Three of the four have no test framework in them. A `testcase.yaml` can say `harness: console` and list the lines an application should print, as regular expressions, and twister passes the scenario when it has read them all. It is how Zephyr's samples are judged, and it makes a suite of any program that says what it did.
+🎓 Four of the five have no test framework in them. A `testcase.yaml` can say `harness: console` and list the lines an application should print, as regular expressions, and twister passes the scenario when it has read them all. It is how Zephyr's samples are judged, and it makes a suite of any program that says what it did.
 
 **The SSD firmware's own logic**, in `firmware/ssd/tests/`: the firmware's sources built into a ztest suite in the firmware's place, to test one part of it a call at a time.
 
@@ -126,7 +127,7 @@ Two more lines of the list are directories of this repository, and every suite u
 
 | Suite | Board | Cases | What it holds |
 |---|---|---|---|
-| `syscon_reset_cause` | all three | 2 | The system controller through Zephyr's own `syscon` driver |
+| `syscon_reset_cause` | `socpuppet_host`, `socpuppet_ssd`, `socpuppet_iomgr` | 2 | The system controller through Zephyr's own `syscon` driver |
 | `ucie_link` | `socpuppet_iomgr` | 7 | Train the link, let the other die go, train again |
 | `dma_engine` | `socpuppet_ssd`, with a host | 6 | Copies to and from the host's memory, and what a copy that cannot be made returns |
 | `nvme_frontend` | `socpuppet_ssd`, with a host | 6 | The ready handshake, a command read whole and from which queue, a completion posted, a queue created |
@@ -216,7 +217,7 @@ A program with no test framework in it can be a suite too: `harness: console` in
 `firmware/twister-quarantine.yaml` is twister's own kind of list for this: scenarios it is to skip, each with a comment that it copies into its reports. A suite is never left out by taking it off the list of suites, because then nothing would say that it had been. There are three entries.
 
 - **`drivers.watchdog`, on every board: Zephyr's test and Zephyr's driver disagree.** The test resets the CPU with the watchdog three times, and each time the CPU comes back from its ROM and the test carries on, which is the part that is socpuppet's. Its third case then sets up a timeout that resets the SoC *and* calls a function first, and expects the function to have run. The SiFive watchdog, which is the one socpuppet models, cannot do both, and Zephyr's driver for it says so in a comment, sets up the reset alone and reports success. The test provides for a driver that refuses (`-ENOTSUP`), and this one does not refuse. A real SiFive board would fail the same way. 📮 It is an entry in [upstream.md](upstream.md).
-- **`arch.riscv64.fatal.*`, on the two 32-bit boards: it is a test for a 64-bit CPU.** It makes the kernel panic and matches the dump of registers digit for digit, sixteen digits to a register. A 32-bit CPU prints eight. On `socpuppet_host` all four scenarios pass.
+- **`arch.riscv64.fatal.*`, on the three 32-bit boards: it is a test for a 64-bit CPU.** It makes the kernel panic and matches the dump of registers digit for digit, sixteen digits to a register. A 32-bit CPU prints eight. On `socpuppet_host` all four scenarios pass.
 - **`libraries.libc.common.stdio.*`, on every board: they want a module socpuppet does not fetch.** These test `stdio` on a file system and include `ff.h` from FatFs, one of Zephyr's external modules. `firmware/build.py` fetches Zephyr alone, because nothing socpuppet builds needs a module, so they do not build. The rest of the C library's suite runs.
 
 🚧 Not in the list at all yet, because the CPU cannot run them: Zephyr's tests of user mode and memory protection (`tests/kernel/mem_protect`, `tests/arch/riscv/userspace`). They want a core with user mode behind a PMP, RISC-V's physical memory protection, which is a loose end in [roadmap.md](roadmap.md#loose-ends).

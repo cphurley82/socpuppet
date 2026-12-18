@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from socpuppet import boot_image, images, ztest
 from socpuppet.boards import boot
+from socpuppet.boards.accelerator import accelerator
 from socpuppet.boards.cpu_kit import CpuKit
 from socpuppet.boards.host import (
     GPIO_LOOPBACK_WIRES,
@@ -141,6 +142,12 @@ def _iomgr(shields: Sequence[str], how: boot.Boot | None) -> _Stage:
     return _on_a_kit(it.platform, it.manager.cpu, it.manager.cpu_kit)
 
 
+def _accelerator(shields: Sequence[str], how: boot.Boot | None) -> _Stage:
+    """The accelerator card, with 🎭 a host that asks nothing of it."""
+    it = accelerator(host=idle_host, boot=how)
+    return _on_a_kit(it.platform, it.card.cpu, it.card.cpu_kit)
+
+
 def _on_a_kit(platform: Platform, cpu: Placed, kit: CpuKit | None) -> _Stage:
     """The stage of a board whose CPU has the kit every 32-bit CPU has."""
     assert kit is not None  # a board described with no script has a CPU
@@ -162,6 +169,7 @@ BOARDS = {
     ),
     "socpuppet_ssd": _Board(("socpuppet_ssd_host",), _ssd),
     "socpuppet_iomgr": _Board((), _iomgr),
+    "socpuppet_accelerator": _Board((), _accelerator),
 }
 #: How many 512-byte blocks the drive of the shield `socpuppet_host_drive`
 #: has.

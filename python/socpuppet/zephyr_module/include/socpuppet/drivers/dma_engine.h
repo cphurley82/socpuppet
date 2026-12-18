@@ -1,6 +1,8 @@
 /*
  * The DMA engine of a socpuppet SSD: what copies between the host's
- * memory and the SSD's own.
+ * memory and the SSD's own. The accelerator card has the same engine,
+ * between the host's memory and the card's, and "the SSD's" below is the
+ * card's there.
  *
  * DMA is direct memory access: a device reading and writing memory by
  * itself. An NVMe drive is never handed data. A command says where in the

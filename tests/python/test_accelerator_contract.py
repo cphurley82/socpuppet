@@ -438,8 +438,8 @@ class TestWhenTheCardAnswersTwoRequestsBeforeTheHostLooks:
         def steps(card):
             first = yield from card.send(UNLOAD_NOTHING)
             second = yield from card.send(UNLOAD_NOTHING)
-            # Both firmwares answer a request like these in well under a
-            # millisecond of simulated time.
+            # The Zephyr firmware answers one of these in about a tenth of
+            # a millisecond of simulated time, and the stand-in in none.
             yield sp.wait(sp.ms(5))
             yield from card.response_to(first)
             yield from card.response_to(second)

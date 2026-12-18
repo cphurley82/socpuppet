@@ -40,7 +40,7 @@
 
 #include <socpuppet/regs/flash_controller.h>
 
-#include "command_status.h"
+#include "../command_device.h"
 
 LOG_MODULE_REGISTER(socpuppet_flash_controller, CONFIG_FLASH_LOG_LEVEL);
 
@@ -91,7 +91,7 @@ static int flash_controller_move_page(const struct device *dev, uint32_t command
 	sys_write32(page % data->pages_per_block, config->base + FLASH_CONTROLLER_PAGE);
 	sys_write32((uint32_t)(uintptr_t)local, config->base + FLASH_CONTROLLER_LOCAL_ADDRESS);
 
-	return ssd_device_do(config->base, command);
+	return command_device_do(config->base, command);
 }
 
 static int flash_controller_read(const struct device *dev, off_t offset, void *buffer,
@@ -165,7 +165,7 @@ static int flash_controller_erase(const struct device *dev, off_t offset, size_t
 		int result;
 
 		sys_write32(block, config->base + FLASH_CONTROLLER_BLOCK);
-		result = ssd_device_do(config->base, FLASH_CONTROLLER_COMMAND_ERASE_BLOCK);
+		result = command_device_do(config->base, FLASH_CONTROLLER_COMMAND_ERASE_BLOCK);
 		if (result != 0) {
 			return result;
 		}
@@ -216,7 +216,7 @@ static int flash_controller_init(const struct device *dev)
 	const struct flash_controller_config *config = dev->config;
 	struct flash_controller_data *data = dev->data;
 
-	int result = ssd_device_do(config->base, FLASH_CONTROLLER_COMMAND_IDENTIFY);
+	int result = command_device_do(config->base, FLASH_CONTROLLER_COMMAND_IDENTIFY);
 
 	/*
 	 * A driver that does not start leaves its device "not ready", which
@@ -225,7 +225,7 @@ static int flash_controller_init(const struct device *dev)
 	 */
 	if (result == -ETIMEDOUT) {
 		LOG_ERR("The flash controller did not answer in %u ms.",
-			SSD_DEVICE_PATIENCE / USEC_PER_MSEC);
+			COMMAND_DEVICE_PATIENCE / USEC_PER_MSEC);
 		return result;
 	}
 	if (result != 0) {

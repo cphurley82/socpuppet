@@ -4,7 +4,103 @@
 
 ## What it stands for
 
-🚧 Written as the card is built.
+An AI accelerator card: a PCIe card that a server hands a neural network to, and then the network's inputs, and gets its answers back. 🎓 Qualcomm's Cloud AI 100 is one, and Linux's `qaic` driver is how a host speaks to it; the shape of this card's host interface is borrowed from that driver's public description, and from NVMe's queues. It claims compliance with neither.
+
+The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU running Zephyr firmware, memory for programs and their tensors, and three devices the firmware drives.
+
+```text
+  the host                │ the card
+                          │
+  request ring ──┐        │  ┌──────────┐   ┌──────────────────────────────┐
+  response ring ─┤ PCIe ──┼─▶│ endpoint │──▶│ frontend: the rings' heads,  │
+  buffers ───────┘        │  └──────────┘   │ tails and doorbell           │
+                          │       ▲         └──────────────┬───────────────┘
+                          │       │                        │ cpu_irq
+                          │  ┌────┴─────┐    ┌─────────────▼────────┐
+                          │  │   DMA    │◀───│  CPU + Zephyr        │
+                          │  │  engine  │    │  firmware            │
+                          │  └────┬─────┘    └─────────────┬────────┘
+                          │       ▼                        ▼
+                          │  ┌──────────────────┐   ┌───────────────┐
+                          │  │ card memory,     │◀──│ tensor engine │──▶ Python's arithmetic
+                          │  │ 16 MiB           │   └───────────────┘
+                          │  └──────────────────┘
+```
+
+- The [accelerator frontend](accelerator-frontend.md) is what the host's registers are: where the rings are, and the slot at each end of them.
+- The [DMA engine](dma-engine.md) is the SSD's, borrowed whole: the firmware copies each request in with it, and each response, each program and each input and output across.
+- 🎭 The [tensor engine](tensor-engine.md) is a stand-in for an NPU, a simplified model that carries out a list of steps on tensors in the card's memory, with Python doing the arithmetic.
+- The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them, and everything the host sends crosses by DMA.
+
+🎭 Where there is no CPU, a Python script stands in for the firmware: `scripted_firmware()`, in `socpuppet.accelerator_firmware`. It does what the Zephyr firmware does, section for section, and the two are held to the same contract.
+
+## What it does
+
+### 🧵 A host, in Python
+
+The runtime is `Card`, in `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers, and a Linux kernel driver could be another. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
+
+```python
+import numpy as np
+import socpuppet as sp
+from socpuppet import tensor_operations as ops
+from socpuppet.accelerator_program import Program
+from socpuppet.boards.accelerator import accelerator, bring_up_the_card
+
+weights = np.arange(12, dtype="<f4").reshape(3, 4)
+
+program = Program()
+x = program.input(2 * 3 * 4)                     # a 2 by 3 matrix of floats
+w = program.constant(weights)
+y = program.scratch(2 * 4 * 4)
+program.step(ops.MATMUL, [x, w], y, parameters=(2, 3, 4))
+program.output(y)
+
+answers = []
+
+def host():
+    card = yield from bring_up_the_card()
+    handle = yield from card.load(program.image())
+    spam = np.ones((2, 3), dtype="<f4")
+    answers.append((yield from card.run(handle, spam.tobytes(), 2 * 4 * 4)))
+    yield from card.close()
+
+board = accelerator(host=host)
+board.platform.build()
+board.platform.load_elf("accelerator_socpuppet_accelerator.elf", via=board.card.cpu.socket)
+# The card's CPU never stops, so run until the host has its answer.
+board.platform.run_until(lambda: answers, timeout=sp.ms(100))
+print(np.frombuffer(answers[0], dtype="<f4").reshape(2, 4))
+```
+
+`accelerator(host=..., firmware=scripted_firmware().script)` puts the stand-in in the CPU's place, with no ELF to load. `card.execute` starts a run and `card.wait` waits for it, so several can be in flight at once; `card.run` is the two together. A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail.
+
+### A program
+
+🎓 A program is what a compiler for a real NPU makes of a network: the steps, and the weights they use. Here it is "shape B" of the [blade's spike](../history/blade-software-spike.md): the tensor engine's own descriptors, and the constants after them, in one image. `Program` makes one from tensors and steps, and works out where each tensor goes.
+
+```text
+ ┌────────┬──────────────────────┬──────────────┬─────────────────────────┐
+ │ header │ steps (descriptors)  │ constants    │ input, scratch, output  │
+ └────────┴──────────────────────┴──────────────┴─────────────────────────┘
+ ◀──────────────── the image, IMAGE_LENGTH bytes ─────────▶
+ ◀──────────────────────────── MEMORY bytes on the card ──────────────────▶
+```
+
+In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish.
+
+### Messages
+
+Every request carries an `ID`, which its response echoes, and every response a `STATUS`. Requests are answered in the order they come.
+
+| Request | What it asks | What it gives back |
+|---|---|---|
+| `IDENTIFY` | What the card has. | The card's identity, written to `TO_HOST`. |
+| `LOAD` | Load the program whose image is `FROM_HOST`. | Its handle, which is never 0. |
+| `UNLOAD` | Forget the program `HANDLE`. | Nothing. |
+| `EXECUTE` | Run the program `HANDLE` on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
+
+⚠️ A request the card does not understand still gets a response: an opcode it does not know is `UNKNOWN_OPCODE`, a handle it does not hold `BAD_HANDLE`, and so on through the statuses below. The card never stays silent and never stops. The one exception is a request it cannot read at all, from a ring where nothing answers, which has no ID to answer with: it is passed over.
 
 ### A request
 
@@ -68,3 +164,20 @@
 | `0x24` | `IMAGE_LENGTH` | read, write | How many bytes the image is, this header among them: what a `LOAD` copies, and the length of its buffer. |
 
 <!-- regs:accelerator_program end -->
+
+## What it leaves out
+
+- **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
+- **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
+- **More than one card.** 🚧 A host that finds several, and a port that links cards to each other, come later.
+- **Protection.** The card copies whatever host memory a request names, as a PCIe device can when there is no IOMMU. A request for host memory where nothing answers gets `HOST_MEMORY`.
+- **A real compiler.** A program is written by hand with `Program`, and its steps are the tensor engine's own.
+- **Data types.** The standard operations know 32-bit floats only.
+
+## Under the hood
+
+- `python/socpuppet/boards/accelerator.py` describes the card: its devices, where each is on its CPU's bus, and the PCIe function the host sees.
+- `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
+- `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
+- `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl` and `accelerator_program.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
+- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.

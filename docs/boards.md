@@ -1,6 +1,6 @@
 # The boards, and the bigger shows 🧦
 
-socpuppet has three Zephyr boards, the host (`socpuppet_host`), the SSD's controller (`socpuppet_ssd`) and the IO die's manager (`socpuppet_iomgr`), and shows that put two or three of them on stage together. This page is how to run each. 🎓 The host is two dies, two pieces of silicon in one package, a compute die with the CPU and an IO die with the devices, joined by a die-to-die link: a chip built that way is a chiplet design. The steps are the host's, from [boot-your-firmware.md](boot-your-firmware.md), and each section says what differs. 🎭 A stand-in is a simplified model that holds a block's place so the rest can rehearse; every show here starts with one and says how to swap in the real thing.
+socpuppet has four Zephyr boards, the host (`socpuppet_host`), the SSD's controller (`socpuppet_ssd`), the IO die's manager (`socpuppet_iomgr`) and the accelerator card's controller (`socpuppet_accelerator`), and shows that put two or three of them on stage together. This page is how to run each. 🎓 The host is two dies, two pieces of silicon in one package, a compute die with the CPU and an IO die with the devices, joined by a die-to-die link: a chip built that way is a chiplet design. The steps are the host's, from [boot-your-firmware.md](boot-your-firmware.md), and each section says what differs. 🎭 A stand-in is a simplified model that holds a block's place so the rest can rehearse; every show here starts with one and says how to swap in the real thing.
 
 ## With a drive
 
@@ -416,6 +416,41 @@ iomgr: compute die released
 - ⚠️ **A link takes 5 ms to come up, and 4 ms of that cannot be hurried.** UCIe holds a link in reset that long. Firmware that polled the status in a tight loop would wait just as long and learn nothing sooner.
 - 💡 **Break the link to see the firmware mend it.** A second 🎭 scripted master on the IO die's bus can write the link's fault-injection register, as `tests/python/test_link_training.py` does. The firmware says `iomgr: the D2D link went down`, trains it again, and says it is up.
 - `tests/python/test_zephyr_on_the_io_manager.py` and `tests/python/test_link_training.py` are complete examples, and `examples/io_manager_hello.py` is the same boot with 🎭 a script in the firmware's place and the link's whole handshake printed out.
+
+## The accelerator card
+
+The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerator card, whose firmware takes a host's requests from a ring in the host's memory, loads programs into the card's memory and has the tensor engine run them. It is the same 32-bit RISC-V machine as the SSD's controller, and [its page](models/accelerator-card.md) says what the card is and what it answers.
+
+| What | Where | Zephyr driver |
+|---|---|---|
+| CPU | RV32IMAC, machine mode, starts at `0x2000_0000` | |
+| SRAM, which the firmware runs from | `0x2000_0000`, 256 KiB | |
+| The card's memory, for programs and their tensors | `0x4000_0000`, 16 MiB | (a second `memory` node, `card_memory`) |
+| [Accelerator frontend](models/accelerator-frontend.md) | `0x1001_0000`, PLIC source 1 | `socpuppet,accelerator-frontend` |
+| [DMA engine](models/dma-engine.md) | `0x1002_0000`, PLIC source 2 | `socpuppet,dma-engine` |
+| 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
+
+The machine timer, the PLIC, the UART, the system controller and the watchdog are where the SSD's are. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):
+
+```sh
+west build -b socpuppet_accelerator firmware/accelerator -- \
+    -DZEPHYR_EXTRA_MODULES="$(socpuppet zephyr-module)"
+```
+
+```python
+import socpuppet as sp
+from socpuppet.boards.accelerator import accelerator
+from socpuppet.boards.scripted_host import idle_host
+
+board = accelerator(host=idle_host)
+board.platform.build()
+board.platform.load_elf("build/zephyr/zephyr.elf", via=board.card.cpu.socket)
+
+board.platform.run(sp.ms(10))
+print(board.card.cpu_kit.uart.output)
+```
+
+🎭 The host is a script, and `idle_host` asks nothing of the card. A host that loads a program and runs it is on [the card's page](models/accelerator-card.md#-a-host-in-python).
 
 ## The whole cast: three firmwares
 

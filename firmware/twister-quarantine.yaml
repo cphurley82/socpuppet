@@ -24,6 +24,7 @@
   platforms:
     - socpuppet_ssd/.*
     - socpuppet_iomgr/.*
+    - socpuppet_accelerator/.*
   comment: >-
     A suite for a 64-bit CPU: it matches a dump of 64-bit registers digit
     for digit, and a 32-bit CPU's dump has half as many. It runs on

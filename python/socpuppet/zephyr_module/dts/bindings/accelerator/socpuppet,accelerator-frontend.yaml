@@ -1,0 +1,20 @@
+description: |
+  The frontend of socpuppet's accelerator card, as the card's own CPU sees
+  it: the hardware that keeps the heads and tails of the host's two rings,
+  one of requests and one of responses, which are in the host's memory.
+
+  `interrupts-extended` names the PLIC source of its line, which is high
+  while it has something to tell the CPU that the CPU asked to be told:
+  the host has enabled or disabled the card, rung the doorbell, or read
+  responses.
+
+compatible: "socpuppet,accelerator-frontend"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts-extended:
+    required: true

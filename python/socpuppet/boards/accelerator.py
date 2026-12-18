@@ -48,7 +48,8 @@ from typing import NamedTuple
 
 from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.accelerator_host import Card, PcieCardDriver
-from socpuppet.boards.cpu_kit import CpuKit, add_cpu_kit
+from socpuppet.boards.boot import Boot
+from socpuppet.boards.cpu_kit import CpuKit, add_boot_flash, add_cpu_kit
 from socpuppet.boards.drive import connect_the_link
 from socpuppet.boards.scripted_host import (
     MSI_BASE,
@@ -118,6 +119,9 @@ class AcceleratorCard(NamedTuple):
     memory: Placed
     #: What a real CPU has around it. None when a script is in its place.
     cpu_kit: CpuKit | None = None
+    #: The flash the card's CPU boots from, which is its own. None when a
+    #: script is in the CPU's place.
+    boot_flash: Placed | None = None
     #: Its PCIe endpoint, if it has one (see `add_accelerator`).
     endpoint: Placed | None = None
 
@@ -144,6 +148,7 @@ def add_accelerator_function(
     firmware: Script | None = None,
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
+    boot: Boot | None = None,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -160,7 +165,17 @@ def add_accelerator_function(
     `gdb_port`, that CPU waits for a debugger on the TCP port. 🎭 Or
     `firmware` is a script that stands in for the firmware, in the CPU's
     place (see `scripted_firmware`).
+
+    `boot` is what that CPU starts in: its SRAM with none, or with
+    `socpuppet.boards.boot.from_rom` a boot ROM that loads the firmware
+    from the card's own flash.
     """
+    if firmware is not None and boot is not None:
+        raise ValueError(
+            "A `boot` was asked for, which is what a CPU starts in. With a "
+            "script standing in for its firmware the card has no CPU. Leave "
+            "out `firmware` for a card with a CPU, or leave out `boot`."
+        )
     if firmware is not None and gdb_port:
         raise ValueError(
             f"gdb_port={gdb_port} was asked for, and a debugger attaches to "
@@ -175,7 +190,9 @@ def add_accelerator_function(
     engine = place.add("engine", TensorEngine(operations=operations))
     memory = place.add("memory", Memory(size=MEMORY_SIZE))
     cpu_kit = None
+    boot_flash = None
     if firmware is None:
+        boot_flash = add_boot_flash(place, bus)
         cpu, cpu_kit = add_cpu_kit(
             platform,
             place,
@@ -186,6 +203,7 @@ def add_accelerator_function(
                 ENGINE_SOURCE: engine.irq,
             },
             gdb_port=gdb_port,
+            boot=boot,
         )
     else:
         # The frontend's line goes straight to the script, which has one
@@ -209,6 +227,7 @@ def add_accelerator_function(
         engine=engine,
         memory=memory,
         cpu_kit=cpu_kit,
+        boot_flash=boot_flash,
     )
 
 
@@ -220,6 +239,7 @@ def add_accelerator(
     firmware: Script | None = None,
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
+    boot: Boot | None = None,
     device: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
@@ -234,6 +254,7 @@ def add_accelerator(
         firmware=firmware,
         operations=operations,
         gdb_port=gdb_port,
+        boot=boot,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -267,6 +288,7 @@ def accelerator(
     firmware: Script | None = None,
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
+    boot: Boot | None = None,
     trace: bool = False,
 ) -> AcceleratorBoard:
     """Describe the card and a 🎭 scripted host in front of it.
@@ -277,7 +299,8 @@ def accelerator(
 
     The card has its own CPU, and firmware is loaded into it with
     `platform.load_elf(file, via=board.card.cpu.socket)`. 🎭 Or `firmware`
-    is a script that stands in for it. With `trace`, everything the card
+    is a script that stands in for it. `boot` is what its CPU starts in
+    (see `add_accelerator_function`). With `trace`, everything the card
     sends up to the host is recorded in `platform.trace`.
     """
     platform = Platform()
@@ -295,6 +318,7 @@ def accelerator(
         firmware=firmware,
         operations=operations,
         gdb_port=gdb_port,
+        boot=boot,
     )
     return AcceleratorBoard(platform, card, scripted_host)
 

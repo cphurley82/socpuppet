@@ -4,11 +4,51 @@
 
 ## What it stands for
 
-The hardware of socpuppet's accelerator card between its host and its firmware: the registers where the host says where its two rings are and rings the doorbell, and where the card's firmware moves their heads and tails.
+The part of socpuppet's [accelerator card](accelerator-card.md) that the host talks to: the hardware between the host and the card's firmware. The host keeps two rings in its own memory, one of requests and one of responses, and the frontend keeps track of them: where each is, and the slot at each end. 🎓 A ring is a queue in a fixed piece of memory: one side writes at the tail and moves it on, the other reads at the head and moves that on, and both wrap round at the end.
 
-🚧 The rest of this page is written as the card is built.
+It is shaped like the message interface of Qualcomm's Cloud AI 100 as Linux's `qaic` driver uses it, and like NVMe's queues, from their public descriptions: the doorbell is a write of the tail, and the host is interrupted when there are responses, not for each one. It claims to be neither, and a host for one would not work with it.
 
-### The host's registers
+The frontend does less than an [NVMe frontend](nvme-frontend.md): it never touches the host's memory. The firmware reads each request and writes each response itself, with the card's [DMA engine](dma-engine.md), and tells the frontend when it has. That keeps the decisions, and the bytes, in one place.
+
+```text
+ the host                         the frontend                    the card's CPU
+    │ write a request ─▶ request ring (host memory)
+    │ REQUEST_TAIL (the doorbell) ─▶ │
+    │                                │ ─────── DOORBELL, cpu_irq ──────▶ │
+    │                                │       (firmware copies the request in by DMA,
+    │                                │        does it, copies the response out by DMA)
+    │                                │ ◀──────── RESPONSE_TAIL ──────── │
+    │ ◀───── irq0, if the ring was empty
+    │ read the response, then RESPONSE_HEAD ─▶ │ ──── RESPONSES_READ ─▶ │
+```
+
+## What it does
+
+```python
+frontend = card.add("frontend", sp.AcceleratorFrontend())
+platform.connect(endpoint.bar0, frontend.bar0)              # the host's registers
+platform.connect(frontend.irq0, endpoint.irq0)              # its interrupt to the host
+bus.map(frontend.cpu, base=0x1001_0000)                     # the CPU's registers
+platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to the CPU
+```
+
+| Port | What it is |
+|---|---|
+| `bar0` | The host's register block, 4 KiB. Connect it to a [PCIe endpoint](pcie-endpoint.md). |
+| `irq0` | The host's one interrupt line, for its one vector. A host that polls can leave it unconnected. |
+| `cpu` | The register block of the card's own CPU, 64 bytes. |
+| `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
+
+### To the host
+
+The host says where its two rings are and how many slots each has, then sets `CONTROL.ENABLE`, and waits for `STATUS.READY`, which is the firmware's to say. A request is 64 bytes and a response 32 (their layouts are on the [card's page](accelerator-card.md)). One slot of each ring is always left empty, so that a full ring and an empty one look different.
+
+- **The doorbell is the tail.** Writing `REQUEST_TAIL` says the requests before it are there to be taken.
+- **The interrupt is for a ring that was empty.** The host is interrupted when the firmware moves `RESPONSE_TAIL` on from `RESPONSE_HEAD`, and not again until the host has written `RESPONSE_HEAD`, which is the acknowledgement.
+- ⚠️ **Read the tail again after writing the head.** A response the card wrote while the head lagged behind raises no interrupt of its own: the ring was never empty. `qaic`'s driver does the same.
+- **Enabling is a reset.** Both rings start again from slot 0. Disabling takes `READY` away at once, and the firmware forgets every program.
+
+#### The host's registers
 
 <!-- regs:accelerator_rings start -->
 
@@ -29,7 +69,13 @@ The hardware of socpuppet's accelerator card between its host and its firmware: 
 
 <!-- regs:accelerator_rings end -->
 
-### The CPU's registers
+### To the card's CPU
+
+`STATUS` and `INTERRUPT_ENABLE` work as a [command device's](command-device.md) do: a bit of `STATUS` is cleared by writing a one to it, and `cpu_irq` is high while a bit that is enabled is set. The four bits say what the host has done: enabled the card, disabled it, rung the doorbell, read responses.
+
+⚠️ The firmware may be in the middle of a request when the host disables the card, and the host may enable it again before the firmware has noticed. So the frontend keeps the two apart, as the NVMe frontend does: until the firmware writes a one to `DISABLED`, what it writes to `REQUEST_HEAD` or `RESPONSE_TAIL` is taken and dropped, and `READY` is not heard. Writing the one is a promise that the firmware holds nothing from before.
+
+#### The CPU's registers
 
 <!-- regs:accelerator_frontend start -->
 
@@ -50,3 +96,17 @@ The hardware of socpuppet's accelerator card between its host and its firmware: 
 | `0x30` | `RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty. |
 
 <!-- regs:accelerator_frontend end -->
+
+## What it leaves out
+
+- **More than one vector.** One interrupt for every response, where `qaic` has one per channel.
+- **Doorbells per channel.** One pair of rings; a real card has several, one for each user of it.
+- **Checking the host.** The rings' sizes and places are taken as read: a ring of 0 or 1 slots holds nothing, and the firmware leaves it alone.
+- **Time.** Nothing takes simulated time but the firmware's own work.
+
+## Under the hood
+
+- `src/socpuppet/core/accelerator_frontend_logic.h` is both register blocks and the interrupt rule, with no simulator in it.
+- `src/socpuppet/models/accelerator_frontend.h` is the SystemC wrapper: the sockets and the lines.
+- `tests/cpp/unit/accelerator_frontend_logic_test.cpp` says what it does, one behaviour each, and `tests/python/test_accelerator_contract.py` holds the whole card to its host interface.
+- `python/socpuppet/zephyr_module/drivers/accelerator/accelerator_frontend.c` is Zephyr's driver for the CPU's side, with its functions in `<socpuppet/drivers/accelerator_frontend.h>`.
