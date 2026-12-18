@@ -1,0 +1,185 @@
+"""🐧 The accelerator cards, with a QEMU guest of this machine's as their host.
+
+    QEMU's guest ══ socket ══ host ── bar0 ──▶ frontend ◀─ ... card
+       (Linux)                     ◀── dma ─── dma
+                                   ◀── irq0 ── frontend
+
+Each card is `socpuppet.boards.accelerator`'s, a function with no PCIe
+around it (`add_accelerator_function`), and in front of each is an
+`sp.VfioUserHost`, which serves it to a QEMU virtual machine over a UNIX
+socket of its own. Linux in the guest finds each card on its PCI bus, as
+vendor 0x5350's device 0xACC0, and reaches it as it would a card in a slot:
+its registers, its DMA into the guest's memory and its interrupt all cross
+to the simulation and back. The guest is QEMU's, built by
+tools/build_guest.py, and QEMU 10.1 or later is its client.
+
+    board = guest_accelerator(cards=4)
+    board.platform.build()
+    sockets = listen(board, directory)
+    # qemu-system-x86_64 ... *qemu_arguments(sockets, memory_mib=512)
+    pump(board.platform, far_ends=board.hosts, until=...)
+
+💡 It is a board of its own rather than an option of `accelerator`'s:
+that board's host is a script in the simulation, with a root complex and
+root ports, and this one's host is outside it, with none of those. The
+cards are split as `accelerator`'s are, card n in the group `card`, then
+`card1`, `card2` and on, each with its host in its group, so that a run
+that places each card on a core of its own keeps its host beside it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import NamedTuple
+
+from socpuppet.boards.accelerator_card import (
+    ACCELERATOR_CLASS,
+    DEVICE_ID,
+    MEMORY_SIZE,
+    VECTORS,
+    VENDOR_ID,
+    AcceleratorCard,
+    add_accelerator_function,
+    card_group,
+)
+from socpuppet.boards.boot import Boot
+from socpuppet.components import (
+    AcceleratorFrontend,
+    Script,
+    TensorOperation,
+    VfioUserHost,
+)
+from socpuppet.placed import PlacedVfioUserHost
+from socpuppet.platform import Platform
+from socpuppet.tensor_operations import OPERATIONS
+
+#: How many cards a guest can be given: as many as a PCI bus of QEMU's has
+#: slots for, less the few its machine takes.
+MOST_CARDS = 16
+
+
+class GuestAcceleratorBoard(NamedTuple):
+    """The cards, each with the host that serves it to a QEMU guest."""
+
+    platform: Platform
+    #: The first card: the only one, unless the board was given more.
+    card: AcceleratorCard
+    #: Every card, in the order of their groups.
+    cards: tuple[AcceleratorCard, ...]
+    #: Each card's host, in the same order: the far ends to pump.
+    hosts: tuple[PlacedVfioUserHost, ...]
+
+
+def guest_accelerator(
+    *,
+    cards: int = 1,
+    firmware: Sequence[Script] | None = None,
+    operations: Mapping[int, TensorOperation] = OPERATIONS,
+    boot: Boot | None = None,
+    memory_size: int = MEMORY_SIZE,
+) -> GuestAcceleratorBoard:
+    """Describe the cards, each served to a QEMU guest by a host of its own.
+
+    Nothing is simulated until `platform.build()`, and nothing is served
+    until `listen`. Each card has its own CPU, and firmware is loaded into
+    each with `platform.load_elf(file, via=card.cpu.socket)`; 🎭 or
+    `firmware` is a script for each card that stands in for it
+    (`scripted_firmware`). `boot`, `memory_size` and `operations` are as
+    `add_accelerator_function` has them.
+    """
+    if not 1 <= cards <= MOST_CARDS:
+        raise ValueError(
+            f"The board was asked for {cards} cards, and a guest has room "
+            f"for 1 to {MOST_CARDS}. Give it 1 to {MOST_CARDS}."
+        )
+    scripts: Sequence[Script | None] = (
+        [None] * cards if firmware is None else firmware
+    )
+    if len(scripts) != cards:
+        raise ValueError(
+            f"The board was given {len(scripts)} scripts for the firmware "
+            f"of {cards} cards. Give it one for each card."
+        )
+    platform = Platform()
+    placed = []
+    hosts = []
+    for number, script in enumerate(scripts):
+        group = card_group(platform, number)
+        card = add_accelerator_function(
+            platform,
+            group=group,
+            firmware=script,
+            operations=operations,
+            boot=boot,
+            memory_size=memory_size,
+            serial_number=number,
+        )
+        host = group.add(
+            "host",
+            VfioUserHost(
+                vendor_id=VENDOR_ID,
+                device_id=DEVICE_ID,
+                class_code=ACCELERATOR_CLASS,
+                function_size=AcceleratorFrontend.BAR0_SIZE,
+                vectors=VECTORS,
+            ),
+        )
+        platform.connect(host.bar0, card.frontend.bar0)
+        platform.connect(card.dma.host, host.dma)
+        platform.connect(card.frontend.irq0, host.irq0)
+        placed.append(card)
+        hosts.append(host)
+    return GuestAcceleratorBoard(
+        platform, placed[0], tuple(placed), tuple(hosts)
+    )
+
+
+def listen(
+    board: GuestAcceleratorBoard, directory: str | os.PathLike[str]
+) -> list[Path]:
+    """Serve each card at a socket in `directory`, and say where.
+
+    The board is built. Card n's socket is `card<n>.sock`, in the order of
+    `board.cards`. ⚠️ A socket's path is at most 107 bytes, so keep
+    `directory` short.
+    """
+    sockets = [
+        Path(directory) / f"card{n}.sock" for n in range(len(board.hosts))
+    ]
+    for host, socket in zip(board.hosts, sockets, strict=True):
+        host.listen(socket)
+    return sockets
+
+
+def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
+    """What QEMU is given for a guest of `memory_mib` MiB with these cards.
+
+    ⚠️ The guest's memory is a memfd that QEMU shares with each card's
+    host (`share=on`): the card's DMA reaches it there, and reaches nothing
+    of a guest whose memory is not shared. Each card is a `vfio-user-pci`
+    device at its socket.
+    """
+    return [
+        *(
+            "-object",
+            f"memory-backend-memfd,id=mem,size={memory_mib}M,share=on",
+        ),
+        *("-m", f"{memory_mib}M"),
+        *("-machine", "memory-backend=mem"),
+        *(
+            argument
+            for socket in sockets
+            for argument in (
+                "-device",
+                json.dumps(
+                    {
+                        "driver": "vfio-user-pci",
+                        "socket": {"path": str(socket), "type": "unix"},
+                    }
+                ),
+            )
+        ),
+    ]
