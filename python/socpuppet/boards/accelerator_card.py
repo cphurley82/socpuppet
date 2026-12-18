@@ -79,7 +79,8 @@ class AcceleratorCard(NamedTuple):
     #: The flash the card's CPU boots from, which is its own. None when a
     #: script is in the CPU's place.
     boot_flash: Placed | None = None
-    #: Its PCIe endpoint, if it has one (see `add_accelerator`).
+    #: Its PCIe endpoint, if it has one (see
+    #: `add_accelerator_behind_an_endpoint`).
     endpoint: Placed | None = None
 
 
@@ -205,6 +206,51 @@ def add_accelerator_function(
     )
 
 
+def add_accelerator_behind_an_endpoint(
+    platform: Platform,
+    *,
+    group: Group | None = None,
+    firmware: Script | None = None,
+    operations: Mapping[int, TensorOperation] = OPERATIONS,
+    gdb_port: int = 0,
+    boot: Boot | None = None,
+    memory_size: int = MEMORY_SIZE,
+    serial_number: int = 0,
+) -> AcceleratorCard:
+    """`add_accelerator_function` with a PCIe endpoint around it, on no link.
+
+    🧵 It is the card as a SoC of a board of its own (`sp.Board`): a
+    board's link joins its endpoint to a host's root complex
+    (`socpuppet.boards.drive`'s `endpoint_ports` and `pcie_link`), in one
+    kernel or across a process bridge.
+    """
+    card = add_accelerator_function(
+        platform,
+        group=group,
+        firmware=firmware,
+        operations=operations,
+        gdb_port=gdb_port,
+        boot=boot,
+        memory_size=memory_size,
+        serial_number=serial_number,
+    )
+    place = platform if group is None else group
+    endpoint = place.add(
+        "endpoint",
+        PcieEndpoint(
+            vendor_id=VENDOR_ID,
+            device_id=DEVICE_ID,
+            class_code=ACCELERATOR_CLASS,
+            function_size=AcceleratorFrontend.BAR0_SIZE,
+            vectors=VECTORS,
+        ),
+    )
+    platform.connect(endpoint.bar0, card.frontend.bar0)
+    platform.connect(card.dma.host, endpoint.dma)
+    platform.connect(card.frontend.irq0, endpoint.irq0)
+    return card._replace(endpoint=endpoint)
+
+
 def add_accelerator(
     platform: Platform,
     root_complex: Placed,
@@ -219,13 +265,13 @@ def add_accelerator(
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
-    It is `add_accelerator_function` with a PCIe endpoint around it, so
-    that a host finds the card by scanning its bus. It is device `device`
-    on the root complex's bus, on that device's link, and its serial
-    number is its device number, so that no two cards on one host share
-    one, as no two real cards do.
+    It is `add_accelerator_behind_an_endpoint` on a link, so that a host
+    finds the card by scanning its bus. It is device `device` on the root
+    complex's bus, on that device's link, and its serial number is its
+    device number, so that no two cards on one host share one, as no two
+    real cards do.
     """
-    card = add_accelerator_function(
+    card = add_accelerator_behind_an_endpoint(
         platform,
         group=group,
         firmware=firmware,
@@ -235,22 +281,9 @@ def add_accelerator(
         memory_size=memory_size,
         serial_number=device,
     )
-    place = platform if group is None else group
-    endpoint = place.add(
-        "endpoint",
-        PcieEndpoint(
-            vendor_id=VENDOR_ID,
-            device_id=DEVICE_ID,
-            class_code=ACCELERATOR_CLASS,
-            function_size=AcceleratorFrontend.BAR0_SIZE,
-            vectors=VECTORS,
-        ),
-    )
-    connect_the_link(platform, root_complex, endpoint, device=device)
-    platform.connect(endpoint.bar0, card.frontend.bar0)
-    platform.connect(card.dma.host, endpoint.dma)
-    platform.connect(card.frontend.irq0, endpoint.irq0)
-    return card._replace(endpoint=endpoint)
+    assert card.endpoint is not None
+    connect_the_link(platform, root_complex, card.endpoint, device=device)
+    return card
 
 
 def add_scripted_accelerator(

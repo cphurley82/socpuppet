@@ -43,7 +43,7 @@ def an_ssd(platform, *, blocks, image):
                   load=lambda: platform.load_elf(image, via=ssd.cpu.socket))
 ```
 
-`tests/python/boards_of_several_socs.py` has it with any number of SSDs (`the_host_and_its_ssds`), each a SoC of its own on a link of its own. 💡 The host leaves its PCIe link free (`add_drive_on_another_soc`), and the SSD is everything behind its endpoint (`add_ssd_behind_an_endpoint`); `pcie_link` joins the root complex's ports for the device to the endpoint's.
+`tests/python/boards_of_several_socs.py` has it with any number of SSDs (`the_host_and_its_ssds`), each a SoC of its own on a link of its own. 💡 The host leaves its PCIe link free (`add_drive_on_another_soc`), and the SSD is everything behind its endpoint (`add_ssd_behind_an_endpoint`); `pcie_link` joins the root complex's ports for the device to the endpoint's. An accelerator card is a SoC the same way (`add_accelerator_behind_an_endpoint`), and the same file has one beneath a root port of a 🎭 scripted host (`a_scripted_host_and_a_card`).
 
 ## Place it, and run it
 

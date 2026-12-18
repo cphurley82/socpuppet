@@ -10,7 +10,16 @@ import functools
 import os
 import pathlib
 
+import numpy as np
+
 import socpuppet as sp
+from socpuppet import tensor_operations
+from socpuppet.accelerator_program import Program
+from socpuppet.boards.accelerator import (
+    add_accelerator_behind_an_endpoint,
+    bring_up_the_card,
+    scripted_firmware,
+)
 from socpuppet.boards.drive import (
     add_drive_on_another_soc,
     endpoint_ports,
@@ -18,6 +27,10 @@ from socpuppet.boards.drive import (
     root_complex_ports,
 )
 from socpuppet.boards.host import host
+from socpuppet.boards.scripted_host import (
+    ROOT_PORTS_ECAM_BASE,
+    add_scripted_host,
+)
 from socpuppet.boards.ssd import add_ssd_behind_an_endpoint
 
 #: Where the script's SoC has its console, and its window onto the far SoC.
@@ -27,6 +40,11 @@ WINDOW_SIZE = 0x1000
 #: What the script writes across, and where.
 WRITTEN = 0xC0FFEE
 OFFSET = 0x10
+#: What the scripted host has the card run its program on: four floats,
+#: two of them below 0.
+RELU_INPUT = np.array([-2.0, -0.5, 0.5, 2.0], dtype=np.float32).tobytes()
+#: What a ReLU of it is: the two below 0 made 0.
+RELU_OUTPUT = np.array([0.0, 0.0, 0.5, 2.0], dtype=np.float32).tobytes()
 
 
 def a_script_and_a_ram(
@@ -180,3 +198,65 @@ def _say_where(soc, processes_to):
     """Write this process's id to a file named for `soc`, if asked to."""
     if processes_to is not None:
         (pathlib.Path(processes_to) / soc).write_text(str(os.getpid()))
+
+
+def a_scripted_host_and_a_card(board, *, processes_to=None):
+    """A scripted host, and an accelerator card beneath a root port of its.
+
+        host ─▶ root complex ══ root port ══ pcie ══ endpoint ─▶ card
+
+    The card has 🎭 the Python stand-in for its firmware. The host's script
+    says on its console, "host", a line for each function its scan finds
+    ("found 01:00.0 120000", the bus, device and function then the class),
+    then brings the card up and has it run a ReLU on `RELU_INPUT` ("relu"
+    and the output's bytes in hex), and then "done". With `processes_to`,
+    a directory, each SoC writes the id of the process it is built in to a
+    file there named as the SoC is.
+    """
+    board.soc(
+        "host", functools.partial(_the_scripted_host, processes_to=processes_to)
+    )
+    board.soc("card", functools.partial(_the_card, processes_to=processes_to))
+    pcie_link(board, "pcie", "host", "card")
+
+
+def _the_scripted_host(platform, *, processes_to):
+    _say_where("host", processes_to)
+
+    def say(line):
+        for byte in f"{line}\n".encode():
+            yield sp.write(UART_BASE, bytes([byte]))
+
+    def script():
+        found = yield from sp.PcieHost(ecam=ROOT_PORTS_ECAM_BASE).scan()
+        for function in found:
+            yield from say(f"found {function} {function.class_code:06x}")
+        card = yield from bring_up_the_card()
+        program = Program()
+        x = program.input(len(RELU_INPUT))
+        program.step(tensor_operations.RELU, [x], x)
+        program.output(x)
+        handle = yield from card.load(program.image())
+        output = yield from card.run(handle, RELU_INPUT, len(RELU_INPUT))
+        yield from say(f"relu {output.hex()}")
+        yield from say("done")
+
+    scripted = add_scripted_host(
+        platform, script, group=platform.group("host"), root_ports=True
+    )
+    uart = platform.group("host").add("uart", sp.Ns16550())
+    scripted.bus.map(uart.socket, base=UART_BASE)
+    return sp.Soc(
+        consoles={"host": uart},
+        ports=root_complex_ports(scripted.root_complex),
+    )
+
+
+def _the_card(platform, *, processes_to):
+    _say_where("card", processes_to)
+    card = add_accelerator_behind_an_endpoint(
+        platform,
+        group=platform.group("card"),
+        firmware=scripted_firmware().script,
+    )
+    return sp.Soc(ports=endpoint_ports(card.endpoint))
