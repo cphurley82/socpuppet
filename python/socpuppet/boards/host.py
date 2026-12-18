@@ -406,6 +406,7 @@ def host(
     gpio_wires: Mapping[int, int] = MappingProxyType({}),
     i2c_devices: Mapping[int, I2cDevice] = MappingProxyType({}),
     rtc_time: datetime.datetime | int = 0,
+    platform: Platform | None = None,
 ) -> Host[BehavioralDrive]: ...
 @overload
 def host[Drive: PcieDrive](
@@ -428,6 +429,7 @@ def host[Drive: PcieDrive](
     gpio_wires: Mapping[int, int] = MappingProxyType({}),
     i2c_devices: Mapping[int, I2cDevice] = MappingProxyType({}),
     rtc_time: datetime.datetime | int = 0,
+    platform: Platform | None = None,
 ) -> Host[Drive]: ...
 def host(
     *,
@@ -449,6 +451,7 @@ def host(
     gpio_wires: Mapping[int, int] = MappingProxyType({}),
     i2c_devices: Mapping[int, I2cDevice] = MappingProxyType({}),
     rtc_time: datetime.datetime | int = 0,
+    platform: Platform | None = None,
 ) -> Host[Any]:
     """Describe the host. Nothing is simulated until `platform.build()`.
 
@@ -534,6 +537,10 @@ def host(
     the I2C controller's bus, by address: Python's own (`socpuppet.i2c`).
     `rtc_time` is what the real-time clock reads as the simulation
     starts (`sp.Rtc`'s `time`): 1970, unless told otherwise.
+
+    🧵 With a `platform`, the host is described in it, beside what is
+    there: on a board of several SoCs, say (`sp.Board`). ⚠️ Its groups are
+    `compute` and `io` there too, so a platform holds one host.
     """
     if boot is not None and ram < RAM_SIZE:
         raise ValueError(
@@ -589,7 +596,7 @@ def host(
             + " and ".join(f'"{name}"' for name in HOST_CPUS)
             + "."
         )
-    platform = Platform()
+    platform = Platform() if platform is None else platform
     compute_group = platform.group("compute")
     io_group = platform.group("io")
     # Where an APLIC sends its messages before firmware says, if it never

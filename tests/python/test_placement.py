@@ -71,14 +71,23 @@ class TestAScriptWritingToARamOnAnotherSoc:
         assert the_ram_s_process(tmp_path) != os.getpid()
         assert run.placement == (("script",), ("ram",))
 
+    def test_a_far_process_that_ends_badly_fails_the_run_naming_its_socs(
+        self, tmp_path
+    ):
+        with pytest.raises(
+            RuntimeError, match="holding ram ended with status 3"
+        ):
+            run_the_script_and_the_ram(2, tmp_path, ram_s_process_ends_with=3)
 
-def run_the_script_and_the_ram(cores, tmp_path):
+
+def run_the_script_and_the_ram(cores, tmp_path, **arguments):
     """Runs the board on `cores` cores until the script has spoken."""
     return sp.run_on_cores(
         a_script_and_a_ram,
         cores=cores,
         until=lambda transcript: bool(the_script_said(transcript)),
         ram_writes_its_process_to=str(tmp_path / "ram"),
+        **arguments,
     )
 
 

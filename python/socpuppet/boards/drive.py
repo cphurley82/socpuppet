@@ -1,4 +1,4 @@
-"""🎭 A stand-in drive behind a PCIe endpoint.
+"""🎭 A stand-in drive behind a PCIe endpoint, and the link a drive is on.
 
     PCIe link ══ endpoint ─▶ nvme     (the endpoint's bar0 to the drive's)
                      ▲─────── nvme    (the drive's DMA and interrupt lines)
@@ -6,6 +6,11 @@
 The drive is the behavioral NVMe, which answers the host itself. The
 endpoint puts PCIe around it, so that a host finds it the way it finds a
 real drive: by scanning its bus.
+
+🧵 A drive may be a SoC of its own on a board of several (`sp.Board`), the
+SSD with its CPU say: `pcie_link` joins it to its host, in one kernel or
+across a process bridge, and the host leaves the link free for it
+(`add_drive_on_another_soc`).
 """
 
 from __future__ import annotations
@@ -16,9 +21,9 @@ from socpuppet.components import (
     BehavioralNvme,
     PcieEndpoint,
     PcieRootComplex,
-    ProcessBridgeEnd,
 )
-from socpuppet.placed import Placed
+from socpuppet.placed import Placed, Port
+from socpuppet.placement import Board
 from socpuppet.platform import Group, Platform
 
 #: Who the drive says made it, and which device it is. The vendor is "SP"
@@ -76,45 +81,79 @@ def add_behavioral_drive(
     return BehavioralDrive(nvme, endpoint)
 
 
-class DriveAcrossAProcessBridge(NamedTuple):
-    """A drive in another process, as its host sees it: a bridge's end."""
+class DriveOnAnotherSoc(NamedTuple):
+    """A drive that is a SoC of its own on a board, as its host sees it."""
 
-    #: This process's end of the process bridge in the PCIe link's place.
-    bridge: Placed
-    #: The drive's PCIe endpoint, which is in the other process.
+    #: Always None: its endpoint is on another SoC, which may not be in this
+    #: platform.
     endpoint: Placed | None = None
 
 
-def add_drive_across_a_process_bridge(
+def add_drive_on_another_soc(
     platform: Platform,
     root_complex: Placed,
     *,
-    socket: int,
     blocks: int,
     group: Group | None = None,
     device: int = 0,
-) -> DriveAcrossAProcessBridge:
-    """🧵 Describe a process bridge where a drive's PCIe link would be.
+) -> DriveOnAnotherSoc:
+    """🧵 Leave device `device`'s link free, for a drive that is another SoC.
 
-    The drive is in another process, at the far end of the bridge, behind
-    a PCIe endpoint of its own (`socpuppet.boards.ssd`'s
-    `add_ssd_across_a_process_bridge`, say). `socket` is this end's half of the
-    two processes' socket (`sp.FarSide.socket`). The bridge carries the PCIe
-    link's extensions, so the drive finds its configuration accesses and
-    the host which function sent what. `blocks` is the far side's to know,
-    and is here so that a host can take this as its `drive`:
-    `host(drive_blocks=4096, drive=functools.partial(
-    add_drive_across_a_process_bridge, socket=...))`.
+    Nothing is added: a board's link joins the root complex's ports for the
+    device (`root_complex_ports`) to the drive's endpoint (`pcie_link`),
+    directly in one kernel or by a process bridge between two. `blocks` and
+    `group` are the drive's own to know, and are here so that a host can
+    take this as its `drive`: `host(drive_blocks=4096,
+    drive=add_drive_on_another_soc)` has a root complex and nothing on it.
     """
-    del blocks
-    place = platform if group is None else group
-    bridge = place.add(
-        "bridge", ProcessBridgeEnd(socket=socket, extensions="pcie")
-    )
+    del platform, root_complex, blocks, group, device
+    return DriveOnAnotherSoc()
+
+
+def root_complex_ports(root_complex: Placed) -> dict[str, Port]:
+    """🧵 A root complex's ports for its devices' links, by their own names.
+
+    They are what a SoC with the root complex offers a board's links
+    (`sp.Soc.ports`): `to_device` and `from_device` for device 0, then
+    `to_device1` and so on.
+    """
+    devices = root_complex.component.parameters["devices"]
+    return {
+        name: getattr(root_complex, name)
+        for device in range(devices)
+        for name in PcieRootComplex.link_ports(device)
+    }
+
+
+def endpoint_ports(endpoint: Placed) -> dict[str, Port]:
+    """🧵 A PCIe endpoint's ports for its link: `from_host` and `to_host`.
+
+    They are what a SoC with the endpoint offers a board's links.
+    """
+    return {name: getattr(endpoint, name) for name in PcieEndpoint.link_ports()}
+
+
+def pcie_link(
+    board: Board, name: str, host: str, drive: str, *, device: int = 0
+) -> None:
+    """🧵 Describe the PCIe link `name` between two SoCs of `board`.
+
+    It joins device `device`'s ports of the root complex on SoC `host`
+    (`root_complex_ports`) to the endpoint on SoC `drive`
+    (`endpoint_ports`). Across processes it is a process bridge that
+    carries the link's extensions, so the drive finds its configuration
+    accesses and the host which function sent what.
+    """
     down, up = PcieRootComplex.link_ports(device)
-    platform.connect(getattr(root_complex, down), bridge.target)
-    platform.connect(bridge.initiator, getattr(root_complex, up))
-    return DriveAcrossAProcessBridge(bridge)
+    from_host, to_host = PcieEndpoint.link_ports()
+    board.link(
+        name,
+        host,
+        drive,
+        to_b=(down, from_host),
+        to_a=(to_host, up),
+        extensions="pcie",
+    )
 
 
 def connect_the_link(
@@ -125,8 +164,9 @@ def connect_the_link(
     One direction each: down to the endpoint, and up from it.
     """
     down, up = PcieRootComplex.link_ports(device)
-    platform.connect(getattr(root_complex, down), endpoint.from_host)
-    platform.connect(endpoint.to_host, getattr(root_complex, up))
+    from_host, to_host = PcieEndpoint.link_ports()
+    platform.connect(getattr(root_complex, down), getattr(endpoint, from_host))
+    platform.connect(getattr(endpoint, to_host), getattr(root_complex, up))
 
 
 def connect_the_function(

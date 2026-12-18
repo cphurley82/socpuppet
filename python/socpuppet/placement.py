@@ -36,7 +36,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import NamedTuple
 
-from socpuppet.components import ProcessBridgeEnd
+from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
 from socpuppet.far_side import FarProcess, import_path_of, imported, teller
 from socpuppet.placed import PlacedUart, Port
 from socpuppet.platform import Platform
@@ -63,6 +63,8 @@ class Soc(NamedTuple):
     #: The ports a link may join to another SoC, by names of its own: what
     #: `Board.link` names, as a board's connector names its pins.
     ports: Mapping[str, Port] = MappingProxyType({})
+    #: What to do once the platform is built, such as loading firmware.
+    load: Callable[[], None] | None = None
 
 
 #: A SoC of a board: a function that adds its parts to a platform, which
@@ -77,6 +79,8 @@ class Link(NamedTuple):
     a: str
     b: str
     to_b: tuple[str, str]
+    to_a: tuple[str, str] | None
+    extensions: BridgeExtensions
 
 
 class Board:
@@ -110,15 +114,26 @@ class Board:
         """
         self._socs[name] = add
 
-    def link(self, name: str, a: str, b: str, *, to_b: tuple[str, str]) -> None:
+    def link(
+        self,
+        name: str,
+        a: str,
+        b: str,
+        *,
+        to_b: tuple[str, str],
+        to_a: tuple[str, str] | None = None,
+        extensions: BridgeExtensions = "none",
+    ) -> None:
         """Describe a link `name` between SoC `a` and SoC `b`.
 
         `to_b` is a bus connection from `a` to `b`, as the names of a source
-        port of `a`'s and a sink port of `b`'s (`Soc.ports`). In one kernel
-        it is connected directly; in two processes a process bridge carries
-        it.
+        port of `a`'s and a sink port of `b`'s (`Soc.ports`), and `to_a` one
+        back: a link has at most one each way. In one kernel each is
+        connected directly; in two processes a process bridge carries both,
+        with `extensions` naming what the link's transactions carry beyond
+        address and bytes (`sp.ProcessBridgeEnd`).
         """
-        self._links.append(Link(name, a, b, to_b))
+        self._links.append(Link(name, a, b, to_b, to_a, extensions))
 
 
 class BoardRun(NamedTuple):
@@ -159,6 +174,7 @@ def run_on_cores(
     *,
     cores: int,
     until: Callable[[Transcript], bool],
+    timeout: int | None = None,
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -169,7 +185,13 @@ def run_on_cores(
     board's first SoC, and starts a process for each other place. On one
     core the board runs as one kernel does; on more, each process runs free
     (`Platform.run_free`). `until` is asked of the transcript as the run
-    goes on.
+    goes on, and the run ends too once `timeout`, if given, has passed on
+    this process's clock (see `ns`, `us`). ⚠️ A timeout is a stop for a run
+    that went wrong: one cut short by it may end with a crossing still to
+    come, and so with an error from a far end that went away.
+
+    ⚠️ A far process that ends with a status other than 0, once its run is
+    over, ends this one with a RuntimeError that names its SoCs.
     """
     # Refused on any budget, so that a board that runs on one core runs on
     # more.
@@ -199,11 +221,16 @@ def run_on_cores(
         platform, consoles = _build(board, placement[0], sockets_of[0])
         transcript = Transcript(platform, consoles, far_sides=far)
         if far:
-            _run_free(platform, transcript, until)
+            _run_free(platform, transcript, until, timeout)
         else:
-            transcript.run_until(lambda: until(transcript))
-        for far_process in far:
-            far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
+            transcript.run_until(lambda: until(transcript), timeout)
+        for socs, far_process in zip(placement[1:], far, strict=True):
+            status = far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
+            if status != 0:
+                raise RuntimeError(
+                    f"The process holding {', '.join(socs)} ended with status "
+                    f"{status}. What it wrote last, above, says why."
+                )
         transcript.listen()
     finally:
         for far_process in far:
@@ -216,12 +243,19 @@ def _run_free(
     platform: Platform,
     transcript: Transcript,
     until: Callable[[Transcript], bool],
+    timeout: int | None,
 ) -> None:
-    """Run this process free until `until`, then until the far ends are done."""
+    """Run this process free until `until`, then until the far ends are done.
+
+    Or until `timeout` has passed, if one is given.
+    """
+    deadline = None if timeout is None else platform.time + timeout
 
     def done() -> bool:
         transcript.listen()
-        return until(transcript)
+        return until(transcript) or (
+            deadline is not None and platform.time >= deadline
+        )
 
     platform.run_free(until=done)
 
@@ -249,23 +283,29 @@ def _build(
 ) -> tuple[Platform, dict[str, PlacedUart]]:
     """Build a platform of `socs`, with a bridge for each link that leaves.
 
-    Returns it, and the SoCs' consoles.
+    Returns it, loaded, and the SoCs' consoles.
     """
     platform = Platform()
     added = {name: board.socs[name](platform) for name in socs}
     for link in board.links:
         if link.a in added and link.b in added:
-            platform.connect(
-                added[link.a].ports[link.to_b[0]],
-                added[link.b].ports[link.to_b[1]],
-            )
+            _connect_directly(platform, link, added[link.a], added[link.b])
         elif link.a in added or link.b in added:
             _bridge(platform, link, sockets_of[link.name], added)
     platform.build()
     consoles: dict[str, PlacedUart] = {}
     for soc in added.values():
+        if soc.load is not None:
+            soc.load()
         consoles |= soc.consoles
     return platform, consoles
+
+
+def _connect_directly(platform: Platform, link: Link, a: Soc, b: Soc) -> None:
+    """Connect `link`'s two SoCs in one kernel, as if it were not there."""
+    platform.connect(a.ports[link.to_b[0]], b.ports[link.to_b[1]])
+    if link.to_a is not None:
+        platform.connect(b.ports[link.to_a[0]], a.ports[link.to_a[1]])
 
 
 def _bridge(
@@ -278,12 +318,15 @@ def _bridge(
     here = link.a if link.a in added else link.b
     end = platform.add(
         f"{link.name}.{here}",
-        ProcessBridgeEnd(socket=socket, extensions="none"),
+        ProcessBridgeEnd(socket=socket, extensions=link.extensions),
     )
-    if here == link.a:
-        platform.connect(added[here].ports[link.to_b[0]], end.target)
-    else:
-        platform.connect(end.initiator, added[here].ports[link.to_b[1]])
+    going, coming = (
+        (link.to_b, link.to_a) if here == link.a else (link.to_a, link.to_b)
+    )
+    if going is not None:
+        platform.connect(added[here].ports[going[0]], end.target)
+    if coming is not None:
+        platform.connect(end.initiator, added[here].ports[coming[1]])
 
 
 def _run_far(

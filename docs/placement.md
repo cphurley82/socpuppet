@@ -1,0 +1,77 @@
+# A board on a budget of cores 🧵
+
+This page is for running a board of several SoCs on more than one core of this machine: how a board is described once, how its SoCs are placed onto the cores it may use, and what changes, and what does not, from one placement to another.
+
+🎓 A **SoC** (system-on-chip) is a chip with a whole computer on it; a **board** here is several of them and the links between them, a host and its SSD say, or a host and the accelerator cards of a blade. SystemC, the simulator underneath, runs one thing at a time, so several SoCs in one kernel take turns on one core. Given a core for each, each SoC gets a process of its own, with a kernel of its own, and they run side by side. The **budget** is how many cores the board may use, and the **placement** is which SoCs share a process.
+
+## Describe the board once
+
+A board is a function at the top of a module that is given an `sp.Board` and says two things:
+
+- **What its SoCs are** (`board.soc(name, add)`): each is a function that adds the SoC's parts to a platform and returns an `sp.Soc`, which names its consoles, the ports a link may join (as a board's connector names its pins), and what to do once the platform is built, such as loading its firmware. The platform may hold other SoCs too, so a SoC's parts go in groups of its own.
+- **What joins them** (`board.link(name, a, b, to_b=..., to_a=..., extensions=...)`): a bus connection from SoC `a` to SoC `b` and, if the link has one, one back, each as a port name of each SoC's, and what the link's transactions carry beyond address and bytes (`"pcie"` for a PCIe link's).
+
+```python
+import functools
+
+import socpuppet as sp
+from socpuppet.boards.drive import (
+    add_drive_on_another_soc, endpoint_ports, pcie_link, root_complex_ports)
+from socpuppet.boards.host import host
+from socpuppet.boards.ssd import add_ssd_behind_an_endpoint
+
+
+def the_host_and_an_ssd(board, *, blocks, host_image, ssd_image):
+    board.soc("host", functools.partial(a_host, blocks=blocks, image=host_image))
+    board.soc("ssd", functools.partial(an_ssd, blocks=blocks, image=ssd_image))
+    pcie_link(board, "pcie", "host", "ssd")
+
+
+def a_host(platform, *, blocks, image):
+    board = host(platform=platform, drive_blocks=blocks,
+                 drive=add_drive_on_another_soc)
+    return sp.Soc(consoles={"host": board.uart},
+                  ports=root_complex_ports(board.drive.root_complex),
+                  load=lambda: platform.load_elf(image, via=board.cpu.socket))
+
+
+def an_ssd(platform, *, blocks, image):
+    ssd = add_ssd_behind_an_endpoint(platform, blocks=blocks,
+                                     group=platform.group("ssd"))
+    return sp.Soc(consoles={"ssd": ssd.cpu_kit.uart},
+                  ports=endpoint_ports(ssd.endpoint),
+                  load=lambda: platform.load_elf(image, via=ssd.cpu.socket))
+```
+
+That is `tests/python/boards_of_several_socs.py`'s. 💡 The host leaves its PCIe link free (`add_drive_on_another_soc`), and the SSD is everything behind its endpoint (`add_ssd_behind_an_endpoint`); `pcie_link` joins the root complex's ports for the device to the endpoint's.
+
+## Place it, and run it
+
+```python
+run = sp.run_on_cores(the_host_and_an_ssd, cores=2, until=a_verdict,
+                      blocks=4096, host_image="...", ssd_image="...")
+run.transcript.lines   # every console's lines, both processes'
+run.placement          # (("host",), ("ssd",)): who was where, this process first
+```
+
+`sp.run_on_cores` calls the board's function, places its SoCs, starts a process for each place but the first, which is this one, builds each process's SoCs, and runs until `until(transcript)` is true. The far processes call the board's function too, so it is a function at the top of a module and its arguments are what JSON can carry. ⚠️ A far process that ends badly, after its run, ends the run with an error that names its SoCs.
+
+- **Within a process, a link is connected directly**, as in one kernel today: a transaction crosses it as a function call, at no cost.
+- **Between two, it is a [process bridge](models/process-bridge.md)**: each process has an end where its SoC's port was, carrying the link's extensions.
+- **On one core** it is one kernel, with no bridge and no far process, and the run is the one kernel's (`Transcript.run_until`). On more, each process runs free (`Platform.run_free`).
+
+## The rule
+
+The SoCs in the order the board lists them, cut into as many runs as there are cores, or SoCs if there are fewer, of nearly equal size, the longer first (`sp.place_onto_cores`): eight into three is three, three and two. This process holds the first run. So list neighbours next to each other, and SoCs that talk often share a kernel; a blade lists its host first and its accelerators in the order of their link.
+
+🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. A list the user gives, and a placement chosen from the crossings counted in a one-kernel run, are for later.
+
+## What changes from one placement to another
+
+- ⚠️ **Time.** SoCs in one kernel share a clock; in two processes running free, each keeps its own, and they do not agree. A transcript's line has its own process's time. Firmware should treat every neighbour as one whose clock is anywhere.
+- **A crossing stops its whole process**, every SoC in that kernel included, while it waits for its reply.
+- **Nothing else**: the same board, the same firmware and the same verdict, whatever the budget.
+
+## Not yet
+
+- 🚧 More than one machine: placed the same way, machine by machine, a later milestone.

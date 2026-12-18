@@ -68,7 +68,10 @@ from socpuppet.components.peripherals import (
     SystemController,
     Watchdog,
 )
-from socpuppet.components.process_bridge import ProcessBridgeEnd
+from socpuppet.components.process_bridge import (
+    BridgeExtensions,
+    ProcessBridgeEnd,
+)
 from socpuppet.components.storage import (
     BehavioralNvme,
     DmaEngine,
@@ -92,6 +95,7 @@ __all__ = [
     "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",
+    "BridgeExtensions",
     "Component",
     "D2dLink",
     "D2dLinkEndpoint",

@@ -35,23 +35,11 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 `sp.FarSide.start(build, **arguments)` starts the second process and makes the socket: the far process imports `build`, a function at the top of a module, and calls it with its half and the arguments, builds the `sp.FarBoard` it returns, and runs it free until every far end of its bridges has said goodbye (`Platform.every_far_end_has_said_goodbye`), as a process whose work is answering others' does. Its consoles' lines come back over a pipe, and a `sp.Transcript` given `far_sides=` hears them with this process's own. ⚠️ They are in the order they were heard here, each with its own process's time: the two clocks do not agree.
 
-A board's PCIe link can be a bridge. The host takes `drive=functools.partial(add_drive_across_a_process_bridge, socket=far_side.socket)` (`socpuppet.boards.drive`), which puts a bridge's end where the drive's endpoint would be, and the far side's build function describes `add_ssd_across_a_process_bridge(platform, socket, blocks=...)` (`socpuppet.boards.ssd`), the SSD and its endpoint behind the other end. `tests/python/test_host_and_ssd_in_two_processes.py` runs Zephyr's disk test so, the host in one process and the SSD in another, with the images unchanged.
+A board's PCIe link can be a bridge, and a board need not be written twice for it: [placement.md](../placement.md) describes the host and the SSD once, as two SoCs and the link between them, and places them onto one core or two. `tests/python/test_host_and_ssd_in_two_processes.py` runs Zephyr's disk test so, with the images unchanged.
 
 ```python
-ssd = sp.FarSide.start(ssd_with_its_firmware, blocks=4096, image=str(ssd_image))
-board = host(drive_blocks=4096,
-             drive=functools.partial(add_drive_across_a_process_bridge,
-                                     socket=ssd.socket))
-transcript = sp.Transcript(board.platform, {"host": board.uart}, far_sides=[ssd])
-
-
-def a_verdict():
-    transcript.listen()
-    return ztest.verdict_of(board.uart.output) is not None
-
-
-board.platform.run_free(until=a_verdict)
-ssd.wait()
+run = sp.run_on_cores(the_host_and_an_ssd, cores=2, until=a_verdict,
+                      blocks=4096, host_image=..., ssd_image=...)
 ```
 
 ## What a transaction carries across
@@ -95,7 +83,6 @@ The far end is another process, built from the same socpuppet, and is trusted to
 - **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
 - **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
-- **Placement**: which SoCs share a process, by a budget of cores. A board is split by hand, one far side at a time, and only its PCIe link can be made a bridge yet.
 
 ## The contract
 

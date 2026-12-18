@@ -65,13 +65,23 @@ class PcieEndpoint(PcieFunctionFront):
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:
         """The link, the function's three kinds of port, one line per vector."""
+        down, up = self.link_ports()
         return (
-            target("from_host"),
-            initiator("to_host"),
+            target(down),
+            initiator(up),
             initiator("bar0"),
             target("dma"),
             *(wire_in(f"irq{vector}") for vector in range(self.vectors)),
         )
+
+    @staticmethod
+    def link_ports() -> tuple[str, str]:
+        """The ports of its link: down from the host, then up to it.
+
+        They are `from_host` and `to_host`, the root complex's
+        `link_ports` seen from the other end.
+        """
+        return "from_host", "to_host"
 
 
 class PciemHost(PcieFunctionFront):

@@ -14,6 +14,10 @@ from socpuppet.components.base import (
     wire_out,
 )
 
+#: What a process bridge carries beyond address and bytes, by the link it
+#: stands in for: nothing more, or a PCIe link's extensions.
+type BridgeExtensions = Literal["none", "pcie"]
+
 
 class ProcessBridgeEnd(Component):
     """One end of a process bridge: what joins two SoCs in two processes.
@@ -34,7 +38,7 @@ class ProcessBridgeEnd(Component):
     implementation = "process_bridge_end"
 
     socket: int
-    extensions: Literal["none", "pcie"] = not_a_parameter("none")
+    extensions: BridgeExtensions = not_a_parameter("none")
     wires: int = 0
 
     @property
