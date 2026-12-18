@@ -1,6 +1,5 @@
 #include "socpuppet/core/pcie_root_port_registers.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -38,15 +37,6 @@ constexpr std::uint16_t kWholeMiBs = 0xFFF0;
 // How far into its MiB the limit's address is: to the MiB's last byte.
 constexpr std::uint64_t kRestOfTheMiB = 0xF'FFFF;
 
-// The PCI Express capability: its identifier, and how long it is after
-// its header, as version 2 of it lays it out.
-constexpr std::uint8_t kPciExpressIdentifier = 0x10;
-constexpr std::size_t kPciExpressRegisters = 0x3A;
-// Its first register says which version it is, in bits 3 to 0, and what
-// kind of port, in bits 7 to 4.
-constexpr std::uint16_t kVersion2 = 0x2;
-constexpr std::uint16_t kRootPort = 0x4U << 4U;
-
 }  // namespace
 
 PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity)
@@ -61,9 +51,8 @@ PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity)
   configuration_.LetTheHostWrite(kBusNumbers, kEveryBusNumber);
   configuration_.LetTheHostWrite(kMemoryBase, kWholeMiBs);
   configuration_.LetTheHostWrite(kMemoryLimit, kWholeMiBs);
-  std::array<std::uint8_t, kPciExpressRegisters> pci_express{};
-  pci_express[0] = kVersion2 | kRootPort;
-  configuration_.AddCapability(kPciExpressIdentifier, pci_express);
+  configuration_.AddPciExpressCapability(
+      PcieConfigurationSpace::PciExpressType::kRootPort);
 }
 
 void PcieRootPortRegisters::ReadConfiguration(

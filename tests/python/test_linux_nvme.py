@@ -129,6 +129,21 @@ class TestWhenLinuxsNvmeDriverFindsTwoDrives:
 
         assert functions.split() == ["0000:00:00.0", "0000:00:01.0"]
 
+    def test_each_is_a_pci_express_function_with_its_link_up(
+        self, linux_with_two_drives
+    ):
+        # 🎓 Linux makes current_link_speed a file of a device only when
+        # the device has the PCI Express capability, and reads it from the
+        # link's status register.
+        board = linux_with_two_drives
+
+        speeds = type_and_wait_for_the_prompt(
+            board,
+            "cat /sys/bus/pci/devices/0000:00:0?.0/current_link_speed",
+        )
+
+        assert speeds.count("2.5 GT/s PCIe") == 2, speeds
+
     def test_each_is_a_namespace_of_the_blocks_it_was_described_with(
         self, linux_with_two_drives
     ):

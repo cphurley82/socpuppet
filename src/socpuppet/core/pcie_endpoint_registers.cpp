@@ -37,6 +37,19 @@ constexpr std::size_t kMsixPending = 8;
 // How long it is without its header.
 constexpr std::size_t kMsixRegisters = 10;
 
+// The PCI Express capability's registers by their offset from its start.
+// A host writes the device's control register and reads back what it
+// wrote: bits 14 to 0, which are the enables, the maximum payload and the
+// largest read request. Everything else is fixed.
+constexpr std::size_t kExpressDeviceControl = 0x08;
+constexpr std::uint16_t kExpressDeviceControlBits = 0x7FFF;
+// The link: capabilities (speed in bits 3 to 0, width in bits 9 to 4) and
+// status (the same two fields, for the link as it is now). Speed 1 is 2.5
+// GT/s; width 1 is x1.
+constexpr std::size_t kExpressLinkCapabilities = 0x0C;
+constexpr std::size_t kExpressLinkStatus = 0x12;
+constexpr std::uint16_t kLinkSpeedAndWidth = (1U << 4U) | 1U;
+
 std::uint64_t RoundUpToAPage(std::uint64_t size) {
   return (size + kPage - 1) / kPage * kPage;
 }
@@ -92,6 +105,16 @@ PcieEndpointRegisters::PcieEndpointRegisters(const Identity& identity,
                        static_cast<std::uint32_t>(table_offset_));
   configuration_.Store(msix_ + kMsixPending,
                        static_cast<std::uint32_t>(pending_offset_));
+
+  // The second is PCI Express, with a link that is up at 2.5 GT/s, x1,
+  // and nothing else to say.
+  const std::size_t express = configuration_.AddPciExpressCapability(
+      PcieConfigurationSpace::PciExpressType::kEndpoint);
+  configuration_.Store(express + kExpressLinkCapabilities,
+                       std::uint32_t{kLinkSpeedAndWidth});
+  configuration_.Store(express + kExpressLinkStatus, kLinkSpeedAndWidth);
+  configuration_.LetTheHostWrite(express + kExpressDeviceControl,
+                                 kExpressDeviceControlBits);
 }
 
 std::size_t PcieEndpointRegisters::AddCapability(

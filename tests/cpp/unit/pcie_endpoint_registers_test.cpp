@@ -45,22 +45,108 @@ PcieEndpointRegisters PlacedAt(std::uint32_t base) {
 // Capability identifiers.
 constexpr std::uint8_t kPowerManagement = 0x01;
 constexpr std::uint8_t kMsix = 0x11;
+constexpr std::uint8_t kPciExpress = 0x10;
+
+// Where the host finds the capability with this identifier, or 0.
+std::uint64_t Find(const PcieEndpointRegisters& registers,
+                   std::uint8_t identifier) {
+  std::array<std::uint8_t, 1> next{};
+  registers.ReadConfiguration(0x34, next);
+  while (next[0] != 0) {
+    std::array<std::uint8_t, 2> header{};
+    registers.ReadConfiguration(next[0], header);
+    if (header[0] == identifier) return next[0];
+    next[0] = header[1];
+  }
+  return 0;
+}
+
+// Offsets in the PCI Express capability, from its start.
+constexpr std::uint64_t kExpressCapabilities = 0x02;
+constexpr std::uint64_t kDeviceControl = 0x08;
+constexpr std::uint64_t kLinkCapabilities = 0x0C;
+constexpr std::uint64_t kLinkStatus = 0x12;
 
 }  // namespace
 
-TEST(WhenAnEndpointIsMade, ItsOneCapabilityIsMsix) {
+TEST(WhenAnEndpointIsMade, ItsCapabilitiesAreMsixAndPciExpress) {
   const PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
 
-  EXPECT_THAT(CapabilitiesOf(registers), ElementsAre(kMsix));
+  EXPECT_THAT(CapabilitiesOf(registers), ElementsAre(kMsix, kPciExpress));
 }
 
-TEST(WhenACapabilityIsAdded, TheHostFindsItAfterMsix) {
+TEST(WhenTheHostReadsThePciExpressCapability, ItIsAnEndpointOfVersion2) {
+  const PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
+  const std::uint64_t express = Find(registers, kPciExpress);
+
+  const auto capabilities = ReadConfiguration<std::uint16_t>(
+      registers, express + kExpressCapabilities);
+
+  // Version in bits 3 to 0, and the kind of function in bits 7 to 4: 0 is
+  // an endpoint.
+  EXPECT_EQ(capabilities & 0xFFU, 0x02U);
+}
+
+TEST(WhenTheHostReadsThePciExpressCapability, TheLinkIsUpAtOneSpeedAndWidth) {
+  const PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
+  const std::uint64_t express = Find(registers, kPciExpress);
+
+  // Speed in bits 3 to 0 (1 is 2.5 GT/s), width in bits 9 to 4 (x1).
+  EXPECT_EQ((ReadConfiguration<std::uint32_t>(registers,
+                                              express + kLinkCapabilities) &
+             0x3FFU),
+            0x011U);
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, express + kLinkStatus),
+            0x0011U);
+}
+
+TEST(WhenTheHostWritesThePciExpressLinkRegisters, TheyKeepTheirValues) {
+  PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
+  const std::uint64_t express = Find(registers, kPciExpress);
+
+  WriteConfiguration<std::uint32_t>(registers, express + kLinkCapabilities,
+                                    0xFFFF'FFFF);
+  WriteConfiguration<std::uint16_t>(registers, express + kLinkStatus, 0xFFFF);
+
+  EXPECT_EQ((ReadConfiguration<std::uint32_t>(registers,
+                                              express + kLinkCapabilities) &
+             0x3FFU),
+            0x011U);
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, express + kLinkStatus),
+            0x0011U);
+}
+
+TEST(WhenTheHostWritesDeviceControl, ItReadsBackWhatItWrote) {
+  PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
+  const std::uint64_t express = Find(registers, kPciExpress);
+
+  // Linux sets the maximum payload and the largest read request.
+  WriteConfiguration<std::uint16_t>(registers, express + kDeviceControl,
+                                    0x2010);
+
+  EXPECT_EQ(
+      ReadConfiguration<std::uint16_t>(registers, express + kDeviceControl),
+      0x2010U);
+}
+
+TEST(WhenTheHostWritesToMsixBesidePciExpress, MsixStillWorks) {
+  PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
+  const std::uint64_t msix = Find(registers, kMsix);
+
+  WriteConfiguration<std::uint16_t>(registers, msix + 2, 0xFFFF);
+
+  // Enabled and every vector masked (bits 15 and 14), still two vectors.
+  EXPECT_EQ(ReadConfiguration<std::uint16_t>(registers, msix + 2), 0xC001U);
+}
+
+TEST(WhenACapabilityIsAdded, TheHostFindsItAfterThoseThere) {
   PcieEndpointRegisters registers = PlacedAt(0x4001'0000);
 
   registers.AddCapability(kPowerManagement,
                           std::array<std::uint8_t, 2>{0x03, 0x00});
 
-  EXPECT_THAT(CapabilitiesOf(registers), ElementsAre(kMsix, kPowerManagement));
+  EXPECT_THAT(CapabilitiesOf(registers),
+              ElementsAre(kMsix, kPciExpress, kPowerManagement));
 }
 
 TEST(WhenACapabilityIsAdded, TheHostReadsItsRegistersAfterItsHeader) {
@@ -82,7 +168,8 @@ TEST(WhenTheHostWritesToAnAddedCapability, ItKeepsItsValues) {
   registers.WriteConfiguration(
       offset, std::array<std::uint8_t, 4>{0xFF, 0xFF, 0xFF, 0xFF});
 
-  EXPECT_THAT(CapabilitiesOf(registers), ElementsAre(kMsix, kPowerManagement));
+  EXPECT_THAT(CapabilitiesOf(registers),
+              ElementsAre(kMsix, kPciExpress, kPowerManagement));
   std::array<std::uint8_t, 2> after_the_header{};
   registers.ReadConfiguration(offset + 2, after_the_header);
   EXPECT_THAT(after_the_header, ElementsAre(0x03, 0x5A));

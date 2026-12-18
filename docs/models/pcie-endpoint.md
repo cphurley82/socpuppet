@@ -29,9 +29,10 @@ platform.connect(nvme.irq1, endpoint.irq1)
            ◀── interrupts, as messages ◀─────── irq0, irq1, ...
 ```
 
-It has three jobs.
+It has four jobs.
 
 - **Saying what the device is.** 🎓 Every function has 4 KiB of *configuration space*. It starts with who made the device (`vendor_id`), which of their devices it is (`device_id`) and what kind of thing it is (`class_code`, three bytes: 01 08 02 is mass storage, non-volatile memory, NVMe). A host picks a driver by these.
+- **Saying it is PCI Express.** 🎓 A function lists its optional features in the capability list, and one of them, the *PCI Express capability*, says the function is a PCI Express endpoint and what its link is like. Linux calls a function without it a conventional PCI device. This one's link is up, 2.5 GT/s and x1 (one lane), whatever the host does.
 - **Giving the function's registers a place.** 🎓 A *base address register* (BAR) is how a device asks for a piece of the host's address map. The host writes all ones to it and reads back, and the bits that stay zero say how big the piece has to be. Then it writes the address it has chosen. This endpoint has one BAR, the first, 64 bits wide. Nothing behind it answers until the host switches on *memory decoding* in the command register.
 - **Carrying the function's side to the host.** The function's DMA goes up the link as it is, and each rise of one of its interrupt lines becomes one message (below). Neither happens until the host makes the device a *bus master*, with another bit of the command register: until then DMA is refused with a bus error, and an interrupt is remembered as pending and sent afterwards. A message that nobody on the host's bus answers sets the *received master abort* bit of the status register, as it would on a real bus, which is the one place a driver can see that its interrupts are going nowhere.
 
@@ -59,7 +60,8 @@ It has three jobs.
 - **Everything about the link** that the [root complex](pcie-root-complex.md) leaves out too: packets, training and errors. What it sends up does say who sent it: its DMA and its interrupt messages carry its requester ID, which it takes from the host's configuration writes to it. A real function learns only its bus and device numbers that way; this one is a single function and takes its function number from them too.
 - **More than one of anything.** One function, one BAR. No expansion ROM, no I/O ports.
 - **Other interrupts.** No interrupt pin and no plain MSI, only MSI-X. With MSI-X off, a rising line is not an interrupt at all.
-- **Other capabilities.** The list holds MSI-X and nothing else: no power management and no PCI Express capability, which real devices also have and some drivers look for. The registers underneath can take more (`PcieEndpointRegisters::AddCapability`), read-only for now, so adding one is a few lines when a driver asks.
+- **Other capabilities.** The list holds MSI-X and the PCI Express capability, and nothing else: no power management, and no advanced error reporting, which real devices also have and some drivers look for. The registers underneath can take more (`PcieEndpointRegisters::AddCapability`), read-only for now, so adding one is a few lines when a driver asks.
+- **Anything real about the PCI Express link.** The capability says the function is a PCI Express endpoint and that its link is up at 2.5 GT/s, one lane wide, so Linux stops calling it a conventional PCI device. The link registers are fixed and read-only, and the device capabilities and status read as zeros. Device control holds what the host writes to it (the maximum payload and read request sizes, and the enables), and changes nothing the model does.
 - **Forgetting.** A pending interrupt stays pending even if the function's line has fallen again by the time the mask comes off. Real hardware would forget it.
 - **Timing.** A message goes out a delta cycle after its line rises, at the same simulated time.
 - ⚠️ An access the endpoint does not claim (outside BAR0, or with memory decoding off) gets a bus error. A real bus answers a stray read with all ones.

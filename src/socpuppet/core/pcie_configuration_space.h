@@ -74,6 +74,19 @@ class PcieConfigurationSpace {
   std::size_t AddCapability(std::uint8_t identifier,
                             std::span<const std::uint8_t> registers);
 
+  // What kind of function the PCI Express capability says it is.
+  enum class PciExpressType : std::uint8_t {
+    kEndpoint = 0x0,
+    kRootPort = 0x4,
+  };
+
+  // Gives the function the PCI Express capability, as version 2 of it
+  // lays it out, with every register zero and read-only. 🎓 It is how
+  // Linux tells a PCI Express function from a conventional PCI one, and
+  // where it finds the link's speed and width. Returns the capability's
+  // offset, for the caller to fill in what its kind of function says.
+  std::size_t AddPciExpressCapability(PciExpressType type);
+
  private:
   std::array<std::uint8_t, 0x1000> bytes_{};
   // Which bits of configuration space the host can change. The rest are

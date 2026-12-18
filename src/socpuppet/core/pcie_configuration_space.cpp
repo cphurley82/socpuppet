@@ -83,4 +83,19 @@ std::size_t PcieConfigurationSpace::AddCapability(
   return offset;
 }
 
+std::size_t PcieConfigurationSpace::AddPciExpressCapability(
+    PciExpressType type) {
+  // Its identifier, and how long it is after its header, as version 2 of
+  // it lays it out.
+  constexpr std::uint8_t kIdentifier = 0x10;
+  constexpr std::size_t kRegisters = 0x3A;
+  // Its first register says which version it is, in bits 3 to 0, and what
+  // kind of function, in bits 7 to 4.
+  constexpr std::uint8_t kVersion2 = 0x2;
+  std::array<std::uint8_t, kRegisters> registers{};
+  registers[0] = static_cast<std::uint8_t>(
+      kVersion2 | (static_cast<std::uint8_t>(type) << 4U));
+  return AddCapability(kIdentifier, registers);
+}
+
 }  // namespace socpuppet
