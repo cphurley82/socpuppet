@@ -192,6 +192,8 @@ Whatever the device sends up, DMA and interrupt messages alike, carries a second
 
 A root complex has a link for each device on its bus, `sp.PcieRootComplex(devices=2)` two: device 0 on `to_device` and `from_device`, device 1 on `to_device1` and `from_device1`. A memory access is offered down each link in turn and the device whose BAR it falls in claims it, as devices on a shared PCI bus do; the others answer with an address error and nothing else. [The root complex's page](models/pcie-root-complex.md#more-than-one-device) has the rest.
 
+With `sp.PcieRootComplex(devices=2, root_ports=True)` each device is beneath a [root port](models/pcie-root-port.md) of its own instead, as on a server: a bridge on bus 0 whose registers the host writes with the bus beneath it and a window of addresses. A configuration access to that bus goes down the port's link, a memory access goes down the one link whose port's window holds it, one in no window is answered with an address error by the root complex, and what a device sends up passes its port once the port is a bus master, marked with the device's bus: the device beneath port 1 is `0x0200`.
+
 ### The endpoint: whose address is this?
 
 `PcieEndpoint` (`src/socpuppet/models/pcie_endpoint.h`) is a thin SystemC wrapper around `PcieEndpointRegisters` (`src/socpuppet/core/pcie_endpoint_registers.h`), plain C++ with no simulator: the configuration registers, one 64-bit BAR, the capability list, the MSI-X table, and every decision that hangs on them. A configuration access reads or writes those registers; a write may move BAR0 or switch on *memory decoding* and *bus mastering* in the command register. A memory access is decoded against BAR0:
@@ -379,6 +381,7 @@ To watch, mark a connection `trace=True` and read `platform.trace`: `examples/nv
 | 🧵 Python | C++ | Registry name | Page |
 |---|---|---|---|
 | `sp.PcieRootComplex()` | `socpuppet::PcieRootComplex` | `pcie_root_complex` | [pcie-root-complex.md](models/pcie-root-complex.md) |
+| `sp.PcieRootComplex(root_ports=True)` | `socpuppet::PcieRootPortRegisters`, `PcieConfigurationSpace` | `pcie_root_complex`, `root_ports` | [pcie-root-port.md](models/pcie-root-port.md) |
 | `sp.PcieEndpoint(...)` | `socpuppet::PcieEndpoint`, `PcieEndpointRegisters`, `MsixTable` | `pcie_endpoint` | [pcie-endpoint.md](models/pcie-endpoint.md) |
 | `sp.PciemHost(...)` | `socpuppet::PciemHost`, `PciemDevice` | `pciem_host` | [pciem-host.md](models/pciem-host.md) |
 | 🎭 `sp.BehavioralNvme(blocks=...)` | `socpuppet::BehavioralNvme`, `NvmeController` | `behavioral_nvme` | [behavioral-nvme.md](models/behavioral-nvme.md) |
@@ -467,7 +470,7 @@ uv run tools/pciem_guest.py -- env SOCPUPPET_REQUIRE_PCIEM=1 .venv/bin/python -m
 ## What it leaves out
 
 - **The link itself**: no packets, lanes, training, flow control or errors ([pcie-root-complex.md](models/pcie-root-complex.md#what-it-leaves-out)).
-- **A tree**: up to 32 devices on bus 0, each function 0 of its device; no root ports, bridges or switches, and no bus beyond the first ([pcie-root-complex.md](models/pcie-root-complex.md#what-it-leaves-out)).
+- **Most of a tree**: up to 32 devices on bus 0, or each beneath a root port of its own; no switches, no hot-plug, link-down or reset, and no I/O or prefetchable windows ([pcie-root-port.md](models/pcie-root-port.md#what-it-leaves-out)).
 - **More than one BAR**, I/O ports, an expansion ROM, or a capability other than MSI-X ([pcie-endpoint.md](models/pcie-endpoint.md#what-it-leaves-out)).
 - **Interrupts other than MSI-X**: no interrupt pin, no plain MSI.
 - **Confinement, unless asked**: every access up the link says which device sent it, and nothing checks it but an [IOMMU](models/iommu.md) in the way, which the host has with `host(iommu=True)`.
@@ -477,7 +480,7 @@ uv run tools/pciem_guest.py -- env SOCPUPPET_REQUIRE_PCIEM=1 .venv/bin/python -m
 
 ## Where to read next
 
-- The blocks, one page each: [root complex](models/pcie-root-complex.md), [endpoint](models/pcie-endpoint.md), [this machine as the host](models/pciem-host.md), 🎭 [the scripted host's PCIe steps](models/pcie-host.md), 🎭 [the behavioral NVMe](models/behavioral-nvme.md), [the NVMe frontend](models/nvme-frontend.md), 🎭 [the MSI receiver](models/msi-receiver.md), [the IMSIC](models/imsic.md).
+- The blocks, one page each: [root complex](models/pcie-root-complex.md), [root port](models/pcie-root-port.md), [endpoint](models/pcie-endpoint.md), [this machine as the host](models/pciem-host.md), 🎭 [the scripted host's PCIe steps](models/pcie-host.md), 🎭 [the behavioral NVMe](models/behavioral-nvme.md), [the NVMe frontend](models/nvme-frontend.md), 🎭 [the MSI receiver](models/msi-receiver.md), [the IMSIC](models/imsic.md).
 - Why the endpoint is socpuppet's own and not borrowed from VCML, an open-source SystemC modelling library: [history/pcie-spike.md](history/pcie-spike.md).
 - How a real host first mounted the puppet's SSD, with timings: [history/real-host-spike.md](history/real-host-spike.md).
 - Lessons in [lessons.md](history/lessons.md#pcie-and-nvme); what is owed upstream in [upstream.md](upstream.md#pciem); where the drive sits on each board in [address-map.md](address-map.md).

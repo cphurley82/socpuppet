@@ -26,7 +26,7 @@ def script():
     yield from nvme.enable()
 ```
 
-- **`scan()`** reads the first register of every slot on the bus, through the configuration window `ecam` (🎓 ECAM, the enhanced configuration access mechanism: the host's view of every device's configuration space, laid out by slot), and returns what it finds as `sp.PcieFunction`s: where each is, and its vendor, device and class. 🎓 This is *enumeration*. Nothing tells a host what devices it has.
+- **`scan()`** reads the first register of every slot on bus 0, and beneath each bridge it finds, through the configuration window `ecam` (🎓 ECAM, the enhanced configuration access mechanism: the host's view of every device's configuration space, laid out by slot), and returns what it finds as `sp.PcieFunction`s: where each is, and its vendor, device and class. 🎓 This is *enumeration*. Nothing tells a host what devices it has.
 - **`place(function, address)`** writes the address into the function's base address register (BAR) and switches the function on: memory decoding, so that its registers answer, and bus mastering, so that it may do DMA and interrupt. An address the function cannot be at (not a multiple of its size) raises `sp.PcieError`.
 - **`route_interrupts(function, to=msi)`** finds the function's MSI-X table (🎓 a PCIe device's interrupts are messages, writes to an address the host chose, and the MSI-X table is where the host says which address each vector's goes to) and fills it in, so that every vector's message goes where `msi` says, and then switches MSI-X on.
 - **`sp.MsiHost`** is the host's side of an [MSI receiver](msi-receiver.md): what a device is to be told to send, and `wait()`, which waits for the host's interrupt line and reads the receiver, which is what makes the line fall again.
@@ -49,11 +49,24 @@ def script():
         yield from pci.route_interrupts(function, to=msi)   # vectors 0, 1 send 0, 1; then 2, 3
 ```
 
+### Two drives beneath root ports
+
+With `sp.PcieRootComplex(devices=2, root_ports=True)` each drive is beneath a [root port](pcie-root-port.md), a bridge. `scan()` looks beneath each bridge before it goes on along the bus, numbering the buses as it finds them as Linux does, so it returns the port `00:00.0`, its drive `01:00.0`, the port `00:01.0` and its drive `02:00.0`, in that order. A bridge's `secondary_bus` is the bus beneath it. Before a drive can be placed, its port has to pass accesses on: `open_window(port, base=, size=)` gives the port a window of whole MiBs and switches memory decoding and bus mastering on in it, and the drive is then placed inside the window.
+
+```python
+found = yield from pci.scan()
+for port in (f for f in found if f.secondary_bus is not None):
+    (drive,) = (f for f in found if f.bus == port.secondary_bus)
+    registers = WINDOW_BASE + port.device * 0x10_0000      # a MiB each
+    yield from pci.open_window(port, base=registers, size=0x10_0000)
+    yield from pci.place(drive, registers)
+```
+
 ⚠️ `wait()` takes every number that is waiting, whichever drive's it is, so a script waits on one drive at a time. `tests/python/test_pcie.py` brings two drives up this way and reads back from each what was written to it.
 
 ## What it leaves out
 
-- **Most of enumeration.** One bus, function 0 of each device, no bridges to look behind. It does not size anything or share out the window: the script says where each function goes.
+- **Most of enumeration.** Function 0 of each device only, and bridges have been tried one deep, root ports with an endpoint beneath, since socpuppet has no switch. It does not size anything or share out the window: the script says where each function and each port's window goes.
 - **Any BAR but the first, and any interrupt but MSI-X.**
 - **Per-vector handling.** `wait()` says which numbers came and the NVMe driver here does not look, because it only ever waits for one thing.
 
