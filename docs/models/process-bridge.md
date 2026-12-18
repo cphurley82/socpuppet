@@ -1,0 +1,40 @@
+# Process bridge
+
+🚧 No Python class yet · C++ `socpuppet::ProcessBridgeEnd` · no registry name yet
+
+## What it is for
+
+A process bridge is a connection whose two ends are in two processes, each running a SystemC kernel of its own. A transaction made at one end's `target` socket is made at the other end's `initiator` socket, at the same address and with the same data, and its response comes back. 🎓 SystemC runs one thing at a time, so nine CPUs in one kernel take turns on one core of this machine; a process for each SoC of a board gives each a core of its own. The bridge is what joins them, so that two SoCs look the same to their models whether they share a kernel or not.
+
+It stands for no one piece of hardware: it is how the simulator carries what the board's wiring between two chips carries. It does not model that wiring. A PCIe link or a scale-up link between two SoCs is still a model of its own, at one end or the other.
+
+## What it does
+
+```text
+this process                                          the far process
+bus ─▶ end.target ─▶ a request ══ pipe ══▶ far end.initiator ─▶ far bus
+bus ◀── end.initiator ◀── a request ══ pipe ══ far end.target ◀── far bus
+```
+
+- **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are two kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data follow, then the data).
+- **A crossing takes no simulated time.** The call that made it waits for its reply on the stack: it does not give its kernel back, so nothing else in its process runs and its clock stands still, as a call in one kernel does. ⚠️ So a crossing stops its whole process, every SoC in that kernel included.
+- **The thread that waits reads the pipes.** A process is one thread, and the bridge starts none of its own. A call waiting for its reply reads every pipe of its process and answers the far ends' requests itself, since a far end may be waiting on its own reply. It spins for 50 µs, as a reply often comes within microseconds, then sleeps in `poll()` until something comes, so that a process sharing a core gives it back.
+- **Running free.** `socpuppet::RunFree` (`models/run_free.h`) runs a platform as fast as it can, with no regard for the far processes' clocks, and reads the pipes between one moment and the next. A request that comes while a hart computes is answered as the hart gives the kernel back, at most a quantum of its work later. With nothing due, the loop sleeps until something comes; before the kernel's first run, the processes about to start count as due.
+- **Goodbye.** Once a process's own work is done it says goodbye across every bridge, which promises it will make no more requests, and goes on answering until every far end has said goodbye too. Without that, a process that finished first would leave a far end still crossing waiting for ever.
+
+⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
+
+## What it leaves out
+
+🚧 This is the first part of [M42](../roadmap.md). Still to come, and not designed out:
+
+- **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
+- **Debug transport** and **DMI**: a debugger's access does not cross yet, and RAM shared between processes is to be POSIX shared memory.
+- **Wires**: an interrupt line does not cross yet.
+- **A far end that goes away** mid-run: the call waiting for it waits for ever. ⚠️ On macOS a test's far side has no signal of its parent's death to end it, so one whose test is killed runs on until this is built.
+- **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
+- **Python**, the registry and placement: nothing builds a bridge by name yet, and nothing starts a process for an SoC.
+
+## The contract
+
+Every kind of pipe must pass `ProcessBridgeContract` (`tests/cpp/contracts/process_bridge_contract.h`), run over each in `tests/cpp/contracts/process_bridge_test.cpp`: `InOneKernel`, and `OverALocalSocket`, whose test starts a copy of itself for each other side. That file also holds the socket's own tests: an idle side waits without spinning, a waiting call sleeps after a short spin, and the bridge adds no thread. `tests/cpp/platform/run_free_test.cpp` holds the busy far end's.
