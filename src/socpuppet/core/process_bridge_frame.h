@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "socpuppet/core/little_endian.h"
@@ -17,7 +19,7 @@ namespace socpuppet {
 // ends agree whatever machine each runs on.
 //
 //   offset  bytes  what
-//        0      1  kind: 1 a request, 2 a reply
+//        0      1  kind: 1 a request, 2 a reply, 3 a goodbye
 //        1      1  command: 0 read, 1 write
 //        2      1  status: TLM's response status, a signed number
 //        3      1  0
@@ -36,9 +38,7 @@ class ProcessBridgeFrame {
   static std::vector<std::uint8_t> Of(const ProcessBridgeMessage& message) {
     std::vector<std::uint8_t> frame(kHeaderSize);
     const std::span<std::uint8_t> header{frame};
-    header[kKindAt] = message.kind == ProcessBridgeMessage::Kind::kRequest
-                          ? kRequest
-                          : kReply;
+    header[kKindAt] = NumberOf(message.kind);
     header[kCommandAt] =
         message.command == ProcessBridgeMessage::Command::kWrite ? kWrite
                                                                  : kRead;
@@ -68,9 +68,7 @@ class ProcessBridgeFrame {
                                                  header.subspan(kDataLengthAt));
       if (unread_.size() < size) return std::nullopt;
       ProcessBridgeMessage message{
-          .kind = header[kKindAt] == kRequest
-                      ? ProcessBridgeMessage::Kind::kRequest
-                      : ProcessBridgeMessage::Kind::kReply,
+          .kind = KindNumbered(header[kKindAt]),
           .command = header[kCommandAt] == kWrite
                          ? ProcessBridgeMessage::Command::kWrite
                          : ProcessBridgeMessage::Command::kRead,
@@ -101,9 +99,35 @@ class ProcessBridgeFrame {
   static constexpr std::size_t kIdAt = 12;
   static constexpr std::size_t kAddressAt = 20;
   static constexpr std::size_t kHeaderSize = 28;
-  // The numbers a frame gives a message's kind and command.
-  static constexpr std::uint8_t kRequest = 1;
-  static constexpr std::uint8_t kReply = 2;
+  // The number a frame gives each kind of message, as the table has it.
+  static std::uint8_t NumberOf(ProcessBridgeMessage::Kind kind) {
+    switch (kind) {
+      case ProcessBridgeMessage::Kind::kRequest:
+        return 1;
+      case ProcessBridgeMessage::Kind::kReply:
+        return 2;
+      case ProcessBridgeMessage::Kind::kGoodbye:
+        break;
+    }
+    return 3;
+  }
+  static ProcessBridgeMessage::Kind KindNumbered(std::uint8_t number) {
+    switch (number) {
+      case 1:
+        return ProcessBridgeMessage::Kind::kRequest;
+      case 2:
+        return ProcessBridgeMessage::Kind::kReply;
+      case 3:
+        return ProcessBridgeMessage::Kind::kGoodbye;
+      default:
+        throw std::runtime_error(std::format(
+            "A process bridge's frame says its message is of kind {}, and "
+            "there is none: the two ends are not speaking the same frame. "
+            "Build both from the same socpuppet.",
+            number));
+    }
+  }
+  // The numbers a frame gives a command.
   static constexpr std::uint8_t kRead = 0;
   static constexpr std::uint8_t kWrite = 1;
 };

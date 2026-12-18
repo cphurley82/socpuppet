@@ -90,8 +90,8 @@ inline std::vector<SceneBridge> BridgesOf(std::size_t sides) {
 }
 
 // Builds the sides of the scene that this process holds, and runs them
-// free until every script here is done. `Rig` says which sides this process
-// holds and makes this process's end of each bridge's pipe.
+// free until every script in the scene is done. `Rig` says which sides this
+// process holds and makes this process's end of each bridge's pipe.
 template <typename Rig>
 void RunTheScene(const std::vector<Script>& scripts) {
   std::vector<std::string> sides;
@@ -172,10 +172,8 @@ void RunTheScene(const std::vector<Script>& scripts) {
                         std::as_bytes(std::span{pattern}));
   }
 
-  socpuppet::RunFree(platform, process_bridges, [&] {
-    return scripts_done == scripts_here &&
-           (!rig.WaitsForTheFarEnds() || process_bridges.EveryFarEndHasGone());
-  });
+  socpuppet::RunFree(platform, process_bridges,
+                     [&] { return scripts_done == scripts_here; });
 }
 
 #endif  // TESTS_CPP_SUPPORT_PROCESS_BRIDGE_SCENE_H_

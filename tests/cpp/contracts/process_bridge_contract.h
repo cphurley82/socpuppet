@@ -36,6 +36,25 @@ class ProcessBridgeContract : public ::testing::Test {
  protected:
   // Runs a scene with a side for each script, until every script is done.
   void Run(const std::vector<Script>& scripts) { RunTheScene<Rig>(scripts); }
+
+  // Enough crossings that, over a socket, the sides' requests are sure to
+  // meet in flight: each side is asked while it waits for its own reply.
+  static constexpr std::uint32_t kCrossings = 10'000;
+
+  // A script that crosses to the next side `times` times, each time
+  // writing a number there and reading it back, and expects each to come
+  // back as it was written.
+  static Script CrossToTheNext(std::uint32_t times) {
+    return [times](BusDriver& bus) {
+      constexpr std::uint64_t kOffset = 0x40;
+      std::uint32_t came_back = 0;
+      for (std::uint32_t number = 0; number < times; ++number) {
+        bus.Write32(kNextSide + kOffset, number);
+        if (bus.Read32(kNextSide + kOffset) == number) ++came_back;
+      }
+      EXPECT_EQ(came_back, times);
+    };
+  }
 };
 
 TYPED_TEST_SUITE_P(ProcessBridgeContract);
@@ -76,9 +95,32 @@ TYPED_TEST_P(ProcessBridgeContract, TheFarEndsResponseStatusComesBackAsItWas) {
              kNoScript});
 }
 
-REGISTER_TYPED_TEST_SUITE_P(ProcessBridgeContract,
-                            AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
-                            AReadComesBackWithTheFarEndsBytes,
-                            TheFarEndsResponseStatusComesBackAsItWas);
+// 🎓 While one side waits for its reply, the far side's own request comes
+// to it, and must be answered there and then: the far side is waiting too.
+// And each side's replies are its own: every number it writes comes back.
+TYPED_TEST_P(ProcessBridgeContract,
+             TwoSidesCrossingToEachOtherAtOnceBothFinish) {
+  this->Run({this->CrossToTheNext(this->kCrossings),
+             this->CrossToTheNext(this->kCrossings)});
+}
+
+TYPED_TEST_P(ProcessBridgeContract,
+             ThreeSidesInARingEachCrossingToTheNextAllFinish) {
+  this->Run({this->CrossToTheNext(this->kCrossings),
+             this->CrossToTheNext(this->kCrossings),
+             this->CrossToTheNext(this->kCrossings)});
+}
+
+TYPED_TEST_P(ProcessBridgeContract,
+             ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing) {
+  this->Run({this->CrossToTheNext(1), this->CrossToTheNext(this->kCrossings)});
+}
+
+REGISTER_TYPED_TEST_SUITE_P(
+    ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
+    AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
+    TwoSidesCrossingToEachOtherAtOnceBothFinish,
+    ThreeSidesInARingEachCrossingToTheNextAllFinish,
+    ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_

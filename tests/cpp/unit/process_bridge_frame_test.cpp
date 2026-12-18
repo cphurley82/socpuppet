@@ -75,6 +75,7 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       {.kind = Message::Kind::kReply, .status = -4, .id = 1, .data = {}},
       ReadRequest(8),
       Reply({1, 2, 3, 4, 5, 6, 7, 8}),
+      {.kind = Message::Kind::kGoodbye, .data = {}},
   };
   EXPECT_EQ(ReadBackOneByteAtATime(sent), sent);
 }

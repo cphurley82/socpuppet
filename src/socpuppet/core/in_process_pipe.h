@@ -34,9 +34,6 @@ class InProcessPipe final : public ProcessBridgePipe {
     return std::exchange((*mailboxes_)[mine_], {});
   }
 
-  // The far end is in this process, and lasts as long as the bridge.
-  bool FarEndHasGone() const override { return false; }
-
  private:
   // What has come to each end and not been taken.
   using Mailboxes = std::array<std::vector<ProcessBridgeMessage>, 2>;

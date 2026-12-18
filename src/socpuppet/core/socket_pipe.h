@@ -56,7 +56,6 @@ class SocketPipe final : public ProcessBridgePipe {
       const ssize_t got =
           ::recv(socket_, incoming_.data(), incoming_.size(), MSG_DONTWAIT);
       if (got < 0 && errno == EINTR) continue;
-      if (got == 0) far_end_has_gone_ = true;
       if (got <= 0) break;
       reader_.Add(std::span{incoming_}.first(static_cast<std::size_t>(got)));
     }
@@ -67,14 +66,11 @@ class SocketPipe final : public ProcessBridgePipe {
     return whole;
   }
 
-  bool FarEndHasGone() const override { return far_end_has_gone_; }
-
  private:
   int socket_;
   // Where each read puts what has come.
   std::array<std::uint8_t, 64 * 1024> incoming_;
   ProcessBridgeFrame::Reader reader_;
-  bool far_end_has_gone_ = false;
 };
 
 }  // namespace socpuppet

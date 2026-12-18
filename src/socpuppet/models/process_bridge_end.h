@@ -39,8 +39,12 @@ class ProcessBridges {
   // waiting on its own reply to one of them.
   void AnswerWhatWasAsked();
 
-  // Whether the far end of every pipe has been seen to close its end.
-  bool EveryFarEndHasGone() const;
+  // Tells every far end that this process will make no more requests.
+  void SayGoodbye();
+
+  // Whether every far end has said goodbye: none will make another
+  // request.
+  bool EveryFarEndHasSaidGoodbye() const;
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
@@ -72,8 +76,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     SC_THREAD(AnswerWhenAsked);
   }
 
-  // Whether the far end has been seen to close its end of the pipe.
-  bool FarEndHasGone() const { return pipe_.FarEndHasGone(); }
+  // Tells the far end that this process will make no more requests.
+  void SayGoodbye() {
+    pipe_.Send({.kind = Message::Kind::kGoodbye, .data = {}});
+  }
+
+  // Whether the far end has said goodbye.
+  bool FarEndHasSaidGoodbye() const { return far_end_said_goodbye_; }
 
   // Takes what has come through the pipe: a reply is put by for the call
   // that waits for it, and a far end's request is answered by this end's
@@ -84,6 +93,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     for (Message& message : pipe_.TakeWhatHasCome()) {
       if (message.kind == Message::Kind::kReply) {
         replies_.emplace(message.id, std::move(message));
+      } else if (message.kind == Message::Kind::kGoodbye) {
+        far_end_said_goodbye_ = true;
       } else {
         requests_.push_back(std::move(message));
         asked_.notify(sc_core::SC_ZERO_TIME);
@@ -160,6 +171,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   std::vector<Message> requests_;
   // Notified when a request comes.
   sc_core::sc_event asked_;
+  bool far_end_said_goodbye_ = false;
 };
 
 inline void ProcessBridges::TakeWhatHasCome() {
@@ -170,9 +182,14 @@ inline void ProcessBridges::AnswerWhatWasAsked() {
   for (ProcessBridgeEnd* end : ends_) end->AnswerWhatWasAsked();
 }
 
-inline bool ProcessBridges::EveryFarEndHasGone() const {
-  return std::ranges::all_of(
-      ends_, [](const ProcessBridgeEnd* end) { return end->FarEndHasGone(); });
+inline void ProcessBridges::SayGoodbye() {
+  for (ProcessBridgeEnd* end : ends_) end->SayGoodbye();
+}
+
+inline bool ProcessBridges::EveryFarEndHasSaidGoodbye() const {
+  return std::ranges::all_of(ends_, [](const ProcessBridgeEnd* end) {
+    return end->FarEndHasSaidGoodbye();
+  });
 }
 
 }  // namespace socpuppet

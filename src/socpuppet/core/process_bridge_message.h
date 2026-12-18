@@ -14,6 +14,8 @@ struct ProcessBridgeMessage {
     kRequest,
     // The answer to a request.
     kReply,
+    // The far end will make no more requests: its own work is done.
+    kGoodbye,
   };
   enum class Command { kRead, kWrite };
 

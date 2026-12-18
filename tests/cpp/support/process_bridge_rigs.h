@@ -27,8 +27,6 @@
 // each of its bridges (tests/cpp/support/process_bridge_scene.h). A rig is
 // made for one scene, with its sides and its bridges, and has:
 //   bool Holds(const std::string& side)   whether this process builds it
-//   bool WaitsForTheFarEnds()   whether this process, its scripts done,
-//       goes on answering until each far end has closed its pipe
 //   std::unique_ptr<socpuppet::ProcessBridgePipe> EndAt(near, far)
 //       this process's end of the pipe between `near` and `far`, for the
 //       end at `near`
@@ -42,9 +40,6 @@ class InOneKernel {
               const std::vector<SceneBridge>& /*bridges*/) {}
 
   static bool Holds(const std::string& /*side*/) { return true; }
-
-  // Every far end is here, and its scripts are done when this one's are.
-  static bool WaitsForTheFarEnds() { return false; }
 
   std::unique_ptr<socpuppet::ProcessBridgePipe> EndAt(const std::string& near,
                                                       const std::string& far) {
@@ -76,7 +71,6 @@ class ProcessEach {
   ProcessEach(const std::vector<std::string>& sides,
               const std::vector<SceneBridge>& bridges) {
     if (std::optional<PlayedSide> played = ThisProcessesSide()) {
-      a_copy_ = true;
       mine_ = played->side;
       sockets_ = played->sockets;
       return;
@@ -112,11 +106,6 @@ class ProcessEach {
 
   bool Holds(const std::string& side) const { return side == mine_; }
 
-  // A copy does, so as to answer the test's own process for as long as its
-  // scripts go on; the test's own process does not, and its pipes close
-  // when its scripts are done.
-  bool WaitsForTheFarEnds() const { return a_copy_; }
-
   std::unique_ptr<socpuppet::ProcessBridgePipe> EndAt(
       const std::string& /*near*/, const std::string& far) {
     return std::make_unique<socpuppet::SocketPipe>(sockets_.at(far));
@@ -135,8 +124,6 @@ class ProcessEach {
     return {ends[0], ends[1]};
   }
 
-  // Whether this process is a copy the test's own started.
-  bool a_copy_ = false;
   std::string mine_;
   std::map<std::string, int> sockets_;
   std::vector<std::unique_ptr<SideProcess>> far_sides_;

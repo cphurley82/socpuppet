@@ -59,8 +59,9 @@ inline std::optional<PlayedSide> ThisProcessesSide() {
     played.sockets[each.substr(0, equals)] = std::stoi(each.substr(equals + 1));
   }
 #ifndef __APPLE__
-  // Ends with the test's own process, however that ends. A Mac has no such
-  // call: there a side that loses the test reads the end of its sockets.
+  // Ends with the test's own process, however that ends. 🚧 A Mac has no
+  // such call: there a side whose test's process is killed runs on, until
+  // a bridge notices its far end going away.
   ::prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif
   return played;
