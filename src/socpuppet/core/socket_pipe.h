@@ -31,7 +31,14 @@ namespace socpuppet {
 class SocketPipe final : public ProcessBridgePipe {
  public:
   // Takes `socket`, connected to the far end's, and closes it when done.
-  explicit SocketPipe(int socket) : socket_(socket) {}
+  explicit SocketPipe(int socket) : socket_(socket) {
+#ifdef SO_NOSIGPIPE
+    // macOS has no MSG_NOSIGNAL: a send to a far end that has gone says so
+    // with EPIPE, not a signal that ends this process.
+    const int on = 1;
+    ::setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+  }
   ~SocketPipe() override { ::close(socket_); }
 
   SocketPipe(const SocketPipe&) = delete;
@@ -43,14 +50,19 @@ class SocketPipe final : public ProcessBridgePipe {
   void Send(const ProcessBridgeMessage& message) override {
     const std::vector<std::uint8_t> frame = ProcessBridgeFrame::Of(message);
     std::span<const std::uint8_t> left{frame};
-    while (!left.empty()) {
+    // A far end that has gone hears nothing more.
+    while (!left.empty() && !gone_) {
       const ssize_t sent =
-          ::send(socket_, left.data(), left.size(), MSG_DONTWAIT);
+          ::send(socket_, left.data(), left.size(), MSG_DONTWAIT | kNoSignal);
       if (sent >= 0) {
         left = left.subspan(static_cast<std::size_t>(sent));
       } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
         ReadWhatHasCome();
-        WaitForRoomOrWhatComes();
+        if (!gone_) WaitForRoomOrWhatComes();
+      } else if (errno == EPIPE || errno == ECONNRESET) {
+        // ECONNRESET if the far end left with what was sent to it unread:
+        // Linux marks this end so, and the next send says it.
+        gone_ = true;
       } else if (errno != EINTR) {
         throw std::runtime_error(
             std::string("cannot send to the far end of a process bridge: ") +
@@ -70,6 +82,8 @@ class SocketPipe final : public ProcessBridgePipe {
 
   std::optional<int> Descriptor() const override { return socket_; }
 
+  bool FarEndHasGone() const override { return gone_; }
+
  private:
   // Reads what has come into the frame reader, without waiting.
   void ReadWhatHasCome() {
@@ -77,6 +91,9 @@ class SocketPipe final : public ProcessBridgePipe {
       const ssize_t got =
           ::recv(socket_, incoming_.data(), incoming_.size(), MSG_DONTWAIT);
       if (got < 0 && errno == EINTR) continue;
+      // The far end closed its end, or its process ended: ECONNRESET if it
+      // left with what was sent to it unread.
+      if (got == 0 || (got < 0 && errno == ECONNRESET)) gone_ = true;
       if (got <= 0) return;
       reader_.Add(std::span{incoming_}.first(static_cast<std::size_t>(got)));
     }
@@ -91,7 +108,17 @@ class SocketPipe final : public ProcessBridgePipe {
     }
   }
 
+  // A send to a far end that has gone says so with EPIPE, rather than a
+  // signal that ends this process; macOS, without MSG_NOSIGNAL, is told so
+  // in the constructor.
+#ifdef MSG_NOSIGNAL
+  static constexpr int kNoSignal = MSG_NOSIGNAL;
+#else
+  static constexpr int kNoSignal = 0;
+#endif
+
   int socket_;
+  bool gone_ = false;
   // Where each read puts what has come.
   std::array<std::uint8_t, 64 * 1024> incoming_;
   ProcessBridgeFrame::Reader reader_;

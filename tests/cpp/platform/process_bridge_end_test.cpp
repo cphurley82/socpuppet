@@ -27,6 +27,7 @@
 #include "socpuppet/platform/registry.h"
 #include "socpuppet/platform/transport.h"
 #include "tests/cpp/support/bus_driver.h"
+#include "tests/cpp/support/error_ending_the_run.h"
 #include "tests/cpp/support/recording_target.h"
 #include "tests/cpp/support/test_components.h"
 
@@ -43,7 +44,9 @@ using Command = ProcessBridgeMessage::Command;
 
 // 🎭 A far end that is a function of what it is sent: each request this end
 // sends is answered with what `answer` gives, a goodbye with a goodbye, and
-// `ask` is sent to this end as the far end's requests, once.
+// `ask` is sent to this end as the far end's requests, once. Given
+// `goes_away_when_asked`, it goes away instead of answering a request, and
+// hears nothing more.
 class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
  public:
   // A request succeeds, with a read's bytes, unless a test says otherwise.
@@ -61,12 +64,18 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
   std::vector<ProcessBridgeMessage> replies;
   // The requests this end has sent.
   std::vector<ProcessBridgeMessage> requests;
+  bool goes_away_when_asked = false;
 
   void Send(const ProcessBridgeMessage& message) override {
+    if (gone_) return;
     switch (message.kind) {
       case Kind::kRequest:
         requests.push_back(message);
-        coming_.push_back(answer(message));
+        if (goes_away_when_asked) {
+          gone_ = true;
+        } else {
+          coming_.push_back(answer(message));
+        }
         break;
       case Kind::kReply:
         replies.push_back(message);
@@ -86,8 +95,11 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
 
   std::optional<int> Descriptor() const override { return std::nullopt; }
 
+  bool FarEndHasGone() const override { return gone_; }
+
  private:
   std::vector<ProcessBridgeMessage> coming_;
+  bool gone_ = false;
 };
 
 // A bus driver whose script crosses to the stand-in far end through a
@@ -461,6 +473,22 @@ INSTANTIATE_TEST_SUITE_P(
             "OfTheWrongSize",
             [] { return std::vector<std::uint8_t>{0, 1, 0, 0x42}; }}),
     [](const auto& misshapen) { return std::string(misshapen.param.what); });
+
+// ⚠️ The far end is another process, and may end mid-run: a call waiting
+// for it does not wait for ever, and the run says which bridge it was.
+TEST(WhenTheFarEndGoesAwayWhileACallWaitsForItsReply,
+     TheCallFailsAndTheRunEndsWithAnErrorNamingTheBridge) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.goes_away_when_asked = true;
+  tlm::tlm_response_status status{};
+
+  const std::string error = ErrorEndingTheRun([&] {
+    scene.Run([&](BusDriver& bus) { status = ReadAcross(bus, 4).status; });
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
+  EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is
 // found then, not when a transaction comes to need it.

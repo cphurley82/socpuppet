@@ -1,13 +1,20 @@
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 #include <thread>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <systemc>
+#include <tlm>
 
 #include "socpuppet/core/little_endian.h"
 #include "tests/cpp/contracts/process_bridge_contract.h"
 #include "tests/cpp/support/bus_driver.h"
+#include "tests/cpp/support/error_ending_the_run.h"
 #include "tests/cpp/support/process_bridge_rigs.h"
 #include "tests/cpp/support/process_bridge_scene.h"
 #include "tests/cpp/support/processor_time.h"
@@ -82,6 +89,87 @@ TEST(OverALocalSocket, ACallWaitingForASlowFarSideSleepsRatherThanSpins) {
   // almost none.
   EXPECT_LT(ProcessorTimeOfThisProcess() - before,
             kTheFarSideIsSlowToAnswerFor / 2);
+}
+
+// Reads across to the next side until a read fails, as one will once the
+// far side has gone: until then, it may answer.
+tlm::tlm_response_status CrossUntilACrossingFails(BusDriver& side) {
+  std::array<std::uint8_t, 4> bytes{};
+  tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
+  while (status == tlm::TLM_OK_RESPONSE) {
+    status = side.Read(kNextSide + 0x20, bytes);
+  }
+  return status;
+}
+
+// ⚠️ A far side may end mid-run, its process gone and its socket closed:
+// a crossing to it fails rather than waiting for ever, and the run ends
+// with an error that names the bridge.
+TEST(OverALocalSocket,
+     ACrossingToAFarSideThatHasGoneFailsAndTheRunSaysWhichBridge) {
+  tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
+
+  const std::string error = ErrorEndingTheRun([&] {
+    RunTheScene<ProcessEach>(
+        {[&](BusDriver& a) { status = CrossUntilACrossingFails(a); },
+         [](BusDriver& /*b*/) { std::_Exit(0); }});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
+  EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
+
+// 🎓 A closed socket is always readable, so a side that only waited on it
+// would spin for ever: one with nothing to do whose far side has gone ends
+// its run with the same error.
+TEST(OverALocalSocket, AnIdleSideWhoseFarSideHasGoneEndsItsRunSayingWhich) {
+  const std::string error = ErrorEndingTheRun([] {
+    RunTheScene<ProcessEach>(
+        {kNoScript, [](BusDriver& /*b*/) { std::_Exit(0); }});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
+}
+
+// Has b say goodbye, its script done, then leave two steps of its kernel
+// on: its run says goodbye between one step and the next.
+void SayGoodbyeThenLeave(BusDriver& /*b*/) {
+  sc_core::sc_spawn([] {
+    sc_core::wait(1, sc_core::SC_NS);
+    sc_core::wait(1, sc_core::SC_NS);
+    std::_Exit(0);
+  });
+}
+
+// A far side's goodbye promises it will ask nothing more, not that it will
+// answer nothing more: one that leaves with a crossing to it still to come
+// has left mid-run too.
+TEST(OverALocalSocket,
+     AFarSideThatLeavesAfterItsGoodbyeWithACrossingToItToComeLeftMidRun) {
+  tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
+
+  const std::string error = ErrorEndingTheRun([&] {
+    RunTheScene<ProcessEach>(
+        {[&](BusDriver& a) { status = CrossUntilACrossingFails(a); },
+         SayGoodbyeThenLeave});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
+  EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
+
+// A side whose work waits on something only a far side could bring, once
+// that far side has gone, would wait for ever: its run ends saying which.
+TEST(OverALocalSocket, ASideLeftWaitingOnAFarSideThatHasGoneEndsSayingWhich) {
+  const std::string error = ErrorEndingTheRun([] {
+    RunTheScene<ProcessEach>({[](BusDriver& /*a*/) {
+                                const sc_core::sc_event never;
+                                sc_core::wait(never);
+                              },
+                              SayGoodbyeThenLeave});
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
 }
 
 }  // namespace

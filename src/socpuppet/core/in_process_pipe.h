@@ -37,6 +37,9 @@ class InProcessPipe final : public ProcessBridgePipe {
   // What comes is sent from this process.
   std::optional<int> Descriptor() const override { return std::nullopt; }
 
+  // Both ends are in this process, and go together.
+  bool FarEndHasGone() const override { return false; }
+
  private:
   // What has come to each end and not been taken.
   using Mailboxes = std::array<std::vector<ProcessBridgeMessage>, 2>;

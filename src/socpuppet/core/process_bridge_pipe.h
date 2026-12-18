@@ -30,6 +30,10 @@ class ProcessBridgePipe {
   // by a thread of its own, as a library's may be, would give one that
   // thread makes readable.
   virtual std::optional<int> Descriptor() const = 0;
+
+  // Whether the far end has closed its end, its process gone: nothing more
+  // will come from it, and nothing sent reaches it.
+  virtual bool FarEndHasGone() const = 0;
 };
 
 }  // namespace socpuppet

@@ -26,6 +26,7 @@
 #include "socpuppet/platform/port.h"
 #include "socpuppet/platform/registry.h"
 #include "tests/cpp/support/bus_driver.h"
+#include "tests/cpp/support/error_ending_the_run.h"
 #include "tests/cpp/support/test_components.h"
 
 // A scene for the process bridge: sides "a", "b", "c" and so on, each a bus

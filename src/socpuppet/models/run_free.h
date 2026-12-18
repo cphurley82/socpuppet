@@ -17,6 +17,9 @@ namespace socpuppet {
 // process whose own work is done may still be asked: the far ends' work goes
 // on, and may cross to it.
 //
+// ⚠️ Throws std::runtime_error, naming the bridge's end, if a far end goes
+// away before both ends have said goodbye.
+//
 // With nothing due, it waits for the pipes without spinning. 🎓 Before the
 // kernel's first run its processes are ready to start, which is something
 // due: a process that took that for idle would wait to be asked, and two
@@ -33,6 +36,7 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
       said_goodbye = true;
     }
     bridges.TakeWhatHasCome();
+    bridges.ThrowIfAFarEndWentAway();
     if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
     if (platform.HasActivity()) {
       platform.Step();

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <map>
 #include <optional>
 #include <span>
@@ -53,13 +54,18 @@ class ProcessBridges {
   // Tells every far end that this process will make no more requests.
   void SayGoodbye();
 
+  // ⚠️ Throws std::runtime_error, naming the bridge, if a far end has gone
+  // mid-run: a crossing to it has failed, or would.
+  void ThrowIfAFarEndWentAway() const;
+
   // Whether every far end has said goodbye: none will make another
   // request.
   bool EveryFarEndHasSaidGoodbye() const;
 
   // Waits, without spinning, until something may have come through a pipe
-  // that another process sends on. ⚠️ Throws if every far end is in this
-  // process, as nothing can come.
+  // that another process sends on, from a far end that has not gone. ⚠️
+  // Throws if every far end is in this process or has gone, as nothing can
+  // come.
   void WaitForWhatComes() const;
 
  private:
@@ -108,6 +114,17 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 
   // Whether the far end has said goodbye.
   bool FarEndHasSaidGoodbye() const { return far_end_said_goodbye_; }
+
+  // Whether the far end has gone, its process ended.
+  bool FarEndHasGone() const { return pipe_.FarEndHasGone(); }
+
+  // Whether it went mid-run: before it said goodbye, or with a crossing to
+  // it still to come. A far end's goodbye promises it will ask nothing
+  // more, not that it will answer nothing more.
+  bool FarEndWentAwayMidRun() const {
+    return pipe_.FarEndHasGone() &&
+           (!far_end_said_goodbye_ || a_crossing_found_it_gone_);
+  }
 
   // Takes what has come through the pipe: a reply is put by for the call
   // that waits for it, and a far end's request is answered by this end's
@@ -179,12 +196,20 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     const auto stop_spinning =
         std::chrono::steady_clock::now() + kSpinBeforeSleeping;
     auto reply = replies_.end();
-    while ((reply = replies_.find(id)) == replies_.end()) {
+    for (;;) {
       const bool something_came = bridges_.TakeWhatHasCome();
       // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
       // Send), which the pipe's descriptor no longer shows: only a round
       // that neither took nor answered anything may wait on it.
       const bool answered = bridges_.AnswerWhatWasAsked();
+      if ((reply = replies_.find(id)) != replies_.end()) break;
+      if (pipe_.FarEndHasGone()) {
+        // Nothing more will come: the run ends with the error, by name
+        // (ProcessBridges::ThrowIfAFarEndWentAway).
+        a_crossing_found_it_gone_ = true;
+        transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+        return;
+      }
       if (!something_came && !answered &&
           std::chrono::steady_clock::now() >= stop_spinning) {
         bridges_.WaitForWhatComes();
@@ -291,6 +316,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // Notified when a request comes.
   sc_core::sc_event asked_;
   bool far_end_said_goodbye_ = false;
+  bool a_crossing_found_it_gone_ = false;
 };
 
 inline bool ProcessBridges::TakeWhatHasCome() {
@@ -309,6 +335,17 @@ inline bool ProcessBridges::AnswerWhatWasAsked() {
   return answered;
 }
 
+inline void ProcessBridges::ThrowIfAFarEndWentAway() const {
+  for (const ProcessBridgeEnd* end : ends_) {
+    if (!end->FarEndWentAwayMidRun()) continue;
+    throw std::runtime_error(std::format(
+        "The far end of the process bridge `{}` went away mid-run, before it "
+        "said goodbye: its process ended, or closed its end of the pipe. "
+        "What that process wrote last says why.",
+        end->name()));
+  }
+}
+
 inline void ProcessBridges::SayGoodbye() {
   for (ProcessBridgeEnd* end : ends_) end->SayGoodbye();
 }
@@ -316,11 +353,21 @@ inline void ProcessBridges::SayGoodbye() {
 inline void ProcessBridges::WaitForWhatComes() const {
   std::vector<pollfd> pipes;
   for (const ProcessBridgeEnd* end : ends_) {
+    // A closed socket is always readable: waiting on it would spin.
+    if (end->FarEndHasGone()) continue;
     if (const std::optional<int> descriptor = end->Descriptor()) {
       pipes.push_back({.fd = *descriptor, .events = POLLIN, .revents = 0});
     }
   }
   if (pipes.empty()) {
+    for (const ProcessBridgeEnd* end : ends_) {
+      if (!end->FarEndHasGone()) continue;
+      throw std::runtime_error(std::format(
+          "This process waits for its process bridges' far ends, and the far "
+          "end of `{}` has gone, so nothing will come: it would wait for "
+          "ever. What it waits for needs that far end.",
+          end->name()));
+    }
     throw std::logic_error(
         "A process waits for its process bridges' far ends, and every one "
         "is in this process, so nothing will come: a call waiting for its "
