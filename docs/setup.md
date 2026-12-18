@@ -1,6 +1,6 @@
 # Setting up a machine for development
 
-This page takes a fresh machine to one that builds socpuppet, passes every test, builds the firmware the tests boot, and (if you want them) has the optional extras built and ready: QBox, which puts QEMU's faster CPU in the simulation (step 5), pciem, a Linux kernel module that puts the simulated SSD on this machine's own PCIe bus (step 6), and SIL Kit, a second pipe for the process bridge between simulations (step 7). It was last walked through from a bare Ubuntu 26.04 install, and every timing below comes from that run, on a 24-core Intel machine (a Core Ultra 9 285K).
+This page takes a fresh machine to one that builds socpuppet, passes every test, builds the firmware the tests boot, and (if you want them) has the optional extras built and ready: QBox, which puts QEMU's faster CPU in the simulation (step 5), pciem, a Linux kernel module that puts the simulated SSD on this machine's own PCIe bus (step 6), SIL Kit, a second pipe for the process bridge between simulations (step 7), and libvfio-user, which serves the simulated accelerator cards to a QEMU guest of this machine's own (step 8). It was last walked through from a bare Ubuntu 26.04 install, and every timing below comes from that run, on a 24-core Intel machine (a Core Ultra 9 285K).
 
 🧦 Once it is done, [Building and testing](development.md) is the everyday page.
 
@@ -21,6 +21,8 @@ This page takes a fresh machine to one that builds socpuppet, passes every test,
                        this machine's Linux as the SSD's host
   tools/build_silkit.py ▶ SIL Kit, if you want the process bridge   (build/silkit)
                        over it
+  tools/build_vfio_user.py ▶ libvfio-user, if you want a QEMU       (build/vfio-user)
+                       guest as the cards' host
   Docker Desktop  ──▶  the devcontainer's image: the firmware      (Docker's own disk)
                        on an Intel Mac, and QBox for Linux, if wanted
 ```
@@ -58,6 +60,12 @@ sudo apt-get install -y \
   libjpeg-turbo8-dev libpixman-1-dev libsdl2-dev libslirp-dev \
   libvirglrenderer-dev libzip-dev lld llvm meson ninja-build \
   ocl-icd-opencl-dev pkg-config python3-dev python3-pip python3-venv
+```
+
+For a QEMU guest as the accelerator cards' host (step 8), add libvfio-user's build packages and the QEMU of this machine's own architecture (`qemu-system-arm` on an Arm machine):
+
+```sh
+sudo apt-get install -y libjson-c-dev meson ninja-build pkg-config qemu-system-x86
 ```
 
 ### macOS
@@ -245,7 +253,24 @@ SOCPUPPET_REQUIRE_FIRMWARE=1 uv run ctest --preset silkit
 
 ⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox: build `silkit` again after building `dev`, before the tests that need it.
 
-## 8. Before your first push
+## 8. vfio-user (optional)
+
+🐧 [libvfio-user](https://github.com/nutanix/libvfio-user) lets a program be a PCI device for a QEMU virtual machine, which reaches it over a UNIX socket by the vfio-user protocol. With it, a QEMU guest of this machine's own architecture is the host of the puppet's accelerator cards: Linux in the guest finds each card on its PCI bus, while the cards run in the simulation. It needs no root and no kernel module, where pciem needs both, and QEMU 10.1 or later, whose `vfio-user-pci` is the client. Linux's alone: the library is built on Linux's VFIO headers and eventfds.
+
+libvfio-user is BSD-3-Clause. It is built from source, as a static library, with the system's json-c (`libjson-c-dev`, step 1):
+
+```sh
+uv run tools/build_vfio_user.py       # libvfio-user at its pin, into build/vfio-user/install
+uv run cmake --preset vfio-user       # socpuppet with libvfio-user, in build/vfio-user-dev
+uv run cmake --build --preset vfio-user
+uv run python tools/doctor.py vfio-user
+```
+
+✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
+
+⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox and pciem: build `vfio-user` again after building `dev`, before the tests that need it.
+
+## 9. Before your first push
 
 CI runs two checks that `ctest` does not, on Linux on every push and on a Mac every night. Run them once now to be sure the toolchain is complete:
 

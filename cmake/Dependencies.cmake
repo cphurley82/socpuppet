@@ -103,6 +103,38 @@ else()
   set(SOCPUPPET_HAS_SILKIT FALSE)
 endif()
 
+# --- libvfio-user, for a QEMU guest as the host -------------------------------
+# 🐧 libvfio-user lets a program be a PCI device for a QEMU guest, over a
+# UNIX socket by the vfio-user protocol. It is BSD-3-Clause and Linux's
+# alone, and tools/build_vfio_user.py builds it as a static library from
+# source, at its pin. It parses the protocol's first message with json-c,
+# the system's, found by pkg-config. Only the vfio_user_host's device
+# (src/socpuppet/core/vfio_user_device.cpp) is built against it.
+set(SOCPUPPET_VFIO_USER_DIR "" CACHE PATH
+  "An install of libvfio-user made by tools/build_vfio_user.py, to build the vfio_user_host with")
+if(SOCPUPPET_VFIO_USER_DIR)
+  if(NOT EXISTS ${SOCPUPPET_VFIO_USER_DIR}/include/vfio-user/libvfio-user.h
+     OR NOT EXISTS ${SOCPUPPET_VFIO_USER_DIR}/lib/libvfio-user.a)
+    message(FATAL_ERROR "SOCPUPPET_VFIO_USER_DIR is "
+      "\"${SOCPUPPET_VFIO_USER_DIR}\", and there is no libvfio-user installed "
+      "there. Build it with tools/build_vfio_user.py, which installs it in "
+      "build/vfio-user/install.")
+  endif()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SOCPUPPET_JSON_C REQUIRED IMPORTED_TARGET json-c)
+  find_package(Threads REQUIRED)
+  add_library(socpuppet_libvfio_user STATIC IMPORTED)
+  set_target_properties(socpuppet_libvfio_user PROPERTIES
+    IMPORTED_LOCATION ${SOCPUPPET_VFIO_USER_DIR}/lib/libvfio-user.a
+    INTERFACE_INCLUDE_DIRECTORIES ${SOCPUPPET_VFIO_USER_DIR}/include/vfio-user
+    INTERFACE_LINK_LIBRARIES
+      "PkgConfig::SOCPUPPET_JSON_C;Threads::Threads;${CMAKE_DL_LIBS}")
+  set(SOCPUPPET_HAS_VFIO_USER TRUE)
+  message(STATUS "socpuppet: libvfio-user from ${SOCPUPPET_VFIO_USER_DIR}")
+else()
+  set(SOCPUPPET_HAS_VFIO_USER FALSE)
+endif()
+
 if(SOCPUPPET_BUILD_TESTS)
   set(INSTALL_GTEST OFF)
   FetchContent_Declare(googletest

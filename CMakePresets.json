@@ -89,6 +89,15 @@
       "cacheVariables": {
         "SOCPUPPET_SILKIT_DIR": "${sourceDir}/build/silkit/install"
       }
+    },
+    {
+      "name": "vfio-user",
+      "displayName": "Development build with a QEMU guest as the host, from tools/build_vfio_user.py",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build/vfio-user-dev",
+      "cacheVariables": {
+        "SOCPUPPET_VFIO_USER_DIR": "${sourceDir}/build/vfio-user/install"
+      }
     }
   ],
   "buildPresets": [
@@ -104,7 +113,8 @@
     { "name": "linux", "configurePreset": "linux" },
     { "name": "qbox", "configurePreset": "qbox" },
     { "name": "pciem", "configurePreset": "pciem" },
-    { "name": "silkit", "configurePreset": "silkit" }
+    { "name": "silkit", "configurePreset": "silkit" },
+    { "name": "vfio-user", "configurePreset": "vfio-user" }
   ],
   "testPresets": [
     {
@@ -169,6 +179,13 @@
     {
       "name": "silkit",
       "configurePreset": "silkit",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "qbox" } },
+      "execution": { "jobs": 8 }
+    },
+    {
+      "name": "vfio-user",
+      "configurePreset": "vfio-user",
       "output": { "outputOnFailure": true },
       "filter": { "exclude": { "label": "qbox" } },
       "execution": { "jobs": 8 }

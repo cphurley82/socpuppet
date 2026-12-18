@@ -89,6 +89,10 @@ TREES = (
     Tree("build/pciem", "tools/build_pciem.py", "minutes", Level.TREES),
     Tree("build/silkit-dev", PRESETS, "minutes", Level.TREES),
     Tree("build/silkit", "tools/build_silkit.py", "minutes", Level.TREES),
+    Tree("build/vfio-user-dev", PRESETS, "minutes", Level.TREES),
+    Tree(
+        "build/vfio-user", "tools/build_vfio_user.py", "a minute", Level.TREES
+    ),
     Tree("build/twister", "firmware/twister.py", "minutes", Level.TREES),
     Tree("build/container", DEVCONTAINER, "tens of minutes", Level.TREES),
     Tree("build/linux-venv", DEVCONTAINER, "minutes", Level.TREES),

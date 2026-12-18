@@ -108,10 +108,9 @@ def program(name: str, apt: str, mac: Fix) -> Need:
     return Need(name, installed(name), {"Linux": Fix(apt, APT), "Darwin": mac})
 
 
-def library(name: str, apt: str, brew: str) -> Need:
-    """A library pkg-config finds: its Ubuntu package and Homebrew formula.
+def pkg_config_lacks(name: str) -> Callable[[], str | None]:
+    """What is wrong with pkg-config's finding a library, if anything.
 
-    For a library to build against, whose headers pkg-config knows.
     Without pkg-config there is no asking, and pkg-config is a need of its
     own.
     """
@@ -122,8 +121,20 @@ def library(name: str, apt: str, brew: str) -> Need:
         found = subprocess.run(["pkg-config", "--exists", name]).returncode == 0
         return None if found else f"pkg-config cannot find {name}"
 
+    return problem
+
+
+def library(name: str, apt: str, brew: str) -> Need:
+    """A library pkg-config finds: its Ubuntu package and Homebrew formula.
+
+    For a library to build against, whose headers pkg-config knows.
+    Without pkg-config there is no asking, and pkg-config is a need of its
+    own.
+    """
     return Need(
-        name, problem, {"Linux": Fix(apt, APT), "Darwin": Fix(brew, BREW)}
+        name,
+        pkg_config_lacks(name),
+        {"Linux": Fix(apt, APT), "Darwin": Fix(brew, BREW)},
     )
 
 
@@ -267,6 +278,7 @@ BUILD_QBOX = load("tools/build_qbox.py")
 BUILD_SILKIT = load("tools/build_silkit.py")
 FIRMWARE_BUILD = load("firmware/build.py")
 PCIEM_GUEST = load("tools/pciem_guest.py")
+BUILD_VFIO_USER = load("tools/build_vfio_user.py")
 
 
 def needs_of(part: str, host: str) -> tuple[Need, ...]:
@@ -489,6 +501,41 @@ GUEST = (
 )
 
 
+# The QEMU of this machine's own architecture, and its Ubuntu package: what
+# runs a guest of its own that a vfio-user host's cards are served to.
+QEMU_SYSTEMS = {
+    "x86_64": ("qemu-system-x86_64", "qemu-system-x86"),
+    "aarch64": ("qemu-system-aarch64", "qemu-system-arm"),
+}
+QEMU_SYSTEM = QEMU_SYSTEMS.get(platform.machine(), QEMU_SYSTEMS["x86_64"])
+
+
+# 🐧 What a QEMU guest of this machine's own, as the host of the puppet's
+# cards, needs: libvfio-user's build (tools/build_vfio_user.py), which
+# serves each card to QEMU over a socket, and QEMU itself. Linux's alone,
+# so each need is Linux's, as the real host's are.
+VFIO_USER = (
+    Need(
+        "Linux",
+        not_linux("libvfio-user is Linux's"),
+        Fix("nothing here: libvfio-user is a Linux machine's"),
+    ),
+    *(
+        Need(name, on_linux(installed(name)), Fix(apt, APT))
+        for name, apt in BUILD_VFIO_USER.PROGRAMS
+    ),
+    *(
+        Need(name, on_linux(pkg_config_lacks(name)), Fix(apt, APT))
+        for name, apt in BUILD_VFIO_USER.LIBRARIES
+    ),
+    Need(
+        QEMU_SYSTEM[0],
+        on_linux(installed(QEMU_SYSTEM[0])),
+        Fix(QEMU_SYSTEM[1], APT),
+    ),
+)
+
+
 #: Where socpuppet.slirp.places() looks for libslirp after where this
 #: machine says it is: Homebrew's is not where an Apple silicon Mac looks
 #: for libraries. A copy, since the doctor cannot import the package before
@@ -585,6 +632,14 @@ AREAS = (
     # Where pciem cannot be loaded, as on CI's runners, the same tests run
     # in a guest of the machine's own, which few need.
     Area("guest", "a QEMU guest, for a real host on CI", GUEST, optional=True),
+    # 🐧 A QEMU guest of this machine's own as the host of the puppet's
+    # accelerator cards, each served to it by libvfio-user, which few need.
+    Area(
+        "vfio-user",
+        "a QEMU guest as the cards' host, through vfio-user",
+        VFIO_USER,
+        optional=True,
+    ),
     # 🐧 libslirp plugs the puppet's network card into this machine's
     # network (socpuppet.slirp), and ssh and scp reach Linux over it.
     # Without them Linux boots with its card unplugged.

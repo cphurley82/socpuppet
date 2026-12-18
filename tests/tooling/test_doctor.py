@@ -64,6 +64,8 @@ PROGRAMS = (
     "sudo",
     *(name for name, _ in DOCTOR_MODULE.PCIEM_GUEST.PROGRAMS),
     *("ssh", "scp"),
+    *(name for name, _ in DOCTOR_MODULE.BUILD_VFIO_USER.PROGRAMS),
+    DOCTOR_MODULE.QEMU_SYSTEM[0],
 )
 
 # The package of python.org's CPython that cibuildwheel looks for on a Mac,
@@ -541,6 +543,53 @@ def test_a_missing_qbox_package_warns_without_failing_and_names_them_all(
         if line.strip().startswith(installer)
     )
     assert set(install.removeprefix(installer).split()) == wanted
+
+
+VFIO_USER = "a QEMU guest as the cards' host, through vfio-user"
+
+
+def test_without_json_c_the_vfio_user_area_warns_without_failing_and_names_its_package(
+    doctor,
+):
+    result = doctor("vfio-user", FAIL_ON="json-c")
+
+    assert result.returncode == 0, result.stdout
+    assert problems(result.stdout)[VFIO_USER] == "pkg-config cannot find json-c"
+    assert f"{APT} libjson-c-dev" in result.stdout
+
+
+def test_without_meson_the_vfio_user_area_names_its_package(doctor):
+    doctor.without("meson")
+
+    result = doctor("vfio-user")
+
+    assert problems(result.stdout)[VFIO_USER] == "meson is not installed"
+    assert f"{APT} meson" in result.stdout
+
+
+def test_without_qemu_for_this_machine_the_vfio_user_area_names_its_package(
+    doctor,
+):
+    program, package = DOCTOR_MODULE.QEMU_SYSTEM
+    doctor.without(program)
+
+    result = doctor("vfio-user")
+
+    assert problems(result.stdout)[VFIO_USER] == f"{program} is not installed"
+    assert f"{APT} {package}" in result.stdout
+
+
+def test_on_a_machine_that_is_not_linux_the_vfio_user_area_says_so_and_nothing_else(
+    doctor,
+):
+    doctor.is_not_linux()
+
+    result = doctor("vfio-user")
+
+    assert result.returncode == 0, result.stdout
+    assert problems(result.stdout)[VFIO_USER] == (
+        "this machine is not Linux, and libvfio-user is Linux's"
+    )
 
 
 CABLE = "a cable to this machine's network, and ssh to Linux"

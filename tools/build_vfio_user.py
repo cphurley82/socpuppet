@@ -42,10 +42,9 @@ PROGRAMS = (
     ("ninja", "ninja-build"),
     ("pkg-config", "pkg-config"),
 )
-# The libraries it is built against, which pkg-config finds: each, its
-# Ubuntu package, and its Homebrew formula (for the doctor's list; the
-# library is Linux's alone).
-LIBRARIES = (("json-c", "libjson-c-dev", "json-c"),)
+# The libraries it is built against, which pkg-config finds: each, and the
+# Ubuntu package it comes in.
+LIBRARIES = (("json-c", "libjson-c-dev"),)
 
 
 def main() -> int:
@@ -141,7 +140,7 @@ def check_the_machine() -> None:
         raise Failed.without("libvfio-user cannot be built", missing)
     if missing := [
         (name, apt)
-        for name, apt, _ in LIBRARIES
+        for name, apt in LIBRARIES
         if subprocess.run(["pkg-config", "--exists", name]).returncode != 0
     ]:
         raise Failed.without("libvfio-user cannot be built", missing)
