@@ -55,6 +55,11 @@ _HEADER_AT = 0x080
 _IDENTITY_AT = 0x0C0
 #: The most programs the card holds at once.
 _MOST_PROGRAMS = 16
+#: What the firmware says it is, in the card's identity.
+NAME = "socpuppet script"
+VERSION = 1
+# As the Zephyr firmware's BUILD_ASSERT: the name fits where it goes.
+assert len(NAME) <= accelerator_identity.FIRMWARE_NAME_SIZE
 #: The most operands a step has, as many as a descriptor has room for.
 _MOST_OPERANDS = tensor_descriptor.OPERAND_ADDRESS_SIZE // WORD.size
 #: How many times the firmware asks a device whether it is done before it
@@ -93,8 +98,9 @@ class AcceleratorFirmware:
     """🎭 Stand-in for the accelerator card's firmware.
 
     `frontend`, `dma` and `engine` are where the three devices' register
-    blocks are on the card's bus, and `memory` and `memory_size` the
-    card's own memory. `script` is the generator function to hand to a
+    blocks are on the card's bus, and `memory` where the card's own memory
+    starts: how big it is, the firmware reads from the frontend's straps
+    as it starts. `script` is the generator function to hand to a
     `ScriptedBusMaster`.
     """
 
@@ -105,13 +111,13 @@ class AcceleratorFirmware:
         dma: int,
         engine: int,
         memory: int,
-        memory_size: int,
     ) -> None:
         self._frontend = frontend
         self._dma = dma
         self._engine = engine
         self._own = memory
-        self._arena = Arena(memory + _OWN, memory_size - _OWN)
+        # No room until the script has read how much memory the card has.
+        self._arena = Arena(memory + _OWN, 0)
         self._programs: dict[int, _Program] = {}
         self._last_handle = 0
         self._requests = _Ring()
@@ -119,6 +125,10 @@ class AcceleratorFirmware:
 
     def script(self) -> Steps[None]:
         """What the firmware does, for ever: hand it to a ScriptedBusMaster."""
+        memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
+        # A card too small for the firmware's own area has no room for
+        # programs, as the Zephyr firmware says too.
+        self._arena = Arena(self._own + _OWN, max(memory_size - _OWN, 0))
         yield write32(
             self._frontend + accelerator_frontend.INTERRUPT_ENABLE,
             accelerator_frontend.INTERRUPT_ENABLE_ENABLED
@@ -228,6 +238,12 @@ class AcceleratorFirmware:
             memory_free=self._arena.free,
             programs=len(self._programs),
             most_programs=_MOST_PROGRAMS,
+            serial_number=(
+                yield from self._get(accelerator_frontend.SERIAL_NUMBER)
+            ),
+            interface_version=accelerator_identity.INTERFACE_VERSION_FIRST,
+            firmware_name=NAME,
+            firmware_version=VERSION,
         )
         yield write(at, identity.to_bytes())
         if not (

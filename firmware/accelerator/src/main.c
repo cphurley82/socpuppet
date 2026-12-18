@@ -134,6 +134,7 @@ static void the_host_rang_the_doorbell(void)
 
 int main(void)
 {
+	programs_start(accelerator_frontend_memory_size(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
 
 	for (;;) {

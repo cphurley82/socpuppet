@@ -125,6 +125,17 @@ class TestAHostWithFourCards:
             CARDS
         )
 
+    def test_each_says_a_serial_number_no_other_has_its_device_number(
+        self, four_cards_run
+    ):
+        def steps(cards):
+            serials = []
+            for card in cards:
+                serials.append((yield from card.identify()).serial_number)
+            return serials
+
+        assert four_cards_run(steps) == [0, 1, 2, 3]
+
     def test_each_runs_a_program_of_its_own_and_gets_numpys_answer(
         self, four_cards_run
     ):

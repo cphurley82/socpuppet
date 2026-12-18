@@ -20,3 +20,20 @@ PROGRAMS = 0x08
 
 #: The most programs it can hold at once.
 MOST_PROGRAMS = 0x0C
+
+#: Which card it is: no other card on the host says the same number.
+SERIAL_NUMBER = 0x10
+
+#: Which version of the host interface it speaks: of its requests, responses,
+#: identity and program image.
+INTERFACE_VERSION = 0x14
+#: The requests, responses, identity and program image these maps lay out.
+INTERFACE_VERSION_FIRST = 1
+
+#: Which version of its firmware it runs, as the firmware numbers them.
+FIRMWARE_VERSION = 0x18
+
+#: Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros
+#: after it if it is shorter.
+FIRMWARE_NAME = 0x20
+FIRMWARE_NAME_SIZE = 0x10

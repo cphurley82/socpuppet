@@ -13,6 +13,10 @@
 
 `include "properties.rdl"
 
+enum accelerator_identity_interface_e {
+    FIRST = 1 { desc = "The requests, responses, identity and program image these maps lay out."; };
+};
+
 addrmap accelerator_identity {
     name = "Accelerator identity";
     desc = "What the card has. The words it does not use are zero.";
@@ -38,4 +42,24 @@ addrmap accelerator_identity {
         desc = "The most programs it can hold at once.";
         field { sw = rw; } VALUE[31:0] = 0;
     } MOST_PROGRAMS @ 0x0C;
+
+    reg {
+        desc = "Which card it is: no other card on the host says the same number.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } SERIAL_NUMBER @ 0x10;
+
+    reg {
+        desc = "Which version of the host interface it speaks: of its requests, responses, identity and program image.";
+        field { sw = rw; encode = accelerator_identity_interface_e; } VALUE[31:0] = 0;
+    } INTERFACE_VERSION @ 0x14;
+
+    reg {
+        desc = "Which version of its firmware it runs, as the firmware numbers them.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } FIRMWARE_VERSION @ 0x18;
+
+    reg {
+        desc = "Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros after it if it is shorter.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } FIRMWARE_NAME[4] @ 0x20 += 0x4;
 };

@@ -187,6 +187,12 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
     case ACCELERATOR_FRONTEND_RESPONSE_TAIL:
       value = responses_.tail;
       break;
+    case ACCELERATOR_FRONTEND_SERIAL_NUMBER:
+      value = straps_.serial_number;
+      break;
+    case ACCELERATOR_FRONTEND_MEMORY_SIZE:
+      value = straps_.memory_size;
+      break;
     default:
       return false;
   }

@@ -143,6 +143,10 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `0x04` | `MEMORY_FREE` | read, write | How many of those bytes no program has. |
 | `0x08` | `PROGRAMS` | read, write | How many programs the card holds. |
 | `0x0C` | `MOST_PROGRAMS` | read, write | The most programs it can hold at once. |
+| `0x10` | `SERIAL_NUMBER` | read, write | Which card it is: no other card on the host says the same number. |
+| `0x14` | `INTERFACE_VERSION` | read, write | Which version of the host interface it speaks: of its requests, responses, identity and program image. 1 `FIRST`: The requests, responses, identity and program image these maps lay out. |
+| `0x18` | `FIRMWARE_VERSION` | read, write | Which version of its firmware it runs, as the firmware numbers them. |
+| `0x20` | `FIRMWARE_NAME[4]` | read, write | Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros after it if it is shorter. |
 
 <!-- regs:accelerator_identity end -->
 

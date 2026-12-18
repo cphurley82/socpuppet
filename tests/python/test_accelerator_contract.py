@@ -36,6 +36,7 @@ from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
 from socpuppet.boards import scripted_host
 from socpuppet.boards.accelerator import (
+    MEMORY_SIZE,
     accelerator,
     bring_up_the_card,
     scripted_firmware,
@@ -60,11 +61,12 @@ def a_card_runs(request, firmware):
     Every test that asks for this runs twice: with 🎭 the stand-in for the
     card's firmware, and with the Zephyr application. With `trace`,
     everything the card sends up to the host is recorded. Returns what
-    the steps return, and the platform.
+    the steps return, and the platform. Its `firmware_name` is what that
+    firmware says it is.
     """
     image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
 
-    def run(steps, *, trace=False):
+    def run(steps, *, trace=False, memory_size=MEMORY_SIZE):
         returned = []
 
         def host():
@@ -75,6 +77,7 @@ def a_card_runs(request, firmware):
             host=host,
             firmware=None if image else scripted_firmware().script,
             trace=trace,
+            memory_size=memory_size,
         )
         board.platform.build()
         if image:
@@ -87,6 +90,7 @@ def a_card_runs(request, firmware):
         (value,) = returned
         return value, board.platform
 
+    run.firmware_name = FIRMWARE_NAMES[request.param]
     return run
 
 
@@ -102,6 +106,11 @@ def what_the_host_gets(a_card_runs):
     return run
 
 
+#: What each firmware says it is, by the fixture's name for it.
+FIRMWARE_NAMES = {
+    "a script for firmware": "socpuppet script",
+    "Zephyr for firmware": "socpuppet zephyr",
+}
 #: A handle on a fresh card, which has given none out.
 A_HANDLE_NEVER_GIVEN = 7
 #: An operation the engine's standard table has not.
@@ -122,6 +131,34 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
 
         assert identity.memory_free == identity.memory_size > 0
         assert identity.programs == 0
+
+    def test_it_says_which_interface_it_speaks_and_which_firmware_it_runs(
+        self, a_card_runs
+    ):
+        identity, _ = a_card_runs(lambda card: card.identify())
+
+        assert identity.interface_version == (
+            accelerator_identity.INTERFACE_VERSION_FIRST
+        )
+        assert identity.firmware_name == a_card_runs.firmware_name
+        assert identity.firmware_version > 0
+
+    def test_a_card_made_with_more_memory_has_more_for_programs(
+        self, a_card_runs
+    ):
+        bigger, _ = a_card_runs(
+            lambda card: card.identify(), memory_size=4 * MEMORY_SIZE
+        )
+
+        # More than a card of the usual size has at all: the firmware keeps
+        # a little for itself.
+        assert MEMORY_SIZE < bigger.memory_size <= 4 * MEMORY_SIZE
+
+    def test_its_serial_number_is_its_device_number(self, what_the_host_gets):
+        identity = what_the_host_gets(lambda card: card.identify())
+
+        # 🎭 The board's one card is device 0, beneath the first port.
+        assert identity.serial_number == 0
 
     def test_a_buffer_too_small_for_the_answer_is_refused(
         self, what_the_host_gets

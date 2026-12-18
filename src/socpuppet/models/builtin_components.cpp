@@ -348,8 +348,15 @@ Registry BuiltinComponents() {
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
-  registry.Add("accelerator_frontend", [](const char* name, Parameters&) {
-    auto module = std::make_unique<AcceleratorFrontend>(name);
+  registry.Add("accelerator_frontend", [](const char* name,
+                                          Parameters& parameters) {
+    auto module = std::make_unique<AcceleratorFrontend>(
+        name, AcceleratorFrontendLogic::Straps{
+                  .serial_number = static_cast<std::uint32_t>(
+                      parameters.Optional("serial_number", 0, kFitsIn32Bits)),
+                  .memory_size = static_cast<std::uint32_t>(
+                      parameters.Optional("memory_size", 0, kFitsIn32Bits)),
+              });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),
         TargetPort("cpu", module->cpu),

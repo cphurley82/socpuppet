@@ -101,6 +101,16 @@ void accelerator_frontend_get_rings(const struct device *dev, struct accelerator
 	responses->slots = get(dev, ACCELERATOR_FRONTEND_RESPONSE_SLOTS);
 }
 
+uint32_t accelerator_frontend_serial_number(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_SERIAL_NUMBER);
+}
+
+uint32_t accelerator_frontend_memory_size(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_MEMORY_SIZE);
+}
+
 void accelerator_frontend_say_ready(const struct device *dev)
 {
 	set(dev, ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);

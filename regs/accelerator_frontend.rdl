@@ -9,7 +9,7 @@
 
 addrmap accelerator_frontend {
     name = "Accelerator frontend";
-    desc = "The CPU's side of the card's frontend: what the host has done, where its rings are, and the heads and tails the firmware moves.";
+    desc = "The CPU's side of the card's frontend: what the host has done, where its rings are, the heads and tails the firmware moves, and the straps that say which card this is.";
     // Thirteen registers, and room for three more.
     block_size = 0x40;
     default regwidth = 32;
@@ -99,4 +99,14 @@ addrmap accelerator_frontend {
         desc = "The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty.";
         field { sw = rw; } VALUE[31:0] = 0;
     } RESPONSE_TAIL @ 0x30;
+
+    reg {
+        desc = "The card's serial number, which no other card on the host shares. The host reads it in the card's identity.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } SERIAL_NUMBER @ 0x34;
+
+    reg {
+        desc = "How many bytes of memory the card has, from where its devicetree says its memory starts.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } MEMORY_SIZE @ 0x38;
 };

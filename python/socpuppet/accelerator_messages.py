@@ -134,7 +134,7 @@ class Response(NamedTuple):
 
 
 class Identity(NamedTuple):
-    """What the card says it has (regs/accelerator_identity.rdl)."""
+    """What the card says it is and has (regs/accelerator_identity.rdl)."""
 
     #: How many bytes of memory it has for programs, and how many are free.
     memory_size: int
@@ -142,25 +142,54 @@ class Identity(NamedTuple):
     #: How many programs it holds, and the most it can.
     programs: int
     most_programs: int
+    #: Which card it is: no other card on the host says the same.
+    serial_number: int
+    #: Which version of the host interface it speaks.
+    interface_version: int
+    #: Which firmware it runs, in 16 ASCII characters or fewer, and which
+    #: version of it.
+    firmware_name: str
+    firmware_version: int
 
     def to_bytes(self) -> bytes:
         """The identity as the card writes it in the host's buffer."""
-        return words(
-            accelerator_identity.SIZE,
-            {
-                accelerator_identity.MEMORY_SIZE: self.memory_size,
-                accelerator_identity.MEMORY_FREE: self.memory_free,
-                accelerator_identity.PROGRAMS: self.programs,
-                accelerator_identity.MOST_PROGRAMS: self.most_programs,
-            },
+        identity = bytearray(
+            words(
+                accelerator_identity.SIZE,
+                {
+                    accelerator_identity.MEMORY_SIZE: self.memory_size,
+                    accelerator_identity.MEMORY_FREE: self.memory_free,
+                    accelerator_identity.PROGRAMS: self.programs,
+                    accelerator_identity.MOST_PROGRAMS: self.most_programs,
+                    accelerator_identity.SERIAL_NUMBER: self.serial_number,
+                    accelerator_identity.INTERFACE_VERSION: (
+                        self.interface_version
+                    ),
+                    accelerator_identity.FIRMWARE_VERSION: (
+                        self.firmware_version
+                    ),
+                },
+            )
         )
+        name = self.firmware_name.encode("ascii")
+        at = accelerator_identity.FIRMWARE_NAME
+        identity[at : at + len(name)] = name
+        return bytes(identity)
 
     @classmethod
     def from_bytes(cls, data: bytes) -> Identity:
         """The identity from the bytes the card wrote."""
+        at = accelerator_identity.FIRMWARE_NAME
+        name = data[at : at + accelerator_identity.FIRMWARE_NAME_SIZE]
         return cls(
             memory_size=word(data, accelerator_identity.MEMORY_SIZE),
             memory_free=word(data, accelerator_identity.MEMORY_FREE),
             programs=word(data, accelerator_identity.PROGRAMS),
             most_programs=word(data, accelerator_identity.MOST_PROGRAMS),
+            serial_number=word(data, accelerator_identity.SERIAL_NUMBER),
+            interface_version=word(
+                data, accelerator_identity.INTERFACE_VERSION
+            ),
+            firmware_name=name.rstrip(b"\0").decode("ascii"),
+            firmware_version=word(data, accelerator_identity.FIRMWARE_VERSION),
         )

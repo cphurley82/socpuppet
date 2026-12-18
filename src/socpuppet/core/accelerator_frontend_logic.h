@@ -26,8 +26,23 @@ namespace socpuppet {
 // expects of Qualcomm's cards. The host's write of the head is the
 // acknowledgement, so a host reads the tail again after writing it: a
 // response written while the head lagged behind raises nothing.
+//
+// It also holds the card's straps: what the board says of this card, for
+// its firmware to read. 🎓 A real card's firmware learns them from fuses
+// and pins set when the card is made.
 class AcceleratorFrontendLogic : private InterruptRequests {
  public:
+  // What the board says of the card.
+  struct Straps {
+    // No other card on the host has it.
+    std::uint32_t serial_number = 0;
+    // How many bytes of memory the card has.
+    std::uint32_t memory_size = 0;
+  };
+
+  AcceleratorFrontendLogic() = default;
+  explicit AcceleratorFrontendLogic(Straps straps) : straps_(straps) {}
+
   // Reads and writes of the host's register block. Each returns false, and
   // touches nothing, if the access is refused.
   bool ReadHostRegister(std::uint64_t offset,
@@ -66,6 +81,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // says of the rings is said of these ones.
   bool HeldForTheHost() const;
 
+  // What the board says of the card, set when it is made.
+  Straps straps_;
   // Whether the host has the card enabled.
   bool enabled_ = false;
   // Whether the firmware has said it takes requests.

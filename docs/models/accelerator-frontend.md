@@ -94,6 +94,8 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x28` | `RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
 | `0x2C` | `RESPONSE_HEAD` | read | The host's: the slot of the next response it will read. |
 | `0x30` | `RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty. |
+| `0x34` | `SERIAL_NUMBER` | read | The card's serial number, which no other card on the host shares. The host reads it in the card's identity. |
+| `0x38` | `MEMORY_SIZE` | read | How many bytes of memory the card has, from where its devicetree says its memory starts. |
 
 <!-- regs:accelerator_frontend end -->
 

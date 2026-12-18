@@ -23,13 +23,14 @@ extern const struct device *const card_engine;
 
 /*
  * The card's memory, for its programs, their weights and their tensors.
- * The firmware keeps the first part of it for itself, for what passes
- * through on its way between the host and the card: a request, a response,
- * a program's header and the card's identity, in that order. The programs
- * have the rest.
+ * It starts where the devicetree says, and is as big as the frontend's
+ * straps say: one image runs on a card of any size. The firmware keeps
+ * the first part of it for itself, for what passes through on its way
+ * between the host and the card: a request, a response, a program's
+ * header and the card's identity, in that order. The programs have the
+ * rest.
  */
 #define CARD_MEMORY_BASE ((uintptr_t)DT_REG_ADDR(DT_NODELABEL(card_memory)))
-#define CARD_MEMORY_SIZE ((uint32_t)DT_REG_SIZE(DT_NODELABEL(card_memory)))
 #define CARD_OWN         0x1000U
 #define CARD_REQUEST_AT  (CARD_MEMORY_BASE + 0x000U)
 #define CARD_RESPONSE_AT (CARD_MEMORY_BASE + 0x040U)
@@ -74,7 +75,13 @@ static inline void put_word(uintptr_t at, uint32_t offset, uint32_t value)
 	memcpy((void *)(at + offset), &value, sizeof(value));
 }
 
+/* What the firmware says it is, in the card's identity. */
+#define FIRMWARE_NAME    "socpuppet zephyr"
+#define FIRMWARE_VERSION 1
+
 /* programs.c: the requests, and the programs the card holds. */
+/* Sets the programs' memory up on a card of `memory_size` bytes. */
+void programs_start(uint32_t memory_size);
 /* What the card does with `request`. */
 struct response programs_answer(const struct request *request);
 /* The host has disabled the card: every program is gone. */

@@ -1,7 +1,8 @@
 """Accelerator frontend: the registers.
 
 The CPU's side of the card's frontend: what the host has done, where its rings
-are, and the heads and tails the firmware moves.
+are, the heads and tails the firmware moves, and the straps that say which
+card this is.
 
 Generated from regs/accelerator_frontend.rdl by tools/regs.py. Do not edit:
 change the register map and run `uv run python tools/lint.py --fix`.
@@ -68,3 +69,11 @@ RESPONSE_HEAD = 0x2C
 #: Writing it hands the responses before it to the host, and interrupts the
 #: host if the ring was empty.
 RESPONSE_TAIL = 0x30
+
+#: The card's serial number, which no other card on the host shares. The host
+#: reads it in the card's identity.
+SERIAL_NUMBER = 0x34
+
+#: How many bytes of memory the card has, from where its devicetree says its
+#: memory starts.
+MEMORY_SIZE = 0x38

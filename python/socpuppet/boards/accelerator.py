@@ -101,9 +101,12 @@ ENGINE_SOURCE = 3
 FRONTEND_BASE = 0x1001_0000
 DMA_BASE = 0x1002_0000
 ENGINE_BASE = 0x1003_0000
-#: The card's memory, for its programs, their weights and their tensors.
+#: The card's memory, for its programs, their weights and their tensors:
+#: 16 MiB unless the board says otherwise, and up to the top of the CPU's
+#: 32-bit address map.
 MEMORY_BASE = 0x4000_0000
 MEMORY_SIZE = 16 * 1024 * 1024
+MOST_MEMORY = (1 << 32) - MEMORY_BASE
 
 # ---- Where a host puts each card.
 #: A root port's window is whole MiBs, and a card's registers fit in one.
@@ -144,7 +147,6 @@ def scripted_firmware() -> AcceleratorFirmware:
         dma=DMA_BASE,
         engine=ENGINE_BASE,
         memory=MEMORY_BASE,
-        memory_size=MEMORY_SIZE,
     )
 
 
@@ -156,6 +158,8 @@ def add_accelerator_function(
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
     boot: Boot | None = None,
+    memory_size: int = MEMORY_SIZE,
+    serial_number: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -176,7 +180,18 @@ def add_accelerator_function(
     `boot` is what that CPU starts in: its SRAM with none, or with
     `socpuppet.boards.boot.from_rom` a boot ROM that loads the firmware
     from the card's own flash.
+
+    `memory_size` is how many bytes of memory the card has, up to
+    `MOST_MEMORY`, and `serial_number` what it says its serial number is.
+    Its firmware reads both from the frontend's straps.
     """
+    if not 0 < memory_size <= MOST_MEMORY:
+        raise ValueError(
+            f"The card was given {memory_size:#x} bytes of memory, and its "
+            f"CPU's address map has room for up to {MOST_MEMORY:#x} from "
+            f"{MEMORY_BASE:#x}, where the memory starts, to 4 GiB. Give it "
+            "no more than that."
+        )
     if firmware is not None and boot is not None:
         raise ValueError(
             "A `boot` was asked for, which is what a CPU starts in. With a "
@@ -192,10 +207,15 @@ def add_accelerator_function(
         )
     place = platform if group is None else group
     bus = place.add("bus", Router())
-    frontend = place.add("frontend", AcceleratorFrontend())
+    frontend = place.add(
+        "frontend",
+        AcceleratorFrontend(
+            serial_number=serial_number, memory_size=memory_size
+        ),
+    )
     dma = place.add("dma", DmaEngine())
     engine = place.add("engine", TensorEngine(operations=operations))
-    memory = place.add("memory", Memory(size=MEMORY_SIZE))
+    memory = place.add("memory", Memory(size=memory_size))
     cpu_kit = None
     boot_flash = None
     if firmware is None:
@@ -247,13 +267,16 @@ def add_accelerator(
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
     boot: Boot | None = None,
+    memory_size: int = MEMORY_SIZE,
     device: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
     It is `add_accelerator_function` with a PCIe endpoint around it, so
     that a host finds the card by scanning its bus. It is device `device`
-    on the root complex's bus, on that device's link.
+    on the root complex's bus, on that device's link, and its serial
+    number is its device number, so that no two cards on one host share
+    one, as no two real cards do.
     """
     card = add_accelerator_function(
         platform,
@@ -262,6 +285,8 @@ def add_accelerator(
         operations=operations,
         gdb_port=gdb_port,
         boot=boot,
+        memory_size=memory_size,
+        serial_number=device,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -300,6 +325,7 @@ def accelerator(
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     gdb_port: int = 0,
     boot: Boot | None = None,
+    memory_size: int = MEMORY_SIZE,
     trace: bool = False,
 ) -> AcceleratorBoard:
     """Describe the cards and a 🎭 scripted host in front of them.
@@ -315,7 +341,8 @@ def accelerator(
     `platform.load_elf(file, via=card.cpu.socket)` for each of
     `board.cards`. 🎭 Or `firmware` is a script that stands in for it: one
     for each card, since each keeps what it knows of its own card. `boot`
-    is what the CPUs start in (see `add_accelerator_function`). With
+    is what the CPUs start in, and `memory_size` how much memory each card
+    has (see `add_accelerator_function`). With
     `trace`, everything the cards send up to the host is recorded in
     `platform.trace`.
     """
@@ -370,6 +397,7 @@ def accelerator(
             operations=operations,
             gdb_port=gdb_port,
             boot=boot,
+            memory_size=memory_size,
             device=device,
         )
         for device, script in enumerate(scripts)

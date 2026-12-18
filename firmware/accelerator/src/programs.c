@@ -12,6 +12,9 @@
 
 #include <stdbool.h>
 
+#include <zephyr/toolchain.h>
+
+#include <socpuppet/drivers/accelerator_frontend.h>
 #include <socpuppet/drivers/dma_engine.h>
 #include <socpuppet/drivers/tensor_engine.h>
 #include <socpuppet/regs/accelerator_identity.h>
@@ -22,6 +25,9 @@
 
 #include "card.h"
 
+BUILD_ASSERT(sizeof(FIRMWARE_NAME) - 1 <= ACCELERATOR_IDENTITY_FIRMWARE_NAME_SIZE,
+	     "the firmware's name is longer than an identity has room for");
+
 /* The most programs the card holds at once. */
 #define MOST_PROGRAMS 16
 /* The most operands a step has, as many as a descriptor has room for. */
@@ -31,7 +37,6 @@
 #define ALIGNMENT     16U
 /* The memory for programs: all the card's but what the firmware keeps. */
 #define ARENA_BASE    (CARD_MEMORY_BASE + CARD_OWN)
-#define ARENA_SIZE    (CARD_MEMORY_SIZE - CARD_OWN)
 
 struct program {
 	/* The handle the host knows it by: 0 for a slot with no program. */
@@ -49,12 +54,20 @@ struct program {
 	uint32_t output_length;
 };
 
+/* How many bytes of memory there are for programs: what the straps say,
+ * less what the firmware keeps. */
+static uint32_t arena_size;
 static struct program programs[MOST_PROGRAMS];
 static uint32_t last_handle;
 
+void programs_start(uint32_t memory_size)
+{
+	arena_size = memory_size > CARD_OWN ? memory_size - CARD_OWN : 0;
+}
+
 uint32_t programs_memory_size(void)
 {
-	return ARENA_SIZE;
+	return arena_size;
 }
 
 void programs_forget(void)
@@ -74,7 +87,7 @@ static uint32_t held(void)
 
 static uint32_t memory_free(void)
 {
-	uint32_t free = ARENA_SIZE;
+	uint32_t free = arena_size;
 
 	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
 		if (programs[i].handle != 0) {
@@ -110,7 +123,7 @@ static bool inside(uint32_t offset, uint64_t length, uint32_t size)
  */
 static bool fits(uintptr_t at, uint64_t length)
 {
-	if (at + length > (uint64_t)ARENA_BASE + ARENA_SIZE) {
+	if (at + length > (uint64_t)ARENA_BASE + arena_size) {
 		return false;
 	}
 	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
@@ -161,10 +174,19 @@ static uint32_t identify(const struct host_buffer *into)
 	uintptr_t at = CARD_IDENTITY_AT;
 
 	memset((void *)at, 0, ACCELERATOR_IDENTITY_SIZE);
-	put_word(at, ACCELERATOR_IDENTITY_MEMORY_SIZE, ARENA_SIZE);
+	put_word(at, ACCELERATOR_IDENTITY_MEMORY_SIZE, arena_size);
 	put_word(at, ACCELERATOR_IDENTITY_MEMORY_FREE, memory_free());
 	put_word(at, ACCELERATOR_IDENTITY_PROGRAMS, held());
 	put_word(at, ACCELERATOR_IDENTITY_MOST_PROGRAMS, MOST_PROGRAMS);
+	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
+		 accelerator_frontend_serial_number(card_frontend));
+	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST);
+	put_word(at, ACCELERATOR_IDENTITY_FIRMWARE_VERSION, FIRMWARE_VERSION);
+	/* Without its terminating zero: the name may fill its 16 bytes, and
+	 * the zeros after a shorter one are there already. */
+	memcpy((void *)(at + ACCELERATOR_IDENTITY_FIRMWARE_NAME), FIRMWARE_NAME,
+	       sizeof(FIRMWARE_NAME) - 1);
 	if (dma_engine_copy_to_host(card_dma, into->address, (const void *)at,
 				    ACCELERATOR_IDENTITY_SIZE) != 0) {
 		return ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;

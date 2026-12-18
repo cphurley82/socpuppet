@@ -2,7 +2,8 @@
  * Accelerator frontend: the registers.
  *
  * The CPU's side of the card's frontend: what the host has done, where its
- * rings are, and the heads and tails the firmware moves.
+ * rings are, the heads and tails the firmware moves, and the straps that say
+ * which card this is.
  *
  * Generated from regs/accelerator_frontend.rdl by tools/regs.py. Do not edit:
  * change the register map and run `uv run python tools/lint.py --fix`.
@@ -82,5 +83,17 @@
  * host if the ring was empty.
  */
 #define ACCELERATOR_FRONTEND_RESPONSE_TAIL 0x30U
+
+/*
+ * The card's serial number, which no other card on the host shares. The host
+ * reads it in the card's identity.
+ */
+#define ACCELERATOR_FRONTEND_SERIAL_NUMBER 0x34U
+
+/*
+ * How many bytes of memory the card has, from where its devicetree says its
+ * memory starts.
+ */
+#define ACCELERATOR_FRONTEND_MEMORY_SIZE 0x38U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

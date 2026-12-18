@@ -51,9 +51,18 @@ class AcceleratorFrontend(Component):
     To the card's own CPU it is a device on its bus: `cpu` is a second
     register block, and `cpu_irq` is high while the frontend has something
     to tell the CPU that the CPU asked to be told.
+
+    It also holds the card's straps, what the board says of the card for
+    its firmware to read: its `serial_number`, which no other card on the
+    host may share, and its `memory_size`, how many bytes of memory it
+    has. 🎓 A real card's firmware learns these from fuses and pins set
+    when the card is made.
     """
 
     implementation = "accelerator_frontend"
+
+    serial_number: int = 0
+    memory_size: int = 0
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
     #: The CPU's register block, as big as its register map says.

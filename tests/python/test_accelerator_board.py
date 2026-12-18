@@ -13,6 +13,7 @@ from socpuppet.boards import accelerator as boards_accelerator
 from socpuppet.boards.accelerator import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
+    MEMORY_BASE,
     MEMORY_SIZE,
     VENDOR_ID,
     accelerator,
@@ -66,6 +67,19 @@ class TestACardWithAScriptForItsFirmware:
             )
 
         assert "a debugger attaches to a CPU" in str(refused.value)
+
+
+class TestACardsMemory:
+    def test_is_as_big_as_the_board_says(self):
+        board = accelerator(host=idle_host, memory_size=64 * MEMORY_SIZE)
+
+        assert board.card.memory.component.size == 64 * MEMORY_SIZE
+
+    def test_is_refused_past_the_top_of_its_cpus_address_map(self):
+        # The memory starts at MEMORY_BASE, and the CPU's addresses are 32
+        # bits wide.
+        with pytest.raises(ValueError, match=r"4 GiB"):
+            accelerator(host=idle_host, memory_size=(1 << 32) - MEMORY_BASE + 1)
 
 
 class TestABoardOfSeveralCards:

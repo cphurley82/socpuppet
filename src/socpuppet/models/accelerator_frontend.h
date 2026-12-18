@@ -33,8 +33,11 @@ class AcceleratorFrontend : public sc_core::sc_module {
   tlm_utils::simple_target_socket<AcceleratorFrontend> cpu{"cpu"};
   sc_core::sc_out<bool> cpu_irq{"cpu_irq"};
 
-  explicit AcceleratorFrontend(const sc_core::sc_module_name& name)
+  // `straps` are what the board says of the card, for its firmware.
+  AcceleratorFrontend(const sc_core::sc_module_name& name,
+                      AcceleratorFrontendLogic::Straps straps)
       : sc_module(name),
+        logic_(straps),
         host_lines_("host_lines", irq, logic_.HostInterrupts()) {
     bar0.register_b_transport(this, &AcceleratorFrontend::HostTransport);
     bar0.register_transport_dbg(this, &AcceleratorFrontend::HostDebugTransport);

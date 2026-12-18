@@ -75,6 +75,12 @@ bool accelerator_frontend_disabled(const struct device *dev);
 void accelerator_frontend_get_rings(const struct device *dev, struct accelerator_ring *requests,
 				    struct accelerator_ring *responses);
 
+/* The card's straps, which the board sets when the card is made: its
+ * serial number, which no other card on the host shares, and how many
+ * bytes of memory it has, from where its devicetree says it starts. */
+uint32_t accelerator_frontend_serial_number(const struct device *dev);
+uint32_t accelerator_frontend_memory_size(const struct device *dev);
+
 /* Says that the firmware takes requests. The host waits for this. */
 void accelerator_frontend_say_ready(const struct device *dev);
 

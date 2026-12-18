@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -68,6 +69,39 @@ struct Rig {
 };
 
 }  // namespace
+
+TEST(WhenTheCardWasMadeWithItsStraps, TheCpuReadsTheCardsSerialAndMemory) {
+  const AcceleratorFrontendLogic frontend(
+      {.serial_number = 3, .memory_size = 0x4000'0000});
+  std::array<std::uint8_t, 4> serial{};
+  std::array<std::uint8_t, 4> memory{};
+
+  ASSERT_TRUE(
+      frontend.ReadCpuRegister(ACCELERATOR_FRONTEND_SERIAL_NUMBER, serial));
+  ASSERT_TRUE(
+      frontend.ReadCpuRegister(ACCELERATOR_FRONTEND_MEMORY_SIZE, memory));
+
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(serial), 3U);
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(memory), 0x4000'0000U);
+}
+
+TEST(WhenTheCpuWritesAStrap, TheWriteIsRefusedAndTheStrapKeepsItsValue) {
+  AcceleratorFrontendLogic frontend({.serial_number = 3, .memory_size = 64});
+
+  for (const auto& [offset, made_with] :
+       {std::pair{ACCELERATOR_FRONTEND_SERIAL_NUMBER, 3U},
+        std::pair{ACCELERATOR_FRONTEND_MEMORY_SIZE, 64U}}) {
+    std::array<std::uint8_t, 4> value{};
+
+    EXPECT_FALSE(
+        frontend.WriteCpuRegister(offset, LittleEndianBytes(std::uint32_t{9})))
+        << "at " << offset;
+
+    ASSERT_TRUE(frontend.ReadCpuRegister(offset, value));
+    EXPECT_EQ(LoadLittleEndian<std::uint32_t>(value), made_with)
+        << "at " << offset;
+  }
+}
 
 TEST(WhenTheHostHasSetUpItsRings, TheCpuReadsWhereTheyAreAndHowBig) {
   Rig rig;
