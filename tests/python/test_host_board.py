@@ -33,6 +33,7 @@ from socpuppet.boards.host import (
     IOMMU_OFFSET,
     IOMMU_SOURCE,
     RAM_BASE,
+    ROOT_PORTS_ECAM_OFFSET,
     RTC_OFFSET,
     RTC_SOURCE,
     UART_SOURCE,
@@ -66,6 +67,9 @@ from zephyr_module import (
     clock_rate,
     the_identities_of_the_hosts_drive,
 )
+
+#: What a root port says it is: a bridge from one PCI bus to another.
+PCI_TO_PCI_BRIDGE = 0x06_04_00
 
 
 class TestTheZephyrBoardForTheHost:
@@ -1103,6 +1107,56 @@ def _span_of_node(label, devicetree):
     indent = lines[start][: -len(lines[start].lstrip())]
     end = lines.index(f"{indent}}};\n", start) + 1
     return lines, start, end
+
+
+class TestTheHostWithTwoDrivesBeneathRootPorts:
+    @pytest.mark.platform
+    def test_shows_a_root_port_for_each_on_bus_0(self):
+        board = host(drive_blocks=64, drives=2, root_ports=True)
+        board.platform.build()
+
+        # A function's class is the upper three bytes of its third word.
+        classes = [
+            board.platform.peek32(
+                IO_BASE + ROOT_PORTS_ECAM_OFFSET + (device << 15) + 0x08
+            )
+            >> 8
+            for device in (0, 1)
+        ]
+
+        assert classes == [PCI_TO_PCI_BRIDGE] * 2
+
+    def test_tells_linux_it_may_number_eight_buses(self):
+        # 🎓 The devicetree describes the root complex, and the buses a
+        # host may number beneath it: bus 0, one beneath each of up to six
+        # ports, and one to spare.
+        devicetree = host(
+            drive_blocks=64, drives=2, root_ports=True
+        ).platform.devicetree(dialect="linux")
+
+        assert "bus-range = <0 7>;" in node_of("io_rc", devicetree)
+
+    def test_its_memory_window_has_room_for_a_mib_for_each_of_six_ports(
+        self,
+    ):
+        # A root port's window is whole MiBs, so a drive beneath one takes
+        # a MiB of the window however small its registers.
+        board = host(drive_blocks=64, root_ports=True)
+        [window] = [
+            each
+            for each in board.platform.address_map()
+            if f"{each.component}.{each.port}" == "io.rc.mmio"
+        ]
+
+        assert window.size >= 6 * 0x10_0000
+
+    def test_is_refused_with_more_drives_than_the_window_has_mibs_for(self):
+        with pytest.raises(ValueError, match="6 drives or fewer"):
+            host(drive_blocks=64, drives=7, root_ports=True)
+
+    def test_is_refused_without_a_drive(self):
+        with pytest.raises(ValueError, match="drive_blocks"):
+            host(root_ports=True)
 
 
 class TestTheHostAskedForADriveOfNoSize:

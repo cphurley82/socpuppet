@@ -8,7 +8,9 @@ Linux finds as a generic ECAM host (`pci-host-ecam-generic`) and whose
 interrupts reach it as MSI-X messages to the IMSIC. Then two drives
 behind the one root complex (`host(drives=2)`), which Linux finds by
 scanning the bus, each with its own place on it and its own interrupts.
-The drive as the root is `test_linux_root_on_the_drive.py`.
+And two drives each beneath a root port of its own
+(`host(drives=2, root_ports=True)`), which Linux's own PCI core finds on
+the buses it numbers beneath the ports. The drive as the root is `test_linux_root_on_the_drive.py`.
 """
 
 import re
@@ -142,6 +144,84 @@ class TestWhenLinuxsNvmeDriverFindsTwoDrives:
         self, linux_with_two_drives
     ):
         board = linux_with_two_drives
+
+        interrupts = type_and_wait_for_the_prompt(board, "cat /proc/interrupts")
+
+        for queue in ("nvme0q0", "nvme0q1", "nvme1q0", "nvme1q1"):
+            assert re.search(rf"PCI-MSIX-.* {queue}\s*$", interrupts, re.M)
+            assert messages_taken(interrupts, queue) > 0, interrupts
+
+
+@pytest.fixture(scope="class")
+def linux_with_two_drives_beneath_root_ports(firmware):
+    """A host with two stand-in drives, each beneath a root port of its
+    own, booted through the initramfs to Linux's prompt, its root on the
+    virtio disk."""
+    board = a_host_with_the_initramfs(
+        firmware, drive_blocks=DRIVE_BLOCKS, drives=2, root_ports=True
+    )
+    prompted = run_to_the_prompt(board)
+    assert prompted, (
+        "Linux never prompted. OpenSBI's console:\n"
+        f"{plain(board.uart.output)[-3000:]}\nThe virtio console:\n"
+        f"{plain(board.virtio.console.output)[-3000:]}"
+    )
+    return board
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenLinuxsPciCoreFindsTwoDrivesBeneathRootPorts:
+    # 💡 One boot for the class: its tests look at the same booted board.
+    def test_the_ports_are_on_bus_0_and_the_drives_on_buses_1_and_2(
+        self, linux_with_two_drives_beneath_root_ports
+    ):
+        # 🎓 Linux numbers the buses as it finds them, beneath each bridge
+        # before along the bus: the root ports are devices 0 and 1 of bus
+        # 0, and the drive beneath each is device 0 of bus 1 and of bus 2.
+        board = linux_with_two_drives_beneath_root_ports
+
+        functions = type_and_wait_for_the_prompt(
+            board, "ls /sys/bus/pci/devices"
+        )
+
+        assert functions.split() == [
+            "0000:00:00.0",
+            "0000:00:01.0",
+            "0000:01:00.0",
+            "0000:02:00.0",
+        ]
+
+    def test_each_drive_is_beneath_a_root_port_of_its_own(
+        self, linux_with_two_drives_beneath_root_ports
+    ):
+        # 💡 In sysfs a device's directory is inside its bridge's.
+        board = linux_with_two_drives_beneath_root_ports
+
+        # Short, so the console does not wrap it into what comes back.
+        children = type_and_wait_for_the_prompt(
+            board, "cd /sys/bus/pci/devices; ls -d */0000:*; cd /"
+        )
+
+        assert [path.split("/") for path in children.split()] == [
+            ["0000:00:00.0", "0000:01:00.0"],
+            ["0000:00:01.0", "0000:02:00.0"],
+        ]
+
+    def test_each_is_a_namespace_of_the_blocks_it_was_described_with(
+        self, linux_with_two_drives_beneath_root_ports
+    ):
+        board = linux_with_two_drives_beneath_root_ports
+
+        sizes = type_and_wait_for_the_prompt(
+            board, "cat /sys/block/nvme0n1/size /sys/block/nvme1n1/size"
+        )
+
+        assert sizes.split() == [str(DRIVE_BLOCKS)] * 2
+
+    def test_each_takes_msi_x_messages_on_queues_of_its_own(
+        self, linux_with_two_drives_beneath_root_ports
+    ):
+        board = linux_with_two_drives_beneath_root_ports
 
         interrupts = type_and_wait_for_the_prompt(board, "cat /proc/interrupts")
 

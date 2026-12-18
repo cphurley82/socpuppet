@@ -67,6 +67,8 @@ def tables() -> dict[str, str]:
     host_board = host.platform
     # How big the drive is changes nothing in a map.
     with_a_drive = host.host(drive_blocks=1).platform
+    # A drive beneath a root port, whose windows are bigger and elsewhere.
+    with_root_ports = host.host(drive_blocks=1, root_ports=True).platform
     # The IOMMU, which goes in front of a drive.
     with_an_iommu = host.host(drive_blocks=1, iommu=True).platform
     # 🎭 The virtio slots, which the host has only when asked.
@@ -93,6 +95,9 @@ def tables() -> dict[str, str]:
         "address-map:host": address_table(host_board.address_map()),
         "address-map:host-drive": address_table(
             only_in(with_a_drive.address_map(), host_board.address_map())
+        ),
+        "address-map:host-root-ports": address_table(
+            only_in(with_root_ports.address_map(), host_board.address_map())
         ),
         "address-map:host-iommu": address_table(
             only_in(with_an_iommu.address_map(), with_a_drive.address_map())

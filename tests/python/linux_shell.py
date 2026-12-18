@@ -110,7 +110,13 @@ def a_host_with_linux(firmware, *, share=None, gdb_port=0, rtc_time=0):
 
 
 def a_host_with_the_initramfs(
-    firmware, *, drive_blocks=None, drives=1, drive=None, manager=None
+    firmware,
+    *,
+    drive_blocks=None,
+    drives=1,
+    root_ports=False,
+    drive=None,
+    manager=None,
 ):
     """A host built with the kernel and the initramfs, its root on the
     virtio disk.
@@ -118,7 +124,8 @@ def a_host_with_the_initramfs(
     🎭 The quick way: the initramfs sits in RAM beside the kernel, and its
     `/init` loads the kernel's NVMe modules and mounts the root
     `linux.BOOTARGS` names. `drive_blocks`, if any, is how big the host's
-    drive is, `drives` how many it has, and `drive` and `manager` are what
+    drive is, `drives` how many it has, `root_ports` whether each is
+    beneath a root port of its own, and `drive` and `manager` are what
     `host()` adds the drive and the IO manager with.
     """
     rootfs = firmware(ROOTFS_EXT4).read_bytes()
@@ -130,6 +137,7 @@ def a_host_with_the_initramfs(
         initrd=firmware(INITRAMFS_CPIO).read_bytes(),
         drive_blocks=drive_blocks,
         drives=drives,
+        root_ports=root_ports,
         drive=drive,
         manager=manager,
     )

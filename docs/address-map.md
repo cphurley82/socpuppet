@@ -101,6 +101,17 @@ With a drive, two more things answer:
 
 <!-- address-map:host-drive end -->
 
+With `root_ports=True`, each drive is beneath a [root port](models/pcie-root-port.md) of its own, and the two windows are bigger: the configuration window has room for eight buses, and the memory window a MiB for each of six root ports. The configuration window moves past the memory window to make room, and the flat bus keeps the windows above, so every image built for it still finds them:
+
+<!-- address-map:host-root-ports start -->
+
+| Address | Size | What answers | Its model | Through |
+| --- | --- | --- | --- | --- |
+| `0x1120_0000` | 6 MiB | `io.rc.mmio` | [PCIe root complex](models/pcie-root-complex.md) | `compute.bus` from `0x1000_0000` |
+| `0x1180_0000` | 8 MiB | `io.rc.ecam` | [PCIe root complex](models/pcie-root-complex.md) | `compute.bus` from `0x1000_0000` |
+
+<!-- address-map:host-root-ports end -->
+
 The interrupt lines of the board with no drive:
 
 <!-- interrupts:host start -->

@@ -151,7 +151,8 @@ IMSIC_BASE = 0x2400_0000
 IMSIC_SUPERVISOR_BASE = 0x2800_0000
 #: Everything on the IO die is inside this window of the compute die's map.
 #: 32 MiB, so that it reaches past the PCIe memory window, which is after
-#: the 16 MiB boot flash.
+#: the 16 MiB boot flash, and with root ports past the configuration window
+#: after that, which ends where this window does.
 IO_BASE = 0x1000_0000
 IO_SIZE = 0x0200_0000
 #: Where things are on the IO die, counted from the start of its window.
@@ -193,6 +194,15 @@ ECAM_OFFSET = 0x10_0000
 ECAM_SIZE = 0x10_0000
 PCIE_WINDOW_OFFSET = 0x120_0000
 PCIE_WINDOW_SIZE = 0x10_0000
+#: With root ports, the memory window is 6 MiB, a MiB for each of up to six
+#: ports, the least a root port's window can be; and the configuration
+#: window, after it, has room for eight buses: bus 0, one beneath each
+#: port, and one to spare. The flat bus keeps the windows it has always
+#: had, and every image built for it with them.
+ROOT_PORTS_WINDOW_SIZE = 0x60_0000
+ROOT_PORTS_ECAM_OFFSET = PCIE_WINDOW_OFFSET + ROOT_PORTS_WINDOW_SIZE
+ROOT_PORTS_ECAM_SIZE = 0x80_0000
+ROOT_PORTS_MOST_DRIVES = ROOT_PORTS_WINDOW_SIZE >> 20
 #: With an IOMMU: where its registers are, counted from the start of the IO
 #: die's window, the page after the boot flash's controller; and which
 #: source of the IO die's APLIC its line is, the number after the virtio
@@ -373,6 +383,7 @@ def host(
     boot: Boot | None = None,
     drive_blocks: int | None = None,
     drives: int = 1,
+    root_ports: bool = False,
     manager: AddManager | None = None,
     trace: bool = False,
     ram: int = RAM_SIZE,
@@ -392,6 +403,7 @@ def host[Drive: PcieDrive](
     boot: Boot | None = None,
     drive_blocks: int | None = None,
     drives: int = 1,
+    root_ports: bool = False,
     drive: AddDrive[Drive],
     manager: AddManager | None = None,
     trace: bool = False,
@@ -411,6 +423,7 @@ def host(
     boot: Boot | None = None,
     drive_blocks: int | None = None,
     drives: int = 1,
+    root_ports: bool = False,
     drive: AddDrive[Any] | None = None,
     manager: AddManager | None = None,
     trace: bool = False,
@@ -448,6 +461,13 @@ def host(
     PCIe link. With `drives` as well it has that many, each as big, on one
     root complex: devices 0, 1 and so on of its bus, the first in the
     group `ssd` and each after it in a group named for its number, `ssd1`.
+
+    With `root_ports=True` as well, each SSD is beneath a PCIe root port
+    of its own instead, a bridge on bus 0 with a bus beneath it, as on a
+    server: the host numbers those buses as it finds them, so the SSDs are
+    on buses 1, 2 and so on. The configuration window then has room for
+    eight buses, and the memory window is 6 MiB, a MiB for each of up to
+    six ports, the least a root port's window can be.
 
     `drive` is the function that describes each SSD. 🎭 With none it is
     the stand-in drive, `add_behavioral_drive`. `drive=add_ssd`, from
@@ -511,6 +531,20 @@ def host(
             f"The host was given {drives} drives and not told how big they "
             "are. Say how many 512-byte blocks each holds: "
             f"host(drive_blocks=4096, drives={drives})."
+        )
+    if root_ports and drive_blocks is None:
+        raise ValueError(
+            "The host was given root ports and no drive to put beneath "
+            "them. Give it a drive too: "
+            "host(drive_blocks=4096, root_ports=True)."
+        )
+    if root_ports and drives > ROOT_PORTS_MOST_DRIVES:
+        raise ValueError(
+            f"The host was given {drives} drives, each beneath a root port, "
+            f"and has room for {ROOT_PORTS_MOST_DRIVES}: a root port's "
+            "memory window is a MiB at least, and the host's has "
+            f"{ROOT_PORTS_MOST_DRIVES} MiB. Give it "
+            f"{ROOT_PORTS_MOST_DRIVES} drives or fewer."
         )
     if iommu and drive_blocks is None:
         raise ValueError(
@@ -616,6 +650,7 @@ def host(
                 io,
                 blocks=drive_blocks,
                 drives=drives,
+                root_ports=root_ports,
                 add=drive or add_behavioral_drive,
                 iommu=iommu,
             )
@@ -796,18 +831,27 @@ def _drive[Drive: PcieDrive](
     *,
     blocks: int,
     drives: int,
+    root_ports: bool,
     add: AddDrive[Drive],
     iommu: bool,
 ) -> HostDrive[Drive]:
     """Describe a PCIe root complex on the IO die, and `drives` SSDs on it.
 
-    With `iommu`, what the SSDs send up goes through an IOMMU.
+    With `root_ports`, each SSD is beneath a root port of its own. With
+    `iommu`, what the SSDs send up goes through an IOMMU.
     """
-    root_complex = place.add("rc", PcieRootComplex(devices=drives))
-    io.bus.map(root_complex.ecam, base=ECAM_OFFSET, size=ECAM_SIZE)
-    io.bus.map(
-        root_complex.mmio, base=PCIE_WINDOW_OFFSET, size=PCIE_WINDOW_SIZE
+    root_complex = place.add(
+        "rc", PcieRootComplex(devices=drives, root_ports=root_ports)
     )
+    # The memory window starts where it always has, and with root ports it
+    # is bigger and the configuration window is after it.
+    ecam_offset, ecam_size, window_size = (
+        (ROOT_PORTS_ECAM_OFFSET, ROOT_PORTS_ECAM_SIZE, ROOT_PORTS_WINDOW_SIZE)
+        if root_ports
+        else (ECAM_OFFSET, ECAM_SIZE, PCIE_WINDOW_SIZE)
+    )
+    io.bus.map(root_complex.ecam, base=ecam_offset, size=ecam_size)
+    io.bus.map(root_complex.mmio, base=PCIE_WINDOW_OFFSET, size=window_size)
     # What the drive sends up goes the way the APLIC's messages do: its
     # DMA to the RAM, and its interrupt messages to the IMSIC's page. With
     # an IOMMU, through it, messages too: it translates whatever the drive
