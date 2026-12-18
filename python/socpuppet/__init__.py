@@ -1,5 +1,9 @@
 """socpuppet: a whole SoC in SystemC, with Python pulling the strings."""
 
+from socpuppet.accelerator_firmware import AcceleratorFirmware
+from socpuppet.accelerator_host import Card, Job
+from socpuppet.accelerator_messages import Identity
+from socpuppet.accelerator_program import Program
 from socpuppet.components import (
     AcceleratorFrontend,
     Aplic,
@@ -87,10 +91,12 @@ from socpuppet.virtio_host import (
 
 __all__ = [
     "AcceleratorError",
+    "AcceleratorFirmware",
     "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",
     "BusError",
+    "Card",
     "D2dLink",
     "DbtRiseCpu",
     "DmaEngine",
@@ -102,9 +108,11 @@ __all__ = [
     "Gpio",
     "I2cController",
     "IdealNand",
+    "Identity",
     "Imsic",
     "IoManager",
     "Iommu",
+    "Job",
     "MachineTimer",
     "Memory",
     "MsiHost",
@@ -124,6 +132,7 @@ __all__ = [
     "Platform",
     "Plic",
     "ProcessBridgeEnd",
+    "Program",
     "QboxCpu",
     "Rom",
     "Router",

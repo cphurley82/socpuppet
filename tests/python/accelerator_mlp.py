@@ -3,8 +3,8 @@ program for the card, and as numpy works it out."""
 
 import numpy as np
 
+import socpuppet as sp
 from socpuppet import tensor_operations
-from socpuppet.accelerator_program import Program
 
 #: A batch of two inputs of eight numbers each, through a hidden layer of
 #: sixteen, to four outputs, each a 32-bit float.
@@ -34,7 +34,7 @@ class Mlp:
         return hidden @ self.w2 + self.b2
 
     def _program(self):
-        program = Program()
+        program = sp.Program()
         x = program.input(INPUT_LENGTH)
         w1, b1 = program.constant(self.w1), program.constant(self.b1)
         w2, b2 = program.constant(self.w2), program.constant(self.b2)
