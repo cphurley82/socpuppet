@@ -1,0 +1,23 @@
+diff --git a/meson.build b/meson.build
+index 761c554..17bd840 100644
+--- a/meson.build
++++ b/meson.build
+@@ -39,7 +39,9 @@ json_c_version = '0.11'
+ json_c_dep = dependency('json-c', version: '>=' + json_c_version)
+ 
+ cmocka_version = ''
+-cmocka_dep = dependency('cmocka', version: '>=' + cmocka_version)
++# Only the unit tests need cmocka: a build of the library alone does not.
++cmocka_dep = dependency('cmocka', version: '>=' + cmocka_version,
++                        required: false)
+ 
+ pytest = find_program('pytest-3', required: false)
+ flake8 = find_program('flake8', required: false)
+@@ -84,4 +86,6 @@ endif
+ subdir('include')
+ subdir('lib')
+ subdir('samples')
+-subdir('test')
++if cmocka_dep.found()
++    subdir('test')
++endif

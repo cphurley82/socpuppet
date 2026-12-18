@@ -1969,3 +1969,17 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: `close(dev->event_fd)`, and one of the two `calloc`s.
 - **Kind**: bug.
 - **When it lands**: nothing of ours changes.
+
+## libvfio-user
+
+[nutanix/libvfio-user](https://github.com/nutanix/libvfio-user), pinned at `37491ed9` (v0.8, "migration: reject out-of-range migration state boundary", 2026-07-23) in `tools/build_vfio_user.py`. A library that lets a program be a PCI device for a virtual machine, served over a UNIX socket by the vfio-user protocol, whose client is QEMU's `vfio-user-pci`. BSD-3-Clause. Built from source as a static library, and only on Linux.
+
+### The build asks for cmocka, which only the unit tests use
+
+- **Where**: `meson.build` line 42, `cmocka_dep = dependency('cmocka', ...)`, and line 87, `subdir('test')`.
+- **What is wrong**: cmocka is a required dependency of the whole project, so a machine without it cannot configure a build of the library, which does not use it. Only `test/` does.
+- **How to see it**: `meson setup build` on a machine with json-c's headers and without `libcmocka-dev`: `Dependency "cmocka" not found`.
+- **What we do**: `cmake/patches/libvfio-user-cmocka-only-for-tests.patch` makes cmocka optional and leaves `test/` out without it. `tools/build_vfio_user.py` builds the library target alone in any case, since the unit tests do not build with Ubuntu 26.04's compiler ([history/blade-software-spike.md](history/blade-software-spike.md)).
+- **Upstream fix**: the patch, or a `tests` option of meson's that says whether `test/` is built.
+- **Kind**: build.
+- **When it lands**: the patch goes.
