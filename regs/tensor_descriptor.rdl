@@ -11,6 +11,15 @@
 
 `include "properties.rdl"
 
+enum tensor_descriptor_operation_e {
+    ATOMIC_ADD = 0xFFFFFF01 {
+        desc = "The engine's own, not its table's: adds `PARAMETER[0]` to the 32-bit word that is operand 0, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.";
+    };
+    COMPARE_AND_SWAP = 0xFFFFFF02 {
+        desc = "The engine's own: makes the 32-bit word that is operand 0 `PARAMETER[0]` if it was `PARAMETER[1]`, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.";
+    };
+};
+
 addrmap tensor_descriptor {
     name = "Tensor descriptor";
     desc = "One operation for the tensor engine: which, on which tensors in the card's memory, and where its result goes. A tensor is only an address and a length in bytes: what the bytes mean is the operation's.";
@@ -19,8 +28,8 @@ addrmap tensor_descriptor {
     default regwidth = 32;
 
     reg {
-        desc = "Which operation: a number the engine looks up in its table of operations, which Python sets.";
-        field { sw = rw; } VALUE[31:0] = 0;
+        desc = "Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own atomics, at the top of the numbers.";
+        field { sw = rw; encode = tensor_descriptor_operation_e; } VALUE[31:0] = 0;
     } OPERATION @ 0x00;
 
     reg {
@@ -29,7 +38,7 @@ addrmap tensor_descriptor {
     } OPERANDS @ 0x04;
 
     reg {
-        desc = "Where in the card's memory the result goes.";
+        desc = "Where in the card's memory the result goes, or in the peer's window if `REMOTE` says so.";
         field { sw = rw; } VALUE[31:0] = 0;
     } RESULT_ADDRESS @ 0x08;
 
@@ -39,7 +48,7 @@ addrmap tensor_descriptor {
     } RESULT_LENGTH @ 0x0C;
 
     reg {
-        desc = "Where in the card's memory each operand is.";
+        desc = "Where in the card's memory each operand is, or in the peer's window if `REMOTE` says so.";
         field { sw = rw; } VALUE[31:0] = 0;
     } OPERAND_ADDRESS[3] @ 0x10 += 0x4;
 
@@ -52,4 +61,11 @@ addrmap tensor_descriptor {
         desc = "Four numbers the engine hands the operation as they are, which it reads as it likes: a matrix multiply, its three dimensions.";
         field { sw = rw; } VALUE[31:0] = 0;
     } PARAMETER[4] @ 0x28 += 0x4;
+
+    reg {
+        desc = "Which of the step's tensors are in another card's memory, across the scale-up link, and which card's. Each such address counts from the start of the window that card opened. 0: every tensor is in this card's memory.";
+        field { sw = rw; desc = "The other card's accelerator ID."; } PEER[9:0] = 0;
+        field { sw = rw; desc = "One bit for each operand, operand 0 lowest: it is in the peer's window."; } OPERANDS[18:16] = 0;
+        field { sw = rw; desc = "The result goes to the peer's window."; } RESULT[24:24] = 0;
+    } REMOTE @ 0x38;
 };

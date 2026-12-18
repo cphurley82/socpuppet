@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "socpuppet/core/little_endian.h"
@@ -21,6 +22,34 @@ constexpr std::size_t kWordBytes = 4;
 constexpr std::uint32_t kMostOperands =
     TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / kWordBytes;
 
+// What the engine's FAULT says of a refusal across the scale-up link.
+std::uint32_t FaultOf(ScaleUpOutcome outcome) {
+  switch (outcome) {
+    case ScaleUpOutcome::kDone:
+      return TENSOR_ENGINE_FAULT_NONE;
+    case ScaleUpOutcome::kOutsideWindow:
+      return TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW;
+    case ScaleUpOutcome::kNoRoute:
+      return TENSOR_ENGINE_FAULT_NO_ROUTE;
+    case ScaleUpOutcome::kLinkDown:
+      return TENSOR_ENGINE_FAULT_LINK_DOWN;
+  }
+  return TENSOR_ENGINE_FAULT_STEP;
+}
+
+// The engine's own atomics, by the number a descriptor names, if it is
+// one of them.
+std::optional<ScaleUpAtomicOperation> AtomicNamed(std::uint32_t operation) {
+  switch (operation) {
+    case TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD:
+      return ScaleUpAtomicOperation::kAdd;
+    case TENSOR_DESCRIPTOR_OPERATION_COMPARE_AND_SWAP:
+      return ScaleUpAtomicOperation::kCompareAndSwap;
+    default:
+      return std::nullopt;
+  }
+}
+
 // The word at `offset` of a descriptor read whole.
 std::uint32_t WordAt(std::span<const std::uint8_t> descriptor,
                      std::size_t offset) {
@@ -30,9 +59,9 @@ std::uint32_t WordAt(std::span<const std::uint8_t> descriptor,
 
 }  // namespace
 
-TensorEngineLogic::TensorEngineLogic(MemoryPort& memory,
+TensorEngineLogic::TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
                                      TensorOperations& operations)
-    : memory_(memory), operations_(operations) {}
+    : memory_(memory), peers_(peers), operations_(operations) {}
 
 bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
                                      std::span<std::uint8_t> out) const {
@@ -55,6 +84,9 @@ bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
       break;
     case TENSOR_ENGINE_FAILED_AT:
       StoreLittleEndian(failed_at_, out);
+      break;
+    case TENSOR_ENGINE_FAULT:
+      StoreLittleEndian(fault_, out);
       break;
     default:
       return false;
@@ -98,11 +130,16 @@ bool TensorEngineLogic::CarryOut() {
 
 bool TensorEngineLogic::Run(const Job& job) {
   failed_at_ = 0;
+  fault_ = TENSOR_ENGINE_FAULT_NONE;
   // An empty list is more likely a mistake in the firmware than something
   // it meant, as a copy of nothing is to the DMA engine.
-  if (job.list_length == 0) return false;
+  if (job.list_length == 0) {
+    fault_ = TENSOR_ENGINE_FAULT_STEP;
+    return false;
+  }
   for (std::uint32_t step = 0; step < job.list_length; ++step) {
-    if (!Step(job.list_address + step * TENSOR_DESCRIPTOR_SIZE)) {
+    fault_ = Step(job.list_address + step * TENSOR_DESCRIPTOR_SIZE);
+    if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
       failed_at_ = step;
       return false;
     }
@@ -110,23 +147,57 @@ bool TensorEngineLogic::Run(const Job& job) {
   return true;
 }
 
-bool TensorEngineLogic::Step(std::uint32_t descriptor) {
+std::uint32_t TensorEngineLogic::Read(const Place& place,
+                                      std::span<std::uint8_t> out) {
+  if (place.peer) return FaultOf(peers_.Read(*place.peer, place.address, out));
+  return memory_.Read(place.address, out) ? TENSOR_ENGINE_FAULT_NONE
+                                          : TENSOR_ENGINE_FAULT_STEP;
+}
+
+std::uint32_t TensorEngineLogic::Write(const Place& place,
+                                       std::span<const std::uint8_t> in) {
+  if (place.peer) return FaultOf(peers_.Write(*place.peer, place.address, in));
+  return memory_.Write(place.address, in) ? TENSOR_ENGINE_FAULT_NONE
+                                          : TENSOR_ENGINE_FAULT_STEP;
+}
+
+std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
   std::array<std::uint8_t, TENSOR_DESCRIPTOR_SIZE> words{};
-  if (!memory_.Read(descriptor, words)) return false;
+  if (!memory_.Read(descriptor, words)) return TENSOR_ENGINE_FAULT_STEP;
   const std::uint32_t operands = WordAt(words, TENSOR_DESCRIPTOR_OPERANDS);
   const std::uint32_t result_length =
       WordAt(words, TENSOR_DESCRIPTOR_RESULT_LENGTH);
-  if (operands > kMostOperands) return false;
+  const std::uint32_t remote = WordAt(words, TENSOR_DESCRIPTOR_REMOTE);
+  const auto peer =
+      static_cast<std::uint16_t>(remote & TENSOR_DESCRIPTOR_REMOTE_PEER_MASK);
+  // Where a tensor is, if the REMOTE bit `bit` says whether it is the
+  // peer's.
+  const auto place = [&](std::uint32_t bit, std::uint32_t address) {
+    return Place{
+        .peer = (remote & bit) != 0 ? std::optional{peer} : std::nullopt,
+        .address = address};
+  };
+  const Place result = place(TENSOR_DESCRIPTOR_REMOTE_RESULT,
+                             WordAt(words, TENSOR_DESCRIPTOR_RESULT_ADDRESS));
+  if (AtomicNamed(WordAt(words, TENSOR_DESCRIPTOR_OPERATION))) {
+    return Atomically(words,
+                      place(1U << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
+                            WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS)),
+                      result);
+  }
+  if (operands > kMostOperands) return TENSOR_ENGINE_FAULT_STEP;
   std::vector<std::vector<std::uint8_t>> read(operands);
   for (std::uint32_t index = 0; index < operands; ++index) {
     const std::uint32_t length =
         WordAt(words, TENSOR_DESCRIPTOR_OPERAND_LENGTH + index * kWordBytes);
-    if (length > kLargestTensor) return false;
+    if (length > kLargestTensor) return TENSOR_ENGINE_FAULT_STEP;
     read[index].resize(length);
-    if (!memory_.Read(WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS +
-                                        index * kWordBytes),
-                      read[index])) {
-      return false;
+    const Place operand = place(
+        (1U << index) << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
+        WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS + index * kWordBytes));
+    if (const std::uint32_t fault = Read(operand, read[index]);
+        fault != TENSOR_ENGINE_FAULT_NONE) {
+      return fault;
     }
   }
   std::array<std::uint32_t, TENSOR_DESCRIPTOR_PARAMETER_SIZE / kWordBytes>
@@ -135,11 +206,47 @@ bool TensorEngineLogic::Step(std::uint32_t descriptor) {
     parameters[index] =
         WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + index * kWordBytes);
   }
-  const auto result = operations_.Perform(
+  const auto answer = operations_.Perform(
       WordAt(words, TENSOR_DESCRIPTOR_OPERATION), read, parameters);
-  return result && result->size() == result_length &&
-         memory_.Write(WordAt(words, TENSOR_DESCRIPTOR_RESULT_ADDRESS),
-                       *result);
+  if (!answer || answer->size() != result_length) {
+    return TENSOR_ENGINE_FAULT_STEP;
+  }
+  return Write(result, *answer);
+}
+
+// 🎓 An atomic is a step like another: its one operand is the word, and its
+// result the word's old value. What it adds, or swaps in and expects, is in
+// its parameters.
+std::uint32_t TensorEngineLogic::Atomically(
+    std::span<const std::uint8_t> descriptor, const Place& word,
+    const Place& result) {
+  const ScaleUpAtomicOperation operation =
+      *AtomicNamed(WordAt(descriptor, TENSOR_DESCRIPTOR_OPERATION));
+  const std::uint32_t operand = WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER);
+  const std::uint32_t compare =
+      WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER + kWordBytes);
+  if (WordAt(descriptor, TENSOR_DESCRIPTOR_OPERANDS) != 1 ||
+      WordAt(descriptor, TENSOR_DESCRIPTOR_OPERAND_LENGTH) != kWordBytes ||
+      WordAt(descriptor, TENSOR_DESCRIPTOR_RESULT_LENGTH) != kWordBytes) {
+    return TENSOR_ENGINE_FAULT_STEP;
+  }
+  std::uint32_t old = 0;
+  if (word.peer) {
+    const ScaleUpOutcome outcome = peers_.Atomic(
+        *word.peer, word.address, operation, operand, compare, old);
+    if (outcome != ScaleUpOutcome::kDone) return FaultOf(outcome);
+  } else {
+    // 💡 Nothing else moves while the engine works, in the card's own
+    // memory: its read and write are one step.
+    std::array<std::uint8_t, kWordBytes> was{};
+    if (!memory_.Read(word.address, was)) return TENSOR_ENGINE_FAULT_STEP;
+    old = LoadLittleEndian<std::uint32_t>(was);
+    if (!memory_.Write(word.address, LittleEndianBytes(AfterAtomic(
+                                         operation, old, operand, compare)))) {
+      return TENSOR_ENGINE_FAULT_STEP;
+    }
+  }
+  return Write(result, LittleEndianBytes(old));
 }
 
 }  // namespace socpuppet

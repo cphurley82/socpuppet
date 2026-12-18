@@ -71,6 +71,17 @@ class TestATableOfOperations:
         with pytest.raises(ValueError, match=r"0x100000000.*32 bits"):
             sp.TensorEngine(operations={1 << 32: lambda *_: b""})
 
+    @pytest.mark.parametrize(
+        "number",
+        [
+            tensor_descriptor.OPERATION_ATOMIC_ADD,
+            tensor_descriptor.OPERATION_COMPARE_AND_SWAP,
+        ],
+    )
+    def test_with_a_number_of_the_engines_own_is_refused(self, number):
+        with pytest.raises(ValueError, match=rf"{number:#x}.*engine's own"):
+            sp.TensorEngine(operations={number: lambda *_: b""})
+
     def test_whose_operation_cannot_be_called_is_refused_and_told_why(self):
         with pytest.raises(ValueError, match=r"Operation 7 .*callable"):
             sp.TensorEngine(operations={7: b"spam"})

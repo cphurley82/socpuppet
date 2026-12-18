@@ -12,10 +12,28 @@ enum tensor_engine_command_e {
     };
 };
 
+enum tensor_engine_fault_e {
+    NONE = 0 {
+        desc = "Nothing failed: the last list was carried out whole.";
+    };
+    STEP = 1 {
+        desc = "The step itself could not be carried out: its descriptor, its operation, or the card's own memory.";
+    };
+    OUTSIDE_WINDOW = 2 {
+        desc = "A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed.";
+    };
+    NO_ROUTE = 3 {
+        desc = "The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet.";
+    };
+    LINK_DOWN = 4 {
+        desc = "A link on the way to the peer is down.";
+    };
+};
+
 addrmap tensor_engine {
     name = "Tensor engine";
     desc = "Carries out a list of operations on tensors in the card's memory, one list for each command.";
-    // Six registers, and room for two more.
+    // Seven registers, and room for one more.
     block_size = 0x20;
     default regwidth = 32;
 
@@ -41,4 +59,9 @@ addrmap tensor_engine {
         desc = "Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too.";
         field { sw = r; } VALUE[31:0] = 0;
     } FAILED_AT @ 0x14;
+
+    reg {
+        desc = "Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise.";
+        field { sw = r; encode = tensor_engine_fault_e; } VALUE[31:0] = 0;
+    } FAULT @ 0x18;
 };

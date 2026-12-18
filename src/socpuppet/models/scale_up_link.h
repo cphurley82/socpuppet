@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_MODELS_SCALE_UP_LINK_H_
 #define SOCPUPPET_MODELS_SCALE_UP_LINK_H_
 
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -9,6 +10,7 @@
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/scale_up_link.h"
 #include "socpuppet/models/process_bridge_extensions.h"
+#include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
 
@@ -74,17 +76,12 @@ struct ScaleUpLinkControl : tlm::tlm_extension<ScaleUpLinkControl> {
   std::uint32_t serial_number;
 };
 
-// How an access across the link went. A refusal crosses as a TLM response
-// status of its own, which is all a process bridge carries back, so each
-// has one: a peer's window refuses as an address error, a switch with no
-// route as a command error, and a link that is down as a generic error,
-// which is also what a bridge whose far end has gone answers.
-enum class ScaleUpOutcome {
-  kDone,
-  kOutsideWindow,
-  kNoRoute,
-  kLinkDown,
-};
+// How an access across the link went (ScaleUpOutcome) is its TLM response
+// status. A refusal crosses as a status of its own, since that is all a
+// process bridge carries back: a peer's window refuses as an address
+// error, a switch with no route as a command error, and a link that is
+// down as a generic error, which is also what a bridge whose far end has
+// gone answers.
 
 inline tlm::tlm_response_status StatusOf(ScaleUpOutcome outcome) {
   switch (outcome) {
@@ -152,6 +149,54 @@ inline ProcessBridgeExtensions ScaleUpLinkExtensions() {
       });
   return extensions;
 }
+
+// The other cards' memory behind a device's initiator socket that leads to
+// its card's scale-up port, as the device's logic reaches it: each access
+// is one blocking transaction, with a ScaleUpRoute that names the peer, and
+// a ScaleUpAtomic if it is one.
+template <typename Socket>
+class SocketPeers final : public PeerMemory {
+ public:
+  explicit SocketPeers(Socket& socket) : socket_(socket) {}
+
+  ScaleUpOutcome Read(std::uint16_t peer, std::uint64_t address,
+                      std::span<std::uint8_t> out) override {
+    return Send(tlm::TLM_READ_COMMAND, peer, address, out, nullptr);
+  }
+  ScaleUpOutcome Write(std::uint16_t peer, std::uint64_t address,
+                       std::span<const std::uint8_t> in) override {
+    return Send(tlm::TLM_WRITE_COMMAND, peer, address, WriteData(in), nullptr);
+  }
+  ScaleUpOutcome Atomic(std::uint16_t peer, std::uint64_t address,
+                        ScaleUpAtomicOperation operation, std::uint32_t operand,
+                        std::uint32_t compare, std::uint32_t& old) override {
+    ScaleUpAtomic atomic(operation, operand, compare);
+    std::array<std::uint8_t, 4> was{};
+    const ScaleUpOutcome outcome =
+        Send(tlm::TLM_READ_COMMAND, peer, address, was, &atomic);
+    old = LoadLittleEndian<std::uint32_t>(was);
+    return outcome;
+  }
+
+ private:
+  ScaleUpOutcome Send(tlm::tlm_command command, std::uint16_t peer,
+                      std::uint64_t address, std::span<std::uint8_t> data,
+                      ScaleUpAtomic* atomic) {
+    tlm::tlm_generic_payload transaction;
+    SetUpAccess(transaction, command, address, data);
+    // The card's port says who it is from.
+    ScaleUpRoute route(0, peer);
+    transaction.set_extension(&route);
+    if (atomic != nullptr) transaction.set_extension(atomic);
+    sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+    socket_->b_transport(transaction, delay);
+    transaction.clear_extension(&route);
+    if (atomic != nullptr) transaction.clear_extension(atomic);
+    return OutcomeOf(transaction.get_response_status());
+  }
+
+  Socket& socket_;
+};
 
 }  // namespace socpuppet
 

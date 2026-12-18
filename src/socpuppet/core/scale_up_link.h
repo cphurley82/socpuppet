@@ -2,6 +2,7 @@
 #define SOCPUPPET_CORE_SCALE_UP_LINK_H_
 
 #include <cstdint>
+#include <span>
 
 namespace socpuppet {
 
@@ -35,6 +36,36 @@ constexpr std::uint32_t AfterAtomic(ScaleUpAtomicOperation operation,
   }
   return old;
 }
+
+// How an access across the link went: done, or refused, and by what.
+enum class ScaleUpOutcome {
+  kDone,
+  // The peer's port: the access reached outside the window it opened.
+  kOutsideWindow,
+  // The switch has no route to the peer, or this card has no ID yet.
+  kNoRoute,
+  // A link on the way is down.
+  kLinkDown,
+};
+
+// The memory of the other cards on the link, as a device that reaches it
+// through its card's port sees it: by a peer's accelerator ID and an
+// address counted from the start of that peer's window. A device's logic
+// is handed one, as it is a MemoryPort for its own card's memory.
+class PeerMemory {
+ public:
+  virtual ~PeerMemory() = default;
+  virtual ScaleUpOutcome Read(std::uint16_t peer, std::uint64_t address,
+                              std::span<std::uint8_t> out) = 0;
+  virtual ScaleUpOutcome Write(std::uint16_t peer, std::uint64_t address,
+                               std::span<const std::uint8_t> in) = 0;
+  // `operation` on the 32-bit word at `address`, done at the peer in one
+  // go. `old` is the word's value before, if it was done.
+  virtual ScaleUpOutcome Atomic(std::uint16_t peer, std::uint64_t address,
+                                ScaleUpAtomicOperation operation,
+                                std::uint32_t operand, std::uint32_t compare,
+                                std::uint32_t& old) = 0;
+};
 
 }  // namespace socpuppet
 

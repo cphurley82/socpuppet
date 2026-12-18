@@ -58,4 +58,30 @@
  */
 #define TENSOR_ENGINE_FAILED_AT 0x14U
 
+/*
+ * Why the descriptor `FAILED_AT` names could not be carried out, when
+ * `STATUS` says `ERROR`: a refusal across the scale-up link says which.
+ * `NONE` otherwise.
+ */
+#define TENSOR_ENGINE_FAULT                0x18U
+/* Nothing failed: the last list was carried out whole. */
+#define TENSOR_ENGINE_FAULT_NONE           0U
+/*
+ * The step itself could not be carried out: its descriptor, its operation, or
+ * the card's own memory.
+ */
+#define TENSOR_ENGINE_FAULT_STEP           1U
+/*
+ * A peer refused the step's access across the scale-up link: it reached
+ * outside the window the peer opened, or the peer's window is closed.
+ */
+#define TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW 2U
+/*
+ * The scale-up link has no route to the peer the step named, or this card has
+ * no accelerator ID yet.
+ */
+#define TENSOR_ENGINE_FAULT_NO_ROUTE       3U
+/* A link on the way to the peer is down. */
+#define TENSOR_ENGINE_FAULT_LINK_DOWN      4U
+
 #endif /* SOCPUPPET_REGS_TENSOR_ENGINE_H_ */
