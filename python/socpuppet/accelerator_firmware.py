@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 from typing import NamedTuple
 
+from socpuppet import command_device
 from socpuppet.accelerator_messages import (
     WORD,
     HostBuffer,
@@ -38,7 +39,6 @@ from socpuppet.regs import (
     accelerator_program,
     accelerator_request,
     accelerator_response,
-    command_device,
     dma_engine,
     tensor_descriptor,
     tensor_engine,
@@ -62,10 +62,6 @@ VERSION = 1
 assert len(NAME) <= accelerator_identity.FIRMWARE_NAME_SIZE
 #: The most operands a step has, as many as a descriptor has room for.
 _MOST_OPERANDS = tensor_descriptor.OPERAND_ADDRESS_SIZE // WORD.size
-#: How many times the firmware asks a device whether it is done before it
-#: gives up. Nothing takes simulated time yet, so a device is done by the
-#: first or second time of asking.
-_PATIENCE = 100
 #: How long the firmware waits for the host to make room in a full
 #: response ring before it looks again.
 _A_MOMENT = ns(100)
@@ -387,7 +383,9 @@ class AcceleratorFirmware:
             program.at + program.steps_offset,
         )
         yield write32(engine + tensor_engine.LIST_LENGTH, program.steps)
-        if not (yield from self._do(engine, tensor_engine.COMMAND_RUN)):
+        if not (
+            yield from command_device.do(engine, tensor_engine.COMMAND_RUN)
+        ):
             failed_at = yield read32(engine + tensor_engine.FAILED_AT)
             return accelerator_response.STATUS_ENGINE_FAULT, failed_at
         if not (
@@ -453,25 +451,14 @@ class AcceleratorFirmware:
 
         True if it was done.
         """
-        dma = self._dma
-        yield write32(
-            dma + dma_engine.HOST_ADDRESS_LOW, host.address & 0xFFFF_FFFF
-        )
-        yield write32(dma + dma_engine.HOST_ADDRESS_HIGH, host.address >> 32)
-        yield write32(dma + dma_engine.LOCAL_ADDRESS, local_address)
-        yield write32(dma + dma_engine.LENGTH, host.length)
-        return (yield from self._do(dma, direction))
-
-    def _do(self, device: int, command: int) -> Steps[bool]:
-        """Give a device a command and wait for it. True if it was done."""
-        yield write32(device + command_device.COMMAND, command)
-        for _ in range(_PATIENCE):
-            status = yield read32(device + command_device.STATUS)
-            if not status & command_device.STATUS_BUSY:
-                return not status & command_device.STATUS_ERROR
-        raise RuntimeError(
-            f"The device at {device:#x} is still busy after being asked "
-            f"{_PATIENCE} times whether it has finished command {command}."
+        return (
+            yield from command_device.copy(
+                self._dma,
+                direction,
+                host_address=host.address,
+                local_address=local_address,
+                length=host.length,
+            )
         )
 
 

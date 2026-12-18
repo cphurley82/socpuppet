@@ -30,10 +30,9 @@ import struct
 from collections.abc import Iterator
 from typing import NamedTuple
 
-from socpuppet import ftl
+from socpuppet import command_device, ftl
 from socpuppet.ops import Steps, read, read32, wait_irq, write, write32
 from socpuppet.regs import (
-    command_device,
     dma_engine,
     flash_controller,
     nvme_frontend,
@@ -61,11 +60,6 @@ _THE_NAMESPACE_ITSELF = 0x00
 _THE_CONTROLLER = 0x01
 _THE_ACTIVE_NAMESPACES = 0x02
 _NUMBER_OF_QUEUES = 0x07
-
-#: How many times the firmware asks a device whether it is done before it
-#: gives up. Nothing takes simulated time yet, so a device is done by the
-#: first or second time of asking.
-_PATIENCE = 100
 
 
 class _Outcome(NamedTuple):
@@ -200,7 +194,9 @@ class SsdFirmware:
     def _start_up(self) -> Steps[None]:
         # What is the chip, and what has the frontend got?
         if not (
-            yield from self._do(self._flash, flash_controller.COMMAND_IDENTIFY)
+            yield from command_device.do(
+                self._flash, flash_controller.COMMAND_IDENTIFY
+            )
         ):
             raise RuntimeError(
                 "The flash controller could not identify the NAND chip, so "
@@ -690,14 +686,15 @@ class SsdFirmware:
         self, direction: int, host_address: int, local_address: int, length: int
     ) -> Steps[bool]:
         """Copy between the host's memory and the buffer, by the DMA engine."""
-        dma = self._dma
-        yield write32(
-            dma + dma_engine.HOST_ADDRESS_LOW, host_address & 0xFFFF_FFFF
+        return (
+            yield from command_device.copy(
+                self._dma,
+                direction,
+                host_address=host_address,
+                local_address=local_address,
+                length=length,
+            )
         )
-        yield write32(dma + dma_engine.HOST_ADDRESS_HIGH, host_address >> 32)
-        yield write32(dma + dma_engine.LOCAL_ADDRESS, local_address)
-        yield write32(dma + dma_engine.LENGTH, length)
-        return (yield from self._do(dma, direction))
 
     def _flash_page(self, command: int, nand_page: int) -> Steps[bool]:
         """Move a NAND page between the chip and the page buffer."""
@@ -707,29 +704,13 @@ class SsdFirmware:
         yield write32(
             self._flash + flash_controller.LOCAL_ADDRESS, self._page_buffer
         )
-        return (yield from self._do(self._flash, command))
+        return (yield from command_device.do(self._flash, command))
 
     def _erase_block(self, block: int) -> Steps[bool]:
         """Erase a NAND block, which makes all its pages read as ones."""
         yield write32(self._flash + flash_controller.BLOCK, block)
         return (
-            yield from self._do(
+            yield from command_device.do(
                 self._flash, flash_controller.COMMAND_ERASE_BLOCK
             )
-        )
-
-    def _do(self, device: int, command: int) -> Steps[bool]:
-        """Give a device a command and wait for it. True if it was carried out.
-
-        The device does its work a moment after the write returns, and
-        says it is busy until then, so the firmware asks until it is not.
-        """
-        yield write32(device + command_device.COMMAND, command)
-        for _ in range(_PATIENCE):
-            status = yield read32(device + command_device.STATUS)
-            if not status & command_device.STATUS_BUSY:
-                return not status & command_device.STATUS_ERROR
-        raise RuntimeError(
-            f"The device at {device:#x} is still busy after being asked "
-            f"{_PATIENCE} times whether it has finished command {command}."
         )
