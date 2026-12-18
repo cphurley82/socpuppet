@@ -320,8 +320,30 @@ TYPED_TEST_P(ProcessBridgeInStepContract,
              kNoScript});
 }
 
-REGISTER_TYPED_TEST_SUITE_P(ProcessBridgeInStepContract,
-                            ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn,
-                            TheRestOfTheSideThatMadeACrossingRunsWhileItWaits);
+// 🎓 A wire crosses in step as a request does, held to the step's end and
+// done there in the order it came: one raised or lowered during a step is
+// so on the far side before a crossing made after it in that step. Running
+// free that holds only between processes (process_bridge_test.cpp); in
+// step, in one kernel too.
+TYPED_TEST_P(ProcessBridgeInStepContract,
+             AWireRaisedOrLoweredInAStepIsSoOnTheFarSideBeforeALaterCrossing) {
+  const sc_core::sc_time a_moment{1, sc_core::SC_NS};
+  this->Run(
+      {[&](BusDriver& a) {
+         a.Write32(kWireSetter, 1);
+         a.WaitFor(a_moment);
+         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
+         a.Write32(kWireSetter, 0);
+         a.WaitFor(a_moment);
+         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
+       },
+       kNoScript});
+}
+
+REGISTER_TYPED_TEST_SUITE_P(
+    ProcessBridgeInStepContract,
+    ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn,
+    TheRestOfTheSideThatMadeACrossingRunsWhileItWaits,
+    AWireRaisedOrLoweredInAStepIsSoOnTheFarSideBeforeALaterCrossing);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_
