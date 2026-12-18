@@ -384,6 +384,7 @@ To watch, mark a connection `trace=True` and read `platform.trace`: `examples/nv
 | `sp.PcieRootComplex(root_ports=True)` | `socpuppet::PcieRootPortRegisters`, `PcieConfigurationSpace` | `pcie_root_complex`, `root_ports` | [pcie-root-port.md](models/pcie-root-port.md) |
 | `sp.PcieEndpoint(...)` | `socpuppet::PcieEndpoint`, `PcieEndpointRegisters`, `MsixTable` | `pcie_endpoint` | [pcie-endpoint.md](models/pcie-endpoint.md) |
 | `sp.PciemHost(...)` | `socpuppet::PciemHost`, `PciemDevice` | `pciem_host` | [pciem-host.md](models/pciem-host.md) |
+| `sp.VfioUserHost(...)` | `socpuppet::VfioUserHost`, `VfioUserDevice` | `vfio_user_host` | [vfio-user-host.md](models/vfio-user-host.md) |
 | 🎭 `sp.BehavioralNvme(blocks=...)` | `socpuppet::BehavioralNvme`, `NvmeController` | `behavioral_nvme` | [behavioral-nvme.md](models/behavioral-nvme.md) |
 | `sp.NvmeFrontend()` | `socpuppet::NvmeFrontend` | `nvme_frontend` | [nvme-frontend.md](models/nvme-frontend.md) |
 | 🎭 `sp.MsiReceiver()` | `socpuppet::MsiReceiver` | `msi_receiver` | [msi-receiver.md](models/msi-receiver.md) |

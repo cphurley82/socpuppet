@@ -1,0 +1,69 @@
+# PCIe host (a QEMU guest, through vfio-user)
+
+`sp.VfioUserHost(vendor_id=..., device_id=..., class_code=..., function_size=..., vectors=...)` · C++ `socpuppet::VfioUserHost` · registry name `vfio_user_host` · only in a build with libvfio-user, on Linux
+
+## What it stands for
+
+🐧 A QEMU virtual machine's Linux, as the host of a PCIe function: its CPU, its root complex, its PCI core and its drivers, with nothing played. Where the [PCIe endpoint](pcie-endpoint.md), its link and the puppet's [root complex](pcie-root-complex.md) would stand between a function and a simulated host, this component hands the function to a guest of this machine's own architecture, and Linux in the guest finds it on its PCI bus as it would a card in a slot. It is [`sp.PciemHost`](pciem-host.md)'s neighbour: the same function, the same three ports, and a host that is a virtual machine rather than this one, which takes no root, no kernel module and no reboot.
+
+🎓 To its host, a PCIe device is three things: registers at an address, DMA into the host's memory, and interrupts. vfio-user is a protocol QEMU speaks over a UNIX socket for each of the three, with the device in another program: QEMU's `vfio-user-pci` device (QEMU 10.1 and later) is the client, and the program is the server. It is Linux's VFIO (the kernel's way to hand a device to a program or a virtual machine) carried over a socket, message for ioctl. [libvfio-user](https://github.com/nutanix/libvfio-user) is the server's side as a library: it plays the device's configuration space, and hands the program the rest. This component is the program, and the function's three ports, `bar0`, `dma` and `irq`, are the whole interface.
+
+```text
+ QEMU's guest ══ socket ══ VfioUserHost ── bar0 ──▶ the function's registers
+   (Linux)                              ◀── dma ─── its DMA
+                                        ◀── irq ─── its interrupt lines
+```
+
+## Getting it
+
+libvfio-user is BSD-3-Clause, and Linux's alone. It is built from source, as a static library, by a tool, and socpuppet with it by a preset of its own; QEMU comes from the machine's packages, and the guest is built by a recipe of the repo's:
+
+```sh
+uv run tools/build_vfio_user.py       # libvfio-user, at its pin, into build/vfio-user
+uv run cmake --preset vfio-user       # socpuppet with it, in build/vfio-user-dev
+uv run cmake --build --preset vfio-user
+uv run tools/build_guest.py           # the guest: Linux and busybox, into build/guest
+uv run python tools/doctor.py vfio-user
+```
+
+[setup.md](../setup.md#8-vfio-user-optional) has the packages. A build without libvfio-user still knows the name `vfio_user_host`, and refuses it with how to build one.
+
+## What it does
+
+```python
+from socpuppet.boards.accelerator_card import scripted_firmware
+from socpuppet.boards.guest_accelerator import guest_accelerator, listen, qemu_arguments
+from socpuppet.pump import pump
+
+board = guest_accelerator(cards=4, firmware=[scripted_firmware().script for _ in range(4)])
+board.platform.build()
+sockets = listen(board, "/tmp/spam")              # card0.sock to card3.sock
+# qemu-system-x86_64 -machine q35 ... *qemu_arguments(sockets, memory_mib=512)
+pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None)
+```
+
+`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, and the guest writes a register of each and reads it back.
+
+- **Served from the simulation, without blocking.** `listen(socket)` makes the socket, and from then on the host's descriptor (`fileno()`) is readable when QEMU has connected or sent a message. The pump calls `service()`, and a thread of the component's own serves what came, one message at a time, until there is nothing left, and waits again. The simulation's single thread never waits on QEMU.
+- **The guest's reads and writes, as they come.** A message that reads or writes BAR0 becomes a transaction on `bar0`, made from that thread at the moment it is served, so a read returns what the function says then. QEMU waits for each answer, as the guest's CPU waits for a read on a real bus. A read the function refuses comes back as all ones and a write it refuses is dropped, as a root complex answers an access nobody claims, and each is counted (`refused_accesses`).
+- **DMA, into the guest's own memory.** QEMU shares the guest's memory with the host by a descriptor, and an access the function makes on `dma` becomes a copy to or from it, at the address the guest's driver gave. ⚠️ So the guest's memory must be shareable: `-object memory-backend-memfd,id=mem,size=...,share=on -machine memory-backend=mem`, which `qemu_arguments` gives. An access anywhere the guest has not shared is a `TLM_GENERIC_ERROR_RESPONSE`.
+- **A vector on each rising line.** A line of `irq` that rises sends the guest that vector, as its MSI-X message: an eventfd QEMU gave the host is written, and QEMU raises the interrupt in the guest as its table says. A vector the guest's driver has given no eventfd is not sent, as a disabled vector's message is not on a real bus.
+- **A guest that goes, and another that comes.** When QEMU exits, its connection closes, and the host waits for the next on the same socket, which may be something completely different.
+- 🧵 **A far end, pumped.** As with pciem, the host is outside the simulation as much as in it, and `socpuppet.pump.pump` runs the platform and keeps up with it.
+
+## What it leaves out
+
+- **The endpoint's configuration space.** libvfio-user plays it: a conventional PCI function (not PCI Express: it has no PCIe capability) with the IDs and class code given, a BAR0 of `function_size` rounded up to a power of two and at least a page, and MSI-X with `vectors` vectors, whose table and pending bits are in a BAR2 of their own. So the endpoint's command register, its bus-master gating and its master-abort bit are not here.
+- **The MSI-X table.** QEMU plays it from what the guest writes there, and the device never sees an access to it: BAR2 reads as zero to anything that does reach it.
+- **The link, and its trace.** There is no link between the guest and the function, so nothing is timed for one and the [tracer](tracer.md) has nothing to show of it.
+- **One clock.** The guest runs on the wall, or as fast as QEMU's translation goes, and the cards on the simulation's clock, which the pump keeps from running ahead of the wall while the cards are idle.
+- **The legacy interrupt, resets, migration and dirty-page tracking.** The function says it has no legacy interrupt pin, so a guest's driver uses MSI-X or nothing. A reset of the device by QEMU is libvfio-user's alone, and the function never hears of it.
+- **A guest's memory not shared by a descriptor.** libvfio-user could ask QEMU for each DMA by a message, and the component does not: an access the guest has not shared by a descriptor is refused.
+
+🎓 **What of the protocol is exercised.** The contract suite's client, in QEMU's place, sends VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, REGION_READ and REGION_WRITE (to the configuration space and BAR0), DMA_MAP with a descriptor, and DEVICE_SET_IRQS with eventfds for MSI-X; and it hangs up and connects again. QEMU itself, in `test_qemu_guest.py`, sends what it sends to start a device and what the guest's Linux makes of it: configuration reads and writes while Linux finds the cards, and BAR0 reads and writes. Not exercised: DMA_UNMAP, DMA_READ and DMA_WRITE (DMA by message), GET_REGION_IO_FDS, DEVICE_RESET, DEVICE_FEATURE and migration, and, with QEMU, the cards' DMA and interrupts, which wait for a driver in the guest.
+
+## Where it comes from
+
+💡 Borrowed. The guest is QEMU's, and the server's side is [libvfio-user](https://github.com/nutanix/libvfio-user)'s, at `37491ed9` (v0.8), built by `tools/build_vfio_user.py` with two patches: its unit tests' cmocka made optional, and its headers made to compile as C++ ([upstream.md](../upstream.md#libvfio-user)). socpuppet's side is `src/socpuppet/models/vfio_user_host.h`, a SystemC module, with the calls to libvfio-user behind a small interface in `src/socpuppet/core/vfio_user_device.h`, so its tests (`tests/cpp/platform/vfio_user_host_test.cpp`) use a fake device and need neither the library nor QEMU. The calls themselves are in `src/socpuppet/core/vfio_user_device.cpp`, the one file that includes libvfio-user's headers.
+
+What socpuppet relies on of libvfio-user is its contract suite, `tests/python/test_vfio_user_contract.py`, which runs in a build with libvfio-user, with 🎭 a client of the tests' own in QEMU's place (`tests/python/vfio_user_client.py`): the function says who it is, BAR0 is its registers, it has MSI-X with its table in BAR2, the guest's writes reach it and its reads say what it says, a refused read is all ones, its DMA reaches the memory the guest shared, across two pieces of it as well as within one, and is refused anywhere else, a rising line triggers its vector's eventfd and no other, and a client that goes is followed by the next. The blade's software spike found the way ([history/blade-software-spike.md](../history/blade-software-spike.md)).

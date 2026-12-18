@@ -268,7 +268,7 @@ uv run tools/build_guest.py           # the guest QEMU boots, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
 
-🚧 The guest is Linux, at the firmware's pin, and Alpine's busybox, built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far.
+🚧 The guest is Linux, at the firmware's pin, and Alpine's busybox, built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
 
 ✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
 
