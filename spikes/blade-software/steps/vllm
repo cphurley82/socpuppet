@@ -1,0 +1,1 @@
+VLLM_TARGET_DEVICE=cpu python3 -c 'import vllm; print("vllm", vllm.__version__)'

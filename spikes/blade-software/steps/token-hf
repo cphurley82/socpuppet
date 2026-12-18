@@ -1,0 +1,3 @@
+# The first token of the model in /models/llm, with PyTorch and
+# transformers alone: no server.
+python3 /blade/steps/first_token_hf.py /models/llm

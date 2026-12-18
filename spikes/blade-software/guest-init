@@ -1,0 +1,36 @@
+#!/bin/bash
+# The guest's init (init=/sbin/blade-init): mount what Python needs, then run
+# the steps the kernel's command line names (blade.steps=a,b,c), each between
+# two marks on the console that the driver on this machine times, then
+# switch off. With no steps, a shell.
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
+export OMP_NUM_THREADS=1 HF_HUB_OFFLINE=1
+exec </dev/hvc0 >/dev/hvc0 2>&1
+# Loopback, for torch.distributed's gloo, which vLLM starts even alone.
+ip link set lo up
+mkdir -p /mnt/share
+mount -t 9p -o trans=virtio,version=9p2000.L socpuppet /mnt/share 2>/dev/null
+
+steps=$(sed -n 's/.*blade\.steps=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -z "$steps" ]; then
+  echo "@@ shell"
+  exec /bin/bash -i
+fi
+echo "@@ userspace $(cut -d' ' -f1 /proc/uptime)"
+for step in ${steps//,/ }; do
+  echo "@@ begin $step $(cut -d' ' -f1 /proc/uptime)"
+  /bin/bash /blade/steps/"$step"
+  echo "@@ end $step $? $(cut -d' ' -f1 /proc/uptime) $(grep -E '^(MemAvailable)' /proc/meminfo | tr -s ' ')"
+done
+echo "@@ done"
+sync
+echo o >/proc/sysrq-trigger
+sleep 5

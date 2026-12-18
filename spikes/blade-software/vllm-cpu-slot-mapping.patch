@@ -1,0 +1,34 @@
+--- a/vllm/utils/cpu_triton_utils.py	2026-12-17 21:43:40.534894311 -0800
++++ b/vllm/utils/cpu_triton_utils.py	2026-12-17 21:43:40.543034652 -0800
+@@ -16,26 +16,25 @@
+     positions: torch.Tensor,  # [num_tokens], int64
+     block_table: torch.Tensor,  # [max_num_reqs, max_num_blocks_per_req], int32
+     block_table_stride: int,  # max_num_blocks_per_req
+-    block_size: int,
+     slot_mapping: torch.Tensor,  # [max_num_tokens], int64
+-    KV_CACHE_BLOCK_SIZE: int | None = None,
+-    BLOCKS_PER_KV_BLOCK: int = 1,
++    KV_CACHE_BLOCK_SIZE: int,
+     TOTAL_CP_WORLD_SIZE: int = 1,
+     TOTAL_CP_RANK: int = 0,
+     CP_KV_CACHE_INTERLEAVE_SIZE: int = 1,
+     PAD_ID: int = -1,
+     BLOCK_SIZE: int = 1024,
+ ) -> None:
++    # The Triton kernel's parameters, in its order: the dispatcher passes
++    # them by position.
+     assert TOTAL_CP_WORLD_SIZE == 1, "Context Parallelism is not supported on CPU."
+-    if BLOCKS_PER_KV_BLOCK != 1:
+-        assert block_size * BLOCKS_PER_KV_BLOCK == KV_CACHE_BLOCK_SIZE
+     torch.ops._C.compute_slot_mapping_kernel_impl(
+         query_start_loc,
+         positions,
+         block_table,
+         slot_mapping,
+-        block_size,
++        KV_CACHE_BLOCK_SIZE,
+     )
++    slot_mapping[num_tokens:max_num_tokens].fill_(PAD_ID)
+ 
+ 
+ def _ensure_int64(t: torch.Tensor) -> torch.Tensor:

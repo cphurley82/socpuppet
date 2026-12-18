@@ -1,0 +1,73 @@
+# vLLM 0.32.0's own requirements (its wheel's METADATA), without oss-harmony,
+# which has no riscv64 wheel.
+regex
+cachetools
+psutil
+sentencepiece
+numpy
+requests>=2.33.0
+tqdm
+blake3
+py-cpuinfo
+transformers<5.20.0,>=5.16.1
+huggingface_hub>=1.31.0
+tokenizers>=0.23.2
+safetensors>=0.6.2
+protobuf!=6.30.*,!=6.31.*,!=6.32.*,!=6.33.0.*,!=6.33.1.*,!=6.33.2.*,!=6.33.3.*,!=6.33.4.*,>=5.29.6; platform_machine != "s390x"
+protobuf==7.36.1; platform_machine == "s390x"
+fastapi[standard]<0.137.0,>=0.133.0
+starlette>=1.0.1
+aiohttp>=3.14.3
+openai>=2.25.0
+pydantic>=2.12.0
+prometheus_client>=0.18.0
+pillow>=12.3.0
+prometheus-fastapi-instrumentator>=8.0.0
+tiktoken>=0.6.0
+lm-format-enforcer==0.11.3
+# The same, and RISE has none newer than 1.5.0: a class annotation imports it.
+llguidance==1.5.0
+outlines_core==0.2.14
+lark==1.2.2
+# vLLM leaves xgrammar out on riscv64 by its marker, and imports it anyway.
+xgrammar==0.2.8
+typing_extensions>=4.10
+filelock>=3.20.3
+partial-json-parser
+jsonschema>=4.23.0
+pyzmq>=25.0.0
+msgspec
+mistral_common[image]>=1.11.6
+opencv-python-headless>=4.13.0
+pyyaml
+six>=1.16.0; python_version > "3.11"
+setuptools<81.0.0,>=78.1.1; python_version > "3.11"
+einops
+compressed-tensors==0.17.0
+depyf==0.20.0
+cloudpickle
+watchfiles
+python-json-logger
+ninja
+pybase64
+cbor2
+ijson
+setproctitle
+anthropic>=0.71.0
+model-hosting-container-standards<1.0.0,>=0.1.14
+mcp<3.0.0,>=2.0.0
+opentelemetry-sdk>=1.27.0
+opentelemetry-api>=1.27.0
+opentelemetry-exporter-otlp>=1.27.0
+opentelemetry-semantic-conventions-ai>=0.4.1
+setuptools==78.1.1
+numba==0.65.0; platform_machine != "riscv64"
+torch==2.13.0+cpu; platform_machine == "x86_64" or platform_machine == "s390x" or platform_machine == "aarch64"
+torch==2.13.0; platform_system == "Darwin" or platform_machine == "ppc64le" or platform_machine == "riscv64"
+torchaudio; platform_machine != "s390x" and platform_machine != "riscv64"
+torchvision; platform_machine != "riscv64"
+torchcodec>=0.14; platform_machine != "riscv64" and platform_machine != "ppc64le"
+intel-openmp==2024.2.1; platform_machine == "x86_64"
+triton @ https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl ; platform_machine == "x86_64" and python_version == "3.11"
+triton @ https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl ; platform_machine == "x86_64" and python_version >= "3.12"
+py-cpuinfo; platform_machine == "aarch64"

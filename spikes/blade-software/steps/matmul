@@ -1,0 +1,5 @@
+python3 - <<'PY'
+import time, torch
+a = torch.randn(256, 256); b = torch.randn(256, 256)
+t = time.monotonic(); c = a @ b; print("256^3 fp32 matmul", time.monotonic() - t, "s guest")
+PY

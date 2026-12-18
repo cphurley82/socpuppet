@@ -1,0 +1,5 @@
+# The first token of the model in /models/llm, from vLLM's offline engine.
+# RISE's vLLM 0.32.0 does not say it was built for the CPU, so it is told;
+# the engine runs in this process, as one would on a host with one hart.
+VLLM_TARGET_DEVICE=cpu VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_CPU_KVCACHE_SPACE=1 \
+  python3 /blade/steps/first_token_vllm.py /models/llm
