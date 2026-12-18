@@ -1522,6 +1522,7 @@ PRESET_TREES = (
     "build/qbox-dev",
     "build/linux",
     "build/pciem-dev",
+    "build/silkit-dev",
 )
 # The dependencies a run finds in the build trees: those of socpuppet's
 # trees, as FetchContent names them, and QBox's own two
