@@ -54,6 +54,7 @@ target_sources(socpuppet_core INTERFACE
     core/system_controller_logic.h
     core/time.h
     core/trace.h
+    core/vfio_user_device.h
     core/virtio_9p_logic.h
     core/virtio_blk_logic.h
     core/virtio_console_logic.h
@@ -406,6 +407,7 @@ target_sources(socpuppet_models INTERFACE
     models/system_controller.h
     models/tensor_engine.h
     models/tie_low.h
+    models/vfio_user_host.h
     models/far_end.h
     models/i2c_controller.h
     models/virtio_9p.h
@@ -431,12 +433,13 @@ target_link_libraries(socpuppet_builtin_components
   PUBLIC socpuppet_platform
   PRIVATE socpuppet_models)
 socpuppet_dev_checks(socpuppet_builtin_components)
-# Whether the build has QBox's CPU, pciem and SIL Kit
+# Whether the build has QBox's CPU, pciem, SIL Kit and libvfio-user
 # (cmake/Dependencies.cmake), for the registry, the tests and Python to ask.
 target_compile_definitions(socpuppet_builtin_components PUBLIC
   SOCPUPPET_HAS_QBOX=$<BOOL:${SOCPUPPET_HAS_QBOX}>
   SOCPUPPET_HAS_PCIEM=$<BOOL:${SOCPUPPET_HAS_PCIEM}>
-  SOCPUPPET_HAS_SILKIT=$<BOOL:${SOCPUPPET_HAS_SILKIT}>)
+  SOCPUPPET_HAS_SILKIT=$<BOOL:${SOCPUPPET_HAS_SILKIT}>
+  SOCPUPPET_HAS_VFIO_USER=$<BOOL:${SOCPUPPET_HAS_VFIO_USER}>)
 if(SOCPUPPET_HAS_PCIEM)
   target_link_libraries(socpuppet_builtin_components PRIVATE
     socpuppet_pciem_device)

@@ -109,6 +109,13 @@ EXAMPLES = [
     sp.VirtioConsole(),
     sp.VirtioFs(tag="spam", directory="."),
     sp.VirtioNet(),
+    sp.VfioUserHost(
+        vendor_id=0x5350,
+        device_id=0xACC0,
+        class_code=0x120000,
+        function_size=0x1000,
+        vectors=3,
+    ),
     sp.VirtioRng(),
     sp.Watchdog(),
 ]
@@ -146,7 +153,8 @@ class TestAComponentsParameters:
 def skip_unless_it_can_be_made_here(example):
     """Skip the test of a component this build or this machine cannot make.
 
-    A qbox_cpu is made only by a build with QBox. A pciem_host is never
+    A qbox_cpu is made only by a build with QBox, and a vfio_user_host by a
+    build with libvfio-user. A pciem_host is never
     made here: making one puts a device on this machine's own bus, which
     its NVMe driver would bind (tests/python/test_pciem_contract.py).
     """
@@ -154,6 +162,10 @@ def skip_unless_it_can_be_made_here(example):
 
     if example.implementation == "qbox_cpu" and not _core.has_qbox:
         pytest.skip("this build has no QBox, and refuses a qbox_cpu")
+    if example.implementation == "vfio_user_host" and not _core.has_vfio_user:
+        pytest.skip(
+            "this build has no libvfio-user, and refuses a vfio_user_host"
+        )
     if example.implementation == "pciem_host":
         pytest.skip("a pciem_host puts a device on this machine's own bus")
 

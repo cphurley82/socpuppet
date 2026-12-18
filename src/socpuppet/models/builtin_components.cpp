@@ -241,6 +241,16 @@ Registry BuiltinComponents() {
         "pciem`, which sets SOCPUPPET_PCIEM_DIR to where the tool puts it.");
   });
 #endif
+  // libvfio-user is Linux's alone, and built from source by whoever asks
+  // for a QEMU guest as the host (tools/build_vfio_user.py). The name is
+  // here either way, so that a build without it says how to get one.
+  registry.Add("vfio_user_host", [](const char*, Parameters&) -> Instance {
+    throw std::invalid_argument(
+        "This build of socpuppet has no vfio_user_host. Build libvfio-user "
+        "with tools/build_vfio_user.py, then socpuppet with `cmake --preset "
+        "vfio-user`, which sets SOCPUPPET_VFIO_USER_DIR to where the tool "
+        "installs it.");
+  });
   registry.Add("dma_engine", [](const char* name, Parameters&) {
     auto module = std::make_unique<DmaEngine>(name);
     std::vector<Port> ports{

@@ -41,6 +41,7 @@
 #include "socpuppet/models/scripted_bus_master.h"
 #include "socpuppet/models/spi_flash.h"
 #include "socpuppet/models/tensor_engine.h"
+#include "socpuppet/models/vfio_user_host.h"
 #include "socpuppet/models/virtio_9p.h"
 #include "socpuppet/models/virtio_blk.h"
 #include "socpuppet/models/virtio_fs.h"
@@ -229,6 +230,10 @@ PYBIND11_MODULE(_core, m) {
           },
           py::arg("far"), py::arg("link"));
 #endif
+  // Whether this build has libvfio-user, for a QEMU guest as the host.
+  // Every build has the name "vfio_user_host", and one without it refuses
+  // it.
+  m.attr("has_vfio_user") = SOCPUPPET_HAS_VFIO_USER != 0;
 
   py::class_<NativePlatform>(m, "Platform")
       .def(py::init<bool>(), py::arg("color_log"))
@@ -377,6 +382,30 @@ PYBIND11_MODULE(_core, m) {
       .def("pciem_host_refresh",
            [](NativePlatform& self, const std::string& path) {
              self.platform.ModuleAt<socpuppet::PciemHost>(path).Refresh();
+           })
+      // The vfio-user host at `path`: serve its function at a socket, the
+      // descriptor it says the guest has sent something on, and take what
+      // was sent.
+      .def("vfio_user_host_listen",
+           [](NativePlatform& self, const std::string& path,
+              const std::string& socket) {
+             self.platform.ModuleAt<socpuppet::VfioUserHost>(path).Listen(
+                 socket);
+           })
+      .def("vfio_user_host_poll_fd",
+           [](NativePlatform& self, const std::string& path) {
+             return self.platform.ModuleAt<socpuppet::VfioUserHost>(path)
+                 .PollFd();
+           })
+      .def("vfio_user_host_service",
+           [](NativePlatform& self, const std::string& path) {
+             self.platform.ModuleAt<socpuppet::VfioUserHost>(path).Service();
+           })
+      .def("vfio_user_host_refused_accesses",
+           [](NativePlatform& self, const std::string& path) {
+             return self.platform.ModuleAt<socpuppet::VfioUserHost>(path)
+                 .Counts()
+                 .refused_accesses;
            })
       // Programs an image into the NAND chip at `path`, from its first page
       // on. Too long an image is refused (ValueError).

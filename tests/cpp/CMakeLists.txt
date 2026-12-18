@@ -105,7 +105,8 @@ add_executable(kernel_tests
   platform/tracer_test.cpp
   platform/virtio_console_test.cpp
   platform/virtio_net_test.cpp
-  platform/transport_test.cpp)
+  platform/transport_test.cpp
+  platform/vfio_user_host_test.cpp)
 target_link_libraries(kernel_tests PRIVATE
   socpuppet_builtin_components socpuppet_models scc::components GTest::gmock)
 # The tests' own headers are included by their path from the top of the

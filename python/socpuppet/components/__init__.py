@@ -56,6 +56,7 @@ from socpuppet.components.pcie import (
     PcieFunctionFront,
     PciemHost,
     PcieRootComplex,
+    VfioUserHost,
 )
 from socpuppet.components.peripherals import (
     PERIPHERAL_CLOCK_HZ,
@@ -138,6 +139,7 @@ __all__ = [
     "SystemController",
     "TensorEngine",
     "TensorOperation",
+    "VfioUserHost",
     "Virtio9p",
     "VirtioBlk",
     "VirtioChild",

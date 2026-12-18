@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -301,6 +302,56 @@ class PlacedPciemHost(Placed):
     def refresh(self) -> None:
         """Copy the registers the drive says into what the host reads."""
         self._platform.native().pciem_host_refresh(self.path)
+
+
+class PlacedVfioUserHost(Placed):
+    """🐧 A QEMU guest as a function's host, at its place in a platform.
+
+    🧵 It is a far end the platform is pumped with (`socpuppet.pump`): the
+    guest's accesses to the function come in on its descriptor, and are
+    served as the platform runs.
+
+        board.platform.build()
+        board.host.listen("card.sock")  # where QEMU's vfio-user-pci goes
+        pump(board.platform, far_ends=[board.host], until=...)
+    """
+
+    def listen(self, socket: str | os.PathLike[str]) -> None:
+        """Serve the function at the UNIX socket `socket`, which it makes.
+
+        QEMU's `vfio-user-pci` connects to it. ⚠️ From then on the
+        platform has to be pumped: the guest waits for each register it
+        reads.
+        """
+        self._platform.native().vfio_user_host_listen(
+            self.path, os.fspath(socket)
+        )
+
+    def fileno(self) -> int | None:
+        """The descriptor that is readable when the guest has sent something.
+
+        None until `listen`.
+        """
+        fd = self._platform.native().vfio_user_host_poll_fd(self.path)
+        return None if fd < 0 else fd
+
+    def due_in(self) -> None:
+        """Nothing: everything the guest does comes in on the descriptor."""
+        return None
+
+    def service(self) -> None:
+        """Have what the guest sent served, once the platform runs."""
+        self._platform.native().vfio_user_host_service(self.path)
+
+    def refresh(self) -> None:
+        """Nothing: the guest reads each register as it is then."""
+
+    @property
+    def refused_accesses(self) -> int:
+        """How many of the guest's accesses the function refused."""
+        return self._platform.native().vfio_user_host_refused_accesses(
+            self.path
+        )
 
 
 class PlacedNet(Placed):

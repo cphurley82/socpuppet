@@ -1,4 +1,4 @@
-"""PCIe: the root complex, an endpoint's front, pciem's host, and the IOMMU."""
+"""PCIe: the root complex, an endpoint's front, the hosts outside, the IOMMU."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from socpuppet.components.base import (
     wire_in,
     wire_out,
 )
-from socpuppet.placed import PlacedPciemHost
+from socpuppet.placed import PlacedPciemHost, PlacedVfioUserHost
 
 if TYPE_CHECKING:
     from socpuppet.address_map import Reached
@@ -108,6 +108,39 @@ class PciemHost(PcieFunctionFront):
     @override
     def place(self, platform: Platform, path: str) -> PlacedPciemHost:
         return PlacedPciemHost(platform, path, self)
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """The function's three kinds of port, one line per vector."""
+        return (
+            initiator("bar0"),
+            target("dma"),
+            *(wire_in(f"irq{vector}") for vector in range(self.vectors)),
+        )
+
+
+class VfioUserHost(PcieFunctionFront):
+    """🐧 A QEMU guest, as the host of a PCIe function, through vfio-user.
+
+    It stands where a `PcieEndpoint`, its link and a root complex would,
+    and serves the function to a QEMU virtual machine over a UNIX socket,
+    by the vfio-user protocol, through libvfio-user: QEMU's `vfio-user-pci`
+    device connects to the socket, and the guest's Linux finds the function
+    on its PCI bus as it would a card in a slot. The guest's register reads
+    and writes reach the function out of `bar0`, the function's DMA comes
+    in on `dma` and goes on to the guest's memory, and a rising `irq` line
+    sends the guest that vector, as an MSI-X message.
+
+    Its parameters are `PcieFunctionFront`'s, as a `PcieEndpoint`'s are.
+    Nothing is served until `listen` says where. Only a build of socpuppet
+    with libvfio-user has it (tools/build_vfio_user.py), on Linux.
+    """
+
+    implementation = "vfio_user_host"
+
+    @override
+    def place(self, platform: Platform, path: str) -> PlacedVfioUserHost:
+        return PlacedVfioUserHost(platform, path, self)
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:
