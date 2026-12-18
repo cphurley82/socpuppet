@@ -859,6 +859,16 @@ TEST(WhenTheLinkIsAProcessBridge, TheFunctionsWriteArrivesMarkedAsFromIt) {
                   &RecordedAccess::requester_id, ::testing::Optional(0))));
 }
 
+TEST(WhenTheLinkIsAProcessBridge,
+     TheHostLooksAtConfigurationSpaceByDebugAccessAcrossIt) {
+  HostWithAnEndpoint fixture{{}, Link::kAcrossAProcessBridge};
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.HostLooksAt(HostWithAnEndpoint::kEcamBase + kIds),
+            (std::uint32_t{HostWithAnEndpoint::kDeviceId} << 16U) |
+                HostWithAnEndpoint::kVendorId);
+}
+
 // The endpoint above is function 0:0.0, whose number is 0, as an
 // extension that lost its value would say: what crosses is checked here.
 TEST(APcieLinksExtensions, CrossAsBytesWithTheValuesTheyHad) {

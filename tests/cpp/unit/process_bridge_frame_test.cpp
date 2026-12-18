@@ -77,6 +77,19 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       {.kind = Message::Kind::kReply, .status = -4, .id = 1, .data = {}},
       ReadRequest(8),
       Reply({1, 2, 3, 4, 5, 6, 7, 8}),
+      // A debugger's read, and its reply: how many bytes the far target
+      // gave, and they.
+      {.kind = Message::Kind::kRequest,
+       .command = Message::Command::kRead,
+       .address = 0x40,
+       .length = 4,
+       .id = 2,
+       .debug = true,
+       .data = {}},
+      {.kind = Message::Kind::kReply,
+       .length = 2,
+       .id = 2,
+       .data = {9, 8, 0, 0}},
       // A request whose link has its own say: bytes the frame carries
       // whole and does not read.
       {.kind = Message::Kind::kRequest,

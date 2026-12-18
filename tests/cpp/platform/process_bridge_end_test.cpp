@@ -46,7 +46,9 @@ using Command = ProcessBridgeMessage::Command;
 // sends is answered with what `answer` gives, a goodbye with a goodbye, and
 // `ask` is sent to this end as the far end's requests, once. Given
 // `goes_away_when_asked`, it goes away instead of answering a request, and
-// hears nothing more.
+// hears nothing more; given `answers_a_take_late`, each answer comes a take
+// after the request, so that a call is still waiting when what was asked
+// comes.
 class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
  public:
   // A request succeeds, with a read's bytes, unless a test says otherwise.
@@ -54,6 +56,8 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
       [](const ProcessBridgeMessage& request) {
         return ProcessBridgeMessage{
             .kind = Kind::kReply,
+            // A debug access's, all the bytes asked.
+            .length = request.debug ? request.length : 0,
             .status = static_cast<std::int8_t>(tlm::TLM_OK_RESPONSE),
             .id = request.id,
             .data = std::vector<std::uint8_t>(
@@ -65,6 +69,7 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
   // The requests this end has sent.
   std::vector<ProcessBridgeMessage> requests;
   bool goes_away_when_asked = false;
+  bool answers_a_take_late = false;
 
   void Send(const ProcessBridgeMessage& message) override {
     if (gone_) return;
@@ -74,7 +79,7 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
         if (goes_away_when_asked) {
           gone_ = true;
         } else {
-          coming_.push_back(answer(message));
+          (answers_a_take_late ? late_ : coming_).push_back(answer(message));
         }
         break;
       case Kind::kReply:
@@ -90,7 +95,9 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
     for (ProcessBridgeMessage& request : std::exchange(ask, {})) {
       coming_.push_back(std::move(request));
     }
-    return std::exchange(coming_, {});
+    std::vector<ProcessBridgeMessage> taken = std::exchange(coming_, {});
+    coming_ = std::exchange(late_, {});
+    return taken;
   }
 
   std::optional<int> Descriptor() const override { return std::nullopt; }
@@ -99,6 +106,8 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
 
  private:
   std::vector<ProcessBridgeMessage> coming_;
+  // Answers for the take after next.
+  std::vector<ProcessBridgeMessage> late_;
   bool gone_ = false;
 };
 
@@ -117,7 +126,12 @@ class AnEndAndAStandInFarEnd {
   // says otherwise.
   socpuppet::ProcessBridgeExtensions extensions;
 
-  void Run(const std::function<void(BusDriver&)>& script) {
+  // Runs the end free until `script` is done and the far end's requests
+  // answered, `before_running` having had the platform once it is built.
+  void Run(
+      const std::function<void(BusDriver&)>& script,
+      const std::function<void(socpuppet::Platform&)>& before_running =
+          [](socpuppet::Platform&) {}) {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
     bool done = false;
     AddBusDriver(registry, "bus_driver", [&](BusDriver& bus) {
@@ -144,6 +158,7 @@ class AnEndAndAStandInFarEnd {
     platform.Bind("driver.socket", "end.target");
     platform.Bind("end.initiator", "made.socket");
     platform.Elaborate();
+    before_running(platform);
     socpuppet::RunFree(platform, bridges, [&] {
       return done && far_end.replies.size() == asked_;
     });
@@ -205,6 +220,53 @@ ReadAcrossResult ReadAcross(BusDriver& bus, std::size_t asked) {
   const tlm::tlm_response_status status =
       bus.Read(0x40, std::span{buffer}.first(asked));
   return {.status = status, .buffer = buffer};
+}
+
+struct DebugReadAcrossResult {
+  unsigned given;
+  // The read's buffer, and as many bytes again past it: all kUntouched
+  // before the read.
+  std::vector<std::uint8_t> buffer;
+};
+
+// Reads `asked` bytes across by debug transport, into the front of a
+// buffer twice that size.
+DebugReadAcrossResult DebugReadAcross(BusDriver& bus, std::size_t asked) {
+  std::vector<std::uint8_t> buffer(2 * asked, kUntouched);
+  const unsigned given = bus.DebugRead(0x40, std::span{buffer}.first(asked));
+  return {.given = given, .buffer = buffer};
+}
+
+TEST(WhenADebugReplySaysItGaveMoreBytesThanAsked,
+     NoMoreThanAskedAreGivenOrWritten) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answer = [](const ProcessBridgeMessage& request) {
+    ProcessBridgeMessage reply = ReplyWithBytes(request, request.length);
+    reply.length = 2 * request.length;
+    return reply;
+  };
+  DebugReadAcrossResult read{};
+
+  scene.Run([&](BusDriver& bus) { read = DebugReadAcross(bus, 4); });
+
+  EXPECT_EQ(read.given, 4U);
+  EXPECT_THAT(std::span{read.buffer}.last(4), Each(kUntouched));
+}
+
+TEST(WhenADebugReadsReplyCarriesOtherThanTheBytesAsked,
+     NoneAreGivenAndNothingIsWrittenToItsBuffer) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answer = [](const ProcessBridgeMessage& request) {
+    ProcessBridgeMessage reply = ReplyWithBytes(request, 2 * request.length);
+    reply.length = request.length;
+    return reply;
+  };
+  DebugReadAcrossResult read{};
+
+  scene.Run([&](BusDriver& bus) { read = DebugReadAcross(bus, 4); });
+
+  EXPECT_EQ(read.given, 0U);
+  EXPECT_THAT(read.buffer, Each(kUntouched));
 }
 
 TEST(WhenAReadsReplyCarriesMoreBytesThanAsked,
@@ -488,6 +550,29 @@ TEST(WhenTheFarEndGoesAwayWhileACallWaitsForItsReply,
 
   EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
   EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
+
+// ⚠️ Debug transport may not wait in simulated time, and an ordinary
+// transaction may: a debug access waiting for its reply answers the far
+// end's debug accesses only. Here a debugger looks from outside the kernel,
+// between its steps, where nothing can be made that waits.
+TEST(WhenADebugReadWaitsForItsReply, AFarEndsOrdinaryRequestWaitsForTheKernel) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.answers_a_take_late = true;
+  scene.FarEndAsks(FarEndRead(4));
+  bool debug_read = false;
+  std::size_t made_meanwhile = 0;
+
+  scene.Run([](BusDriver&) {},
+            [&](socpuppet::Platform& platform) {
+              std::array<std::byte, 4> bytes{};
+              debug_read = platform.DebugRead("driver.socket", 0x40, bytes);
+              made_meanwhile = scene.made.size();
+            });
+
+  EXPECT_TRUE(debug_read);
+  EXPECT_EQ(made_meanwhile, 0U);
+  EXPECT_EQ(scene.made.size(), 1U);
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

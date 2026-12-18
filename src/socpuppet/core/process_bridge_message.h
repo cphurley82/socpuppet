@@ -36,6 +36,10 @@ struct ProcessBridgeMessage {
   std::int8_t status = 0;
   // A request's number; in a reply, the number of the request it answers.
   std::uint64_t id = 0;
+  // Whether a request is a debugger's (debug transport: no simulated time,
+  // no side effects). The reply to one says in its `length` how many bytes
+  // the far target gave.
+  bool debug = false;
   // A write request's bytes, or a read reply's.
   std::vector<std::uint8_t> data = {};
   // A request's: what its transaction carries beyond address and bytes, as

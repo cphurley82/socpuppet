@@ -229,6 +229,43 @@ TYPED_TEST_P(ProcessBridgeContract,
   this->Run({write_the_next_side_whole, write_the_next_side_whole});
 }
 
+// 🎓 Debug transport is how a debugger looks: in no simulated time and with
+// no side effects. It crosses too, so a debugger here sees the far side.
+TYPED_TEST_P(ProcessBridgeContract, ADebugReadComesBackWithTheFarEndsBytes) {
+  constexpr std::uint64_t kOffset = 0x30;
+  this->Run({[&](BusDriver& a) {
+               std::array<std::uint8_t, 8> bytes{};
+               EXPECT_EQ(a.DebugRead(kNextSide + kOffset, bytes), bytes.size());
+               EXPECT_EQ(bytes, (MemoryAt<8>("b", kOffset)));
+             },
+             kNoScript});
+}
+
+TYPED_TEST_P(ProcessBridgeContract, ADebugWriteIsMadeOnTheFarEnd) {
+  constexpr std::uint64_t kOffset = 0x30;
+  const std::array<std::uint8_t, 4> written{0xDE, 0xAD, 0xBE, 0xEF};
+  this->Run({[&](BusDriver& a) {
+               EXPECT_EQ(a.DebugWrite(kNextSide + kOffset, written),
+                         written.size());
+               std::array<std::uint8_t, 4> bytes{};
+               a.Read(kNextSide + kOffset, bytes);
+               EXPECT_EQ(bytes, written);
+             },
+             kNoScript});
+}
+
+// A debug access says how many bytes the target gave: none, where the far
+// bus has nothing.
+TYPED_TEST_P(ProcessBridgeContract,
+             ADebugReadOfNothingOnTheFarBusTransfersNoBytes) {
+  this->Run({[&](BusDriver& a) {
+               std::array<std::uint8_t, 4> bytes{};
+               EXPECT_EQ(a.DebugRead(kNextSide + kNothingOnTheFarBus, bytes),
+                         0U);
+             },
+             kNoScript});
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
     AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
@@ -239,6 +276,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits,
     ACrossingNeitherOffersNorGrantsDirectMemory,
     AnExtensionTheLinkCarriesCrossesWithItsValue,
-    TwoSidesEachWritingTheOtherMoreThanAPipeHoldsAtOnceBothLandWhole);
+    TwoSidesEachWritingTheOtherMoreThanAPipeHoldsAtOnceBothLandWhole,
+    ADebugReadComesBackWithTheFarEndsBytes, ADebugWriteIsMadeOnTheFarEnd,
+    ADebugReadOfNothingOnTheFarBusTransfersNoBytes);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_

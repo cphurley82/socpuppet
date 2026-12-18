@@ -46,10 +46,10 @@ class ProcessBridges {
   bool TakeWhatHasCome();
 
   // Answers, in the calling process, the far ends' requests that have
-  // come: what a call waiting on its reply does, since the far end may be
-  // waiting on its own reply to one of them.
-  // Answers the far ends' requests that have come; whether there were any.
-  bool AnswerWhatWasAsked();
+  // come, or only debuggers' if `debuggers_only`: what a call waiting on
+  // its reply does, since the far end may be waiting on its own reply to
+  // one of them. Whether it answered any.
+  bool AnswerWhatWasAsked(bool debuggers_only = false);
 
   // Tells every far end that this process will make no more requests.
   void SayGoodbye();
@@ -100,6 +100,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         bridges_(bridges),
         extensions_(std::move(extensions)) {
     target.register_b_transport(this, &ProcessBridgeEnd::b_transport);
+    target.register_transport_dbg(this, &ProcessBridgeEnd::transport_dbg);
     bridges_.Add(*this);
     SC_THREAD(AnswerWhenAsked);
   }
@@ -147,9 +148,16 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     return !come.empty();
   }
 
-  // Answers the far end's requests that have come, in the calling process.
-  bool AnswerWhatWasAsked() {
-    std::vector<Message> asked = std::exchange(requests_, {});
+  // Answers the far end's requests that have come, in the calling process,
+  // or only debuggers' if `debuggers_only`. Whether it answered any.
+  bool AnswerWhatWasAsked(bool debuggers_only = false) {
+    std::vector<Message> asked;
+    std::vector<Message> left;
+    for (Message& request : std::exchange(requests_, {})) {
+      const bool answer_now = !debuggers_only || request.debug;
+      (answer_now ? asked : left).push_back(std::move(request));
+    }
+    requests_ = std::move(left);
     for (Message& request : asked) Answer(request);
     return !asked.empty();
   }
@@ -163,8 +171,6 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // something comes, so that a process sharing a core gives it back.
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
-    const bool read = transaction.is_read();
-    const std::uint32_t length = transaction.get_data_length();
     // 🚧 A pointer into another process's memory means nothing here: no
     // DMI until memory is shared between processes. Said outright, as a
     // payload used before may still carry another target's hint.
@@ -174,13 +180,58 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       transaction.set_response_status(*refusal);
       return;
     }
-    std::optional<std::vector<std::uint8_t>> extensions =
-        extensions_.BytesOf(transaction);
-    if (!extensions) {
-      // An extension the link does not carry: not sent without it.
+    const std::optional<Message> answer = Cross(transaction, /*debug=*/false);
+    if (!answer) {
       transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
       return;
     }
+    const std::uint32_t length = transaction.get_data_length();
+    const auto status = static_cast<tlm::tlm_response_status>(answer->status);
+    const bool bytes_to_copy =
+        transaction.is_read() && status == tlm::TLM_OK_RESPONSE;
+    if (bytes_to_copy && answer->data.size() != length) {
+      // ⚠️ The far end is another process: a reply that does not carry the
+      // bytes asked for is not copied into a buffer of that many.
+      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+      return;
+    }
+    if (bytes_to_copy) {
+      std::ranges::copy(answer->data, transaction.get_data_ptr());
+    }
+    transaction.set_response_status(status);
+  }
+
+  // 🎓 A debugger's access crosses as a request of its own, answered by
+  // debug transport on the far side: how many bytes the far target gave
+  // comes back with them.
+  unsigned transport_dbg(tlm::tlm_generic_payload& transaction) {
+    if (RefusalOf(transaction)) return 0;
+    const std::optional<Message> answer = Cross(transaction, /*debug=*/true);
+    if (!answer) return 0;
+    const std::uint32_t length = transaction.get_data_length();
+    const std::uint32_t given = std::min(answer->length, length);
+    if (given == 0) return 0;
+    if (transaction.is_read()) {
+      // ⚠️ As for a read's reply: exactly the bytes asked, or none copied.
+      if (answer->data.size() != length) return 0;
+      std::ranges::copy(std::span{answer->data}.first(given),
+                        transaction.get_data_ptr());
+    }
+    return given;
+  }
+
+  // Sends `transaction` to the far end as a request, a debugger's if
+  // `debug`, and waits on the stack for its reply. Nothing if it cannot
+  // cross: it carries an extension the link does not, or the far end has
+  // gone.
+  std::optional<Message> Cross(const tlm::tlm_generic_payload& transaction,
+                               bool debug) {
+    std::optional<std::vector<std::uint8_t>> extensions =
+        extensions_.BytesOf(transaction);
+    // An extension the link does not carry: not sent without it.
+    if (!extensions) return std::nullopt;
+    const bool read = transaction.is_read();
+    const std::uint32_t length = transaction.get_data_length();
     const std::uint64_t id = ++last_id_;
     pipe_.Send(
         {.kind = Message::Kind::kRequest,
@@ -188,6 +239,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          .address = transaction.get_address(),
          .length = length,
          .id = id,
+         .debug = debug,
          .data = read ? std::vector<std::uint8_t>{}
                       : std::vector<std::uint8_t>(
                             transaction.get_data_ptr(),
@@ -195,40 +247,32 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          .extensions = std::move(*extensions)});
     const auto stop_spinning =
         std::chrono::steady_clock::now() + kSpinBeforeSleeping;
-    auto reply = replies_.end();
     for (;;) {
       const bool something_came = bridges_.TakeWhatHasCome();
       // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
       // Send), which the pipe's descriptor no longer shows: only a round
       // that neither took nor answered anything may wait on it.
-      const bool answered = bridges_.AnswerWhatWasAsked();
-      if ((reply = replies_.find(id)) != replies_.end()) break;
+      // ⚠️ Debug transport may not wait in simulated time, and an ordinary
+      // transaction may: a debug access answers only the far ends' debug
+      // accesses, and theirs wait for the kernel.
+      const bool answered =
+          bridges_.AnswerWhatWasAsked(/*debuggers_only=*/debug);
+      if (const auto reply = replies_.find(id); reply != replies_.end()) {
+        Message answer = std::move(reply->second);
+        replies_.erase(reply);
+        return answer;
+      }
       if (pipe_.FarEndHasGone()) {
         // Nothing more will come: the run ends with the error, by name
         // (ProcessBridges::ThrowIfAFarEndWentAway).
         a_crossing_found_it_gone_ = true;
-        transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
-        return;
+        return std::nullopt;
       }
       if (!something_came && !answered &&
           std::chrono::steady_clock::now() >= stop_spinning) {
         bridges_.WaitForWhatComes();
       }
     }
-    const Message& answer = reply->second;
-    const auto status = static_cast<tlm::tlm_response_status>(answer.status);
-    const bool bytes_to_copy = read && status == tlm::TLM_OK_RESPONSE;
-    if (bytes_to_copy && answer.data.size() != length) {
-      // ⚠️ The far end is another process: a reply that does not carry the
-      // bytes asked for is not copied into a buffer of that many.
-      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
-    } else {
-      if (bytes_to_copy) {
-        std::ranges::copy(answer.data, transaction.get_data_ptr());
-      }
-      transaction.set_response_status(status);
-    }
-    replies_.erase(reply);
   }
 
   // Why `transaction` cannot cross, if it cannot. What a transaction says
@@ -266,11 +310,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   void Answer(Message& request) {
     const bool read = request.command == Message::Command::kRead;
     if (request.length > kLargestProcessBridgeTransaction) {
-      Reply(request.id, tlm::TLM_BURST_ERROR_RESPONSE, {});
+      Reply(request, tlm::TLM_BURST_ERROR_RESPONSE, {});
       return;
     }
     if (!read && request.data.size() != request.length) {
-      Reply(request.id, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
+      Reply(request, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
       return;
     }
     std::vector<std::uint8_t> data =
@@ -282,22 +326,29 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                 request.address, std::span{data});
     // The transaction frees the extensions put on it, with itself.
     if (!extensions_.PutOn(request.extensions, transaction)) {
-      Reply(request.id, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
+      Reply(request, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
+      return;
+    }
+    if (request.debug) {
+      const unsigned given = initiator->transport_dbg(transaction);
+      Reply(request, tlm::TLM_OK_RESPONSE,
+            read ? std::move(data) : std::vector<std::uint8_t>{}, given);
       return;
     }
     sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
     initiator->b_transport(transaction, delay);
-    const tlm::tlm_response_status status = transaction.get_response_status();
-    Reply(request.id, status,
+    Reply(request, transaction.get_response_status(),
           read ? std::move(data) : std::vector<std::uint8_t>{});
   }
 
-  // Answers the far end's request `id` with `status`, and a read's bytes.
-  void Reply(std::uint64_t id, tlm::tlm_response_status status,
-             std::vector<std::uint8_t> data) {
+  // Answers the far end's `request` with `status`, and a read's bytes; a
+  // debugger's with how many bytes the target gave, `given`.
+  void Reply(const Message& request, tlm::tlm_response_status status,
+             std::vector<std::uint8_t> data, unsigned given = 0) {
     pipe_.Send({.kind = Message::Kind::kReply,
+                .length = given,
                 .status = static_cast<std::int8_t>(status),
-                .id = id,
+                .id = request.id,
                 .data = std::move(data)});
   }
 
@@ -327,10 +378,10 @@ inline bool ProcessBridges::TakeWhatHasCome() {
   return something_came;
 }
 
-inline bool ProcessBridges::AnswerWhatWasAsked() {
+inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
   bool answered = false;
   for (ProcessBridgeEnd* end : ends_) {
-    if (end->AnswerWhatWasAsked()) answered = true;
+    if (end->AnswerWhatWasAsked(debuggers_only)) answered = true;
   }
   return answered;
 }

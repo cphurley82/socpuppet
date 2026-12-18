@@ -22,6 +22,7 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 - **The thread that waits reads the pipes.** A process is one thread, and the bridge starts none of its own. A call waiting for its reply reads every pipe of its process and answers the far ends' requests itself, since a far end may be waiting on its own reply. It spins for 50 µs, as a reply often comes within microseconds, then sleeps in `poll()` until something comes, so that a process sharing a core gives it back.
 - **Running free.** `socpuppet::RunFree` (`models/run_free.h`) runs a platform as fast as it can, with no regard for the far processes' clocks, and reads the pipes between one moment and the next. A request that comes while a hart computes is answered as the hart gives the kernel back, at most a quantum of its work later. With nothing due, the loop sleeps until something comes; before the kernel's first run, the processes about to start count as due.
 - **Goodbye.** Once a process's own work is done it says goodbye across every bridge, which promises it will make no more requests, and goes on answering until every far end has said goodbye too. Without that, a process that finished first would leave a far end still crossing waiting for ever.
+- **Debug transport crosses** (a debugger's access: no simulated time, no side effects). It goes as a request of its own, made on the far side by debug transport, and how many bytes the far target gave comes back with them. ⚠️ Debug transport may not wait in simulated time, and an ordinary transaction may: a debug access waiting for its reply answers only the far ends' debug accesses, and their ordinary ones wait for the kernel.
 - **A far end that goes away** mid-run, its process ended or its pipe closed before it said goodbye or with a crossing to it still to come (its goodbye promises it will ask nothing more, not that it will answer nothing more), is noticed by the next look at its pipe: a crossing waiting for it fails with `TLM_GENERIC_ERROR_RESPONSE`, nothing more is sent to it, and the run ends with a `std::runtime_error` that names the bridge's end (`` The far end of the process bridge `a.to_b` went away mid-run… ``). A closed socket is always readable, so it is no longer waited on: nothing spins on it. 💡 On macOS, where a far process has no signal of its parent's death, this is also what ends a stray copy: its first look at its pipe finds the parent gone.
 
 ⚠️ Running free, each process keeps its own clock, and two processes' clocks are anywhere against each other: firmware that times its neighbour out is timing this machine.
@@ -57,13 +58,14 @@ The far end is another process, built from the same socpuppet, and is trusted to
 - ⚠️ **No transaction is larger than `kLargestProcessBridgeTransaction`, 1 MiB.** A transaction here that is larger is refused with `TLM_BURST_ERROR_RESPONSE` and does not cross; a far end's request for more is refused the same way and is not made; and a frame whose header says more data follows is refused as soon as its header has come, by an exception that says so, as the stream cannot be read past it.
 - **A read's reply that says it succeeded must carry exactly the bytes asked.** One that carries more or fewer fails the read with `TLM_GENERIC_ERROR_RESPONSE`, and nothing is written to its buffer. An error reply's bytes are not looked at, and its status is the read's.
 - **A far end's write must carry exactly the bytes it names**, or it is refused with `TLM_GENERIC_ERROR_RESPONSE` and not made.
+- **A debug reply gives at most the bytes asked**, and a debug read's reply carries exactly them, or none are given and nothing is written to the buffer.
 
 ## What it leaves out
 
 🚧 This is the first part of [M42](../roadmap.md). Still to come, and not designed out:
 
 - **In step**, where the processes keep their clocks together a coarse step at a time, so that a run repeats. ⚠️ A call waiting on the stack cannot run in step (it never lets its own step end), and that combination is to be refused with what to change.
-- **Debug transport** and **DMI**: a debugger's access does not cross yet, and RAM shared between processes is to be POSIX shared memory.
+- **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
 - **Wires**: an interrupt line does not cross yet.
 - **SIL Kit**, a second kind of pipe between machines. The seam allows it: a pipe read by a thread of its own gives a descriptor that thread makes readable.
 - **Python**, the registry and placement: nothing builds a bridge by name yet, and nothing starts a process for an SoC.

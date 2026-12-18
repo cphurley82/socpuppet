@@ -22,8 +22,9 @@ namespace socpuppet {
 //        0      1  kind: 1 a request, 2 a reply, 3 a goodbye
 //        1      1  command: 0 read, 1 write
 //        2      1  status: TLM's response status, a signed number
-//        3      1  0
-//        4      4  length: how many bytes a request reads or writes
+//        3      1  flags: bit 0 a debugger's (debug transport)
+//        4      4  length: how many bytes a request reads or writes, or,
+//                  in a debug reply, how many bytes the target gave
 //        8      4  how many bytes of data follow the header
 //       12      8  id
 //       20      8  address
@@ -45,6 +46,7 @@ class ProcessBridgeFrame {
         message.command == ProcessBridgeMessage::Command::kWrite ? kWrite
                                                                  : kRead;
     header[kStatusAt] = static_cast<std::uint8_t>(message.status);
+    header[kFlagsAt] = message.debug ? kDebug : 0;
     StoreLittleEndian(message.length, header.subspan(kLengthAt));
     StoreLittleEndian(static_cast<std::uint32_t>(message.data.size()),
                       header.subspan(kDataLengthAt));
@@ -90,6 +92,7 @@ class ProcessBridgeFrame {
           .length = LoadLittleEndian<std::uint32_t>(header.subspan(kLengthAt)),
           .status = static_cast<std::int8_t>(header[kStatusAt]),
           .id = LoadLittleEndian<std::uint64_t>(header.subspan(kIdAt)),
+          .debug = (header[kFlagsAt] & kDebug) != 0,
           .data = {unread_.begin() + kHeaderSize,
                    unread_.begin() + static_cast<std::ptrdiff_t>(data_end)},
           .extensions = {
@@ -123,6 +126,7 @@ class ProcessBridgeFrame {
   static constexpr std::size_t kKindAt = 0;
   static constexpr std::size_t kCommandAt = 1;
   static constexpr std::size_t kStatusAt = 2;
+  static constexpr std::size_t kFlagsAt = 3;
   static constexpr std::size_t kLengthAt = 4;
   static constexpr std::size_t kDataLengthAt = 8;
   static constexpr std::size_t kIdAt = 12;
@@ -160,6 +164,8 @@ class ProcessBridgeFrame {
   // The numbers a frame gives a command.
   static constexpr std::uint8_t kRead = 0;
   static constexpr std::uint8_t kWrite = 1;
+  // The flags' bits.
+  static constexpr std::uint8_t kDebug = 1;
 };
 
 }  // namespace socpuppet
