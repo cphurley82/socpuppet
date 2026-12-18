@@ -67,6 +67,24 @@ class BusDriver : public sc_core::sc_module {
     return Transport(tlm::TLM_READ_COMMAND, address, data);
   }
 
+  // The same read, in a transaction that `shape` changes first, as an
+  // initiator with more to say than an address and its bytes would: its
+  // byte enables, say, or an extension. The extensions `shape` puts on are
+  // its own, taken off again before the transaction goes.
+  tlm::tlm_response_status ReadShaped(
+      std::uint64_t address, std::span<std::uint8_t> data,
+      const std::function<void(tlm::tlm_generic_payload&)>& shape) {
+    tlm::tlm_generic_payload transaction;
+    socpuppet::SetUpAccess(transaction, tlm::TLM_READ_COMMAND, address, data);
+    shape(transaction);
+    sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+    socket->b_transport(transaction, delay);
+    for (unsigned id = 0; id < tlm::max_num_extensions(); ++id) {
+      transaction.set_extension(id, nullptr);
+    }
+    return transaction.get_response_status();
+  }
+
   // A register's worth at an address: 32 or 64 bits, least significant
   // byte first. A read that nothing answers gives zero. A 64-bit read may
   // be made `lead` ahead of the simulation's clock, as ReadAhead is.

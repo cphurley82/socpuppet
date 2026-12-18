@@ -27,7 +27,9 @@ namespace socpuppet {
 //        8      4  how many bytes of data follow the header
 //       12      8  id
 //       20      8  address
-//       28         the data: a write request's bytes, or a read's reply's
+//       28      4  how many bytes of the link's extensions follow the data
+//       32         the data: a write request's bytes, or a read's reply's
+//                  then the extensions, which the frame does not read
 //
 // 💡 The frame says how many bytes follow, whatever the message: a read
 // request asks for `length` bytes and carries none, and a reader that does
@@ -48,7 +50,11 @@ class ProcessBridgeFrame {
                       header.subspan(kDataLengthAt));
     StoreLittleEndian(message.id, header.subspan(kIdAt));
     StoreLittleEndian(message.address, header.subspan(kAddressAt));
+    StoreLittleEndian(static_cast<std::uint32_t>(message.extensions.size()),
+                      header.subspan(kExtensionsLengthAt));
     frame.insert(frame.end(), message.data.begin(), message.data.end());
+    frame.insert(frame.end(), message.extensions.begin(),
+                 message.extensions.end());
     return frame;
   }
 
@@ -66,14 +72,13 @@ class ProcessBridgeFrame {
       const std::span<const std::uint8_t> header{unread_.data(), kHeaderSize};
       const std::uint32_t data_length =
           LoadLittleEndian<std::uint32_t>(header.subspan(kDataLengthAt));
-      if (data_length > kLargestProcessBridgeTransaction) {
-        throw std::runtime_error(std::format(
-            "A process bridge's frame says {} bytes of data follow, more "
-            "than the {} of the largest transaction: the far end is not "
-            "speaking the same frame, or not a process bridge at all.",
-            data_length, kLargestProcessBridgeTransaction));
-      }
-      const std::size_t size = kHeaderSize + data_length;
+      const std::uint32_t extensions_length =
+          LoadLittleEndian<std::uint32_t>(header.subspan(kExtensionsLengthAt));
+      RefuseMoreThan(kLargestProcessBridgeTransaction, data_length, "of data");
+      RefuseMoreThan(kLargestProcessBridgeExtensions, extensions_length,
+                     "of extensions");
+      const std::size_t data_end = kHeaderSize + data_length;
+      const std::size_t size = data_end + extensions_length;
       if (unread_.size() < size) return std::nullopt;
       ProcessBridgeMessage message{
           .kind = KindNumbered(header[kKindAt]),
@@ -86,13 +91,29 @@ class ProcessBridgeFrame {
           .status = static_cast<std::int8_t>(header[kStatusAt]),
           .id = LoadLittleEndian<std::uint64_t>(header.subspan(kIdAt)),
           .data = {unread_.begin() + kHeaderSize,
-                   unread_.begin() + static_cast<std::ptrdiff_t>(size)}};
+                   unread_.begin() + static_cast<std::ptrdiff_t>(data_end)},
+          .extensions = {
+              unread_.begin() + static_cast<std::ptrdiff_t>(data_end),
+              unread_.begin() + static_cast<std::ptrdiff_t>(size)}};
       unread_.erase(unread_.begin(),
                     unread_.begin() + static_cast<std::ptrdiff_t>(size));
       return message;
     }
 
    private:
+    // ⚠️ The far end is another process: a frame that says more follows
+    // than may is refused before it is waited for, and the stream cannot be
+    // read past it.
+    static void RefuseMoreThan(std::uint32_t most, std::uint32_t length,
+                               const char* what) {
+      if (length <= most) return;
+      throw std::runtime_error(std::format(
+          "A process bridge's frame says {} bytes {} follow, more than the "
+          "{} there may be: the far end is not speaking the same frame, or "
+          "is not a process bridge at all.",
+          length, what, most));
+    }
+
     // What has come and is not yet a whole message.
     std::vector<std::uint8_t> unread_;
   };
@@ -106,7 +127,8 @@ class ProcessBridgeFrame {
   static constexpr std::size_t kDataLengthAt = 8;
   static constexpr std::size_t kIdAt = 12;
   static constexpr std::size_t kAddressAt = 20;
-  static constexpr std::size_t kHeaderSize = 28;
+  static constexpr std::size_t kExtensionsLengthAt = 28;
+  static constexpr std::size_t kHeaderSize = 32;
   // The number a frame gives each kind of message, as the table has it.
   static std::uint8_t NumberOf(ProcessBridgeMessage::Kind kind) {
     switch (kind) {

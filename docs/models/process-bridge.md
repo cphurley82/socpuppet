@@ -16,7 +16,7 @@ bus ─▶ end.target ─▶ a request ══ pipe ══▶ far end.initiator �
 bus ◀── end.initiator ◀── a request ══ pipe ══ far end.target ◀── far bus
 ```
 
-- **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are two kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data follow, then the data).
+- **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are two kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data and of extensions follow, then the data, then the extensions).
 - **A crossing takes no simulated time.** The call that made it waits for its reply on the stack: it does not give its kernel back, so nothing else in its process runs and its clock stands still, as a call in one kernel does. ⚠️ So a crossing stops its whole process, every SoC in that kernel included.
 - **The thread that waits reads the pipes.** A process is one thread, and the bridge starts none of its own. A call waiting for its reply reads every pipe of its process and answers the far ends' requests itself, since a far end may be waiting on its own reply. It spins for 50 µs, as a reply often comes within microseconds, then sleeps in `poll()` until something comes, so that a process sharing a core gives it back.
 - **Running free.** `socpuppet::RunFree` (`models/run_free.h`) runs a platform as fast as it can, with no regard for the far processes' clocks, and reads the pipes between one moment and the next. A request that comes while a hart computes is answered as the hart gives the kernel back, at most a quantum of its work later. With nothing due, the loop sleeps until something comes; before the kernel's first run, the processes about to start count as due.
@@ -30,7 +30,23 @@ A read or a write, its address and its bytes, and the response status; any other
 
 - **Byte enables** are refused with `TLM_BYTE_ENABLE_ERROR_RESPONSE`, and **streaming** (a streaming width less than the data length) with `TLM_BURST_ERROR_RESPONSE`; neither crosses. 🚧 Nothing that crosses a bridge yet makes either.
 - **DMI** (direct memory interface: a pointer to a memory's bytes) is neither offered nor granted: a pointer into another process's memory means nothing here. 🚧 Memory shared between processes is to bring it back.
+- **Extensions**, what a link's transactions say beyond address and bytes, cross if the link carries them, and are otherwise refused with `TLM_GENERIC_ERROR_RESPONSE`: a transaction is never sent without one. See below.
 - **`delay`**, how far ahead of its kernel's clock the initiator is running, is neither carried nor changed. Running free, the two kernels' clocks are not each other's, so there is no time on the far side to be ahead of: the far end makes the transaction at its own kernel's time, with no delay of its own, and its target's delay goes no further. A crossing adds no time to the initiator's.
+
+## Extensions: what a link's transactions say beyond address and bytes
+
+🎓 A TLM extension is a typed note a transaction carries, and a link may need its own. A PCIe link's configuration access says which function it is for, and a transaction coming up the link says which function sent it (its requester ID, which an IOMMU checks). A bridge standing in for the link must carry these, and its core knows no PCIe: the link says which extensions it carries and how each becomes bytes and back.
+
+```mermaid
+flowchart LR
+    T[transaction<br/>+ PcieRequesterId] -->|"link's list: to bytes"| F[frame<br/>header · data · extensions]
+    F -->|"link's list: from bytes"| U[transaction<br/>+ a new PcieRequesterId]
+```
+
+- **The link's list** is a `socpuppet::ProcessBridgeExtensions` (`models/process_bridge_extensions.h`), given to each end as it is built. `Carry<Extension>(size, to_bytes, from_bytes)` adds an extension of a fixed size, whose bytes `to_bytes` writes into the span it is given and `from_bytes` makes it from; the two ends of a bridge must be given the same list. ⚠️ A list is refused as it is built, with `std::logic_error`, if it carries an extension twice, more than 256 of them, or more bytes in all than a frame carries. A PCIe link's is `PcieLinkExtensions()` (`models/pcie_link_extensions.h`): `PcieConfigurationAccess` and `PcieRequesterId`, two bytes each.
+- **On the way** the extensions are records after the data, which the frame carries whole and does not read: for each, which one (its place in the list), its size, and its bytes. At most `kLargestProcessBridgeExtensions`, 4 KiB, of them.
+- **On the far side** each is made anew from its bytes and put on the transaction, which frees it with itself. A far end's request naming an extension the link does not carry, naming one twice, or whose bytes are not that extension's size, is refused with `TLM_GENERIC_ERROR_RESPONSE` and not made.
+- ⚠️ **Anything else on the transaction is refused**, even a note meant only for this side. A transaction that reaches a bridge carrying an extension of its initiator's own (a CPU model's, say) is refused until the link's list says what to do with it.
 
 ## What it trusts of its far end
 

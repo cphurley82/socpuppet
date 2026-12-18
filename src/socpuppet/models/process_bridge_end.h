@@ -23,6 +23,7 @@
 
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
+#include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
@@ -82,9 +83,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // Transactions from the far process, made here.
   tlm_utils::simple_initiator_socket<ProcessBridgeEnd> initiator{"initiator"};
 
+  // `extensions` are what the link the bridge stands in for carries beyond
+  // its transactions' address and bytes, and are the same at both ends.
   ProcessBridgeEnd(const sc_core::sc_module_name& name, ProcessBridgePipe& pipe,
-                   ProcessBridges& bridges)
-      : sc_module(name), pipe_(pipe), bridges_(bridges) {
+                   ProcessBridges& bridges,
+                   ProcessBridgeExtensions extensions = {})
+      : sc_module(name),
+        pipe_(pipe),
+        bridges_(bridges),
+        extensions_(std::move(extensions)) {
     target.register_b_transport(this, &ProcessBridgeEnd::b_transport);
     bridges_.Add(*this);
     SC_THREAD(AnswerWhenAsked);
@@ -147,6 +154,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       transaction.set_response_status(*refusal);
       return;
     }
+    std::optional<std::vector<std::uint8_t>> extensions =
+        extensions_.BytesOf(transaction);
+    if (!extensions) {
+      // An extension the link does not carry: not sent without it.
+      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+      return;
+    }
     const std::uint64_t id = ++last_id_;
     pipe_.Send(
         {.kind = Message::Kind::kRequest,
@@ -157,7 +171,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          .data = read ? std::vector<std::uint8_t>{}
                       : std::vector<std::uint8_t>(
                             transaction.get_data_ptr(),
-                            transaction.get_data_ptr() + length)});
+                            transaction.get_data_ptr() + length),
+         .extensions = std::move(*extensions)});
     const auto stop_spinning =
         std::chrono::steady_clock::now() + kSpinBeforeSleeping;
     auto reply = replies_.end();
@@ -230,9 +245,18 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     std::vector<std::uint8_t> data =
         read ? std::vector<std::uint8_t>(request.length)
              : std::move(request.data);
-    const tlm::tlm_response_status status = Transport(
-        initiator, read ? tlm::TLM_READ_COMMAND : tlm::TLM_WRITE_COMMAND,
-        request.address, std::span{data});
+    tlm::tlm_generic_payload transaction;
+    SetUpAccess(transaction,
+                read ? tlm::TLM_READ_COMMAND : tlm::TLM_WRITE_COMMAND,
+                request.address, std::span{data});
+    // The transaction frees the extensions put on it, with itself.
+    if (!extensions_.PutOn(request.extensions, transaction)) {
+      Reply(request.id, tlm::TLM_GENERIC_ERROR_RESPONSE, {});
+      return;
+    }
+    sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+    initiator->b_transport(transaction, delay);
+    const tlm::tlm_response_status status = transaction.get_response_status();
     Reply(request.id, status,
           read ? std::move(data) : std::vector<std::uint8_t>{});
   }
@@ -252,6 +276,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
+  ProcessBridgeExtensions extensions_;
   std::uint64_t last_id_ = 0;
   // Replies that have come, by the id of the request they answer.
   std::map<std::uint64_t, Message> replies_;

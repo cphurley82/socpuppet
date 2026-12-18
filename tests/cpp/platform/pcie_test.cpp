@@ -19,9 +19,13 @@
 #include <tlm_utils/simple_initiator_socket.h>
 #include <tlm_utils/simple_target_socket.h>
 
+#include "socpuppet/core/in_process_pipe.h"
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/pcie_link.h"
+#include "socpuppet/models/pcie_link_extensions.h"
+#include "socpuppet/models/process_bridge_end.h"
+#include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/transport.h"
 #include "tests/cpp/support/bus_driver.h"
@@ -53,11 +57,23 @@ constexpr PciAddress kNobody{.bus = 0, .device = 1, .function = 0};
 //                     │  └─────── device.line (interrupt vector 1)
 //                     └────────── device.function
 //
+// Or, given Link::kAcrossAProcessBridge, the link ══ is a process bridge's
+// two ends in this one kernel, over an in-process pipe:
+//
+//   host.rc.to_device ─▶ host.bridge ─▶ host.rc.from_device
+//                           ║
+//   device.endpoint.from_host ◀─ device.bridge ◀─ device.endpoint.to_host
+//
 // `device.registers` is a RAM standing where a function's register block
 // would be, `device.function` is a test's hands on the function's DMA
 // port, and `device.line` its hand on one of the function's interrupt
 // lines. `host.messages` writes down every access it gets, and is where
 // the tests have interrupt messages sent.
+enum class Link { kDirect, kAcrossAProcessBridge };
+
+using InProcessPipes =
+    std::pair<std::unique_ptr<InProcessPipe>, std::unique_ptr<InProcessPipe>>;
+
 struct HostWithAnEndpoint {
   static constexpr std::uint64_t kMemoryBase = 0x8000'0000;
   static constexpr std::uint64_t kMemorySize = 0x1'0000;
@@ -85,8 +101,8 @@ struct HostWithAnEndpoint {
     Drive line = [](LineDriver&) {};
   };
 
-  explicit HostWithAnEndpoint(const Actors& actors)
-      : platform{WithActors(actors, messages)} {
+  explicit HostWithAnEndpoint(const Actors& actors, Link link = Link::kDirect)
+      : platform{WithActors(actors, messages, pipes, bridges)} {
     platform.Add("host.driver", "host_driver");
     platform.Add("host.bus", "router",
                  {
@@ -121,8 +137,17 @@ struct HostWithAnEndpoint {
     platform.Bind("host.bus.out2", "host.rc.mmio");
     platform.Bind("host.bus.out3", "host.messages.socket");
     platform.Bind("host.rc.dma", "host.bus.in1");
-    platform.Bind("host.rc.to_device", "device.endpoint.from_host");
-    platform.Bind("device.endpoint.to_host", "host.rc.from_device");
+    if (link == Link::kDirect) {
+      platform.Bind("host.rc.to_device", "device.endpoint.from_host");
+      platform.Bind("device.endpoint.to_host", "host.rc.from_device");
+    } else {
+      platform.Add("host.bridge", "process_bridge_end", {{"pipe", 0}});
+      platform.Add("device.bridge", "process_bridge_end", {{"pipe", 1}});
+      platform.Bind("host.rc.to_device", "host.bridge.target");
+      platform.Bind("host.bridge.initiator", "host.rc.from_device");
+      platform.Bind("device.endpoint.to_host", "device.bridge.target");
+      platform.Bind("device.bridge.initiator", "device.endpoint.from_host");
+    }
     platform.Bind("device.endpoint.bar0", "device.registers.socket");
     platform.Bind("device.function.socket", "device.endpoint.dma");
     platform.Bind("device.line.line", "device.endpoint.irq1");
@@ -130,8 +155,20 @@ struct HostWithAnEndpoint {
   }
 
   static Registry WithActors(const Actors& actors,
-                             std::vector<RecordedAccess>& messages) {
+                             std::vector<RecordedAccess>& messages,
+                             const InProcessPipes& pipes,
+                             ProcessBridges& bridges) {
     Registry registry = BuiltinComponents();
+    registry.Add("process_bridge_end", [&pipes, &bridges](
+                                           const char* name,
+                                           Parameters& parameters) {
+      auto end = std::make_unique<ProcessBridgeEnd>(
+          name, parameters.Required("pipe") == 0 ? *pipes.first : *pipes.second,
+          bridges, PcieLinkExtensions());
+      std::vector<Port> ports{TargetPort("target", end->target),
+                              InitiatorPort("initiator", end->initiator)};
+      return Instance{.module = std::move(end), .ports = std::move(ports)};
+    });
     AddBusDriver(registry, "host_driver", [host = actors.host](BusDriver& bus) {
       PcieHost pci{bus, kEcamBase};
       host(pci);
@@ -186,6 +223,10 @@ struct HostWithAnEndpoint {
   // Every access `host.messages` has received. Declared before the
   // platform, which holds a reference to it.
   std::vector<RecordedAccess> messages;
+  // The two ends of a process bridge's pipe, for a link that is one, and
+  // what the bridge's calls wait on.
+  InProcessPipes pipes = InProcessPipe::Pair();
+  ProcessBridges bridges;
   Platform platform;
 };
 
@@ -778,6 +819,65 @@ TEST(WhenTheFunctionWritesToTheHostsBus,
   EXPECT_THAT(fixture.messages,
               ::testing::ElementsAre(::testing::Field(
                   &RecordedAccess::requester_id, ::testing::Optional(0))));
+}
+
+// 🎓 A process bridge standing in for the link carries what a PCIe link's
+// transactions say beyond address and bytes: down it, that an access is to
+// a function's configuration space, and which function.
+TEST(WhenTheLinkIsAProcessBridge, TheHostReadsTheIdsOfTheEndpointAcrossIt) {
+  PcieHost::Identity ids;
+  HostWithAnEndpoint fixture{
+      {.host = [&](PcieHost& host) { ids = host.IdsOf(kEndpoint); }},
+      Link::kAcrossAProcessBridge};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(ids.vendor, HostWithAnEndpoint::kVendorId);
+  EXPECT_EQ(ids.device, HostWithAnEndpoint::kDeviceId);
+}
+
+// And up it, which function sent a transaction.
+TEST(WhenTheLinkIsAProcessBridge, TheFunctionsWriteArrivesMarkedAsFromIt) {
+  HostWithAnEndpoint fixture{
+      {
+          .host =
+              [](PcieHost& host) {
+                host.Command(kEndpoint, PcieHost::kBusMastering);
+              },
+          .function =
+              [](BusDriver& function) {
+                function.WaitFor(DmaStartsAt());
+                function.Write32(HostWithAnEndpoint::kMessagesBase, 0x1234);
+              },
+      },
+      Link::kAcrossAProcessBridge};
+
+  fixture.platform.Run();
+
+  EXPECT_THAT(fixture.messages,
+              ::testing::ElementsAre(::testing::Field(
+                  &RecordedAccess::requester_id, ::testing::Optional(0))));
+}
+
+// The endpoint above is function 0:0.0, whose number is 0, as an
+// extension that lost its value would say: what crosses is checked here.
+TEST(APcieLinksExtensions, CrossAsBytesWithTheValuesTheyHad) {
+  PcieConfigurationAccess access{0x1234};
+  PcieRequesterId requester{0xBEEF};
+  tlm::tlm_generic_payload here;
+  here.set_extension(&access);
+  here.set_extension(&requester);
+  const ProcessBridgeExtensions extensions = PcieLinkExtensions();
+  const std::vector<std::uint8_t> bytes = *extensions.BytesOf(here);
+  here.clear_extension(&access);
+  here.clear_extension(&requester);
+
+  tlm::tlm_generic_payload there;
+  ASSERT_TRUE(extensions.PutOn(bytes, there));
+
+  ASSERT_NE(ConfigurationAccessOf(there), nullptr);
+  EXPECT_EQ(ConfigurationAccessOf(there)->to, 0x1234);
+  EXPECT_EQ(RequesterIdOf(there), 0xBEEF);
 }
 
 TEST(WhenTheFunctionWritesToHostMemoryAndIsNotABusMaster,

@@ -7,15 +7,20 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <systemc>
+#include <tlm>
+#include <tlm_utils/simple_target_socket.h>
 
+#include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_end.h"
+#include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/run_free.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
@@ -37,6 +42,57 @@
 // pipe in the process (tests/cpp/support/process_bridge_rigs.h), or a
 // process each and a socket.
 
+// 🎭 An extension a scene's transactions may carry, standing in for a
+// link's own (a PCIe configuration access's, say): every end of the scene
+// carries it across, as four bytes.
+struct Spam : tlm::tlm_extension<Spam> {
+  explicit Spam(std::uint32_t spam) : value(spam) {}
+  tlm::tlm_extension_base* clone() const override { return new Spam(*this); }
+  void copy_from(const tlm::tlm_extension_base& other) override {
+    value = static_cast<const Spam&>(other).value;
+  }
+  std::uint32_t value;
+};
+
+inline socpuppet::ProcessBridgeExtensions SceneExtensions() {
+  socpuppet::ProcessBridgeExtensions extensions;
+  extensions.Carry<Spam>(
+      4,
+      [](const Spam& spam, std::span<std::uint8_t> bytes) {
+        socpuppet::StoreLittleEndian(spam.value, bytes);
+      },
+      [](std::span<const std::uint8_t> bytes) {
+        return Spam(socpuppet::LoadLittleEndian<std::uint32_t>(bytes));
+      });
+  return extensions;
+}
+
+// A target that answers a read with the value of the Spam it carries, and
+// fails one that carries none.
+class SpamEcho : public sc_core::sc_module {
+ public:
+  tlm_utils::simple_target_socket<SpamEcho> socket{"socket"};
+
+  explicit SpamEcho(const sc_core::sc_module_name& name) : sc_module(name) {
+    socket.register_b_transport(this, &SpamEcho::b_transport);
+  }
+
+ private:
+  void b_transport(tlm::tlm_generic_payload& transaction,
+                   sc_core::sc_time& /*delay*/) {
+    const Spam* spam = nullptr;
+    transaction.get_extension(spam);
+    if (spam == nullptr) {
+      transaction.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
+      return;
+    }
+    socpuppet::StoreLittleEndian(
+        spam->value,
+        std::span{transaction.get_data_ptr(), transaction.get_data_length()});
+    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+  }
+};
+
 // What a side's bus driver does, or kNoScript for a side without one.
 using Script = std::function<void(BusDriver&)>;
 inline const Script kNoScript;
@@ -50,6 +106,8 @@ inline constexpr std::uint64_t kWindowSize = 0x1'0000;
 // An offset in the window that is past the far side's memory, where its bus
 // has nothing.
 inline constexpr std::uint64_t kNothingOnTheFarBus = kMemorySize;
+// Where a side's bus has its SpamEcho.
+inline constexpr std::uint64_t kSpamEcho = 0x1000;
 
 // The name of the `index`th side: "a", "b", "c" ...
 inline std::string SideName(std::size_t index) {
@@ -105,12 +163,20 @@ void RunTheScene(const std::vector<Script>& scripts) {
   registry.Add("process_bridge_end", [&](const char* name,
                                          socpuppet::Parameters& parameters) {
     auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
-        name, *pipes.at(parameters.Required("pipe")), process_bridges);
+        name, *pipes.at(parameters.Required("pipe")), process_bridges,
+        SceneExtensions());
     std::vector<socpuppet::Port> ports{
         socpuppet::TargetPort("target", module->target, /*required=*/false),
         socpuppet::InitiatorPort("initiator", module->initiator,
                                  /*required=*/false),
     };
+    return socpuppet::Instance{.module = std::move(module),
+                               .ports = std::move(ports)};
+  });
+  registry.Add("spam_echo", [](const char* name, socpuppet::Parameters&) {
+    auto module = std::make_unique<SpamEcho>(name);
+    std::vector<socpuppet::Port> ports{
+        socpuppet::TargetPort("socket", module->socket)};
     return socpuppet::Instance{.module = std::move(module),
                                .ports = std::move(ports)};
   });
@@ -147,14 +213,18 @@ void RunTheScene(const std::vector<Script>& scripts) {
     }
     platform.Add(side + ".bus", "router",
                  {{"inputs", inputs.size()},
-                  {"outputs", 2},
+                  {"outputs", 3},
                   {"out0.base", kMemoryBase},
                   {"out0.size", kMemorySize},
                   {"out1.base", kNextSide},
-                  {"out1.size", kWindowSize}});
+                  {"out1.size", kWindowSize},
+                  {"out2.base", kSpamEcho},
+                  {"out2.size", 4}});
     platform.Add(side + ".memory", "memory", {{"size", kMemorySize}});
     platform.Bind(side + ".bus.out0", side + ".memory.socket");
     platform.Bind(side + ".bus.out1", towards_the_next + ".target");
+    platform.Add(side + ".spam_echo", "spam_echo");
+    platform.Bind(side + ".bus.out2", side + ".spam_echo.socket");
     for (std::size_t input = 0; input < inputs.size(); ++input) {
       platform.Bind(inputs[input],
                     side + ".bus." +

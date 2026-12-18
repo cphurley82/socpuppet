@@ -11,6 +11,9 @@ namespace socpuppet {
 // frame reader refuses a frame that says more data follows.
 inline constexpr std::uint32_t kLargestProcessBridgeTransaction = 1U << 20U;
 
+// The most bytes a request's extensions may take.
+inline constexpr std::uint32_t kLargestProcessBridgeExtensions = 4096;
+
 // What the two ends of a process bridge say to each other through their
 // pipe (core/process_bridge_pipe.h).
 struct ProcessBridgeMessage {
@@ -34,7 +37,12 @@ struct ProcessBridgeMessage {
   // A request's number; in a reply, the number of the request it answers.
   std::uint64_t id = 0;
   // A write request's bytes, or a read reply's.
-  std::vector<std::uint8_t> data;
+  std::vector<std::uint8_t> data = {};
+  // A request's: what its transaction carries beyond address and bytes, as
+  // the link the bridge stands in for writes it
+  // (models/process_bridge_extensions.h). The bridge's core does not read
+  // them.
+  std::vector<std::uint8_t> extensions = {};
 
   bool operator==(const ProcessBridgeMessage&) const = default;
 };

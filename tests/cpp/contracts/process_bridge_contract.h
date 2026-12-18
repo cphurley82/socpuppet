@@ -11,6 +11,7 @@
 #include <systemc>
 #include <tlm>
 
+#include "socpuppet/core/little_endian.h"
 #include "tests/cpp/support/bus_driver.h"
 #include "tests/cpp/support/process_bridge_scene.h"
 
@@ -185,6 +186,26 @@ TYPED_TEST_P(ProcessBridgeContract,
              kNoScript});
 }
 
+// 🎓 A link's transactions may say more than an address and bytes: a PCIe
+// configuration access says which function it is for. A bridge standing in
+// for the link carries what the link says it may, as bytes.
+TYPED_TEST_P(ProcessBridgeContract,
+             AnExtensionTheLinkCarriesCrossesWithItsValue) {
+  this->Run({[&](BusDriver& a) {
+               Spam spam{0xC0FF'EE42};
+               std::array<std::uint8_t, 4> echoed{};
+
+               a.ReadShaped(kNextSide + kSpamEcho, echoed,
+                            [&](tlm::tlm_generic_payload& read) {
+                              read.set_extension(&spam);
+                            });
+
+               EXPECT_EQ(socpuppet::LoadLittleEndian<std::uint32_t>(echoed),
+                         spam.value);
+             },
+             kNoScript});
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ProcessBridgeContract, AWriteIsMadeOnTheFarEndAtTheSameOffsetWithItsData,
     AReadComesBackWithTheFarEndsBytes, TheFarEndsResponseStatusComesBackAsItWas,
@@ -193,6 +214,7 @@ REGISTER_TYPED_TEST_SUITE_P(
     ASideWhoseScriptIsDoneGoesOnAnsweringAFarSideStillCrossing,
     ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt,
     NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits,
-    ACrossingNeitherOffersNorGrantsDirectMemory);
+    ACrossingNeitherOffersNorGrantsDirectMemory,
+    AnExtensionTheLinkCarriesCrossesWithItsValue);
 
 #endif  // TESTS_CPP_CONTRACTS_PROCESS_BRIDGE_CONTRACT_H_

@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,9 +16,11 @@
 #include <systemc>
 #include <tlm>
 
+#include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/models/builtin_components.h"
+#include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/run_free.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
@@ -97,6 +101,9 @@ class AnEndAndAStandInFarEnd {
  public:
   StandInFarEnd far_end;
   std::vector<RecordedAccess> made;
+  // What the link the end stands in for carries: nothing, unless a test
+  // says otherwise.
+  socpuppet::ProcessBridgeExtensions extensions;
 
   void Run(const std::function<void(BusDriver&)>& script) {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
@@ -110,7 +117,7 @@ class AnEndAndAStandInFarEnd {
     registry.Add("process_bridge_end",
                  [&](const char* name, socpuppet::Parameters&) {
                    auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
-                       name, far_end, bridges);
+                       name, far_end, bridges, extensions);
                    std::vector<socpuppet::Port> ports{
                        socpuppet::TargetPort("target", module->target),
                        socpuppet::InitiatorPort("initiator", module->initiator),
@@ -270,18 +277,12 @@ TEST(WhenAFarEndsWriteCarriesOtherThanTheBytesItNames, ItIsRefusedAndNotMade) {
   EXPECT_TRUE(scene.made.empty());
 }
 
-// Reads 4 bytes across in a payload that `shape` changes first, as an
-// initiator with more to say than an address and its bytes would make it.
+// Reads 4 bytes across in a transaction that `shape` changes first.
 tlm::tlm_response_status ReadShapedAcross(
     BusDriver& bus,
     const std::function<void(tlm::tlm_generic_payload&)>& shape) {
   std::array<std::uint8_t, 4> bytes{};
-  tlm::tlm_generic_payload transaction;
-  socpuppet::SetUpAccess(transaction, tlm::TLM_READ_COMMAND, 0x40, bytes);
-  shape(transaction);
-  sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
-  bus.socket->b_transport(transaction, delay);
-  return transaction.get_response_status();
+  return bus.ReadShaped(0x40, bytes, shape);
 }
 
 // What a transaction says beyond its address and bytes is carried or
@@ -331,6 +332,182 @@ TEST(WhenATransactionIsNeitherAReadNorAWrite,
 
   EXPECT_EQ(status, tlm::TLM_COMMAND_ERROR_RESPONSE);
   EXPECT_TRUE(scene.far_end.requests.empty());
+}
+
+// 🎭 An extension no link here carries.
+struct Eggs : tlm::tlm_extension<Eggs> {
+  tlm::tlm_extension_base* clone() const override { return new Eggs(*this); }
+  void copy_from(const tlm::tlm_extension_base& /*other*/) override {}
+};
+
+TEST(WhenATransactionCarriesAnExtensionTheLinkDoesNotCarry,
+     ItIsRefusedAndDoesNotCross) {
+  AnEndAndAStandInFarEnd scene;
+  Eggs eggs;
+  tlm::tlm_response_status status{};
+
+  scene.Run([&](BusDriver& bus) {
+    status = ReadShapedAcross(bus, [&](tlm::tlm_generic_payload& read) {
+      read.set_extension(&eggs);
+    });
+  });
+
+  EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.far_end.requests.empty());
+}
+
+// 🎭 An extension of two bytes that a test's link carries.
+struct Bacon : tlm::tlm_extension<Bacon> {
+  explicit Bacon(std::uint16_t bacon) : value(bacon) {}
+  tlm::tlm_extension_base* clone() const override { return new Bacon(*this); }
+  void copy_from(const tlm::tlm_extension_base& other) override {
+    value = static_cast<const Bacon&>(other).value;
+  }
+  std::uint16_t value;
+};
+
+socpuppet::ProcessBridgeExtensions CarryingBacon() {
+  socpuppet::ProcessBridgeExtensions extensions;
+  extensions.Carry<Bacon>(
+      2,
+      [](const Bacon& bacon, std::span<std::uint8_t> bytes) {
+        socpuppet::StoreLittleEndian(bacon.value, bytes);
+      },
+      [](std::span<const std::uint8_t> bytes) {
+        return Bacon(socpuppet::LoadLittleEndian<std::uint16_t>(bytes));
+      });
+  return extensions;
+}
+
+// The bytes a far end that carries Bacon sends for one.
+std::vector<std::uint8_t> BaconBytes() {
+  Bacon bacon{0x4242};
+  tlm::tlm_generic_payload read;
+  read.set_extension(&bacon);
+  std::vector<std::uint8_t> bytes = *CarryingBacon().BytesOf(read);
+  read.clear_extension(&bacon);
+  return bytes;
+}
+
+TEST(WhenAFarEndsRequestNamesAnExtensionTheLinkDoesNotCarry,
+     ItIsRefusedAndNotMade) {
+  AnEndAndAStandInFarEnd scene;
+  ProcessBridgeMessage read = FarEndRead(4);
+  // Bacon, from a far end whose link carries it, to an end whose carries
+  // nothing.
+  read.extensions = BaconBytes();
+  scene.FarEndAsks(read);
+
+  scene.Run([](BusDriver&) {});
+
+  ASSERT_EQ(scene.far_end.replies.size(), 1U);
+  EXPECT_EQ(scene.far_end.replies.front().status,
+            tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.made.empty());
+}
+
+// ⚠️ The far end is another process: an extension's bytes are not read
+// past their end, nor taken for the extension if they are not its size,
+// nor is one extension put on a transaction twice.
+struct MisshapenExtension {
+  const char* what;
+  // The bytes, made by the test when it runs, as Bacon's own are made.
+  std::function<std::vector<std::uint8_t>()> bytes;
+};
+
+class WhenAFarEndsRequestCarriesAMisshapenExtension
+    : public ::testing::TestWithParam<MisshapenExtension> {};
+
+TEST_P(WhenAFarEndsRequestCarriesAMisshapenExtension, ItIsRefusedAndNotMade) {
+  AnEndAndAStandInFarEnd scene;
+  scene.extensions = CarryingBacon();
+  ProcessBridgeMessage read = FarEndRead(4);
+  read.extensions = GetParam().bytes();
+  scene.FarEndAsks(read);
+
+  scene.Run([](BusDriver&) {});
+
+  ASSERT_EQ(scene.far_end.replies.size(), 1U);
+  EXPECT_EQ(scene.far_end.replies.front().status,
+            tlm::TLM_GENERIC_ERROR_RESPONSE);
+  EXPECT_TRUE(scene.made.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    , WhenAFarEndsRequestCarriesAMisshapenExtension,
+    ::testing::Values(
+        MisshapenExtension{"CutShort",
+                           [] {
+                             std::vector<std::uint8_t> bytes = BaconBytes();
+                             bytes.pop_back();
+                             return bytes;
+                           }},
+        MisshapenExtension{"WithoutItsLength",
+                           [] {
+                             std::vector<std::uint8_t> bytes = BaconBytes();
+                             bytes.resize(2);
+                             return bytes;
+                           }},
+        MisshapenExtension{"Twice",
+                           [] {
+                             std::vector<std::uint8_t> bytes = BaconBytes();
+                             const std::vector<std::uint8_t> again = bytes;
+                             bytes.insert(bytes.end(), again.begin(),
+                                          again.end());
+                             return bytes;
+                           }},
+        // Bacon, saying it is one byte where it is two.
+        MisshapenExtension{
+            "OfTheWrongSize",
+            [] { return std::vector<std::uint8_t>{0, 1, 0, 0x42}; }}),
+    [](const auto& misshapen) { return std::string(misshapen.param.what); });
+
+// 🎓 A link's list is fixed when it is built, so what cannot cross is
+// found then, not when a transaction comes to need it.
+TEST(AListOfALinksExtensions,
+     RefusesAsItIsBuiltOneWhoseExtensionsCouldOverrunAFrame) {
+  socpuppet::ProcessBridgeExtensions extensions;
+  EXPECT_THROW(extensions.Carry<Bacon>(
+                   socpuppet::kLargestProcessBridgeExtensions,
+                   [](const Bacon&, std::span<std::uint8_t>) {},
+                   [](std::span<const std::uint8_t>) { return Bacon(0); }),
+               std::logic_error);
+}
+
+TEST(AListOfALinksExtensions, RefusesAsItIsBuiltAnExtensionCarriedTwice) {
+  socpuppet::ProcessBridgeExtensions extensions = CarryingBacon();
+  EXPECT_THROW(extensions.Carry<Bacon>(
+                   2, [](const Bacon&, std::span<std::uint8_t>) {},
+                   [](std::span<const std::uint8_t>) { return Bacon(0); }),
+               std::logic_error);
+}
+
+// 🎭 The `kNumber`th of many extensions of one byte.
+template <std::size_t kNumber>
+struct Numbered : tlm::tlm_extension<Numbered<kNumber>> {
+  tlm::tlm_extension_base* clone() const override {
+    return new Numbered(*this);
+  }
+  void copy_from(const tlm::tlm_extension_base& /*other*/) override {}
+};
+
+template <std::size_t... kNumbers>
+void CarryEach(socpuppet::ProcessBridgeExtensions& extensions,
+               std::index_sequence<kNumbers...> /*numbers*/) {
+  (extensions.Carry<Numbered<kNumbers>>(
+       1, [](const Numbered<kNumbers>&, std::span<std::uint8_t>) {},
+       [](std::span<const std::uint8_t>) { return Numbered<kNumbers>(); }),
+   ...);
+}
+
+// A record names its extension in one byte.
+TEST(AListOfALinksExtensions, RefusesAsItIsBuiltMoreThanAByteCanName) {
+  socpuppet::ProcessBridgeExtensions extensions;
+  CarryEach(extensions, std::make_index_sequence<256>());
+  EXPECT_THROW(extensions.Carry<Bacon>(
+                   2, [](const Bacon&, std::span<std::uint8_t>) {},
+                   [](std::span<const std::uint8_t>) { return Bacon(0); }),
+               std::logic_error);
 }
 
 }  // namespace

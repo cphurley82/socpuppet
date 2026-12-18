@@ -77,6 +77,15 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       {.kind = Message::Kind::kReply, .status = -4, .id = 1, .data = {}},
       ReadRequest(8),
       Reply({1, 2, 3, 4, 5, 6, 7, 8}),
+      // A request whose link has its own say: bytes the frame carries
+      // whole and does not read.
+      {.kind = Message::Kind::kRequest,
+       .command = Message::Command::kRead,
+       .address = 0x40,
+       .length = 4,
+       .id = 3,
+       .data = {},
+       .extensions = {7, 0, 2, 0xBE, 0xEF}},
       {.kind = Message::Kind::kGoodbye, .data = {}},
   };
   EXPECT_EQ(ReadBackOneByteAtATime(sent), sent);
@@ -92,6 +101,18 @@ TEST(AProcessBridgeFrameReaderGivenAHeaderSayingTooMuchFollows,
   const std::vector<std::uint8_t> frame =
       ProcessBridgeFrame::Of(WriteRequest(std::vector<std::uint8_t>(kTooMuch)));
   const std::size_t header_only = frame.size() - kTooMuch;
+  ProcessBridgeFrame::Reader reader;
+  reader.Add(std::span{frame}.first(header_only));
+
+  EXPECT_THROW(reader.Next(), std::runtime_error);
+}
+
+TEST(AProcessBridgeFrameReaderGivenAHeaderSayingTooManyExtensionBytesFollow,
+     RefusesItWithoutWaitingForThem) {
+  Message read = ReadRequest(4);
+  read.extensions.resize(socpuppet::kLargestProcessBridgeExtensions + 1);
+  const std::vector<std::uint8_t> frame = ProcessBridgeFrame::Of(read);
+  const std::size_t header_only = frame.size() - read.extensions.size();
   ProcessBridgeFrame::Reader reader;
   reader.Add(std::span{frame}.first(header_only));
 
