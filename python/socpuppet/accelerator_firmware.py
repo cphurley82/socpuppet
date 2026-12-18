@@ -1,0 +1,463 @@
+"""🎭 A stand-in for the accelerator card's firmware, played by a script.
+
+The card's hardware keeps the rings' heads and tails, copies data and
+does the arithmetic; its firmware makes the decisions
+(docs/models/accelerator-card.md). `AcceleratorFirmware` is those
+decisions as a Python script, for a `ScriptedBusMaster` in the place of
+the card's CPU. 🚧 The Zephyr application in firmware/accelerator is to
+make the same ones in the same order, so this is also the place to read
+how the card answers its host:
+
+1. Wait for the frontend to say something has happened.
+2. If the host has disabled the card, forget every program, and say so.
+3. If the host has enabled it, find out where its rings are, and say the
+   card is ready.
+4. If the host has rung the doorbell, take each request in turn, do what
+   it asks, and put a response in the other ring.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from typing import NamedTuple
+
+from socpuppet.accelerator_messages import (
+    WORD,
+    HostBuffer,
+    Identity,
+    Request,
+    Response,
+    word,
+)
+from socpuppet.arena import Arena
+from socpuppet.ops import Steps, read, read32, wait, wait_irq, write, write32
+from socpuppet.regs import (
+    accelerator_frontend,
+    accelerator_identity,
+    accelerator_program,
+    accelerator_request,
+    accelerator_response,
+    command_device,
+    dma_engine,
+    tensor_descriptor,
+    tensor_engine,
+)
+from socpuppet.time import ns
+
+#: What the firmware keeps for itself at the start of the card's memory:
+#: room for a request, a response, a program's header and the card's
+#: identity as they pass through. The programs have the rest.
+_OWN = 0x1000
+_REQUEST_AT = 0x000
+_RESPONSE_AT = 0x040
+_HEADER_AT = 0x080
+_IDENTITY_AT = 0x0C0
+#: The most programs the card holds at once.
+_MOST_PROGRAMS = 16
+#: The most operands a step has, as many as a descriptor has room for.
+_MOST_OPERANDS = tensor_descriptor.OPERAND_ADDRESS_SIZE // WORD.size
+#: How many times the firmware asks a device whether it is done before it
+#: gives up. Nothing takes simulated time yet, so a device is done by the
+#: first or second time of asking.
+_PATIENCE = 100
+#: How long the firmware waits for the host to make room in a full
+#: response ring before it looks again.
+_A_MOMENT = ns(100)
+
+
+class _Program(NamedTuple):
+    """A program the card holds: where its image is, and its header."""
+
+    at: int
+    steps_offset: int
+    steps: int
+    input_offset: int
+    input_length: int
+    output_offset: int
+    output_length: int
+
+
+class _Ring(NamedTuple):
+    """One of the host's rings, as the frontend's registers say."""
+
+    base: int = 0
+    slots: int = 0
+
+
+class _Disabled(Exception):
+    """The host disabled the card while the firmware was answering it."""
+
+
+class AcceleratorFirmware:
+    """🎭 Stand-in for the accelerator card's firmware.
+
+    `frontend`, `dma` and `engine` are where the three devices' register
+    blocks are on the card's bus, and `memory` and `memory_size` the
+    card's own memory. `script` is the generator function to hand to a
+    `ScriptedBusMaster`.
+    """
+
+    def __init__(
+        self,
+        *,
+        frontend: int,
+        dma: int,
+        engine: int,
+        memory: int,
+        memory_size: int,
+    ) -> None:
+        self._frontend = frontend
+        self._dma = dma
+        self._engine = engine
+        self._own = memory
+        self._arena = Arena(memory + _OWN, memory_size - _OWN)
+        self._programs: dict[int, _Program] = {}
+        self._last_handle = 0
+        self._requests = _Ring()
+        self._responses = _Ring()
+
+    def script(self) -> Steps[None]:
+        """What the firmware does, for ever: hand it to a ScriptedBusMaster."""
+        yield write32(
+            self._frontend + accelerator_frontend.INTERRUPT_ENABLE,
+            accelerator_frontend.INTERRUPT_ENABLE_ENABLED
+            | accelerator_frontend.INTERRUPT_ENABLE_DISABLED
+            | accelerator_frontend.INTERRUPT_ENABLE_DOORBELL,
+        )
+        while True:
+            yield wait_irq()
+            status = yield from self._get(accelerator_frontend.STATUS)
+            # The reset first: what the host enabled is the card as it is
+            # after it.
+            if status & accelerator_frontend.STATUS_DISABLED:
+                yield from self._the_host_disabled_the_card()
+            if status & accelerator_frontend.STATUS_ENABLED:
+                yield from self._the_host_enabled_the_card()
+            if status & accelerator_frontend.STATUS_DOORBELL:
+                # If the host disables the card meanwhile, the next time
+                # round sees to that.
+                with contextlib.suppress(_Disabled):
+                    yield from self._the_host_rang_the_doorbell()
+
+    def _the_host_disabled_the_card(self) -> Steps[None]:
+        self._programs.clear()
+        self._arena.release_everything()
+        self._requests = self._responses = _Ring()
+        yield from self._acknowledge(accelerator_frontend.STATUS_DISABLED)
+
+    def _the_host_enabled_the_card(self) -> Steps[None]:
+        yield from self._acknowledge(accelerator_frontend.STATUS_ENABLED)
+        self._requests = yield from self._ring(
+            accelerator_frontend.REQUEST_BASE_LOW,
+            accelerator_frontend.REQUEST_BASE_HIGH,
+            accelerator_frontend.REQUEST_SLOTS,
+        )
+        self._responses = yield from self._ring(
+            accelerator_frontend.RESPONSE_BASE_LOW,
+            accelerator_frontend.RESPONSE_BASE_HIGH,
+            accelerator_frontend.RESPONSE_SLOTS,
+        )
+        yield write32(
+            self._frontend + accelerator_frontend.CONTROL,
+            accelerator_frontend.CONTROL_READY,
+        )
+
+    def _the_host_rang_the_doorbell(self) -> Steps[None]:
+        # Acknowledged first, so that the host's next ring, while these
+        # are being answered, is heard.
+        yield from self._acknowledge(accelerator_frontend.STATUS_DOORBELL)
+        # A ring of no slots, or of one, can hold no requests.
+        if self._requests.slots < 2 or self._responses.slots < 2:
+            return
+        head = yield from self._get(accelerator_frontend.REQUEST_HEAD)
+        while head != (yield from self._get(accelerator_frontend.REQUEST_TAIL)):
+            yield from self._still_enabled()
+            request = yield from self._take(head)
+            # A request the card could not read is nobody's: there is no
+            # ID to answer it with, so it is passed over.
+            if request is not None:
+                yield from self._post((yield from self._answer(request)))
+            head = (head + 1) % self._requests.slots
+            yield write32(
+                self._frontend + accelerator_frontend.REQUEST_HEAD, head
+            )
+
+    def _take(self, slot: int) -> Steps[Request | None]:
+        """The request in `slot` of the ring, or None if out of reach."""
+        at = self._own + _REQUEST_AT
+        if not (
+            yield from self._copy(
+                dma_engine.COMMAND_FROM_HOST,
+                HostBuffer(
+                    self._requests.base + slot * accelerator_request.SIZE,
+                    accelerator_request.SIZE,
+                ),
+                at,
+            )
+        ):
+            return None
+        return Request.from_bytes((yield read(at, accelerator_request.SIZE)))
+
+    def _answer(self, request: Request) -> Steps[Response]:
+        """Do what `request` asks. Returns the response."""
+        if request.opcode == accelerator_request.OPCODE_IDENTIFY:
+            status = yield from self._identify(request.to_host)
+            return Response(request.id, status)
+        if request.opcode == accelerator_request.OPCODE_LOAD:
+            status, handle = yield from self._load(request.from_host)
+            return Response(request.id, status, handle=handle)
+        if request.opcode == accelerator_request.OPCODE_UNLOAD:
+            return Response(request.id, self._unload(request.handle))
+        if request.opcode == accelerator_request.OPCODE_EXECUTE:
+            status, detail = yield from self._execute(
+                request.handle, request.from_host, request.to_host
+            )
+            return Response(request.id, status, detail=detail)
+        return Response(request.id, accelerator_response.STATUS_UNKNOWN_OPCODE)
+
+    # ---- The requests.
+
+    def _identify(self, into: HostBuffer) -> Steps[int]:
+        """Write the card's identity for the host. Returns the status."""
+        if into.length < accelerator_identity.SIZE:
+            return accelerator_response.STATUS_BAD_LENGTH
+        at = self._own + _IDENTITY_AT
+        identity = Identity(
+            memory_size=self._arena.size,
+            memory_free=self._arena.free,
+            programs=len(self._programs),
+            most_programs=_MOST_PROGRAMS,
+        )
+        yield write(at, identity.to_bytes())
+        if not (
+            yield from self._copy(
+                dma_engine.COMMAND_TO_HOST,
+                into._replace(length=accelerator_identity.SIZE),
+                at,
+            )
+        ):
+            return accelerator_response.STATUS_HOST_MEMORY
+        return accelerator_response.STATUS_OK
+
+    def _load(self, image: HostBuffer) -> Steps[tuple[int, int]]:
+        """Copy a program in. Returns the status, and the program's handle."""
+        if image.length < accelerator_program.SIZE:
+            return accelerator_response.STATUS_BAD_PROGRAM, 0
+        header_at = self._own + _HEADER_AT
+        if not (
+            yield from self._copy(
+                dma_engine.COMMAND_FROM_HOST,
+                image._replace(length=accelerator_program.SIZE),
+                header_at,
+            )
+        ):
+            return accelerator_response.STATUS_HOST_MEMORY, 0
+        header = yield read(header_at, accelerator_program.SIZE)
+        if word(header, accelerator_program.MAGIC) != (
+            accelerator_program.MAGIC_NUMBER
+        ) or word(header, accelerator_program.VERSION) != (
+            accelerator_program.VERSION_FIRST
+        ):
+            return accelerator_response.STATUS_BAD_PROGRAM, 0
+        if word(header, accelerator_program.IMAGE_LENGTH) != image.length:
+            return accelerator_response.STATUS_BAD_LENGTH, 0
+        memory = word(header, accelerator_program.MEMORY)
+        program = _Program(
+            at=0,
+            steps_offset=word(header, accelerator_program.STEPS_OFFSET),
+            steps=word(header, accelerator_program.STEPS),
+            input_offset=word(header, accelerator_program.INPUT_OFFSET),
+            input_length=word(header, accelerator_program.INPUT_LENGTH),
+            output_offset=word(header, accelerator_program.OUTPUT_OFFSET),
+            output_length=word(header, accelerator_program.OUTPUT_LENGTH),
+        )
+        if (
+            memory < image.length
+            or program.steps == 0
+            or not _inside(
+                program.steps_offset,
+                program.steps * tensor_descriptor.SIZE,
+                image.length,
+            )
+            or not _inside(program.input_offset, program.input_length, memory)
+            or not _inside(program.output_offset, program.output_length, memory)
+        ):
+            return accelerator_response.STATUS_BAD_PROGRAM, 0
+        at = (
+            self._arena.allocate(memory)
+            if len(self._programs) < _MOST_PROGRAMS
+            else None
+        )
+        if at is None:
+            return accelerator_response.STATUS_NO_ROOM, 0
+        program = program._replace(at=at)
+        if not (yield from self._copy(dma_engine.COMMAND_FROM_HOST, image, at)):
+            self._arena.release(at)
+            return accelerator_response.STATUS_HOST_MEMORY, 0
+        if not (yield from self._relocate(program, memory)):
+            self._arena.release(at)
+            return accelerator_response.STATUS_BAD_PROGRAM, 0
+        self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
+        self._programs[self._last_handle] = program
+        return accelerator_response.STATUS_OK, self._last_handle
+
+    def _relocate(self, program: _Program, memory: int) -> Steps[bool]:
+        """Make each step's addresses the card's, from the image's.
+
+        False if a step names memory outside the program's own.
+        """
+        for index in range(program.steps):
+            step = (
+                program.at
+                + program.steps_offset
+                + index * tensor_descriptor.SIZE
+            )
+            descriptor = bytearray((yield read(step, tensor_descriptor.SIZE)))
+            operands = word(descriptor, tensor_descriptor.OPERANDS)
+            if operands > _MOST_OPERANDS:
+                return False
+            tensors = [
+                (
+                    tensor_descriptor.OPERAND_ADDRESS + i * WORD.size,
+                    tensor_descriptor.OPERAND_LENGTH + i * WORD.size,
+                )
+                for i in range(operands)
+            ]
+            tensors.append(
+                (
+                    tensor_descriptor.RESULT_ADDRESS,
+                    tensor_descriptor.RESULT_LENGTH,
+                )
+            )
+            for address, length in tensors:
+                offset = word(descriptor, address)
+                if not _inside(offset, word(descriptor, length), memory):
+                    return False
+                WORD.pack_into(descriptor, address, program.at + offset)
+            yield write(step, bytes(descriptor))
+        return True
+
+    def _unload(self, handle: int) -> int:
+        program = self._programs.pop(handle, None)
+        if program is None:
+            return accelerator_response.STATUS_BAD_HANDLE
+        self._arena.release(program.at)
+        return accelerator_response.STATUS_OK
+
+    def _execute(
+        self, handle: int, input_: HostBuffer, output: HostBuffer
+    ) -> Steps[tuple[int, int]]:
+        """Run a program once. Returns the status, and its detail."""
+        program = self._programs.get(handle)
+        if program is None:
+            return accelerator_response.STATUS_BAD_HANDLE, 0
+        if (
+            input_.length != program.input_length
+            or output.length != program.output_length
+        ):
+            return accelerator_response.STATUS_BAD_LENGTH, 0
+        if not (
+            yield from self._copy(
+                dma_engine.COMMAND_FROM_HOST,
+                input_,
+                program.at + program.input_offset,
+            )
+        ):
+            return accelerator_response.STATUS_HOST_MEMORY, 0
+        engine = self._engine
+        yield write32(
+            engine + tensor_engine.LIST_ADDRESS,
+            program.at + program.steps_offset,
+        )
+        yield write32(engine + tensor_engine.LIST_LENGTH, program.steps)
+        if not (yield from self._do(engine, tensor_engine.COMMAND_RUN)):
+            failed_at = yield read32(engine + tensor_engine.FAILED_AT)
+            return accelerator_response.STATUS_ENGINE_FAULT, failed_at
+        if not (
+            yield from self._copy(
+                dma_engine.COMMAND_TO_HOST,
+                output,
+                program.at + program.output_offset,
+            )
+        ):
+            return accelerator_response.STATUS_HOST_MEMORY, 0
+        return accelerator_response.STATUS_OK, 0
+
+    # ---- The rings.
+
+    def _post(self, response: Response) -> Steps[None]:
+        """Put a response in the host's ring, once there is room."""
+        slots = self._responses.slots
+        tail = yield from self._get(accelerator_frontend.RESPONSE_TAIL)
+        while (tail + 1) % slots == (
+            yield from self._get(accelerator_frontend.RESPONSE_HEAD)
+        ):
+            yield from self._still_enabled()
+            yield wait(_A_MOMENT)
+        at = self._own + _RESPONSE_AT
+        yield write(at, response.to_bytes())
+        yield from self._copy(
+            dma_engine.COMMAND_TO_HOST,
+            HostBuffer(
+                self._responses.base + tail * accelerator_response.SIZE,
+                accelerator_response.SIZE,
+            ),
+            at,
+        )
+        yield write32(
+            self._frontend + accelerator_frontend.RESPONSE_TAIL,
+            (tail + 1) % slots,
+        )
+
+    def _ring(self, low: int, high: int, slots: int) -> Steps[_Ring]:
+        base_low = yield from self._get(low)
+        base_high = yield from self._get(high)
+        return _Ring(base_low | base_high << 32, (yield from self._get(slots)))
+
+    def _still_enabled(self) -> Steps[None]:
+        """Raise _Disabled if the host has disabled the card since."""
+        status = yield from self._get(accelerator_frontend.STATUS)
+        if status & accelerator_frontend.STATUS_DISABLED:
+            raise _Disabled
+
+    def _acknowledge(self, bit: int) -> Steps[None]:
+        yield write32(self._frontend + accelerator_frontend.STATUS, bit)
+
+    def _get(self, register: int) -> Steps[int]:
+        value: int = yield read32(self._frontend + register)
+        return value
+
+    # ---- The two devices.
+
+    def _copy(
+        self, direction: int, host: HostBuffer, local_address: int
+    ) -> Steps[bool]:
+        """Copy between a host buffer and the card's memory, by DMA.
+
+        True if it was done.
+        """
+        dma = self._dma
+        yield write32(
+            dma + dma_engine.HOST_ADDRESS_LOW, host.address & 0xFFFF_FFFF
+        )
+        yield write32(dma + dma_engine.HOST_ADDRESS_HIGH, host.address >> 32)
+        yield write32(dma + dma_engine.LOCAL_ADDRESS, local_address)
+        yield write32(dma + dma_engine.LENGTH, host.length)
+        return (yield from self._do(dma, direction))
+
+    def _do(self, device: int, command: int) -> Steps[bool]:
+        """Give a device a command and wait for it. True if it was done."""
+        yield write32(device + command_device.COMMAND, command)
+        for _ in range(_PATIENCE):
+            status = yield read32(device + command_device.STATUS)
+            if not status & command_device.STATUS_BUSY:
+                return not status & command_device.STATUS_ERROR
+        raise RuntimeError(
+            f"The device at {device:#x} is still busy after being asked "
+            f"{_PATIENCE} times whether it has finished command {command}."
+        )
+
+
+def _inside(offset: int, length: int, size: int) -> bool:
+    """Whether `length` bytes from `offset` are within `size` bytes."""
+    return offset + length <= size

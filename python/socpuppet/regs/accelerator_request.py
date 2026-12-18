@@ -1,0 +1,51 @@
+"""Accelerator request: the registers.
+
+One request from the host, 64 bytes in a slot of the request ring. The words a
+request does not use are zero.
+
+Generated from regs/accelerator_request.rdl by tools/regs.py. Do not edit:
+change the register map and run `uv run python tools/lint.py --fix`.
+"""
+
+#: How many bytes of address space the block takes.
+SIZE = 0x40
+
+#: What the host asks for.
+OPCODE = 0x00
+#: Write the card's identity (regs/accelerator_identity.rdl) into the buffer
+#: `TO_HOST` says.
+OPCODE_IDENTIFY = 1
+#: Copy the program in the buffer `FROM_HOST` says into the card's memory, and
+#: answer with a handle for it.
+OPCODE_LOAD = 2
+#: Forget the program `HANDLE` names, and give its memory back.
+OPCODE_UNLOAD = 3
+#: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST`
+#: says, and put its output in the buffer `TO_HOST` says.
+OPCODE_EXECUTE = 4
+
+#: The host's own number for the request, which the response to it has too.
+ID = 0x04
+
+#: Which program: the handle the card answered a `LOAD` with.
+HANDLE = 0x08
+
+#: Where in the host's memory the buffer the card reads is, the low 32 bits: a
+#: `LOAD`'s program, an `EXECUTE`'s input.
+FROM_HOST_LOW = 0x10
+
+#: The high 32 bits of where it is.
+FROM_HOST_HIGH = 0x14
+
+#: How many bytes the buffer the card reads is.
+FROM_HOST_LENGTH = 0x18
+
+#: Where in the host's memory the buffer the card writes is, the low 32 bits:
+#: an `EXECUTE`'s output, an `IDENTIFY`'s identity.
+TO_HOST_LOW = 0x20
+
+#: The high 32 bits of where it is.
+TO_HOST_HIGH = 0x24
+
+#: How many bytes the buffer the card writes is.
+TO_HOST_LENGTH = 0x28

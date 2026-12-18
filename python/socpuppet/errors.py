@@ -5,6 +5,20 @@ class ExpectationFailed(AssertionError):
     """A script expected one value in memory and read another."""
 
 
+class AcceleratorError(RuntimeError):
+    """The accelerator card answered a request with a status other than OK.
+
+    `status` is the status, one of `socpuppet.regs.accelerator_response`'s
+    `STATUS_*`, and `detail` the response's `DETAIL` word: more about the
+    failure.
+    """
+
+    def __init__(self, message: str, *, status: int, detail: int) -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+
 class BusError(RuntimeError):
     """A script's read or write was refused by the bus.
 

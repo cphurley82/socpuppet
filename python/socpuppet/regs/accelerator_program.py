@@ -1,0 +1,52 @@
+"""Accelerator program: the registers.
+
+What a program's image starts with. The image is copied whole into the card's
+memory, where the program then has `MEMORY` bytes from the image's first, and
+every address in its steps is counted from there.
+
+Generated from regs/accelerator_program.rdl by tools/regs.py. Do not edit:
+change the register map and run `uv run python tools/lint.py --fix`.
+"""
+
+#: How many bytes of address space the block takes.
+SIZE = 0x30
+
+#: What says this is a program at all.
+MAGIC = 0x00
+#: The four bytes `SPGM`, which as a little-endian number is 0x4D475053.
+MAGIC_NUMBER = 1296519251
+
+#: Which layout the image is in.
+VERSION = 0x04
+#: The header, then the rest of the program's image, laid out as its offsets
+#: say: its steps, as tensor descriptors, and its weights.
+VERSION_FIRST = 1
+
+#: How many bytes of the card's memory the program takes: its image, and the
+#: room after it for its input, its output and what it works out on the way.
+#: No less than `IMAGE_LENGTH`.
+MEMORY = 0x08
+
+#: Where its steps start, counted from the image's first byte: a list of
+#: tensor descriptors, each 64 bytes.
+STEPS_OFFSET = 0x0C
+
+#: How many steps it has.
+STEPS = 0x10
+
+#: Where an `EXECUTE`'s input goes, counted from the image's first byte.
+INPUT_OFFSET = 0x14
+
+#: How many bytes the input is.
+INPUT_LENGTH = 0x18
+
+#: Where its output is once its steps are done, counted from the image's first
+#: byte.
+OUTPUT_OFFSET = 0x1C
+
+#: How many bytes the output is.
+OUTPUT_LENGTH = 0x20
+
+#: How many bytes the image is, this header among them: what a `LOAD` copies,
+#: and the length of its buffer.
+IMAGE_LENGTH = 0x24

@@ -1,0 +1,166 @@
+"""The accelerator card's messages, as both ends of the conversation see them.
+
+The host's runtime (`socpuppet.accelerator_host`) writes requests and reads
+responses, and 🎭 the stand-in for the card's firmware
+(`socpuppet.accelerator_firmware`) reads requests and writes responses.
+Each is written once, here, from the register maps the Zephyr firmware
+is built from too: regs/accelerator_request.rdl,
+regs/accelerator_response.rdl and regs/accelerator_identity.rdl.
+"""
+
+from __future__ import annotations
+
+import struct
+from collections.abc import Mapping
+from typing import NamedTuple
+
+from socpuppet.regs import (
+    accelerator_identity,
+    accelerator_request,
+    accelerator_response,
+)
+
+#: Each word of a message is 32 bits wide, little-endian.
+WORD = struct.Struct("<I")
+
+
+def word(data: bytes | bytearray, offset: int) -> int:
+    """The 32-bit word at `offset` of `data`."""
+    (value,) = WORD.unpack_from(data, offset)
+    return int(value)
+
+
+def words(size: int, values: Mapping[int, int]) -> bytes:
+    """`size` bytes: each word of `values` at its offset, and zeros."""
+    data = bytearray(size)
+    for offset, value in values.items():
+        WORD.pack_into(data, offset, value)
+    return bytes(data)
+
+
+class HostBuffer(NamedTuple):
+    """A buffer in the host's memory: where, and how many bytes."""
+
+    address: int = 0
+    length: int = 0
+
+
+class Request(NamedTuple):
+    """A request from the host (regs/accelerator_request.rdl)."""
+
+    opcode: int
+    #: The host's own number for it. The runtime's `Card` gives it one.
+    id: int = 0
+    handle: int = 0
+    #: The buffer the card reads, and the one it writes.
+    from_host: HostBuffer = HostBuffer()
+    to_host: HostBuffer = HostBuffer()
+
+    def to_bytes(self) -> bytes:
+        """The request as it goes in a slot of the ring."""
+        return words(
+            accelerator_request.SIZE,
+            {
+                accelerator_request.OPCODE: self.opcode,
+                accelerator_request.ID: self.id,
+                accelerator_request.HANDLE: self.handle,
+                accelerator_request.FROM_HOST_LOW: (
+                    self.from_host.address & 0xFFFF_FFFF
+                ),
+                accelerator_request.FROM_HOST_HIGH: self.from_host.address
+                >> 32,
+                accelerator_request.FROM_HOST_LENGTH: self.from_host.length,
+                accelerator_request.TO_HOST_LOW: (
+                    self.to_host.address & 0xFFFF_FFFF
+                ),
+                accelerator_request.TO_HOST_HIGH: self.to_host.address >> 32,
+                accelerator_request.TO_HOST_LENGTH: self.to_host.length,
+            },
+        )
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Request:
+        """A request from the bytes of its slot."""
+        return cls(
+            opcode=word(data, accelerator_request.OPCODE),
+            id=word(data, accelerator_request.ID),
+            handle=word(data, accelerator_request.HANDLE),
+            from_host=HostBuffer(
+                word(data, accelerator_request.FROM_HOST_LOW)
+                | word(data, accelerator_request.FROM_HOST_HIGH) << 32,
+                word(data, accelerator_request.FROM_HOST_LENGTH),
+            ),
+            to_host=HostBuffer(
+                word(data, accelerator_request.TO_HOST_LOW)
+                | word(data, accelerator_request.TO_HOST_HIGH) << 32,
+                word(data, accelerator_request.TO_HOST_LENGTH),
+            ),
+        )
+
+
+class Response(NamedTuple):
+    """A response from the card (regs/accelerator_response.rdl)."""
+
+    #: The ID of the request it answers.
+    id: int
+    #: How the request went: one of `accelerator_response.STATUS_*`.
+    status: int
+    #: A `LOAD`'s answer.
+    handle: int = 0
+    #: More about a failure.
+    detail: int = 0
+
+    def to_bytes(self) -> bytes:
+        """The response as it goes in a slot of the ring."""
+        return words(
+            accelerator_response.SIZE,
+            {
+                accelerator_response.ID: self.id,
+                accelerator_response.STATUS: self.status,
+                accelerator_response.HANDLE: self.handle,
+                accelerator_response.DETAIL: self.detail,
+            },
+        )
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Response:
+        """A response from the bytes of its slot."""
+        return cls(
+            id=word(data, accelerator_response.ID),
+            status=word(data, accelerator_response.STATUS),
+            handle=word(data, accelerator_response.HANDLE),
+            detail=word(data, accelerator_response.DETAIL),
+        )
+
+
+class Identity(NamedTuple):
+    """What the card says it has (regs/accelerator_identity.rdl)."""
+
+    #: How many bytes of memory it has for programs, and how many are free.
+    memory_size: int
+    memory_free: int
+    #: How many programs it holds, and the most it can.
+    programs: int
+    most_programs: int
+
+    def to_bytes(self) -> bytes:
+        """The identity as the card writes it in the host's buffer."""
+        return words(
+            accelerator_identity.SIZE,
+            {
+                accelerator_identity.MEMORY_SIZE: self.memory_size,
+                accelerator_identity.MEMORY_FREE: self.memory_free,
+                accelerator_identity.PROGRAMS: self.programs,
+                accelerator_identity.MOST_PROGRAMS: self.most_programs,
+            },
+        )
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Identity:
+        """The identity from the bytes the card wrote."""
+        return cls(
+            memory_size=word(data, accelerator_identity.MEMORY_SIZE),
+            memory_free=word(data, accelerator_identity.MEMORY_FREE),
+            programs=word(data, accelerator_identity.PROGRAMS),
+            most_programs=word(data, accelerator_identity.MOST_PROGRAMS),
+        )

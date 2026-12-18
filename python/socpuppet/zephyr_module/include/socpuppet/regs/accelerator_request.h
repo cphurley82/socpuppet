@@ -1,0 +1,67 @@
+/*
+ * Accelerator request: the registers.
+ *
+ * One request from the host, 64 bytes in a slot of the request ring. The
+ * words a request does not use are zero.
+ *
+ * Generated from regs/accelerator_request.rdl by tools/regs.py. Do not edit:
+ * change the register map and run `uv run python tools/lint.py --fix`.
+ */
+
+#ifndef SOCPUPPET_REGS_ACCELERATOR_REQUEST_H_
+#define SOCPUPPET_REGS_ACCELERATOR_REQUEST_H_
+
+/* How many bytes of address space the block takes. */
+#define ACCELERATOR_REQUEST_SIZE 0x40U
+
+/* What the host asks for. */
+#define ACCELERATOR_REQUEST_OPCODE          0x00U
+/*
+ * Write the card's identity (regs/accelerator_identity.rdl) into the buffer
+ * `TO_HOST` says.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_IDENTIFY 1U
+/*
+ * Copy the program in the buffer `FROM_HOST` says into the card's memory, and
+ * answer with a handle for it.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_LOAD     2U
+/* Forget the program `HANDLE` names, and give its memory back. */
+#define ACCELERATOR_REQUEST_OPCODE_UNLOAD   3U
+/*
+ * Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST`
+ * says, and put its output in the buffer `TO_HOST` says.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_EXECUTE  4U
+
+/* The host's own number for the request, which the response to it has too. */
+#define ACCELERATOR_REQUEST_ID 0x04U
+
+/* Which program: the handle the card answered a `LOAD` with. */
+#define ACCELERATOR_REQUEST_HANDLE 0x08U
+
+/*
+ * Where in the host's memory the buffer the card reads is, the low 32 bits: a
+ * `LOAD`'s program, an `EXECUTE`'s input.
+ */
+#define ACCELERATOR_REQUEST_FROM_HOST_LOW 0x10U
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_REQUEST_FROM_HOST_HIGH 0x14U
+
+/* How many bytes the buffer the card reads is. */
+#define ACCELERATOR_REQUEST_FROM_HOST_LENGTH 0x18U
+
+/*
+ * Where in the host's memory the buffer the card writes is, the low 32 bits:
+ * an `EXECUTE`'s output, an `IDENTIFY`'s identity.
+ */
+#define ACCELERATOR_REQUEST_TO_HOST_LOW 0x20U
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_REQUEST_TO_HOST_HIGH 0x24U
+
+/* How many bytes the buffer the card writes is. */
+#define ACCELERATOR_REQUEST_TO_HOST_LENGTH 0x28U
+
+#endif /* SOCPUPPET_REGS_ACCELERATOR_REQUEST_H_ */

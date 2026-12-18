@@ -1,0 +1,80 @@
+// The header of a program for socpuppet's accelerator card:
+// docs/models/accelerator-card.md. A compiler writes a program ahead of
+// time; the host's runtime hands it to the card's firmware in a `LOAD`.
+//
+// A header is a file format and not a block's registers. It is still a
+// list of named 32-bit words at offsets, read by the firmware's C and
+// written by Python, which is what this language and its generator are
+// for.
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+// What says a header is one. The bytes are "SPGM", in the order a hex dump
+// shows them.
+enum accelerator_program_magic_e {
+    NUMBER = 0x4D475053 { desc = "The four bytes `SPGM`, which as a little-endian number is 0x4D475053."; };
+};
+
+enum accelerator_program_version_e {
+    FIRST = 1 { desc = "The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights."; };
+};
+
+addrmap accelerator_program {
+    name = "Accelerator program";
+    desc = "What a program's image starts with. The image is copied whole into the card's memory, where the program then has `MEMORY` bytes from the image's first, and every address in its steps is counted from there.";
+    block_size = 0x30;
+    default regwidth = 32;
+
+    reg {
+        desc = "What says this is a program at all.";
+        field { sw = rw; encode = accelerator_program_magic_e; } VALUE[31:0] = 0;
+    } MAGIC @ 0x00;
+
+    reg {
+        desc = "Which layout the image is in.";
+        field { sw = rw; encode = accelerator_program_version_e; } VALUE[31:0] = 0;
+    } VERSION @ 0x04;
+
+    reg {
+        desc = "How many bytes of the card's memory the program takes: its image, and the room after it for its input, its output and what it works out on the way. No less than `IMAGE_LENGTH`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } MEMORY @ 0x08;
+
+    reg {
+        desc = "Where its steps start, counted from the image's first byte: a list of tensor descriptors, each 64 bytes.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } STEPS_OFFSET @ 0x0C;
+
+    reg {
+        desc = "How many steps it has.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } STEPS @ 0x10;
+
+    reg {
+        desc = "Where an `EXECUTE`'s input goes, counted from the image's first byte.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } INPUT_OFFSET @ 0x14;
+
+    reg {
+        desc = "How many bytes the input is.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } INPUT_LENGTH @ 0x18;
+
+    reg {
+        desc = "Where its output is once its steps are done, counted from the image's first byte.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } OUTPUT_OFFSET @ 0x1C;
+
+    reg {
+        desc = "How many bytes the output is.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } OUTPUT_LENGTH @ 0x20;
+
+    reg {
+        desc = "How many bytes the image is, this header among them: what a `LOAD` copies, and the length of its buffer.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } IMAGE_LENGTH @ 0x24;
+};

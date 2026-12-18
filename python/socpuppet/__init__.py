@@ -41,6 +41,7 @@ from socpuppet.components import (
     Watchdog,
 )
 from socpuppet.errors import (
+    AcceleratorError,
     BusError,
     ExpectationFailed,
     NvmeError,
@@ -85,6 +86,7 @@ from socpuppet.virtio_host import (
 )
 
 __all__ = [
+    "AcceleratorError",
     "AcceleratorFrontend",
     "Aplic",
     "BehavioralNvme",

@@ -1,0 +1,361 @@
+"""🧵 The host's runtime for socpuppet's accelerator card.
+
+A host talks to the card with messages: it puts a request in a ring in
+its own memory and rings the doorbell, and the card's firmware puts a
+response in a second ring, with the request's ID and how it went
+(docs/models/accelerator-card.md). `Card` is that conversation, in the
+words a program for the card is used in:
+
+    card = yield from bring_up_the_card()      # socpuppet.boards.accelerator
+    handle = yield from card.load(program.image())
+    job = yield from card.execute(handle, input_bytes, output_length)
+    output = yield from card.wait(job)
+    yield from card.close()
+
+`Card` does not know which host it is on. What it needs of one is a
+`CardDriver`: a way to send a request and receive a response, and memory
+the card can reach. 🎭 `PcieCardDriver` is the scripted host's, which
+works the card's registers itself; a driver in a real host's kernel
+would be another. Every method is steps, to hand over to with
+`yield from`, as a scripted host's are; a driver that needs no simulated
+time has steps that yield nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import NamedTuple, Protocol
+
+from socpuppet.accelerator_messages import (
+    HostBuffer,
+    Identity,
+    Request,
+    Response,
+)
+from socpuppet.arena import Arena
+from socpuppet.errors import AcceleratorError
+from socpuppet.ops import Steps, read, read32, wait, write, write32
+from socpuppet.regs import (
+    accelerator_identity,
+    accelerator_request,
+    accelerator_response,
+    accelerator_rings,
+)
+from socpuppet.time import ms, us
+
+
+class CardDriver(Protocol):
+    """🧵 What `Card` needs of a host: what differs from one to the next."""
+
+    def send(self, request: bytes) -> Steps[None]:
+        """Put a request in the ring, and ring the doorbell."""
+        ...
+
+    def receive(self) -> Steps[bytes]:
+        """Take the next response from the ring, waiting for one."""
+        ...
+
+    def allocate(self, length: int) -> HostBuffer:
+        """A buffer of `length` bytes the card can reach."""
+        ...
+
+    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
+        """Put `data` in `buffer`, for the card to read."""
+        ...
+
+    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
+        """What is in `buffer`, which the card may have written."""
+        ...
+
+    def free(self, buffer: HostBuffer) -> None:
+        """Give `buffer` back."""
+        ...
+
+    def close(self) -> Steps[None]:
+        """Disable the card, which forgets everything it held."""
+        ...
+
+
+class Job(NamedTuple):
+    """A run of a program the card has been sent, and its two buffers."""
+
+    id: int
+    input: HostBuffer
+    output: HostBuffer
+
+
+class Card:
+    """🧵 The accelerator card, from its host: programs and their runs.
+
+    `driver` is how this host reaches the card (`CardDriver`).
+    """
+
+    def __init__(self, driver: CardDriver) -> None:
+        self._driver = driver
+        self._last_id = 0
+        #: Responses received before anyone asked for them, by ID.
+        self._early: dict[int, Response] = {}
+
+    def send(self, request: Request) -> Steps[int]:
+        """Send `request` with an ID of its own, and return the ID."""
+        # IDs go from 1, and 0 is never one.
+        self._last_id = self._last_id % 0xFFFF_FFFF + 1
+        yield from self._driver.send(
+            request._replace(id=self._last_id).to_bytes()
+        )
+        return self._last_id
+
+    def response_to(self, id_: int) -> Steps[Response]:
+        """The response to the request with ID `id_`, waiting for it."""
+        while id_ not in self._early:
+            response = Response.from_bytes((yield from self._driver.receive()))
+            self._early[response.id] = response
+        return self._early.pop(id_)
+
+    def ask(self, request: Request) -> Steps[Response]:
+        """Send `request`, and return its response, whatever it says."""
+        return (yield from self.response_to((yield from self.send(request))))
+
+    def identify(self) -> Steps[Identity]:
+        """What the card has: its memory, and the programs it holds."""
+        buffer = self._driver.allocate(accelerator_identity.SIZE)
+        try:
+            yield from self._ask_expecting_ok(
+                Request(
+                    opcode=accelerator_request.OPCODE_IDENTIFY,
+                    to_host=buffer,
+                )
+            )
+            return Identity.from_bytes(
+                (yield from self._driver.contents(buffer))
+            )
+        finally:
+            self._driver.free(buffer)
+
+    def load(self, image: bytes) -> Steps[int]:
+        """Load a program, and return the handle the card knows it by.
+
+        `image` is the program as `socpuppet.accelerator_program` makes it.
+        """
+        buffer = self._driver.allocate(len(image))
+        try:
+            yield from self._driver.fill(buffer, image)
+            response = yield from self._ask_expecting_ok(
+                Request(
+                    opcode=accelerator_request.OPCODE_LOAD, from_host=buffer
+                )
+            )
+        finally:
+            self._driver.free(buffer)
+        return response.handle
+
+    def unload(self, handle: int) -> Steps[None]:
+        """Have the card forget a program, and give its memory back."""
+        yield from self._ask_expecting_ok(
+            Request(opcode=accelerator_request.OPCODE_UNLOAD, handle=handle)
+        )
+
+    def execute(
+        self, handle: int, input_: bytes, output_length: int
+    ) -> Steps[Job]:
+        """Start a run of a program on `input_`. `wait` for its output.
+
+        Runs can be started one after another and waited for later.
+        """
+        input_buffer = self._driver.allocate(len(input_))
+        try:
+            output = self._driver.allocate(output_length)
+        except BaseException:
+            self._driver.free(input_buffer)
+            raise
+        yield from self._driver.fill(input_buffer, input_)
+        id_ = yield from self.send(
+            Request(
+                opcode=accelerator_request.OPCODE_EXECUTE,
+                handle=handle,
+                from_host=input_buffer,
+                to_host=output,
+            )
+        )
+        return Job(id_, input_buffer, output)
+
+    def wait(self, job: Job) -> Steps[bytes]:
+        """Wait for a run to finish, and return its output."""
+        try:
+            response = yield from self.response_to(job.id)
+            _check(accelerator_request.OPCODE_EXECUTE, response)
+            return (yield from self._driver.contents(job.output))
+        finally:
+            self._driver.free(job.input)
+            self._driver.free(job.output)
+
+    def run(
+        self, handle: int, input_: bytes, output_length: int
+    ) -> Steps[bytes]:
+        """Run a program on `input_`, and return its output."""
+        job = yield from self.execute(handle, input_, output_length)
+        return (yield from self.wait(job))
+
+    def close(self) -> Steps[None]:
+        """Disable the card. It forgets its programs."""
+        yield from self._driver.close()
+
+    def _ask_expecting_ok(self, request: Request) -> Steps[Response]:
+        """`ask`, and raise AcceleratorError unless the card did as asked."""
+        response = yield from self.ask(request)
+        _check(request.opcode, response)
+        return response
+
+
+_STATUS_NAMES = {
+    value: name.removeprefix("STATUS_")
+    for name, value in vars(accelerator_response).items()
+    if name.startswith("STATUS_") and isinstance(value, int)
+}
+
+
+def _check(opcode: int, response: Response) -> None:
+    """Raise AcceleratorError if the card did not do as it was asked."""
+    if response.status == accelerator_response.STATUS_OK:
+        return
+    name = _STATUS_NAMES.get(response.status, "not a status there is")
+    raise AcceleratorError(
+        f"The accelerator card answered request {response.id} (opcode "
+        f"{opcode}) with status {response.status} ({name}), detail "
+        f"{response.detail}. What each status means is in "
+        "docs/models/accelerator-card.md.",
+        status=response.status,
+        detail=response.detail,
+    )
+
+
+#: How many slots each ring has. One is always empty, so that a full ring
+#: and an empty one look different.
+_SLOTS = 8
+#: How long the driver waits between looks at a register, and how long in
+#: all for the card to say it is ready: its firmware takes a few
+#: milliseconds of simulated time to start, so a second is plenty.
+_A_MOMENT = us(1)
+_READY_TIMEOUT = ms(1000)
+
+
+class PcieCardDriver:
+    """🎭 The scripted host's driver for the card, through its registers.
+
+    `registers` is where the host placed the card's BAR0, and `memory` and
+    `memory_size` the host memory it may use for the rings and buffers.
+    `interrupt` is steps that wait for the card's interrupt
+    (`MsiHost.wait`). Call `enable` before anything else.
+    """
+
+    def __init__(
+        self,
+        *,
+        registers: int,
+        memory: int,
+        memory_size: int,
+        interrupt: Callable[[], Steps[int]],
+    ) -> None:
+        self._registers = registers
+        self._interrupt = interrupt
+        self._memory = Arena(memory, memory_size)
+        self._requests = self.allocate(_SLOTS * accelerator_request.SIZE)
+        self._responses = self.allocate(_SLOTS * accelerator_response.SIZE)
+        self._request_tail = 0
+        self._response_head = 0
+
+    def enable(self) -> Steps[None]:
+        """Tell the card where the rings are, enable it, and wait for it."""
+        for register, value in {
+            accelerator_rings.REQUEST_BASE_LOW: self._requests.address,
+            accelerator_rings.REQUEST_BASE_HIGH: self._requests.address >> 32,
+            accelerator_rings.REQUEST_SLOTS: _SLOTS,
+            accelerator_rings.RESPONSE_BASE_LOW: self._responses.address,
+            accelerator_rings.RESPONSE_BASE_HIGH: self._responses.address >> 32,
+            accelerator_rings.RESPONSE_SLOTS: _SLOTS,
+            accelerator_rings.CONTROL: accelerator_rings.CONTROL_ENABLE,
+        }.items():
+            yield from self._set(register, value)
+        self._request_tail = self._response_head = 0
+        waited = 0
+        while not (
+            (yield from self._get(accelerator_rings.STATUS))
+            & accelerator_rings.STATUS_READY
+        ):
+            if waited >= _READY_TIMEOUT:
+                raise TimeoutError(
+                    f"The accelerator card did not say it was ready within "
+                    f"{_READY_TIMEOUT // ms(1)} ms. Is its firmware running?"
+                )
+            yield wait(_A_MOMENT)
+            waited += _A_MOMENT
+
+    def send(self, request: bytes) -> Steps[None]:
+        """Put a request in the ring, once there is room, and ring."""
+        next_tail = (self._request_tail + 1) % _SLOTS
+        # Full until the card has taken the oldest.
+        while (yield from self._get(accelerator_rings.REQUEST_HEAD)) == (
+            next_tail
+        ):
+            yield wait(_A_MOMENT)
+        slot = (
+            self._requests.address
+            + self._request_tail * accelerator_request.SIZE
+        )
+        yield write(slot, request)
+        self._request_tail = next_tail
+        yield from self._set(accelerator_rings.REQUEST_TAIL, next_tail)
+
+    def receive(self) -> Steps[bytes]:
+        """Take the next response, waiting for the card's interrupt."""
+        while (
+            yield from self._get(accelerator_rings.RESPONSE_TAIL)
+        ) == self._response_head:
+            yield from self._interrupt()
+        slot = (
+            self._responses.address
+            + self._response_head * accelerator_response.SIZE
+        )
+        response: bytes = yield read(slot, accelerator_response.SIZE)
+        self._response_head = (self._response_head + 1) % _SLOTS
+        # Giving the slot back acknowledges the interrupt. A response the
+        # card wrote while the head lagged behind raises none of its own,
+        # which the next call finds by reading the tail first.
+        yield from self._set(
+            accelerator_rings.RESPONSE_HEAD, self._response_head
+        )
+        return response
+
+    def allocate(self, length: int) -> HostBuffer:
+        """A buffer of `length` bytes of the driver's memory."""
+        at = self._memory.allocate(length)
+        if at is None:
+            raise MemoryError(
+                f"The host memory given to the card's driver has no room for "
+                f"{length} bytes. Give it more, or free buffers."
+            )
+        return HostBuffer(at, length)
+
+    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
+        """Put `data` in `buffer`."""
+        yield write(buffer.address, data)
+
+    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
+        """What is in `buffer`."""
+        data: bytes = yield read(buffer.address, buffer.length)
+        return data
+
+    def free(self, buffer: HostBuffer) -> None:
+        """Give `buffer` back to the driver's memory."""
+        self._memory.release(buffer.address)
+
+    def close(self) -> Steps[None]:
+        """Disable the card."""
+        yield from self._set(accelerator_rings.CONTROL, 0)
+
+    def _get(self, register: int) -> Steps[int]:
+        value: int = yield read32(self._registers + register)
+        return value
+
+    def _set(self, register: int, value: int) -> Steps[None]:
+        yield write32(self._registers + register, value & 0xFFFF_FFFF)
