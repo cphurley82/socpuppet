@@ -44,6 +44,10 @@ PORT_STATUS_SIZE = 0x20
 #: The link is up: the far end trained it, and the port has not been held down
 #: since.
 PORT_STATUS_UP = 1 << 0
+#: The link has come up or gone down since the host last cleared this: so a
+#: link that went down and came up again between two looks is not missed, as a
+#: card's reset would make it.
+PORT_STATUS_CHANGED = 1 << 1
 
 #: What the far end of each port said it was, as it trained the link: a card's
 #: serial number. Zero for a port whose link has never come up.
@@ -54,7 +58,8 @@ PORT_FAR_END_SIZE = 0x20
 PORT_CONTROL = 0x60
 PORT_CONTROL_SIZE = 0x20
 #: Hold the link down: a link that is up goes down, and the far end is told;
-#: none comes up while this is set.
+#: none comes up while this is set. Clearing it lets the port up again, and
+#: the far end is told that too, so that it trains the link again.
 PORT_CONTROL_DOWN = 1 << 0
 
 #: How many reads the card on each port has sent that the switch passed on to

@@ -91,6 +91,29 @@ TEST(WhenTheFarEndTakesTheLinkDown,
   EXPECT_TRUE(rig.port.Interrupting());
 }
 
+TEST(WhenTheFarEndIsReadyAgainAfterItTookTheLinkDown,
+     TheLinkIsTrainedAgainAsTheFirmwareOnceAsked) {
+  Rig rig;
+  rig.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(rig.port.TakeTrainingAsked());
+  rig.port.TrainingEnded(1);
+  rig.port.FarEndTookTheLinkDown();
+
+  rig.port.FarEndIsReady();
+
+  EXPECT_TRUE(rig.port.TakeTrainingAsked());
+  EXPECT_EQ(rig.Read(SCALE_UP_PORT_STATUS) & SCALE_UP_PORT_STATUS_TRAINING,
+            SCALE_UP_PORT_STATUS_TRAINING);
+}
+
+TEST(WhenTheFarEndIsReadyAndTheFirmwareHasNeverAskedToTrain, NothingIsAsked) {
+  Rig rig;
+
+  rig.port.FarEndIsReady();
+
+  EXPECT_FALSE(rig.port.TakeTrainingAsked());
+}
+
 TEST(WhenTheFirmwareGivesTheCardItsId, ThePortHasIt) {
   Rig rig;
   ASSERT_EQ(rig.port.AcceleratorId(), std::nullopt);

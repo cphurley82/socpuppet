@@ -49,13 +49,19 @@
 #define SCALE_UP_SWITCH_ROUTE_VALID      (1U << 31U)
 
 /* How each port's link is. */
-#define SCALE_UP_SWITCH_PORT_STATUS      0x20U
-#define SCALE_UP_SWITCH_PORT_STATUS_SIZE 0x20U
+#define SCALE_UP_SWITCH_PORT_STATUS         0x20U
+#define SCALE_UP_SWITCH_PORT_STATUS_SIZE    0x20U
 /*
  * The link is up: the far end trained it, and the port has not been held down
  * since.
  */
-#define SCALE_UP_SWITCH_PORT_STATUS_UP   (1U << 0U)
+#define SCALE_UP_SWITCH_PORT_STATUS_UP      (1U << 0U)
+/*
+ * The link has come up or gone down since the host last cleared this: so a
+ * link that went down and came up again between two looks is not missed, as a
+ * card's reset would make it.
+ */
+#define SCALE_UP_SWITCH_PORT_STATUS_CHANGED (1U << 1U)
 
 /*
  * What the far end of each port said it was, as it trained the link: a card's
@@ -69,7 +75,8 @@
 #define SCALE_UP_SWITCH_PORT_CONTROL_SIZE 0x20U
 /*
  * Hold the link down: a link that is up goes down, and the far end is told;
- * none comes up while this is set.
+ * none comes up while this is set. Clearing it lets the port up again, and
+ * the far end is told that too, so that it trains the link again.
  */
 #define SCALE_UP_SWITCH_PORT_CONTROL_DOWN (1U << 0U)
 

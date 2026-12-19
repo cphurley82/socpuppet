@@ -176,6 +176,10 @@ inline void HoldPortDown(BusDriver& manager, std::uint32_t port) {
                   SCALE_UP_SWITCH_PORT_CONTROL_DOWN);
 }
 
+inline void LetPortUp(BusDriver& manager, std::uint32_t port) {
+  manager.Write32(OfPort(SCALE_UP_SWITCH_PORT_CONTROL, port), 0);
+}
+
 // Waits for both links, and writes a route to each card.
 inline void RouteBothCards(BusDriver& manager) {
   for (const std::uint32_t port : {kPortOfA, kPortOfB}) {
@@ -387,6 +391,35 @@ TYPED_TEST_P(ScaleUpLinkContract, APortTheSwitchHoldsDownCannotBeTrained) {
   EXPECT_FALSE(b_is_up);
 }
 
+TYPED_TEST_P(ScaleUpLinkContract,
+             WhenTheSwitchLetsAPortUpAgainItsLinkTrainsAgainByItself) {
+  bool let_up = false;
+  bool b_is_up = false;
+  std::uint32_t far_end_of_b = 0xFF;
+
+  this->Run([](BusDriver&) {},
+            [&](BusDriver& b) {
+              while (!let_up) b.WaitFor(kAMoment);
+              // Training takes a microsecond, ten moments: b's firmware
+              // does nothing meanwhile, and the port trains by itself.
+              for (int look = 0; look < 20 && !LinkIsUp(b); ++look) {
+                b.WaitFor(kAMoment);
+              }
+              b_is_up = LinkIsUp(b);
+              far_end_of_b = b.Read32(kPortBase + SCALE_UP_PORT_FAR_END);
+            },
+            [&](BusDriver& manager) {
+              HoldPortDown(manager, kPortOfB);
+              // The far end is told it is down no later than a moment on.
+              manager.WaitFor(kAMoment);
+              LetPortUp(manager, kPortOfB);
+              let_up = true;
+            });
+
+  EXPECT_TRUE(b_is_up);
+  EXPECT_EQ(far_end_of_b, kPortOfB);
+}
+
 TYPED_TEST_P(ScaleUpLinkContract, ACardWithNoIdCanSendNothing) {
   // Everything else is ready: b is up with its window open, and both are
   // routed. Only a has no ID.
@@ -491,8 +524,9 @@ REGISTER_TYPED_TEST_SUITE_P(
     AnAccessReachingPastAPeersWindowIsRefused,
     AnAccessForAnIdWithNoRouteIsRefused,
     WhenThePeersLinkIsTakenDownBothEndsKnowAndAnAccessIsRefused,
-    APortTheSwitchHoldsDownCannotBeTrained, ACardWithNoIdCanSendNothing,
-    AnAtomicAddAnswersTheOldValueAndAdds,
+    APortTheSwitchHoldsDownCannotBeTrained,
+    WhenTheSwitchLetsAPortUpAgainItsLinkTrainsAgainByItself,
+    ACardWithNoIdCanSendNothing, AnAtomicAddAnswersTheOldValueAndAdds,
     ACompareAndSwapSwapsOnlyWhatItExpected,
     TwoCardsAddingToOneWordLoseNoUpdate);
 

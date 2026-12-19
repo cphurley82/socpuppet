@@ -36,6 +36,8 @@ The accelerator card's end of its [scale-up link](scale-up-link.md): the block t
 
 🎭 Training here stands in for a real link's, in the manner of the [die-to-die link](d2d-link.md) but shorter: the firmware writes the card's serial number to `SERIAL_NUMBER` and a one to `TRAIN`. `training_ns` later the port asks the far end, a switch's port, to bring the link up, and tells it the serial number. If a switch's port answers, the link is up and `FAR_END` says which port it is; if nothing answers, or the switch holds the port down, the link stays down. Either way `CHANGED` says training is over, and so it does when a link that was up goes down.
 
+Once asked, the port keeps the link trained by itself: when the switch lets a port it held down up again, it tells the far end so, and the port trains the link again, with nothing asked of the firmware. 🎓 A real link's state machine does the same once it is enabled: a PCIe port that loses its link goes back to looking for the far end, and trains again as soon as it finds one.
+
 ### What a card sends
 
 Once the link is up and the host has given the card its accelerator ID (`ACCELERATOR_ID`), the engine's accesses go out of `link` with the card's ID as theirs. Before either, they are refused at once, the first as the link being down and the second as having no route.

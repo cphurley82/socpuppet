@@ -321,6 +321,25 @@ class TestWhatTheLinkRefuses:
         assert links == [True, False]
         assert not b_s_link_up
 
+    def test_a_link_the_switch_lets_up_again_trains_again_with_no_one_asking(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from take_down(switch, B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            yield from let_up(switch, B_S_PORT)
+            links = yield from soon(fabric.links, all)
+            b_says = yield from soon(
+                cards[1].identify, lambda identity: identity.link_up
+            )
+            return links, b_says.link_up
+
+        links, b_s_link_up = two_cards_run(steps)
+
+        assert links == [True, True]
+        assert b_s_link_up
+
     def test_a_step_across_a_link_that_is_down_is_refused_with_its_step(
         self, two_cards_run
     ):
@@ -422,6 +441,11 @@ def take_down(switch, port):
         scale_up_switch.PORT_CONTROL + port * 4,
         scale_up_switch.PORT_CONTROL_DOWN,
     )
+
+
+def let_up(switch, port):
+    """Steps that have the switch let one of its ports up again."""
+    yield from switch.write(scale_up_switch.PORT_CONTROL + port * 4, 0)
 
 
 def soon(look, until):

@@ -49,6 +49,10 @@ addrmap scale_up_switch {
             sw = r;
             desc = "The link is up: the far end trained it, and the port has not been held down since.";
         } UP[0:0] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The link has come up or gone down since the host last cleared this: so a link that went down and came up again between two looks is not missed, as a card's reset would make it.";
+        } CHANGED[1:1] = 0;
     } PORT_STATUS[8] @ 0x20 += 0x4;
 
     reg {
@@ -60,7 +64,7 @@ addrmap scale_up_switch {
         desc = "What the host asks of each port.";
         field {
             sw = rw;
-            desc = "Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set.";
+            desc = "Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again.";
         } DOWN[0:0] = 0;
     } PORT_CONTROL[8] @ 0x60 += 0x4;
 

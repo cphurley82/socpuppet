@@ -62,9 +62,9 @@ bool ScaleUpPortLogic::WriteRegister(std::uint64_t offset,
   const auto value = LoadLittleEndian<std::uint32_t>(in);
   switch (offset) {
     case SCALE_UP_PORT_CONTROL:
-      if ((value & SCALE_UP_PORT_CONTROL_TRAIN) != 0 && !up_ && !training_) {
-        training_ = true;
-        training_asked_ = true;
+      if ((value & SCALE_UP_PORT_CONTROL_TRAIN) != 0) {
+        trains_ = true;
+        AskToTrain();
       }
       break;
     case SCALE_UP_PORT_STATUS:
@@ -106,6 +106,16 @@ void ScaleUpPortLogic::TrainingEnded(std::optional<std::uint32_t> far_end) {
   up_ = far_end.has_value();
   far_end_ = far_end.value_or(0);
   status_ |= SCALE_UP_PORT_STATUS_CHANGED;
+}
+
+void ScaleUpPortLogic::FarEndIsReady() {
+  if (trains_) AskToTrain();
+}
+
+void ScaleUpPortLogic::AskToTrain() {
+  if (up_ || training_) return;
+  training_ = true;
+  training_asked_ = true;
 }
 
 void ScaleUpPortLogic::FarEndTookTheLinkDown() {

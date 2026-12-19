@@ -46,7 +46,8 @@ TEST(WhenAFarEndTrainsAPort, ItIsUpAndTheHostSeesWhatTheFarEndSaid) {
 
   EXPECT_TRUE(rig.the_switch.Train(2, 0x5EED));
 
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord) &
+                SCALE_UP_SWITCH_PORT_STATUS_UP,
             SCALE_UP_SWITCH_PORT_STATUS_UP);
   EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_FAR_END + 2 * kWord), 0x5EEDU);
   EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS), 0U);
@@ -71,6 +72,52 @@ TEST(WhenTheHostHoldsAPortThatIsUpDown, ItGoesDownAndItsFarEndIsToBeToldOnce) {
   EXPECT_FALSE(rig.the_switch.Up(1));
   EXPECT_EQ(rig.the_switch.TakeTakenDown(), std::vector<std::uint32_t>{1});
   EXPECT_TRUE(rig.the_switch.TakeTakenDown().empty());
+}
+
+TEST(WhenTheHostLetsAPortItHeldDownUp, ItsFarEndIsToBeToldOnce) {
+  Rig rig;
+  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + kWord,
+            SCALE_UP_SWITCH_PORT_CONTROL_DOWN);
+
+  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + kWord, 0);
+
+  EXPECT_EQ(rig.the_switch.TakeLetUp(), std::vector<std::uint32_t>{1});
+  EXPECT_TRUE(rig.the_switch.TakeLetUp().empty());
+}
+
+TEST(WhenTheHostWritesUpToAPortItNeverHeldDown, NoFarEndIsTold) {
+  Rig rig;
+
+  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + kWord, 0);
+
+  EXPECT_TRUE(rig.the_switch.TakeLetUp().empty());
+}
+
+TEST(WhenAPortsLinkComesUp, ItsStatusSaysChangedUntilTheHostClearsIt) {
+  Rig rig;
+
+  rig.the_switch.Train(2, 7);
+
+  EXPECT_EQ(
+      rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+      SCALE_UP_SWITCH_PORT_STATUS_UP | SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+            SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+            SCALE_UP_SWITCH_PORT_STATUS_UP);
+}
+
+TEST(WhenAPortsLinkGoesDown, ItsStatusSaysChanged) {
+  Rig rig;
+  rig.the_switch.Train(2, 7);
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+            SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+
+  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + 2 * kWord,
+            SCALE_UP_SWITCH_PORT_CONTROL_DOWN);
+
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+            SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 }
 
 TEST(WhenTheHostWritesARoute, AnAccessForItsIdGoesOutOfItsPort) {

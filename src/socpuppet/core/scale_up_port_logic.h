@@ -29,6 +29,9 @@ class ScaleUpPortLogic {
   void TrainingEnded(std::optional<std::uint32_t> far_end);
   // The far end has taken the link down.
   void FarEndTookTheLinkDown();
+  // The far end will train the link again: the link is trained, as it
+  // would be at the firmware's asking, if the firmware has asked once.
+  void FarEndIsReady();
 
   bool Up() const { return up_; }
   // What this end tells the far end it is, as the link is trained.
@@ -46,7 +49,14 @@ class ScaleUpPortLogic {
   bool Interrupting() const { return (status_ & interrupt_enable_) != 0; }
 
  private:
+  // Asks for the link to be trained, unless it is up or being trained.
+  void AskToTrain();
+
   bool up_ = false;
+  // Whether the firmware has asked for the link to be trained: from then
+  // on it is trained again whenever the far end is ready, as a real
+  // link's state machine retrains it once it is enabled.
+  bool trains_ = false;
   bool training_ = false;
   bool training_asked_ = false;
   // The bits of STATUS the CPU clears, which are CHANGED alone.

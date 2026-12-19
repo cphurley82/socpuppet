@@ -60,6 +60,8 @@ enum class ScaleUpLinkMessage : std::uint8_t {
   kTrain = 1,
   // The switch has taken the link down.
   kDown = 2,
+  // The switch has let its port up again: the far end may train the link.
+  kUp = 3,
 };
 
 struct ScaleUpLinkControl : tlm::tlm_extension<ScaleUpLinkControl> {

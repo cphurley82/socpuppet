@@ -36,7 +36,9 @@ bool ScaleUpSwitchLogic::ReadRegister(std::uint64_t offset,
   if (out.size() != kRegisterBytes) return false;
   std::uint32_t value = 0;
   if (const auto status = PortAt(offset, SCALE_UP_SWITCH_PORT_STATUS)) {
-    value = ports_[*status].up ? SCALE_UP_SWITCH_PORT_STATUS_UP : 0U;
+    value =
+        (ports_[*status].up ? SCALE_UP_SWITCH_PORT_STATUS_UP : 0U) |
+        (ports_[*status].changed ? SCALE_UP_SWITCH_PORT_STATUS_CHANGED : 0U);
   } else if (const auto far = PortAt(offset, SCALE_UP_SWITCH_PORT_FAR_END)) {
     value = ports_[*far].far_end;
   } else if (const auto held = PortAt(offset, SCALE_UP_SWITCH_PORT_CONTROL)) {
@@ -76,13 +78,22 @@ bool ScaleUpSwitchLogic::WriteRegister(std::uint64_t offset,
                                        std::span<const std::uint8_t> in) {
   if (in.size() != kRegisterBytes) return false;
   const auto value = LoadLittleEndian<std::uint32_t>(in);
+  if (const auto port = PortAt(offset, SCALE_UP_SWITCH_PORT_STATUS)) {
+    if ((value & SCALE_UP_SWITCH_PORT_STATUS_CHANGED) != 0) {
+      ports_[*port].changed = false;
+    }
+    return true;
+  }
   if (const auto port = PortAt(offset, SCALE_UP_SWITCH_PORT_CONTROL)) {
     Port& held = ports_[*port];
+    const bool was_held_down = held.held_down;
     held.held_down = (value & SCALE_UP_SWITCH_PORT_CONTROL_DOWN) != 0;
     if (held.held_down && held.up) {
       held.up = false;
+      held.changed = true;
       taken_down_.push_back(*port);
     }
+    if (was_held_down && !held.held_down) let_up_.push_back(*port);
     return true;
   }
   switch (offset) {
@@ -111,6 +122,7 @@ bool ScaleUpSwitchLogic::Train(std::uint32_t port,
   Port& training = ports_.at(port);
   if (training.held_down) return false;
   training.up = true;
+  training.changed = true;
   training.far_end = serial_number;
   return true;
 }
@@ -125,6 +137,10 @@ std::optional<std::uint32_t> ScaleUpSwitchLogic::RouteTo(
 
 std::vector<std::uint32_t> ScaleUpSwitchLogic::TakeTakenDown() {
   return std::exchange(taken_down_, {});
+}
+
+std::vector<std::uint32_t> ScaleUpSwitchLogic::TakeLetUp() {
+  return std::exchange(let_up_, {});
 }
 
 void ScaleUpSwitchLogic::Count(std::uint32_t port, ScaleUpAccess kind,

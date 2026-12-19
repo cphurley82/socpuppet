@@ -58,6 +58,9 @@ class ScaleUpSwitchLogic {
   // The ports the host has taken down since this was last asked, whose far
   // ends are to be told.
   std::vector<std::uint32_t> TakeTakenDown();
+  // The ports the host has let up again since this was last asked, whose
+  // far ends are to be told that they may train.
+  std::vector<std::uint32_t> TakeLetUp();
 
   // Counts an access of `kind`, carrying `bytes` of data, that came in on
   // `port` and that the switch passed on.
@@ -66,6 +69,9 @@ class ScaleUpSwitchLogic {
  private:
   struct Port {
     bool up = false;
+    // Whether the link has come up or gone down since the host last
+    // cleared the port's CHANGED.
+    bool changed = false;
     bool held_down = false;
     std::uint32_t far_end = 0;
     // What its card has sent that the switch passed on: reads, writes and
@@ -87,6 +93,7 @@ class ScaleUpSwitchLogic {
   std::uint32_t route_id_ = 0;
   bool ready_ = false;
   std::vector<std::uint32_t> taken_down_;
+  std::vector<std::uint32_t> let_up_;
 };
 
 }  // namespace socpuppet

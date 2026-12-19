@@ -70,23 +70,30 @@ class ScaleUpSwitch : public sc_core::sc_module {
                : 0;
   }
 
-  // The far end of each port the host has taken down is told, from a
-  // process of the switch's own: telling it is an access that the host's
-  // write should not wait on.
+  // The far end of each port the host has taken down, or let up again, is
+  // told, from a process of the switch's own: telling it is an access that
+  // the host's write should not wait on.
   void TellTheFarEnds() {
     for (;;) {
       wait(ports_taken_down_);
       for (const std::uint32_t port : logic_.TakeTakenDown()) {
-        std::array<std::uint8_t, 4> nothing{};
-        tlm::tlm_generic_payload transaction;
-        SetUpAccess(transaction, tlm::TLM_WRITE_COMMAND, 0, nothing);
-        ScaleUpLinkControl down(ScaleUpLinkMessage::kDown, 0);
-        transaction.set_extension(&down);
-        sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
-        to_port[port]->b_transport(transaction, delay);
-        transaction.clear_extension(&down);
+        Tell(port, ScaleUpLinkMessage::kDown);
+      }
+      for (const std::uint32_t port : logic_.TakeLetUp()) {
+        Tell(port, ScaleUpLinkMessage::kUp);
       }
     }
+  }
+
+  void Tell(std::uint32_t port, ScaleUpLinkMessage message) {
+    std::array<std::uint8_t, 4> nothing{};
+    tlm::tlm_generic_payload transaction;
+    SetUpAccess(transaction, tlm::TLM_WRITE_COMMAND, 0, nothing);
+    ScaleUpLinkControl told(message, 0);
+    transaction.set_extension(&told);
+    sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+    to_port[port]->b_transport(transaction, delay);
+    transaction.clear_extension(&told);
   }
 
   // What comes in on port `from`: a request to train its link, or an
@@ -127,8 +134,8 @@ class ScaleUpSwitch : public sc_core::sc_module {
     return transaction.is_read() ? ScaleUpAccess::kRead : ScaleUpAccess::kWrite;
   }
 
-  // The only message a card's port sends: it asks to bring the link up,
-  // and is answered with the number of the port it is on.
+  // A card's port asks to bring the link up, and is answered with the
+  // number of the port it is on.
   void AnswerTraining(std::uint32_t port, const ScaleUpLinkControl& control,
                       tlm::tlm_generic_payload& transaction) {
     if (transaction.get_data_length() != 4 ||

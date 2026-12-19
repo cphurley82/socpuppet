@@ -30,6 +30,7 @@ namespace socpuppet {
 //              a ScaleUpRoute that says which accelerator ID it is for
 //   link       towards the switch
 //   from_link  from the switch: peers' accesses, and the link going down
+//              or the switch's port being let up again
 //   local      into the card's memory, where a peer's access lands
 //   irq        high while the link has changed and the CPU asked to know
 class ScaleUpPort : public sc_core::sc_module {
@@ -134,8 +135,13 @@ class ScaleUpPort : public sc_core::sc_module {
     ScaleUpLinkControl* control = nullptr;
     transaction.get_extension(control);
     if (control != nullptr) {
-      // The only message a switch sends: it has taken the link down.
-      logic_.FarEndTookTheLinkDown();
+      // The switch has taken the link down, or let its port up again.
+      if (control->message == ScaleUpLinkMessage::kUp) {
+        logic_.FarEndIsReady();
+        training_asked_.notify(sc_core::SC_ZERO_TIME);
+      } else {
+        logic_.FarEndTookTheLinkDown();
+      }
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
       transaction.set_response_status(tlm::TLM_OK_RESPONSE);
       return;

@@ -57,7 +57,7 @@ An access is one TLM transaction, and what it carries beyond address and bytes a
 |---|---|
 | `ScaleUpRoute` | Which accelerator ID it is from, and which it is for. The engine says the second, the sending port the first. |
 | `ScaleUpAtomic` | That it is an atomic, done at the far end in one go: add to a 32-bit word, or compare and swap it. It is a read of the word, and its answer is the word's old value. |
-| `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, and a switch taking it down. |
+| `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, and a switch taking it down or letting its port up again. |
 
 `ScaleUpLinkExtensions()` lists them for a [process bridge](process-bridge.md), so that a bridge can stand where a link is when a card is a process of its own. 🧵 On a board of several SoCs ([placement.md](../placement.md)) a card's link is `board.link(name, card, fabric, to_b=..., to_a=..., extensions="scale_up")`, its ports `sp.ScaleUpPort.link_ports()` and `sp.ScaleUpSwitch.link_ports(n)`.
 
@@ -78,7 +78,7 @@ The tensor engine says which one stopped a step (its `FAULT` register), and the 
 - **The physical and data-link layers.** No lanes, no flits, no credits, no retry, and no time: an access arrives or is refused, at once.
 - **Partitions and virtual pods.** Every card with a route reaches every other.
 - **More than one switch, and a switch's own processor.**
-- **Recovery.** A link taken down is seen by the card's firmware and by the host, and stays down: retraining it in the middle of a job is milestone M46's.
+- **Errors on the link itself.** A link goes down only when the switch holds its port down; let up again, it trains again by itself. No link here fails of its own accord, so a fault is played by holding a port down.
 
 ## Under the hood
 
