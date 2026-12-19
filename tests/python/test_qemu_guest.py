@@ -70,6 +70,9 @@ BY_THEIR_DRIVER = (
 BOUND = re.compile(
     r"guest: bound (?P<function>\S+) to (?P<driver>\S+) as (?P<device>\S+)"
 )
+#: The program that brings the blade up: its cards through their driver
+#: and its switch through sysfs.
+BRINGS_UP_THE_BLADE = REPO / "tools" / "guest" / "bring_up_the_blade.py"
 #: The program that stops and resets a card through its driver.
 STOPS_AND_RESETS = REPO / "tools" / "guest" / "stop_and_reset_a_card.py"
 DRIVERS_JOB = re.compile(
@@ -220,6 +223,22 @@ def guest_stopping_and_resetting_said() -> list[str]:
     return booted(board, program=STOPS_AND_RESETS)
 
 
+@pytest.fixture(scope="class")
+def guest_bringing_up_the_blade_said() -> list[str]:
+    """What the guest said, its program bringing up four cards and their
+    switch, the cards through their driver and the switch through sysfs.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    board = guest_accelerator(
+        cards=CARDS,
+        firmware=[scripted_firmware().script for _ in range(CARDS)],
+        scale_up=True,
+    )
+    board.platform.build()
+    return booted(board, program=BRINGS_UP_THE_BLADE)
+
+
 def booted(
     board: GuestAcceleratorBoard, *, program: Path = PROGRAM
 ) -> list[str]:
@@ -260,7 +279,7 @@ def booted(
         try:
             pump(
                 board.platform,
-                far_ends=board.hosts,
+                far_ends=board.far_ends,
                 until=lambda: (
                     qemu.poll() is not None
                     or time.monotonic() - started > PATIENCE
@@ -444,6 +463,29 @@ class TestWhenAProgramInTheGuestStopsAndResetsACardByItsDriver:
         assert (
             "guest: reset accel0: programs 0; old handle stale; "
             "the next job right" in said
+        ), "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestBringsUpTheBladeByItsDriverAndSysfs:
+    def test_the_fabric_manager_makes_the_fabric_through_the_switch(
+        self, guest_bringing_up_the_blade_said
+    ):
+        said = guest_bringing_up_the_blade_said
+
+        assert (
+            f"guest: fabric of {CARDS} cards through the switch: ready; "
+            "left out none" in said
+        ), "\n".join(said)
+
+    def test_the_cards_all_reduce_together_across_the_fabric(
+        self, guest_bringing_up_the_blade_said
+    ):
+        said = guest_bringing_up_the_blade_said
+
+        assert (
+            f"guest: all-reduce on {CARDS} cards by their driver: right" in said
         ), "\n".join(said)
 
 

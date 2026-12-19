@@ -1,0 +1,91 @@
+"""🐧 A program in the QEMU guest that brings the blade up, as its host does.
+
+The guest's init (tools/guest/init) runs it once the card's driver
+(drivers/accel/socpuppet) has bound each card. It opens each card through
+its driver (socpuppet.accel), and the scale-up switch's management
+function through sysfs (socpuppet.sysfs): a switch has no DMA and no
+interrupt for a kernel to look after, so its fabric manager reaches it
+from user space, as NVIDIA's Fabric Manager reaches NVSwitch. Then, with
+the runtime's FabricManager, it makes the fabric, and with its
+Communicator the cards add up a tensor together across it, and it says
+how each went:
+
+    guest: fabric of 4 cards through the switch: ready; left out none
+    guest: all-reduce on 4 cards by their driver: right
+"""
+
+import struct
+from contextlib import ExitStack
+
+from drive_the_cards_by_their_driver import DEVICES, devices
+
+from socpuppet.accel import open_card
+from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_program import Program
+from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
+from socpuppet.collectives import Communicator, run_together
+from socpuppet.fabric_manager import FabricManager
+from socpuppet.sysfs import SysfsFunction, functions
+from socpuppet.user_space import UserSpaceHost
+
+#: The first accelerator ID the fabric manager gives: the cards' are this
+#: and the next, in their order.
+FIRST_ID = 0x10
+#: Each card's part of the tensor: four 32-bit floats.
+FLOATS = 4
+
+
+def all_reducing(rank: int, ids: list[int]) -> Program:
+    """A program whose output is the sum of its input over the group."""
+    program = Program()
+    part = program.input(FLOATS * 4)
+    communicator = Communicator(program, rank=rank, ids=ids)
+    program.output(communicator.all_reduce(part))
+    return program
+
+
+def main() -> None:
+    """Bring up the fabric, add up across it, and say how each went."""
+    host = UserSpaceHost()
+    with ExitStack() as opened:
+        cards: list[Card] = []
+        for device in devices():
+            card = open_card(DEVICES / device)
+            cards.append(card)
+            opened.callback(host.carry_out, card.close())
+        (address,) = functions(device=SWITCH_DEVICE_ID)
+        switch = opened.enter_context(SysfsFunction(address))
+        ids = [FIRST_ID + rank for rank in range(len(cards))]
+        manager = FabricManager(host.open_switch(switch), cards)
+        left_out = host.carry_out(manager.bring_up(ids))
+        ready = "ready" if host.carry_out(manager.ready()) else "not ready"
+        print(
+            f"guest: fabric of {len(cards)} cards through the switch: "
+            f"{ready}; left out {left_out or 'none'}",
+            flush=True,
+        )
+        programs = [all_reducing(rank, ids) for rank in range(len(cards))]
+        handles = [
+            host.carry_out(card.load(program.image()))
+            for card, program in zip(cards, programs, strict=True)
+        ]
+        parts = [[rank + 1.0] * FLOATS for rank in range(len(cards))]
+        outputs = host.carry_out(
+            run_together(
+                cards,
+                handles,
+                [struct.pack(f"<{FLOATS}f", *part) for part in parts],
+                [program.output_length for program in programs],
+            )
+        )
+        total = struct.pack(f"<{FLOATS}f", *map(sum, zip(*parts, strict=True)))
+        verdict = "right" if all(out == total for out in outputs) else "wrong"
+        print(
+            f"guest: all-reduce on {len(cards)} cards by their driver: "
+            f"{verdict}",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    main()
