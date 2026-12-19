@@ -70,6 +70,8 @@ BY_THEIR_DRIVER = (
 BOUND = re.compile(
     r"guest: bound (?P<function>\S+) to (?P<driver>\S+) as (?P<device>\S+)"
 )
+#: The program that stops and resets a card through its driver.
+STOPS_AND_RESETS = REPO / "tools" / "guest" / "stop_and_reset_a_card.py"
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
@@ -203,6 +205,19 @@ def guest_driving_zephyr_by_the_driver_said(firmware) -> list[str]:
     for card in board.cards:
         board.platform.load_elf(image, via=card.cpu.socket)
     return booted(board, program=BY_THEIR_DRIVER)
+
+
+@pytest.fixture(scope="class")
+def guest_stopping_and_resetting_said() -> list[str]:
+    """What the guest said, its program stopping and resetting a card by
+    its driver.
+
+    🎭 The card's firmware is the stand-in, which a reset starts again as
+    a card booted from its ROM does.
+    """
+    board = guest_accelerator(firmware=[scripted_firmware().script])
+    board.platform.build()
+    return booted(board, program=STOPS_AND_RESETS)
 
 
 def booted(
@@ -396,6 +411,40 @@ class TestWhenAProgramInTheGuestDrivesFourCardsRunningZephyrByTheirDriver:
         assert verdicts == {
             f"accel{number}": "right" for number in range(CARDS)
         }, "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestStopsAndResetsACardByItsDriver:
+    def test_an_aborted_run_ends_aborted_at_its_step_and_the_next_job_runs(
+        self, guest_stopping_and_resetting_said
+    ):
+        said = guest_stopping_and_resetting_said
+
+        assert (
+            "guest: abort on accel0: ABORTED at step 0; the next job right"
+            in said
+        ), "\n".join(said)
+
+    def test_a_run_its_program_left_waiting_does_not_keep_the_next_out(
+        self, guest_stopping_and_resetting_said
+    ):
+        said = guest_stopping_and_resetting_said
+
+        assert (
+            "guest: closed with a run waiting on accel0; the next job right"
+            in said
+        ), "\n".join(said)
+
+    def test_a_reset_card_forgets_its_programs_and_refuses_an_old_handle(
+        self, guest_stopping_and_resetting_said
+    ):
+        said = guest_stopping_and_resetting_said
+
+        assert (
+            "guest: reset accel0: programs 0; old handle stale; "
+            "the next job right" in said
+        ), "\n".join(said)
 
 
 def drivers_jobs(said: list[str]) -> list[re.Match[str]]:
