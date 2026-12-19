@@ -15,6 +15,7 @@
 #include "socpuppet/core/scale_up_port_logic.h"
 #include "socpuppet/core/time.h"
 #include "socpuppet/models/scale_up_link.h"
+#include "socpuppet/models/tie_low.h"
 #include "socpuppet/platform/time_conversion.h"
 #include "socpuppet/platform/transport.h"
 
@@ -33,6 +34,8 @@ namespace socpuppet {
 //              or the switch's port being let up again
 //   local      into the card's memory, where a peer's access lands
 //   irq        high while the link has changed and the CPU asked to know
+//   reset      the card's reset: as it rises, the port is as at power-on,
+//              and the switch is told if the link was up
 class ScaleUpPort : public sc_core::sc_module {
  public:
   tlm_utils::simple_target_socket<ScaleUpPort> cpu{"cpu"};
@@ -41,6 +44,7 @@ class ScaleUpPort : public sc_core::sc_module {
   tlm_utils::simple_target_socket<ScaleUpPort> from_link{"from_link"};
   tlm_utils::simple_initiator_socket<ScaleUpPort> local{"local"};
   sc_core::sc_out<bool> irq{"irq"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   // `training` is how long bringing the link up takes.
   ScaleUpPort(const sc_core::sc_module_name& name, Picoseconds training)
@@ -50,9 +54,14 @@ class ScaleUpPort : public sc_core::sc_module {
     engine.register_b_transport(this, &ScaleUpPort::Send);
     from_link.register_b_transport(this, &ScaleUpPort::Receive);
     SC_THREAD(Train);
+    SC_THREAD(Reset);
     SC_METHOD(DriveTheLine);
     sensitive << line_may_have_changed_;
     dont_initialize();
+  }
+
+  void before_end_of_elaboration() override {
+    TieLowIfUnconnected(reset, tied_low_);
   }
 
  private:
@@ -102,6 +111,27 @@ class ScaleUpPort : public sc_core::sc_module {
               ? std::optional{LoadLittleEndian<std::uint32_t>(port)}
               : std::nullopt);
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
+    }
+  }
+
+  // The card is reset: the port forgets everything, and a link that was
+  // up goes down, which the switch is told, as a real link's far end sees
+  // its partner go quiet.
+  void Reset() {
+    for (;;) {
+      wait(reset.posedge_event());
+      const bool was_up = logic_.Up();
+      logic_.Reset();
+      line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
+      if (!was_up) continue;
+      std::array<std::uint8_t, 4> nothing{};
+      tlm::tlm_generic_payload transaction;
+      SetUpAccess(transaction, tlm::TLM_WRITE_COMMAND, 0, nothing);
+      ScaleUpLinkControl down(ScaleUpLinkMessage::kDown, 0);
+      transaction.set_extension(&down);
+      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+      link->b_transport(transaction, delay);
+      transaction.clear_extension(&down);
     }
   }
 
@@ -201,6 +231,7 @@ class ScaleUpPort : public sc_core::sc_module {
   sc_core::sc_time training_;
   sc_core::sc_event training_asked_;
   sc_core::sc_event line_may_have_changed_;
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
 };
 
 }  // namespace socpuppet

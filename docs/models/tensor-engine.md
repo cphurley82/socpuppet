@@ -37,6 +37,7 @@ platform.connect(engine.irq, plic.source3)              # its interrupt to the C
 | `local` | How it reads descriptors and operands from the card's memory and writes results to it. |
 | `remote` | How it reaches other cards' memory, through the card's [scale-up port](scale-up-port.md). A card with no port leaves it unconnected, and a step for a peer is refused (`FAULT` says `OUTSIDE_WINDOW`, the answer of nothing at all). |
 | `irq` | High while a bit of `STATUS` that `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
+| `reset` | The card's reset: as it rises, the registers are as at power-on, and a list being carried out stops at its next wait, saying nothing of how it went. Left unconnected, it never rises. |
 
 `operations` is the table: a mapping from an operation's number, 32 bits, to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of `bytes`, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array, even a view whose elements are not side by side, which is taken in order), or `None` to say the step cannot be carried out. A table whose key is not a number, is one of the engine's own (its atomics, below), or whose operation cannot be called is refused when the engine is described, with what to do about it.
 

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "socpuppet/core/little_endian.h"
@@ -139,8 +140,25 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
 
 bool TensorEngineLogic::CarryOut() {
   if (!status_.Busy()) return false;
-  status_.Finish(Run(job_));
+  const bool carried_out = Run(job_);
+  if (std::exchange(reset_while_busy_, false)) {
+    failed_at_ = 0;
+    fault_ = TENSOR_ENGINE_FAULT_NONE;
+    return true;
+  }
+  status_.Finish(carried_out);
   return true;
+}
+
+void TensorEngineLogic::Reset() {
+  reset_while_busy_ = status_.Busy();
+  status_ = CommandStatus();
+  job_ = {};
+  list_address_ = 0;
+  list_length_ = 0;
+  failed_at_ = 0;
+  fault_ = TENSOR_ENGINE_FAULT_NONE;
+  abort_asked_ = false;
 }
 
 bool TensorEngineLogic::Run(const Job& job) {
@@ -281,7 +299,9 @@ std::uint32_t TensorEngineLogic::WaitFor(
     pause_.Awhile();
     // Only a wait lets the CPU in while a list is carried out, so only a
     // wait can be stopped.
-    if (abort_asked_) return TENSOR_ENGINE_FAULT_ABORTED;
+    if (abort_asked_ || reset_while_busy_) {
+      return TENSOR_ENGINE_FAULT_ABORTED;
+    }
   }
   return Write(result, seen);
 }

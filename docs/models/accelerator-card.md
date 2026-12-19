@@ -93,6 +93,12 @@ Each card's firmware is loaded through its own CPU, `for card in board.cards: bo
 
 🐧 Or the cards' host is a QEMU guest of this machine's own: `guest_accelerator(cards=4)`, from `socpuppet.boards.guest_accelerator`, puts an [`sp.VfioUserHost`](vfio-user-host.md) in front of each card, which serves it to the guest over a socket of its own, and the guest's Linux finds each on its PCI bus. It takes a build with libvfio-user, QEMU 10.1 or later, and the guest `tools/build_guest.py` builds ([setup.md](../setup.md#8-vfio-user-optional)). A program in the guest drives each card from user space with the runtime's `Card`, through VFIO (`socpuppet.vfio` and `socpuppet.user_space`, [vfio-user-host.md](vfio-user-host.md#a-program-in-the-guest-drives-a-card)).
 
+### A reset
+
+`card.reset()` resets the whole card, as at power-on, through the frontend's `RESET` register: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The runtime then enables the card again, as `bring_up_the_card()` did, and waits for the firmware to say it is ready. A handle from before is refused with `sp.StaleHandle`, before anything is sent, because the card gives handles from 1 again and the same number may now be another program's; a plain number, which says nothing of when it was given, is sent as it is. 🎓 It stands for a card's own reset in its first register block, as MHI's SoC reset is for Qualcomm's AI 100, the least a host can do that a real card has: it needs nothing of PCIe's (no secondary bus reset at the root port, no function-level reset), and the PCIe link stays up.
+
+⚠️ Zephyr loaded the quick way, `platform.load_elf` into the card's RAM, sets its variables once, when it is loaded, and a reset starts it with what it had. A card whose host resets it boots from its ROM, `accelerator(boot=from_rom)`, with the firmware in its flash, as silicon does: the boot ROM copies the image again each time the card starts. `tests/python/test_accelerator_contract.py` shows how.
+
 ### How big a program can be
 
 `accelerator(memory_size=...)` gives each card as much memory as it says: 16 MiB unless told otherwise, and up to 3 GiB. What bounds a program, the tightest first:
@@ -209,7 +215,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
 - **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
-- **Recovery of a link.** 🚧 A [scale-up link](scale-up-link.md) taken down stays down, and a step that needs it is refused. Bringing it back in the middle of a job is milestone M46's.
+- **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
 - **A Linux driver.** 🚧 Linux finds the cards on the host board and leaves them alone; a driver comes later.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when there is no IOMMU. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, and its steps are the tensor engine's own.

@@ -31,16 +31,18 @@ from accelerator_mlp import (
     an_input,
     from_floats,
 )
-from socpuppet import tensor_operations
+from cast import ROM_FOR_A_32_BIT_CPU
+from socpuppet import boot_image, tensor_operations
 from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
-from socpuppet.boards import scripted_host
+from socpuppet.boards import boot, scripted_host
 from socpuppet.boards.accelerator import (
     MEMORY_SIZE,
     accelerator,
     bring_up_the_card,
     scripted_firmware,
 )
+from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
 from socpuppet.errors import AcceleratorError
 from socpuppet.regs import (
     accelerator_identity,
@@ -63,10 +65,16 @@ def a_card_runs(request, firmware):
     everything the card sends up to the host is recorded. Returns what
     the steps return, and the platform. Its `firmware_name` is what that
     firmware says it is.
+
+    With `from_rom`, Zephyr's card starts in its boot ROM, which copies the
+    firmware from its flash each time the card starts, as silicon's does.
+    ⚠️ A test that resets the card needs it: Zephyr loaded the quick way,
+    into RAM, sets its variables only once, when it is loaded, so after a
+    reset it starts with what it had.
     """
     image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
 
-    def run(steps, *, trace=False, memory_size=MEMORY_SIZE):
+    def run(steps, *, trace=False, memory_size=MEMORY_SIZE, from_rom=False):
         returned = []
 
         def host():
@@ -78,9 +86,16 @@ def a_card_runs(request, firmware):
             firmware=None if image else scripted_firmware().script,
             trace=trace,
             memory_size=memory_size,
+            boot=boot.from_rom if image and from_rom else None,
         )
         board.platform.build()
-        if image:
+        if image and from_rom:
+            cpu = board.card.cpu.socket
+            board.platform.load_elf(firmware(ROM_FOR_A_32_BIT_CPU), via=cpu)
+            board.platform.poke(
+                BOOT_FLASH_BASE, boot_image.wrap(image), via=cpu
+            )
+        elif image:
             board.platform.load_elf(image, via=board.card.cpu.socket)
         # A script takes no simulated time, and the firmware a few
         # milliseconds to boot and less for a request. A second is far
@@ -99,8 +114,8 @@ def what_the_host_gets(a_card_runs):
     """Runs `steps(card)` as the host, with the card open. Returns what
     they return."""
 
-    def run(steps):
-        value, _ = a_card_runs(steps)
+    def run(steps, *, from_rom=False):
+        value, _ = a_card_runs(steps, from_rom=from_rom)
         return value
 
     return run
@@ -620,6 +635,60 @@ class TestWhenTheHostClosesTheCardAndOpensItAgain:
 
         identity = what_the_host_gets(steps)
 
+        assert identity.programs == 1
+
+
+@pytest.mark.platform
+class TestWhenTheHostResetsTheCard:
+    def test_it_forgets_its_programs_and_its_id(self, what_the_host_gets):
+        image = a_small_mlp().program.image()
+
+        def steps(card):
+            yield from card.load(image)
+            yield from card.assign_id(0x2B)
+            yield from card.reset()
+            return (yield from card.identify())
+
+        identity = what_the_host_gets(steps, from_rom=True)
+
+        assert identity.programs == 0
+        assert identity.accelerator_id is None
+
+    def test_a_program_loaded_again_gives_numpys_output(
+        self, what_the_host_gets
+    ):
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps(card):
+            yield from card.load(mlp.program.image())
+            yield from card.reset()
+            return (yield from executing(mlp, [x])(card))
+
+        (output,) = what_the_host_gets(steps, from_rom=True)
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+    def test_a_handle_from_before_is_refused_by_the_runtime_as_stale(
+        self, what_the_host_gets
+    ):
+        mlp = a_small_mlp()
+
+        def steps(card):
+            before = yield from card.load(mlp.program.image())
+            yield from card.reset()
+            # The card gives handles from 1 again, so the same number may
+            # now be another program's.
+            yield from card.load(a_one_step_program())
+            try:
+                yield from card.execute(before, an_input(seed=1), OUTPUT_LENGTH)
+            except sp.StaleHandle as error:
+                return error, (yield from card.identify())
+            return None, None
+
+        error, identity = what_the_host_gets(steps, from_rom=True)
+
+        assert isinstance(error, sp.StaleHandle)
         assert identity.programs == 1
 
 

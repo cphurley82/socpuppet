@@ -18,14 +18,17 @@ import numpy as np
 import pytest
 
 import socpuppet as sp
-from socpuppet import tensor_operations
+from cast import ROM_FOR_A_32_BIT_CPU
+from socpuppet import boot_image, tensor_operations
 from socpuppet.accelerator_program import Program
+from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_cards,
     bring_up_the_switch,
     scripted_firmware,
 )
+from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
 from socpuppet.boards.scripted_host import idle_host
 from socpuppet.errors import AcceleratorError
 from socpuppet.regs import accelerator_response, scale_up_switch
@@ -54,10 +57,15 @@ SOON = sp.ms(1)
 def two_cards_run(request, firmware):
     """Runs `steps(cards, fabric, switch)` as the host, with both cards and
     the switch's function open and a fabric manager for them, the fabric
-    not yet brought up. Returns what the steps return."""
+    not yet brought up. Returns what the steps return.
+
+    With `from_rom`, Zephyr's cards start in their boot ROMs, which copy
+    the firmware from flash each time a card starts: a test that resets a
+    card needs it (see test_accelerator_contract.py).
+    """
     image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
 
-    def run(steps):
+    def run(steps, *, from_rom=False):
         returned = []
 
         def host():
@@ -75,10 +83,18 @@ def two_cards_run(request, firmware):
                 if image
                 else [scripted_firmware().script for _ in range(CARDS)]
             ),
+            boot=boot.from_rom if image and from_rom else None,
         )
         board.platform.build()
-        if image:
-            for card in board.cards:
+        for card in board.cards if image else ():
+            if from_rom:
+                board.platform.load_elf(
+                    firmware(ROM_FOR_A_32_BIT_CPU), via=card.cpu.socket
+                )
+                board.platform.poke(
+                    BOOT_FLASH_BASE, boot_image.wrap(image), via=card.cpu.socket
+                )
+            else:
                 board.platform.load_elf(image, via=card.cpu.socket)
         # A script takes no simulated time, and the firmware a few
         # milliseconds to boot and less for a request. A second is far
@@ -340,6 +356,24 @@ class TestWhatTheLinkRefuses:
         assert links == [True, True]
         assert b_s_link_up
 
+    def test_a_card_reset_takes_its_link_down_and_its_firmware_brings_it_up(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from clear_changed(switch, B_S_PORT)
+            yield from cards[1].reset()
+            links = yield from soon(fabric.links, all)
+            status = yield from port_status(switch, B_S_PORT)
+            return links, status, (yield from cards[1].identify())
+
+        links, status, b_says = two_cards_run(steps, from_rom=True)
+
+        assert links == [True, True]
+        assert status & scale_up_switch.PORT_STATUS_CHANGED
+        assert b_says.link_up
+        assert b_says.accelerator_id is None
+
     def test_a_step_across_a_link_that_is_down_is_refused_with_its_step(
         self, two_cards_run
     ):
@@ -446,6 +480,20 @@ def take_down(switch, port):
 def let_up(switch, port):
     """Steps that have the switch let one of its ports up again."""
     yield from switch.write(scale_up_switch.PORT_CONTROL + port * 4, 0)
+
+
+def port_status(switch, port):
+    """Steps that read the status of one of the switch's ports."""
+    status = yield from switch.read(scale_up_switch.PORT_STATUS + port * 4)
+    return status
+
+
+def clear_changed(switch, port):
+    """Steps that clear one of the switch's ports' CHANGED."""
+    yield from switch.write(
+        scale_up_switch.PORT_STATUS + port * 4,
+        scale_up_switch.PORT_STATUS_CHANGED,
+    )
 
 
 def soon(look, until):

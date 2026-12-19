@@ -13,6 +13,7 @@ from socpuppet.components.base import (
     initiator,
     not_a_parameter,
     target,
+    wire_in,
     wire_out,
 )
 from socpuppet.regs import (
@@ -53,6 +54,10 @@ class AcceleratorFrontend(Component):
     register block, and `cpu_irq` is high while the frontend has something
     to tell the CPU that the CPU asked to be told.
 
+    When the host resets the card, `card_reset` is high for a microsecond:
+    it goes to everything on the card that a reset starts again, and the
+    frontend resets itself.
+
     It also holds the card's straps, what the board says of the card for
     its firmware to read: its `serial_number`, which no other card on the
     host may share, and its `memory_size`, how many bytes of memory it
@@ -76,6 +81,8 @@ class AcceleratorFrontend(Component):
         wire_out("cpu_irq", required=False),
         # A host may poll its response ring instead.
         wire_out("irq0", required=False),
+        # A card whose host never resets it may leave this alone.
+        wire_out("card_reset", required=False),
     )
 
     @override
@@ -123,7 +130,8 @@ class TensorEngine(Component):
     tell the CPU, if the CPU asked to be told. `operations` is its table, by
     number: 🧵 the arithmetic is Python's, a callable for each operation
     (`TensorOperation`), and `socpuppet.tensor_operations` has numpy's.
-    With none, every step fails.
+    With none, every step fails. As `reset` rises, the engine is as at
+    power-on, and a list it was carrying out stops.
     """
 
     implementation = "tensor_engine"
@@ -134,6 +142,7 @@ class TensorEngine(Component):
         initiator("remote", required=False),
         # Firmware may poll the status register and leave the line alone.
         wire_out("irq", required=False),
+        wire_in("reset"),
     )
     #: What the engine's register map says it takes.
     mapped_size = tensor_engine.SIZE

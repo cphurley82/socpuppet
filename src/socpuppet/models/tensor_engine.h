@@ -14,6 +14,7 @@
 #include "socpuppet/models/command_device.h"
 #include "socpuppet/models/scale_up_link.h"
 #include "socpuppet/models/socket_memory.h"
+#include "socpuppet/models/tie_low.h"
 
 namespace socpuppet {
 
@@ -27,11 +28,13 @@ namespace socpuppet {
 // CommandDevice). `local` is how it reads and writes the card's memory,
 // and `remote` how it reaches other cards' memory, through the card's
 // scale-up port. A step that waits for a word looks at it again every
-// kLookAgainNs of simulated time.
+// kLookAgainNs of simulated time. As `reset`, the card's reset, rises, the
+// engine is as at power-on.
 class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
  public:
   tlm_utils::simple_initiator_socket<TensorEngine> local{"local"};
   tlm_utils::simple_initiator_socket<TensorEngine> remote{"remote"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   // How long a step that waits for a word lets pass before it looks at the
   // word again: long enough that looking costs little, and short beside
@@ -39,7 +42,15 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
   static constexpr double kLookAgainNs = 1000;
 
   explicit TensorEngine(const sc_core::sc_module_name& name)
-      : CommandDevice(name, logic_) {}
+      : CommandDevice(name, logic_) {
+    SC_METHOD(Reset);
+    sensitive << reset.pos();
+    dont_initialize();
+  }
+
+  void before_end_of_elaboration() override {
+    TieLowIfUnconnected(reset, tied_low_);
+  }
 
   // Has `operations` work out every step from now on. Until it is called
   // the engine has no operations at all, and every step fails.
@@ -48,6 +59,11 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
   }
 
  private:
+  void Reset() {
+    logic_.Reset();
+    LineMayHaveChanged();
+  }
+
   // The operations that were set, or none: the logic is given these when
   // it is built, before Python has set any.
   struct OperationsOnceSet : TensorOperations {
@@ -73,6 +89,7 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
   SocketPeers<tlm_utils::simple_initiator_socket<TensorEngine>> peers_{remote};
   OperationsOnceSet once_set_;
   TensorEngineLogic logic_{memory_, peers_, once_set_, *this};
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
 };
 
 }  // namespace socpuppet

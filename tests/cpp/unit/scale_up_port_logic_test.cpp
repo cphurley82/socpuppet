@@ -23,6 +23,12 @@ class Rig {
     EXPECT_TRUE(port.ReadRegister(offset, value)) << "at " << offset;
     return LoadLittleEndian<std::uint32_t>(value);
   }
+  // What a read at `offset` gives, if there is a register there.
+  std::optional<std::uint32_t> ReadIfAny(std::uint64_t offset) const {
+    std::array<std::uint8_t, 4> value{};
+    if (!port.ReadRegister(offset, value)) return std::nullopt;
+    return LoadLittleEndian<std::uint32_t>(value);
+  }
   bool Write(std::uint64_t offset, std::uint32_t value) {
     return port.WriteRegister(offset, LittleEndianBytes(value));
   }
@@ -108,6 +114,39 @@ TEST(WhenTheFarEndIsReadyAgainAfterItTookTheLinkDown,
 
 TEST(WhenTheFarEndIsReadyAndTheFirmwareHasNeverAskedToTrain, NothingIsAsked) {
   Rig rig;
+
+  rig.port.FarEndIsReady();
+
+  EXPECT_FALSE(rig.port.TakeTrainingAsked());
+}
+
+TEST(WhenThePortIsReset, ItIsAsAtPowerOn) {
+  Rig with_the_reset;
+  with_the_reset.Write(SCALE_UP_PORT_SERIAL_NUMBER, 7);
+  with_the_reset.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(with_the_reset.port.TakeTrainingAsked());
+  with_the_reset.port.TrainingEnded(1);
+  with_the_reset.Write(SCALE_UP_PORT_INTERRUPT_ENABLE,
+                       SCALE_UP_PORT_INTERRUPT_ENABLE_CHANGED);
+  with_the_reset.Write(SCALE_UP_PORT_ACCELERATOR_ID,
+                       0x2B | SCALE_UP_PORT_ACCELERATOR_ID_ASSIGNED);
+  with_the_reset.OpenWindow(0x100, 0x40);
+  Rig at_power_on;
+
+  with_the_reset.port.Reset();
+
+  for (std::uint64_t at = 0; at < SCALE_UP_PORT_SIZE; at += 4) {
+    EXPECT_EQ(with_the_reset.ReadIfAny(at), at_power_on.ReadIfAny(at))
+        << "the register at " << at;
+  }
+}
+
+TEST(WhenThePortHasBeenReset, ItDoesNotTrainAgainWhenTheFarEndIsReady) {
+  Rig rig;
+  rig.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(rig.port.TakeTrainingAsked());
+  rig.port.TrainingEnded(1);
+  rig.port.Reset();
 
   rig.port.FarEndIsReady();
 

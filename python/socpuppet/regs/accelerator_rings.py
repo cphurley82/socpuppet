@@ -63,3 +63,12 @@ RESPONSE_HEAD = 0x028
 #: on from the head, the ring was empty and is not, the card interrupts on its
 #: vector 0.
 RESPONSE_TAIL = 0x02C
+
+#: Resets the whole card. Each bit is an action.
+RESET = 0x030
+#: Reset the card, as at power-on: its CPU starts its firmware again, and its
+#: frontend, tensor engine and scale-up port forget everything, so that its
+#: programs and its accelerator ID are gone and its link goes down until the
+#: firmware trains it again. The host sets its rings up and enables the card
+#: again afterwards, as it did at first.
+RESET_CARD = 1 << 0

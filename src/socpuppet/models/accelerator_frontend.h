@@ -25,6 +25,10 @@ namespace socpuppet {
 // To the card's own CPU it is a device on its bus: `cpu` is a second
 // register block, and `cpu_irq` is high while the frontend has something
 // to tell the CPU that the CPU asked to be told.
+//
+// When the host resets the card, `card_reset` is high for kResetHeld: the
+// card's CPU, tensor engine and scale-up port are reset by it, and the
+// frontend resets itself.
 class AcceleratorFrontend : public sc_core::sc_module {
  public:
   tlm_utils::simple_target_socket<AcceleratorFrontend> bar0{"bar0"};
@@ -32,6 +36,11 @@ class AcceleratorFrontend : public sc_core::sc_module {
   sc_core::sc_vector<sc_core::sc_out<bool>> irq{"irq", 1};
   tlm_utils::simple_target_socket<AcceleratorFrontend> cpu{"cpu"};
   sc_core::sc_out<bool> cpu_irq{"cpu_irq"};
+  sc_core::sc_out<bool> card_reset{"card_reset"};
+
+  // How long the card is held in reset: long enough for every part of it
+  // to see the line, and short beside anything the host waits for.
+  static constexpr double kResetHeldNs = 1000;
 
   // `straps` are what the board says of the card, for its firmware.
   AcceleratorFrontend(const sc_core::sc_module_name& name,
@@ -46,6 +55,7 @@ class AcceleratorFrontend : public sc_core::sc_module {
     SC_METHOD(DriveTheCpusLine);
     sensitive << cpus_line_may_have_changed_;
     dont_initialize();
+    SC_THREAD(HoldTheCardInReset);
   }
 
  private:
@@ -74,6 +84,16 @@ class AcceleratorFrontend : public sc_core::sc_module {
     transaction.set_response_status(ok ? tlm::TLM_OK_RESPONSE
                                        : tlm::TLM_ADDRESS_ERROR_RESPONSE);
     if (transaction.is_write()) SomethingMayHaveChanged();
+    if (logic_.TakeResetAsked()) reset_asked_.notify(sc_core::SC_ZERO_TIME);
+  }
+
+  void HoldTheCardInReset() {
+    for (;;) {
+      wait(reset_asked_);
+      card_reset.write(true);
+      wait(sc_core::sc_time(kResetHeldNs, sc_core::SC_NS));
+      card_reset.write(false);
+    }
   }
 
   // Debug transport: the host's register block as a debugger sees it, in
@@ -114,6 +134,8 @@ class AcceleratorFrontend : public sc_core::sc_module {
   InterruptLines host_lines_;
   // Notified when what the CPU's line should say may have changed.
   sc_core::sc_event cpus_line_may_have_changed_;
+  // Notified when the host has asked for the card to be reset.
+  sc_core::sc_event reset_asked_;
 };
 
 }  // namespace socpuppet

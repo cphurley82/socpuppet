@@ -96,14 +96,20 @@ class ScaleUpSwitch : public sc_core::sc_module {
     transaction.clear_extension(&told);
   }
 
-  // What comes in on port `from`: a request to train its link, or an
-  // access for another card, which goes out of the port its route names.
+  // What comes in on port `from`: a request to train its link, word that
+  // its card has taken it down, or an access for another card, which goes
+  // out of the port its route names.
   void Pass(int from, tlm::tlm_generic_payload& transaction,
             sc_core::sc_time& delay) {
     const auto port = static_cast<std::uint32_t>(from);
     ScaleUpLinkControl* control = nullptr;
     transaction.get_extension(control);
     if (control != nullptr) {
+      if (control->message == ScaleUpLinkMessage::kDown) {
+        logic_.FarEndTookTheLinkDown(port);
+        transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+        return;
+      }
       AnswerTraining(port, *control, transaction);
       return;
     }

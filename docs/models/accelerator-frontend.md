@@ -38,6 +38,7 @@ platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to t
 | `irq0` | The host's one interrupt line, for its one vector. A host that polls can leave it unconnected. |
 | `cpu` | The register block of the card's own CPU, 64 bytes. |
 | `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
+| `card_reset` | High for a microsecond when the host resets the card (`RESET.CARD`), for everything on the card that a reset starts again. A card whose host never resets it can leave it unconnected. |
 
 ### To the host
 
@@ -47,6 +48,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 - **The interrupt is for a ring that was empty.** The host is interrupted when the firmware moves `RESPONSE_TAIL` on from `RESPONSE_HEAD`, and not again until the host has written `RESPONSE_HEAD`, which is the acknowledgement.
 - ⚠️ **Read the tail again after writing the head.** A response the card wrote while the head lagged behind raises no interrupt of its own: the ring was never empty. `qaic`'s driver does the same.
 - **Enabling is a reset.** Both rings start again from slot 0. Disabling takes `READY` away at once, and the firmware forgets every program.
+- **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the tensor engine and the scale-up port. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does).
 
 #### The host's registers
 
@@ -66,6 +68,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x024` | `RESPONSE_SLOTS` | read, write | How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
 | `0x028` | `RESPONSE_HEAD` | read, write | The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the interrupt. After writing it, read `RESPONSE_TAIL` again: a response the card wrote while the head lagged behind raises no interrupt of its own. |
 | `0x02C` | `RESPONSE_TAIL` | read | The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on its vector 0. |
+| `0x030` | `RESET` | write | Resets the whole card. Each bit is an action. Bit 0 `CARD`: Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first. |
 
 <!-- regs:accelerator_rings end -->
 

@@ -12,6 +12,7 @@ from socpuppet.components.base import (
     PortSpec,
     initiator,
     target,
+    wire_in,
     wire_out,
 )
 from socpuppet.regs import scale_up_port, scale_up_switch
@@ -33,7 +34,8 @@ class ScaleUpPort(Component):
     and `link` where the port sends it on, to the switch. `from_link` is
     where a peer's access arrives, and `local` how the port serves it from
     the card's memory, with no firmware in the way. `irq` is high while the
-    link has changed, if the firmware asked to be told.
+    link has changed, if the firmware asked to be told. As `reset` rises,
+    the port is as at power-on, and a link that was up goes down.
     """
 
     implementation = "scale_up_port"
@@ -47,6 +49,7 @@ class ScaleUpPort(Component):
         initiator("local"),
         # Firmware may poll the status and leave the line alone.
         wire_out("irq", required=False),
+        wire_in("reset"),
     )
     #: What the port's register map says it takes.
     mapped_size = scale_up_port.SIZE

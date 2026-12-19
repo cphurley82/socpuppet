@@ -61,6 +61,8 @@ class ScaleUpSwitchLogic {
   // The ports the host has let up again since this was last asked, whose
   // far ends are to be told that they may train.
   std::vector<std::uint32_t> TakeLetUp();
+  // The far end of `port` has taken its link down: its card was reset.
+  void FarEndTookTheLinkDown(std::uint32_t port);
 
   // Counts an access of `kind`, carrying `bytes` of data, that came in on
   // `port` and that the switch passed on.

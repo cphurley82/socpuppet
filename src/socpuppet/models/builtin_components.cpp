@@ -282,6 +282,7 @@ Registry BuiltinComponents() {
         // Firmware may poll the status and leave the line alone.
         WireSourcePort("irq", module->irq,
                        /*required=*/false),
+        WireSinkPort("reset", module->reset),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
@@ -298,6 +299,7 @@ Registry BuiltinComponents() {
         InitiatorPort("local", module->local),
         // Firmware may poll the status and leave the line alone.
         WireSourcePort("irq", module->irq, /*required=*/false),
+        WireSinkPort("reset", module->reset),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
@@ -435,6 +437,8 @@ Registry BuiltinComponents() {
         WireSourcePort("cpu_irq", module->cpu_irq, /*required=*/false),
         // A host may poll the response ring instead.
         WireSourcePort("irq0", module->irq[0], /*required=*/false),
+        // A card whose host never resets it may leave this alone.
+        WireSourcePort("card_reset", module->card_reset, /*required=*/false),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });

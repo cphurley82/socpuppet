@@ -88,4 +88,15 @@
  */
 #define ACCELERATOR_RINGS_RESPONSE_TAIL 0x02CU
 
+/* Resets the whole card. Each bit is an action. */
+#define ACCELERATOR_RINGS_RESET      0x030U
+/*
+ * Reset the card, as at power-on: its CPU starts its firmware again, and its
+ * frontend, tensor engine and scale-up port forget everything, so that its
+ * programs and its accelerator ID are gone and its link goes down until the
+ * firmware trains it again. The host sets its rings up and enables the card
+ * again afterwards, as it did at first.
+ */
+#define ACCELERATOR_RINGS_RESET_CARD (1U << 0U)
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

@@ -132,18 +132,27 @@ class AcceleratorFirmware:
         self._dma = dma
         self._engine = engine
         self._port = port
+        self._own = memory
+        self._power_on()
+
+    def _power_on(self) -> None:
+        """Forget everything, as the firmware does when the card starts."""
         #: The program whose export the port's window is, if one's is.
         self._exporter: int | None = None
-        self._own = memory
         # No room until the script has read how much memory the card has.
-        self._arena = Arena(memory + _OWN, 0)
+        self._arena = Arena(self._own + _OWN, 0)
         self._programs: dict[int, _Program] = {}
         self._last_handle = 0
         self._requests = _Ring()
         self._responses = _Ring()
 
     def script(self) -> Steps[None]:
-        """What the firmware does, for ever: hand it to a ScriptedBusMaster."""
+        """What the firmware does, for ever: hand it to a ScriptedBusMaster.
+
+        A reset of the card's CPU starts it again from the top, which is
+        the card starting again.
+        """
+        self._power_on()
         memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
         # A card too small for the firmware's own area has no room for
         # programs, as the Zephyr firmware says too.

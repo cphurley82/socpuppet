@@ -114,6 +114,13 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
     case ACCELERATOR_RINGS_RESPONSE_SLOTS:
       responses_.slots = value;
       break;
+    case ACCELERATOR_RINGS_RESET:
+      if ((value & ACCELERATOR_RINGS_RESET_CARD) != 0) {
+        // As at power-on, but for what the board strapped.
+        *this = AcceleratorFrontendLogic(straps_);
+        reset_asked_ = true;
+      }
+      break;
     case ACCELERATOR_RINGS_RESPONSE_HEAD:
       responses_.head = value;
       events_ |= ACCELERATOR_FRONTEND_STATUS_RESPONSES_READ;

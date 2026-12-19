@@ -19,6 +19,9 @@ constexpr std::size_t kResponses = 0;
 
 // A frontend, and both its sides: the host's registers and its CPU's.
 struct Rig {
+  Rig() = default;
+  explicit Rig(AcceleratorFrontendLogic::Straps straps) : frontend(straps) {}
+
   AcceleratorFrontendLogic frontend;
 
   bool HostWrite(std::uint64_t offset, std::uint32_t value) {
@@ -179,6 +182,38 @@ TEST(WhenTheFirmwareSaysItIsReadyBeforeItAcknowledgesADisable,
   rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
 
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
+}
+
+TEST(WhenTheHostResetsTheCard, TheCardsResetIsAskedOnce) {
+  Rig rig;
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+
+  EXPECT_TRUE(rig.frontend.TakeResetAsked());
+  EXPECT_FALSE(rig.frontend.TakeResetAsked());
+}
+
+TEST(WhenTheHostResetsTheCard, TheFrontendIsAsAtPowerOnButForItsStraps) {
+  Rig with_the_reset({.serial_number = 7, .memory_size = 0x10'0000});
+  with_the_reset.HostSetsUp();
+  with_the_reset.FirmwareGetsReady();
+  with_the_reset.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+                          ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL);
+  with_the_reset.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 1);
+  Rig at_power_on({.serial_number = 7, .memory_size = 0x10'0000});
+
+  with_the_reset.HostWrite(ACCELERATOR_RINGS_RESET,
+                           ACCELERATOR_RINGS_RESET_CARD);
+
+  for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_RESET; at += 4) {
+    EXPECT_EQ(with_the_reset.HostRead(at), at_power_on.HostRead(at))
+        << "the host's register at " << at;
+  }
+  // MEMORY_SIZE is the CPU's last register.
+  for (std::uint64_t at = 0; at <= ACCELERATOR_FRONTEND_MEMORY_SIZE; at += 4) {
+    EXPECT_EQ(with_the_reset.CpuRead(at), at_power_on.CpuRead(at))
+        << "the CPU's register at " << at;
+  }
 }
 
 TEST(WhenTheHostRingsTheDoorbell, TheCpuIsToldAndReadsTheTail) {

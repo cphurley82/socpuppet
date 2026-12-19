@@ -120,6 +120,18 @@ TEST(WhenAPortsLinkGoesDown, ItsStatusSaysChanged) {
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 }
 
+TEST(WhenAPortsFarEndTakesTheLinkDown, ThePortIsDownAndChanged) {
+  Rig rig;
+  rig.the_switch.Train(2, 7);
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+            SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+
+  rig.the_switch.FarEndTookTheLinkDown(2);
+
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+            SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+}
+
 TEST(WhenTheHostWritesARoute, AnAccessForItsIdGoesOutOfItsPort) {
   Rig rig;
 

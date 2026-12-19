@@ -60,6 +60,11 @@ class TensorEngineLogic {
   // Whether the engine is asking for its CPU's attention.
   bool Interrupting() const { return status_.Interrupting(); }
 
+  // The card has been reset: the registers are as at power-on, and a list
+  // being carried out stops at its next wait, saying nothing of how it
+  // went.
+  void Reset();
+
  private:
   // A list to run, as the registers said when it was given.
   struct Job {
@@ -100,6 +105,8 @@ class TensorEngineLogic {
   std::uint32_t fault_ = 0;
   // Whether the CPU has asked for the list under way to be stopped.
   bool abort_asked_ = false;
+  // Whether the card was reset while a list was under way.
+  bool reset_while_busy_ = false;
 };
 
 }  // namespace socpuppet

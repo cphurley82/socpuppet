@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "socpuppet/core/interrupt_requests.h"
 
@@ -60,6 +61,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // What the frontend asks of the host on its interrupt vector.
   InterruptRequests& HostInterrupts() { return *this; }
 
+  // Whether the host has asked for the card to be reset since this was
+  // last asked. The frontend has already reset itself; the rest of the
+  // card is the shell's to reset.
+  bool TakeResetAsked() { return std::exchange(reset_asked_, false); }
+
  private:
   // One of the host's rings: where it is, how many slots it has, and the
   // slot at each end.
@@ -100,6 +106,7 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Whether the host's write of the head has quieted the vector, which
   // may not rise again until the host has had the chance to see it fall.
   bool quieted_ = false;
+  bool reset_asked_ = false;
 };
 
 }  // namespace socpuppet

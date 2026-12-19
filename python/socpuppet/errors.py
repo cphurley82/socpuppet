@@ -29,6 +29,16 @@ class FabricNotReady(RuntimeError):
     """
 
 
+class StaleHandle(RuntimeError):
+    """A handle the card gave before it was reset, which it holds no more.
+
+    🎓 A reset card has forgotten every program, and gives handles from the
+    start again, so the number may now be another program's: the runtime
+    refuses it before anything is sent, as CUDA refuses a module loaded in
+    a context that has since been destroyed.
+    """
+
+
 class BusError(RuntimeError):
     """A script's read or write was refused by the bus.
 

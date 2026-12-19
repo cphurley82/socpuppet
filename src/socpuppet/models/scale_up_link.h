@@ -58,7 +58,8 @@ enum class ScaleUpLinkMessage : std::uint8_t {
   // A card's port asks to bring the link up. It is a read of four bytes,
   // which the switch answers with the number of its port.
   kTrain = 1,
-  // The switch has taken the link down.
+  // The switch has taken the link down, or a card's port has, as its
+  // card was reset.
   kDown = 2,
   // The switch has let its port up again: the far end may train the link.
   kUp = 3,

@@ -81,6 +81,10 @@ class CommandDevice : public sc_core::sc_module {
   // outside the simulation, between two runs of a script.
   void Nudge() { work_.notify(sc_core::SC_ZERO_TIME); }
 
+  // Has the line say again what the logic asks, for a change to the logic
+  // that came from elsewhere than its CPU or its own work: a reset.
+  void LineMayHaveChanged() { line_may_have_changed_.notify(); }
+
  private:
   void b_transport(tlm::tlm_generic_payload& transaction, sc_core::sc_time&) {
     const std::span data{transaction.get_data_ptr(),

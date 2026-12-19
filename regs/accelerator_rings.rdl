@@ -10,7 +10,7 @@
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
-    // Twelve registers, and the rest of a page spare.
+    // Thirteen registers, and the rest of a page spare.
     block_size = 0x1000;
     default regwidth = 32;
 
@@ -79,4 +79,11 @@ addrmap accelerator_rings {
         desc = "The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on its vector 0.";
         field { sw = r; } VALUE[31:0] = 0;
     } RESPONSE_TAIL @ 0x2C;
+    reg {
+        desc = "Resets the whole card. Each bit is an action.";
+        field {
+            sw = w;
+            desc = "Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first.";
+        } CARD[0:0] = 0;
+    } RESET @ 0x30;
 };

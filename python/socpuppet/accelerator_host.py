@@ -34,7 +34,7 @@ from socpuppet.accelerator_messages import (
 )
 from socpuppet.accelerator_program import uses_the_link
 from socpuppet.arena import Arena
-from socpuppet.errors import AcceleratorError, FabricNotReady
+from socpuppet.errors import AcceleratorError, FabricNotReady, StaleHandle
 from socpuppet.ops import Steps, read, read32, wait, write, write32
 from socpuppet.regs import (
     accelerator_identity,
@@ -76,6 +76,10 @@ class CardDriver(Protocol):
         """Disable the card, which forgets everything it held."""
         ...
 
+    def reset(self) -> Steps[None]:
+        """Reset the card, and enable it again once it has started."""
+        ...
+
 
 class Fabric(Protocol):
     """🧵 What `Card` needs of the scale-up fabric its card is on.
@@ -86,6 +90,22 @@ class Fabric(Protocol):
     def ready(self) -> Steps[bool]:
         """Whether every card has its ID, and the switch its routes."""
         ...
+
+
+class Handle(int):
+    """A handle the card gave for a program, and the card's life it is of.
+
+    Each reset of the card starts another life: `Card` refuses a handle of
+    an earlier one.
+    """
+
+    life: int
+
+    def __new__(cls, handle: int, life: int) -> Handle:
+        """The card's `handle`, given in its `life`."""
+        made = super().__new__(cls, handle)
+        made.life = life
+        return made
 
 
 class Job(NamedTuple):
@@ -110,6 +130,9 @@ class Card:
         self._last_id = 0
         #: Responses received before anyone asked for them, by ID.
         self._early: dict[int, Response] = {}
+        #: How many times the card has been reset: the handles it gave
+        #: before the last are stale.
+        self._life = 0
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID."""
@@ -147,7 +170,7 @@ class Card:
         finally:
             self._driver.free(buffer)
 
-    def load(self, image: bytes) -> Steps[int]:
+    def load(self, image: bytes) -> Steps[Handle]:
         """Load a program, and return the handle the card knows it by.
 
         `image` is the program as `socpuppet.accelerator_program` makes it.
@@ -173,7 +196,7 @@ class Card:
             )
         finally:
             self._driver.free(buffer)
-        return response.handle
+        return Handle(response.handle, self._life)
 
     def assign_id(self, accelerator_id: int) -> Steps[None]:
         """Give the card its accelerator ID on the scale-up link.
@@ -189,6 +212,7 @@ class Card:
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""
+        self._refuse_if_stale(handle)
         yield from self._ask_expecting_ok(
             Request(opcode=accelerator_request.OPCODE_UNLOAD, handle=handle)
         )
@@ -199,7 +223,10 @@ class Card:
         """Start a run of a program on `input_`. `wait` for its output.
 
         Runs can be started one after another and waited for later.
+        ⚠️ A handle from before the card was last reset is refused with
+        StaleHandle, and nothing is sent.
         """
+        self._refuse_if_stale(handle)
         input_buffer = self._driver.allocate(len(input_))
         try:
             output = self._driver.allocate(output_length)
@@ -237,6 +264,31 @@ class Card:
     def close(self) -> Steps[None]:
         """Disable the card. It forgets its programs."""
         yield from self._driver.close()
+
+    def reset(self) -> Steps[None]:
+        """Reset the card, as at power-on, and open it again.
+
+        It forgets its programs and its accelerator ID, and its scale-up
+        link goes down until its firmware has trained it again. A request
+        it had not answered never will be.
+        """
+        yield from self._driver.reset()
+        self._early.clear()
+        self._life += 1
+
+    def _refuse_if_stale(self, handle: int) -> None:
+        """Raise StaleHandle if `handle` was given before the last reset.
+
+        A plain number, not a Handle, is sent as it is: it says nothing of
+        when it was given.
+        """
+        if isinstance(handle, Handle) and handle.life != self._life:
+            raise StaleHandle(
+                f"Handle {int(handle)} was given before the card was last "
+                "reset, and the card has forgotten that program: the same "
+                "number may now be another's. Load the program again, and "
+                "use the handle that load gives."
+            )
 
     def _ask_expecting_ok(self, request: Request) -> Steps[Response]:
         """`ask`, and raise AcceleratorError unless the card did as asked."""
@@ -390,6 +442,13 @@ class PcieCardDriver:
     def close(self) -> Steps[None]:
         """Disable the card."""
         yield from self._set(accelerator_rings.CONTROL, 0)
+
+    def reset(self) -> Steps[None]:
+        """Reset the card, and enable it again once it has started."""
+        yield from self._set(
+            accelerator_rings.RESET, accelerator_rings.RESET_CARD
+        )
+        yield from self.enable()
 
     def _get(self, register: int) -> Steps[int]:
         value: int = yield read32(self._registers + register)

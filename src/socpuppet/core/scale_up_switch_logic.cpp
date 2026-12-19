@@ -139,6 +139,12 @@ std::vector<std::uint32_t> ScaleUpSwitchLogic::TakeTakenDown() {
   return std::exchange(taken_down_, {});
 }
 
+void ScaleUpSwitchLogic::FarEndTookTheLinkDown(std::uint32_t port) {
+  if (port >= ports_.size() || !ports_[port].up) return;
+  ports_[port].up = false;
+  ports_[port].changed = true;
+}
+
 std::vector<std::uint32_t> ScaleUpSwitchLogic::TakeLetUp() {
   return std::exchange(let_up_, {});
 }

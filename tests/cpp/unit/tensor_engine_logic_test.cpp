@@ -689,6 +689,17 @@ TEST(WhenAListWasAborted, TheNextListIsCarriedOutWhole) {
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
 }
 
+TEST(WhenTheEngineIsResetWhileAStepWaits, TheListStopsAndTheEngineIsIdle) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.time.meanwhile = [&rig] { rig.engine.Reset(); };
+
+  rig.Run({WaitFor(kA, 1, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), 0U);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_NONE);
+}
+
 TEST(WhenAStepFailsOfItself, TheFaultSaysTheStep) {
   Rig rig;
 

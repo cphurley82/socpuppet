@@ -56,6 +56,7 @@ from socpuppet.errors import (
     NvmeError,
     PcieError,
     SlirpUnavailable,
+    StaleHandle,
     VirtioError,
 )
 from socpuppet.ethernet_cable import EthernetCable
@@ -161,6 +162,7 @@ __all__ = [
     "Soc",
     "SpiFlash",
     "SsdFirmware",
+    "StaleHandle",
     "Steps",
     "SystemController",
     "TensorEngine",

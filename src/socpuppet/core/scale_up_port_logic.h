@@ -32,6 +32,9 @@ class ScaleUpPortLogic {
   // The far end will train the link again: the link is trained, as it
   // would be at the firmware's asking, if the firmware has asked once.
   void FarEndIsReady();
+  // The card has been reset: the port is as at power-on. If its link was
+  // up, the far end is the shell's to tell.
+  void Reset() { *this = ScaleUpPortLogic(); }
 
   bool Up() const { return up_; }
   // What this end tells the far end it is, as the link is trained.
