@@ -30,12 +30,26 @@ root ports, and this one's host is outside it, with none of those. The
 cards are split as `accelerator`'s are, card n in the group `card`, then
 `card1`, `card2` and on, each with its host in its group, so that a run
 that places each card on a core of its own keeps its host beside it.
+
+🧵 A program in this machine's own Python can be the cards' client as
+QEMU is (socpuppet.vfio_user), and then the simulation runs in a process
+of its own beside it, which `serve_in_a_process` starts, or which is run
+by hand:
+
+    python -m socpuppet.boards.guest_accelerator /tmp/sp --cards 4 --scale-up
+
+It builds the board, serves each card (and the switch) at a socket in the
+directory, says where, as a JSON list, and is pumped until its standard
+input ends (Ctrl-D, or the program that started it going), or it is sent
+SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -49,6 +63,7 @@ from socpuppet.boards.accelerator_card import (
     AcceleratorCard,
     add_accelerator_function,
     card_group,
+    scripted_firmware,
 )
 from socpuppet.boards.boot import Boot
 from socpuppet.boards.scale_up import (
@@ -65,7 +80,9 @@ from socpuppet.components import (
 )
 from socpuppet.placed import Placed, PlacedVfioUserHost
 from socpuppet.platform import Platform
+from socpuppet.pump import pump
 from socpuppet.regs import scale_up_switch
+from socpuppet.serving import ServingProcess, UntilToldToStop, tell_where
 from socpuppet.tensor_operations import OPERATIONS
 
 #: How many cards a guest can be given: as many as a PCI bus of QEMU's has
@@ -251,3 +268,89 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
             )
         ),
     ]
+
+
+def serve_in_a_process(
+    directory: str | os.PathLike[str],
+    *,
+    cards: int = 1,
+    card_image: str | os.PathLike[str] | None = None,
+    scale_up: bool = False,
+) -> ServingProcess:
+    """Start the cards' simulation in a process of its own, serving them.
+
+    It serves `cards` cards at sockets in `directory`, with the Zephyr
+    firmware `card_image` on each, or 🎭 with None the stand-in for it,
+    and with `scale_up` the switch too (`guest_accelerator`). It returns
+    once they are served. ⚠️ A socket's path is at most 107 bytes, so keep
+    `directory` short.
+    """
+    return ServingProcess.start(
+        __name__,
+        [
+            os.fspath(directory),
+            *("--cards", str(cards)),
+            *(
+                ("--card-image", os.fspath(card_image))
+                if card_image is not None
+                else ()
+            ),
+            *(("--scale-up",) if scale_up else ()),
+        ],
+    )
+
+
+def main(arguments: Sequence[str]) -> int:
+    """Serve the cards until told to stop, as the module's docstring says."""
+    parser = argparse.ArgumentParser(
+        prog="python -m socpuppet.boards.guest_accelerator",
+        description="Serve the accelerator cards, each at a socket of its "
+        "own, to a client of vfio-user: QEMU, or a program of this "
+        "machine's.",
+    )
+    parser.add_argument("directory", help="where the sockets are made")
+    parser.add_argument("--cards", type=int, default=1)
+    parser.add_argument(
+        "--card-image",
+        help="the Zephyr firmware's ELF file for every card; the stand-in "
+        "for it if none",
+    )
+    parser.add_argument(
+        "--scale-up",
+        action="store_true",
+        help="join the cards by the switch, and serve its management "
+        "function too",
+    )
+    parser.add_argument(
+        "--tell",
+        type=int,
+        help="the descriptor to say where the sockets are on; standard "
+        "output if none",
+    )
+    given = parser.parse_args(arguments)
+    image = given.card_image
+    board = guest_accelerator(
+        cards=given.cards,
+        firmware=(
+            None
+            if image
+            else [scripted_firmware().script for _ in range(given.cards)]
+        ),
+        scale_up=given.scale_up,
+    )
+    board.platform.build()
+    if image:
+        for card in board.cards:
+            board.platform.load_elf(image, via=card.cpu.socket)
+    until = UntilToldToStop()
+    tell_where(listen(board, given.directory), given.tell)
+    pump(
+        board.platform,
+        far_ends=[*board.far_ends, until],
+        until=lambda: until.told,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
