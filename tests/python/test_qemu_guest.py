@@ -60,6 +60,20 @@ JOB = re.compile(
 )
 #: The program the guest runs, and the package it drives the cards with.
 PROGRAM = REPO / "tools" / "guest" / "drive_the_cards.py"
+#: The program that drives the cards through their driver, and what it says
+#: of each card's job: the card's device, whether its answer was right, and
+#: how many times its interrupt came.
+BY_THEIR_DRIVER = (
+    REPO / "tools" / "guest" / "drive_the_cards_by_their_driver.py"
+)
+#: What the init says of each function the card's driver binds.
+BOUND = re.compile(
+    r"guest: bound (?P<function>\S+) to (?P<driver>\S+) as (?P<device>\S+)"
+)
+DRIVERS_JOB = re.compile(
+    r"guest: job on (?P<device>accel\d+) by its driver: "
+    r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
+)
 PACKAGE = REPO / "python" / "socpuppet"
 QEMU = "qemu-system-x86_64"
 #: The card's driver, a kernel module the guest's init loads: its name, its
@@ -165,16 +179,45 @@ def guest_of_zephyr_said(firmware) -> list[str]:
     return booted(board)
 
 
-def booted(board: GuestAcceleratorBoard) -> list[str]:
+@pytest.fixture(scope="class")
+def guest_driving_by_the_driver_said() -> list[str]:
+    """What the guest said, its program driving four cards by their driver.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    board = guest_accelerator(
+        cards=CARDS,
+        firmware=[scripted_firmware().script for _ in range(CARDS)],
+    )
+    board.platform.build()
+    return booted(board, program=BY_THEIR_DRIVER)
+
+
+@pytest.fixture(scope="class")
+def guest_driving_zephyr_by_the_driver_said(firmware) -> list[str]:
+    """What the guest said, its program driving four cards running Zephyr
+    by their driver."""
+    image = firmware(IMAGE)
+    board = guest_accelerator(cards=CARDS)
+    board.platform.build()
+    for card in board.cards:
+        board.platform.load_elf(image, via=card.cpu.socket)
+    return booted(board, program=BY_THEIR_DRIVER)
+
+
+def booted(
+    board: GuestAcceleratorBoard, *, program: Path = PROGRAM
+) -> list[str]:
     """What the guest says, booted with `board`'s cards, a line each.
 
-    The board is built, and its cards' firmware loaded.
+    The board is built, and its cards' firmware loaded. The guest runs
+    `program`.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         sockets = listen(board, directory)
         initramfs = Path(directory) / "initramfs.cpio"
         initramfs.write_bytes(
-            (GUEST / "initramfs.cpio").read_bytes() + the_program()
+            (GUEST / "initramfs.cpio").read_bytes() + the_program(program)
         )
         qemu = subprocess.Popen(
             [
@@ -221,15 +264,20 @@ def booted(board: GuestAcceleratorBoard) -> list[str]:
     return said
 
 
-def the_program() -> bytes:
+def the_program(program: Path) -> bytes:
     """The program for the guest, and the package it uses, as an archive.
 
     The init runs `/program`, whose `__main__.py` is the program, with the
-    package's pure Python beside it: the simulator's extension stays here.
+    package's pure Python beside it, and the other programs for the guest,
+    which it may import from: the simulator's extension stays here.
     """
     return archive(
         {
-            "program/__main__.py": PROGRAM.read_bytes(),
+            "program/__main__.py": program.read_bytes(),
+            **{
+                f"program/{path.name}": path.read_bytes()
+                for path in sorted(PROGRAM.parent.glob("*.py"))
+            },
             **{
                 f"program/socpuppet/{path.relative_to(PACKAGE)}": (
                     path.read_bytes()
@@ -275,15 +323,14 @@ class TestWhenTheGuestBootsWithFourCards:
     def test_the_cards_driver_binds_each_card_as_an_accel_device(
         self, guest_said
     ):
-        # guest: bound FUNCTION to DRIVER as DEVICE
-        bound = [
-            line.split()[4::2]
+        bound = sorted(
+            (found["driver"], found["device"])
             for line in guest_said
-            if line.startswith("guest: bound ")
-        ]
+            if (found := BOUND.fullmatch(line)) is not None
+        )
 
-        assert sorted(bound) == [
-            [DRIVER, f"accel{number}"] for number in range(CARDS)
+        assert bound == [
+            (DRIVER, f"accel{number}") for number in range(CARDS)
         ], "\n".join(guest_said)
 
     def test_a_program_in_it_runs_a_job_on_each_card_and_gets_the_answer(
@@ -309,6 +356,53 @@ class TestWhenTheGuestBootsWithFourCardsRunningZephyr:
         verdicts = [job["verdict"] for job in jobs(guest_of_zephyr_said)]
 
         assert verdicts == ["right"] * CARDS, "\n".join(guest_of_zephyr_said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestDrivesFourCardsByTheirDriver:
+    def test_it_runs_a_job_on_each_and_gets_the_answer(
+        self, guest_driving_by_the_driver_said
+    ):
+        said = guest_driving_by_the_driver_said
+
+        verdicts = {job["device"]: job["verdict"] for job in drivers_jobs(said)}
+
+        assert verdicts == {
+            f"accel{number}": "right" for number in range(CARDS)
+        }, "\n".join(said)
+
+    def test_each_cards_interrupt_comes_during_its_job(
+        self, guest_driving_by_the_driver_said
+    ):
+        said = guest_driving_by_the_driver_said
+
+        interrupts = [int(job["interrupts"]) for job in drivers_jobs(said)]
+
+        assert len(interrupts) == CARDS, "\n".join(said)
+        assert all(interrupts), "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestDrivesFourCardsRunningZephyrByTheirDriver:
+    def test_it_runs_a_job_on_each_and_gets_the_answer(
+        self, guest_driving_zephyr_by_the_driver_said
+    ):
+        said = guest_driving_zephyr_by_the_driver_said
+
+        verdicts = {job["device"]: job["verdict"] for job in drivers_jobs(said)}
+
+        assert verdicts == {
+            f"accel{number}": "right" for number in range(CARDS)
+        }, "\n".join(said)
+
+
+def drivers_jobs(said: list[str]) -> list[re.Match[str]]:
+    """What the guest's program said of each card's job by its driver."""
+    return [
+        job for line in said if (job := DRIVERS_JOB.fullmatch(line)) is not None
+    ]
 
 
 def jobs(said: list[str]) -> list[re.Match[str]]:

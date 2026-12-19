@@ -114,22 +114,33 @@ class DmaMemory(Protocol):
     view: memoryview
 
 
+class _NoMemory:
+    """No memory at all, for a host whose cards need none of its own."""
+
+    address = 0
+    view = memoryview(b"")
+
+
+_NO_MEMORY = _NoMemory()
+
+
 class UserSpaceHost:
     """🧵 Carries out a host's steps on functions and memory it can reach.
 
     `memory` is what the cards' DMA reaches (`DmaMemory`), shared out among
-    the cards opened. `sleep` is how a wait passes, the wall's unless it
-    is told otherwise.
+    the cards opened: none, for a host whose cards' driver is in its
+    kernel and keeps that memory itself (`socpuppet.accel`). `sleep` is
+    how a wait passes, the wall's unless it is told otherwise.
     """
 
     def __init__(
         self,
-        memory: DmaMemory,
+        memory: DmaMemory | None = None,
         *,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._memory = memory
-        self._shares = Arena(memory.address, len(memory.view))
+        self._memory = _NO_MEMORY if memory is None else memory
+        self._shares = Arena(self._memory.address, len(self._memory.view))
         self._sleep = sleep
         self._functions: list[PciFunction] = []
         self._cards: list[CardFunction] = []
@@ -138,8 +149,16 @@ class UserSpaceHost:
         """Enable the card at `function`, and return its `Card`.
 
         Its driver has `memory_size` bytes of the memory for its rings and
-        buffers. ⚠️ Raises MemoryError if the memory has not that much left.
+        buffers. ⚠️ Raises MemoryError if the memory has not that much left,
+        and ValueError if the host has no memory at all.
         """
+        if self._memory is _NO_MEMORY:
+            raise ValueError(
+                "This host was made with no memory for the cards' DMA, as a "
+                "host whose cards have a driver in its kernel is: open such "
+                "a card through its driver (socpuppet.accel.open_card), or "
+                "give the host memory, UserSpaceHost(memory)."
+            )
         share = self._shares.allocate(memory_size)
         if share is None:
             raise MemoryError(

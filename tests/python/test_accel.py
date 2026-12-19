@@ -1,0 +1,81 @@
+"""🐧 socpuppet.accel speaks the card's driver's user API, as its header has it.
+
+The driver's user API is a C header, drivers/accel/socpuppet's
+uapi/drm/socpuppet_accel.h, and socpuppet.accel says the same ioctls again
+in Python, since Python cannot include a header. So a program compiled
+here from the header prints each ioctl's number, and the test holds the
+Python's to it. It runs where a C compiler and Linux's DRM headers
+(/usr/include/drm, from the C library's development package) are.
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import socpuppet as sp
+from socpuppet import accel
+
+REPO = Path(__file__).resolve().parents[2]
+UAPI = REPO / "drivers" / "accel" / "socpuppet" / "uapi"
+#: The ioctls, by their names in the header and in socpuppet.accel.
+IOCTLS = [
+    "DRM_IOCTL_GEM_CLOSE",
+    "DRM_IOCTL_SOCPUPPET_CREATE_BO",
+    "DRM_IOCTL_SOCPUPPET_ENABLE",
+    "DRM_IOCTL_SOCPUPPET_STATE",
+    "DRM_IOCTL_SOCPUPPET_SEND",
+    "DRM_IOCTL_SOCPUPPET_RECEIVE",
+    "DRM_IOCTL_SOCPUPPET_ABORT",
+    "DRM_IOCTL_SOCPUPPET_RESET",
+]
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("cc") is None or not Path("/usr/include/drm/drm.h").exists(),
+    reason="🐧 no C compiler, or no Linux DRM headers in /usr/include/drm",
+)
+
+
+def test_its_ioctls_are_the_ones_the_drivers_header_says(tmp_path):
+    source = tmp_path / "ioctls.c"
+    source.write_text(
+        "#include <stdio.h>\n"
+        "#include <drm/socpuppet_accel.h>\n"
+        "int main(void) {\n"
+        + "".join(
+            f'  printf("%lu\\n", (unsigned long){name});\n' for name in IOCTLS
+        )
+        + "  return 0;\n}\n"
+    )
+    program = tmp_path / "ioctls"
+    subprocess.run(
+        ["cc", f"-I{UAPI}", "-o", str(program), str(source)], check=True
+    )
+
+    said = subprocess.run(
+        [str(program)], check=True, capture_output=True, text=True
+    ).stdout.split()
+
+    assert [int(number) for number in said] == [
+        getattr(accel, name) for name in IOCTLS
+    ]
+
+
+class TestWhenTheRuntimeWaitsForTheCardsInterrupt:
+    def test_it_waits_on_the_cards_device_no_longer_than_it_is_told(
+        self, tmp_path, monkeypatch
+    ):
+        os.mkfifo(tmp_path / "accel0")
+        driver = accel.AccelCardDriver(tmp_path / "accel0")
+        waits = []
+        monkeypatch.setattr(
+            accel.select,
+            "select",
+            lambda read, write, error, seconds: waits.append(seconds),
+        )
+
+        list(driver.interrupted(timeout=sp.ms(10)))
+
+        assert waits == [0.01]

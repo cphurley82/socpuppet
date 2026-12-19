@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: (GPL-2.0-only WITH Linux-syscall-note) OR MIT */
+/*
+ * The user API of socpuppet's accelerator card driver, socpuppet_accel.
+ *
+ * Each card is a compute accelerator device, /dev/accel/accelN. A program
+ * opens it, enables the card, and then talks to the card's firmware in its
+ * own messages: it sends a request and receives the response, each laid
+ * out as the card has them (regs/accelerator_request.rdl and
+ * regs/accelerator_response.rdl in socpuppet's repository). The driver
+ * owns the rings the messages cross by, the card's interrupt and its DMA.
+ *
+ * The buffers a request names are buffer objects (BOs) the program made
+ * with DRM_IOCTL_SOCPUPPET_CREATE_BO and mapped with mmap(2). A request
+ * names one by its address: where the BO is in the device file, the offset
+ * CREATE_BO gave and mmap(2) maps, plus how far into it the buffer starts.
+ * The driver checks that the buffer is inside one of the program's own BOs,
+ * puts the address the card's DMA reaches it by in its place, and keeps the
+ * BO until the card has answered.
+ *
+ * One program at a time has a card: the card has one pair of rings.
+ */
+
+#ifndef SOCPUPPET_ACCEL_H_
+#define SOCPUPPET_ACCEL_H_
+
+#include <drm/drm.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+#define DRM_SOCPUPPET_CREATE_BO		0x00
+#define DRM_SOCPUPPET_ENABLE		0x01
+#define DRM_SOCPUPPET_STATE		0x02
+#define DRM_SOCPUPPET_SEND		0x03
+#define DRM_SOCPUPPET_RECEIVE		0x04
+#define DRM_SOCPUPPET_ABORT		0x05
+#define DRM_SOCPUPPET_RESET		0x06
+
+/**
+ * struct drm_socpuppet_create_bo - a buffer the card's DMA reaches
+ * @size: in: how many bytes, at most 4 GiB less a page; rounded up to pages
+ * @handle: out: the BO's handle, for DRM_IOCTL_GEM_CLOSE
+ * @pad: zero
+ * @address: out: where the BO is in the device file: the offset to mmap(2)
+ *	it at, and the address a request names it by
+ */
+struct drm_socpuppet_create_bo {
+	__u64 size;
+	__u32 handle;
+	__u32 pad;
+	__u64 address;
+};
+
+/* The card is enabled: a reset of the card disables it. */
+#define DRM_SOCPUPPET_STATE_ENABLED	0x1
+
+/**
+ * struct drm_socpuppet_state - how the card is
+ * @flags: out: DRM_SOCPUPPET_STATE_*
+ * @pad: zero
+ */
+struct drm_socpuppet_state {
+	__u32 flags;
+	__u32 pad;
+};
+
+/**
+ * struct drm_socpuppet_send - a request, for the card
+ * @request: in: a pointer to the request, as the card has it
+ * @length: in: how many bytes it is, which is the card's request's size
+ * @pad: zero
+ */
+struct drm_socpuppet_send {
+	__u64 request;
+	__u32 length;
+	__u32 pad;
+};
+
+/**
+ * struct drm_socpuppet_receive - the card's next response
+ * @response: in: a pointer to room for the response, as the card has it
+ * @length: in: how many bytes there is room for: the card's response's size
+ * @timeout_ms: in: how long to wait for one: 0 does not wait
+ */
+struct drm_socpuppet_receive {
+	__u64 response;
+	__u32 length;
+	__u32 timeout_ms;
+};
+
+/**
+ * struct drm_socpuppet_abort - runs to stop
+ * @id: in: the ID of the last request whose run is to stop: it and every
+ *	run sent before it that the card has not answered end ABORTED
+ * @pad: zero
+ */
+struct drm_socpuppet_abort {
+	__u32 id;
+	__u32 pad;
+};
+
+/* Make a BO. */
+#define DRM_IOCTL_SOCPUPPET_CREATE_BO \
+	DRM_IOWR(DRM_COMMAND_BASE + DRM_SOCPUPPET_CREATE_BO, \
+		 struct drm_socpuppet_create_bo)
+/* Set the rings up and enable the card; return once its firmware is ready. */
+#define DRM_IOCTL_SOCPUPPET_ENABLE \
+	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_ENABLE)
+/* Say how the card is. */
+#define DRM_IOCTL_SOCPUPPET_STATE \
+	DRM_IOR(DRM_COMMAND_BASE + DRM_SOCPUPPET_STATE, \
+		struct drm_socpuppet_state)
+/* Put a request in the ring, waiting for room, and ring the doorbell. */
+#define DRM_IOCTL_SOCPUPPET_SEND \
+	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \
+		struct drm_socpuppet_send)
+/* Take the next response; EAGAIN, or ETIMEDOUT, if none came. */
+#define DRM_IOCTL_SOCPUPPET_RECEIVE \
+	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_RECEIVE, \
+		struct drm_socpuppet_receive)
+/* Stop runs. */
+#define DRM_IOCTL_SOCPUPPET_ABORT \
+	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_ABORT, \
+		struct drm_socpuppet_abort)
+/* Reset the card, as at power-on, and enable it again once it has started. */
+#define DRM_IOCTL_SOCPUPPET_RESET \
+	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_RESET)
+
+#if defined(__cplusplus)
+}
+#endif
+
+#endif /* SOCPUPPET_ACCEL_H_ */

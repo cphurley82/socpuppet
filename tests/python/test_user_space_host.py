@@ -187,6 +187,14 @@ class TestWhenACardIsGivenMoreMemoryThanIsLeft:
             host.open_card(function, memory_size=MEMORY_SIZE + 1)
 
 
+class TestWhenAHostWithNoMemoryOpensACardByItsFunction:
+    def test_it_is_refused_naming_the_cards_driver(self, wall, function):
+        host = UserSpaceHost(sleep=wall.sleep)
+
+        with pytest.raises(ValueError, match=r"socpuppet\.accel\.open_card"):
+            host.open_card(function, memory_size=SHARE)
+
+
 class TestWhenACardIsAskedSomething:
     def test_its_answer_is_had_once_its_interrupt_has_come(
         self, host, function, memory
