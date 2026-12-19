@@ -57,7 +57,7 @@ def four_cards_run(request, firmware):
                 handles.append((yield from card.load(program_of(rank).image())))
             for _ in range(times):
                 outputs = yield from run_together(
-                    cards, handles, inputs, output_length
+                    cards, handles, inputs, [output_length] * CARDS
                 )
             returned.append(outputs)
 

@@ -175,20 +175,23 @@ def run_together(
     cards: Sequence[Card],
     handles: Sequence[int],
     inputs: Sequence[bytes],
-    output_length: int,
+    output_lengths: Sequence[int],
 ) -> Steps[list[bytes]]:
     """🧵 Run a group's programs, one on each card, together.
 
-    `handles` are the programs, and `inputs` their inputs, in the cards'
-    order. Every run is started before any is waited for, since a card's
-    run waits for its peers', and each has finished before this returns:
+    `handles` are the programs, `inputs` their inputs and `output_lengths`
+    how long each one's output is, in the cards' order. Every run is
+    started before any is waited for, since a card's run waits for its
+    peers', and each has finished before this returns:
     ⚠️ so the next runs of the group start only once all of these are
     done, which the communicators' rooms rely on. Returns each card's
     output.
     """
     jobs: list[Job] = []
-    for card, handle, input_ in zip(cards, handles, inputs, strict=True):
-        jobs.append((yield from card.execute(handle, input_, output_length)))
+    for card, handle, input_, length in zip(
+        cards, handles, inputs, output_lengths, strict=True
+    ):
+        jobs.append((yield from card.execute(handle, input_, length)))
     outputs = []
     for card, job in zip(cards, jobs, strict=True):
         outputs.append((yield from card.wait(job)))
