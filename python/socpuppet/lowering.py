@@ -129,9 +129,15 @@ class Lowered:
     def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
         """The program's input, made of the model's `inputs`, in order.
 
-        ⚠️ Integers go to the card as 32-bit ones: tokens, say.
+        ⚠️ Integers go to the card as 32-bit ones: tokens, say. And a
+        program's input is never empty, as a copy of nothing is no copy: a
+        graph that takes none of its inputs (a pipeline's later stage, whose
+        tokens give only a shape) is given a 0.
         """
-        return b"".join(_on_the_card(each).numpy().tobytes() for each in inputs)
+        given = b"".join(
+            _on_the_card(each).numpy().tobytes() for each in inputs
+        )
+        return given or bytes(_BYTES)
 
     def output_tensor(self, output: bytes) -> torch.Tensor:
         """The program's output, as the tensor the graph answers with."""

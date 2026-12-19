@@ -13,6 +13,10 @@ comes: 135 million weights.
   the keys and values, the embeddings tied to the output) and small
   sizes, its weights from a seed: what the quick tests compile, with no
   download. Its tokens are bytes.
+- `tensor_parallel` and `pipeline_stage` split a model across cards, a
+  part for each, calling the collectives where the parts meet
+  (`socpuppet.lowering.all_reduce`, `send` and `receive`), as vLLM's
+  tensor-parallel layers and pipeline stages do.
 - `answer` is the host's side: greedy tokens, a run a token, on a context
   of fixed length.
 
@@ -22,10 +26,15 @@ comes: 135 million weights.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
+from transformers.masking_utils import create_causal_mask
+
+from socpuppet.lowering import all_reduce, receive, send
 
 #: What the tiny model is asked, how many tokens it answers with, and how
 #: many tokens a run reads at once: its prompt and its answer together.
@@ -98,3 +107,172 @@ def answer(
         logits = logits_of(padded)
         tokens.append(int(logits[0, len(tokens) - 1].argmax()))
     return tokens[len(prompt) :]
+
+
+# ---- A model split across cards.
+
+
+def shares(count: int, ranks: int) -> list[range]:
+    """`count` things shared out among `ranks`, in order, as evenly as can be.
+
+    ⚠️ The first ranks take one more where they do not divide: 3 among 4
+    is one each for the first three, and none for the last.
+    """
+    each, more = divmod(count, ranks)
+    starts = [rank * each + min(rank, more) for rank in range(ranks + 1)]
+    return [range(starts[r], starts[r + 1]) for r in range(ranks)]
+
+
+def tensor_parallel(
+    model: LlamaForCausalLM, *, rank: int, ranks: int
+) -> LlamaForCausalLM:
+    """🧵 Card `rank`'s part of `model`, split layer by layer across `ranks`.
+
+    🎓 Tensor parallelism, as vLLM's layers do it: each card has a share
+    of every attention block's heads and of every feed-forward block's
+    units, works out its part of each block, and the parts are added up
+    across the cards (`all_reduce`) before the next. The rest (the
+    embeddings, the norms, the output) every card works out whole, and
+    every card answers with the logits.
+
+    The heads go by the keys' and values' heads, each with the queries'
+    heads that share it. ⚠️ So with SmolLM2's 3 among 4 cards, the last
+    card has no heads at all, only feed-forward units: vLLM would refuse
+    to split it four ways.
+    """
+    part = copy.deepcopy(model)
+    config = part.config
+    head = config.hidden_size // config.num_attention_heads
+    group = config.num_attention_heads // config.num_key_value_heads
+    kv_heads = shares(config.num_key_value_heads, ranks)[rank]
+    units = shares(config.intermediate_size, ranks)[rank]
+    for layer in part.model.layers:
+        attention = layer.self_attn
+        if len(kv_heads):
+            kv = _rows(kv_heads, head)
+            queries = _rows(
+                range(kv_heads.start * group, kv_heads.stop * group), head
+            )
+            attention.q_proj = _rows_of(attention.q_proj, queries)
+            attention.k_proj = _rows_of(attention.k_proj, kv)
+            attention.v_proj = _rows_of(attention.v_proj, kv)
+            attention.o_proj = _AllReduced(
+                _columns_of(attention.o_proj, queries)
+            )
+        else:
+            layer.self_attn = _NoHeads()
+        mlp = layer.mlp
+        mlp.gate_proj = _rows_of(mlp.gate_proj, units)
+        mlp.up_proj = _rows_of(mlp.up_proj, units)
+        mlp.down_proj = _AllReduced(_columns_of(mlp.down_proj, units))
+    return part
+
+
+class PipelineStage(torch.nn.Module):
+    """🧵 Card `rank`'s stage of a model split as a pipeline across `ranks`.
+
+    🎓 A pipeline: the layers are shared out among the cards in order, and
+    each card takes the activations from the card before it (`receive`),
+    runs its layers, and hands them on to the next (`send`). The first
+    card also looks the tokens up, and the last works out the logits,
+    which it answers with; the others answer with the activations they
+    sent. Every stage is given the tokens.
+    """
+
+    def __init__(self, model: LlamaForCausalLM, *, rank: int, ranks: int):
+        super().__init__()
+        self.rank = rank
+        self.ranks = ranks
+        self.config = model.config
+        layers = shares(model.config.num_hidden_layers, ranks)[rank]
+        self.embed_tokens = model.model.embed_tokens if rank == 0 else None
+        self.rotary_emb = model.model.rotary_emb
+        self.layers = torch.nn.ModuleList(
+            model.model.layers[index] for index in layers
+        )
+        last = rank + 1 == ranks
+        self.norm = model.model.norm if last else None
+        self.lm_head = model.lm_head if last else None
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """This stage's part of a run on `input_ids`."""
+        batch, length = input_ids.shape
+        shape = [batch, length, self.config.hidden_size]
+        if self.embed_tokens is not None:
+            hidden = self.embed_tokens(input_ids)
+        else:
+            hidden = receive(shape, self.rank - 1)
+        positions = torch.arange(length).unsqueeze(0)
+        mask = create_causal_mask(
+            config=self.config,
+            inputs_embeds=hidden,
+            attention_mask=None,
+            cache=None,
+            position_ids=positions,
+        )
+        rotary = self.rotary_emb(hidden, position_ids=positions)
+        for layer in self.layers:
+            hidden = layer(
+                hidden,
+                attention_mask=mask,
+                position_embeddings=rotary,
+                position_ids=positions,
+            )
+        if self.lm_head is None:
+            return send(hidden, self.rank + 1)
+        assert self.norm is not None
+        return self.lm_head(self.norm(hidden))
+
+
+def pipeline_stage(
+    model: LlamaForCausalLM, *, rank: int, ranks: int
+) -> PipelineStage:
+    """Card `rank`'s stage of `model`, split as a pipeline across `ranks`."""
+    return PipelineStage(model, rank=rank, ranks=ranks)
+
+
+class _AllReduced(torch.nn.Module):
+    """A layer whose answer is a part, added up across the cards."""
+
+    def __init__(self, layer: torch.nn.Module) -> None:
+        super().__init__()
+        self.layer = layer
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return all_reduce(self.layer(x))
+
+
+class _NoHeads(torch.nn.Module):
+    """An attention block's part on a card with none of its heads: 0s.
+
+    It still takes part in adding the parts up, as every card must.
+    """
+
+    def forward(
+        self, hidden_states: torch.Tensor, *args: Any, **kwargs: Any
+    ) -> tuple[torch.Tensor, None]:
+        return all_reduce(torch.zeros(hidden_states.shape)), None
+
+
+def _rows(heads: range, size: int) -> range:
+    """The rows of `heads`, each `size` rows."""
+    return range(heads.start * size, heads.stop * size)
+
+
+def _rows_of(layer: torch.nn.Linear, rows: range) -> torch.nn.Linear:
+    """`layer` with only the outputs `rows`."""
+    made = torch.nn.Linear(layer.in_features, len(rows), bias=False)
+    made.weight = torch.nn.Parameter(
+        layer.weight[rows.start : rows.stop].clone(), requires_grad=False
+    )
+    return made
+
+
+def _columns_of(layer: torch.nn.Linear, columns: range) -> torch.nn.Linear:
+    """`layer` with only the inputs `columns`."""
+    made = torch.nn.Linear(len(columns), layer.out_features, bias=False)
+    made.weight = torch.nn.Parameter(
+        layer.weight[:, columns.start : columns.stop].clone(),
+        requires_grad=False,
+    )
+    return made

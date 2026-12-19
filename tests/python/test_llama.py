@@ -49,6 +49,82 @@ class TestTheTinyModelOnACard:
         assert answer == pytorchs_answer(model)
 
 
+class TestSharingOut:
+    def test_gives_the_first_ranks_one_more_where_they_do_not_divide(self):
+        assert [len(each) for each in llama.shares(3, 4)] == [1, 1, 1, 0]
+
+    def test_gives_each_rank_its_own_in_order(self):
+        assert llama.shares(10, 4) == [
+            range(0, 3),
+            range(3, 6),
+            range(6, 8),
+            range(8, 10),
+        ]
+
+
+class TestTensorParallelParts:
+    def test_share_out_the_heads_by_the_keys_and_values(self):
+        parts = split(llama.tensor_parallel)
+
+        heads = [
+            part.model.layers[0].self_attn.k_proj.out_features // HEAD
+            if hasattr(part.model.layers[0].self_attn, "k_proj")
+            else 0
+            for part in parts
+        ]
+
+        assert heads == [1, 1, 1, 0]
+
+    def test_have_the_model_s_feed_forward_units_between_them(self):
+        model = llama.tiny()
+        parts = split(llama.tensor_parallel, model)
+
+        together = torch.cat(
+            [part.model.layers[0].mlp.up_proj.weight for part in parts]
+        )
+
+        assert torch.equal(together, model.model.layers[0].mlp.up_proj.weight)
+
+
+class TestPipelineStages:
+    def test_have_the_model_s_layers_between_them_in_order(self):
+        model = llama.tiny()
+
+        layers = [
+            layer
+            for stage in split(llama.pipeline_stage, model)
+            for layer in stage.layers
+        ]
+
+        assert layers == list(model.model.layers)
+
+    def test_look_the_tokens_up_first_and_work_out_the_logits_last(self):
+        stages = split(llama.pipeline_stage)
+
+        assert [stage.embed_tokens is not None for stage in stages] == [
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert [stage.lm_head is not None for stage in stages] == [
+            False,
+            False,
+            False,
+            True,
+        ]
+
+
+#: How many numbers each of the tiny model's heads has.
+HEAD = 8
+
+
+def split(part_of, model=None):
+    """The tiny model's parts for four cards, made by `part_of`."""
+    model = model or llama.tiny()
+    return [part_of(model, rank=rank, ranks=4) for rank in range(4)]
+
+
 def pytorchs_answer(model):
     """The tokens PyTorch's own greedy search answers the prompt with."""
     with torch.no_grad():
