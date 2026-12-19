@@ -3,9 +3,13 @@
 The board is socpuppet.boards.guest_accelerator's: four cards, each served
 to the guest by an sp.VfioUserHost. QEMU boots the guest that
 tools/build_guest.py builds, whose init (tools/guest/init) says what it
-finds on its PCI bus, writes a register of each card and reads it back,
-and powers the guest off. With KVM where /dev/kvm opens, and QEMU's own
-translation where it does not.
+finds on its PCI bus and writes a register of each card and reads it back.
+Then it runs the program the test gives it, tools/guest/drive_the_cards.py
+with socpuppet's Python package as it is in the checkout: the program
+drives each card from user space through VFIO (socpuppet.vfio), loads a
+program into it, runs a job, and says whether the card's answer is the
+right one. Then the init powers the guest off. With KVM where /dev/kvm
+opens, and QEMU's own translation where it does not.
 
 They run only where this machine has all of it: what 🩺 the doctor's
 `vfio-user` area asks for, QEMU 10.1 or later among it, a build of
@@ -18,6 +22,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import platform
+import re
 import subprocess
 import tempfile
 import threading
@@ -26,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from initramfs import archive
 from socpuppet import _core
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
@@ -43,12 +49,25 @@ from socpuppet.pump import pump
 REPO = Path(__file__).resolve().parents[2]
 DOCTOR = REPO / "tools" / "doctor.py"
 GUEST = REPO / "build" / "guest"
+#: What the program says of each card's job: the card, whether its answer
+#: was right, and how many times its interrupt came.
+JOB = re.compile(r"guest: job on (\S+): (.+); interrupts (\d+)")
+#: The program the guest runs, and the package it drives the cards with.
+PROGRAM = REPO / "tools" / "guest" / "drive_the_cards.py"
+PACKAGE = REPO / "python" / "socpuppet"
 QEMU = "qemu-system-x86_64"
 CARDS = 4
-#: How long, on the wall, the guest is given to boot, look and power off:
-#: it takes about 3 s under QEMU's translation on a busy 24-core machine,
-#: so this is room for a slow one, and fails one that never finishes.
+#: How long, on the wall, the guest is given to boot, look, drive the
+#: cards and power off, which takes well under a minute under QEMU's
+#: translation: this is room for a slow machine, and fails a guest that
+#: never finishes.
 PATIENCE = 300.0
+#: What Linux is told as it boots: its console, to stop at a panic, VFIO's
+#: mode for a machine with no IOMMU, and huge pages to set aside for the
+#: program's memory, which the cards' DMA reaches by physical address.
+KERNEL_ARGUMENTS = (
+    "console=ttyS0 panic=-1 quiet vfio.enable_unsafe_noiommu_mode=1 hugepages=8"
+)
 
 
 def what_is_missing() -> str | None:
@@ -100,6 +119,10 @@ def guest_said() -> list[str]:
     board.platform.build()
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         sockets = listen(board, directory)
+        initramfs = Path(directory) / "initramfs.cpio"
+        initramfs.write_bytes(
+            (GUEST / "initramfs.cpio").read_bytes() + the_program()
+        )
         qemu = subprocess.Popen(
             [
                 QEMU,
@@ -109,8 +132,8 @@ def guest_said() -> list[str]:
                 *("-nodefaults", "-display", "none", "-no-reboot"),
                 *("-serial", "stdio", "-monitor", "none"),
                 *("-kernel", str(GUEST / "bzImage")),
-                *("-initrd", str(GUEST / "initramfs.cpio")),
-                *("-append", "console=ttyS0 panic=-1 quiet"),
+                *("-initrd", str(initramfs)),
+                *("-append", KERNEL_ARGUMENTS),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -145,6 +168,25 @@ def guest_said() -> list[str]:
     return said
 
 
+def the_program() -> bytes:
+    """The program for the guest, and the package it uses, as an archive.
+
+    The init runs `/program`, whose `__main__.py` is the program, with the
+    package's pure Python beside it: the simulator's extension stays here.
+    """
+    return archive(
+        {
+            "program/__main__.py": PROGRAM.read_bytes(),
+            **{
+                f"program/socpuppet/{path.relative_to(PACKAGE)}": (
+                    path.read_bytes()
+                )
+                for path in sorted(PACKAGE.rglob("*.py"))
+            },
+        }
+    )
+
+
 @pytest.mark.long
 @pytest.mark.platform(scope="class")
 class TestWhenTheGuestBootsWithFourCards:
@@ -176,3 +218,24 @@ class TestWhenTheGuestBootsWithFourCards:
         assert len(cards) == CARDS, "\n".join(guest_said)
         for words in cards:
             assert words[4] == words[6], " ".join(words)
+
+    def test_a_program_in_it_runs_a_job_on_each_card_and_gets_the_answer(
+        self, guest_said
+    ):
+        jobs = [
+            job.groups()
+            for line in guest_said
+            if (job := JOB.fullmatch(line)) is not None
+        ]
+
+        assert [verdict for _, verdict, _ in jobs] == ["right"] * CARDS, (
+            "\n".join(guest_said)
+        )
+
+    def test_each_cards_interrupt_reaches_the_program(self, guest_said):
+        interrupts = [
+            int(job[3]) for line in guest_said if (job := JOB.fullmatch(line))
+        ]
+
+        assert len(interrupts) == CARDS, "\n".join(guest_said)
+        assert all(interrupts), "\n".join(guest_said)

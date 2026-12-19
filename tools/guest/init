@@ -3,8 +3,9 @@
 # accelerator cards' host (tools/build_guest.py). It says what it finds on
 # its PCI bus, a line for each function, and for each card writes a
 # register and reads it back, which crosses to the simulation and back
-# (docs/models/vfio-user-host.md), then powers the guest off. Its tools are
-# busybox's.
+# (docs/models/vfio-user-host.md), runs a program of Python's if it was
+# given one, then powers the guest off. Its tools are busybox's, and
+# Alpine's Python.
 
 /bin/busybox mkdir -p /proc /sys /dev /sbin /usr/bin /usr/sbin
 /bin/busybox --install -s
@@ -31,6 +32,15 @@ for function in /sys/bus/pci/devices/*; do
 	echo "guest: card ${function##*/} wrote $wrote" \
 		"kept $(register "${function##*/}" 0x8)"
 done
+
+# A program of Python's, if the guest was given one: /program, a folder
+# with its __main__.py, which tests/python/test_qemu_guest.py adds to the
+# initramfs. Its memory for the cards' DMA is huge pages, from hugetlbfs.
+if [ -e /program/__main__.py ]; then
+	mkdir -p /dev/hugepages
+	mount -t hugetlbfs hugetlbfs /dev/hugepages
+	NO_COLOR=1 python3 /program || echo "guest: the program failed"
+fi
 
 echo "guest: done"
 poweroff -f

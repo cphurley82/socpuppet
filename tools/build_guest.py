@@ -15,10 +15,15 @@ QEMU boots there, two files in the root:
   tools/guest/linux.config: VFIO built in, with its no-IOMMU mode, for a
   program in the guest that drives a card from user space;
 - `initramfs.cpio`, its root filesystem in memory: Alpine's static
-  busybox and its Python, with the C library Python is built on (musl),
-  all of the release the firmware pins; tools/guest/register.c, built
-  static; and tools/guest/init, which says what the guest finds and powers
-  it off.
+  busybox and its Python, with the libraries Python needs (musl and
+  libffi), all of the release the firmware pins; tools/guest/register.c,
+  built static; and tools/guest/init, which says what the guest finds, runs
+  a program of Python's if it was given one, and powers it off.
+
+The program is added at boot, after this archive, by whoever boots the
+guest: tests/python/test_qemu_guest.py adds tools/guest/drive_the_cards.py
+with socpuppet's Python package as it is in the checkout, so neither is
+ever a stale copy.
 
 🚧 There is no released image of it yet, as there is of the firmware: it
 is built here, by this recipe, which needs a C compiler and the kernel's
@@ -56,7 +61,8 @@ LINUX = VERSIONS["linux"]
 ALPINE_RELEASE = ".".join(VERSIONS["alpine"]["version"].split(".")[:2])
 #: Alpine's packages the guest is made of, for x86_64, from the main
 #: repository of that release: its static busybox, and its Python with
-#: musl, the C library Python is built on and needs nothing besides.
+#: musl, the C library Python is built on, and libffi, which Python's
+#: ctypes needs and socpuppet's package imports.
 #: Alpine publishes no SHA-256 of a package's file, so each is of the file
 #: as it was fetched when pinned. ⚠️ The repository keeps only the newest
 #: build of each package: when Alpine rebuilds one, pin that.
@@ -77,6 +83,12 @@ ALPINE = {
         "version": "3.14.11-r0",
         "sha256": (
             "3dc2d992ef64c95061ce07b0c555dcedfeb422360f08d65bec919e59bdcaa5d6"
+        ),
+    },
+    "libffi": {
+        "version": "3.8.3-r0",
+        "sha256": (
+            "b20cb6ad84888133688e3b90e3bf10dcb11d2264e74465bcda9b728f2ffacbe4"
         ),
     },
 }
@@ -159,7 +171,7 @@ def build(root: Path) -> None:
         built,
         alpine["busybox-static"] / "bin" / "busybox.static",
         register,
-        [alpine["musl"], alpine["python3"]],
+        [tree for name, tree in alpine.items() if name != "busybox-static"],
         root,
     )
     print(f"✅ The guest is in {root}: bzImage and initramfs.cpio.")
@@ -331,7 +343,7 @@ def listed_tree(tree: Path) -> list[str]:
     for folder, folders, files in os.walk(tree):
         folders.sort()
         at = Path(folder)
-        for name in [*sorted(folders), *sorted(files)]:
+        for name in [*folders, *sorted(files)]:
             path = at / name
             inside = path.relative_to(tree)
             if inside.parts[0].startswith("."):
