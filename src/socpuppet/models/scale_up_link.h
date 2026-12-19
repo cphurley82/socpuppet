@@ -79,6 +79,29 @@ struct ScaleUpLinkControl : tlm::tlm_extension<ScaleUpLinkControl> {
   std::uint32_t serial_number;
 };
 
+// Tells the far end of `socket` `message`, as a transaction that carries
+// it, and returns whether the far end took it. A training (kTrain) is a
+// read, which the switch answers in `answer` with the number of its port,
+// and says the card's `serial_number`; any other message is a write of
+// nothing. `Socket` is an initiator socket, whichever kind.
+template <typename Socket>
+bool Tell(Socket& socket, ScaleUpLinkMessage message,
+          std::uint32_t serial_number = 0,
+          std::span<std::uint8_t> answer = {}) {
+  std::array<std::uint8_t, 4> nothing{};
+  const bool training = message == ScaleUpLinkMessage::kTrain;
+  tlm::tlm_generic_payload transaction;
+  SetUpAccess(transaction,
+              training ? tlm::TLM_READ_COMMAND : tlm::TLM_WRITE_COMMAND, 0,
+              training ? answer : std::span<std::uint8_t>(nothing));
+  ScaleUpLinkControl told(message, serial_number);
+  transaction.set_extension(&told);
+  sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+  socket->b_transport(transaction, delay);
+  transaction.clear_extension(&told);
+  return transaction.is_response_ok();
+}
+
 // How an access across the link went (ScaleUpOutcome) is its TLM response
 // status. A refusal crosses as a status of its own, since that is all a
 // process bridge carries back: a peer's window refuses as an address

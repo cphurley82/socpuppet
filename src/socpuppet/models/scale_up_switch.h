@@ -77,23 +77,12 @@ class ScaleUpSwitch : public sc_core::sc_module {
     for (;;) {
       wait(ports_taken_down_);
       for (const std::uint32_t port : logic_.TakeTakenDown()) {
-        Tell(port, ScaleUpLinkMessage::kDown);
+        Tell(to_port[port], ScaleUpLinkMessage::kDown);
       }
       for (const std::uint32_t port : logic_.TakeLetUp()) {
-        Tell(port, ScaleUpLinkMessage::kUp);
+        Tell(to_port[port], ScaleUpLinkMessage::kUp);
       }
     }
-  }
-
-  void Tell(std::uint32_t port, ScaleUpLinkMessage message) {
-    std::array<std::uint8_t, 4> nothing{};
-    tlm::tlm_generic_payload transaction;
-    SetUpAccess(transaction, tlm::TLM_WRITE_COMMAND, 0, nothing);
-    ScaleUpLinkControl told(message, 0);
-    transaction.set_extension(&told);
-    sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
-    to_port[port]->b_transport(transaction, delay);
-    transaction.clear_extension(&told);
   }
 
   // What comes in on port `from`: a request to train its link, word that

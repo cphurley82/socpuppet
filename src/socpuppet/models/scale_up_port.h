@@ -100,18 +100,11 @@ class ScaleUpPort : public sc_core::sc_module {
       // A reset in the meantime ended it: the far end hears nothing.
       if (!logic_.Training()) continue;
       std::array<std::uint8_t, 4> port{};
-      tlm::tlm_generic_payload transaction;
-      SetUpAccess(transaction, tlm::TLM_READ_COMMAND, 0, port);
-      ScaleUpLinkControl asking(ScaleUpLinkMessage::kTrain,
-                                logic_.SerialNumber());
-      transaction.set_extension(&asking);
-      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
-      link->b_transport(transaction, delay);
-      transaction.clear_extension(&asking);
+      const bool trained =
+          Tell(link, ScaleUpLinkMessage::kTrain, logic_.SerialNumber(), port);
       logic_.TrainingEnded(
-          transaction.is_response_ok()
-              ? std::optional{LoadLittleEndian<std::uint32_t>(port)}
-              : std::nullopt);
+          trained ? std::optional{LoadLittleEndian<std::uint32_t>(port)}
+                  : std::nullopt);
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
     }
   }
@@ -126,14 +119,7 @@ class ScaleUpPort : public sc_core::sc_module {
       logic_.Reset();
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
       if (!was_up) continue;
-      std::array<std::uint8_t, 4> nothing{};
-      tlm::tlm_generic_payload transaction;
-      SetUpAccess(transaction, tlm::TLM_WRITE_COMMAND, 0, nothing);
-      ScaleUpLinkControl down(ScaleUpLinkMessage::kDown, 0);
-      transaction.set_extension(&down);
-      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
-      link->b_transport(transaction, delay);
-      transaction.clear_extension(&down);
+      Tell(link, ScaleUpLinkMessage::kDown);
     }
   }
 
