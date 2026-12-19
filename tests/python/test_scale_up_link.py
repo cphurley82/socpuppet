@@ -31,6 +31,17 @@ from socpuppet.boards.accelerator import (
 from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
 from socpuppet.boards.scripted_host import idle_host
 from socpuppet.errors import AcceleratorError
+from socpuppet.fabric_manager import (
+    CardTakenOut,
+    FabricMarked,
+    IdGiven,
+    LinkCameUp,
+    LinkStayedDown,
+    LinkWentDown,
+    PortKeptDown,
+    PortReset,
+    Routed,
+)
 from socpuppet.regs import accelerator_response, scale_up_switch
 
 #: The cards' firmware, built for their board.
@@ -286,8 +297,8 @@ class TestTheFabricManagerMendingTheFabric:
 
         said, ready, read = two_cards_run(steps)
 
-        assert "saw card 1's link go down, on port 1" in said
-        assert "did reset port 1, and its link trained again" in said
+        assert LinkWentDown(card=1, port=1, came_up_again=False) in said
+        assert PortReset(port=1, trained_again=True) in said
         assert ready
         assert np.frombuffer(read, dtype=np.float32) == pytest.approx(B_SOURCE)
 
@@ -301,8 +312,8 @@ class TestTheFabricManagerMendingTheFabric:
 
         said, ready, b_s_id = two_cards_run(steps, from_rom=True)
 
-        assert "saw card 1's link go down and come up again, on port 1" in said
-        assert f"did give card 1 its ID {B:#x}" in said
+        assert LinkWentDown(card=1, port=1, came_up_again=True) in said
+        assert IdGiven(card=1, id=B) in said
         assert ready
         assert b_s_id == B
 
@@ -344,9 +355,91 @@ class TestTheFabricManagerMendingTheFabric:
         assert left_out == [1]
         assert ready
         assert changed
-        assert "saw card 1's link come up, on port 1" in said
-        assert f"did give card 1 its ID {B:#x}" in said
+        assert LinkCameUp(card=1, port=1) in said
+        assert IdGiven(card=1, id=B) in said
         assert b_says.accelerator_id == B
+
+    def test_given_no_time_for_a_link_it_reset_to_train_it_says_so(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from take_down(switch, B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            said = yield from fabric.mend(timeout=0)
+            return said, (yield from fabric.ready())
+
+        said, ready = two_cards_run(steps)
+
+        assert PortReset(port=B_S_PORT, trained_again=False) in said
+        assert LinkStayedDown(card=1, port=B_S_PORT) in said
+        assert not ready
+
+    def test_a_port_it_held_down_itself_is_left_down_and_its_card_out(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from fabric.hold_down(B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            said = yield from fabric.mend()
+            links = yield from fabric.links()
+            return said, links, (yield from fabric.ready())
+
+        said, links, ready = two_cards_run(steps)
+
+        assert said == [
+            LinkWentDown(card=1, port=B_S_PORT, came_up_again=False),
+            FabricMarked(ready=False),
+            CardTakenOut(card=1),
+            PortKeptDown(port=B_S_PORT),
+            FabricMarked(ready=True),
+        ]
+        assert not links[B_S_PORT]
+        assert ready
+
+
+class TestWhatTheFabricManagerSaysItSawAndDid:
+    @pytest.mark.parametrize(
+        ("event", "line"),
+        [
+            (
+                LinkWentDown(card=2, port=3, came_up_again=False),
+                "saw card 2's link go down, on port 3",
+            ),
+            (
+                LinkWentDown(card=2, port=3, came_up_again=True),
+                "saw card 2's link go down and come up again, on port 3",
+            ),
+            (
+                LinkCameUp(card=2, port=3),
+                "saw card 2's link come up, on port 3",
+            ),
+            (
+                LinkStayedDown(card=2, port=3),
+                "saw card 2's link stay down, on port 3",
+            ),
+            (FabricMarked(ready=False), "did mark the fabric not ready"),
+            (FabricMarked(ready=True), "did mark the fabric ready"),
+            (CardTakenOut(card=2), "did take card 2 out of the fabric"),
+            (
+                PortReset(port=3, trained_again=True),
+                "did reset port 3, and its link trained again",
+            ),
+            (
+                PortReset(port=3, trained_again=False),
+                "did reset port 3, and its link did not train again",
+            ),
+            (
+                PortKeptDown(port=3),
+                "did keep port 3 down, as the fabric manager holds it",
+            ),
+            (IdGiven(card=2, id=0x3C), "did give card 2 its ID 0x3c"),
+            (Routed(id=0x3C, port=3), "did route ID 0x3c to port 3"),
+        ],
+    )
+    def test_each_event_says_itself_in_a_line(self, event, line):
+        assert str(event) == line
 
 
 @pytest.mark.platform

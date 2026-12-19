@@ -11,6 +11,7 @@ management function.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from typing import NamedTuple, Protocol
 
@@ -37,6 +38,133 @@ class LinkTraffic(NamedTuple):
     writes: int
     atomics: int
     bytes: int
+
+
+# ---- What the manager saw and did, as `mend` says it: an event each.
+#
+# 💡 Each is a small frozen record, so a program that keeps the fabric, a
+# daemon say, can act on it, and its `str()` is a line for a person.
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkWentDown:
+    """Card `card`'s link, on port `port`, went down since the last look.
+
+    `came_up_again` if it is up again already, as a reset card's link is.
+    """
+
+    card: int
+    port: int
+    came_up_again: bool
+
+    def __str__(self) -> str:
+        again = " and come up again" if self.came_up_again else ""
+        return (
+            f"saw card {self.card}'s link go down{again}, on port {self.port}"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkCameUp:
+    """The link of card `card`, which was out of the fabric, came up."""
+
+    card: int
+    port: int
+
+    def __str__(self) -> str:
+        return f"saw card {self.card}'s link come up, on port {self.port}"
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkStayedDown:
+    """Card `card`'s link, taken out, did not come back in the time given."""
+
+    card: int
+    port: int
+
+    def __str__(self) -> str:
+        return f"saw card {self.card}'s link stay down, on port {self.port}"
+
+
+@dataclasses.dataclass(frozen=True)
+class FabricMarked:
+    """The manager marked the fabric ready, or not ready."""
+
+    ready: bool
+
+    def __str__(self) -> str:
+        return f"did mark the fabric {'ready' if self.ready else 'not ready'}"
+
+
+@dataclasses.dataclass(frozen=True)
+class CardTakenOut:
+    """Card `card` was taken out of the fabric: nothing is routed to it."""
+
+    card: int
+
+    def __str__(self) -> str:
+        return f"did take card {self.card} out of the fabric"
+
+
+@dataclasses.dataclass(frozen=True)
+class PortReset:
+    """Port `port`'s link was taken down and let up, so it trains again.
+
+    `trained_again` if it did, in the time given.
+    """
+
+    port: int
+    trained_again: bool
+
+    def __str__(self) -> str:
+        how = "trained again" if self.trained_again else "did not train again"
+        return f"did reset port {self.port}, and its link {how}"
+
+
+@dataclasses.dataclass(frozen=True)
+class PortKeptDown:
+    """Port `port` is held down by the manager itself, and was left so."""
+
+    port: int
+
+    def __str__(self) -> str:
+        return f"did keep port {self.port} down, as the fabric manager holds it"
+
+
+@dataclasses.dataclass(frozen=True)
+class IdGiven:
+    """Card `card` was given its accelerator ID, `id`."""
+
+    card: int
+    id: int
+
+    def __str__(self) -> str:
+        return f"did give card {self.card} its ID {self.id:#x}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Routed:
+    """The switch was told to send what is for `id` out of `port`."""
+
+    id: int
+    port: int
+
+    def __str__(self) -> str:
+        return f"did route ID {self.id:#x} to port {self.port}"
+
+
+#: What `mend` says it saw and did.
+type FabricEvent = (
+    LinkWentDown
+    | LinkCameUp
+    | LinkStayedDown
+    | FabricMarked
+    | CardTakenOut
+    | PortReset
+    | PortKeptDown
+    | IdGiven
+    | Routed
+)
 
 
 class SwitchDriver(Protocol):
@@ -88,6 +216,11 @@ class FabricManager:
     a link has changed: a card whose link went down is taken out, its port
     reset and the card brought back, with its ID given again if a reset
     took it, and a card whose link has come up since is brought in.
+
+    💡 The manager remembers which ports it holds down itself
+    (`hold_down`): those are down on purpose, and `mend` leaves them down
+    and their cards out until `let_up`. A port held down by anything else
+    is a fault to mend, as a link that went down of its own accord is.
     """
 
     def __init__(self, switch: SwitchDriver, cards: Sequence[Card]) -> None:
@@ -100,6 +233,8 @@ class FabricManager:
         #: Which of the switch's ports each card in the fabric is on, by
         #: the card's place in `cards`.
         self._ports: dict[int, int] = {}
+        #: The ports the manager holds down itself, on purpose.
+        self._held: set[int] = set()
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
@@ -145,59 +280,74 @@ class FabricManager:
             if serial not in port_of
         ]
 
-    def mend(self, *, timeout: int = ms(100)) -> Steps[list[str]]:
+    def mend(self, *, timeout: int = ms(100)) -> Steps[list[FabricEvent]]:
         """Look at every link again, and mend the fabric where one changed.
 
         A card whose link went down since the last look, or went down and
         came up again, as a card's does when it is reset, is taken out of
         the fabric, which is not ready meanwhile. If its link is still
-        down, its port is reset, which trains the link again. Once its link
-        is up, it is given its ID again if it lost it, and routed to again.
-        A card left out of the fabric whose link has come up is brought in.
-        The fabric is ready again once every card taken out is back, within
-        `timeout` of simulated time.
+        down, its port is reset, which trains the link again, unless the
+        manager holds that port down itself. Once its link is up, it is
+        given its ID again if it lost it, and routed to again. A card left
+        out of the fabric whose link has come up is brought in. The fabric
+        is ready again once every card taken out is back, but those the
+        manager holds out, within `timeout` of simulated time.
 
-        Returns what the manager saw and did, a line each: nothing, if
+        Returns what the manager saw and did, an event each: nothing, if
         every link is as it was.
         """
-        said: list[str] = []
+        events: list[FabricEvent] = []
         changed = yield from self._look()
-        out = []
+        out = {}
         for number, port in sorted(self._ports.items()):
             up, went = changed[port]
             if up and not went:
                 continue
-            said.append(
-                f"saw card {number}'s link go down"
-                f"{' and come up again' if up else ''}, on port {port}"
-            )
-            out.append(number)
+            events.append(LinkWentDown(number, port, came_up_again=up))
+            out[number] = port
         if out:
             yield from self._mark_ready(False)
-            said.append("did mark the fabric not ready")
-        for number in out:
-            port = self._ports.pop(number)
+            events.append(FabricMarked(ready=False))
+        reset = []
+        for number, port in out.items():
+            del self._ports[number]
             yield from self._route(self._ids[number], None)
-            said.append(f"did take card {number} out of the fabric")
-            if not changed[port][0]:
+            events.append(CardTakenOut(number))
+            if port in self._held:
+                events.append(PortKeptDown(port))
+            elif not changed[port][0]:
                 yield from self._reset(port)
-                said.append(
-                    f"did reset port {port}, and its link trained again"
-                )
+                reset.append(port)
+        expected = {
+            number: port
+            for number, port in out.items()
+            if port not in self._held
+        }
         port_of = yield from self._wait_for_links(
-            [self._serials[number] for number in out], timeout, degraded=True
+            [self._serials[number] for number in expected],
+            timeout,
+            degraded=True,
+        )
+        events.extend(
+            PortReset(port, trained_again=port in port_of.values())
+            for port in reset
         )
         for number, serial in enumerate(self._serials):
             if number in self._ports or serial not in port_of:
                 continue
             port = port_of[serial]
             if number not in out:
-                said.append(f"saw card {number}'s link come up, on port {port}")
-            said.extend((yield from self._bring_in(number, port)))
-        if out and all(number in self._ports for number in out):
+                events.append(LinkCameUp(number, port))
+            events.extend((yield from self._bring_in(number, port)))
+        events.extend(
+            LinkStayedDown(number, port)
+            for number, port in expected.items()
+            if number not in self._ports
+        )
+        if out and all(number in self._ports for number in expected):
             yield from self._mark_ready(True)
-            said.append("did mark the fabric ready")
-        return said
+            events.append(FabricMarked(ready=True))
+        return events
 
     def watch(self, *, timeout: int = ms(100)) -> Steps[bool]:
         """Wait for a link to change: whether one did within `timeout`.
@@ -221,14 +371,27 @@ class FabricManager:
             waited += _A_MOMENT
 
     def hold_down(self, port: int) -> Steps[None]:
-        """Have the switch hold one of its ports' links down."""
+        """Have the switch hold one of its ports' links down, on purpose.
+
+        `mend` leaves it down, and its card out, until `let_up`.
+        """
+        self._held.add(port)
+        yield from self._hold(port)
+
+    def let_up(self, port: int) -> Steps[None]:
+        """Let one of the switch's ports up again: its link trains again."""
+        self._held.discard(port)
+        yield from self._let(port)
+
+    def _hold(self, port: int) -> Steps[None]:
+        """Have the switch hold a port's link down."""
         yield from self._switch.write(
             scale_up_switch.PORT_CONTROL + port * WORD.size,
             scale_up_switch.PORT_CONTROL_DOWN,
         )
 
-    def let_up(self, port: int) -> Steps[None]:
-        """Let one of the switch's ports up again: its link trains again."""
+    def _let(self, port: int) -> Steps[None]:
+        """Have the switch let a port's link up."""
         yield from self._switch.write(
             scale_up_switch.PORT_CONTROL + port * WORD.size, 0
         )
@@ -295,21 +458,21 @@ class FabricManager:
             )
         return seen
 
-    def _bring_in(self, number: int, port: int) -> Steps[list[str]]:
+    def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.
 
         It is given its ID, if it has not got it, and routed to. Returns
         what was done.
         """
-        said = []
+        done: list[FabricEvent] = []
         id_ = self._ids[number]
         if (yield from self._cards[number].identify()).accelerator_id != id_:
             yield from self._cards[number].assign_id(id_)
-            said.append(f"did give card {number} its ID {id_:#x}")
+            done.append(IdGiven(number, id_))
         yield from self._route(id_, port)
-        said.append(f"did route ID {id_:#x} to port {port}")
+        done.append(Routed(id_, port))
         self._ports[number] = port
-        return said
+        return done
 
     def _route(self, id_: int, port: int | None) -> Steps[None]:
         """Have the switch send what is for `id_` out of `port`.
@@ -325,10 +488,11 @@ class FabricManager:
     def _reset(self, port: int) -> Steps[None]:
         """Take a port's link down and let it up again, so it trains again.
 
-        Whoever held it down, it is let up.
+        Whoever else held it down, it is let up: the manager does not hold
+        it.
         """
-        yield from self.hold_down(port)
-        yield from self.let_up(port)
+        yield from self._hold(port)
+        yield from self._let(port)
 
     def _mark_ready(self, ready: bool) -> Steps[None]:
         yield from self._switch.write(

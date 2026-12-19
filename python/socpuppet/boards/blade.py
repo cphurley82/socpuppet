@@ -50,6 +50,7 @@ from typing import Literal
 
 from socpuppet import boot_image, transformer
 from socpuppet.accelerator_host import Card, Handle
+from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import bring_up_the_cards, bring_up_the_switch
 from socpuppet.boards.accelerator_card import (
@@ -81,7 +82,11 @@ from socpuppet.errors import (
     FabricNotReady,
     StaleHandle,
 )
-from socpuppet.fabric_manager import FabricManager
+from socpuppet.fabric_manager import (
+    FabricManager,
+    LinkStayedDown,
+    PcieSwitchDriver,
+)
 from socpuppet.ops import Steps, write, write32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
@@ -274,13 +279,16 @@ def _link_down(*, split: Split) -> Steps[None]:
     cards' runs, so where each run is then depends on the moment: run it
     in one kernel. Every run ends, saying why, whatever the moment.
     """
-    cards, fabric = yield from _the_fabric_up()
+    cards = yield from bring_up_the_cards()
+    switch = yield from bring_up_the_switch()
+    fabric = FabricManager(switch, cards)
+    yield from fabric.bring_up(IDS)
     split_up = programs(split, transformer.Transformer())
     handles = yield from _load(cards, split_up)
     first = [transformer.context(transformer.encode(PROMPT))] * CARDS
     try:
         yield from _start_and_fault(
-            cards, handles, first, split_up, fabric, port=UNLUCKY
+            cards, handles, first, split_up, switch, port=UNLUCKY
         )
     except CollectiveError as failure:
         yield from _say_how_each_ended(failure)
@@ -296,11 +304,16 @@ def _start_and_fault(
     handles: Sequence[int],
     inputs: Sequence[bytes],
     split_up: Sequence[Program],
-    fabric: FabricManager,
+    switch: PcieSwitchDriver,
     *,
     port: int,
 ) -> Steps[list[bytes]]:
-    """Start a group's runs, hold `port` down, and finish them."""
+    """Start a group's runs, hold `port` down, and finish them.
+
+    The port is held down through the switch's register, not by the fabric
+    manager, which would keep it down on purpose: to the manager it is a
+    fault, as a cable pulled out would be.
+    """
     jobs = yield from start_together(
         cards,
         handles,
@@ -308,7 +321,10 @@ def _start_and_fault(
         [program.output_length for program in split_up],
     )
     yield from _say(f"fault: the switch holds port {port} down, mid-job")
-    yield from fabric.hold_down(port)
+    yield from switch.write(
+        scale_up_switch.PORT_CONTROL + port * WORD.size,
+        scale_up_switch.PORT_CONTROL_DOWN,
+    )
     return (yield from finish_together(cards, jobs))
 
 
@@ -394,8 +410,7 @@ def _late_card(*, split: Split) -> Steps[None]:
     yield from fabric.let_up(LATE)
     if (yield from fabric.watch()):
         yield from _say("saw a link change")
-    for line in (yield from fabric.mend()):
-        yield from _say(line)
+    yield from _mend(fabric)
     yield from _all_reduce_on(three, handles)
     for card, handle in zip(three, handles, strict=True):
         yield from card.unload(handle)
@@ -464,8 +479,7 @@ def _mend_and_load_again(
     program of the group is loaded afresh, as NCCL's communicators are
     made again after one is aborted.
     """
-    for line in (yield from fabric.mend()):
-        yield from _say(line)
+    yield from _mend(fabric)
     for card, handle in zip(cards, handles, strict=True):
         # A card that was reset holds its program no more.
         with contextlib.suppress(StaleHandle):
@@ -493,13 +507,29 @@ def _mend_and_load_the_stale(
                 f"saw card {number} was reset: its program's handle is stale"
             )
             stale.append(number)
-    for line in (yield from fabric.mend()):
-        yield from _say(line)
+    yield from _mend(fabric)
     fresh = list(handles)
     for number in stale:
         fresh[number] = yield from cards[number].load(loading[number].image())
         yield from _say(f"did load card {number}'s program again")
     return fresh
+
+
+def _mend(fabric: FabricManager) -> Steps[None]:
+    """Mend the fabric, and keep watching and mending until it is whole.
+
+    💡 A card whose link stays down past `mend`'s time, as a card reset in
+    another process may when the clocks run free, is waited for, as a
+    fabric manager's daemon keeps watching: its link coming up is a
+    change, which the next `mend` brings in.
+    """
+    while True:
+        events = yield from fabric.mend()
+        for event in events:
+            yield from _say(str(event))
+        if not any(isinstance(event, LinkStayedDown) for event in events):
+            return
+        yield from fabric.watch()
 
 
 def _summing(rank: int, ids: Sequence[int]) -> Program:
