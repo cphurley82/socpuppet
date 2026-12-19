@@ -15,8 +15,9 @@ QEMU boots there, two files in the root:
   tools/guest/linux.config: VFIO built in, with its no-IOMMU mode, for a
   program in the guest that drives a card from user space;
 - `initramfs.cpio`, its root filesystem in memory: Alpine's static
-  busybox, of the release the firmware pins, tools/guest/register.c, built
-  static, and tools/guest/init, which says what the guest finds and powers
+  busybox and its Python, with the C library Python is built on (musl),
+  all of the release the firmware pins; tools/guest/register.c, built
+  static; and tools/guest/init, which says what the guest finds and powers
   it off.
 
 🚧 There is no released image of it yet, as there is of the firmware: it
@@ -53,15 +54,31 @@ VERSIONS = tomllib.loads(
 )
 LINUX = VERSIONS["linux"]
 ALPINE_RELEASE = ".".join(VERSIONS["alpine"]["version"].split(".")[:2])
-#: Alpine's static busybox for x86_64, from the main repository of that
-#: release. Alpine publishes no SHA-256 of a package's file, so this is of
-#: the file as it was fetched when pinned. ⚠️ The repository keeps only the
-#: newest build of each package: when Alpine rebuilds this one, pin that.
-BUSYBOX = {
-    "version": "1.37.0-r35",
-    "sha256": (
-        "c20eb385b7b283b15141ffbe78c9bbe8684a6fda9c4a28f0c0a9052e1c46d8da"
-    ),
+#: Alpine's packages the guest is made of, for x86_64, from the main
+#: repository of that release: its static busybox, and its Python with
+#: musl, the C library Python is built on and needs nothing besides.
+#: Alpine publishes no SHA-256 of a package's file, so each is of the file
+#: as it was fetched when pinned. ⚠️ The repository keeps only the newest
+#: build of each package: when Alpine rebuilds one, pin that.
+ALPINE = {
+    "busybox-static": {
+        "version": "1.37.0-r35",
+        "sha256": (
+            "c20eb385b7b283b15141ffbe78c9bbe8684a6fda9c4a28f0c0a9052e1c46d8da"
+        ),
+    },
+    "musl": {
+        "version": "1.2.6-r3",
+        "sha256": (
+            "e142255d0fa397f14318996bc10378093dcc069dc3dd1b6818c8f28a789c21da"
+        ),
+    },
+    "python3": {
+        "version": "3.14.11-r0",
+        "sha256": (
+            "3dc2d992ef64c95061ce07b0c555dcedfeb422360f08d65bec919e59bdcaa5d6"
+        ),
+    },
 }
 #: The one architecture the guest is built for so far.
 ARCHITECTURE = "x86_64"
@@ -122,11 +139,14 @@ def build(root: Path) -> None:
         LINUX["sha256"],
         inside=f"linux-{LINUX['version']}",
     )
-    busybox = unpacked(
-        root / f"alpine-busybox-static-{BUSYBOX['version']}",
-        busybox_url(BUSYBOX["version"]),
-        BUSYBOX["sha256"],
-    )
+    alpine = {
+        name: unpacked(
+            root / f"alpine-{name}-{pin['version']}",
+            alpine_url(name, pin["version"]),
+            pin["sha256"],
+        )
+        for name, pin in ALPINE.items()
+    }
     built = root / "build_linux"
     built.mkdir(exist_ok=True)
     configure(source, built)
@@ -135,7 +155,13 @@ def build(root: Path) -> None:
     shutil.copy(built / "arch" / "x86" / "boot" / "bzImage", root / "bzImage")
     register = built / "register"
     command("cc", "-static", "-Os", "-o", str(register), str(REGISTER))
-    initramfs(built, busybox / "bin" / "busybox.static", register, root)
+    initramfs(
+        built,
+        alpine["busybox-static"] / "bin" / "busybox.static",
+        register,
+        [alpine["musl"], alpine["python3"]],
+        root,
+    )
     print(f"✅ The guest is in {root}: bzImage and initramfs.cpio.")
 
 
@@ -172,11 +198,11 @@ def kernel_url(version: str) -> str:
     )
 
 
-def busybox_url(version: str) -> str:
-    """Where Alpine has its static busybox `version` for x86_64."""
+def alpine_url(name: str, version: str) -> str:
+    """Where Alpine has its package `name` at `version`, for x86_64."""
     return (
         f"https://dl-cdn.alpinelinux.org/alpine/v{ALPINE_RELEASE}/main/"
-        f"x86_64/busybox-static-{version}.apk"
+        f"x86_64/{name}-{version}.apk"
     )
 
 
@@ -255,9 +281,17 @@ def configure(source: Path, built: Path) -> None:
         )
 
 
-def initramfs(built: Path, busybox: Path, register: Path, root: Path) -> None:
-    """The guest's root, as a cpio: busybox, `register` and the init.
+def initramfs(
+    built: Path,
+    busybox: Path,
+    register: Path,
+    packages: list[Path],
+    root: Path,
+) -> None:
+    """The guest's root, as a cpio: busybox, `register`, the init, Alpine.
 
+    Alpine's is the files of each of its `packages`, each unpacked in its
+    tree.
     🐧 An initramfs is a small root filesystem the kernel unpacks into
     memory and runs `/init` from, before it has any disk. It is made by
     the kernel's own tool, `usr/gen_init_cpio`, from a list of what goes
@@ -274,6 +308,7 @@ def initramfs(built: Path, busybox: Path, register: Path, root: Path) -> None:
                 "slink /bin/sh busybox 0777 0 0",
                 f"file /bin/register {register} 0755 0 0",
                 f"file /init {INIT} 0755 0 0",
+                *(line for tree in packages for line in listed_tree(tree)),
             )
         )
         + "\n"
@@ -283,6 +318,32 @@ def initramfs(built: Path, busybox: Path, register: Path, root: Path) -> None:
         *("-o", str(root / "initramfs.cpio")),
         str(listed),
     )
+
+
+def listed_tree(tree: Path) -> list[str]:
+    """`gen_init_cpio`'s lines for an unpacked package's files, at the root.
+
+    Each folder comes before what is in it, and a link stays a link. What
+    the package says of itself, its files named with a dot at its top, is
+    left out.
+    """
+    lines = []
+    for folder, folders, files in os.walk(tree):
+        folders.sort()
+        at = Path(folder)
+        for name in [*sorted(folders), *sorted(files)]:
+            path = at / name
+            inside = path.relative_to(tree)
+            if inside.parts[0].startswith("."):
+                continue
+            mode = f"{path.lstat().st_mode & 0o7777:04o}"
+            if path.is_symlink():
+                lines.append(f"slink /{inside} {os.readlink(path)} 0777 0 0")
+            elif path.is_dir():
+                lines.append(f"dir /{inside} {mode} 0 0")
+            else:
+                lines.append(f"file /{inside} {path} {mode} 0 0")
+    return lines
 
 
 def command(*argv: str) -> None:

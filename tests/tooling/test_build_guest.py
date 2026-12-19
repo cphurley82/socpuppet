@@ -41,16 +41,57 @@ WANTED = [
 ]
 
 
-def tarball(files: dict[str, bytes], compression: str) -> bytes:
-    """A tarball of `files`, by name, compressed by `compression`."""
+@dataclass(frozen=True)
+class Link:
+    """A symbolic link in a tarball, to `target`."""
+
+    target: str
+
+
+def tarball(files: dict[str, bytes | Link], compression: str) -> bytes:
+    """A tarball of `files`, by name, compressed by `compression`.
+
+    A file's folders come before it, as in Alpine's packages.
+    """
     made = io.BytesIO()
     with tarfile.open(fileobj=made, mode=f"w:{compression}") as archive:
+        folders: set[str] = set()
         for name, data in files.items():
+            for parent in reversed(Path(name).parents[:-1]):
+                if str(parent) not in folders:
+                    folders.add(str(parent))
+                    folder = tarfile.TarInfo(str(parent))
+                    folder.type = tarfile.DIRTYPE
+                    folder.mode = 0o755
+                    archive.addfile(folder)
             entry = tarfile.TarInfo(name)
+            if isinstance(data, Link):
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = data.target
+                archive.addfile(entry)
+                continue
             entry.size = len(data)
             entry.mode = 0o755
             archive.addfile(entry, io.BytesIO(data))
     return made.getvalue()
+
+
+#: What Alpine's packages hold, stood in for: each package's own
+#: description comes along, as Alpine's does.
+ALPINE = {
+    "busybox-static": {".PKGINFO": b"", "bin/busybox.static": b"busybox"},
+    "musl": {
+        ".PKGINFO": b"",
+        "lib/ld-musl-x86_64.so.1": b"musl",
+        "lib/libc.musl-x86_64.so.1": Link("ld-musl-x86_64.so.1"),
+    },
+    "python3": {
+        ".PKGINFO": b"",
+        "usr/bin/python3.14": b"python",
+        "usr/bin/python3": Link("python3.14"),
+        "usr/lib/python3.14/os.py": b"",
+    },
+}
 
 
 @dataclass
@@ -115,7 +156,7 @@ class Machine:
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     """An x86_64 Linux machine with what the tool needs, and pins of files
-    the test made: a kernel's tarball and Alpine's busybox."""
+    the test made: a kernel's tarball and Alpine's packages."""
     tool = _tool()
     stand_ins = Machine(tool=tool, root=tmp_path / "guest")
     kernel = tarball(
@@ -125,7 +166,7 @@ def machine(tmp_path, monkeypatch):
         },
         "xz",
     )
-    busybox = tarball({"bin/busybox.static": b"busybox"}, "gz")
+    packages = {name: tarball(files, "gz") for name, files in ALPINE.items()}
     monkeypatch.setattr(
         tool,
         "LINUX",
@@ -133,12 +174,21 @@ def machine(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         tool,
-        "BUSYBOX",
-        {"version": "1.0-r0", "sha256": hashlib.sha256(busybox).hexdigest()},
+        "ALPINE",
+        {
+            name: {
+                "version": "1.0-r0",
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+            for name, data in packages.items()
+        },
     )
     stand_ins.served = {
         tool.kernel_url("6.0.1"): kernel,
-        tool.busybox_url("1.0-r0"): busybox,
+        **{
+            tool.alpine_url(name, "1.0-r0"): data
+            for name, data in packages.items()
+        },
     }
     monkeypatch.setattr(tool, "download", stand_ins.download)
     monkeypatch.setattr(tool, "command", stand_ins.command)
@@ -166,6 +216,35 @@ def test_its_initramfs_has_alpines_busybox_and_the_guests_init(machine):
     listed = (machine.root / "initramfs.cpio").read_text()
     assert "/bin/busybox " in listed
     assert f"/init {REPO / 'tools' / 'guest' / 'init'} " in listed
+
+
+def test_its_initramfs_has_alpines_python_and_musl_links_and_all(machine):
+    assert machine.run() is None
+
+    listed = (machine.root / "initramfs.cpio").read_text().splitlines()
+    python = machine.root / "alpine-python3-1.0-r0"
+    assert "dir /usr/lib/python3.14 0755 0 0" in listed
+    assert (
+        f"file /usr/lib/python3.14/os.py {python / 'usr/lib/python3.14/os.py'}"
+        " 0755 0 0"
+    ) in listed
+    assert "slink /usr/bin/python3 python3.14 0777 0 0" in listed
+    assert "slink /lib/libc.musl-x86_64.so.1 ld-musl-x86_64.so.1 0777 0 0" in (
+        listed
+    )
+
+
+def test_its_initramfs_leaves_out_what_alpines_packages_say_of_themselves(
+    machine,
+):
+    assert machine.run() is None
+
+    assert ".PKGINFO" not in (machine.root / "initramfs.cpio").read_text()
+
+
+def test_each_alpine_package_is_pinned_by_its_sha256():
+    assert set(_tool().ALPINE) == {"busybox-static", "musl", "python3"}
+    assert all(len(pin["sha256"]) == 64 for pin in _tool().ALPINE.values())
 
 
 def test_its_initramfs_has_the_register_tool_built_static(machine):
