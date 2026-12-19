@@ -302,26 +302,47 @@ def answer(
 ) -> Steps[list[int]]:
     """🧵 A host's steps: the `count` tokens the cards answer `prompt` with.
 
-    It loads `programs`, one on each of `cards`, then for each token runs
-    them together on the context so far (`run_together`), and takes the
-    likeliest token at the next position from the last card's logits.
+    It loads `programs`, one on each of `cards`, answers with them
+    (`answer_with`), and unloads them.
     """
     handles = []
     for card, program in zip(cards, programs, strict=True):
         handles.append((yield from card.load(program.image())))
-    lengths = [program.output_length for program in programs]
+    tokens = yield from answer_with(
+        cards,
+        handles,
+        [program.output_length for program in programs],
+        prompt,
+        count,
+    )
+    for card, handle in zip(cards, handles, strict=True):
+        yield from card.unload(handle)
+    return tokens
+
+
+def answer_with(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    output_lengths: Sequence[int],
+    prompt: Sequence[int],
+    count: int,
+) -> Steps[list[int]]:
+    """🧵 `answer`, with the programs loaded already: `handles`, by rank.
+
+    For each token it runs them together on the context so far
+    (`run_together`), and takes the likeliest token at the next position
+    from the last card's logits. `output_lengths` are the programs'.
+    """
     tokens = list(prompt)
     for _ in range(count):
         outputs = yield from run_together(
-            cards, handles, [context(tokens)] * len(cards), lengths
+            cards, handles, [context(tokens)] * len(cards), output_lengths
         )
         np = _numpy()
         logits = np.frombuffer(outputs[-1], dtype=_FLOAT).reshape(
             CONTEXT, len(VOCABULARY)
         )
         tokens.append(_likeliest(logits, len(tokens)))
-    for card, handle in zip(cards, handles, strict=True):
-        yield from card.unload(handle)
     return tokens[len(prompt) :]
 
 

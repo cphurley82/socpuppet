@@ -199,6 +199,27 @@ class FabricManager:
             said.append("did mark the fabric ready")
         return said
 
+    def watch(self, *, timeout: int = ms(100)) -> Steps[bool]:
+        """Wait for a link to change: whether one did within `timeout`.
+
+        A link has changed if the switch says a port's has since the last
+        `mend` looked, which is what to call next. 🎓 A real switch would
+        interrupt its manager; this one is looked at every so often.
+        """
+        ports = yield from self._switch.read(scale_up_switch.PORTS)
+        waited = 0
+        while True:
+            for port in range(ports):
+                status = yield from self._switch.read(
+                    scale_up_switch.PORT_STATUS + port * WORD.size
+                )
+                if status & scale_up_switch.PORT_STATUS_CHANGED:
+                    return True
+            if waited >= timeout:
+                return False
+            yield wait(_A_MOMENT)
+            waited += _A_MOMENT
+
     def hold_down(self, port: int) -> Steps[None]:
         """Have the switch hold one of its ports' links down."""
         yield from self._switch.write(

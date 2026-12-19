@@ -100,6 +100,38 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 - **A program that uses the link, loaded before the fabric is ready**: the host tries it first, and the runtime refuses with `sp.FabricNotReady`. The host prints `refused` and the reason.
 - **A card whose link is down**: with `held_down=n` the host holds the switch's port n down first, and the fabric manager's `TimeoutError` names the card by its serial number. Nothing is answered.
 
+## When things go wrong
+
+`blade(..., scenario=...)` has something go wrong, and the host's software mend it: four scenarios, each a short sketch with a small cast. The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
+
+| Scenario | What goes wrong | What the host's software does |
+|---|---|---|
+| `"link down"` | The switch holds card 2's port down, straight after the cards' runs have started. | Every card's run ends, each saying why: card 2's firmware stops its engine as its link goes down (`LINK_DOWN`), and the runtime aborts the others, which were waiting for it (`ABORTED`). The fabric manager's `mend` takes card 2 out, resets its port, whose link trains again by itself, and routes to it again; every program is loaded again, and the blade answers. |
+| `"card reset"` | Card 2 is reset through its own register, behind the runtime's back. | The runtime notices as it starts the next run (the card is no longer enabled), enables it again and starts nothing: the card's handle is stale. `mend` sees card 2's link went down and came up, gives the card its ID again and routes to it; card 2's program is loaded again, and the other three keep theirs. |
+| `"route to nobody"` | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE` at the step that sends there, the others are aborted, and the right programs, loaded again, answer. |
+| `"late card"` | Card 3's link is not in as the fabric comes up. | The fabric manager brings the fabric up `degraded`, without card 3, and the three all-reduce. Once card 3's link is in, `watch` sees it change and `mend` brings card 3 in, with its ID and route, while the three's programs stay loaded: they all-reduce again, and then the four answer. |
+
+What the host said goes into the test report, so a reader sees the mending line by line:
+
+```text
+🧦 the blade, tensor parallel, link down, on 1 core, cards on Zephyr: …
+   fault: the switch holds port 2 down, mid-job
+   saw card 0's run end LINK_DOWN at step 10
+   saw card 1's run end LINK_DOWN at step 10
+   saw card 2's run end LINK_DOWN at step 8
+   saw card 3's run end ABORTED at step 0
+   saw card 2's link go down, on port 2
+   did mark the fabric not ready
+   did take card 2 out of the fabric
+   did reset port 2, and its link trained again
+   did route ID 0x3c to port 2
+   did mark the fabric ready
+   did load every card's program again
+   tokens em?kkkkk
+```
+
+💡 Where each run is when the link goes down depends on the moment, so `"link down"` runs in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED` may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well. ⚠️ A Zephyr card that is reset boots from its ROM, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)). 🎓 The recovery is NCCL's and NVIDIA's Fabric Manager's in miniature: abort the communicator, mend the fabric, make the communicators again.
+
 ## Run it
 
 ```python

@@ -31,6 +31,10 @@ The host says what it does on its console, "host", a line each:
 
 - `refused ...`: a refusal, and why: the host first loads a program
   that uses the link before the fabric is up, and is refused.
+- `fault ...`: in a `scenario`, what goes wrong, which the host's own
+  script does to the blade as a person at its console would.
+- `saw ...` and `did ...`: what the host's software saw of it, and what
+  it did to mend it.
 - `tokens ...`: the letters the cards answered the prompt with.
 - `sent card...`: what each card sent across the scale-up link, as the
   switch counted it: writes, atomics, reads and bytes.
@@ -39,28 +43,49 @@ The host says what it does on its console, "host", a line each:
 
 from __future__ import annotations
 
+import contextlib
 import functools
+from collections.abc import Sequence
 from typing import Literal
 
-from socpuppet import transformer
+from socpuppet import boot_image, transformer
+from socpuppet.accelerator_host import Card, Handle, status_name
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import bring_up_the_cards, bring_up_the_switch
 from socpuppet.boards.accelerator_card import (
+    AcceleratorCard,
     add_accelerator_behind_an_endpoint,
     card_group,
     scripted_firmware,
 )
+from socpuppet.boards.boot import from_rom
+from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
 from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
 from socpuppet.boards.host import IO_BASE, UART_OFFSET
 from socpuppet.boards.scale_up import add_scale_up_switch_behind_an_endpoint
-from socpuppet.boards.scripted_host import add_scripted_host
+from socpuppet.boards.scripted_host import (
+    PCIE_WINDOW_BASE,
+    ROOT_PORT_WINDOW_SIZE,
+    add_scripted_host,
+)
+from socpuppet.collectives import (
+    Communicator,
+    finish_together,
+    run_together,
+    start_together,
+)
 from socpuppet.components import Ns16550, ScaleUpPort, ScaleUpSwitch
-from socpuppet.errors import FabricNotReady
+from socpuppet.errors import (
+    AcceleratorError,
+    CollectiveError,
+    FabricNotReady,
+    StaleHandle,
+)
 from socpuppet.fabric_manager import FabricManager
-from socpuppet.ops import Steps, write
+from socpuppet.ops import Steps, write, write32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
-from socpuppet.regs import scale_up_switch
+from socpuppet.regs import accelerator_rings, scale_up_switch
 
 #: How many cards the blade has.
 CARDS = 4
@@ -78,6 +103,22 @@ UART_BASE = IO_BASE + UART_OFFSET
 #: The device the switch's management function is on the host's bus:
 #: the one after the cards'.
 SWITCH_DEVICE = CARDS
+#: What can go wrong on the blade, each a scenario of its own
+#: (docs/blade.md#when-things-go-wrong).
+type Scenario = Literal[
+    "link down", "card reset", "route to nobody", "late card"
+]
+SCENARIOS: tuple[Scenario, ...] = (
+    "link down",
+    "card reset",
+    "route to nobody",
+    "late card",
+)
+#: The card each scenario goes wrong on, and the switch's port it is on.
+UNLUCKY = 2
+LATE = 3
+#: An accelerator ID no route leads to.
+NOBODY = 0x3FF
 
 
 def blade(
@@ -85,28 +126,44 @@ def blade(
     *,
     split: Split,
     card_image: str | None = None,
+    card_rom: str | None = None,
     held_down: int | None = None,
+    scenario: Scenario | None = None,
 ) -> None:
     """Describe the blade, the model split across its cards as `split` says.
 
     Each card runs `card_image`, the Zephyr firmware's ELF file, or 🎭
-    with None the Python stand-in for it. With `held_down`, a port of the
-    switch's, the host holds that card's link down before it brings the
-    fabric up, and the fabric manager names the card.
+    with None the Python stand-in for it. With `card_rom`, the boot ROM's
+    ELF file, each card boots from its ROM, with `card_image` in its flash:
+    ⚠️ a card that is reset needs it, since Zephyr loaded into RAM sets
+    its variables only once. With `held_down`, a port of the switch's, the
+    host holds that card's link down before it brings the fabric up, and
+    the fabric manager names the card. With `scenario`, something goes
+    wrong, and the host's software mends it (`SCENARIOS`).
     """
     if split not in SPLITS:
         raise ValueError(
             f"The blade was asked to split its model {split!r}, and splits "
             f"it {' or '.join(repr(each) for each in SPLITS)}."
         )
+    if scenario is not None and scenario not in SCENARIOS:
+        raise ValueError(
+            f"The blade was asked for the scenario {scenario!r}, and has "
+            f"{', '.join(repr(each) for each in SCENARIOS)}."
+        )
     board.soc(
-        "host", functools.partial(_the_host, split=split, held_down=held_down)
+        "host",
+        functools.partial(
+            _the_host, split=split, held_down=held_down, scenario=scenario
+        ),
     )
     board.soc("switch", _the_switch)
     for number in range(CARDS):
         board.soc(
             _card(number),
-            functools.partial(_a_card, number=number, image=card_image),
+            functools.partial(
+                _a_card, number=number, image=card_image, rom=card_rom
+            ),
         )
     to_switch, from_switch = ScaleUpPort.link_ports()
     for number in range(CARDS):
@@ -124,15 +181,21 @@ def blade(
     pcie_link(board, "pcie_switch", "host", "switch", device=SWITCH_DEVICE)
 
 
-def programs(split: Split, model: transformer.Transformer) -> list[Program]:
-    """Each card's program, by rank, for the model split as `split` says."""
+def programs(
+    split: Split, model: transformer.Transformer, ids: Sequence[int] = IDS
+) -> list[Program]:
+    """Each card's program, by rank, for the model split as `split` says.
+
+    `ids` are the cards' accelerator IDs as the programs have them.
+    """
     if split == "tensor parallel":
         return [
-            model.split_layer_by_layer(rank=rank, ids=IDS)
-            for rank in range(CARDS)
+            model.split_layer_by_layer(rank=rank, ids=ids)
+            for rank in range(len(ids))
         ]
     return [
-        model.split_as_a_pipeline(rank=rank, ids=IDS) for rank in range(CARDS)
+        model.split_as_a_pipeline(rank=rank, ids=ids)
+        for rank in range(len(ids))
     ]
 
 
@@ -142,12 +205,21 @@ def _card(number: int) -> str:
 
 
 def _the_host(
-    platform: Platform, *, split: Split, held_down: int | None
+    platform: Platform,
+    *,
+    split: Split,
+    held_down: int | None,
+    scenario: Scenario | None,
 ) -> Soc:
     group = platform.group("host")
+    script = (
+        functools.partial(_answer, split=split, held_down=held_down)
+        if scenario is None
+        else functools.partial(_SCRIPTS[scenario], split=split)
+    )
     host = add_scripted_host(
         platform,
-        functools.partial(_answer, split=split, held_down=held_down),
+        script,
         group=group,
         root_ports=True,
         devices=CARDS + 1,
@@ -192,6 +264,292 @@ def _answer(*, split: Split, held_down: int | None) -> Steps[None]:
     yield from _say("done")
 
 
+# ---- What can go wrong, and the host's software mending it.
+
+
+def _link_down(*, split: Split) -> Steps[None]:
+    """The switch takes a card's link down in the middle of a job.
+
+    💡 The host holds the port down straight after it has started the
+    cards' runs, so where each run is then depends on the moment: run it
+    in one kernel. Every run ends, saying why, whatever the moment.
+    """
+    cards, fabric = yield from _the_fabric_up()
+    split_up = programs(split, transformer.Transformer())
+    handles = yield from _load(cards, split_up)
+    first = [transformer.context(transformer.encode(PROMPT))] * CARDS
+    try:
+        yield from _start_and_fault(
+            cards, handles, first, split_up, fabric, port=UNLUCKY
+        )
+    except CollectiveError as failure:
+        yield from _say_how_each_ended(failure)
+        handles = yield from _mend_and_load_again(
+            cards, fabric, handles, split_up
+        )
+    yield from _answer_with(cards, handles, split_up)
+    yield from _say("done")
+
+
+def _start_and_fault(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    inputs: Sequence[bytes],
+    split_up: Sequence[Program],
+    fabric: FabricManager,
+    *,
+    port: int,
+) -> Steps[list[bytes]]:
+    """Start a group's runs, hold `port` down, and finish them."""
+    jobs = yield from start_together(
+        cards,
+        handles,
+        inputs,
+        [program.output_length for program in split_up],
+    )
+    yield from _say(f"fault: the switch holds port {port} down, mid-job")
+    yield from fabric.hold_down(port)
+    return (yield from finish_together(cards, jobs))
+
+
+def _card_reset(*, split: Split) -> Steps[None]:
+    """A card is reset by someone other than the host's runtime.
+
+    The runtime notices as it next starts a run, and the fabric manager
+    as it next looks at the links: the card is given its ID and its
+    program again, and the other three keep theirs.
+    """
+    cards, fabric = yield from _the_fabric_up()
+    split_up = programs(split, transformer.Transformer())
+    handles = yield from _load(cards, split_up)
+    yield from _answer_with(cards, handles, split_up)
+    yield from _say(
+        f"fault: card {UNLUCKY} is reset through its register, behind the "
+        "runtime's back"
+    )
+    yield write32(
+        PCIE_WINDOW_BASE
+        + UNLUCKY * ROOT_PORT_WINDOW_SIZE
+        + accelerator_rings.RESET,
+        accelerator_rings.RESET_CARD,
+    )
+    try:
+        yield from _answer_with(cards, handles, split_up)
+    except StaleHandle:
+        handles = yield from _mend_and_load_the_stale(
+            cards, fabric, handles, split_up
+        )
+        yield from _answer_with(cards, handles, split_up)
+    yield from _say("done")
+
+
+def _route_to_nobody(*, split: Split) -> Steps[None]:
+    """A card's program names an accelerator ID that has no route.
+
+    Its run ends at the step that sends there, the others' that wait for
+    it are aborted, and the right programs loaded afterwards answer.
+    """
+    cards, fabric = yield from _the_fabric_up()
+    model = transformer.Transformer()
+    split_up = programs(split, model)
+    wrong = list(IDS)
+    wrong[LATE] = NOBODY
+    mistaken = list(split_up)
+    mistaken[UNLUCKY] = programs(split, model, wrong)[UNLUCKY]
+    yield from _say(
+        f"fault: card {UNLUCKY}'s program names ID {NOBODY:#x} for card "
+        f"{LATE}, and no route leads there"
+    )
+    handles = yield from _load(cards, mistaken)
+    try:
+        yield from _answer_with(cards, handles, split_up)
+    except CollectiveError as failure:
+        yield from _say_how_each_ended(failure)
+        handles = yield from _mend_and_load_again(
+            cards, fabric, handles, split_up
+        )
+    yield from _answer_with(cards, handles, split_up)
+    yield from _say("done")
+
+
+def _late_card(*, split: Split) -> Steps[None]:
+    """A card's link comes up after the fabric was made without it.
+
+    The work runs on the three cards that are there; once the fourth's
+    link comes up the fabric manager brings it in, and what the three
+    hold is not disturbed: they all-reduce again, and then the four answer.
+    """
+    cards = yield from bring_up_the_cards()
+    switch = yield from bring_up_the_switch()
+    fabric = FabricManager(switch, cards)
+    yield from _say(f"fault: card {LATE}'s link is not in yet")
+    yield from fabric.hold_down(LATE)
+    for number in (yield from fabric.bring_up(IDS, degraded=True)):
+        yield from _say(f"saw card {number} left out of the fabric")
+    three = cards[:LATE]
+    summing = [_summing(rank, IDS[:LATE]) for rank in range(LATE)]
+    handles = yield from _load(three, summing)
+    yield from _all_reduce_on(three, handles)
+    yield from _say(f"fault: card {LATE}'s link is in")
+    yield from fabric.let_up(LATE)
+    if (yield from fabric.watch()):
+        yield from _say("saw a link change")
+    for line in (yield from fabric.mend()):
+        yield from _say(line)
+    yield from _all_reduce_on(three, handles)
+    for card, handle in zip(three, handles, strict=True):
+        yield from card.unload(handle)
+    split_up = programs(split, transformer.Transformer())
+    yield from _answer_with(
+        cards, (yield from _load(cards, split_up)), split_up
+    )
+    yield from _say("done")
+
+
+_SCRIPTS = {
+    "link down": _link_down,
+    "card reset": _card_reset,
+    "route to nobody": _route_to_nobody,
+    "late card": _late_card,
+}
+
+
+def _the_fabric_up() -> Steps[tuple[list[Card], FabricManager]]:
+    """The cards and the switch's fabric manager, the fabric up."""
+    cards = yield from bring_up_the_cards()
+    fabric = FabricManager((yield from bring_up_the_switch()), cards)
+    yield from fabric.bring_up(IDS)
+    return cards, fabric
+
+
+def _load(
+    cards: Sequence[Card], loading: Sequence[Program]
+) -> Steps[list[Handle]]:
+    """Load each card's program, by rank, and return the handles."""
+    handles = []
+    for card, program in zip(cards, loading, strict=True):
+        handles.append((yield from card.load(program.image())))
+    return handles
+
+
+def _answer_with(
+    cards: Sequence[Card], handles: Sequence[int], split_up: Sequence[Program]
+) -> Steps[None]:
+    """Answer the prompt with the loaded programs, and say the tokens."""
+    answer = yield from transformer.answer_with(
+        cards,
+        handles,
+        [program.output_length for program in split_up],
+        transformer.encode(PROMPT),
+        TOKENS,
+    )
+    yield from _say(f"tokens {transformer.decode(answer)}")
+
+
+def _say_how_each_ended(failure: CollectiveError) -> Steps[None]:
+    """Say how each card's run of a failed group ended."""
+    for number, outcome in enumerate(failure.outcomes):
+        if isinstance(outcome, AcceleratorError):
+            yield from _say(
+                f"saw card {number}'s run end {status_name(outcome.status)} "
+                f"at step {outcome.detail}"
+            )
+        else:
+            yield from _say(f"saw card {number}'s run finish")
+
+
+def _mend_and_load_again(
+    cards: Sequence[Card],
+    fabric: FabricManager,
+    handles: Sequence[int],
+    loading: Sequence[Program],
+) -> Steps[list[Handle]]:
+    """Mend the fabric, and load every card's program again.
+
+    🎓 An aborted collective leaves its flags half counted, so every
+    program of the group is loaded afresh, as NCCL's communicators are
+    made again after one is aborted.
+    """
+    for line in (yield from fabric.mend()):
+        yield from _say(line)
+    for card, handle in zip(cards, handles, strict=True):
+        # A card that was reset holds its program no more.
+        with contextlib.suppress(StaleHandle):
+            yield from card.unload(handle)
+    yield from _say("did load every card's program again")
+    return (yield from _load(cards, loading))
+
+
+def _mend_and_load_the_stale(
+    cards: Sequence[Card],
+    fabric: FabricManager,
+    handles: Sequence[Handle],
+    loading: Sequence[Program],
+) -> Steps[list[Handle]]:
+    """Mend the fabric, and load the reset cards' programs again.
+
+    The other cards keep theirs.
+    """
+    stale = []
+    for number, (card, handle) in enumerate(zip(cards, handles, strict=True)):
+        try:
+            yield from card.check(handle)
+        except StaleHandle:
+            yield from _say(
+                f"saw card {number} was reset: its program's handle is stale"
+            )
+            stale.append(number)
+    for line in (yield from fabric.mend()):
+        yield from _say(line)
+    fresh = list(handles)
+    for number in stale:
+        fresh[number] = yield from cards[number].load(loading[number].image())
+        yield from _say(f"did load card {number}'s program again")
+    return fresh
+
+
+def _summing(rank: int, ids: Sequence[int]) -> Program:
+    """The program of card `rank` of `ids` that all-reduces its input."""
+    program = Program()
+    part = program.input(_SUMMED * 4)
+    program.output(Communicator(program, rank=rank, ids=ids).all_reduce(part))
+    return program
+
+
+#: How many floats the late card's scenario all-reduces.
+_SUMMED = 4
+
+
+def _all_reduce_on(
+    cards: Sequence[Card], handles: Sequence[int]
+) -> Steps[None]:
+    """All-reduce on `cards`, and say whether the sums are numpy's."""
+    import numpy as np
+
+    parts = [
+        np.arange(_SUMMED, dtype="<f4") * (rank + 1)
+        for rank in range(len(cards))
+    ]
+    outputs = yield from run_together(
+        cards,
+        handles,
+        [part.tobytes() for part in parts],
+        [_SUMMED * 4] * len(cards),
+    )
+    total = parts[0]
+    for part in parts[1:]:
+        total = total + part
+    named = ", ".join(str(number) for number in range(len(cards) - 1))
+    verdict = (
+        "as numpy adds"
+        if all(output == total.tobytes() for output in outputs)
+        else "not as numpy adds"
+    )
+    yield from _say(
+        f"did all-reduce on cards {named} and {len(cards) - 1}, {verdict}"
+    )
+
+
 def _say(line: str) -> Steps[None]:
     """Steps that print `line` on the host's console."""
     for byte in f"{line}\n".encode():
@@ -214,7 +572,9 @@ def _the_switch(platform: Platform) -> Soc:
     )
 
 
-def _a_card(platform: Platform, *, number: int, image: str | None) -> Soc:
+def _a_card(
+    platform: Platform, *, number: int, image: str | None, rom: str | None
+) -> Soc:
     card = add_accelerator_behind_an_endpoint(
         platform,
         group=card_group(platform, number),
@@ -222,6 +582,7 @@ def _a_card(platform: Platform, *, number: int, image: str | None) -> Soc:
         # 🎓 A real card's serial number is its own. A stand-in's is its
         # number, as the one-kernel board's are.
         serial_number=number,
+        boot=from_rom if image and rom else None,
     )
     # It has one: the card was described behind it.
     assert card.endpoint is not None
@@ -233,9 +594,22 @@ def _a_card(platform: Platform, *, number: int, image: str | None) -> Soc:
                 for name in ScaleUpPort.link_ports()
             },
         },
-        load=(
-            None
-            if image is None
-            else lambda: platform.load_elf(image, via=card.cpu.socket)
-        ),
+        load=None
+        if image is None
+        else lambda: _give(platform, card, image, rom),
     )
+
+
+def _give(
+    platform: Platform, card: AcceleratorCard, image: str, rom: str | None
+) -> None:
+    """Load `image` into a card's RAM, or with `rom` boot it from flash.
+
+    The boot ROM's program goes in the card's ROM, and `image` in its flash.
+    """
+    cpu = card.cpu.socket
+    if rom is None:
+        platform.load_elf(image, via=cpu)
+        return
+    platform.load_elf(rom, via=cpu)
+    platform.poke(BOOT_FLASH_BASE, boot_image.wrap(image), via=cpu)

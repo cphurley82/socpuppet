@@ -13,8 +13,10 @@ wall time and what crossed the scale-up link go into the test report
 
 What each test runs on: the answers are had with the cards on 🎭 the
 Python stand-in for their firmware and on Zephyr, at every placement; the
-refusals and the link's traffic with the stand-in, in one kernel. The
-host is a script throughout.
+refusals and the link's traffic with the stand-in, in one kernel. When
+things go wrong, each scenario runs on both firmwares, in one kernel, and
+those that do not depend on the moment on five cores too. The host is a
+script throughout.
 Every run is free-running: none of these must repeat to the nanosecond,
 only give the same tokens, and they do whatever the clocks do.
 """
@@ -24,17 +26,27 @@ import time
 import pytest
 
 import socpuppet as sp
+from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
 from socpuppet.boards.blade import (
     CARDS,
+    IDS,
+    LATE,
+    NOBODY,
     PROMPT,
     SPLITS,
     TOKENS,
+    UNLUCKY,
     blade,
+    programs,
 )
+from socpuppet.regs import accelerator_program, tensor_descriptor
 
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
+#: What the host says that goes into a run's report: what went wrong, what
+#: its software saw and did about it, its answer and the link's traffic.
+REPORTED = ("fault", "saw", "did", "tokens", "sent")
 #: How long a run may take, of the host's simulated time, before it is
 #: called stuck.
 STUCK = sp.ms(5000)
@@ -54,7 +66,7 @@ def the_blade(record_property):
     and reports the run's wall time and what crossed the link. Returns the
     run's transcript."""
 
-    def run(split, cores, card_image=None, **arguments):
+    def run(split, cores, card_image=None, scenario=None, **arguments):
         started = time.perf_counter()
         board_run = sp.run_on_cores(
             blade,
@@ -63,6 +75,7 @@ def the_blade(record_property):
             timeout=STUCK,
             split=split,
             card_image=card_image,
+            scenario=scenario,
             **arguments,
         )
         wall = time.perf_counter() - started
@@ -71,14 +84,14 @@ def the_blade(record_property):
             "report",
             "\n".join(
                 [
-                    f"🧦 the blade, {split}, on {cores} "
+                    f"🧦 the blade, {split}"
+                    f"{f', {scenario}' if scenario else ''}, on {cores} "
                     f"core{'s' if cores > 1 else ''}, cards on {firmware}: "
                     f"{wall:.2f} s by the wall clock",
                     *(
-                        f"   {line}"
-                        for line in what_the_host_said(
-                            board_run.transcript, "sent"
-                        )
+                        f"   {line.text}"
+                        for line in board_run.transcript.lines
+                        if line.who == "host" and line.text.startswith(REPORTED)
                     ),
                 ]
             ),
@@ -156,10 +169,141 @@ class TestTheBladeInOneKernel:
         ]
 
 
+@pytest.mark.platform
+@pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+class TestTheBladeWhenThingsGoWrong:
+    """Each scenario on both firmwares. 💡 The link taken down mid-job
+    depends on the moment, so it runs in one kernel; the others do not,
+    and run placed onto five cores too."""
+
+    def test_a_link_down_mid_job_ends_every_cards_run_saying_why_and_it_answers_again(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario="link down",
+            **cards(firmware, cards_run),
+        )
+
+        saw = what_the_host_said(transcript, "saw")
+        ended = [line for line in saw if "'s run end" in line]
+        assert len(ended) == CARDS
+        assert all("LINK_DOWN" in line or "ABORTED" in line for line in ended)
+        assert any("LINK_DOWN" in line for line in ended)
+        assert f"card {UNLUCKY}'s link go down, on port {UNLUCKY}" in saw
+        assert f"reset port {UNLUCKY}, and its link trained again" in (
+            what_the_host_said(transcript, "did")
+        )
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    def test_a_card_reset_is_noticed_given_its_id_and_program_again_and_it_answers(
+        self, the_blade, firmware, numpy_s_answer, cards_run, cores
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            cores,
+            scenario="card reset",
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        saw = what_the_host_said(transcript, "saw")
+        did = what_the_host_said(transcript, "did")
+        assert f"card {UNLUCKY} was reset: its program's handle is stale" in saw
+        assert f"give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in did
+        assert [line for line in did if line.startswith("load")] == [
+            f"load card {UNLUCKY}'s program again"
+        ]
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    def test_a_route_to_nobody_ends_the_job_naming_the_step_and_it_answers_after(
+        self, the_blade, firmware, numpy_s_answer, cards_run, cores
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            cores,
+            scenario="route to nobody",
+            **cards(firmware, cards_run),
+        )
+
+        ended = [
+            line
+            for line in what_the_host_said(transcript, "saw")
+            if "'s run end" in line
+        ]
+        assert ended[UNLUCKY] == (
+            f"card {UNLUCKY}'s run end NO_ROUTE at step {the_step_naming_nobody()}"
+        )
+        assert [line.split(" at step ")[0] for line in ended] == [
+            f"card {number}'s run end ABORTED"
+            if number != UNLUCKY
+            else f"card {number}'s run end NO_ROUTE"
+            for number in range(CARDS)
+        ]
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    def test_a_late_card_is_brought_in_without_disturbing_the_others(
+        self, the_blade, firmware, numpy_s_answer, cards_run, cores
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            cores,
+            scenario="late card",
+            **cards(firmware, cards_run),
+        )
+
+        saw = what_the_host_said(transcript, "saw")
+        did = what_the_host_said(transcript, "did")
+        assert f"card {LATE} left out of the fabric" in saw
+        assert f"card {LATE}'s link come up, on port {LATE}" in saw
+        assert f"give card {LATE} its ID {IDS[LATE]:#x}" in did
+        assert did.count("all-reduce on cards 0, 1 and 2, as numpy adds") == 2
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
 class TestTheBladeBoard:
     def test_asked_to_split_its_model_a_way_it_does_not_know_is_refused(self):
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
             blade(sp.Board(), split="spam")
+
+
+def cards(firmware, cards_run, *, from_rom=False):
+    """What the blade is given for its cards' firmware: nothing for the
+    stand-in, or Zephyr's image, and with `from_rom` the ROM it boots from
+    too."""
+    if cards_run == "the stand-in":
+        return {}
+    return {
+        "card_image": str(firmware(IMAGE)),
+        **(
+            {"card_rom": str(firmware(ROM_FOR_A_32_BIT_CPU))}
+            if from_rom
+            else {}
+        ),
+    }
+
+
+def the_step_naming_nobody():
+    """The first step of the unlucky card's program that names `NOBODY`:
+    the first where its program for the blade's IDs and for IDs with
+    `NOBODY` in the late card's place differ."""
+    model = transformer.Transformer()
+    wrong = list(IDS)
+    wrong[LATE] = NOBODY
+    right = programs("tensor parallel", model)[UNLUCKY].image()
+    mistaken = programs("tensor parallel", model, wrong)[UNLUCKY].image()
+    steps_at = int.from_bytes(
+        right[accelerator_program.STEPS_OFFSET :][:4], "little"
+    )
+    differs_at = next(
+        at
+        for at, (a, b) in enumerate(zip(right, mistaken, strict=True))
+        if a != b
+    )
+    return (differs_at - steps_at) // tensor_descriptor.SIZE
 
 
 def the_host_is_done(transcript):

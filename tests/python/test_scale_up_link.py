@@ -306,6 +306,15 @@ class TestTheFabricManagerMendingTheFabric:
         assert ready
         assert b_s_id == B
 
+    def test_watching_links_that_do_not_change_says_none_did_when_its_time_is_up(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            return (yield from fabric.watch(timeout=SOON))
+
+        assert two_cards_run(steps) is False
+
     def test_a_fabric_whose_links_are_as_they_were_is_left_as_it_was(
         self, two_cards_run
     ):
@@ -325,14 +334,16 @@ class TestTheFabricManagerMendingTheFabric:
             )
             ready = yield from fabric.ready()
             yield from let_up(switch, B_S_PORT)
-            yield from soon(fabric.links, all)
+            changed = yield from fabric.watch()
             said = yield from fabric.mend()
-            return left_out, ready, said, (yield from cards[1].identify())
+            b_says = yield from cards[1].identify()
+            return left_out, ready, changed, said, b_says
 
-        left_out, ready, said, b_says = two_cards_run(steps)
+        left_out, ready, changed, said, b_says = two_cards_run(steps)
 
         assert left_out == [1]
         assert ready
+        assert changed
         assert "saw card 1's link come up, on port 1" in said
         assert f"did give card 1 its ID {B:#x}" in said
         assert b_says.accelerator_id == B

@@ -20,14 +20,16 @@ from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import boot_image, tensor_operations
 from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
-    PCIE_WINDOW_BASE,
-    ROOT_PORT_WINDOW_SIZE,
     accelerator,
     bring_up_the_cards,
     bring_up_the_switch,
     scripted_firmware,
 )
 from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
+from socpuppet.boards.scripted_host import (
+    PCIE_WINDOW_BASE,
+    ROOT_PORT_WINDOW_SIZE,
+)
 from socpuppet.collectives import run_together
 from socpuppet.regs import accelerator_response, accelerator_rings
 
