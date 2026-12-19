@@ -93,6 +93,12 @@ UNARY_SIGMOID = 3
 #: each row, from parameters (rows, columns).
 MEAN = 12
 
+#: `SOFTMAX`: each row of a rows by columns matrix made weights that add up
+#: to one, each e to its number over the row's sum of them, from parameters
+#: (rows, columns). 🎓 How attention turns its scores into how much of
+#: each value to take.
+SOFTMAX = 13
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -358,6 +364,26 @@ def mean(
     return x.mean(axis=1, dtype=np.float32)  # type: ignore[no-any-return]
 
 
+def softmax(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `SOFTMAX`: each row as weights that add up to one.
+
+    The row's largest number is taken from each first, as PyTorch does, so
+    that e to it is never too big for a float. None, which fails the step,
+    for anything but one operand of the shape the parameters say.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    if [len(operand) for operand in operands] != [
+        rows * columns * _FLOAT_BYTES
+    ]:
+        return None
+    x = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    weights = np.exp(x - x.max(axis=1, keepdims=True))
+    return weights / weights.sum(axis=1, keepdims=True)  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -373,6 +399,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         BATCH_MATMUL: batch_matmul,
         UNARY: unary,
         MEAN: mean,
+        SOFTMAX: softmax,
     }
 )
 

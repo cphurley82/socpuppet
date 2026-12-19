@@ -59,6 +59,7 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 | 10 | `BATCH_MATMUL` | `batch, m, k, n` | A batch of matrix multiplies: each m by k matrix of the first operand times the k by n one at its place in the second. 🎓 Attention multiplies each head's queries by its keys, a batch of heads at once. |
 | 11 | `UNARY` | `function` | A function of each number: `UNARY_NEGATE` (1) its negative, `UNARY_RSQRT` (2) one over its square root, `UNARY_SIGMOID` (3) 1 / (1 + e⁻ˣ). 🎓 A number times its sigmoid is SiLU, the activation of Llama's feed-forward blocks. |
 | 12 | `MEAN` | `rows, columns` | The mean of each row: a number for each. |
+| 13 | `SOFTMAX` | `rows, columns` | Each row made weights that add up to one: e to each number over the row's sum of them, the row's largest taken from each first. 🎓 How attention turns its scores into how much of each value to take. |
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 

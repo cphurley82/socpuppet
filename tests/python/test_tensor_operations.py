@@ -119,6 +119,26 @@ class TestMean:
         assert result is None
 
 
+class TestSoftmax:
+    def test_makes_each_row_weights_that_add_up_to_one(self):
+        # ln 3: the second number is three times as likely as the first.
+        result = tensor_operations.softmax(
+            [floats(0, np.log(3), 5, 5)], (2, 2, 0, 0)
+        )
+
+        assert as_floats(result) == pytest.approx([0.25, 0.75, 0.5, 0.5])
+
+    def test_gives_nothing_to_minus_infinity(self):
+        result = tensor_operations.softmax([floats(1, -np.inf)], (1, 2, 0, 0))
+
+        assert as_floats(result) == [1, 0]
+
+    def test_of_a_shape_its_operand_is_not_fails(self):
+        result = tensor_operations.softmax([floats(1, 2, 3)], (2, 2, 0, 0))
+
+        assert result is None
+
+
 def floats(*values):
     """`values` as the card keeps them: little-endian 32-bit floats."""
     return struct.pack(f"<{len(values)}f", *values)
