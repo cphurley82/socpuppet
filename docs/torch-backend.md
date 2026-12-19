@@ -53,7 +53,7 @@ model ─▶ Dynamo ─▶ AOT Autograd ─▶ socpuppet.lowering ─▶ sp.Prog
 
 💡 The engine's operations are Python (`socpuppet.tensor_operations`), numbered in [its table](models/tensor-engine.md), and a new one is a function and a row there: the C++ engine reads the operands and hands them over, whatever the number.
 
-The choice of AOT Autograd's graph over `torch.export` and ONNX was settled by a short experiment, `spikes/torch-lowering/`: all three capture SmolLM2 whole, and this one is what a `torch.compile` backend is handed, which is what vLLM's model runner will call.
+The choice of AOT Autograd's graph over `torch.export` and ONNX was settled by a short experiment, `spikes/torch-lowering/`: all three capture SmolLM2 whole, and this one is what a `torch.compile` backend is handed, which is what vLLM's model runner calls ([vLLM on the cards](vllm-plugin.md)).
 
 ## Split across four cards
 
@@ -86,7 +86,7 @@ The tokens are PyTorch's, every one: the tests compare them with what transforme
 - **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape is refused, as a backend loads one program: pad the inputs to the one shape, as `llama.answer` does, or compile with a backend for each.
 - **The weights stay on the card** from the first call: change the model's, and compile it again.
 - **The host talks to a card once a token**: one run, the tokens in and the logits out.
-- 💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does. A **KV cache** keeps the keys and values of the tokens seen so far, so each new token is one position's work. One here needs a program with state that outlives a run (the cache's tensors in the card's memory), the position as an input, and attention that reads the cache; vLLM's pages of it are more again. That is for vLLM's plugin (M54).
+- 💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does. A **KV cache** keeps the keys and values of the tokens seen so far, so each new token is one position's work. One here needs a program with state that outlives a run (the cache's tensors in the card's memory), the position as an input, and attention that reads the cache; vLLM's pages of it are more again. [vLLM's plugin](vllm-plugin.md#no-kv-cache) does without one too.
 
 ## Big tensors
 

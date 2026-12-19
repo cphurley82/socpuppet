@@ -294,7 +294,9 @@ PyTorch comes from its own index of CPU wheels, `download.pytorch.org/whl/cpu`, 
 uv sync --group vllm          # vLLM and Triton for the CPU, with PyTorch: about 3.5 GB installed
 ```
 
-vLLM publishes its builds for the CPU on GitHub rather than PyPI, so the group names the wheel by its address, for x86-64 and Arm, which pins it as surely as a version does. The packages vLLM brings that are built against PyTorch (torchvision, torchaudio, torchcodec) come from PyTorch's index of CPU wheels too. vLLM is Apache-2.0 and Triton MIT. ⚠️ A plain `uv sync` takes this group away too, and `uv sync --group pytorch` takes vLLM away and keeps PyTorch.
+vLLM publishes its builds for the CPU on GitHub rather than PyPI, so the group names the wheel by its address, for x86-64 and Arm, which pins it as surely as a version does. The packages vLLM brings that are built against PyTorch (torchvision, torchaudio, torchcodec) come from PyTorch's index of CPU wheels too. vLLM is Apache-2.0 and Triton MIT. The group installs socpuppet's plugin for vLLM too, from `plugins/vllm/`, editable ([vLLM on the cards](vllm-plugin.md)). ⚠️ A plain `uv sync` takes this group away too, and `uv sync --group pytorch` takes vLLM away and keeps PyTorch.
+
+✅ The tests of the plugin run once it is there, and without it each is skipped, saying so. Those that serve stories42M fetch it from the Hub into `build/models/` the first time, 167 MB, with llama2.c's tokenizer from GitHub. ⚠️ stories42M is MIT, and its tokenizer is Llama 2's, Meta's, as llama2.c's repository carries it.
 
 ## 10. Before your first push
 

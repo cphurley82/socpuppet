@@ -2003,3 +2003,27 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: the patch.
 - **Kind**: build.
 - **When it lands**: the patch goes.
+
+## vLLM
+
+[vllm-project/vllm](https://github.com/vllm-project/vllm), its build for the CPU, 0.35.0, pinned by the wheel's address in `pyproject.toml` (the `vllm` group). The server of language models that socpuppet's platform plugin, `plugins/vllm/` ([vLLM on the cards](vllm-plugin.md)), serves a model from the cards through. Apache-2.0.
+
+### A platform of a plugin loads the C++ built for the newest CPUs
+
+- **Where**: `vllm/platforms/interface.py`, `Platform.import_kernels`, which imports `vllm._C`.
+- **What is wrong**: the build for the CPU carries its C++ three ways, `_C` (AVX-512 with bf16), `_C_AVX512` and `_C_AVX2`, and only `CpuPlatform.import_kernels` picks among them by what the CPU runs. A plugin's platform inherits the default, which loads `_C` whatever the CPU, and on one without AVX-512's bf16 the process stops with an illegal instruction as vLLM imports its operations.
+- **How to see it**: on such a CPU, a platform of a plugin that does not override `import_kernels`, and any `LLM(...)`: `Fatal Python error: Illegal instruction` under `vllm/_custom_ops.py`.
+- **What we do**: `CardPlatform.import_kernels` calls `CpuPlatform.import_kernels` (`plugins/vllm/socpuppet_vllm/platform.py`).
+- **Upstream fix**: the default to pick by the CPU as the CPU's platform does, when vLLM is the CPU's build.
+- **Kind**: portability.
+- **When it lands**: the override goes.
+
+### Its shutdown empties an accelerator's cache on every platform but the CPU's
+
+- **Where**: `vllm/distributed/parallel_state.py`, `cleanup_dist_env_and_memory`, which calls `torch.accelerator.empty_cache()` unless `current_platform.is_cpu()`.
+- **What is wrong**: `is_cpu()` is true for vLLM's own CPU platform alone, so on a plugin's platform whose tensors are the CPU's the engine's process raises `RuntimeError: Cannot access accelerator device when none is available` as it shuts down, after serving every request.
+- **How to see it**: a plugin's platform with `device_type = "cpu"` on a machine with no GPU, and any `LLM(...).generate(...)`: the error at the end of the engine's output.
+- **What we do**: while the cards' platform is loaded, and torch has no accelerator, `torch.accelerator.empty_cache` and `empty_host_cache` do nothing (`plugins/vllm/socpuppet_vllm/platform.py`).
+- **Upstream fix**: ask `torch.accelerator.is_available()` rather than the platform.
+- **Kind**: bug.
+- **When it lands**: the stand-ins go.

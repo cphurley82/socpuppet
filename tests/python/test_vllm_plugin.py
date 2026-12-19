@@ -1,7 +1,9 @@
 """🧵 socpuppet's plugin for vLLM, its parts one by one, with no cards.
 
-These are the parts vLLM serving from the cards rests on: how vLLM's own
-operations in a model's graph are put in terms the cards run.
+vLLM serving from the cards through it is test_vllm_on_cards.py; these
+are the parts it rests on: when vLLM is given the cards' platform, how
+vLLM's own operations in a model's graph are put in terms the cards run,
+and what a worker is told when the cards are not where it looks.
 """
 
 import pytest
@@ -13,14 +15,63 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
+import socpuppet_vllm
 import vllm.distributed.parallel_state  # noqa: F401 (registers its collectives)
+from socpuppet_vllm import cards, vfio_user
 from socpuppet_vllm.operations import (
     causal_attention,
     in_socpuppets_terms,
     rms_norm,
 )
+from socpuppet_vllm.platform import CardPlatform
+from vllm import SamplingParams
+from vllm.platforms.interface import Platform
+from vllm.utils.import_utils import resolve_obj_by_qualname
 
 from socpuppet.lowering import all_reduce
+
+
+class TestTheEntryPoint:
+    def test_gives_vllm_no_platform_until_told_where_the_cards_are(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv(cards.WHERE, raising=False)
+
+        assert socpuppet_vllm.register() is None
+
+    def test_gives_vllm_the_cards_platform_once_told(self, monkeypatch):
+        monkeypatch.setenv(cards.WHERE, "vfio-user:/nowhere")
+
+        named = socpuppet_vllm.register()
+
+        assert issubclass(resolve_obj_by_qualname(named), Platform)
+
+
+class TestThePlatform:
+    def test_refuses_a_request_that_is_not_greedy(self):
+        with pytest.raises(ValueError, match="temperature=0"):
+            CardPlatform.validate_request(None, SamplingParams(temperature=0.8))
+
+    def test_takes_a_greedy_request(self):
+        CardPlatform.validate_request(None, SamplingParams(temperature=0))
+
+
+class TestFindingTheCards:
+    def test_refuses_a_way_of_reaching_them_there_is_not(self, monkeypatch):
+        monkeypatch.setenv(cards.WHERE, "pigeon:/loft")
+
+        with (
+            pytest.raises(ValueError, match="vfio-user:<directory>"),
+            cards.open_card(0),
+        ):
+            pass
+
+    def test_over_vfio_user_asks_for_the_fabric_to_be_up_first(self, tmp_path):
+        with (
+            pytest.raises(FileNotFoundError, match="the_fabric_up"),
+            vfio_user.open_card(tmp_path, 0, shared=1 << 20),
+        ):
+            pass
 
 
 class Calls(torch.nn.Module):

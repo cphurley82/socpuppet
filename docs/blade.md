@@ -72,7 +72,7 @@ Each card but the first waits for the activations from the card before it, runs 
 
 When a model is split, the cards have to combine their parts. A **collective** is an operation the cards of a group do together: an all-reduce adds up a tensor that every card has a part of, and leaves the sum on every card; a send and a receive hand a tensor from one card to another. 🎓 NCCL is NVIDIA's library of them, and PyTorch's `torch.distributed` calls it, and vLLM calls that.
 
-`socpuppet.collectives` is socpuppet's, and it knows nothing of transformers: M50's vLLM plugin will call the same library. A `sp.Communicator` writes one card's share of the collectives into its program, told its rank, which is its place in the group, and the group's accelerator IDs:
+`socpuppet.collectives` is socpuppet's, and it knows nothing of transformers: [vLLM's plugin](vllm-plugin.md) calls the same library. A `sp.Communicator` writes one card's share of the collectives into its program, told its rank, which is its place in the group, and the group's accelerator IDs:
 
 ```python
 program = sp.Program()
@@ -203,7 +203,7 @@ The five scenarios run from here too, all five on both firmwares, with the very 
    …
 ```
 
-The cards take a PyTorch model too: `torch.compile` with socpuppet's backend turns the model into their programs, on one card or split across the four as here, and SmolLM2-135M, a real language model from the Hugging Face Hub, answers with the tokens PyTorch gives ([PyTorch on the cards](torch-backend.md)).
+The cards take a PyTorch model too: `torch.compile` with socpuppet's backend turns the model into their programs, on one card or split across the four as here, and SmolLM2-135M, a real language model from the Hugging Face Hub, answers with the tokens PyTorch gives ([PyTorch on the cards](torch-backend.md)). And vLLM serves a model from the four, through a platform plugin of ours and vLLM's own Python API, its all-reduces carried out by these collectives ([vLLM on the cards](vllm-plugin.md)).
 
 ## Free, or in step
 
@@ -221,5 +221,5 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
 - **One request at a time**, with no KV cache and no micro-batches.
-- **The host is a script**, in the simulation or in a plain process of this machine's. 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
+- **The host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.

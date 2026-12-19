@@ -20,7 +20,9 @@ STORIES42M = Path(__file__).parents[2] / "build" / "models" / "stories42M"
 PROMPT = "The puppet show begins"
 TOKENS = 8
 #: Plain vLLM's answer on this machine's CPU, greedily: ". It was a very
-#: special show." The cards must answer with the same.
+#: special show." The cards must answer with the same. 💡 Pinned, rather
+#: than asked of plain vLLM beside each run on the cards, to spare a run;
+#: test_vllm_reference.py keeps it true of the vLLM pinned.
 REFERENCE = [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
 
 #: What vLLM needs on a machine with no accelerator of its own. ⚠️ On the
@@ -29,9 +31,12 @@ REFERENCE = [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
 #: it saw one, and fail.
 _QUIET_CPU = {"VLLM_CPU_KVCACHE_SPACE": "1", "CUDA_VISIBLE_DEVICES": ""}
 _REPO = Path(__file__).parents[2]
+#: Seconds a run may take: five times the slowest seen, Zephyr's cards with
+#: every core of a 24-core machine busy, about two minutes.
+_PATIENCE = 600
 
 
-def generate(model, *, tensor_parallel=1, environment=None, timeout=600):
+def generate(model, *, tensor_parallel=1, environment=None, timeout=_PATIENCE):
     """vLLM's answer to `PROMPT`, `TOKENS` greedy tokens of `model`.
 
     `environment` is added to this one's: it is how vLLM is pointed at the
@@ -67,12 +72,25 @@ def generate(model, *, tensor_parallel=1, environment=None, timeout=600):
         check=False,
     )
     if run.returncode != 0:
+        # 💡 vLLM's workers log their errors to standard output, and the
+        # engine's ends in standard error: the root cause is in the first.
         raise AssertionError(
-            f"vLLM's process ended with {run.returncode}:\n"
-            + run.stderr[-6000:]
+            f"vLLM's process ended with {run.returncode}. Its workers said:\n"
+            + "\n".join(_errors_in(run.stdout)[-60:])
+            + "\nand it ended with:\n"
+            + run.stderr[-3000:]
         )
     # vLLM logs to standard output too: the answer is the line of JSON.
     (answer,) = [
         line for line in run.stdout.splitlines() if line.startswith("{")
     ]
     return json.loads(answer)
+
+
+def generate_on_the_cpu(model, **asked):
+    """Plain vLLM's answer, on this machine's CPU: as `generate`."""
+    return generate(model, environment={"VLLM_TARGET_DEVICE": "cpu"}, **asked)
+
+
+def _errors_in(said):
+    return [line for line in said.splitlines() if " ERROR " in line]

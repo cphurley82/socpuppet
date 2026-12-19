@@ -15,7 +15,7 @@ pytest.importorskip(
 )
 
 from socpuppet import stories
-from vllm_serving import PROMPT, REFERENCE, STORIES42M, generate
+from vllm_serving import PROMPT, REFERENCE, STORIES42M, generate_on_the_cpu
 
 pytestmark = pytest.mark.long
 
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.long
 def test_plain_vllm_on_the_cpu_answers_with_the_reference(record_property):
     model = stories.fetch_stories42m(STORIES42M)
 
-    answered = generate(model, environment={"VLLM_TARGET_DEVICE": "cpu"})
+    answered = generate_on_the_cpu(model)
 
     record_property(
         "report",

@@ -11,6 +11,9 @@ from __future__ import annotations
 def register() -> str | None:
     """Say which platform is socpuppet's, or None: vLLM's entry point.
 
-    🚧 None, for now: vLLM runs as it would without the plugin.
+    The cards' platform once SOCPUPPET_CARDS says where the cards are;
+    None until then, and vLLM runs as it would without the plugin.
     """
-    return None
+    from socpuppet_vllm.cards import told
+
+    return "socpuppet_vllm.platform.CardPlatform" if told() else None
