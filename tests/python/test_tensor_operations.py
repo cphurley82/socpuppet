@@ -139,6 +139,52 @@ class TestSoftmax:
         assert result is None
 
 
+class TestRearrange:
+    # Each takes the matrix of `two_by_three` and a layout: where to start,
+    # then each dimension's size and stride, in numbers.
+    def test_with_its_strides_swapped_transposes(self):
+        result = tensor_operations.rearrange(
+            [two_by_three(), indices(0, 3, 1, 2, 3)], (2, 0, 0, 0)
+        )
+
+        assert as_floats(result) == [1, 4, 2, 5, 3, 6]
+
+    def test_from_a_start_takes_a_slice(self):
+        # The last two columns of each row.
+        result = tensor_operations.rearrange(
+            [two_by_three(), indices(1, 2, 3, 2, 1)], (2, 0, 0, 0)
+        )
+
+        assert as_floats(result) == [2, 3, 5, 6]
+
+    def test_with_a_stride_of_0_repeats(self):
+        # The first row, twice.
+        result = tensor_operations.rearrange(
+            [two_by_three(), indices(0, 2, 0, 3, 1)], (2, 0, 0, 0)
+        )
+
+        assert as_floats(result) == [1, 2, 3, 1, 2, 3]
+
+    def test_past_the_operands_end_fails(self):
+        result = tensor_operations.rearrange(
+            [two_by_three(), indices(5, 2, 1)], (1, 0, 0, 0)
+        )
+
+        assert result is None
+
+    def test_with_a_layout_of_other_than_its_dimensions_fails(self):
+        result = tensor_operations.rearrange(
+            [two_by_three(), indices(0, 6, 1)], (2, 0, 0, 0)
+        )
+
+        assert result is None
+
+
+def two_by_three():
+    """The 2 by 3 matrix [[1, 2, 3], [4, 5, 6]], as the card keeps it."""
+    return floats(1, 2, 3, 4, 5, 6)
+
+
 def floats(*values):
     """`values` as the card keeps them: little-endian 32-bit floats."""
     return struct.pack(f"<{len(values)}f", *values)

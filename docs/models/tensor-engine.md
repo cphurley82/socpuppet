@@ -60,6 +60,7 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 | 11 | `UNARY` | `function` | A function of each number: `UNARY_NEGATE` (1) its negative, `UNARY_RSQRT` (2) one over its square root, `UNARY_SIGMOID` (3) 1 / (1 + e⁻ˣ). 🎓 A number times its sigmoid is SiLU, the activation of Llama's feed-forward blocks. |
 | 12 | `MEAN` | `rows, columns` | The mean of each row: a number for each. |
 | 13 | `SOFTMAX` | `rows, columns` | Each row made weights that add up to one: e to each number over the row's sum of them, the row's largest taken from each first. 🎓 How attention turns its scores into how much of each value to take. |
+| 14 | `REARRANGE` | `dimensions` | The first operand's numbers picked out and laid out afresh, row by row: the second operand, 32-bit integers, says where to start, then each dimension's size and stride (how many numbers apart its neighbours are). 🎓 One operation for a transpose (strides swapped), a slice (a start, and fewer of each), and a broadcast (a stride of 0 repeats), as numpy's `as_strided` views an array. |
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 

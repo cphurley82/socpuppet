@@ -99,6 +99,15 @@ MEAN = 12
 #: each value to take.
 SOFTMAX = 13
 
+#: `REARRANGE`: the first operand's numbers, picked out and laid out
+#: afresh, row by row: the second operand, 32-bit integers, says where to
+#: start, then each dimension's size and stride (how many numbers apart
+#: its neighbours are), of as many dimensions as parameter 0 says. 🎓 One
+#: operation for a transpose (strides swapped), a slice (a start, and
+#: fewer of each), and a broadcast (a stride of 0 repeats), as numpy's
+#: `as_strided` views an array.
+REARRANGE = 14
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -384,6 +393,43 @@ def softmax(
     return weights / weights.sum(axis=1, keepdims=True)  # type: ignore[no-any-return]
 
 
+def rearrange(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `REARRANGE`: the operand's numbers, as its layout says.
+
+    None, which fails the step, for a layout of other than parameter 0's
+    dimensions, a stride below 0, or a number past the operand's end.
+    """
+    np = _numpy()
+    dimensions = parameters[0]
+    if (
+        len(operands) != 2
+        or len(operands[0]) % _FLOAT_BYTES
+        or len(operands[1]) != (1 + 2 * dimensions) * np.dtype(_INDEX).itemsize
+    ):
+        return None
+    source = np.frombuffer(operands[0], dtype=_FLOAT)
+    start, *pairs = np.frombuffer(operands[1], dtype=_INDEX).tolist()
+    sizes, strides = pairs[0::2], pairs[1::2]
+    last = start + sum(
+        (size - 1) * stride for size, stride in zip(sizes, strides, strict=True)
+    )
+    if (
+        start < 0
+        or min(strides, default=0) < 0
+        or last >= len(source)
+        or 0 in sizes
+    ):
+        return None
+    return np.lib.stride_tricks.as_strided(  # type: ignore[no-any-return]
+        source[start:],
+        shape=sizes,
+        strides=[stride * _FLOAT_BYTES for stride in strides],
+        writeable=False,
+    ).copy()
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -400,6 +446,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         UNARY: unary,
         MEAN: mean,
         SOFTMAX: softmax,
+        REARRANGE: rearrange,
     }
 )
 
