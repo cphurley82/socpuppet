@@ -19,6 +19,8 @@ comes: 135 million weights.
   tensor-parallel layers and pipeline stages do.
 - `answer` is the host's side: greedy tokens, a run a token, on a context
   of fixed length.
+- `fetch_smollm2` and `smollm2` are the real one, from the Hugging Face
+  Hub, at a revision pinned here; its tokenizer runs on the host.
 
 ⚠️ PyTorch and transformers are not socpuppet's own dependencies: `uv sync
 --group pytorch`.
@@ -27,10 +29,13 @@ comes: 135 million weights.
 from __future__ import annotations
 
 import copy
+import os
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import torch
+from huggingface_hub import snapshot_download
 from transformers import LlamaConfig, LlamaForCausalLM
 from transformers.masking_utils import create_causal_mask
 
@@ -43,6 +48,21 @@ TOKENS = 8
 CONTEXT = 32
 #: The seed its weights come from, unless it is given another.
 SEED = 1975
+
+#: SmolLM2-135M, Hugging Face's, under the Apache License 2.0, at the
+#: revision of its repository the tests were written against.
+SMOLLM2 = "HuggingFaceTB/SmolLM2-135M"
+SMOLLM2_REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+#: Its files that a run needs: its config, its weights (269 MB of bf16
+#: floats) and its tokenizer.
+SMOLLM2_FILES = (
+    "config.json",
+    "generation_config.json",
+    "model.safetensors",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+)
 
 
 def tiny(*, seed: int = SEED, layers: int = 4) -> LlamaForCausalLM:
@@ -70,6 +90,37 @@ def tiny(*, seed: int = SEED, layers: int = 4) -> LlamaForCausalLM:
         attn_implementation="eager",
     )
     return LlamaForCausalLM(config).eval()
+
+
+def fetch_smollm2(into: str | os.PathLike[str]) -> Path:
+    """🧵 SmolLM2-135M's files in the directory `into`, fetched if not there.
+
+    From the Hugging Face Hub, at `SMOLLM2_REVISION`: about 270 MB, once.
+    """
+    directory = Path(into)
+    if not all((directory / name).exists() for name in SMOLLM2_FILES):
+        snapshot_download(
+            repo_id=SMOLLM2,
+            revision=SMOLLM2_REVISION,
+            allow_patterns=list(SMOLLM2_FILES),
+            local_dir=directory,
+        )
+    return directory
+
+
+def smollm2(directory: str | os.PathLike[str]) -> LlamaForCausalLM:
+    """🧵 SmolLM2-135M, from its files in `directory`, as the cards take it.
+
+    Its weights as 32-bit floats, its attention transformers' `eager`
+    one, which a card can run, and no key-value cache: each run reads the
+    whole context afresh.
+    """
+    return LlamaForCausalLM.from_pretrained(
+        directory,
+        dtype=torch.float32,
+        attn_implementation="eager",
+        use_cache=False,
+    ).eval()
 
 
 def encode(text: str) -> list[int]:

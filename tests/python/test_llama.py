@@ -115,6 +115,38 @@ class TestPipelineStages:
         ]
 
 
+class TestFetchingSmolLM2:
+    def test_with_its_files_there_asks_the_hub_for_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        for name in llama.SMOLLM2_FILES:
+            (tmp_path / name).write_bytes(b"")
+        monkeypatch.setattr(llama, "snapshot_download", refuse_to_download)
+
+        assert llama.fetch_smollm2(tmp_path) == tmp_path
+
+    def test_without_them_asks_for_its_pinned_revision_and_no_more(
+        self, tmp_path, monkeypatch
+    ):
+        asked = {}
+        monkeypatch.setattr(
+            llama, "snapshot_download", lambda **given: asked.update(given)
+        )
+
+        llama.fetch_smollm2(tmp_path)
+
+        assert asked == {
+            "repo_id": "HuggingFaceTB/SmolLM2-135M",
+            "revision": llama.SMOLLM2_REVISION,
+            "allow_patterns": list(llama.SMOLLM2_FILES),
+            "local_dir": tmp_path,
+        }
+
+
+def refuse_to_download(**_):
+    raise AssertionError("the Hub was asked for the model")
+
+
 #: How many numbers each of the tiny model's heads has.
 HEAD = 8
 
