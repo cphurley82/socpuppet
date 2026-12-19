@@ -113,6 +113,31 @@ REARRANGE = 14
 #: first, second).
 CONCATENATE = 15
 
+#: `INTEGER`: each of the first operand's 32-bit integers with the
+#: second's, number by number, or with its one number, by the kind
+#: parameter 1 names, from parameters (count, kind): `INTEGER_ADD`,
+#: `INTEGER_SUBTRACT`, `INTEGER_MULTIPLY`, and, of truths (1 for true, 0 for
+#: false), `INTEGER_AND` and `INTEGER_OR`, and the truths `INTEGER_AT_LEAST`
+#: (the first is no less than the second) and `INTEGER_BELOW`. 🎓 What a
+#: model works out of its tokens before it looks them up: which rows of a
+#: table split across cards are this card's.
+INTEGER = 16
+INTEGER_ADD = 1
+INTEGER_SUBTRACT = 2
+INTEGER_MULTIPLY = 3
+INTEGER_AND = 4
+INTEGER_OR = 5
+INTEGER_AT_LEAST = 6
+INTEGER_BELOW = 7
+
+#: `SELECT`: a rows by columns matrix of floats, each number the second
+#: operand's where the first's 32-bit integer is not 0 and the third's
+#: where it is, from parameters (rows, columns). The first has a number
+#: for each, or one for each row; the second and third have one for
+#: each, or one for all. 🎓 PyTorch's `where`: how a card puts 0s in the
+#: rows of the tokens that are not its own.
+SELECT = 17
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -123,6 +148,7 @@ _FLOAT = "<f4"
 _FLOAT_BYTES = 4
 #: A 32-bit integer, little-endian: an index.
 _INDEX = "<i4"
+_INDEX_BYTES = 4
 
 
 def matmul(
@@ -455,6 +481,65 @@ def concatenate(
     return np.concatenate([a, b], axis=1)  # type: ignore[no-any-return]
 
 
+def integer(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `INTEGER`: each pair of integers, worked out by its kind.
+
+    None, which fails the step, for a kind there is not, or operands that
+    are not `count` integers and `count` integers or one.
+    """
+    np = _numpy()
+    count, kind = parameters[:2]
+    kinds = {
+        INTEGER_ADD: np.add,
+        INTEGER_SUBTRACT: np.subtract,
+        INTEGER_MULTIPLY: np.multiply,
+        INTEGER_AND: np.logical_and,
+        INTEGER_OR: np.logical_or,
+        INTEGER_AT_LEAST: np.greater_equal,
+        INTEGER_BELOW: np.less,
+    }
+    function = kinds.get(kind)
+    whole, one = count * _INDEX_BYTES, _INDEX_BYTES
+    lengths = [len(operand) for operand in operands]
+    if function is None or lengths not in ([whole, whole], [whole, one]):
+        return None
+    a, b = (np.frombuffer(each, dtype=_INDEX) for each in operands)
+    return function(a, b).astype(_INDEX)  # type: ignore[no-any-return]
+
+
+def select(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `SELECT`: the second's number where the first is true.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    if len(operands) != 3:
+        return None
+    truths, first, second = operands
+    if len(truths) not in (rows * columns * _INDEX_BYTES, rows * _INDEX_BYTES):
+        return None
+    if any(
+        len(each) not in (rows * columns * _FLOAT_BYTES, _FLOAT_BYTES)
+        for each in (first, second)
+    ):
+        return None
+    condition = np.frombuffer(truths, dtype=_INDEX).reshape(rows, -1) != 0
+    a = np.frombuffer(first, dtype=_FLOAT)
+    b = np.frombuffer(second, dtype=_FLOAT)
+    shape = (rows, columns)
+    return np.where(  # type: ignore[no-any-return]
+        condition,
+        a.reshape(shape) if a.size > 1 else a[0],
+        b.reshape(shape) if b.size > 1 else b[0],
+    ).astype(_FLOAT)
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -473,6 +558,8 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         SOFTMAX: softmax,
         REARRANGE: rearrange,
         CONCATENATE: concatenate,
+        INTEGER: integer,
+        SELECT: select,
     }
 )
 

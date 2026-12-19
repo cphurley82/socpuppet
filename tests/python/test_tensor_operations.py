@@ -196,6 +196,87 @@ class TestConcatenate:
         assert result is None
 
 
+class TestInteger:
+    @pytest.mark.parametrize(
+        ("kind", "expected"),
+        [
+            ("INTEGER_ADD", [7, 2, -3]),
+            ("INTEGER_SUBTRACT", [3, -2, -3]),
+            ("INTEGER_MULTIPLY", [10, 0, 0]),
+            ("INTEGER_AT_LEAST", [1, 0, 0]),
+            ("INTEGER_BELOW", [0, 1, 1]),
+        ],
+    )
+    def test_works_each_pair_of_integers_out(self, kind, expected):
+        result = tensor_operations.integer(
+            [indices(5, 0, -3), indices(2, 2, 0)],
+            (3, getattr(tensor_operations, kind), 0, 0),
+        )
+
+        assert as_integers(result) == expected
+
+    @pytest.mark.parametrize(
+        ("kind", "expected"),
+        [("INTEGER_AND", [1, 0, 0, 0]), ("INTEGER_OR", [1, 1, 1, 0])],
+    )
+    def test_works_each_pair_of_truths_out(self, kind, expected):
+        result = tensor_operations.integer(
+            [indices(1, 1, 0, 0), indices(1, 0, 1, 0)],
+            (4, getattr(tensor_operations, kind), 0, 0),
+        )
+
+        assert as_integers(result) == expected
+
+    def test_with_one_number_works_every_one_out_with_it(self):
+        result = tensor_operations.integer(
+            [indices(5, 8, 11), indices(8)],
+            (3, tensor_operations.INTEGER_BELOW, 0, 0),
+        )
+
+        assert as_integers(result) == [1, 0, 0]
+
+    def test_of_a_kind_there_is_not_fails(self):
+        result = tensor_operations.integer(
+            [indices(1), indices(1)], (1, 0xBAD, 0, 0)
+        )
+
+        assert result is None
+
+    def test_of_lengths_its_count_is_not_fails(self):
+        result = tensor_operations.integer(
+            [indices(1, 2), indices(1, 2)],
+            (3, tensor_operations.INTEGER_ADD, 0, 0),
+        )
+
+        assert result is None
+
+
+class TestSelect:
+    def test_takes_the_second_where_the_first_is_true_and_else_the_third(
+        self,
+    ):
+        result = tensor_operations.select(
+            [indices(1, 0, 0, 1), floats(1, 2, 3, 4), floats(5, 6, 7, 8)],
+            (2, 2, 0, 0),
+        )
+
+        assert as_floats(result) == [1, 6, 7, 4]
+
+    def test_with_a_truth_for_each_row_takes_whole_rows(self):
+        result = tensor_operations.select(
+            [indices(0, 1), floats(0), two_by_three()], (2, 3, 0, 0)
+        )
+
+        assert as_floats(result) == [1, 2, 3, 0, 0, 0]
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.select(
+            [indices(1, 0, 1), floats(0), two_by_three()], (2, 3, 0, 0)
+        )
+
+        assert result is None
+
+
 def two_by_three():
     """The 2 by 3 matrix [[1, 2, 3], [4, 5, 6]], as the card keeps it."""
     return floats(1, 2, 3, 4, 5, 6)
@@ -214,3 +295,8 @@ def indices(*values):
 def as_floats(result):
     """A result, as a list of Python floats."""
     return np.frombuffer(bytes(memoryview(result)), dtype="<f4").tolist()
+
+
+def as_integers(result):
+    """A result, as a list of Python ints."""
+    return np.frombuffer(bytes(memoryview(result)), dtype="<i4").tolist()
