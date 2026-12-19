@@ -19,6 +19,11 @@ tools/build_guest.py, and QEMU 10.1 or later is its client.
     # qemu-system-x86_64 ... *qemu_arguments(sockets, memory_mib=512)
     pump(board.platform, far_ends=board.hosts, until=...)
 
+With `scale_up=True`, the cards' scale-up ports are joined by 🎭 the
+switch, as on the blade (docs/blade.md), and the switch's management
+function is served at a socket of its own too: a client finds four cards
+and the switch, and its fabric manager brings the fabric up through it.
+
 💡 It is a board of its own rather than an option of `accelerator`'s:
 that board's host is a script in the simulation, with a root complex and
 root ports, and this one's host is outside it, with none of those. The
@@ -46,19 +51,37 @@ from socpuppet.boards.accelerator_card import (
     card_group,
 )
 from socpuppet.boards.boot import Boot
+from socpuppet.boards.scale_up import (
+    SWITCH_CLASS,
+    SWITCH_DEVICE_ID,
+    connect_the_ports,
+)
 from socpuppet.components import (
     AcceleratorFrontend,
+    ScaleUpSwitch,
     Script,
     TensorOperation,
     VfioUserHost,
 )
-from socpuppet.placed import PlacedVfioUserHost
+from socpuppet.placed import Placed, PlacedVfioUserHost
 from socpuppet.platform import Platform
+from socpuppet.regs import scale_up_switch
 from socpuppet.tensor_operations import OPERATIONS
 
 #: How many cards a guest can be given: as many as a PCI bus of QEMU's has
 #: slots for, less the few its machine takes.
 MOST_CARDS = 16
+
+
+class GuestSwitch(NamedTuple):
+    """🎭 The scale-up switch, and the host that serves it to a QEMU guest.
+
+    The host serves the switch's management function, which is how the
+    fabric manager reaches the switch.
+    """
+
+    switch: Placed
+    host: PlacedVfioUserHost
 
 
 class GuestAcceleratorBoard(NamedTuple):
@@ -69,8 +92,18 @@ class GuestAcceleratorBoard(NamedTuple):
     card: AcceleratorCard
     #: Every card, in the order of their groups.
     cards: tuple[AcceleratorCard, ...]
-    #: Each card's host, in the same order: the far ends to pump.
+    #: Each card's host, in the same order.
     hosts: tuple[PlacedVfioUserHost, ...]
+    #: The switch the cards' scale-up ports are joined by, if the board
+    #: has the link.
+    switch: GuestSwitch | None = None
+
+    @property
+    def far_ends(self) -> tuple[PlacedVfioUserHost, ...]:
+        """Every host, the cards' and then the switch's: what to pump."""
+        if self.switch is None:
+            return self.hosts
+        return (*self.hosts, self.switch.host)
 
 
 def guest_accelerator(
@@ -80,6 +113,7 @@ def guest_accelerator(
     operations: Mapping[int, TensorOperation] = OPERATIONS,
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
+    scale_up: bool = False,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
 
@@ -89,6 +123,11 @@ def guest_accelerator(
     `firmware` is a script for each card that stands in for it
     (`scripted_firmware`). `boot`, `memory_size` and `operations` are as
     `add_accelerator_function` has them.
+
+    With `scale_up`, card n's scale-up port is joined to port n of 🎭 a
+    switch in the group `switch`, whose management function is served by
+    a host of its own, as each card's is: the fabric manager's way to the
+    switch.
     """
     if not 1 <= cards <= MOST_CARDS:
         raise ValueError(
@@ -133,8 +172,34 @@ def guest_accelerator(
         placed.append(card)
         hosts.append(host)
     return GuestAcceleratorBoard(
-        platform, placed[0], tuple(placed), tuple(hosts)
+        platform,
+        placed[0],
+        tuple(placed),
+        tuple(hosts),
+        _switch_for(platform, placed) if scale_up else None,
     )
+
+
+def _switch_for(
+    platform: Platform, cards: Sequence[AcceleratorCard]
+) -> GuestSwitch:
+    """🎭 A switch that joins `cards`, served to the guest by a host."""
+    group = platform.group("switch")
+    switch = group.add("switch", ScaleUpSwitch(port_count=len(cards)))
+    host = group.add(
+        "host",
+        VfioUserHost(
+            vendor_id=VENDOR_ID,
+            device_id=SWITCH_DEVICE_ID,
+            class_code=SWITCH_CLASS,
+            function_size=scale_up_switch.SIZE,
+            # The switch interrupts nobody: the manager asks.
+            vectors=1,
+        ),
+    )
+    platform.connect(host.bar0, switch.host)
+    connect_the_ports(platform, switch, cards)
+    return GuestSwitch(switch, host)
 
 
 def listen(
@@ -143,13 +208,16 @@ def listen(
     """Serve each card at a socket in `directory`, and say where.
 
     The board is built. Card n's socket is `card<n>.sock`, in the order of
-    `board.cards`. ⚠️ A socket's path is at most 107 bytes, so keep
-    `directory` short.
+    `board.cards`, and the switch's, last, `switch.sock`, if the board has
+    one. ⚠️ A socket's path is at most 107 bytes, so keep `directory`
+    short.
     """
     sockets = [
         Path(directory) / f"card{n}.sock" for n in range(len(board.hosts))
     ]
-    for host, socket in zip(board.hosts, sockets, strict=True):
+    if board.switch is not None:
+        sockets.append(Path(directory) / "switch.sock")
+    for host, socket in zip(board.far_ends, sockets, strict=True):
         host.listen(socket)
     return sockets
 

@@ -84,13 +84,16 @@ def add_scale_up_switch(
         platform, ports=len(cards), group=group
     )
     connect_the_link(platform, root_complex, fabric.endpoint, device=device)
+    connect_the_ports(platform, fabric.switch, cards)
+    return fabric
+
+
+def connect_the_ports(
+    platform: Platform, switch: Placed, cards: Sequence[AcceleratorCard]
+) -> None:
+    """Join card n's scale-up port to `switch`'s port n, both ways."""
     to_switch, from_switch = ScaleUpPort.link_ports()
     for number, card in enumerate(cards):
         down, up = ScaleUpSwitch.link_ports(number)
-        platform.connect(
-            getattr(card.port, to_switch), getattr(fabric.switch, up)
-        )
-        platform.connect(
-            getattr(fabric.switch, down), getattr(card.port, from_switch)
-        )
-    return fabric
+        platform.connect(getattr(card.port, to_switch), getattr(switch, up))
+        platform.connect(getattr(switch, down), getattr(card.port, from_switch))

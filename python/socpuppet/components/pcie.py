@@ -147,7 +147,9 @@ class VfioUserHost(PcieFunctionFront):
         """The function's three kinds of port, one line per vector."""
         return (
             initiator("bar0"),
-            target("dma"),
+            # A function that does no DMA, such as a switch's management
+            # function, leaves it unconnected.
+            target("dma", required=False),
             *(wire_in(f"irq{vector}") for vector in range(self.vectors)),
         )
 

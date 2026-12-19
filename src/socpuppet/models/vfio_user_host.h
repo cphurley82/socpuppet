@@ -177,7 +177,9 @@ inline void AddVfioUserHost(Registry& registry, std::string implementation,
         auto module = std::make_unique<VfioUserHost>(name, shape, open);
         std::vector<Port> ports{
             InitiatorPort("bar0", module->bar0),
-            TargetPort("dma", module->dma),
+            // A function that does no DMA, such as a switch's management
+            // function, leaves it unconnected.
+            TargetPort("dma", module->dma, /*required=*/false),
         };
         AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
         return Instance{.module = std::move(module), .ports = std::move(ports)};
