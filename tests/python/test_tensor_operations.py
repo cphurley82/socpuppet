@@ -105,6 +105,20 @@ class TestUnary:
         assert result is None
 
 
+class TestMean:
+    def test_is_each_rows_mean(self):
+        result = tensor_operations.mean(
+            [floats(1, 2, 3, 10, 20, 30)], (2, 3, 0, 0)
+        )
+
+        assert as_floats(result) == [2, 20]
+
+    def test_of_a_shape_its_operand_is_not_fails(self):
+        result = tensor_operations.mean([floats(1, 2, 3)], (2, 3, 0, 0))
+
+        assert result is None
+
+
 def floats(*values):
     """`values` as the card keeps them: little-endian 32-bit floats."""
     return struct.pack(f"<{len(values)}f", *values)

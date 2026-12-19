@@ -89,6 +89,10 @@ UNARY_RSQRT = 2
 #: feed-forward blocks.
 UNARY_SIGMOID = 3
 
+#: `MEAN`: the mean of each row of a rows by columns matrix, a number for
+#: each row, from parameters (rows, columns).
+MEAN = 12
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -336,6 +340,24 @@ def unary(
         return function(x)  # type: ignore[no-any-return]
 
 
+def mean(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `MEAN`: each row's mean.
+
+    None, which fails the step, for anything but one operand of the shape
+    the parameters say.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    if [len(operand) for operand in operands] != [
+        rows * columns * _FLOAT_BYTES
+    ]:
+        return None
+    x = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    return x.mean(axis=1, dtype=np.float32)  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -350,6 +372,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         LINEAR: linear,
         BATCH_MATMUL: batch_matmul,
         UNARY: unary,
+        MEAN: mean,
     }
 )
 
