@@ -40,7 +40,7 @@ The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU ru
 
 ### 🧵 A host, in Python
 
-The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers, and a Linux kernel driver could be another. A program outside the simulation uses the scripted host's driver too, with `socpuppet.user_space.UserSpaceHost` carrying out its register and memory accesses on the card's function and memory its DMA reaches: through VFIO in a Linux of its own, or as a vfio-user client in this machine's Python. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
+The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers, and `AccelCardDriver` (`socpuppet.accel`) is a program's in Linux, through the card's Linux driver, a kernel module of the repo's ([card-linux-driver.md](card-linux-driver.md)). A program outside the simulation can also use the scripted host's driver, with `socpuppet.user_space.UserSpaceHost` carrying out its register and memory accesses on the card's function and memory its DMA reaches: through VFIO in a Linux of its own, or as a vfio-user client in this machine's Python. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
 
 ```python
 import numpy as np
@@ -109,6 +109,8 @@ Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the s
 A card reset by someone other than its runtime, with a write to `RESET` of its own, is not enabled any more, and the runtime sees that at its next look: `card.check(handle)` then refuses every handle from before as stale and leaves the card as it is, and `card.recover()` enables it again. Sending a request recovers it first, so that it can answer. A run the card was in the middle of is lost: the card has forgotten it and will never answer, so `card.wait(job)` raises `sp.CardWasReset`. 💡 The runtime sees that because it never waits for an interrupt longer than `LOOK_AGAIN`, 10 ms of simulated time: a reset card says nothing, and nor do the cards waiting for its part of a collective.
 
 ⚠️ Zephyr loaded the quick way, `platform.load_elf` into the card's RAM, sets its variables once, when it is loaded, and a reset starts it with what it had. A card whose host resets it boots from its ROM, `accelerator(boot=from_rom)`, with the firmware in its flash, as silicon does: the boot ROM copies the image again each time the card starts. `tests/python/test_accelerator_contract.py` shows how.
+
+🐧 Through the card's Linux driver it is the same: the runtime's `card.abort(job)` and `card.reset()` are its `ABORT` and `RESET` ioctls, and a program that closes the card with runs in flight has them aborted for it ([card-linux-driver.md](card-linux-driver.md#the-user-api)).
 
 ### How big a program can be
 
@@ -227,7 +229,6 @@ Every request carries an `ID`, which its response echoes, and every response a `
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
 - **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
 - **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
-- **A Linux driver.** 🚧 Linux finds the cards on the host board and leaves them alone; a driver comes later.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when there is no IOMMU. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, and its steps are the tensor engine's own.
 - **Data types.** The standard operations know 32-bit floats only.
@@ -238,4 +239,4 @@ Every request carries an `ID`, which its response echoes, and every response a `
 - `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
 - `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
 - `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl` and `accelerator_program.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
-- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, and `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board. `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
+- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board, and `tests/python/test_linux_card_driver.py` has its driver bind them ([card-linux-driver.md](card-linux-driver.md)). `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.

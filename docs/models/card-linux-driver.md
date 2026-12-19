@@ -1,0 +1,117 @@
+# The accelerator card's Linux driver
+
+`drivers/accel/socpuppet/` · the 🧵 runtime over it is `socpuppet.accel`
+
+This page is about the kernel module that lets Linux drive the [accelerator card](accelerator-card.md): what it does, the user API a program reaches it by, and how the runtime's `sp.Card` runs over it unchanged.
+
+## What it stands for
+
+🐧 A Linux driver is the part of the kernel that owns a device: it takes the card when Linux finds it on the PCI bus, sets up the card's queues (the rings) in memory the card's DMA reaches, takes its interrupt, and gives programs a device file to reach it by. 🎓 Linux's compute accelerator subsystem (`CONFIG_DRM_ACCEL`, part of DRM, the graphics drivers' framework) is where drivers of AI accelerators live: Qualcomm's Cloud AI 100 is driven by `qaic`, Intel's NPU by `ivpu`, AMD's by `amdxdna`. Each card becomes `/dev/accel/accelN`, and a program opens it, makes buffers with the driver, and hands the card work through ioctls (a call on a device file that carries a command and a struct).
+
+`socpuppet_accel` is such a driver for the puppet's card, in the subsystem's shape, written from the subsystem's documentation and the card's register map; `qaic` was read for its shape only. It is the same kind of program a real card's vendor ships, and it is built and loaded the way theirs are, but it claims nothing of any vendor's: no code of theirs is in it, and it speaks only the puppet's card's interface.
+
+```text
+  a program in user space          the kernel                    the card
+  ───────────────────────          ──────────                    ────────
+  sp.Card                          socpuppet_accel
+   └ AccelCardDriver ──ioctl──▶     ├ request ring  ──DMA──▶  frontend + firmware
+       (socpuppet.accel)            ├ response ring ◀─DMA───
+       mmap'd buffers ◀────────     ├ BOs (its DMA memory)
+                                    └ MSI-X vector 0 ◀──────  "a response is waiting"
+```
+
+## Getting it
+
+The QEMU guest builds it: `uv run tools/build_guest.py` (setup step 8) builds the module against the guest's kernel, with every warning an error, and puts it in the guest's initramfs at `/lib/modules/<release>/extra/socpuppet_accel.ko`. The guest's init loads it, and it binds each card:
+
+```text
+guest: bound 0000:00:01.0 to socpuppet_accel as accel0
+```
+
+On any other Linux, it builds as any module built apart from the kernel does, against that kernel's build tree, into a folder of its own so the source stays clean:
+
+```sh
+mkdir -p build/socpuppet_accel
+make -C /lib/modules/$(uname -r)/build M=$PWD/drivers/accel/socpuppet MO=$PWD/build/socpuppet_accel
+sudo insmod build/socpuppet_accel/socpuppet_accel.ko
+```
+
+That kernel needs `CONFIG_DRM_ACCEL=y`. For the simulated RISC-V host, `uv run tools/build_host_driver.py` builds the module, and the DRM module beside it with the accelerator subsystem on, against the firmware's Linux, as the next section says.
+
+## What it does
+
+### 🧵 The runtime over it
+
+`socpuppet.accel.open_card("/dev/accel/accel0")` opens a card through the driver and enables it, and gives back the runtime's `sp.Card`, the same class a script in the simulation and a program through VFIO drive a card with:
+
+```python
+from socpuppet.accel import open_card
+from socpuppet.user_space import UserSpaceHost
+
+host = UserSpaceHost()                       # no DMA memory of its own: the driver has it
+card = open_card("/dev/accel/accel0")
+handle = host.carry_out(card.load(program.image()))
+output = host.carry_out(card.run(handle, spam, program.output_length))
+host.carry_out(card.close())
+```
+
+The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `sp.run_together` and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, and `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it.
+
+### 💡 Where the messages are laid out
+
+The card's requests and responses (`regs/accelerator_request.rdl`, `regs/accelerator_response.rdl`) are laid out by the runtime, in Python, from the modules generated from those maps, as they are for every other host. The driver does not lay a request out: it takes the 64 bytes the program sends, checks them, and puts them in the ring. This follows `qaic`, whose programs send the card's own messages through the driver, and it keeps one runtime: a second copy of the layout, in C, would have to be kept in step with the first (vision rule: borrow before building, and say a thing once). The driver reads the generated C headers of the same maps (`python/socpuppet/zephyr_module/include/socpuppet/regs/`) for the few fields it checks, and restates no offset.
+
+What it checks, since a program is not trusted with the card's DMA:
+
+- the opcode is one it knows (`IDENTIFY`, `LOAD`, `UNLOAD`, `EXECUTE`, `ASSIGN_ID`);
+- each buffer the request names (`FROM_HOST`, `TO_HOST`) lies inside a BO of the program's own, which the driver names to the card by its DMA address in the program's address's place, and keeps until the card has answered;
+- the request's ID is not one the card has yet to answer.
+
+### The user API
+
+`drivers/accel/socpuppet/uapi/drm/socpuppet_accel.h` has the structs. Each ioctl is on the card's `/dev/accel/accelN`, and DRM's own `DRM_IOCTL_GEM_CLOSE` frees a BO.
+
+| Ioctl | Takes, gives | Does |
+|---|---|---|
+| `DRM_IOCTL_SOCPUPPET_CREATE_BO` | `size` in; `handle`, `address` out | Makes a buffer object (BO) of DMA memory, which the program maps with `mmap` at `address`; a request names a buffer by that address. |
+| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Turns the card off, sets its rings up and turns it on: returns once the firmware says it is ready, or `ETIMEDOUT`. Every request not yet answered is forgotten. |
+| `DRM_IOCTL_SOCPUPPET_STATE` | `flags` out | Whether the card is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): a card reset behind the program's back is not. |
+| `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight. |
+| `DRM_IOCTL_SOCPUPPET_RECEIVE` | `response`, `length`, `timeout_ms` in | Takes the next response, sleeping on the card's interrupt for up to `timeout_ms`: `EAGAIN` if none waits and `timeout_ms` is 0, `ETIMEDOUT` if none came. |
+| `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the run of request `id` and every run before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
+| `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started: the card forgets its programs, and the runtime's old handles are stale. |
+
+`poll` on the device says `POLLIN` once a response waits, so a program waits for any of several cards with one `select`. One program has a card at a time: a second `open` gets `EBUSY`, since the card has one pair of rings. A program that closes the card with runs in flight has them aborted, and the card turned off, before the next can open it.
+
+### 🎭 The switch is left to user space
+
+The scale-up switch's management function (device 0x5CA1) has no driver in the kernel. It has registers and nothing else: no DMA and no interrupt, so there is nothing for a kernel to own, and the program that drives it, the fabric manager, is in user space anyway. 🎓 NVIDIA's Fabric Manager is a daemon in user space that reaches NVSwitch through a management interface, and UALink's switch agents are the same. So a program reaches the function's BAR0 through sysfs, Linux's own `/sys/bus/pci/devices/<address>/resource0`, with `socpuppet.sysfs.SysfsFunction`, and `UserSpaceHost.open_switch` gives the fabric manager its switch driver over it.
+
+```python
+from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
+from socpuppet.sysfs import SysfsFunction, functions
+
+(address,) = functions(device=SWITCH_DEVICE_ID)
+with SysfsFunction(address) as switch:
+    manager = sp.FabricManager(host.open_switch(switch), cards)
+    host.carry_out(manager.bring_up([0x10, 0x11, 0x12, 0x13]))
+```
+
+### On the simulated RISC-V host
+
+The firmware's Linux for the host board leaves the accelerator subsystem out, and builds DRM as a module. `uv run tools/build_host_driver.py` builds that module again with the subsystem in, and this driver beside it, against the firmware's own build of Linux and with its LLVM, so both load into the released kernel unchanged. With them on a 9p share, Linux on the host loads them and binds each card beneath its root port, and a program of Python's runs a job on one (`tests/python/test_linux_card_driver.py`). ⚠️ Every instruction is interpreted, so that test is in the long tier: about a minute and a quarter to Linux's prompt and three and a half more for Python to start and run the job, on this machine's wall clock, with the host given 192 MiB of RAM for Python.
+
+## What it leaves out
+
+- **Big programs, past 4 MiB, without CMA.** A BO is one stretch of memory the card reaches in one DMA, since a request names one buffer and the card has no scatter list. Without an IOMMU, that is memory physically in one piece, which the page allocator hands out at most 4 MiB of. The guest's kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA. ⚠️ On the simulated RISC-V host the kernel is the firmware's own, which has no CMA, and only DRM's module is built again, so a BO there is 4 MiB at most. 🚧 With an IOMMU, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's; that, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
+- **Channels.** One program at a time, as the card has one pair of rings.
+- **A link change, reaching user space.** The switch's mark that a link changed is read by the fabric manager when it looks; no interrupt or event tells a program.
+- **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
+- **Power management, debugfs, and a firmware loader.** The card's firmware is the board's, not the driver's.
+
+## Under the hood
+
+- `drivers/accel/socpuppet/socpuppet_accel.c` is the module, `uapi/drm/socpuppet_accel.h` its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
+- `python/socpuppet/accel.py` is the runtime's driver over it, and `python/socpuppet/sysfs.py` the switch's function.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.

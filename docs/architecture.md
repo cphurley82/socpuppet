@@ -309,6 +309,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [PCIe endpoint](models/pcie-endpoint.md)
 - [PCIe host (this machine's, through pciem)](models/pciem-host.md), 🐧 this machine's own Linux as a drive's host, in a build with pciem, a Linux kernel module that lets a program be a PCIe device
 - [PCIe host (a QEMU guest, through vfio-user)](models/vfio-user-host.md), 🐧 a QEMU guest of this machine's own as the accelerator cards' host, in a build with libvfio-user, a library that lets a program be a PCI device for a virtual machine
+- [The accelerator card's Linux driver](models/card-linux-driver.md), 🐧 a kernel module that binds each card as a compute accelerator, `/dev/accel/accelN`, in the QEMU guest and on the simulated RISC-V host, with the runtime over it
 - [PCIe root complex](models/pcie-root-complex.md)
 - [PCIe root port](models/pcie-root-port.md)
 - [Process bridge](models/process-bridge.md), a connection whose two ends are in two processes, each with a kernel of its own

@@ -92,10 +92,10 @@ The firmware in `firmware/` and the drivers in socpuppet's Zephyr module (`pytho
 
 ## C, for Linux
 
-🐧 The card's Linux driver, in `drivers/accel/socpuppet/`, is a Linux kernel module, and it follows the kernel's own coding style, for the reason the Zephyr code follows Zephyr's: it is read beside the kernel's drivers, and written by looking at them.
+🐧 The card's Linux driver ([models/card-linux-driver.md](models/card-linux-driver.md)), in `drivers/accel/socpuppet/`, is a Linux kernel module, and it follows the kernel's own coding style, for the reason the Zephyr code follows Zephyr's: it is read beside the kernel's drivers, and written by looking at them.
 
 - **The kernel's `scripts/checkpatch.pl --strict`** checks it, from the tree of the kernel it is built for. clang-format only approximates the kernel's style, so a `.clang-format` in the directory turns it off, and a `CPPLINT.cfg` turns cpplint off.
-- **The kernel's build** compiles it with `W=1`, the kernel's extra warnings, and `-Werror`: `tools/build_guest.py` builds it for the guest's kernel.
+- **The kernel's build** compiles it with `W=1`, the kernel's extra warnings, and `-Werror`: `tools/build_guest.py` builds it for the guest's kernel, and `tools/build_host_driver.py` for the RISC-V host's.
 - Its user API is a header in the kernel's `uapi` shape, `uapi/drm/socpuppet_accel.h`.
 - Its files carry `GPL-2.0-only OR MIT`, where the rest of the repository is MIT alone: a module the kernel loads must be under a licence compatible with the GPL, and the MIT half keeps it the repository's.
 

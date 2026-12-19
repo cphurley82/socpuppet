@@ -268,7 +268,9 @@ uv run tools/build_guest.py           # the guest QEMU boots, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
 
-🚧 The guest is Linux, at the firmware's pin, with Alpine's busybox and Python 3.14 (and the two libraries Python needs, musl and libffi), built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. It is a kernel of 15 MB and a root of 27 MB, and the first build takes a minute or two on a 24-core machine, after downloads of about 160 MB; a second fetches nothing and takes seconds. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
+🚧 The guest is Linux, at the firmware's pin, with Alpine's busybox and Python 3.14 (and the two libraries Python needs, musl and libffi), and the card's Linux driver ([models/card-linux-driver.md](models/card-linux-driver.md)), built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. It is a kernel of 15 MB and a root of 27 MB, and the first build takes a minute or two on a 24-core machine, after downloads of about 160 MB; a second fetches nothing and takes seconds. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
+
+💡 For the card's driver on the simulated RISC-V host as well, with the firmware built from source (step 4), `uv run tools/build_host_driver.py --firmware build/firmware` builds it against the firmware's Linux, with Alpine's Python for riscv64, into `build/host-driver` (seconds, after a download of about 10 MB).
 
 ✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
 
