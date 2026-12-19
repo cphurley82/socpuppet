@@ -30,13 +30,8 @@ from socpuppet.ops import finish
 from socpuppet.regs import accelerator_response, accelerator_rings
 from socpuppet.tensor_operations import MATMUL
 from socpuppet.vfio import VfioCardDriver
-from vfio_user_client import (
-    BAR0,
-    MSIX,
-    VfioUserClient,
-    as_the_guest,
-    memory_to_share,
-)
+from socpuppet.vfio_user import BAR0, MSIX, VfioUserClient
+from vfio_user_guest import as_the_guest, memory_to_share
 
 #: Where the fakes' memory is, as the card would reach it.
 PHYSICAL = 0x1234_0000

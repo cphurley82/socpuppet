@@ -4,8 +4,8 @@ libvfio-user (https://github.com/nutanix/libvfio-user) serves a PCI
 function to a QEMU guest over a UNIX socket, by the vfio-user protocol:
 `sp.VfioUserHost` uses it to put a function of the platform's on the
 guest's bus, and these tests hold it to what VfioUserHost relies on. The
-guest is 🎭 a client of the tests' own in QEMU's place
-(vfio_user_client.py), in a thread of its own while the platform is pumped,
+guest is 🎭 socpuppet's own client in QEMU's place (socpuppet.vfio_user),
+in a thread of its own while the platform is pumped (vfio_user_guest.py),
 and the function is a memory as its registers and a script as what it does:
 the guest writes a command to its doorbell, and the script carries it out,
 with the function's DMA or its interrupt, and clears the doorbell when it is
@@ -27,16 +27,15 @@ import socpuppet as sp
 from socpuppet import _core
 from socpuppet.placed import PlacedVfioUserHost
 from socpuppet.pump import pump
-from vfio_user_client import (
+from socpuppet.vfio_user import (
     BAR0,
     BAR2,
     MSIX,
     REGION_READABLE,
     REGION_WRITABLE,
     VfioUserClient,
-    as_the_guest,
-    memory_to_share,
 )
+from vfio_user_guest import as_the_guest, memory_to_share
 
 pytestmark = [
     pytest.mark.platform,

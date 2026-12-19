@@ -1,16 +1,18 @@
-"""🎭 A vfio-user client, in QEMU's place, for the tests of sp.VfioUserHost.
+"""🐧 A client of vfio-user: a PCI function served by another process.
 
-QEMU's `vfio-user-pci` device is the client a real run has: it connects to
-the host's socket, asks what the function is, and passes the guest's
-accesses on. This plays as much of that part as the tests need, so that
-they run without QEMU, and with nothing hidden between the test and the
-protocol. It speaks the messages a client sends that a function's host
-answers: VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO,
-DEVICE_SET_IRQS (eventfds for MSI-X), DMA_MAP (memory shared by a
-descriptor), REGION_READ and REGION_WRITE. It sends one message at a time
-and waits for the reply.
+🎓 vfio-user is a protocol over a UNIX socket by which a process serves a
+PCI function, and another, its client, uses it: QEMU's `vfio-user-pci`
+device is the client a guest has, and `sp.VfioUserHost` serves the
+simulation's functions (docs/models/vfio-user-host.md). This process can
+be a client as QEMU is, and then a program here reaches a simulated card's
+registers, its DMA and its interrupts through the same socket a guest's
+would, with no guest to boot.
 
-🎓 The messages are those of QEMU's vfio-user protocol
+`VfioUserClient` speaks the messages a client sends that a function's
+host answers, one at a time, waiting for each reply: VERSION,
+DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, DEVICE_SET_IRQS (eventfds for
+MSI-X), DMA_MAP (memory shared by a descriptor), REGION_READ and
+REGION_WRITE. 🎓 The messages are those of QEMU's vfio-user protocol
 (docs/devel/vfio-user.rst in QEMU's tree), each a 16-byte header and a body
 whose layout is Linux's VFIO ioctl's for the same thing.
 """
@@ -24,15 +26,9 @@ import json
 import os
 import socket
 import struct
-import threading
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from types import TracebackType
-
-import pytest
-
-from socpuppet.platform import Platform
-from socpuppet.pump import PumpedFarEnd, pump
+from typing import Self
 
 #: The commands, as the protocol numbers them.
 VERSION = 1
@@ -108,10 +104,10 @@ class VfioUserClient:
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._socket.connect(os.fspath(path))
         self._next_id = 0
-        major, minor, _ = self._version()
+        major, minor = self._version()
         self.version = (major, minor)
 
-    def __enter__(self) -> VfioUserClient:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(
@@ -199,12 +195,11 @@ class VfioUserClient:
             fds=eventfds,
         )
 
-    def _version(self) -> tuple[int, int, dict[str, object]]:
+    def _version(self) -> tuple[int, int]:
         offered = json.dumps(CAPABILITIES).encode() + b"\0"
         reply = self._call(VERSION, struct.pack("<HH", 0, 1) + offered)
         major, minor = struct.unpack_from("<HH", reply)
-        said = reply[4:].rstrip(b"\0")
-        return major, minor, json.loads(said) if said else {}
+        return major, minor
 
     def _call(
         self, command: int, body: bytes, fds: Sequence[int] = ()
@@ -243,47 +238,3 @@ class VfioUserClient:
                 raise VfioUserError(errno.ECONNRESET, "the host hung up")
             received += more
         return received
-
-
-def as_the_guest[Result](
-    platform: Platform,
-    far_ends: Sequence[PumpedFarEnd],
-    guest: Callable[[], Result],
-    *,
-    patience: float,
-) -> Result:
-    """Run `guest` in a thread, as the guest, while `platform` is pumped.
-
-    Returns what it returns, or raises what it raised. A guest that has
-    not finished after `patience` seconds on the wall fails the test.
-    """
-    outcome: dict[str, object] = {}
-
-    def run() -> None:
-        try:
-            outcome["result"] = guest()
-        except BaseException as error:  # noqa: BLE001: raised again below
-            outcome["error"] = error
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    started = time.monotonic()
-    pump(
-        platform,
-        far_ends=far_ends,
-        until=lambda: (
-            not thread.is_alive() or time.monotonic() - started > patience
-        ),
-    )
-    if thread.is_alive():
-        pytest.fail(f"The guest was still waiting after {patience} s.")
-    if "error" in outcome:
-        raise outcome["error"]  # type: ignore[misc]
-    return outcome["result"]  # type: ignore[return-value]
-
-
-def memory_to_share(size: int) -> int:
-    """A descriptor of `size` bytes of memory, to share as a guest's."""
-    memory = os.memfd_create("guest", 0)
-    os.ftruncate(memory, size)
-    return memory

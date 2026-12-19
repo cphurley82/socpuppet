@@ -1,9 +1,9 @@
 """🐧 The accelerator cards with a QEMU guest as their host, without QEMU.
 
 socpuppet.boards.guest_accelerator puts a VfioUserHost in front of each
-card. These tests hold the board to what a guest will find there, with a
-client of the tests' own in QEMU's place (vfio_user_client.py); the guest
-itself is tests/python/test_qemu_guest.py's.
+card. These tests hold the board to what a guest will find there, with
+socpuppet's own vfio-user client in QEMU's place (socpuppet.vfio_user);
+the guest itself is tests/python/test_qemu_guest.py's.
 """
 
 import json
@@ -24,7 +24,8 @@ from socpuppet.boards.guest_accelerator import (
     listen,
     qemu_arguments,
 )
-from vfio_user_client import VfioUserClient, as_the_guest
+from socpuppet.vfio_user import VfioUserClient
+from vfio_user_guest import as_the_guest
 
 #: How long, on the wall, a client is waited for: far longer than the
 #: second it takes, so that one that never finishes fails rather than
