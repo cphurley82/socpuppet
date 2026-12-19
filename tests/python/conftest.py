@@ -148,3 +148,25 @@ def _skip_for_the_cpu(items):
             item.add_marker(
                 pytest.mark.skip(reason=f"not on QBox: {only_on.args[0]}")
             )
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Print what the tests reported, after their results.
+
+    A test reports a measurement, a wall time say, that a reader compares
+    and no test asserts on, with `record_property("report", text)`. They
+    come back from pytest-xdist's workers with each test's result.
+    """
+    reported = [
+        (report.nodeid, value)
+        for outcome in ("passed", "failed")
+        for report in terminalreporter.stats.get(outcome, [])
+        if report.when == "call"
+        for name, value in report.user_properties
+        if name == "report"
+    ]
+    if not reported:
+        return
+    terminalreporter.section("🧦 what the tests reported")
+    for _, text in sorted(reported):
+        terminalreporter.write_line(text)
