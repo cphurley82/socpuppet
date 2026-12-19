@@ -93,6 +93,18 @@ lint = [
     "rumdl==0.3.3",
     "shellcheck-py>=0.11.0.1",
 ]
+# 🧵 What socpuppet.torch_backend needs: PyTorch, on the CPU, and what
+# loads a language model from Hugging Face's Hub (transformers, its
+# tokenizers, safetensors and the Hub's client). Never a default group and
+# never the wheel's: hundreds of megabytes that only the backend uses.
+# `uv sync --group pytorch` brings it, and its tests skip without it.
+pytorch = [
+    "huggingface-hub==2.8.0",
+    "safetensors==0.8.0",
+    "tokenizers==0.23.3",
+    "torch==2.14.0",
+    "transformers==5.25.1",
+]
 
 [tool.uv]
 # The dev loop builds with CMake directly (see CMakePresets.json), so
@@ -101,6 +113,16 @@ package = false
 # Both are installed by `uv sync` and `uv run`, so a developer has the
 # linters without asking.
 default-groups = ["dev", "lint"]
+
+# ⚠️ PyPI's torch for Linux brings CUDA's libraries, gigabytes of them, which
+# a simulated card has no use for: PyTorch's own index has its CPU wheels.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
 
 [tool.scikit-build]
 # This is the packaging path (`uv build`, `pip install .`). It builds the

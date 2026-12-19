@@ -274,7 +274,19 @@ uv run python tools/doctor.py vfio-user
 
 ⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox and pciem: build `vfio-user` again after building `dev`, before the tests that need it.
 
-## 9. Before your first push
+## 9. PyTorch (optional)
+
+🧵 PyTorch lets a model of its own run on the puppet's accelerator cards: `socpuppet.torch_backend` is a backend for `torch.compile` that turns the model into programs for the cards. It comes with what loads a language model from Hugging Face's Hub (transformers, tokenizers, safetensors and the Hub's client), as a dependency group of the project's own, never installed unless asked for and never a requirement of the wheel:
+
+```sh
+uv sync --group pytorch       # PyTorch's CPU wheels, about 1 GB installed
+```
+
+PyTorch comes from its own index of CPU wheels, `download.pytorch.org/whl/cpu`, since PyPI's for Linux brings CUDA's libraries, gigabytes of them, which a simulated card has no use for. Every package of the group is pinned. PyTorch is BSD-3-Clause, and transformers and the rest Apache-2.0.
+
+✅ The tests of the backend run once it is there, and without it each is skipped, saying so. ⚠️ A plain `uv sync` takes the group away again; `uv run` leaves it.
+
+## 10. Before your first push
 
 CI runs two checks that `ctest` does not, on Linux on every push and on a Mac every night. Run them once now to be sure the toolchain is complete:
 

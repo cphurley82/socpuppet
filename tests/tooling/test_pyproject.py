@@ -69,6 +69,57 @@ def test_uv_sync_installs_the_linters_with_the_rest_of_the_tools():
     assert {"dev", "lint"} <= set(PYPROJECT["tool"]["uv"]["default-groups"])
 
 
+def test_pytorch_is_a_group_of_its_own_and_never_installed_unasked():
+    # 💡 PyTorch is hundreds of megabytes: the torch backend's tests skip
+    # without it, and `uv sync --group pytorch` brings it.
+    assert "pytorch" in PYPROJECT["dependency-groups"]
+    assert "pytorch" not in PYPROJECT["tool"]["uv"]["default-groups"]
+
+
+def test_nothing_the_pytorch_group_brings_is_a_requirement_of_the_wheel():
+    wheel = [
+        *PYPROJECT["project"]["dependencies"],
+        *(
+            requirement
+            for extra in PYPROJECT["project"]["optional-dependencies"].values()
+            for requirement in extra
+        ),
+    ]
+    brought = {
+        REQUIREMENT_NAME.match(each).group()
+        for each in PYPROJECT["dependency-groups"]["pytorch"]
+    }
+
+    assert not brought & {
+        REQUIREMENT_NAME.match(each).group() for each in wheel
+    }
+
+
+def test_every_package_of_the_pytorch_group_is_pinned():
+    unpinned = [
+        each
+        for each in PYPROJECT["dependency-groups"]["pytorch"]
+        if "==" not in each
+    ]
+
+    assert unpinned == []
+
+
+def test_pytorch_comes_from_its_own_index_of_cpu_wheels():
+    # ⚠️ PyPI's torch for Linux brings CUDA's libraries, gigabytes of them,
+    # which a simulated card has no use for.
+    indexes = {
+        index["name"]: index for index in PYPROJECT["tool"]["uv"]["index"]
+    }
+    (source,) = PYPROJECT["tool"]["uv"]["sources"]["torch"]
+
+    assert (
+        indexes[source["index"]]["url"]
+        == "https://download.pytorch.org/whl/cpu"
+    )
+    assert indexes[source["index"]]["explicit"]
+
+
 def built_pythons():
     """The minor versions of Python 3 that cibuildwheel builds wheels for."""
     found = set()
