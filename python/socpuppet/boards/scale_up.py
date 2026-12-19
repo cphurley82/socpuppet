@@ -39,6 +39,33 @@ class ScaleUpFabric(NamedTuple):
     endpoint: Placed
 
 
+def add_scale_up_switch_behind_an_endpoint(
+    platform: Platform, *, ports: int, group: Group
+) -> ScaleUpFabric:
+    """🎭 A switch of `ports` ports, and its management function, on no link.
+
+    🧵 It is the switch as a SoC of a board of its own (`sp.Board`): a
+    board's links join its endpoint to a host's root complex
+    (`socpuppet.boards.drive`'s `endpoint_ports` and `pcie_link`), and each
+    of its ports to a card's (`ScaleUpSwitch.link_ports`), in one kernel or
+    across a process bridge.
+    """
+    switch = group.add("switch", ScaleUpSwitch(port_count=ports))
+    endpoint = group.add(
+        "endpoint",
+        PcieEndpoint(
+            vendor_id=VENDOR_ID,
+            device_id=SWITCH_DEVICE_ID,
+            class_code=SWITCH_CLASS,
+            function_size=scale_up_switch.SIZE,
+            # The switch interrupts nobody: the manager asks.
+            vectors=1,
+        ),
+    )
+    platform.connect(endpoint.bar0, switch.host)
+    return ScaleUpFabric(switch=switch, endpoint=endpoint)
+
+
 def add_scale_up_switch(
     platform: Platform,
     root_complex: Placed,
@@ -53,23 +80,17 @@ def add_scale_up_switch(
     function is device `device` on the root complex's bus, on that device's
     link, beside the cards'.
     """
-    switch = group.add("switch", ScaleUpSwitch(port_count=len(cards)))
-    endpoint = group.add(
-        "endpoint",
-        PcieEndpoint(
-            vendor_id=VENDOR_ID,
-            device_id=SWITCH_DEVICE_ID,
-            class_code=SWITCH_CLASS,
-            function_size=scale_up_switch.SIZE,
-            # The switch interrupts nobody: the manager asks.
-            vectors=1,
-        ),
+    fabric = add_scale_up_switch_behind_an_endpoint(
+        platform, ports=len(cards), group=group
     )
-    platform.connect(endpoint.bar0, switch.host)
-    connect_the_link(platform, root_complex, endpoint, device=device)
+    connect_the_link(platform, root_complex, fabric.endpoint, device=device)
     to_switch, from_switch = ScaleUpPort.link_ports()
     for number, card in enumerate(cards):
         down, up = ScaleUpSwitch.link_ports(number)
-        platform.connect(getattr(card.port, to_switch), getattr(switch, up))
-        platform.connect(getattr(switch, down), getattr(card.port, from_switch))
-    return ScaleUpFabric(switch=switch, endpoint=endpoint)
+        platform.connect(
+            getattr(card.port, to_switch), getattr(fabric.switch, up)
+        )
+        platform.connect(
+            getattr(fabric.switch, down), getattr(card.port, from_switch)
+        )
+    return fabric
