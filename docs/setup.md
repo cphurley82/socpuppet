@@ -23,7 +23,7 @@ This page takes a fresh machine to one that builds socpuppet, passes every test,
                        over it
   tools/build_vfio_user.py ▶ libvfio-user, if you want a QEMU       (build/vfio-user)
                        guest as the cards' host
-  tools/build_guest.py ▶ that guest: Linux and busybox              (build/guest)
+  tools/build_guest.py ▶ that guest: Linux, busybox and Python      (build/guest)
   Docker Desktop  ──▶  the devcontainer's image: the firmware      (Docker's own disk)
                        on an Intel Mac, and QBox for Linux, if wanted
 ```
@@ -268,7 +268,7 @@ uv run tools/build_guest.py           # the guest QEMU boots, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
 
-🚧 The guest is Linux, at the firmware's pin, and Alpine's busybox, built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
+🚧 The guest is Linux, at the firmware's pin, with Alpine's busybox and Python 3.14 (and the two libraries Python needs, musl and libffi), built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. It is a kernel of 15 MB and a root of 27 MB, and the first build takes a minute or two on a 24-core machine, after downloads of about 160 MB; a second fetches nothing and takes seconds. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
 
 ✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
 

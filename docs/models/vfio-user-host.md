@@ -22,7 +22,7 @@ libvfio-user is BSD-3-Clause, and Linux's alone. It is built from source, as a s
 uv run tools/build_vfio_user.py       # libvfio-user, at its pin, into build/vfio-user
 uv run cmake --preset vfio-user       # socpuppet with it, in build/vfio-user-dev
 uv run cmake --build --preset vfio-user
-uv run tools/build_guest.py           # the guest: Linux and busybox, into build/guest
+uv run tools/build_guest.py           # the guest: Linux, busybox and Python, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
 
@@ -42,7 +42,30 @@ sockets = listen(board, "/tmp/spam")              # card0.sock to card3.sock
 pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None)
 ```
 
-`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, and the guest writes a register of each and reads it back.
+`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, and the guest writes a register of each and reads it back. Then a program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application.
+
+## A program in the guest drives a card
+
+🧵 `socpuppet.vfio` is the card's driver for a program in a Linux of its own, which is what the guest is to its cards. It needs only the package's pure Python, never the simulator's extension:
+
+```python
+from socpuppet.accelerator_host import Card
+from socpuppet.ops import finish
+from socpuppet.vfio import HugePage, VfioCardDriver, VfioFunction
+
+with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
+    driver = VfioCardDriver(function, memory)
+    finish(driver.enable())
+    card = Card(driver)
+    handle = finish(card.load(program.image()))
+    output = finish(card.run(handle, input_bytes, output_length))
+```
+
+- **The function, through VFIO.** `VfioFunction` gives the card to Linux's `vfio-pci` driver and takes it from VFIO: BAR0's registers by VFIO's region for it, bus mastering on, and MSI-X vector 0, the card's response ring's, as an eventfd. 🎓 The guest has no IOMMU, so VFIO is in its no-IOMMU mode, which Linux offers only when booted with `vfio.enable_unsafe_noiommu_mode=1`: the card's DMA reaches physical memory unchecked. ⚠️ That is as unsafe as it sounds on a real machine; in a guest of one's own it can harm nothing but the guest.
+- **Memory that stays put.** The card is handed physical addresses, so its rings and buffers are in a `HugePage`: 2 MiB from hugetlbfs, in one piece, which Linux never moves, whose physical address `/proc/self/pagemap` tells root. This is how DPDK drives a card with no IOMMU. Linux sets the pages aside when booted with `hugepages=N`.
+- **The ring protocol, borrowed from the scripted host.** `VfioCardDriver` is a `CardDriver` that runs the scripted host's own driver, `PcieCardDriver`, carrying out each of its register accesses on the function and each memory access on the huge page, so the two cannot drift apart. Its steps need no simulated time and yield nothing, and `socpuppet.ops.finish` runs them to their end.
+
+`tools/guest/drive_the_cards.py` is such a program: for each card it loads a matrix multiply, runs it, checks the answer against one worked out by hand, and says how many times the card's interrupt came. The guest's init runs it if the guest was given it; the test adds it, with the package as it is in the checkout, as a second archive after the guest's own.
 
 - **Served from the simulation, without blocking.** `listen(socket)` makes the socket, and from then on the host's descriptor (`fileno()`) is readable when QEMU has connected or sent a message. The pump calls `service()`, and a thread of the component's own serves what came, one message at a time, until there is nothing left, and waits again. The simulation's single thread never waits on QEMU.
 - **The guest's reads and writes, as they come.** A message that reads or writes BAR0 becomes a transaction on `bar0`, made from that thread at the moment it is served, so a read returns what the function says then. QEMU waits for each answer, as the guest's CPU waits for a read on a real bus. A read the function refuses comes back as all ones and a write it refuses is dropped, as a root complex answers an access nobody claims, and each is counted (`refused_accesses`).
@@ -60,7 +83,7 @@ pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None
 - **The legacy interrupt, resets, migration and dirty-page tracking.** The function says it has no legacy interrupt pin, so a guest's driver uses MSI-X or nothing. A reset of the device by QEMU is libvfio-user's alone, and the function never hears of it.
 - **A guest's memory not shared by a descriptor.** libvfio-user could ask QEMU for each DMA by a message, and the component does not: an access the guest has not shared by a descriptor is refused.
 
-🎓 **What of the protocol is exercised.** The contract suite's client, in QEMU's place, sends VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, REGION_READ and REGION_WRITE (to the configuration space and BAR0), DMA_MAP with a descriptor, and DEVICE_SET_IRQS with eventfds for MSI-X; and it hangs up and connects again. QEMU itself, in `test_qemu_guest.py`, sends what it sends to start a device and what the guest's Linux makes of it: configuration reads and writes while Linux finds the cards, and BAR0 reads and writes. Not exercised: DMA_UNMAP, DMA_READ and DMA_WRITE (DMA by message), GET_REGION_IO_FDS, DEVICE_RESET, DEVICE_FEATURE and migration, and, with QEMU, the cards' DMA and interrupts, which wait for a driver in the guest.
+🎓 **What of the protocol is exercised.** The contract suite's client, in QEMU's place, sends VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, REGION_READ and REGION_WRITE (to the configuration space and BAR0), DMA_MAP with a descriptor, and DEVICE_SET_IRQS with eventfds for MSI-X; and it hangs up and connects again. QEMU itself, in `test_qemu_guest.py`, sends what it sends to start a device and what the guest's Linux and its program make of it: configuration reads and writes while Linux finds the cards and VFIO takes them, BAR0 reads and writes, DMA_MAP for the guest's memory, and DEVICE_SET_IRQS when the program asks for MSI-X; and the cards' DMA and interrupts reach the guest. Not exercised: DMA_UNMAP, DMA_READ and DMA_WRITE (DMA by message), GET_REGION_IO_FDS, DEVICE_RESET, DEVICE_FEATURE and migration.
 
 ## Where it comes from
 

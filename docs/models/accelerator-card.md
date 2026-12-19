@@ -40,7 +40,7 @@ The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU ru
 
 ### 🧵 A host, in Python
 
-The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers, and a Linux kernel driver could be another. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
+The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers; `socpuppet.vfio.VfioCardDriver` is a program's in a Linux of its own, which carries out that same driver's register and memory accesses through VFIO; and a Linux kernel driver could be another. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
 
 ```python
 import numpy as np
@@ -91,7 +91,7 @@ Each card's firmware is loaded through its own CPU, `for card in board.cards: bo
 
 🐧 The host board carries cards too, beside or instead of its drives: `host(cards=4, root_ports=True)`, from `socpuppet.boards.host`, has four cards with 🎭 the stand-in for their firmware on the links after the drives', and `board.cards` has them. Linux finds each on a bus of its own, places its registers in its port's window and sees its MSI-X capability. No driver of Linux's knows the card yet, so none is bound to it.
 
-🐧 Or the cards' host is a QEMU guest of this machine's own: `guest_accelerator(cards=4)`, from `socpuppet.boards.guest_accelerator`, puts an [`sp.VfioUserHost`](vfio-user-host.md) in front of each card, which serves it to the guest over a socket of its own, and the guest's Linux finds each on its PCI bus. It takes a build with libvfio-user, QEMU 10.1 or later, and the guest `tools/build_guest.py` builds ([setup.md](../setup.md#8-vfio-user-optional)). 🚧 No driver in the guest drives a card yet.
+🐧 Or the cards' host is a QEMU guest of this machine's own: `guest_accelerator(cards=4)`, from `socpuppet.boards.guest_accelerator`, puts an [`sp.VfioUserHost`](vfio-user-host.md) in front of each card, which serves it to the guest over a socket of its own, and the guest's Linux finds each on its PCI bus. It takes a build with libvfio-user, QEMU 10.1 or later, and the guest `tools/build_guest.py` builds ([setup.md](../setup.md#8-vfio-user-optional)). A program in the guest drives each card from user space with the runtime's `Card`, through VFIO (`socpuppet.vfio.VfioCardDriver`, [vfio-user-host.md](vfio-user-host.md#a-program-in-the-guest-drives-a-card)).
 
 ### How big a program can be
 
