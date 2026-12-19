@@ -61,16 +61,16 @@
  */
 #define ACCELERATOR_RESPONSE_STATUS_NO_ROUTE       9U
 /*
- * A link on the way to the card a step named is down. `DETAIL` says which
- * step.
+ * A link on the way to the card a step named is down, or this card's own
+ * scale-up link went down while a step waited. `DETAIL` says which step.
  */
 #define ACCELERATOR_RESPONSE_STATUS_LINK_DOWN      10U
 /* An `ASSIGN_ID`'s ID does not fit in ten bits. */
 #define ACCELERATOR_RESPONSE_STATUS_BAD_ID         11U
 /*
  * An `EXECUTE` was stopped before it was done: the host asked, with its
- * `ABORT` register, or the card's scale-up link went down while a step
- * waited. `DETAIL` says the step it stopped at, or 0 if none had started.
+ * `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had
+ * started.
  */
 #define ACCELERATOR_RESPONSE_STATUS_ABORTED        12U
 
