@@ -73,6 +73,10 @@ BOUND = re.compile(
 #: The program that brings the blade up: its cards through their driver
 #: and its switch through sysfs.
 BRINGS_UP_THE_BLADE = REPO / "tools" / "guest" / "bring_up_the_blade.py"
+#: The program that loads a program bigger than the kernel's pages come.
+LOADS_A_BIG_PROGRAM = REPO / "tools" / "guest" / "load_a_big_program.py"
+#: How much card memory that card has: room for the big program.
+BIG_CARD_MEMORY = 64 * 1024 * 1024
 #: The program that stops and resets a card through its driver.
 STOPS_AND_RESETS = REPO / "tools" / "guest" / "stop_and_reset_a_card.py"
 DRIVERS_JOB = re.compile(
@@ -237,6 +241,20 @@ def guest_bringing_up_the_blade_said() -> list[str]:
     )
     board.platform.build()
     return booted(board, program=BRINGS_UP_THE_BLADE)
+
+
+@pytest.fixture(scope="class")
+def guest_loading_a_big_program_said() -> list[str]:
+    """What the guest said, its program loading a big program into a card
+    through its driver.
+
+    🎭 The card's firmware is the stand-in, with room for the program.
+    """
+    board = guest_accelerator(
+        firmware=[scripted_firmware().script], memory_size=BIG_CARD_MEMORY
+    )
+    board.platform.build()
+    return booted(board, program=LOADS_A_BIG_PROGRAM)
 
 
 def booted(
@@ -486,6 +504,19 @@ class TestWhenAProgramInTheGuestBringsUpTheBladeByItsDriverAndSysfs:
 
         assert (
             f"guest: all-reduce on {CARDS} cards by their driver: right" in said
+        ), "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestLoadsABigProgramByItsDriver:
+    def test_a_program_bigger_than_the_kernels_largest_page_runs(
+        self, guest_loading_a_big_program_said
+    ):
+        said = guest_loading_a_big_program_said
+
+        assert (
+            "guest: a program of 32 MiB on accel0 by its driver: right" in said
         ), "\n".join(said)
 
 
