@@ -145,8 +145,15 @@ class ScriptedBusMaster : public sc_core::sc_module {
     return AfterAnOp();
   }
 
-  Outcome CarryOut(const WaitIrq&, Script&) {
+  Outcome CarryOut(const WaitIrq& op, Script&) {
     CatchUp();
+    if (op.timeout) {
+      if (!irq->read() && !reset->read()) {
+        wait(ToScTime(*op.timeout),
+             irq->posedge_event() | reset->posedge_event());
+      }
+      return AfterAnOp();
+    }
     while (!irq->read() && !reset->read()) {
       wait(irq->posedge_event() | reset->posedge_event());
     }

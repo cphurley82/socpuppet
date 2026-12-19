@@ -240,6 +240,41 @@ TEST(WhenAScriptWaitsForTheInterrupt, ItCarriesOnOnceTheLineRises) {
   EXPECT_EQ(after, 0xC0FFEEU);
 }
 
+TEST(WhenAScriptWaitsForTheInterruptAWhileAndTheLineStaysLow,
+     ItCarriesOnOnceTheWhileIsOver) {
+  MasterWithRam fixture{[]() -> Script {
+    co_await WaitIrq{.timeout = Picoseconds{10'000}};
+    co_await Write32(0x10, 0xC0FFEE);
+  }};
+
+  fixture.platform.Run(ScNanoseconds(9));
+  const std::uint32_t before = fixture.Peek32(0x10);
+  fixture.platform.Run(ScNanoseconds(2));
+  const std::uint32_t after = fixture.Peek32(0x10);
+
+  EXPECT_EQ(before, 0U);
+  EXPECT_EQ(after, 0xC0FFEEU);
+}
+
+TEST(WhenAScriptWaitsForTheInterruptAWhileAndTheLineRises,
+     ItCarriesOnThenWithoutWaitingTheWhileOut) {
+  MasterWithRam fixture{[]() -> Script {
+                          co_await WaitIrq{.timeout = Picoseconds{100'000}};
+                          co_await Write32(0x10, 0xC0FFEE);
+                        },
+                        {
+                            .irq =
+                                [](LineDriver& irq) {
+                                  irq.WaitFor(ScNanoseconds(10));
+                                  irq.Set(true);
+                                },
+                        }};
+
+  fixture.platform.Run(ScNanoseconds(11));
+
+  EXPECT_EQ(fixture.Peek32(0x10), 0xC0FFEEU);
+}
+
 TEST(WhenAScriptQuietsTheDeviceThatInterruptedAndWaitsAgain,
      ItCarriesOnOncePerInterrupt) {
   // The script is ready to quiet the device three times, and the device

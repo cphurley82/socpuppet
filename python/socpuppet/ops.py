@@ -93,9 +93,16 @@ def wait(duration: int) -> Operation:
     return Operation("wait", (duration,))
 
 
-def wait_irq() -> Operation:
-    """Wait until the master's interrupt line is high."""
-    return Operation("wait_irq")
+def wait_irq(*, timeout: int | None = None) -> Operation:
+    """Wait until the master's interrupt line is high.
+
+    With `timeout`, wait no longer than that much simulated time: a script
+    that must look again every so often whether or not anything
+    interrupts. It cannot tell which ended the wait, and looks.
+    """
+    if timeout is None:
+        return Operation("wait_irq")
+    return Operation("wait_irq", (timeout,))
 
 
 def to_native(yielded: object) -> tuple[str | int | bytes, ...]:

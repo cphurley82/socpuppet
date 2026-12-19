@@ -33,7 +33,7 @@ A script is a Python generator function. Each `yield` hands one operation to the
 | `sp.write(address, data)` | Writes the bytes of `data` in one access. |
 | `sp.expect32(address, value)` | Reads, and stops the run with `sp.ExpectationFailed` if the value differs. |
 | `sp.wait(duration)` | Lets simulated time pass (`sp.ns(10)`, `sp.us(1)`). |
-| `sp.wait_irq()` | Waits until the `irq` input is high. |
+| `sp.wait_irq()` | Waits until the `irq` input is high. With `timeout=`, it waits no longer than that, for a script that must look again every so often whatever interrupts: it cannot tell which ended the wait, and looks. |
 
 `sp.read64(address)` and `sp.write64(address, value)` are two 32-bit operations each, low half first, so they are handed over to with `yield from`: `value = yield from sp.read64(address)`.
 

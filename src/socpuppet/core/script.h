@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -42,8 +43,11 @@ struct Expect32 {
 struct Wait {
   Picoseconds duration;
 };
-// Wait until the interrupt line is high.
-struct WaitIrq {};
+// Wait until the interrupt line is high, or with a timeout until that
+// much time has passed, whichever is first.
+struct WaitIrq {
+  std::optional<Picoseconds> timeout;
+};
 
 using Op = std::variant<Read32, Write32, Read, Write, Expect32, Wait, WaitIrq>;
 

@@ -99,7 +99,10 @@ class PythonScript {
       };
     }
     if (kind == "wait") return Wait{Picoseconds{number(1)}};
-    if (kind == "wait_irq") return WaitIrq{};
+    if (kind == "wait_irq") {
+      if (native.size() < 2) return WaitIrq{};
+      return WaitIrq{.timeout = Picoseconds{number(1)}};
+    }
     throw std::invalid_argument(
         "socpuppet.ops produced an operation of unknown kind \"" + kind +
         "\".");

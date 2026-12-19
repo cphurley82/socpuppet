@@ -91,6 +91,20 @@ class TestWhenAScriptYieldsAWait:
 
 
 @pytest.mark.platform
+class TestWhenAScriptWaitsForAnInterruptThatDoesNotComeAWhile:
+    def test_it_carries_on_once_the_while_is_over(self):
+        def script():
+            yield sp.wait_irq(timeout=sp.ns(10))
+            yield sp.write32(0x10, 1)
+
+        platform = master_with_ram(script)
+
+        platform.run_until(lambda: platform.peek32(0x10) == 1)
+
+        assert platform.time == sp.ns(10)
+
+
+@pytest.mark.platform
 class TestWhenTheTimeARunWasGivenEndsAtAMomentWithMoreStillToCome:
     def test_the_run_ends_there_and_nothing_is_logged(self, capfd):
         def script():
