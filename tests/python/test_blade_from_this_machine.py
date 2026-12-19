@@ -18,6 +18,14 @@ What each test runs on: both splits, with the cards on 🎭 the Python
 stand-in for their firmware and on their Zephyr firmware. Each run's wall
 time and what crossed the scale-up link go into the test report; no test
 asserts on a wall time. They need a build with libvfio-user.
+
+The blade's scenarios run from here too, each with the same host's steps
+as in the simulation (`socpuppet.boards.blade.play`): the faults are
+writes to the cards' and the switch's registers, and a wait for an
+interrupt is a wait for any card's. 💡 Here the cards' clocks run free of
+the host's, so where each run is when a fault comes depends on the moment
+more than it does in one kernel: the tests assert only what is so
+whatever the moment, and what the host said goes into the report.
 """
 
 from __future__ import annotations
@@ -27,13 +35,18 @@ import time
 
 import pytest
 
+from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import _core, transformer
 from socpuppet.boards.blade import (
     CARDS,
     IDS,
+    LATE,
     PROMPT,
     SPLITS,
     TOKENS,
+    UNLUCKY,
+    Faults,
+    play,
     programs,
 )
 from socpuppet.boards.guest_accelerator import serve_in_a_process
@@ -85,6 +98,136 @@ class TestTheBladeFromThisMachinesPython:
             "report", report(split, cards_run, seconds, tokens, sent)
         )
         assert tokens == numpy_s_answer
+
+
+class TestTheBladeFromThisMachinesPythonWhenThingsGoWrong:
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_link_down_mid_job_is_mended_and_it_answers_again(
+        self, play_from_here, numpy_s_answer, cards_run
+    ):
+        said = play_from_here("link down", cards_run)
+
+        assert any(
+            line.startswith(f"did reset port {UNLUCKY}") for line in said
+        )
+        assert tokens_in(said) == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_card_reset_is_noticed_given_its_id_and_program_again(
+        self, play_from_here, numpy_s_answer, cards_run
+    ):
+        said = play_from_here("card reset", cards_run)
+
+        assert (
+            f"saw card {UNLUCKY} was reset: its program's handle is stale"
+            in said
+        )
+        assert f"did give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in said
+        assert [line for line in said if line.startswith("did load")] == [
+            f"did load card {UNLUCKY}'s program again"
+        ]
+        assert tokens_in(said) == [numpy_s_answer] * 2
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_card_reset_mid_job_is_given_its_id_again_and_it_answers(
+        self, play_from_here, numpy_s_answer, cards_run
+    ):
+        said = play_from_here("card reset mid-job", cards_run)
+
+        assert f"did give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in said
+        assert tokens_in(said) == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_route_to_nobody_ends_the_job_and_it_answers_after(
+        self, play_from_here, numpy_s_answer, cards_run
+    ):
+        said = play_from_here("route to nobody", cards_run)
+
+        ended = [line for line in said if "'s run ended" in line]
+        assert [line.split(" at step ")[0] for line in ended] == [
+            f"saw card {number}'s run ended "
+            f"{'NO_ROUTE' if number == UNLUCKY else 'ABORTED'}"
+            for number in range(CARDS)
+        ]
+        assert tokens_in(said) == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_late_card_is_brought_in_without_disturbing_the_others(
+        self, play_from_here, numpy_s_answer, cards_run
+    ):
+        said = play_from_here("late card", cards_run)
+
+        assert f"saw card {LATE} left out of the fabric" in said
+        assert f"did give card {LATE} its ID {IDS[LATE]:#x}" in said
+        assert (
+            said.count("did all-reduce on cards 0, 1 and 2, as numpy adds") == 2
+        )
+        assert tokens_in(said) == [numpy_s_answer]
+
+
+@pytest.fixture
+def play_from_here(firmware, record_property):
+    """Plays a scenario from this process, the cards served on the
+    firmware named: returns what the host said, a line each.
+
+    Zephyr's cards boot from their ROMs, as a card that is reset needs.
+    """
+
+    def run(scenario, cards_run):
+        zephyr = cards_run == "Zephyr"
+        said = []
+
+        def say(line):
+            said.append(line)
+            yield from ()
+
+        started = time.perf_counter()
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory,
+                cards=CARDS,
+                card_image=firmware(IMAGE) if zephyr else None,
+                card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
+                scale_up=True,
+            ) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            blade.host.carry_out(
+                play(
+                    scenario,
+                    blade.cards,
+                    blade.switch,
+                    Faults(blade.registers, blade.switch),
+                    split="tensor parallel",
+                    say=say,
+                )
+            )
+        seconds = time.perf_counter() - started
+        record_property(
+            "report",
+            "\n".join(
+                [
+                    f"🧦 the blade from this machine's Python, {scenario}, "
+                    f"cards on {cards_run}: {seconds:.2f} s by the wall clock",
+                    *(f"   {line}" for line in said),
+                ]
+            ),
+        )
+        return said
+
+    return run
+
+
+def tokens_in(said):
+    """The tokens the host said the cards answered with, each time."""
+    return [
+        line.removeprefix("tokens ")
+        for line in said
+        if line.startswith("tokens ")
+    ]
 
 
 def the_host_answers(sockets, split):

@@ -17,7 +17,7 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
-from socpuppet import boot_image, tensor_operations
+from socpuppet import tensor_operations
 from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -25,7 +25,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_switch,
     scripted_firmware,
 )
-from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
+from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.scripted_host import (
     PCIE_WINDOW_BASE,
     ROOT_PORT_WINDOW_SIZE,
@@ -93,15 +93,12 @@ def four_cards_steps(request, firmware):
         )
         board.platform.build()
         for card in board.cards if image else ():
-            if from_rom:
-                board.platform.load_elf(
-                    firmware(ROM_FOR_A_32_BIT_CPU), via=card.cpu.socket
-                )
-                board.platform.poke(
-                    BOOT_FLASH_BASE, boot_image.wrap(image), via=card.cpu.socket
-                )
-            else:
-                board.platform.load_elf(image, via=card.cpu.socket)
+            load_firmware(
+                board.platform,
+                image,
+                via=card.cpu.socket,
+                rom=firmware(ROM_FOR_A_32_BIT_CPU) if from_rom else None,
+            )
         board.platform.run_until(lambda: bool(returned), timeout=sp.ms(1000))
         assert returned, "The host's script did not get to its end."
         (value,) = returned

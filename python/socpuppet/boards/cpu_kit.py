@@ -36,6 +36,7 @@ itself.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import NamedTuple
 
@@ -238,6 +239,31 @@ def add_watchdog(
     platform.connect(wdt.bite, syscon.bite)
     platform.connect(wdt.irq, irq)
     return wdt
+
+
+def load_firmware(
+    platform: Platform,
+    image: str | os.PathLike[str],
+    *,
+    via: Port,
+    rom: str | os.PathLike[str] | None = None,
+) -> None:
+    """Give the CPU at `via` its firmware, the ELF file `image`.
+
+    🎭 The quick way, into RAM. Or with `rom`, the boot ROM's ELF file, as
+    silicon has it, for a board described with `boot=from_rom`: the ROM's
+    program in the ROM, and `image`, wrapped, in the flash, which the ROM
+    copies to RAM each time the CPU starts (`socpuppet.boards.boot`).
+    """
+    if rom is None:
+        platform.load_elf(image, via=via)
+        return
+    # ⚠️ Imported here: a QEMU guest's Python imports this module for the
+    # cards' IDs, and has no zlib, which wrapping an image needs.
+    from socpuppet import boot_image
+
+    platform.load_elf(rom, via=via)
+    platform.poke(BOOT_FLASH_BASE, boot_image.wrap(image), via=via)
 
 
 def add_boot_flash(place: Platform | Group, bus: PlacedRouter) -> Placed:

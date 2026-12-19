@@ -65,7 +65,8 @@ from socpuppet.boards.accelerator_card import (
     card_group,
     scripted_firmware,
 )
-from socpuppet.boards.boot import Boot
+from socpuppet.boards.boot import Boot, from_rom
+from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.scale_up import (
     SWITCH_CLASS,
     SWITCH_DEVICE_ID,
@@ -275,6 +276,7 @@ def serve_in_a_process(
     *,
     cards: int = 1,
     card_image: str | os.PathLike[str] | None = None,
+    card_rom: str | os.PathLike[str] | None = None,
     scale_up: bool = False,
     memory_size: int = MEMORY_SIZE,
 ) -> ServingProcess:
@@ -283,7 +285,9 @@ def serve_in_a_process(
     It serves `cards` cards at sockets in `directory`, with the Zephyr
     firmware `card_image` on each, or 🎭 with None the stand-in for it,
     each with `memory_size` bytes of memory, and with `scale_up` the
-    switch too (`guest_accelerator`). It returns
+    switch too (`guest_accelerator`). With `card_rom`, the boot ROM's ELF
+    file, each card boots from its ROM, with `card_image` in its flash, as
+    a card that is reset needs. It returns
     once they are served. ⚠️ A socket's path is at most 107 bytes, so keep
     `directory` short.
     """
@@ -295,6 +299,11 @@ def serve_in_a_process(
             *(
                 ("--card-image", os.fspath(card_image))
                 if card_image is not None
+                else ()
+            ),
+            *(
+                ("--card-rom", os.fspath(card_rom))
+                if card_rom is not None
                 else ()
             ),
             *(("--scale-up",) if scale_up else ()),
@@ -319,6 +328,11 @@ def main(arguments: Sequence[str]) -> int:
         "for it if none",
     )
     parser.add_argument(
+        "--card-rom",
+        help="the boot ROM's ELF file: each card boots from it, with the "
+        "firmware in its flash, so that a card that is reset starts afresh",
+    )
+    parser.add_argument(
         "--scale-up",
         action="store_true",
         help="join the cards by the switch, and serve its management "
@@ -337,7 +351,7 @@ def main(arguments: Sequence[str]) -> int:
         "output if none",
     )
     given = parser.parse_args(arguments)
-    image = given.card_image
+    image, rom = given.card_image, given.card_rom
     board = guest_accelerator(
         cards=given.cards,
         firmware=(
@@ -345,13 +359,14 @@ def main(arguments: Sequence[str]) -> int:
             if image
             else [scripted_firmware().script for _ in range(given.cards)]
         ),
+        boot=from_rom if image and rom else None,
         scale_up=given.scale_up,
         memory_size=given.card_memory,
     )
     board.platform.build()
     if image:
         for card in board.cards:
-            board.platform.load_elf(image, via=card.cpu.socket)
+            load_firmware(board.platform, image, via=card.cpu.socket, rom=rom)
     until = UntilToldToStop()
     tell_where(listen(board, given.directory), given.tell)
     pump(

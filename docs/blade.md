@@ -183,11 +183,24 @@ The host's script is steps, and they need not run in the simulation. Here a plai
   (UserSpaceHost)    ══ switch.sock ═══════  four cards, 🎭 the switch
 ```
 
-The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`: a register access is a message on a socket, the cards' memory is a memfd they share, and a wait is a sleep. `tests/python/test_blade_from_this_machine.py` runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)). Its report says the same tokens, and the same traffic on the link, as the blade's:
+The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd at once, as the scripted host's is for any device's. `tests/python/test_blade_from_this_machine.py` runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)). Its report says the same tokens, and the same traffic on the link, as the blade's:
 
 ```text
 🧦 the blade from this machine's Python, tensor parallel, cards on Zephyr: 0.76 s by the wall clock, tokens em?kkkkk
    card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+```
+
+The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, switch, faults, split=..., say=...)` from `socpuppet.boards.blade`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs. 💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment: a link held down "mid-job" usually finds every run already finished, and the fabric manager mends it all the same. The tests assert only what is so whatever the moment (the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
+
+```text
+🧦 the blade from this machine's Python, card reset mid-job, cards on Zephyr: 1.10 s by the wall clock
+   fault: card 2 is reset through its register, mid-job
+   saw card 0's run finished
+   saw card 1's run finished
+   saw card 2's run was lost to a reset of its card
+   saw card 3's run finished
+   saw card 2's link go down and come up again, on port 2
+   …
 ```
 
 The cards take a PyTorch model too: `torch.compile` with socpuppet's backend turns the model into their programs, on one card or split across the four as here, and SmolLM2-135M, a real language model from the Hugging Face Hub, answers with the tokens PyTorch gives ([PyTorch on the cards](torch-backend.md)).

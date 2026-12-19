@@ -32,7 +32,7 @@ from accelerator_mlp import (
     from_floats,
 )
 from cast import ROM_FOR_A_32_BIT_CPU
-from socpuppet import boot_image, tensor_operations
+from socpuppet import tensor_operations
 from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
 from socpuppet.boards import boot, scripted_host
@@ -43,7 +43,7 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
-from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
+from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.errors import AcceleratorError
 from socpuppet.regs import (
     accelerator_identity,
@@ -91,14 +91,13 @@ def a_card_runs(request, firmware):
             boot=boot.from_rom if image and from_rom else None,
         )
         board.platform.build()
-        if image and from_rom:
-            cpu = board.card.cpu.socket
-            board.platform.load_elf(firmware(ROM_FOR_A_32_BIT_CPU), via=cpu)
-            board.platform.poke(
-                BOOT_FLASH_BASE, boot_image.wrap(image), via=cpu
+        if image:
+            load_firmware(
+                board.platform,
+                image,
+                via=board.card.cpu.socket,
+                rom=firmware(ROM_FOR_A_32_BIT_CPU) if from_rom else None,
             )
-        elif image:
-            board.platform.load_elf(image, via=board.card.cpu.socket)
         # A script takes no simulated time, and the firmware a few
         # milliseconds to boot and less for a request. A second is far
         # more than either, and still ends a run that would never finish.

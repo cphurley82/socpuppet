@@ -174,6 +174,14 @@ class UserSpaceHost:
                 return result
             answer = self._do(operation)
 
+    def registers_of(self, function: PciFunction) -> int:
+        """Where the host placed `function`'s registers, once it is opened.
+
+        For steps that reach them behind its driver's back, as a scenario's
+        faults do (`socpuppet.boards.blade.Faults`).
+        """
+        return _REGISTERS + self._functions.index(function) * _WINDOW
+
     def _place(self, function: PciFunction) -> int:
         """Give `function`'s registers a window: where it starts."""
         self._functions.append(function)
@@ -264,6 +272,8 @@ class Blade(NamedTuple):
     cards: list[Card]
     #: The switch's driver, which the fabric manager reaches it by.
     switch: PcieSwitchDriver
+    #: Where the host placed each card's registers, in the cards' order.
+    registers: list[int]
 
 
 def open_the_blade(
@@ -295,6 +305,7 @@ def open_the_blade(
         host,
         [host.open_card(card, memory_size=memory_per_card) for card in cards],
         host.open_switch(switches[0]),
+        [host.registers_of(card) for card in cards],
     )
 
 

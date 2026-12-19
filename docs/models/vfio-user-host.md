@@ -80,7 +80,7 @@ with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
 uv run python -m socpuppet.boards.guest_accelerator /tmp/spam --cards 4 --scale-up
 ```
 
-It builds the board, with 🎭 the stand-in for the cards' firmware or, given `--card-image`, their Zephyr application, serves each card and the switch at a socket (`card0.sock` to `card3.sock`, then `switch.sock`), prints where as a JSON list, and runs until its standard input ends (Ctrl-D), or Ctrl-C. A program starts it with `serve_in_a_process`, which hands back the sockets, and stops it at the end of a `with`; and because the program's pipe is its standard input, it stops as well when the program goes without a word (`socpuppet.serving`).
+It builds the board, with 🎭 the stand-in for the cards' firmware or, given `--card-image`, their Zephyr application (booting from their ROMs, with it in their flash, given `--card-rom` too, as a card that is reset needs), serves each card and the switch at a socket (`card0.sock` to `card3.sock`, then `switch.sock`), prints where as a JSON list, and runs until its standard input ends (Ctrl-D), or Ctrl-C. A program starts it with `serve_in_a_process`, which hands back the sockets, and stops it at the end of a `with`; and because the program's pipe is its standard input, it stops as well when the program goes without a word (`socpuppet.serving`).
 
 ```python
 import socpuppet as sp

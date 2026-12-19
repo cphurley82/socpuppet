@@ -236,6 +236,30 @@ class TestWhenTheBladesFunctionsAreOpened:
         )
         assert host.carry_out(blade.switch.read(scale_up_switch.PORTS)) == 2
 
+    def test_a_write_where_it_says_a_cards_registers_are_reaches_that_card(
+        self, host
+    ):
+        cards = [FakeFunction(A_CARD), FakeFunction(A_CARD)]
+        blade = open_the_blade(
+            host, [*cards, FakeFunction(THE_SWITCH)], memory_per_card=SHARE
+        )
+
+        host.carry_out(
+            steps_of(
+                sp.write32(
+                    blade.registers[1] + accelerator_rings.RESET,
+                    accelerator_rings.RESET_CARD,
+                )
+            )
+        )
+
+        assert [
+            card.registers.get(accelerator_rings.RESET) for card in cards
+        ] == [
+            None,
+            accelerator_rings.RESET_CARD,
+        ]
+
     def test_with_no_switch_among_them_they_are_refused_saying_why(self, host):
         with pytest.raises(ValueError, match="1 switch"):
             open_the_blade(host, [FakeFunction(A_CARD)], memory_per_card=SHARE)
