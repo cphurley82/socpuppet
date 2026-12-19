@@ -49,6 +49,8 @@ aten = torch.ops.aten
 
 #: Every number on the card is 4 bytes: a 32-bit float, or a 32-bit index.
 _BYTES = 4
+#: What the communicator's window is cut into: pieces of this many bytes.
+_ALIGNMENT = 16
 
 
 class LoweringError(Exception):
@@ -120,6 +122,9 @@ class Lowered:
     inputs: list[int]
     #: The shape of the program's output, a tensor of 32-bit floats.
     output_shape: tuple[int, ...]
+    #: The room its collectives take between its card and any one peer, in
+    #: bytes: what every card of a group must agree on.
+    room: int = 0
 
     def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
         """The program's input, made of the model's `inputs`, in order.
@@ -200,10 +205,11 @@ class _Lowering:
         self.constants: dict[tuple[Any, ...], Tensor] = {}
         nodes = list(graph_module.graph.nodes)
         marked = [n for n in nodes if _is_a_collective(n)]
+        self.room = _room_for(marked)
         self.communicator = (
             None
             if collectives is None
-            else collectives(self.program, _room_for(marked))
+            else collectives(self.program, self.room)
         )
         if marked and self.communicator is None:
             raise LoweringError(
@@ -256,7 +262,7 @@ class _Lowering:
                 "is nothing for a card to do: work it out on the CPU."
             )
         self.program.output(result.tensor)
-        return Lowered(self.program, given, result.shape)
+        return Lowered(self.program, given, result.shape, self.room)
 
     # ---- Each node.
 
@@ -745,7 +751,26 @@ def _is_a_collective(node: Node) -> bool:
 
 
 def _room_for(nodes: Sequence[Node]) -> int:
-    """Room enough for every collective of a run, from any one peer."""
-    return sum(
-        math.prod(node.meta["val"].shape) * _BYTES + 16 for node in nodes
-    )
+    """The room a run's collectives take, between this card and any one peer.
+
+    What `sp.Communicator` calls its capacity: a send to a peer and a
+    receive from it each take room of their own, and an all-reduce takes
+    room both ways with every peer.
+    """
+    used: dict[tuple[str, int | None], int] = {}
+    for node in nodes:
+        length = _aligned(math.prod(node.meta["val"].shape) * _BYTES)
+        if node.target is torch.ops.socpuppet.all_reduce.default:
+            ways = [("all", None)]
+        elif node.target is torch.ops.socpuppet.send.default:
+            ways = [("to", node.args[1])]
+        else:
+            ways = [("from", node.args[1])]
+        for way in ways:
+            used[way] = used.get(way, 0) + length
+    return max(used.values(), default=0)
+
+
+def _aligned(length: int) -> int:
+    """`length` taken up to a whole number of the window's pieces."""
+    return -(-length // _ALIGNMENT) * _ALIGNMENT

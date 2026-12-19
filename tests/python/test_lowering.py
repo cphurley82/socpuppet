@@ -16,8 +16,16 @@ torch = pytest.importorskip(
 )
 
 import numpy_card  # noqa: E402
-from socpuppet.lowering import LoweringError  # noqa: E402
+from socpuppet.collectives import Communicator  # noqa: E402
+from socpuppet.lowering import (  # noqa: E402
+    LoweringError,
+    all_reduce,
+    receive,
+    send,
+)
 from socpuppet.torch_backend import capture  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("fresh_dynamo")
 
 
 class TestALinearLayer:
@@ -100,6 +108,30 @@ class TestAnOperationTheCardHasNot:
         assert "socpuppet.tensor_operations" in str(refused.value)
 
 
+class TestTheCollectives:
+    def test_are_refused_in_a_model_for_one_card(self):
+        with pytest.raises(LoweringError, match="CardGroup"):
+            capture(Function(all_reduce), torch.ones(3))
+
+    def test_take_room_for_what_passes_between_one_pair_of_cards(self):
+        def stage(x):
+            return send(receive([2, 4], 0) + x, 2)
+
+        lowered = capture(
+            Function(stage), torch.ones(2, 4), collectives=rank(1)
+        )
+
+        assert lowered.room == 2 * 4 * 4
+
+    def test_take_room_for_each_all_reduce_with_every_card(self):
+        def twice(x):
+            return all_reduce(all_reduce(x) * 2)
+
+        lowered = capture(Function(twice), torch.ones(3), collectives=rank(1))
+
+        assert lowered.room == 2 * 16  # 12 bytes each, taken up to 16
+
+
 class Function(torch.nn.Module):
     """A function, as a module of no weights."""
 
@@ -129,6 +161,17 @@ def on_a_card(model, *inputs):
         lowered.program.image(), lowered.input_bytes(inputs)
     )
     return as_list(lowered.output_tensor(output))
+
+
+def rank(number):
+    """The collectives of card `number` of a group of three."""
+
+    def communicator(program, capacity):
+        return Communicator(
+            program, rank=number, ids=(0x0A, 0x2B, 0x3C), capacity=capacity
+        )
+
+    return communicator
 
 
 def close_to(expected):

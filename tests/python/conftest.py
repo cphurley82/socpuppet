@@ -59,6 +59,17 @@ def zephyr_tree(pytestconfig):
 
 
 @pytest.fixture
+def fresh_dynamo():
+    """A torch.compile that has compiled nothing yet, for a test.
+
+    💡 Dynamo, torch.compile's front, keeps what it compiled of a function
+    for 8 backends at most, and tests compile one function for many.
+    """
+    torch = pytest.importorskip("torch")
+    torch._dynamo.reset()
+
+
+@pytest.fixture
 def dtc_is_not_installed(tmp_path, monkeypatch):
     """A PATH on which dtc, the devicetree compiler, is nowhere to be found.
 

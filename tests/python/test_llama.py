@@ -19,6 +19,8 @@ import numpy_card  # noqa: E402
 from socpuppet import llama  # noqa: E402
 from socpuppet.torch_backend import capture  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("fresh_dynamo")
+
 
 @pytest.mark.long
 class TestTheTinyModelOnACard:
