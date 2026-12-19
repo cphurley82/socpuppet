@@ -415,6 +415,31 @@ class FabricManager:
             events.append(FabricMarked(ready=True))
         return events
 
+    def mend_until_whole(
+        self, *, looks: int = 10, timeout: int = ms(100)
+    ) -> Steps[list[FabricEvent]]:
+        """Mend, and watch and mend again, until no card is missing.
+
+        💡 A card not back within one `mend`'s `timeout`, as a reset card
+        in another process may not be while the clocks run free, is waited
+        for, as a fabric manager's daemon keeps watching: its link coming
+        up is a change, which the next `mend` brings in. Returns what every
+        `mend` saw and did. ⚠️ Raises TimeoutError, naming the cards still
+        missing and what was seen and done, after `looks` of them.
+        """
+        events: list[FabricEvent] = []
+        for _ in range(looks):
+            events.extend((yield from self.mend(timeout=timeout)))
+            if not self._missing:
+                return events
+            yield from self.watch(timeout=timeout)
+        raise TimeoutError(
+            f"The fabric manager looked {looks} times, and cards "
+            f"{sorted(self._missing)} are still not back in the fabric. Is "
+            "each card's firmware running, and its port let up? What it saw "
+            "and did: " + "; ".join(str(event) for event in events) + "."
+        )
+
     def watch(self, *, timeout: int = ms(100)) -> Steps[bool]:
         """Wait for a link to change: whether one did within `timeout`.
 

@@ -10,6 +10,8 @@ on luck. The manager's steps are played with no simulator
 
 from types import SimpleNamespace
 
+import pytest
+
 import socpuppet as sp
 from scripts import play
 from socpuppet.fabric_manager import (
@@ -85,6 +87,30 @@ class TestWhenACardHasLostItsIdBeforeTheSwitchHasHeardItsLinkWentDown:
 
         assert IdGiven(card=CARD, id=B) in said
         assert FabricMarked(ready=True) in said
+
+
+class TestMendingUntilTheFabricIsWhole:
+    def test_a_card_that_comes_back_while_it_watches_is_brought_in(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down(PORT)
+        blade.at(blade.now + sp.ms(2), lambda: blade.switch.link_comes_up(PORT))
+
+        said = blade.play(blade.fabric.mend_until_whole(timeout=A_LITTLE))
+
+        assert LinkStayedDown(card=CARD, port=PORT) in said
+        assert said[-1] == FabricMarked(ready=True)
+        assert IdGiven(card=CARD, id=B) in said
+
+    def test_a_card_that_never_comes_back_is_given_up_on_saying_which(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down(PORT)
+
+        with pytest.raises(TimeoutError, match=f"card {CARD}"):
+            blade.play(blade.fabric.mend_until_whole(looks=3, timeout=A_LITTLE))
 
 
 class Blade:

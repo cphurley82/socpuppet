@@ -84,7 +84,6 @@ from socpuppet.errors import (
 )
 from socpuppet.fabric_manager import (
     FabricManager,
-    LinkStayedDown,
     PcieSwitchDriver,
 )
 from socpuppet.ops import Steps, write, write32
@@ -516,20 +515,9 @@ def _mend_and_load_the_stale(
 
 
 def _mend(fabric: FabricManager) -> Steps[None]:
-    """Mend the fabric, and keep watching and mending until it is whole.
-
-    💡 A card whose link stays down past `mend`'s time, as a card reset in
-    another process may when the clocks run free, is waited for, as a
-    fabric manager's daemon keeps watching: its link coming up is a
-    change, which the next `mend` brings in.
-    """
-    while True:
-        events = yield from fabric.mend()
-        for event in events:
-            yield from _say(str(event))
-        if not any(isinstance(event, LinkStayedDown) for event in events):
-            return
-        yield from fabric.watch()
+    """Mend the fabric until it is whole, and say what was seen and done."""
+    for event in (yield from fabric.mend_until_whole()):
+        yield from _say(str(event))
 
 
 def _summing(rank: int, ids: Sequence[int]) -> Program:
