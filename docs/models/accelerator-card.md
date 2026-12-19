@@ -112,7 +112,7 @@ Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the s
 
 `accelerator(memory_size=...)` gives each card as much memory as it says: 16 MiB unless told otherwise, and up to 3 GiB. What bounds a program, the tightest first:
 
-- **A tensor is at most 64 MiB**, the most the tensor engine takes for one operand or result: a 4096 by 4096 matrix of 32-bit floats, and no bigger. A bigger weight is split across steps.
+- **A tensor is at most 256 MiB**, the most the tensor engine takes for one operand or result: an 8192 by 8192 matrix of 32-bit floats, and no bigger, which is room for a small language model's table of embeddings (SmolLM2-135M's is 113 MB). A bigger weight is split across steps.
 - **A program fits in the card's memory.** The firmware keeps the first 4 KiB for itself, so the largest program is the card's memory less 4 KiB: its image (header, steps and weights) and the room after it for its input, output and scratch tensors, all at once, since a LOAD places it whole.
 - **The card's memory is at most 3 GiB.** It starts at `0x4000_0000` in the card's CPU's 32-bit address map and ends at 4 GiB. Every length in a request, a program's header and a descriptor is 32 bits, which reaches that far and no further.
 - **The host has to hold the image too.** A LOAD copies it in one DMA from one buffer of the host's. ⚠️ The scripted host has 1 MiB of RAM, shared among its cards' rings and buffers, so programs there are small; the host board has 64 MiB unless it is given more.

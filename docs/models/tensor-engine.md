@@ -78,7 +78,7 @@ Three operations are the engine's own, at the top of the numbers, so a table nev
 The engine stops at the first step that cannot be, sets `ERROR`, and says in `FAILED_AT` which step it was; the steps before it were carried out. A step cannot be when:
 
 - its operation is not in the table, or the operation answers `None`;
-- it says it has more than three operands, or an operand is longer than 64 MiB;
+- it says it has more than three operands, or an operand is longer than 256 MiB;
 - an operand is where nothing answers;
 - the result is not as long as `RESULT_LENGTH` says (and then nothing is written);
 - the list is empty, which is more likely the firmware's mistake than its meaning;

@@ -403,6 +403,23 @@ TEST(WhenAnOperandIsLongerThanTheEngineTakes, TheStepFails) {
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
 }
 
+// A language model's table of embeddings is longer than 64 MiB: SmolLM2's
+// is 49152 tokens' rows of 576 floats, 113 MB.
+TEST(WhenAnOperandIsAsLongAsALanguageModelsTable, TheStepIsCarriedOut) {
+  constexpr std::uint32_t kTable = 49152U * 576U * 4U;
+  Rig rig{kTable + 0x2000};
+  Step lookup;
+  lookup.operation = kEcho;
+  lookup.operands = {kA};
+  lookup.length = kTable;
+  lookup.result = kD;
+  lookup.result_length = 16;
+
+  rig.Run({lookup});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
+}
+
 TEST(WhenATensorEngineIsGivenAnEmptyList, ItsStatusSaysError) {
   Rig rig;
 
