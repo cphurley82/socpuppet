@@ -384,19 +384,17 @@ class Card:
         yield from self._look_for_a_reset()
         self._refuse_if_stale(handle)
 
-    def recover(self) -> Steps[bool]:
-        """Enable the card again if someone else has reset it: whether so.
+    def recover(self) -> Steps[None]:
+        """Enable the card again if someone else has reset it.
 
         🎓 A reset by anyone but this runtime, a bus reset or another
         program's, leaves the card disabled, its programs gone. Every
         handle from before is stale, as `reset` leaves them.
         """
         yield from self._look_for_a_reset()
-        if not self._disabled_by_a_reset:
-            return False
-        yield from self._driver.enable()
-        self._disabled_by_a_reset = False
-        return True
+        if self._disabled_by_a_reset:
+            yield from self._driver.enable()
+            self._disabled_by_a_reset = False
 
     def _look_for_a_reset(self) -> Steps[None]:
         """Look for a reset by someone else: the card is not enabled.
@@ -420,6 +418,8 @@ class Card:
         it had not answered never will be.
         """
         yield from self._driver.reset()
+        # The driver enables it again, whoever had reset it before.
+        self._disabled_by_a_reset = False
         self._started_again()
 
     def _started_again(self) -> None:

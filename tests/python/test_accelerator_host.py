@@ -35,3 +35,45 @@ class TestWhenTheRuntimeWaitsForItsCardToInterrupt:
         play(card.interrupted(), bus)
 
         assert waits == [(LOOK_AGAIN,)]
+
+
+class TestWhenTheRuntimeResetsACardSomeoneElseHadReset:
+    def test_it_does_not_enable_the_card_again_afterwards(self):
+        driver = EnablingDriver()
+        card = sp.Card(driver)
+
+        def steps():
+            driver.enabled_now = False  # someone else resets it
+            yield from card.check(0)
+            yield from card.reset()
+            yield from card.recover()
+
+        play(steps(), nothing_on_the_bus)
+
+        assert driver.enables == 0
+
+
+class EnablingDriver:
+    """🎭 A card's driver that keeps only whether its card is enabled, and
+    counts the times it is asked to enable it."""
+
+    def __init__(self):
+        self.enabled_now = True
+        self.enables = 0
+
+    def enabled(self):
+        yield from ()
+        return self.enabled_now
+
+    def enable(self):
+        yield from ()
+        self.enabled_now = True
+        self.enables += 1
+
+    def reset(self):
+        yield from ()
+        self.enabled_now = True
+
+
+def nothing_on_the_bus(operation):
+    raise AssertionError(f"Nothing should reach the bus: {operation}.")
