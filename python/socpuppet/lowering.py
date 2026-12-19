@@ -1,0 +1,751 @@
+"""🧵 A PyTorch graph, lowered to the accelerator card's steps.
+
+🎓 Lowering is a compiler's word for rewriting a program in a language
+nearer the machine. Here the program is PyTorch's graph of a model, in
+core ATen operations (the small set PyTorch keeps its others in terms
+of), and the machine is the card's tensor engine, whose steps
+`socpuppet.accelerator_program.Program` writes:
+
+    graph (core ATen)             the card's program
+    embedding(weight, tokens) ─▶  GATHER    (the weight, carried)
+    mm(x, permute(weight))    ─▶  LINEAR    (the weight as nn.Linear has it)
+    _softmax(scores, -1)      ─▶  SOFTMAX
+    permute, slice, expand    ─▶  REARRANGE (a fresh layout)
+    view, unsqueeze, clone    ─▶  nothing: the same bytes, another shape
+    arange, cos, a mask ...   ─▶  nothing: worked out ahead of time
+
+💡 Most of a language model's graph does not depend on its tokens: the
+positions, the causal mask and the rotary tables come from shapes alone.
+Shapes are fixed when a model is compiled for a card, so whatever depends
+on nothing but the weights and constants is worked out ahead of time, on
+this machine's CPU, by PyTorch itself, and the card is handed the answer
+as a constant. It is called folding.
+
+What is left must have a rule here, or is refused with `LoweringError`
+naming the operation. Three operations of socpuppet's own stand for the
+collectives in a graph (`all_reduce`, `send` and `receive`), which the
+lowering writes with `sp.Communicator`: what a model split across cards
+calls, as vLLM's tensor-parallel layers call theirs.
+
+⚠️ PyTorch is not one of socpuppet's own dependencies: `uv sync --group
+pytorch`, or `pip install torch`.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+from torch.fx import GraphModule, Node
+
+from socpuppet import tensor_operations
+from socpuppet.accelerator_program import Program, Tensor
+from socpuppet.collectives import Communicator
+
+aten = torch.ops.aten
+
+#: Every number on the card is 4 bytes: a 32-bit float, or a 32-bit index.
+_BYTES = 4
+
+
+class LoweringError(Exception):
+    """A graph the card cannot run, and why."""
+
+
+# ---- The collectives, as operations in a graph.
+
+_library = torch.library.Library("socpuppet", "DEF")
+_library.define("all_reduce(Tensor x) -> Tensor")
+_library.define("send(Tensor x, int peer) -> Tensor")
+_library.define("receive(int[] shape, int peer) -> Tensor")
+
+
+@torch.library.impl(_library, "all_reduce", "CompositeExplicitAutograd")
+def _all_reduce(x: torch.Tensor) -> torch.Tensor:
+    # 🎭 On the CPU, a group of one: the sum of x over itself.
+    return x.clone()
+
+
+@torch.library.impl(_library, "send", "CompositeExplicitAutograd")
+def _send(x: torch.Tensor, peer: int) -> torch.Tensor:
+    # 🎭 On the CPU there is no one to send to: it goes nowhere.
+    return x.clone()
+
+
+@torch.library.impl(_library, "receive", "CompositeExplicitAutograd")
+def _receive(shape: Sequence[int], peer: int) -> torch.Tensor:
+    # 🎭 On the CPU there is no one to receive from: zeros come.
+    return torch.zeros(shape)
+
+
+@torch.library.register_fake("socpuppet::all_reduce")
+def _all_reduce_shape(x: torch.Tensor) -> torch.Tensor:
+    return torch.empty_like(x)
+
+
+@torch.library.register_fake("socpuppet::send")
+def _send_shape(x: torch.Tensor, peer: int) -> torch.Tensor:
+    return torch.empty_like(x)
+
+
+@torch.library.register_fake("socpuppet::receive")
+def _receive_shape(shape: Sequence[int], peer: int) -> torch.Tensor:
+    return torch.empty(shape)
+
+
+#: 🧵 The sum of a tensor over every card of the group, each card's part
+#: added in: what a model split layer by layer calls after each block.
+all_reduce = torch.ops.socpuppet.all_reduce
+#: Hands a tensor to the card of rank `peer`, and is the tensor: what a
+#: pipeline's stage calls to hand on its activations.
+send = torch.ops.socpuppet.send
+#: A tensor of `shape`, from the card of rank `peer`: what a pipeline's
+#: stage calls for the activations of the stage before it.
+receive = torch.ops.socpuppet.receive
+
+
+# ---- What the lowering makes.
+
+
+@dataclass
+class Lowered:
+    """🧵 A graph, lowered: the card's program, and how to talk to it."""
+
+    program: Program
+    #: Which of the graph's inputs the program's input is made of, in order:
+    #: the rest are the model's weights, which the program carries.
+    inputs: list[int]
+    #: The shape of the program's output, a tensor of 32-bit floats.
+    output_shape: tuple[int, ...]
+
+    def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
+        """The program's input, made of the model's `inputs`, in order.
+
+        ⚠️ Integers go to the card as 32-bit ones: tokens, say.
+        """
+        return b"".join(_on_the_card(each).numpy().tobytes() for each in inputs)
+
+    def output_tensor(self, output: bytes) -> torch.Tensor:
+        """The program's output, as the tensor the graph answers with."""
+        return torch.frombuffer(bytearray(output), dtype=torch.float32).reshape(
+            self.output_shape
+        )
+
+
+#: What makes the communicator of a program split across cards, from how
+#: many bytes each peer may send it in one run; None for a program of one
+#: card.
+type Collectives = Callable[[Program, int], Communicator] | None
+
+
+def lower(
+    graph_module: GraphModule,
+    inputs: Sequence[torch.Tensor],
+    *,
+    weights: Sequence[bool],
+    collectives: Collectives = None,
+) -> Lowered:
+    """Lower `graph_module`'s graph, in core ATen, to a card's program.
+
+    `inputs` are what the graph is called with, and `weights` says which
+    of them are the model's weights, whose values are taken as they are;
+    the rest make the program's input. `collectives` makes the program's
+    communicator, if the graph calls the collectives. Raises LoweringError
+    for a graph the card cannot run.
+    """
+    return _Lowering(graph_module, inputs, weights, collectives).lowered()
+
+
+# ---- How.
+
+
+@dataclass
+class _Value:
+    """What a node of the graph is on the card: a tensor of its program."""
+
+    tensor: Tensor
+    shape: tuple[int, ...]
+
+    @property
+    def count(self) -> int:
+        return math.prod(self.shape)
+
+
+@dataclass
+class _Known:
+    """A node worked out ahead of time: its value, on this machine's CPU."""
+
+    value: torch.Tensor
+
+
+type _Anything = _Value | _Known | Any
+
+
+class _Lowering:
+    def __init__(
+        self,
+        graph_module: GraphModule,
+        inputs: Sequence[torch.Tensor],
+        weights: Sequence[bool],
+        collectives: Collectives,
+    ) -> None:
+        self.graph_module = graph_module
+        self.graph_inputs = list(inputs)
+        self.weights = list(weights)
+        self.program = Program()
+        self.values: dict[Node, _Anything] = {}
+        self.constants: dict[tuple[Any, ...], Tensor] = {}
+        nodes = list(graph_module.graph.nodes)
+        marked = [n for n in nodes if _is_a_collective(n)]
+        self.communicator = (
+            None
+            if collectives is None
+            else collectives(self.program, _room_for(marked))
+        )
+        if marked and self.communicator is None:
+            raise LoweringError(
+                "The graph calls the collectives, and the program is for "
+                "one card. Compile it for a group of cards: "
+                "socpuppet.torch_backend.CardGroup."
+            )
+
+    def lowered(self) -> Lowered:
+        placeholders = [
+            n for n in self.graph_module.graph.nodes if n.op == "placeholder"
+        ]
+        if len(placeholders) != len(self.graph_inputs):
+            raise LoweringError(
+                f"The graph has {len(placeholders)} inputs and was given "
+                f"{len(self.graph_inputs)}: a graph from torch.compile's "
+                "backend is given what it was compiled with."
+            )
+        given = [
+            index for index, weight in enumerate(self.weights) if not weight
+        ]
+        length = sum(_bytes_of(self.graph_inputs[index]) for index in given)
+        whole = self.program.input(max(length, _BYTES))
+        at = 0
+        output: Node | None = None
+        for node in self.graph_module.graph.nodes:
+            if node.op == "placeholder":
+                index = placeholders.index(node)
+                value = self.graph_inputs[index]
+                if self.weights[index]:
+                    self.values[node] = _Known(value)
+                else:
+                    part = self.program.part(whole, at, _bytes_of(value))
+                    at += _bytes_of(value)
+                    self.values[node] = _Value(part, tuple(value.shape))
+            elif node.op == "get_attr":
+                self.values[node] = _Known(
+                    getattr(self.graph_module, str(node.target))
+                )
+            elif node.op == "call_function":
+                self.values[node] = self.call(node)
+            elif node.op == "output":
+                output = node
+        assert output is not None
+        (answer,) = torch.utils._pytree.tree_leaves(output.args[0])
+        result = self.values[answer]
+        if not isinstance(result, _Value):
+            raise LoweringError(
+                "The graph's answer depends on none of its inputs, so there "
+                "is nothing for a card to do: work it out on the CPU."
+            )
+        self.program.output(result.tensor)
+        return Lowered(self.program, given, result.shape)
+
+    # ---- Each node.
+
+    def call(self, node: Node) -> _Anything:
+        args = torch.utils._pytree.tree_map(self.value_of, node.args)
+        kwargs = torch.utils._pytree.tree_map(self.value_of, node.kwargs)
+        if not _is_a_collective(node) and not any(
+            isinstance(each, _Value)
+            for each in torch.utils._pytree.tree_leaves((args, kwargs))
+        ):
+            return self.fold(node, args, kwargs)
+        rule = _RULES.get(node.target)
+        if rule is None:
+            raise LoweringError(_refusal(node))
+        shape = tuple(node.meta["val"].shape)
+        return rule(self, shape, *args, **kwargs)
+
+    def value_of(self, each: Any) -> Any:
+        return self.values[each] if isinstance(each, Node) else each
+
+    def fold(self, node: Node, args: Any, kwargs: Any) -> _Known:
+        """Work `node` out now, on the CPU, from what is known."""
+        known = torch.utils._pytree.tree_map(
+            lambda each: each.value if isinstance(each, _Known) else each,
+            (args, kwargs),
+        )
+        with torch.no_grad():
+            value = node.target(*known[0], **known[1])
+        return _Known(value)
+
+    # ---- The program's tensors.
+
+    def constant(self, known: _Known | torch.Tensor) -> Tensor:
+        """The program's constant for `known`, carried once however asked."""
+        if isinstance(known, _Known):
+            # A weight, or a tensor worked out from one, which the lowering
+            # keeps: the same bytes, wherever they are asked for.
+            value = known.value
+            key: tuple[Any, ...] = (
+                value.data_ptr(),
+                tuple(value.shape),
+                tuple(value.stride()),
+                value.dtype,
+            )
+        else:
+            # A tensor made for one step (a layout, a number), which goes
+            # once the step is written: the same numbers, carried once.
+            value = known
+            key = (_on_the_card(value).numpy().tobytes(), value.dtype)
+        if key not in self.constants:
+            self.constants[key] = self.program.constant(
+                _on_the_card(value).numpy().tobytes()
+            )
+        return self.constants[key]
+
+    def tensor_of(self, each: _Anything) -> Tensor:
+        if isinstance(each, _Value):
+            return each.tensor
+        if isinstance(each, _Known | torch.Tensor):
+            return self.constant(each)
+        return self.constant(torch.tensor([float(each)]))
+
+    def scratch(self, shape: tuple[int, ...]) -> _Value:
+        return _Value(self.program.scratch(math.prod(shape) * _BYTES), shape)
+
+    def step(
+        self,
+        operation: int,
+        operands: Sequence[_Anything],
+        shape: tuple[int, ...],
+        parameters: Sequence[int] = (),
+    ) -> _Value:
+        result = self.scratch(shape)
+        self.program.step(
+            operation,
+            [self.tensor_of(each) for each in operands],
+            result.tensor,
+            parameters=parameters,
+        )
+        return result
+
+    def rearrange(
+        self,
+        source: _Anything,
+        shape: tuple[int, ...],
+        start: int,
+        strides: Sequence[int],
+    ) -> _Value:
+        layout = [start]
+        for size, stride in zip(shape, strides, strict=True):
+            layout += [size, stride]
+        return self.step(
+            tensor_operations.REARRANGE,
+            [source, torch.tensor(layout, dtype=torch.int32)],
+            shape,
+            [len(shape)],
+        )
+
+
+# ---- The rules, one for each operation the card can do.
+
+
+def _same_bytes(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Value, *rest: Any, **_: Any
+) -> _Value:
+    """A view, or a copy the card need not make: the same bytes."""
+    return _Value(x.tensor, shape)
+
+
+def _embedding(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    weight: _Known,
+    indices: _Value,
+    *rest: Any,
+) -> _Value:
+    rows, columns = weight.value.shape
+    return lowering.step(
+        tensor_operations.GATHER, [weight, indices], shape, [rows, columns]
+    )
+
+
+def _mm(
+    lowering: _Lowering, shape: tuple[int, ...], a: _Anything, b: _Anything
+) -> _Value:
+    (m, n) = shape
+    k = _shape_of(a)[-1]
+    if isinstance(b, _Known) and b.value.stride() == (1, k):
+        # A weight as nn.Linear keeps it, seen through its transpose: the
+        # weight's own bytes, by LINEAR, and carried once if it is tied.
+        return lowering.step(
+            tensor_operations.LINEAR, [a, _Known(b.value.t())], shape, [m, k, n]
+        )
+    return lowering.step(tensor_operations.MATMUL, [a, b], shape, [m, k, n])
+
+
+def _bmm(
+    lowering: _Lowering, shape: tuple[int, ...], a: _Anything, b: _Anything
+) -> _Value:
+    batch, m, n = shape
+    k = _shape_of(a)[-1]
+    return lowering.step(
+        tensor_operations.BATCH_MATMUL, [a, b], shape, [batch, m, k, n]
+    )
+
+
+def _elementwise(operation: int, commutes: bool) -> Callable[..., _Value]:
+    def rule(
+        lowering: _Lowering,
+        shape: tuple[int, ...],
+        a: _Anything,
+        b: _Anything,
+        **kwargs: Any,
+    ) -> _Value:
+        if kwargs.get("alpha", 1) != 1:
+            raise LoweringError(
+                "The graph adds with an alpha other than 1, which the card "
+                "has no step for: multiply first."
+            )
+        if (
+            commutes
+            and _fits(b, shape) == "whole"
+            and _fits(a, shape) != "whole"
+        ):
+            a, b = b, a
+        if _fits(a, shape) != "whole":
+            a = _broadcast(lowering, a, shape)
+        if _fits(b, shape) is None:
+            b = _broadcast(lowering, b, shape)
+        columns = shape[-1] if shape else 1
+        if _fits(b, shape) == "row":
+            columns = _count_of(b)
+        count = math.prod(shape)
+        return lowering.step(
+            operation, [a, b], shape, [count // columns, columns]
+        )
+
+    return rule
+
+
+def _pow(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Value, exponent: Any
+) -> _Value:
+    if exponent != 2:
+        raise LoweringError(
+            f"The graph raises a tensor to the power {exponent}, and the card "
+            "squares and nothing else: give socpuppet.lowering a rule for "
+            "it, with an operation of socpuppet.tensor_operations."
+        )
+    return lowering.step(
+        tensor_operations.MULTIPLY,
+        [x, x],
+        shape,
+        [math.prod(shape) // shape[-1], shape[-1]],
+    )
+
+
+def _unary(function: int) -> Callable[..., _Value]:
+    def rule(lowering: _Lowering, shape: tuple[int, ...], x: _Value) -> _Value:
+        return lowering.step(tensor_operations.UNARY, [x], shape, [function])
+
+    return rule
+
+
+def _mean(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Value,
+    dims: Sequence[int],
+    keepdim: bool = False,
+    **_: Any,
+) -> _Value:
+    if [d % len(x.shape) for d in dims] != [len(x.shape) - 1]:
+        raise LoweringError(
+            f"The graph takes a mean along dimensions {list(dims)} of a "
+            f"tensor of {len(x.shape)}, and the card takes one along the "
+            "last alone: move the dimension last first."
+        )
+    columns = x.shape[-1]
+    return lowering.step(
+        tensor_operations.MEAN, [x], shape, [x.count // columns, columns]
+    )
+
+
+def _softmax(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Value,
+    dim: int,
+    half_to_float: bool,
+) -> _Value:
+    if dim % len(shape) != len(shape) - 1:
+        raise LoweringError(
+            f"The graph takes a softmax along dimension {dim} of a tensor of "
+            f"{len(shape)}, and the card takes one along the last alone."
+        )
+    columns = shape[-1]
+    return lowering.step(
+        tensor_operations.SOFTMAX,
+        [x],
+        shape,
+        [math.prod(shape) // columns, columns],
+    )
+
+
+def _permute(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    dims: Sequence[int],
+) -> _Value:
+    strides = _strides(_shape_of(x))
+    return lowering.rearrange(x, shape, 0, [strides[d] for d in dims])
+
+
+def _slice(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    dim: int = 0,
+    start: int | None = None,
+    end: int | None = None,
+    step: int = 1,
+) -> _Value:
+    source = _shape_of(x)
+    dim %= len(source)
+    first = (
+        range(source[dim])[slice(start, end, step)].start if shape[dim] else 0
+    )
+    strides = _strides(source)
+    return lowering.rearrange(
+        x,
+        shape,
+        first * strides[dim],
+        [
+            stride * step if d == dim else stride
+            for d, stride in enumerate(strides)
+        ],
+    )
+
+
+def _expand(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    sizes: Sequence[int],
+    **_: Any,
+) -> _Value:
+    return _broadcast(lowering, x, shape)
+
+
+def _cat(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    tensors: Sequence[_Anything],
+    dim: int = 0,
+) -> _Value:
+    dim %= len(shape)
+    rows = math.prod(shape[:dim])
+    inner = math.prod(shape[dim + 1 :])
+    joined = tensors[0]
+    joined_size = _shape_of(joined)[dim]
+    for each in tensors[1:]:
+        size = _shape_of(each)[dim]
+        joined_shape = (*shape[:dim], joined_size + size, *shape[dim + 1 :])
+        joined = lowering.step(
+            tensor_operations.CONCATENATE,
+            [joined, each],
+            joined_shape,
+            [rows, joined_size * inner, size * inner],
+        )
+        joined_size += size
+    assert isinstance(joined, _Value)
+    return joined
+
+
+def _all_reduce_rule(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Anything
+) -> _Value:
+    assert lowering.communicator is not None
+    total = lowering.communicator.all_reduce(lowering.tensor_of(x))
+    return _Value(total, shape)
+
+
+def _send_rule(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Value, peer: int
+) -> _Value:
+    assert lowering.communicator is not None
+    lowering.communicator.send(x.tensor, peer=peer)
+    return x
+
+
+def _receive_rule(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    sizes: Sequence[int],
+    peer: int,
+) -> _Value:
+    assert lowering.communicator is not None
+    # 💡 Read where it came, in the window: no step writes over a tensor,
+    # and the next run's sends come once this run is done.
+    return _Value(
+        lowering.communicator.receive(math.prod(shape) * _BYTES, peer=peer),
+        shape,
+    )
+
+
+_RULES: dict[Any, Callable[..., _Value]] = {
+    aten.view.default: _same_bytes,
+    aten._unsafe_view.default: _same_bytes,
+    aten.reshape.default: _same_bytes,
+    aten.unsqueeze.default: _same_bytes,
+    aten.squeeze.dim: _same_bytes,
+    aten.squeeze.dims: _same_bytes,
+    aten.alias.default: _same_bytes,
+    aten.clone.default: _same_bytes,
+    aten._to_copy.default: _same_bytes,
+    aten.embedding.default: _embedding,
+    aten.mm.default: _mm,
+    aten.bmm.default: _bmm,
+    aten.add.Tensor: _elementwise(tensor_operations.ADD, commutes=True),
+    aten.mul.Tensor: _elementwise(tensor_operations.MULTIPLY, commutes=True),
+    aten.pow.Tensor_Scalar: _pow,
+    aten.neg.default: _unary(tensor_operations.UNARY_NEGATE),
+    aten.rsqrt.default: _unary(tensor_operations.UNARY_RSQRT),
+    aten.sigmoid.default: _unary(tensor_operations.UNARY_SIGMOID),
+    aten.mean.dim: _mean,
+    aten._softmax.default: _softmax,
+    aten.permute.default: _permute,
+    aten.slice.Tensor: _slice,
+    aten.expand.default: _expand,
+    aten.cat.default: _cat,
+    torch.ops.socpuppet.all_reduce.default: _all_reduce_rule,
+    torch.ops.socpuppet.send.default: _send_rule,
+    torch.ops.socpuppet.receive.default: _receive_rule,
+}
+
+#: Operations that transformers' `sdpa` attention brings into a graph, to
+#: guard a row with nothing to attend to, which a causal mask never has.
+_SDPA_GUARDS = {
+    aten.eq.Scalar,
+    aten.any.dim,
+    aten.logical_not.default,
+    aten.where.self,
+    aten.full_like.default,
+}
+
+
+def _refusal(node: Node) -> str:
+    name = str(node.target)
+    said = (
+        f"The card has no step for {name}, which this graph needs for "
+        f"something that depends on its inputs. Give socpuppet.lowering a "
+        "rule for it, with an operation of socpuppet.tensor_operations, or "
+        "change the model so that it does without."
+    )
+    if node.target in _SDPA_GUARDS:
+        said += (
+            " 💡 transformers' sdpa attention brings it: ask for its eager "
+            "attention instead, attn_implementation='eager'."
+        )
+    return said
+
+
+# ---- Shapes.
+
+
+def _shape_of(each: _Anything) -> tuple[int, ...]:
+    if isinstance(each, _Value):
+        return each.shape
+    if isinstance(each, _Known):
+        return tuple(each.value.shape)
+    return ()
+
+
+def _count_of(each: _Anything) -> int:
+    return math.prod(_shape_of(each))
+
+
+def _fits(each: _Anything, shape: tuple[int, ...]) -> str | None:
+    """How `each` takes part in an elementwise step of result `shape`.
+
+    "whole" if it is that shape; "row" if it is a row repeated for every
+    row of the result (its shape a tail of the result's, after 1s); None
+    if it must be broadcast first.
+    """
+    mine = _shape_of(each)
+    if math.prod(mine) == math.prod(shape):
+        return "whole"
+    if math.prod(mine) == 1:
+        return "row"
+    tail = list(mine)
+    while tail and tail[0] == 1:
+        tail.pop(0)
+    if tail and tuple(tail) == shape[len(shape) - len(tail) :]:
+        return "row"
+    return None
+
+
+def _broadcast(
+    lowering: _Lowering, each: _Anything, shape: tuple[int, ...]
+) -> _Value:
+    """`each` repeated to `shape`, as PyTorch broadcasts."""
+    if isinstance(each, _Value) and each.shape == shape:
+        return each
+    mine = (1,) * (len(shape) - len(_shape_of(each))) + _shape_of(each)
+    strides = _strides(mine)
+    return lowering.rearrange(
+        each,
+        shape,
+        0,
+        [
+            0 if size == 1 and want != 1 else stride
+            for size, want, stride in zip(mine, shape, strides, strict=True)
+        ],
+    )
+
+
+def _strides(shape: Sequence[int]) -> list[int]:
+    """How many numbers apart each dimension's neighbours are, row by row."""
+    strides: list[int] = []
+    step = 1
+    for size in reversed(shape):
+        strides.insert(0, step)
+        step *= size
+    return strides
+
+
+def _bytes_of(value: torch.Tensor) -> int:
+    return value.numel() * _BYTES
+
+
+def _on_the_card(value: torch.Tensor) -> torch.Tensor:
+    """`value` as the card keeps it: 32-bit floats, or 32-bit integers."""
+    if value.dtype.is_floating_point:
+        return value.detach().to(torch.float32).contiguous()
+    return value.detach().to(torch.int32).contiguous()
+
+
+def _is_a_collective(node: Node) -> bool:
+    return node.op == "call_function" and node.target in (
+        torch.ops.socpuppet.all_reduce.default,
+        torch.ops.socpuppet.send.default,
+        torch.ops.socpuppet.receive.default,
+    )
+
+
+def _room_for(nodes: Sequence[Node]) -> int:
+    """Room enough for every collective of a run, from any one peer."""
+    return sum(
+        math.prod(node.meta["val"].shape) * _BYTES + 16 for node in nodes
+    )
