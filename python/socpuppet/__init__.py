@@ -4,6 +4,7 @@ from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.accelerator_host import Card, Job
 from socpuppet.accelerator_messages import Identity
 from socpuppet.accelerator_program import Program
+from socpuppet.collectives import Communicator
 from socpuppet.components import (
     AcceleratorFrontend,
     Aplic,
@@ -110,6 +111,7 @@ __all__ = [
     "BoardRun",
     "BusError",
     "Card",
+    "Communicator",
     "D2dLink",
     "DbtRiseCpu",
     "DmaEngine",
