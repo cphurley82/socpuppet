@@ -6,6 +6,7 @@ import pytest
 import socpuppet as sp
 from processes import start_python
 from scripts import play, writing
+from socpuppet.ops import finish
 
 
 def master_with_ram(script):
@@ -422,3 +423,19 @@ class TestWhenStepsWrite64Bits:
     def test_a_value_that_does_not_fit_is_refused(self):
         with pytest.raises(ValueError, match="64 bits"):
             play(sp.write64(0x100, 2**64), lambda write: None)
+
+
+class TestWhenStepsThatNeedNoBusMasterAreFinished:
+    def test_what_they_return_is_returned(self):
+        def steps():
+            yield from ()
+            return "spam"
+
+        assert finish(steps()) == "spam"
+
+    def test_steps_that_yield_an_operation_are_refused(self):
+        def steps():
+            yield sp.read32(0x1000)
+
+        with pytest.raises(RuntimeError, match="needs a bus master"):
+            finish(steps())
