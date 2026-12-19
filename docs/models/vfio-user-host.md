@@ -42,7 +42,7 @@ sockets = listen(board, "/tmp/spam")              # card0.sock to card3.sock
 pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None)
 ```
 
-`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, and the guest writes a register of each and reads it back. Then a program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application.
+`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. With `scale_up=True` the cards are joined by the [scale-up switch](scale-up-switch.md), and its PCIe management function is served too, from a `VfioUserHost` of its own in the group `switch`, at the last socket. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, and the guest writes a register of each and reads it back. Then a program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application.
 
 ## A program in the guest drives a card
 
@@ -72,6 +72,37 @@ with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
 - **A guest that goes, and another that comes.** When QEMU exits, its connection closes, and the host waits for the next on the same socket, which may be something completely different.
 - 🧵 **A far end, pumped.** As with pciem, the host is outside the simulation as much as in it, and `socpuppet.pump.pump` runs the platform and keeps up with it.
 
+## A program of this machine's drives the cards
+
+🧵 A program in this machine's own Python can be the cards' client too, in QEMU's place, with no guest at all: `socpuppet.vfio_user` speaks vfio-user from the client's side. It is the [blade](../blade.md#-from-this-machines-python)'s host as a plain process, and the quickest way to drive the cards from outside the simulation, since it takes no guest to build and no virtual machine to boot. The simulation runs in a process of its own beside it, started by a test or by hand:
+
+```sh
+uv run python -m socpuppet.boards.guest_accelerator /tmp/spam --cards 4 --scale-up
+```
+
+It builds the board, with 🎭 the stand-in for the cards' firmware or, given `--card-image`, their Zephyr application, serves each card and the switch at a socket (`card0.sock` to `card3.sock`, then `switch.sock`), prints where as a JSON list, and runs until its standard input ends (Ctrl-D), or Ctrl-C. A program starts it with `serve_in_a_process`, which hands back the sockets, and stops it at the end of a `with`; and because the program's pipe is its standard input, it stops as well when the program goes without a word (`socpuppet.serving`).
+
+```python
+import socpuppet as sp
+from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.vfio_user import connect_to_the_blade
+
+with (
+    serve_in_a_process("/tmp/spam", cards=4, scale_up=True) as served,
+    connect_to_the_blade(served.sockets, memory_per_card=1 << 20) as blade,
+):
+    fabric = sp.FabricManager(blade.switch, blade.cards)
+    blade.host.carry_out(fabric.bring_up([0x0A, 0x2B, 0x3C, 0x4D]))
+    handle = blade.host.carry_out(blade.cards[0].load(program.image()))
+    output = blade.host.carry_out(blade.cards[0].run(handle, input_bytes, output_length))
+```
+
+- **The same steps, a different way in.** As in the guest, the cards are the runtime's `sp.Card`, the switch is the fabric manager's, and `UserSpaceHost` carries out their steps. Only how an operation reaches a card differs: here a `VfioUserFunction`, which is a message on the socket for each register access, where the guest's `VfioFunction` is an access to a region VFIO mapped. `socpuppet.user_space.open_the_blade` sorts the functions into cards and the switch by who each says it is, and takes either kind.
+- **Memory shared by a descriptor.** The cards' rings and buffers are in a `SharedMemory`: a memfd this program maps, handed to each card's host by DMA_MAP at an address the program chooses (4 GiB up). It is any size, in one piece, and needs neither root nor huge pages, since the cards reach it by the address the program gave rather than a physical one.
+- **An interrupt, as an eventfd.** Each function's MSI-X vector 0 is an eventfd the program gives it, and a driver waiting for the card's response selects on it.
+
+🎓 **What of the protocol the client uses.** `VfioUserFunction` sends VERSION when it connects, REGION_READ of the configuration space for who the function is, DEVICE_SET_IRQS with one eventfd for MSI-X, DMA_MAP with the memfd, and REGION_READ and REGION_WRITE of BAR0, four bytes at a time. The client under it, `VfioUserClient`, also asks DEVICE_GET_INFO and DEVICE_GET_REGION_INFO, which the contract suite uses. It sends nothing else: no DMA_UNMAP (the memory goes with the connection), no DMA by message, no reset.
+
 ## What it leaves out
 
 - **The endpoint's configuration space.** libvfio-user plays it: a conventional PCI function (not PCI Express: it has no PCIe capability) with the IDs and class code given, a BAR0 of `function_size` rounded up to a power of two and at least a page, and MSI-X with `vectors` vectors, whose table and pending bits are in a BAR2 of their own. So the endpoint's command register, its bus-master gating and its master-abort bit are not here.
@@ -81,7 +112,7 @@ with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
 - **The legacy interrupt, resets, migration and dirty-page tracking.** The function says it has no legacy interrupt pin, so a guest's driver uses MSI-X or nothing. A reset of the device by QEMU is libvfio-user's alone, and the function never hears of it.
 - **A guest's memory not shared by a descriptor.** libvfio-user could ask QEMU for each DMA by a message, and the component does not: an access the guest has not shared by a descriptor is refused.
 
-🎓 **What of the protocol is exercised.** The contract suite's client, in QEMU's place, sends VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, REGION_READ and REGION_WRITE (to the configuration space and BAR0), DMA_MAP with a descriptor, and DEVICE_SET_IRQS with eventfds for MSI-X; and it hangs up and connects again. QEMU itself, in `test_qemu_guest.py`, sends what it sends to start a device and what the guest's Linux and its program make of it: configuration reads and writes while Linux finds the cards and VFIO takes them, BAR0 reads and writes, DMA_MAP for the guest's memory, and DEVICE_SET_IRQS when the program asks for MSI-X; and the cards' DMA and interrupts reach the guest. Not exercised: DMA_UNMAP, DMA_READ and DMA_WRITE (DMA by message), GET_REGION_IO_FDS, DEVICE_RESET, DEVICE_FEATURE and migration.
+🎓 **What of the protocol is exercised.** The contract suite's client, `socpuppet.vfio_user`'s, in QEMU's place, sends VERSION, DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, REGION_READ and REGION_WRITE (to the configuration space and BAR0), DMA_MAP with a descriptor, and DEVICE_SET_IRQS with eventfds for MSI-X; and it hangs up and connects again. QEMU itself, in `test_qemu_guest.py`, sends what it sends to start a device and what the guest's Linux and its program make of it: configuration reads and writes while Linux finds the cards and VFIO takes them, BAR0 reads and writes, DMA_MAP for the guest's memory, and DEVICE_SET_IRQS when the program asks for MSI-X; and the cards' DMA and interrupts reach the guest. Not exercised: DMA_UNMAP, DMA_READ and DMA_WRITE (DMA by message), GET_REGION_IO_FDS, DEVICE_RESET, DEVICE_FEATURE and migration.
 
 ## Where it comes from
 

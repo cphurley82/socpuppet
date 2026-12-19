@@ -141,6 +141,22 @@ uv run pytest tests/python/test_blade.py
 - **What crossed the link** is the switch's count of what each card sent ([its counters](models/scale-up-switch.md)), the same at every placement. Split layer by layer, each card sends its part to three others after both blocks of four layers, for eight tokens: 8 × 4 × 2 × 3 = 192 writes of 4 KiB, and an atomic after each to say it has landed. As a pipeline, each card but the last sends its activations on once a token: 8 writes, and 8 atomics.
 - 💡 So each card of the pipeline sends 24 times fewer bytes, and the layer-by-layer split keeps all four cards busy at once: the trade a real deployment weighs, with tensor parallelism inside a server, where the link is fast, and pipelines between servers.
 
+## 🧵 From this machine's Python
+
+The host's script is steps, and they need not run in the simulation. Here a plain Python process is the host, and the four cards and the switch are served to it from the simulation in a process of its own, by vfio-user, as they are to a QEMU guest ([how](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)):
+
+```text
+ this process ══ card0.sock … card3.sock ══ the simulation's process:
+  (UserSpaceHost)    ══ switch.sock ═══════  four cards, 🎭 the switch
+```
+
+The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`: a register access is a message on a socket, the cards' memory is a memfd they share, and a wait is a sleep. `tests/python/test_blade_from_this_machine.py` runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)). Its report says the same tokens, and the same traffic on the link, as the blade's:
+
+```text
+🧦 the blade from this machine's Python, tensor parallel, cards on Zephyr: 0.76 s by the wall clock, tokens em?kkkkk
+   card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+```
+
 ## Free, or in step
 
 Every run here is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step would be for a run that must repeat line for line, a trace of the link compared with the last run's say, and nothing here asks that.
@@ -157,5 +173,5 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take, and only the card's firmware gives up on it: after a tenth of a second of the card's own time on Zephyr, a second on the stand-in. Running free, a waiting card's clock runs ahead of its peers', so that is a tenth of a second of this machine's time, not of the blade's. A peer that never sends, a card gone or a link down mid-job, is milestone M46's.
 - **One request at a time**, with no KV cache and no micro-batches.
-- **The host is a script.** 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
+- **The host is a script**, in the simulation or in a plain process of this machine's. 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.
