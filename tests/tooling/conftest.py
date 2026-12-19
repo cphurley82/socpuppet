@@ -22,6 +22,20 @@ os.environ |= {
     for what, value in (("NAME", "Spam"), ("EMAIL", "spam@example.com"))
 }
 
+# ⚠️ Nor the repository of whoever runs them. git names the repository it is
+# working on to the commands it runs itself (a hook, `git rebase --exec`), in
+# GIT_DIR and its kin, and every git a test runs would follow them there: a
+# throwaway `git init --bare` would make the contributor's repository bare.
+# git says which they are.
+if shutil.which("git"):
+    for _name in subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split():
+        os.environ.pop(_name, None)
+
 # The real configuration, so the tests check the rules the repo is held to.
 CONFIG_FILES = [
     ".clang-format",
