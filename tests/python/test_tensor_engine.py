@@ -77,6 +77,7 @@ class TestATableOfOperations:
         [
             tensor_descriptor.OPERATION_ATOMIC_ADD,
             tensor_descriptor.OPERATION_COMPARE_AND_SWAP,
+            tensor_descriptor.OPERATION_WAIT,
         ],
     )
     def test_with_a_number_of_the_engines_own_is_refused(self, number):

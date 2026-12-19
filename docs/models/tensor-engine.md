@@ -56,11 +56,13 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 
-### Another card's tensors, and atomics
+### Another card's tensors, atomics, and waiting
 
 On a card with a [scale-up link](scale-up-link.md), a step's operands and its result may be in another card's memory: its descriptor's `REMOTE` word names the other card by its accelerator ID and says which of the step's tensors are there, each at an address counted from the start of the window that card opened. The engine fetches those operands across the link before the operation and stores the result after it, through `remote`, with no CPU in the way. 💡 The card's own 32-bit map stays as it is: another card's memory is never mapped into it, so firmware that relocates a program's addresses leaves a remote one alone.
 
-Two operations are the engine's own, at the top of the numbers, so a table never has them: `ATOMIC_ADD` adds `PARAMETER[0]` to a 32-bit word, and `COMPARE_AND_SWAP` makes it `PARAMETER[0]` if it was `PARAMETER[1]`. The word is the step's one operand, and its result is the word's old value, each 4 bytes; each is done in one go, at the far end when `REMOTE` says the word is a peer's. 🎓 Two cards adding to one counter at once is how one tells another it has finished: neither add is lost.
+Three operations are the engine's own, at the top of the numbers, so a table never has them. `ATOMIC_ADD` adds `PARAMETER[0]` to a 32-bit word, and `COMPARE_AND_SWAP` makes it `PARAMETER[0]` if it was `PARAMETER[1]`: the word is the step's one operand, and its result is the word's old value, each 4 bytes; each is done in one go, at the far end when `REMOTE` says the word is a peer's. 🎓 Two cards adding to one counter at once is how one tells another it has finished: neither add is lost.
+
+`WAIT` is how the other one hears it: the step waits until a 32-bit word of the card's own memory is at least `PARAMETER[0]`, looking at it once every simulated microsecond, and its result is the word's value then. Meanwhile other cards add to the word across the link. 🎓 It is a semaphore, and what a GPU's collectives do with a flag in their memory: one card writes its data into another's window, then adds one to a word there, and the other waits for the word before it reads the data. In Python it is `program.wait_for(word, at_least=n, seen=tensor)`. ⚠️ A wait for a word nobody adds to lasts until the card's firmware gives up on its engine: a tenth of a second of the card's own time for the Zephyr firmware, a second for 🎭 its stand-in. A peer that is gone for good is milestone M46's.
 
 ### A step that cannot be carried out
 
@@ -71,7 +73,8 @@ The engine stops at the first step that cannot be, sets `ERROR`, and says in `FA
 - an operand is where nothing answers;
 - the result is not as long as `RESULT_LENGTH` says (and then nothing is written);
 - the list is empty, which is more likely the firmware's mistake than its meaning;
-- an atomic has other than one operand, or its operand or result is not one word;
+- an atomic or a wait has other than one operand, or its operand or result is not one word;
+- a wait's word is another card's: a card waits on its own memory;
 - another card's port, or the switch between, refuses an access across the scale-up link.
 
 `FAULT` says which: `STEP` for the step itself, or the link's refusal (`OUTSIDE_WINDOW`, `NO_ROUTE` or `LINK_DOWN`), so that the firmware and then the host can tell a refusal from a bug.
@@ -100,7 +103,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `OPERATION` | read, write | Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own atomics, at the top of the numbers. 4294967041 `ATOMIC_ADD`: The engine's own, not its table's: adds `PARAMETER[0]` to the 32-bit word that is operand 0, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. 4294967042 `COMPARE_AND_SWAP`: The engine's own: makes the 32-bit word that is operand 0 `PARAMETER[0]` if it was `PARAMETER[1]`, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. |
+| `0x00` | `OPERATION` | read, write | Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own, at the top of the numbers: its atomics, and its wait. 4294967041 `ATOMIC_ADD`: The engine's own, not its table's: adds `PARAMETER[0]` to the 32-bit word that is operand 0, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. 4294967042 `COMPARE_AND_SWAP`: The engine's own: makes the 32-bit word that is operand 0 `PARAMETER[0]` if it was `PARAMETER[1]`, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. 4294967043 `WAIT`: The engine's own: waits until the 32-bit word that is operand 0, in the card's own memory, is at least `PARAMETER[0]`, and its result is the word's value then. Other cards add to the word across the scale-up link meanwhile: it is how one card's program waits for another's. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes. |
 | `0x04` | `OPERANDS` | read, write | How many operands it takes, 0 to 3: the first that many of `OPERAND_ADDRESS` and `OPERAND_LENGTH`. |
 | `0x08` | `RESULT_ADDRESS` | read, write | Where in the card's memory the result goes, or in the peer's window if `REMOTE` says so. |
 | `0x0C` | `RESULT_LENGTH` | read, write | How many bytes the result is. An operation whose result is another length has failed. |
@@ -113,7 +116,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 ## What it leaves out
 
-- **Time.** A list is carried out in no simulated time at all, however big its tensors. 🚧 A timing model comes later.
+- **Time.** A list is carried out in no simulated time at all, however big its tensors, but for the time a `WAIT` waits. 🚧 A timing model comes later.
 - **Its own memory.** A real NPU has on-chip SRAM it fills and drains with DMA of its own, and tiles a big matrix to fit. This one reads its operands straight from the card's memory, whole.
 - **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know only 32-bit floats.
 - **More than one list at a time.** A command is refused while one is being carried out.

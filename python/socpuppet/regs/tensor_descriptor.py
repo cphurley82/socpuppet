@@ -12,8 +12,8 @@ change the register map and run `uv run python tools/lint.py --fix`.
 SIZE = 0x40
 
 #: Which operation: a number the engine looks up in its table of operations,
-#: which Python sets, or one of the engine's own atomics, at the top of the
-#: numbers.
+#: which Python sets, or one of the engine's own, at the top of the numbers:
+#: its atomics, and its wait.
 OPERATION = 0x00
 #: The engine's own, not its table's: adds `PARAMETER[0]` to the 32-bit word
 #: that is operand 0, in one go, and its result is the word's old value.
@@ -23,6 +23,12 @@ OPERATION_ATOMIC_ADD = 4294967041
 #: it was `PARAMETER[1]`, in one go, and its result is the word's old value.
 #: `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.
 OPERATION_COMPARE_AND_SWAP = 4294967042
+#: The engine's own: waits until the 32-bit word that is operand 0, in the
+#: card's own memory, is at least `PARAMETER[0]`, and its result is the word's
+#: value then. Other cards add to the word across the scale-up link meanwhile:
+#: it is how one card's program waits for another's. `OPERANDS` is 1, and
+#: operand 0 and the result are each 4 bytes.
+OPERATION_WAIT = 4294967043
 
 #: How many operands it takes, 0 to 3: the first that many of
 #: `OPERAND_ADDRESS` and `OPERAND_LENGTH`.

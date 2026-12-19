@@ -99,10 +99,12 @@ class AcceleratorFrontend(Component):
         )
 
 
-#: The engine's own operations, which no table may have: its atomics.
+#: The engine's own operations, which no table may have: its atomics, and
+#: its wait.
 _ENGINES_OWN = {
     tensor_descriptor.OPERATION_ATOMIC_ADD: "atomic add",
     tensor_descriptor.OPERATION_COMPARE_AND_SWAP: "compare and swap",
+    tensor_descriptor.OPERATION_WAIT: "wait",
 }
 
 

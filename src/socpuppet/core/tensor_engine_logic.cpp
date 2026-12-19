@@ -57,11 +57,19 @@ std::uint32_t WordAt(std::span<const std::uint8_t> descriptor,
       descriptor.subspan(offset, kWordBytes));
 }
 
+// Whether a step of the engine's own is on one word, as each must be: its
+// one operand is the word, and its result one word too.
+bool OfOneWord(std::span<const std::uint8_t> descriptor) {
+  return WordAt(descriptor, TENSOR_DESCRIPTOR_OPERANDS) == 1 &&
+         WordAt(descriptor, TENSOR_DESCRIPTOR_OPERAND_LENGTH) == kWordBytes &&
+         WordAt(descriptor, TENSOR_DESCRIPTOR_RESULT_LENGTH) == kWordBytes;
+}
+
 }  // namespace
 
 TensorEngineLogic::TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
-                                     TensorOperations& operations)
-    : memory_(memory), peers_(peers), operations_(operations) {}
+                                     TensorOperations& operations, Pause& pause)
+    : memory_(memory), peers_(peers), operations_(operations), pause_(pause) {}
 
 bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
                                      std::span<std::uint8_t> out) const {
@@ -179,11 +187,14 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
   };
   const Place result = place(TENSOR_DESCRIPTOR_REMOTE_RESULT,
                              WordAt(words, TENSOR_DESCRIPTOR_RESULT_ADDRESS));
+  const Place word = place(1U << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
+                           WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS));
   if (AtomicNamed(WordAt(words, TENSOR_DESCRIPTOR_OPERATION))) {
-    return Atomically(words,
-                      place(1U << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
-                            WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS)),
-                      result);
+    return Atomically(words, word, result);
+  }
+  if (WordAt(words, TENSOR_DESCRIPTOR_OPERATION) ==
+      TENSOR_DESCRIPTOR_OPERATION_WAIT) {
+    return WaitFor(words, word, result);
   }
   if (operands > kMostOperands) return TENSOR_ENGINE_FAULT_STEP;
   std::vector<std::vector<std::uint8_t>> read(operands);
@@ -225,11 +236,7 @@ std::uint32_t TensorEngineLogic::Atomically(
   const std::uint32_t operand = WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER);
   const std::uint32_t compare =
       WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER + kWordBytes);
-  if (WordAt(descriptor, TENSOR_DESCRIPTOR_OPERANDS) != 1 ||
-      WordAt(descriptor, TENSOR_DESCRIPTOR_OPERAND_LENGTH) != kWordBytes ||
-      WordAt(descriptor, TENSOR_DESCRIPTOR_RESULT_LENGTH) != kWordBytes) {
-    return TENSOR_ENGINE_FAULT_STEP;
-  }
+  if (!OfOneWord(descriptor)) return TENSOR_ENGINE_FAULT_STEP;
   std::uint32_t old = 0;
   if (word.peer) {
     const ScaleUpOutcome outcome = peers_.Atomic(
@@ -247,6 +254,26 @@ std::uint32_t TensorEngineLogic::Atomically(
     }
   }
   return Write(result, LittleEndianBytes(old));
+}
+
+// 🎓 A wait is how a card's program waits for another card's: the other
+// adds to a word of this card's memory across the link, and this one
+// waits until the word is big enough, pausing between looks. A GPU's
+// collectives wait on flags in their memory in the same way.
+std::uint32_t TensorEngineLogic::WaitFor(
+    std::span<const std::uint8_t> descriptor, const Place& word,
+    const Place& result) {
+  // Only this card's own memory changes as the engine looks at it.
+  if (!OfOneWord(descriptor) || word.peer) return TENSOR_ENGINE_FAULT_STEP;
+  const std::uint32_t at_least =
+      WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER);
+  std::array<std::uint8_t, kWordBytes> seen{};
+  for (;;) {
+    if (!memory_.Read(word.address, seen)) return TENSOR_ENGINE_FAULT_STEP;
+    if (LoadLittleEndian<std::uint32_t>(seen) >= at_least) break;
+    pause_.Awhile();
+  }
+  return Write(result, seen);
 }
 
 }  // namespace socpuppet

@@ -12,6 +12,16 @@
 
 namespace socpuppet {
 
+// How the tensor engine lets time pass while a step waits for a word of its
+// card's memory: what the step waits for, another card's add across the
+// scale-up link, comes meanwhile. In SystemC it is a wait of simulated
+// time.
+class Pause {
+ public:
+  virtual ~Pause() = default;
+  virtual void Awhile() = 0;
+};
+
 // What the accelerator card's tensor engine does, with no simulator
 // attached: the registers the card's CPU talks to, and, when told to run,
 // a list of steps in the card's memory, one after the other. Each step is
@@ -20,7 +30,9 @@ namespace socpuppet {
 // reads the operands, has its TensorOperations work out the result, and
 // writes it. A step's tensors may instead be in another card's memory,
 // reached through the card's scale-up port (PeerMemory), and a step may
-// be one of the engine's own atomics on a word, here or there. It fits the
+// be one of the engine's own atomics on a word, here or there, or its wait
+// for a word of its own memory to be big enough, which pauses (Pause)
+// until another card has added to it. It fits the
 // CommandLogic concept, so its SystemC shell is a
 // CommandDevice, as the DMA engine's is.
 //
@@ -34,7 +46,7 @@ class TensorEngineLogic {
   // operand whole before the operation sees it.
   static constexpr std::uint32_t kLargestTensor = 64U * 1024U * 1024U;
   TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
-                    TensorOperations& operations);
+                    TensorOperations& operations, Pause& pause);
 
   // Reads and writes of the register block, by the CPU. Each returns false,
   // and touches nothing, if the access is refused.
@@ -70,12 +82,15 @@ class TensorEngineLogic {
   std::uint32_t Step(std::uint32_t descriptor);
   std::uint32_t Atomically(std::span<const std::uint8_t> descriptor,
                            const Place& word, const Place& result);
+  std::uint32_t WaitFor(std::span<const std::uint8_t> descriptor,
+                        const Place& word, const Place& result);
   std::uint32_t Read(const Place& place, std::span<std::uint8_t> out);
   std::uint32_t Write(const Place& place, std::span<const std::uint8_t> in);
 
   MemoryPort& memory_;
   PeerMemory& peers_;
   TensorOperations& operations_;
+  Pause& pause_;
   CommandStatus status_;
   Job job_{};
   std::uint32_t list_address_ = 0;

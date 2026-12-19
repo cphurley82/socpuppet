@@ -17,8 +17,8 @@
 
 /*
  * Which operation: a number the engine looks up in its table of operations,
- * which Python sets, or one of the engine's own atomics, at the top of the
- * numbers.
+ * which Python sets, or one of the engine's own, at the top of the numbers:
+ * its atomics, and its wait.
  */
 #define TENSOR_DESCRIPTOR_OPERATION                  0x00U
 /*
@@ -33,6 +33,14 @@
  * `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.
  */
 #define TENSOR_DESCRIPTOR_OPERATION_COMPARE_AND_SWAP 4294967042U
+/*
+ * The engine's own: waits until the 32-bit word that is operand 0, in the
+ * card's own memory, is at least `PARAMETER[0]`, and its result is the word's
+ * value then. Other cards add to the word across the scale-up link meanwhile:
+ * it is how one card's program waits for another's. `OPERANDS` is 1, and
+ * operand 0 and the result are each 4 bytes.
+ */
+#define TENSOR_DESCRIPTOR_OPERATION_WAIT             4294967043U
 
 /*
  * How many operands it takes, 0 to 3: the first that many of

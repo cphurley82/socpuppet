@@ -27,6 +27,11 @@ memory, and let them reach a piece of its own (docs/models/scale-up-link.md):
     theirs = program.peer(1, 0, 4 * 1024)   # card 1's export, from its start
     program.step(ADD, [x, theirs], y, parameters=(1, 1024))
     program.atomic_add(program.peer(1, 0x40, 4), 1, old)
+
+and wait for another card to add to a word of its own, which is how one
+card's program waits for another's:
+
+    program.wait_for(program.part(shared, 0x40, 4), at_least=1, seen=old)
 """
 
 from __future__ import annotations
@@ -279,6 +284,25 @@ class Program:
             [target],
             old,
             parameters=(new, expected),
+        )
+
+    def wait_for(self, word: Tensor, *, at_least: int, seen: Tensor) -> None:
+        """A step that waits until the 32-bit word `word` is `at_least`.
+
+        `word` is in the program's own memory, and other cards add to it
+        across the scale-up link meanwhile: 🎓 it is how one card's
+        program waits for another's. `seen` is where the word's value
+        goes once it is big enough: 4 bytes.
+
+        ⚠️ It waits as long as the word takes: a peer that never adds
+        leaves the engine waiting, and only the card's firmware gives up,
+        once its patience runs out (docs/blade.md).
+        """
+        self.step(
+            tensor_descriptor.OPERATION_WAIT,
+            [word],
+            seen,
+            parameters=(at_least,),
         )
 
     def output(self, tensor: Tensor) -> None:

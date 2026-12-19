@@ -112,6 +112,27 @@ class SomePeers : public PeerMemory {
   std::map<std::uint16_t, ScaleUpOutcome> refusals_;
 };
 
+// The engine's pause while a step waits for a word, in the place of the
+// simulator's time passing: what a peer does meanwhile is to add `adds` to
+// the word at `word` of the card's memory at each pause.
+class SomeTimePassing : public Pause {
+ public:
+  explicit SomeTimePassing(MemoryAt& memory) : memory_(memory) {}
+
+  void Awhile() override {
+    std::array<std::uint8_t, 4> was{};
+    memory_.Read(word, was);
+    memory_.Write(
+        word, LittleEndianBytes(LoadLittleEndian<std::uint32_t>(was) + adds));
+  }
+
+  std::uint64_t word = 0;
+  std::uint32_t adds = 0;
+
+ private:
+  MemoryAt& memory_;
+};
+
 // One step of a list: an operation on tensors at addresses in the card's
 // memory, each `length` bytes.
 struct Step {
@@ -174,7 +195,8 @@ struct Rig {
   MemoryAt memory;
   SomePeers peers;
   SomeOperations operations;
-  TensorEngineLogic engine{memory, peers, operations};
+  SomeTimePassing time{memory};
+  TensorEngineLogic engine{memory, peers, operations, time};
 
   bool Write32(std::uint64_t offset, std::uint32_t value) {
     return engine.WriteRegister(offset, LittleEndianBytes(value));
@@ -553,6 +575,71 @@ INSTANTIATE_TEST_SUITE_P(
                  TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW},
         ARefusal{ScaleUpOutcome::kNoRoute, TENSOR_ENGINE_FAULT_NO_ROUTE},
         ARefusal{ScaleUpOutcome::kLinkDown, TENSOR_ENGINE_FAULT_LINK_DOWN}));
+
+// A step that waits until the word at `word` is at least `at_least`, the
+// word's value then going to `seen`.
+Step WaitFor(std::uint32_t word, std::uint32_t at_least, std::uint32_t seen) {
+  return Atomic(TENSOR_DESCRIPTOR_OPERATION_WAIT, word, at_least, seen);
+}
+
+TEST(WhenAStepWaitsForAWordThatIsAlreadyThere, TheListGoesOnWithNoPause) {
+  Rig rig;
+  rig.Put(kA, {3, 0, 0, 0});
+  rig.Put(kB, {1, 2, 3, 4});
+  // A pause would move the word on.
+  rig.time.word = kA;
+  rig.time.adds = 1;
+
+  rig.Run({WaitFor(kA, 3, kD), Add(kB, kB, kC)});
+
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{3, 0, 0, 0}));
+  EXPECT_EQ(rig.At(kC, 4), (std::vector<std::uint8_t>{2, 4, 6, 8}));
+}
+
+TEST(WhenAStepWaitsForAWordThatIsNotThereYet,
+     ItPausesUntilTheWordIsAtLeastWhatItWaitsFor) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.time.word = kA;
+  rig.time.adds = 1;
+
+  rig.Run({WaitFor(kA, 3, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{3, 0, 0, 0}));
+}
+
+TEST(WhenAStepHasWaitedForAWord, ItsResultIsTheValueTheWordHadThen) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.time.word = kA;
+  rig.time.adds = 2;
+
+  rig.Run({WaitFor(kA, 3, kD)});
+
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{4, 0, 0, 0}));
+}
+
+TEST(WhenAStepWaitsForAWordInAPeersWindow, TheStepFails) {
+  Rig rig;
+  Step step = WaitFor(kInPeer, 1, kD);
+  step.remote = Remote(kPeer, /*operands=*/0b1);
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_STEP);
+}
+
+TEST(WhenAStepWaitsForMoreThanOneWord, TheStepFails) {
+  Rig rig;
+  Step step = WaitFor(kA, 1, kD);
+  step.length = 8;
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
 
 TEST(WhenAStepFailsOfItself, TheFaultSaysTheStep) {
   Rig rig;

@@ -47,7 +47,7 @@ program.step(ADD, [x, theirs], y, parameters=(1, 4))
 program.atomic_add(program.peer(0x2B, 32, 4), 5, old)   # old gets the word before
 ```
 
-A step may name one other card's tensors, beside the program's own. `atomic_add` and `compare_and_swap` are steps of their own: done at the far end in one go, so two cards adding to one word lose neither's add. The image says which tensors are another card's in each step's `REMOTE` word ([tensor engine](tensor-engine.md)), so that the firmware leaves their addresses alone when it places the program, and the runtime knows the program uses the link.
+A step may name one other card's tensors, beside the program's own. `atomic_add` and `compare_and_swap` are steps of their own: done at the far end in one go, so two cards adding to one word lose neither's add. `wait_for` is the other half: a step that waits until a word of the program's own export is big enough, which is how a card waits for another to say its data has landed ([tensor engine](tensor-engine.md#another-cards-tensors-atomics-and-waiting)). The image says which tensors are another card's in each step's `REMOTE` word ([tensor engine](tensor-engine.md)), so that the firmware leaves their addresses alone when it places the program, and the runtime knows the program uses the link.
 
 ## What crosses it
 

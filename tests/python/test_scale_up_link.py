@@ -192,6 +192,38 @@ class TestTwoCardsOnAScaleUpLink:
 
         assert two_cards_run(steps) == 2 * adds
 
+    def test_a_program_waits_for_its_word_until_another_card_adds_to_it(
+        self, two_cards_run
+    ):
+        def waiting_for_two():
+            program = Program()
+            program.input(16)
+            counter = program.part(program.export(EXPORTED), COUNTER, 4)
+            seen = program.scratch(4)
+            program.wait_for(counter, at_least=2, seen=seen)
+            program.output(seen)
+            return program
+
+        def adding_two():
+            program = Program()
+            program.input(16)
+            old = program.scratch(4)
+            program.atomic_add(program.peer(B, COUNTER, 4), 2, old)
+            program.output(old)
+            return program
+
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            on_b = yield from card_b.load(waiting_for_two().image())
+            on_a = yield from card_a.load(adding_two().image())
+            # B's run starts first, and waits for what A's adds.
+            waiting = yield from card_b.execute(on_b, bytes(16), 4)
+            yield from card_a.run(on_a, bytes(16), 4)
+            return (yield from card_b.wait(waiting))
+
+        assert int.from_bytes(two_cards_run(steps), "little") == 2
+
 
 @pytest.mark.platform
 class TestWhatTheLinkRefuses:

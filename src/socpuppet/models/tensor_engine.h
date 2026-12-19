@@ -26,11 +26,17 @@ namespace socpuppet {
 // `cpu` is its register block and `irq` its interrupt line (see
 // CommandDevice). `local` is how it reads and writes the card's memory,
 // and `remote` how it reaches other cards' memory, through the card's
-// scale-up port.
-class TensorEngine : public CommandDevice<TensorEngineLogic> {
+// scale-up port. A step that waits for a word looks at it again every
+// kLookAgainNs of simulated time.
+class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
  public:
   tlm_utils::simple_initiator_socket<TensorEngine> local{"local"};
   tlm_utils::simple_initiator_socket<TensorEngine> remote{"remote"};
+
+  // How long a step that waits for a word lets pass before it looks at the
+  // word again: long enough that looking costs little, and short beside
+  // anything a card's firmware waits for.
+  static constexpr double kLookAgainNs = 1000;
 
   explicit TensorEngine(const sc_core::sc_module_name& name)
       : CommandDevice(name, logic_) {}
@@ -55,12 +61,18 @@ class TensorEngine : public CommandDevice<TensorEngineLogic> {
     TensorOperations* operations = nullptr;
   };
 
+  // A wait between two looks at a word: the engine's process is the
+  // command device's own thread, which may wait.
+  void Awhile() override {
+    wait(sc_core::sc_time(kLookAgainNs, sc_core::SC_NS));
+  }
+
   // The card's memory, as the logic reaches it.
   SocketMemory<tlm_utils::simple_initiator_socket<TensorEngine>> memory_{local};
   // The other cards' memory, as the logic reaches it.
   SocketPeers<tlm_utils::simple_initiator_socket<TensorEngine>> peers_{remote};
   OperationsOnceSet once_set_;
-  TensorEngineLogic logic_{memory_, peers_, once_set_};
+  TensorEngineLogic logic_{memory_, peers_, once_set_, *this};
 };
 
 }  // namespace socpuppet

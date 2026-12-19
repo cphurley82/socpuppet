@@ -18,6 +18,9 @@ enum tensor_descriptor_operation_e {
     COMPARE_AND_SWAP = 0xFFFFFF02 {
         desc = "The engine's own: makes the 32-bit word that is operand 0 `PARAMETER[0]` if it was `PARAMETER[1]`, in one go, and its result is the word's old value. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.";
     };
+    WAIT = 0xFFFFFF03 {
+        desc = "The engine's own: waits until the 32-bit word that is operand 0, in the card's own memory, is at least `PARAMETER[0]`, and its result is the word's value then. Other cards add to the word across the scale-up link meanwhile: it is how one card's program waits for another's. `OPERANDS` is 1, and operand 0 and the result are each 4 bytes.";
+    };
 };
 
 addrmap tensor_descriptor {
@@ -28,7 +31,7 @@ addrmap tensor_descriptor {
     default regwidth = 32;
 
     reg {
-        desc = "Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own atomics, at the top of the numbers.";
+        desc = "Which operation: a number the engine looks up in its table of operations, which Python sets, or one of the engine's own, at the top of the numbers: its atomics, and its wait.";
         field { sw = rw; encode = tensor_descriptor_operation_e; } VALUE[31:0] = 0;
     } OPERATION @ 0x00;
 
