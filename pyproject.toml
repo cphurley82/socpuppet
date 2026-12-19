@@ -105,6 +105,22 @@ pytorch = [
     "torch==2.14.0",
     "transformers==5.25.1",
 ]
+# 🧵 What socpuppet's vLLM platform plugin needs: vLLM, its own build for
+# the CPU, which pins the very PyTorch of the group above, so the two are
+# one. Never a default group and never the wheel's: gigabytes that only the
+# plugin uses. `uv sync --group vllm` brings both, and its tests skip
+# without it. vLLM publishes its CPU builds on GitHub, not PyPI, for Linux
+# on x86-64 and Arm alone.
+vllm = [
+    { include-group = "pytorch" },
+    # vLLM's, named here so that they come from PyTorch's CPU index too,
+    # built against the PyTorch beside them.
+    "torchaudio==2.11.1 ; sys_platform == 'linux'",
+    "torchcodec==1.0.0 ; sys_platform == 'linux'",
+    "torchvision==0.29.2 ; sys_platform == 'linux'",
+    "vllm @ https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "vllm @ https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_aarch64.whl ; sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
 
 [tool.uv]
 # The dev loop builds with CMake directly (see CMakePresets.json), so
@@ -123,6 +139,9 @@ explicit = true
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
+torchaudio = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+torchcodec = [{ index = "pytorch-cpu" }]
 
 [tool.scikit-build]
 # This is the packaging path (`uv build`, `pip install .`). It builds the

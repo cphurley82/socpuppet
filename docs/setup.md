@@ -288,6 +288,14 @@ PyTorch comes from its own index of CPU wheels, `download.pytorch.org/whl/cpu`, 
 
 ✅ The tests of the backend run once it is there, and without it each is skipped, saying so. Those that run SmolLM2-135M on the cards fetch it from the Hub into `build/models/` the first time, 270 MB. ⚠️ A plain `uv sync` takes the group away again; `uv run` leaves it. How to use it is [PyTorch on the cards](torch-backend.md).
 
+🧵 vLLM, the server of language models, is a second group of its own, on Linux alone, for socpuppet's platform plugin, which serves a model from the cards through vLLM. The group holds the PyTorch group, since vLLM's build for the CPU pins the very PyTorch that group pins, so one environment holds both:
+
+```sh
+uv sync --group vllm          # vLLM and Triton for the CPU, with PyTorch: about 3.5 GB installed
+```
+
+vLLM publishes its builds for the CPU on GitHub rather than PyPI, so the group names the wheel by its address, for x86-64 and Arm, which pins it as surely as a version does. The packages vLLM brings that are built against PyTorch (torchvision, torchaudio, torchcodec) come from PyTorch's index of CPU wheels too. vLLM is Apache-2.0 and Triton MIT. ⚠️ A plain `uv sync` takes this group away too, and `uv sync --group pytorch` takes vLLM away and keeps PyTorch.
+
 ## 10. Before your first push
 
 CI runs two checks that `ctest` does not, on Linux on every push and on a Mac every night. Run them once now to be sure the toolchain is complete:
