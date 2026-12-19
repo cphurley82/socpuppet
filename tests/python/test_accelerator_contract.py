@@ -40,6 +40,7 @@ from socpuppet.boards.accelerator import (
     MEMORY_SIZE,
     accelerator,
     bring_up_the_card,
+    card_registers,
     scripted_firmware,
 )
 from socpuppet.boards.cpu_kit import BOOT_FLASH_BASE
@@ -49,6 +50,7 @@ from socpuppet.regs import (
     accelerator_program,
     accelerator_request,
     accelerator_response,
+    accelerator_rings,
     tensor_descriptor,
 )
 
@@ -761,6 +763,51 @@ class TestWhenTheHostResetsTheCard:
         assert identity.programs == 1
 
 
+@pytest.mark.platform
+class TestWhenTheCardIsResetBehindTheRuntimesBack:
+    def test_a_check_refuses_its_handle_and_leaves_the_card_disabled(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            handle = yield from card.load(a_small_mlp().program.image())
+            yield from resetting_the_card_behind_its_back()
+            error = yield from failure_of(card.check(handle), sp.StaleHandle)
+            control = yield sp.read32(
+                card_registers(0) + accelerator_rings.CONTROL
+            )
+            return error, control
+
+        error, control = what_the_host_gets(steps, from_rom=True)
+
+        assert isinstance(error, sp.StaleHandle)
+        assert not control & accelerator_rings.CONTROL_ENABLE
+
+    def test_recovered_it_runs_a_program_loaded_again_as_numpy_does(
+        self, what_the_host_gets
+    ):
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps(card):
+            yield from card.load(mlp.program.image())
+            yield from resetting_the_card_behind_its_back()
+            yield from card.recover()
+            return (yield from executing(mlp, [x])(card))
+
+        (output,) = what_the_host_gets(steps, from_rom=True)
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+
+def resetting_the_card_behind_its_back():
+    """Steps that reset the card through its register, as someone other
+    than its runtime would."""
+    yield sp.write32(
+        card_registers(0) + accelerator_rings.RESET,
+        accelerator_rings.RESET_CARD,
+    )
+
+
 def waiting_for_nobody():
     """The image of a program that waits for a word of its export that no
     card adds to, at step WAITING_STEP."""
@@ -839,12 +886,13 @@ class AReadyFabric:
         yield
 
 
-def failure_of(steps):
-    """Steps that carry out `steps` and return the AcceleratorError they
-    raise, or fail if they raise none."""
+def failure_of(steps, kind=AcceleratorError):
+    """Steps that carry out `steps` and return the error of `kind` they
+    raise, an AcceleratorError unless it says, or fail if they raise
+    none."""
     try:
         yield from steps
-    except AcceleratorError as error:
+    except kind as error:
         return error
     raise AssertionError("The card did what it was asked, and should not.")
 

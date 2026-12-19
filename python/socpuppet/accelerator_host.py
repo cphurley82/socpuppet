@@ -155,14 +155,17 @@ class Card:
         self._life = 0
         #: Whether the card is open: from its bring-up until `close`.
         self._open = True
+        #: Whether someone other than this runtime has reset the card since
+        #: it was last enabled: `recover` enables it again.
+        self._disabled_by_a_reset = False
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
 
-        A card reset by someone else since the last request is enabled
-        again first (see `check`), so that it can answer.
+        A card reset by someone else since the last request is recovered
+        first (`recover`), so that it can answer.
         """
-        yield from self._notice_a_reset()
+        yield from self.recover()
         # IDs go from 1, and 0 is never one.
         self._last_id = self._last_id % 0xFFFF_FFFF + 1
         yield from self._driver.send(
@@ -329,16 +332,38 @@ class Card:
         """Raise StaleHandle if `handle` is from before the card's last reset.
 
         💡 A reset by someone other than this runtime is seen here: the
-        card is no longer enabled. The runtime enables it again, as
-        `reset` does, and every handle from before is stale.
+        card is no longer enabled, and every handle from before is stale.
+        The card is left as it is: `recover` enables it again.
         """
-        yield from self._notice_a_reset()
+        yield from self._look_for_a_reset()
         self._refuse_if_stale(handle)
 
-    def _notice_a_reset(self) -> Steps[None]:
-        """If someone else has reset the card, enable it again."""
-        if self._open and not (yield from self._driver.enabled()):
-            yield from self._driver.enable()
+    def recover(self) -> Steps[bool]:
+        """Enable the card again if someone else has reset it: whether so.
+
+        🎓 A reset by anyone but this runtime, a bus reset or another
+        program's, leaves the card disabled, its programs gone. Every
+        handle from before is stale, as `reset` leaves them.
+        """
+        yield from self._look_for_a_reset()
+        if not self._disabled_by_a_reset:
+            return False
+        yield from self._driver.enable()
+        self._disabled_by_a_reset = False
+        return True
+
+    def _look_for_a_reset(self) -> Steps[None]:
+        """Look for a reset by someone else: the card is not enabled.
+
+        If it has been, what the card held is forgotten here too. The card
+        itself is not touched.
+        """
+        if (
+            self._open
+            and not self._disabled_by_a_reset
+            and not (yield from self._driver.enabled())
+        ):
+            self._disabled_by_a_reset = True
             self._started_again()
 
     def reset(self) -> Steps[None]:

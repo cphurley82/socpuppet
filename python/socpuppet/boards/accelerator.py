@@ -297,6 +297,15 @@ def bring_up_the_card(
     )
 
 
+def card_registers(number: int, *, window: int = PCIE_WINDOW_BASE) -> int:
+    """Where `bring_up_the_cards` places card `number`'s registers.
+
+    Card `number` is the one the scan found `number`th, counting from 0;
+    `window` is as `bring_up_the_cards` is given it.
+    """
+    return window + number * ROOT_PORT_WINDOW_SIZE
+
+
 def bring_up_the_cards(
     *,
     ecam: int = ROOT_PORTS_ECAM_BASE,
@@ -329,7 +338,7 @@ def bring_up_the_cards(
                     pci,
                     found,
                     card,
-                    window=window + number * ROOT_PORT_WINDOW_SIZE,
+                    window=card_registers(number, window=window),
                     msi=MsiHost(receiver=MSI_BASE, first=number * VECTORS),
                     memory=memory + number * share,
                     memory_size=share,
