@@ -43,6 +43,11 @@ class TestALinearLayer:
         lowered = capture(tied, tokens)
 
         assert len(lowered.program.image()) < 2 * table.numel() * 4
+
+    def test_with_a_tied_weight_answers_as_pytorch_does(self):
+        tied = TiedEmbedding()
+        tokens = torch.tensor([[1, 63, 0]])
+
         assert on_a_card(tied, tokens) == close_to(tied(tokens))
 
 
@@ -86,7 +91,7 @@ class TestArithmetic:
         norm = seeded(LlamaRMSNorm(8))
         x = torch.randn(3, 8, generator=generator())
 
-        assert on_a_card(norm, x) == pytest.approx(as_list(norm(x)), rel=1e-6)
+        assert on_a_card(norm, x) == close_to(norm(x))
 
     def test_softmax_of_scores_mixing_values_answers_as_pytorch_does(self):
         def attend(q):
@@ -110,6 +115,23 @@ class TestWhatDependsOnNoInput:
         assert on_a_card(Function(plus_a_table), x) == as_list(plus_a_table(x))
 
 
+class TestACast:
+    def test_of_floats_to_floats_is_the_same_numbers(self):
+        def cast(x):
+            return x.to(torch.float32) * 2
+
+        x = torch.randn(3, generator=generator())
+
+        assert on_a_card(Function(cast), x) == as_list(cast(x))
+
+    def test_of_tokens_to_floats_is_refused(self):
+        def cast(tokens):
+            return tokens.to(torch.float32) * 2
+
+        with pytest.raises(LoweringError, match="_to_copy"):
+            capture(Function(cast), torch.tensor([1, 2, 3]))
+
+
 class TestAnOperationTheCardHasNot:
     def test_is_refused_naming_it_and_saying_what_to_do(self):
         with pytest.raises(LoweringError, match=r"aten\.sin") as refused:
@@ -131,15 +153,23 @@ class TestTheCollectives:
             Function(stage), torch.ones(2, 4), collectives=rank(1)
         )
 
-        assert lowered.room == 2 * 4 * 4
+        assert lowered.capacity == 2 * 4 * 4
 
     def test_take_room_for_each_all_reduce_with_every_card(self):
         def twice(x):
             return all_reduce(all_reduce(x) * 2)
 
-        lowered = capture(Function(twice), torch.ones(3), collectives=rank(1))
+        lowered = capture(Function(twice), torch.ones(4), collectives=rank(1))
 
-        assert lowered.room == 2 * 16  # 12 bytes each, taken up to 16
+        assert lowered.capacity == 2 * 4 * 4
+
+    def test_take_room_with_one_peer_for_all_reduces_and_sends_both(self):
+        def mixed(x):
+            return send(all_reduce(x), 2)
+
+        lowered = capture(Function(mixed), torch.ones(4), collectives=rank(1))
+
+        assert lowered.capacity == 2 * 4 * 4
 
 
 class Function(torch.nn.Module):

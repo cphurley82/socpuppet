@@ -311,7 +311,8 @@ def _rows(heads: range, size: int) -> range:
 
 
 def _rows_of(layer: torch.nn.Linear, rows: range) -> torch.nn.Linear:
-    """`layer` with only the outputs `rows`."""
+    """`layer` with only the outputs `rows`. A Llama's layers have no bias."""
+    assert layer.bias is None
     made = torch.nn.Linear(layer.in_features, len(rows), bias=False)
     made.weight = torch.nn.Parameter(
         layer.weight[rows.start : rows.stop].clone(), requires_grad=False
@@ -320,7 +321,8 @@ def _rows_of(layer: torch.nn.Linear, rows: range) -> torch.nn.Linear:
 
 
 def _columns_of(layer: torch.nn.Linear, columns: range) -> torch.nn.Linear:
-    """`layer` with only the inputs `columns`."""
+    """`layer` with only the inputs `columns`. A Llama's have no bias."""
+    assert layer.bias is None
     made = torch.nn.Linear(len(columns), layer.out_features, bias=False)
     made.weight = torch.nn.Parameter(
         layer.weight[:, columns.start : columns.stop].clone(),

@@ -83,7 +83,7 @@ The tokens are PyTorch's, every one: the tests compare them with what transforme
 
 ## Fixed shapes, weights on the card
 
-- **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape compiles again.
+- **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape is refused, as a backend loads one program: pad the inputs to the one shape, as `llama.answer` does, or compile with a backend for each.
 - **The weights stay on the card** from the first call: change the model's, and compile it again.
 - **The host talks to a card once a token**: one run, the tokens in and the logits out.
 - 💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does. A **KV cache** keeps the keys and values of the tokens seen so far, so each new token is one position's work. One here needs a program with state that outlives a run (the cache's tensors in the card's memory), the position as an input, and attention that reads the cache; vLLM's pages of it are more again. That is for vLLM's plugin (M54).

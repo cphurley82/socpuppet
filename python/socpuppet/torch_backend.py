@@ -17,7 +17,7 @@ constants, and loads it on the card: once. Each call after is one run of
 it on the card, through `host` (`socpuppet.user_space.UserSpaceHost`),
 with the tokens in and the logits out. ⚠️ The weights are the card's from
 then on: change the model's, and compile it again. And the shapes are
-fixed: a call with others compiles a program for them.
+fixed: a backend loads one program, and a call with others is refused.
 
 A model split across cards is a model for each card, each of which calls
 the collectives (`socpuppet.lowering.all_reduce`, `send` and `receive`)
@@ -161,6 +161,13 @@ class CardBackend:
             self.handle = None
 
     def _load(self, lowered: Lowered) -> _Compiled:
+        if self.lowered is not None:
+            raise LoweringError(
+                "The model was called with inputs of other shapes than it "
+                f"was compiled for ({self.lowered.output_shape} out), and a "
+                "backend loads one program on its card: compile it with a "
+                "backend for each shape, or pad the inputs to one."
+            )
         self.lowered = lowered
         self.handle = handle = self._host.carry_out(
             self._card.load(lowered.program.image())
@@ -168,7 +175,7 @@ class CardBackend:
 
         def compiled(*args: torch.Tensor) -> tuple[torch.Tensor]:
             given = lowered.input_bytes(
-                [args[index] for index in lowered.inputs]
+                [args[index] for index in lowered.given]
             )
             if self._held_back:
                 self.held = given
@@ -212,13 +219,13 @@ class CardGroup:
             for part, backend in zip(parts, self.backends, strict=True)
         ]
         self._held(*inputs)
-        rooms = [lowered.room for _, lowered in self._loaded()]
-        if len(set(rooms)) > 1:
+        capacities = [lowered.capacity for _, lowered in self._loaded()]
+        if len(set(capacities)) > 1:
             self.unload()
             raise LoweringError(
                 "The parts pass different amounts between their cards in a "
-                f"run ({rooms} bytes from any one peer, by rank), and every "
-                "card's window must be cut alike: give every part's "
+                f"run ({capacities} bytes with any one peer, by rank), and "
+                "every card's window must be cut alike: give every part's "
                 "collectives tensors of the same sizes."
             )
 

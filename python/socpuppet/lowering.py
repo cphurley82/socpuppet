@@ -117,14 +117,16 @@ class Lowered:
     """🧵 A graph, lowered: the card's program, and how to talk to it."""
 
     program: Program
-    #: Which of the graph's inputs the program's input is made of, in order:
-    #: the rest are the model's weights, which the program carries.
-    inputs: list[int]
+    #: Which of the graph's inputs the program is given each run, by their
+    #: places among them, in order: the rest are the model's weights, which
+    #: the program carries.
+    given: list[int]
     #: The shape of the program's output, a tensor of 32-bit floats.
     output_shape: tuple[int, ...]
-    #: The room its collectives take between its card and any one peer, in
-    #: bytes: what every card of a group must agree on.
-    room: int = 0
+    #: The room its collectives take in its card's window for any one peer,
+    #: in bytes, what `sp.Communicator` calls its capacity: every card of
+    #: a group must agree on it.
+    capacity: int = 0
 
     def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
         """The program's input, made of the model's `inputs`, in order.
@@ -175,10 +177,17 @@ def lower(
 
 @dataclass
 class _Value:
-    """What a node of the graph is on the card: a tensor of its program."""
+    """What a node of the graph is on the card: a tensor of its program.
+
+    Its numbers are laid out row by row, one after another, whatever the
+    strides of the tensor it stands for: views and rearrangements are
+    worked out on that. They are 32-bit floats, or with `integer` 32-bit
+    integers: tokens, say.
+    """
 
     tensor: Tensor
     shape: tuple[int, ...]
+    integer: bool = False
 
     @property
     def count(self) -> int:
@@ -192,7 +201,7 @@ class _Known:
     value: torch.Tensor
 
 
-type _Anything = _Value | _Known | Any
+type _Anything = _Value | _Known | torch.Tensor | float | int
 
 
 class _Lowering:
@@ -211,11 +220,11 @@ class _Lowering:
         self.constants: dict[tuple[Any, ...], Tensor] = {}
         nodes = list(graph_module.graph.nodes)
         marked = [n for n in nodes if _is_a_collective(n)]
-        self.room = _room_for(marked)
+        self.capacity = _capacity_for(marked)
         self.communicator = (
             None
             if collectives is None
-            else collectives(self.program, self.room)
+            else collectives(self.program, self.capacity)
         )
         if marked and self.communicator is None:
             raise LoweringError(
@@ -250,7 +259,11 @@ class _Lowering:
                 else:
                     part = self.program.part(whole, at, _bytes_of(value))
                     at += _bytes_of(value)
-                    self.values[node] = _Value(part, tuple(value.shape))
+                    self.values[node] = _Value(
+                        part,
+                        tuple(value.shape),
+                        integer=not value.is_floating_point(),
+                    )
             elif node.op == "get_attr":
                 self.values[node] = _Known(
                     getattr(self.graph_module, str(node.target))
@@ -260,7 +273,14 @@ class _Lowering:
             elif node.op == "output":
                 output = node
         assert output is not None
-        (answer,) = torch.utils._pytree.tree_leaves(output.args[0])
+        answers = torch.utils._pytree.tree_leaves(output.args[0])
+        if len(answers) != 1:
+            raise LoweringError(
+                f"The graph answers with {len(answers)} tensors, and a "
+                "program has one output: have the model answer with one, "
+                "its logits, say (no cache, no hidden states)."
+            )
+        (answer,) = answers
         result = self.values[answer]
         if not isinstance(result, _Value):
             raise LoweringError(
@@ -268,7 +288,7 @@ class _Lowering:
                 "is nothing for a card to do: work it out on the CPU."
             )
         self.program.output(result.tensor)
-        return Lowered(self.program, given, result.shape, self.room)
+        return Lowered(self.program, given, result.shape, self.capacity)
 
     # ---- Each node.
 
@@ -375,7 +395,26 @@ def _same_bytes(
     lowering: _Lowering, shape: tuple[int, ...], x: _Value, *rest: Any, **_: Any
 ) -> _Value:
     """A view, or a copy the card need not make: the same bytes."""
-    return _Value(x.tensor, shape)
+    return _Value(x.tensor, shape, x.integer)
+
+
+def _to_copy(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Value,
+    *,
+    dtype: torch.dtype | None = None,
+    **_: Any,
+) -> _Value:
+    """A cast, which on the card is no step at all, or refused."""
+    if dtype is not None and dtype.is_floating_point == x.integer:
+        raise LoweringError(
+            "The card has no step for aten._to_copy from integers to "
+            f"floats or back ({dtype}): its numbers are 32-bit floats and "
+            "32-bit integers, each kept as they are. Cast it before it "
+            "reaches the card, or make it the input's own type."
+        )
+    return _same_bytes(lowering, shape, x)
 
 
 def _embedding(
@@ -535,9 +574,7 @@ def _slice(
 ) -> _Value:
     source = _shape_of(x)
     dim %= len(source)
-    first = (
-        range(source[dim])[slice(start, end, step)].start if shape[dim] else 0
-    )
+    first = range(source[dim])[slice(start, end, step)].start
     strides = _strides(source)
     return lowering.rearrange(
         x,
@@ -597,11 +634,12 @@ def _all_reduce_rule(
 
 
 def _send_rule(
-    lowering: _Lowering, shape: tuple[int, ...], x: _Value, peer: int
+    lowering: _Lowering, shape: tuple[int, ...], x: _Anything, peer: int
 ) -> _Value:
     assert lowering.communicator is not None
-    lowering.communicator.send(x.tensor, peer=peer)
-    return x
+    tensor = lowering.tensor_of(x)
+    lowering.communicator.send(tensor, peer=peer)
+    return _Value(tensor, shape)
 
 
 def _receive_rule(
@@ -628,7 +666,7 @@ _RULES: dict[Any, Callable[..., _Value]] = {
     aten.squeeze.dims: _same_bytes,
     aten.alias.default: _same_bytes,
     aten.clone.default: _same_bytes,
-    aten._to_copy.default: _same_bytes,
+    aten._to_copy.default: _to_copy,
     aten.embedding.default: _embedding,
     aten.mm.default: _mm,
     aten.bmm.default: _bmm,
@@ -759,25 +797,25 @@ def _is_a_collective(node: Node) -> bool:
     )
 
 
-def _room_for(nodes: Sequence[Node]) -> int:
-    """The room a run's collectives take, between this card and any one peer.
+def _capacity_for(nodes: Sequence[Node]) -> int:
+    """The room a run's collectives take in the window, for any one peer.
 
-    What `sp.Communicator` calls its capacity: a send to a peer and a
-    receive from it each take room of their own, and an all-reduce takes
-    room both ways with every peer.
+    As `sp.Communicator` lays its window out: a send to a peer takes room
+    in what this card sends it, a receive from a peer in what it receives
+    from it, and an all-reduce both, with every peer.
     """
-    used: dict[tuple[str, int | None], int] = {}
+    every = 0
+    to: dict[int, int] = {}
+    from_: dict[int, int] = {}
     for node in nodes:
         length = _aligned(math.prod(node.meta["val"].shape) * _BYTES)
         if node.target is torch.ops.socpuppet.all_reduce.default:
-            ways = [("all", None)]
+            every += length
         elif node.target is torch.ops.socpuppet.send.default:
-            ways = [("to", node.args[1])]
+            to[node.args[1]] = to.get(node.args[1], 0) + length
         else:
-            ways = [("from", node.args[1])]
-        for way in ways:
-            used[way] = used.get(way, 0) + length
-    return max(used.values(), default=0)
+            from_[node.args[1]] = from_.get(node.args[1], 0) + length
+    return every + max([*to.values(), *from_.values()], default=0)
 
 
 def _aligned(length: int) -> int:
