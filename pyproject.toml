@@ -86,11 +86,11 @@ dev = [
 lint = [
     "actionlint-py>=1.7.12.25",
     "clang-format==23.1.5",
-    "clang-tidy==23.1.4",
+    "clang-tidy==23.1.7",
     "cpplint>=2.0.2",
     "mypy>=1.18",
     "ruff>=0.16",
-    "rumdl==0.3.3",
+    "rumdl==0.4.2",
     "shellcheck-py>=0.11.0.1",
 ]
 # 🧵 What socpuppet.torch_backend needs: PyTorch, on the CPU, and what
@@ -102,8 +102,8 @@ pytorch = [
     "huggingface-hub==2.8.0",
     "safetensors==0.8.0",
     "tokenizers==0.23.3",
-    "torch==2.14.0",
-    "transformers==5.25.1",
+    "torch==2.15.0",
+    "transformers==5.27.1",
 ]
 
 [tool.uv]
