@@ -24,6 +24,7 @@ STEP = MEMORY
 A = MEMORY + 0x1000
 B = MEMORY + 0x2000
 RESULT = MEMORY + 0x3000
+C = MEMORY + 0x4000
 #: Each word of a descriptor is 32 bits wide.
 WORD = 4
 
@@ -162,6 +163,97 @@ class TestWhenTheEngineHasTheStandardOperations:
 
         assert result == floats(0, 0, 2.5)
 
+    def test_a_copy_is_its_operand(self):
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.COPY,
+            [floats(-1.5, 0, 2.5)],
+            len(floats(-1.5, 0, 2.5)),
+        )
+
+        assert result == floats(-1.5, 0, 2.5)
+
+    def test_a_gather_takes_the_tables_rows_its_indices_name(self):
+        table = floats(1, 2, 3, 4, 5, 6)  # three rows of two
+
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.GATHER,
+            [table, indices(2, 0, 2)],
+            len(floats(5, 6, 1, 2, 5, 6)),
+            parameters=(3, 2, 0, 0),
+        )
+
+        assert result == floats(5, 6, 1, 2, 5, 6)
+
+    def test_a_gather_of_an_index_past_the_tables_rows_fails(self):
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.GATHER,
+            [floats(1, 2, 3, 4, 5, 6), indices(3)],
+            len(floats(1, 2)),
+            parameters=(3, 2, 0, 0),
+        )
+
+        assert result is None
+
+    def test_rms_norm_divides_each_row_by_its_root_mean_square_and_scales_it(
+        self,
+    ):
+        # 3 and 4: their mean square is 12.5.
+        rms = np.sqrt(12.5)
+
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.RMS_NORM,
+            [floats(3, 4, 4, 3), floats(1, 10)],
+            len(floats(3, 4, 4, 3)),
+            parameters=(2, 2, 0, 0),
+        )
+
+        assert as_floats(result) == pytest.approx(
+            [3 / rms, 40 / rms, 4 / rms, 30 / rms], rel=1e-5
+        )
+
+    def test_attention_with_nothing_to_tell_positions_apart_averages_the_values(
+        self,
+    ):
+        # Every query is zeros, so every position a query may look at
+        # scores the same: its output is the mean of their values. One
+        # head of one number, three positions.
+        queries = keys = floats(0, 0, 0)
+
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.ATTENTION,
+            [queries, keys, floats(3, 6, 9)],
+            len(floats(0, 0, 0)),
+            parameters=(3, 1, 1, 0),
+        )
+
+        assert as_floats(result) == pytest.approx([3, 4.5, 6])
+
+    def test_attention_has_each_head_score_with_its_own_part_of_the_queries(
+        self,
+    ):
+        # Two positions, two heads of one number each. Head 0's queries
+        # and keys are zeros, so position 1 averages head 0's values; head
+        # 1's query at position 1 favours key 0 so much that it takes head
+        # 1's value at position 0.
+        queries = floats(0, 0, 0, 100)
+        keys = floats(0, 1, 0, -1)
+        values = floats(2, 20, 4, 40)
+
+        result = result_of_one_step(
+            tensor_operations.OPERATIONS,
+            tensor_operations.ATTENTION,
+            [queries, keys, values],
+            len(values),
+            parameters=(2, 2, 1, 0),
+        )
+
+        assert as_floats(result) == pytest.approx([2, 20, 3, 20])
+
 
 def result_of_one_step(
     operations, operation, operands, result_length, parameters=(0, 0, 0, 0)
@@ -202,9 +294,9 @@ def card_with_an_engine(script, operations):
 
 
 def run_one_step(operation, operands, result_length, parameters):
-    """Steps that put `operands` at A and B, run one step of `operation` on
-    them, and return its result, or None if the engine said it failed."""
-    at = (A, B)
+    """Steps that put `operands` at A, B and C, run one step of `operation`
+    on them, and return its result, or None if the engine said it failed."""
+    at = (A, B, C)
     for address, operand in zip(at, operands, strict=False):
         yield sp.write(address, operand)
     words = {
@@ -235,3 +327,13 @@ def run_one_step(operation, operands, result_length, parameters):
 def floats(*values):
     """Numbers as 32-bit floats, one after the other."""
     return struct.pack(f"<{len(values)}f", *values)
+
+
+def indices(*values):
+    """Numbers as 32-bit integers, one after the other."""
+    return struct.pack(f"<{len(values)}i", *values)
+
+
+def as_floats(data):
+    """The 32-bit floats in `data`, as a list."""
+    return list(np.frombuffer(data, dtype="<f4"))

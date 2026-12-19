@@ -39,12 +39,38 @@ ADD = 2
 #: parameters. 🎓 ReLU, the rectified linear unit, is the activation
 #: between a network's layers that keeps it from being one big multiply.
 RELU = 3
+#: `COPY`: the operand as it is, from no parameters: how a tensor is
+#: moved, from one place to another or to another card.
+COPY = 4
+#: `GATHER`: a row of a rows by columns table for each index of the
+#: second operand, 32-bit integers, in their order, from parameters
+#: (rows, columns). 🎓 It is how a language model looks its tokens up in
+#: its table of embeddings.
+GATHER = 5
+#: `RMS_NORM`: each row of a rows by columns matrix divided by its root
+#: mean square, then times the second operand, a row of `columns`, number
+#: by number, from parameters (rows, columns). 🎓 Root mean square
+#: normalization keeps the numbers in a network's layers to a size it can
+#: work with; Llama's models have it before every block.
+RMS_NORM = 6
+#: `ATTENTION`: causal attention of the queries, keys and values, the three
+#: operands, each a positions by (heads times head size) matrix, from
+#: parameters (positions, heads, head size). Each head of each position
+#: takes a mix of the values of its own and the earlier positions,
+#: weighted by how well its query matches each one's key. 🎓 It is how a
+#: transformer lets each word look at the words before it.
+ATTENTION = 7
 
+#: What `RMS_NORM` adds to the mean square before it takes its root, so
+#: that a row of zeros is not divided by zero.
+RMS_NORM_EPSILON = 1e-5
 
 #: A 32-bit float, little-endian, as the card keeps one.
 _FLOAT = "<f4"
 #: How many bytes one is.
 _FLOAT_BYTES = 4
+#: A 32-bit integer, little-endian: an index.
+_INDEX = "<i4"
 
 
 def matmul(
@@ -100,9 +126,113 @@ def relu(
     return np.maximum(a, np.float32(0))  # type: ignore[no-any-return]
 
 
+def copy(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `COPY`: the operand, unchanged.
+
+    None, which fails the step, for anything but one operand.
+    """
+    if len(operands) != 1:
+        return None
+    return operands[0]
+
+
+def gather(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `GATHER`: the table's rows that the indices name.
+
+    None, which fails the step, for a table that is not the shape the
+    parameters say, or an index that is not one of its rows.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    # A table, and its indices.
+    if (
+        len(operands) != 2
+        or len(operands[0]) != rows * columns * _FLOAT_BYTES
+        or len(operands[1]) % _FLOAT_BYTES
+    ):
+        return None
+    table = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    picked = np.frombuffer(operands[1], dtype=_INDEX)
+    if np.any((picked < 0) | (picked >= rows)):
+        return None
+    return table[picked]  # type: ignore[no-any-return]
+
+
+def rms_norm(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `RMS_NORM`: each row over its root mean square, scaled.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    if [len(operand) for operand in operands] != [
+        rows * columns * _FLOAT_BYTES,
+        columns * _FLOAT_BYTES,
+    ]:
+        return None
+    x = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    scale = np.frombuffer(operands[1], dtype=_FLOAT)
+    mean_square = np.mean(x * x, axis=1, keepdims=True)
+    return (  # type: ignore[no-any-return]
+        x / np.sqrt(mean_square + np.float32(RMS_NORM_EPSILON)) * scale
+    )
+
+
+def attention(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `ATTENTION`: causal attention, a head at a time.
+
+    Each head's scores are its queries times its keys over the square root
+    of the head's size; a position's scores for the positions after it
+    are left out, and the rest made weights that add up to one (a
+    softmax), which mix the head's values. None, which fails the step, for
+    operands that are not the shapes the parameters say.
+
+    💡 Each head is worked out on its own, so a head's answer is the same
+    to the last bit whichever heads are worked out beside it.
+    """
+    np = _numpy()
+    positions, heads, size = parameters[:3]
+    width = heads * size
+    if [len(operand) for operand in operands] != [
+        positions * width * _FLOAT_BYTES
+    ] * 3:
+        return None
+    queries, keys, values = (
+        np.frombuffer(operand, dtype=_FLOAT).reshape(positions, width)
+        for operand in operands
+    )
+    later = np.triu(np.ones((positions, positions), dtype=bool), k=1)
+    mixed = np.empty((positions, width), dtype=np.float32)
+    for head in range(heads):
+        part = slice(head * size, (head + 1) * size)
+        scores = queries[:, part] @ keys[:, part].T / np.float32(np.sqrt(size))
+        scores[later] = -np.inf
+        weights = np.exp(scores - scores.max(axis=1, keepdims=True))
+        weights /= weights.sum(axis=1, keepdims=True)
+        mixed[:, part] = weights @ values[:, part]
+    return mixed  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
-    {MATMUL: matmul, ADD: add, RELU: relu}
+    {
+        MATMUL: matmul,
+        ADD: add,
+        RELU: relu,
+        COPY: copy,
+        GATHER: gather,
+        RMS_NORM: rms_norm,
+        ATTENTION: attention,
+    }
 )
 
 
