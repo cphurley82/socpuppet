@@ -87,6 +87,38 @@ class LinkStayedDown:
 
 
 @dataclasses.dataclass(frozen=True)
+class IdLost:
+    """Card `card`, on port `port`, has lost its ID: it was reset.
+
+    The card says so before the switch may have heard its link go down.
+    """
+
+    card: int
+    port: int
+
+    def __str__(self) -> str:
+        return f"saw card {self.card} lose its ID, on port {self.port}"
+
+
+@dataclasses.dataclass(frozen=True)
+class ResetNotHeard:
+    """Port `port` has not said card `card`'s link went down, in time.
+
+    The card has lost its ID, so its link must go down: it is left out of
+    the fabric until the switch says it has.
+    """
+
+    card: int
+    port: int
+
+    def __str__(self) -> str:
+        return (
+            f"saw no word from port {self.port} that card {self.card}'s link "
+            "went down"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class FabricMarked:
     """The manager marked the fabric ready, or not ready."""
 
@@ -158,6 +190,8 @@ type FabricEvent = (
     LinkWentDown
     | LinkCameUp
     | LinkStayedDown
+    | IdLost
+    | ResetNotHeard
     | FabricMarked
     | CardTakenOut
     | PortReset
@@ -239,6 +273,11 @@ class FabricManager:
         #: The cards taken out of the fabric that it is not ready without:
         #: once each is back, it is marked ready again.
         self._missing: set[int] = set()
+        #: The cards that lost their IDs before the switch said their links
+        #: went down, by number, with their ports: each is left out until
+        #: it has, so that a route made to it is not met by a link going
+        #: down afterwards.
+        self._unheard: dict[int, int] = {}
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
@@ -305,6 +344,9 @@ class FabricManager:
         events: list[FabricEvent] = []
         was_missing = bool(self._missing)
         changed = yield from self._look()
+        for number, port in list(self._unheard.items()):
+            if changed[port][1]:
+                del self._unheard[number]
         out = {}
         for number, port in sorted(self._ports.items()):
             up, went = changed[port]
@@ -312,6 +354,15 @@ class FabricManager:
                 continue
             events.append(LinkWentDown(number, port, came_up_again=up))
             out[number] = port
+        # 💡 A card says it was reset (it has lost its ID) by one road, and
+        # its port tells the switch by another: either may come first.
+        for number, port in sorted(self._ports.items()):
+            if number in out:
+                continue
+            identity = yield from self._cards[number].identify()
+            if identity.accelerator_id != self._ids[number]:
+                events.append(IdLost(number, port))
+                out[number] = self._unheard[number] = port
         if out:
             yield from self._mark_ready(False)
             events.append(FabricMarked(ready=False))
@@ -328,8 +379,12 @@ class FabricManager:
         self._missing |= {
             number for number, port in out.items() if port not in self._held
         }
+        yield from self._hear(timeout)
         port_of = yield from self._wait_for_links(
-            [self._serials[number] for number in sorted(self._missing)],
+            [
+                self._serials[number]
+                for number in sorted(self._missing - set(self._unheard))
+            ],
             timeout,
             degraded=True,
         )
@@ -338,7 +393,11 @@ class FabricManager:
             for port in reset
         )
         for number, serial in enumerate(self._serials):
-            if number in self._ports or serial not in port_of:
+            if (
+                number in self._ports
+                or number in self._unheard
+                or serial not in port_of
+            ):
                 continue
             port = port_of[serial]
             if number not in out:
@@ -346,7 +405,9 @@ class FabricManager:
             events.extend((yield from self._bring_in(number, port)))
             self._missing.discard(number)
         events.extend(
-            LinkStayedDown(number, self._last_port[number])
+            ResetNotHeard(number, self._unheard[number])
+            if number in self._unheard
+            else LinkStayedDown(number, self._last_port[number])
             for number in sorted(self._missing)
         )
         if (out or was_missing) and not self._missing:
@@ -462,6 +523,27 @@ class FabricManager:
                 changed,
             )
         return seen
+
+    def _hear(self, timeout: int) -> Steps[None]:
+        """Wait for each port in `_unheard` to say its link changed.
+
+        Each that does is cleared of it, and its card no longer unheard.
+        No longer than `timeout`.
+        """
+        waited = 0
+        while self._unheard:
+            for number, port in list(self._unheard.items()):
+                register = scale_up_switch.PORT_STATUS + port * WORD.size
+                status = yield from self._switch.read(register)
+                if status & scale_up_switch.PORT_STATUS_CHANGED:
+                    yield from self._switch.write(
+                        register, scale_up_switch.PORT_STATUS_CHANGED
+                    )
+                    del self._unheard[number]
+            if not self._unheard or waited >= timeout:
+                return
+            yield wait(_A_MOMENT)
+            waited += _A_MOMENT
 
     def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.

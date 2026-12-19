@@ -15,7 +15,9 @@ from scripts import play
 from socpuppet.fabric_manager import (
     FabricMarked,
     IdGiven,
+    IdLost,
     LinkStayedDown,
+    ResetNotHeard,
 )
 from socpuppet.regs import scale_up_switch
 
@@ -43,6 +45,46 @@ class TestWhenACardStaysOutPastOneMendAndComesBackBeforeTheNext:
         assert IdGiven(card=CARD, id=B) in second
         assert FabricMarked(ready=True) in second
         assert blade.play(blade.fabric.ready())
+
+
+class TestWhenACardHasLostItsIdBeforeTheSwitchHasHeardItsLinkWentDown:
+    def test_it_is_given_its_id_only_once_the_switch_has_heard(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.at(
+            blade.now + A_LITTLE,
+            lambda: blade.switch.link_goes_down_and_up(PORT),
+        )
+
+        said = blade.play(blade.fabric.mend())
+
+        assert IdLost(card=CARD, port=PORT) in said
+        assert blade.cards[CARD].given_at >= A_LITTLE
+        assert blade.play(blade.fabric.ready())
+
+    def test_if_the_switch_has_not_heard_in_time_the_card_stays_out(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+
+        said = blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        assert ResetNotHeard(card=CARD, port=PORT) in said
+        assert blade.cards[CARD].given_at is None
+        assert not blade.play(blade.fabric.ready())
+
+    def test_once_the_switch_has_heard_the_next_mend_brings_it_in(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.play(blade.fabric.mend(timeout=A_LITTLE))
+        blade.switch.link_goes_down_and_up(PORT)
+
+        said = blade.play(blade.fabric.mend())
+
+        assert IdGiven(card=CARD, id=B) in said
+        assert FabricMarked(ready=True) in said
 
 
 class Blade:
@@ -75,7 +117,8 @@ class Blade:
 class FakeCard:
     """🎭 A card, as far as the manager asks: its serial number and ID.
 
-    `given_at` is the clock's time when it was last given its ID.
+    `given_at` is the clock's time when it was given its ID, since it was
+    last reset.
     """
 
     def __init__(self, serial: int, blade: Blade) -> None:
@@ -98,7 +141,7 @@ class FakeCard:
 
     def reset(self) -> None:
         """The card forgets its ID, as a reset card does."""
-        self.accelerator_id = None
+        self.accelerator_id = self.given_at = None
 
 
 class FakeSwitch:
