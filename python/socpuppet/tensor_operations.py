@@ -66,6 +66,12 @@ ATTENTION = 7
 #: parameters (rows, columns), as `ADD` adds.
 MULTIPLY = 8
 
+#: `LINEAR`: the m by k matrix times the transpose of the n by k one, from
+#: parameters (m, k, n), into an m by n matrix. 🎓 It is how PyTorch's
+#: `nn.Linear` keeps its weights, a row for each output, so they are
+#: carried as they are.
+LINEAR = 9
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -246,6 +252,26 @@ def multiply(
     return a * b  # type: ignore[no-any-return]
 
 
+def linear(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `LINEAR`: the first operand times the second's transpose.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    m, k, n = parameters[:3]
+    if [len(operand) for operand in operands] != [
+        m * k * _FLOAT_BYTES,
+        n * k * _FLOAT_BYTES,
+    ]:
+        return None
+    a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(m, k)
+    b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(n, k)
+    return a @ b.T  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -257,6 +283,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         RMS_NORM: rms_norm,
         ATTENTION: attention,
         MULTIPLY: multiply,
+        LINEAR: linear,
     }
 )
 

@@ -37,6 +37,28 @@ class TestMultiply:
         assert result is None
 
 
+class TestLinear:
+    def test_multiplies_by_the_transpose_of_the_weights_as_pytorch_keeps_them(
+        self,
+    ):
+        # Two inputs of three numbers; two outputs, each a row of weights.
+        x = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
+        weights = np.array([[1, 0, 1], [0, 2, 0]], dtype=np.float32)
+
+        result = tensor_operations.linear(
+            [x.tobytes(), weights.tobytes()], (2, 3, 2, 0)
+        )
+
+        assert as_floats(result) == [4, 4, 10, 10]
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.linear(
+            [floats(1, 2, 3, 4, 5, 6), floats(1, 2, 3)], (2, 3, 2, 0)
+        )
+
+        assert result is None
+
+
 def floats(*values):
     """`values` as the card keeps them: little-endian 32-bit floats."""
     return struct.pack(f"<{len(values)}f", *values)
