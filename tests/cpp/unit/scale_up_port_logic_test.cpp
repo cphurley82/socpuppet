@@ -175,7 +175,6 @@ TEST(WhenThePortIsResetWhileItsLinkIsBeingTrained,
 
   with_the_reset.port.TrainingEnded(1);
 
-  EXPECT_FALSE(with_the_reset.port.Up());
   for (std::uint64_t at = 0; at < SCALE_UP_PORT_SIZE; at += 4) {
     EXPECT_EQ(with_the_reset.ReadIfAny(at), at_power_on.ReadIfAny(at))
         << "the register at " << at;

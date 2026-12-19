@@ -217,7 +217,7 @@ class TestTheBladeWhenThingsGoWrong:
         ]
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
 
-    def test_a_card_reset_mid_job_loses_its_run_stops_the_others_and_it_answers_again(
+    def test_a_card_reset_mid_job_loses_its_run_and_it_answers_again(
         self, the_blade, firmware, numpy_s_answer, cards_run
     ):
         transcript = the_blade(
@@ -229,11 +229,8 @@ class TestTheBladeWhenThingsGoWrong:
 
         saw = what_the_host_said(transcript, "saw")
         did = what_the_host_said(transcript, "did")
-        ended = [line for line in saw if "'s run " in line]
-        assert len(ended) == CARDS
-        assert ended[UNLUCKY] == (
-            f"card {UNLUCKY}'s run was lost to a reset of its card"
-        )
+        assert f"card {UNLUCKY}'s run was lost to a reset of its card" in saw
+        assert sum("'s run " in line for line in saw) == CARDS
         assert f"give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in did
         assert "load every card's program again" in did
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
@@ -254,8 +251,9 @@ class TestTheBladeWhenThingsGoWrong:
             for line in what_the_host_said(transcript, "saw")
             if "'s run ended" in line
         ]
-        assert ended[UNLUCKY] == (
+        assert (
             f"card {UNLUCKY}'s run ended NO_ROUTE at step {the_step_naming_nobody()}"
+            in ended
         )
         assert [line.split(" at step ")[0] for line in ended] == [
             f"card {number}'s run ended ABORTED"

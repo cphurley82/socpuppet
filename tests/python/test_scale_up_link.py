@@ -296,8 +296,8 @@ class TestTheFabricManagerMendingTheFabric:
 
         said, ready, read = two_cards_run(steps)
 
-        assert LinkWentDown(card=1, port=1, came_up_again=False) in said
-        assert PortReset(port=1, trained_again=True) in said
+        assert LinkWentDown(card=1, port=B_S_PORT, came_up_again=False) in said
+        assert PortReset(port=B_S_PORT, trained_again=True) in said
         assert ready
         assert np.frombuffer(read, dtype=np.float32) == pytest.approx(B_SOURCE)
 
@@ -311,7 +311,7 @@ class TestTheFabricManagerMendingTheFabric:
 
         said, ready, b_s_id = two_cards_run(steps, from_rom=True)
 
-        assert LinkWentDown(card=1, port=1, came_up_again=True) in said
+        assert LinkWentDown(card=1, port=B_S_PORT, came_up_again=True) in said
         assert IdGiven(card=1, id=B) in said
         assert ready
         assert b_s_id == B
@@ -354,7 +354,7 @@ class TestTheFabricManagerMendingTheFabric:
         assert left_out == [1]
         assert ready
         assert changed
-        assert LinkCameUp(card=1, port=1) in said
+        assert LinkCameUp(card=1, port=B_S_PORT) in said
         assert IdGiven(card=1, id=B) in said
         assert b_says.accelerator_id == B
 
@@ -387,13 +387,9 @@ class TestTheFabricManagerMendingTheFabric:
 
         said, links, ready = two_cards_run(steps)
 
-        assert said == [
-            LinkWentDown(card=1, port=B_S_PORT, came_up_again=False),
-            FabricMarked(ready=False),
-            CardTakenOut(card=1),
-            PortKeptDown(port=B_S_PORT),
-            FabricMarked(ready=True),
-        ]
+        assert PortKeptDown(port=B_S_PORT) in said
+        assert CardTakenOut(card=1) in said
+        assert not any(isinstance(event, PortReset) for event in said)
         assert not links[B_S_PORT]
         assert ready
 

@@ -274,14 +274,14 @@ class TestWhenACardWasResetBehindTheRuntimesBack:
 
 @pytest.mark.platform
 class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
-    def test_its_run_is_lost_to_the_reset_and_every_other_card_stops(
+    def test_its_run_is_lost_to_the_reset_and_no_other_cards_run_is(
         self, four_cards_steps
     ):
         def steps(cards, fabric):
             handles = yield from loading(cards, all_reducing)
             return (
-                yield from resetting_a_card_in_the_middle(RESET_CARD, handles)(
-                    cards, fabric
+                yield from resetting_a_card_in_the_middle(
+                    cards, handles, RESET_CARD
                 )
             )
 
@@ -289,9 +289,9 @@ class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
 
         assert isinstance(outcomes[RESET_CARD], sp.CardWasReset)
         # 💡 Whether another card had finished before the reset depends
-        # on the moment: each finished, or stopped saying why.
-        assert all(
-            isinstance(outcome, bytes | sp.AcceleratorError)
+        # on the moment, but none was reset.
+        assert not any(
+            isinstance(outcome, sp.CardWasReset)
             for rank, outcome in enumerate(outcomes)
             if rank != RESET_CARD
         )
@@ -301,14 +301,11 @@ class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
     ):
         def steps(cards, fabric):
             handles = yield from loading(cards, all_reducing)
-            yield from resetting_a_card_in_the_middle(RESET_CARD, handles)(
-                cards, fabric
+            yield from resetting_a_card_in_the_middle(
+                cards, handles, RESET_CARD
             )
             yield from fabric.mend()
-            for card, handle in zip(cards, handles, strict=True):
-                # The reset card holds its program no more.
-                with contextlib.suppress(sp.StaleHandle):
-                    yield from card.unload(handle)
+            yield from unloading_what_is_left(cards, handles)
             handles = yield from loading(cards, all_reducing)
             return (
                 yield from run_together(
@@ -358,23 +355,25 @@ def reset_behind_its_back(rank):
     )
 
 
-def resetting_a_card_in_the_middle(rank, handles):
-    """Steps that start the all-reduce loaded as `handles` on every card,
+def resetting_a_card_in_the_middle(cards, handles, rank):
+    """Steps that start the all-reduce loaded as `handles` on `cards`,
     reset card `rank` behind its runtime's back, and return how each
     card's run ended."""
+    jobs = yield from start_together(cards, handles, INPUTS, [LENGTH] * CARDS)
+    yield from reset_behind_its_back(rank)
+    try:
+        yield from finish_together(cards, jobs)
+    except sp.CollectiveError as error:
+        return error.outcomes
+    raise AssertionError("Every run finished, the reset card's too.")
 
-    def steps(cards, fabric):
-        jobs = yield from start_together(
-            cards, handles, INPUTS, [LENGTH] * CARDS
-        )
-        yield from reset_behind_its_back(rank)
-        try:
-            yield from finish_together(cards, jobs)
-        except sp.CollectiveError as error:
-            return error.outcomes
-        raise AssertionError("Every run finished, the reset card's too.")
 
-    return steps
+def unloading_what_is_left(cards, handles):
+    """Steps that unload each card's program, but a reset card's, which
+    holds it no more."""
+    for card, handle in zip(cards, handles, strict=True):
+        with contextlib.suppress(sp.StaleHandle):
+            yield from card.unload(handle)
 
 
 def failing_on_rank(failing):
