@@ -72,6 +72,12 @@ MULTIPLY = 8
 #: carried as they are.
 LINEAR = 9
 
+#: `BATCH_MATMUL`: `batch` matrix multiplies, each m by k matrix of the
+#: first operand times the k by n one of the second at its place in the
+#: batch, from parameters (batch, m, k, n). 🎓 Attention multiplies each
+#: head's queries by its keys, a batch of heads at once.
+BATCH_MATMUL = 10
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -272,6 +278,26 @@ def linear(
     return a @ b.T  # type: ignore[no-any-return]
 
 
+def batch_matmul(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `BATCH_MATMUL`: each matrix of a batch times its pair.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    batch, m, k, n = parameters[:4]
+    if [len(operand) for operand in operands] != [
+        batch * m * k * _FLOAT_BYTES,
+        batch * k * n * _FLOAT_BYTES,
+    ]:
+        return None
+    a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(batch, m, k)
+    b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(batch, k, n)
+    return a @ b  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -284,6 +310,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         ATTENTION: attention,
         MULTIPLY: multiply,
         LINEAR: linear,
+        BATCH_MATMUL: batch_matmul,
     }
 )
 

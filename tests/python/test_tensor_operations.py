@@ -59,6 +59,23 @@ class TestLinear:
         assert result is None
 
 
+class TestBatchMatmul:
+    def test_multiplies_each_pair_of_matrices_of_the_batch(self):
+        # Two pairs: a 1 by 2 times a 2 by 1, twice.
+        result = tensor_operations.batch_matmul(
+            [floats(1, 2, 3, 4), floats(10, 100, 1, -1)], (2, 1, 2, 1)
+        )
+
+        assert as_floats(result) == [210, -1]
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.batch_matmul(
+            [floats(1, 2, 3, 4), floats(10, 100)], (2, 1, 2, 1)
+        )
+
+        assert result is None
+
+
 def floats(*values):
     """`values` as the card keeps them: little-endian 32-bit floats."""
     return struct.pack(f"<{len(values)}f", *values)

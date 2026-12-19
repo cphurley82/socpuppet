@@ -56,6 +56,7 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 | 7 | `ATTENTION` | `positions, heads, head size` | Causal attention: the three operands are the queries, keys and values, each a positions by (heads times head size) matrix, and each head of each position takes a mix of the values of its own position and the ones before it, weighted by a softmax of its query times their keys over the square root of the head's size. 🎓 How a transformer lets each word look at the words before it. Each head is worked out on its own, so its answer is the same to the last bit whichever heads are beside it. |
 | 8 | `MULTIPLY` | `rows, columns` | A matrix times a second of the same shape, number by number, or times one row, each of its rows by it, as `ADD` adds. |
 | 9 | `LINEAR` | `m, k, n` | The m by k matrix times the transpose of the n by k one. 🎓 How PyTorch's `nn.Linear` keeps its weights, a row for each output, so a model's weights are carried as they are, and one tied to another (a language model's embeddings, say) is carried once. |
+| 10 | `BATCH_MATMUL` | `batch, m, k, n` | A batch of matrix multiplies: each m by k matrix of the first operand times the k by n one at its place in the second. 🎓 Attention multiplies each head's queries by its keys, a batch of heads at once. |
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 
