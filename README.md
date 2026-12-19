@@ -125,6 +125,18 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 | `examples/shell_from_python.py` | The puppet answers back: Python types at Zephyr's shell and reads what it says, with the console's interrupt crossing the dies as a message |
 | `examples/boot_from_flash.py` | Booting the way silicon does: the CPU starts in a boot ROM, finds the firmware in a flash on the other die, checks it and jumps, and the watchdog resets it twice |
 
+## A show with accelerators in it
+
+🎓 An AI server has a host CPU and several accelerators, and a model too big for one is split across them. The accelerators then pass each other their work over a link of their own, the *scale-up* link, with software on the host to set it up and mend it. socpuppet has that server, a blade: a host, four accelerator cards on PCIe, and 🎭 a stand-in for the switch that joins the cards.
+
+| Example | What it shows |
+|---|---|
+| `examples/blade_fabric.py` | The host gives each card an address and the switch its routes, and the four cards add a tensor up between them with the host out of the way |
+| `examples/blade_mend.py` | A card's link goes down, and the host's fabric manager says what it saw and what it did to mend it |
+| `examples/blade_show.py` | The whole blade answers a prompt with a small transformer split across the four cards, two ways, on as many of this machine's cores as you give it, with something going wrong if you ask |
+
+🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 [the lab](docs/labs/blade.md) walks through the three examples. From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
+
 ## Try it
 
 On Linux or a Mac, with Python 3.12 or newer:

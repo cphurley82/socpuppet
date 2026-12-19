@@ -1,18 +1,52 @@
 # The blade 🧦
 
-This page is the blade: a host and four AI accelerator cards that share a small transformer between them, how the model is split across the cards, the collectives that join the parts back up, and how to run it and read what it reports.
+This page is the blade: a host and four AI accelerator cards that share a small transformer between them, how the model is split across the cards, the collectives that join the parts back up, what happens when something breaks, and how to run it and read what it reports. 🌱 New to scale-up? Start with [Scale-up, from the start](scale-up.md), and come back; 🧪 [the blade's lab](labs/blade.md) runs what this page describes, a step at a time.
 
 🎓 A **blade** is one server of an AI rack: a host CPU, a few accelerators beneath it on PCIe, and a switch that joins the accelerators' own fast link, the **scale-up link**, so that one card reads and writes another's memory without the host in the way. NVIDIA's HGX boards are the best known, eight GPUs and their NVSwitches beside a host. A model too big for one accelerator, or too slow on one, is split across them, and the cards trade their parts across the link many times for every token.
 
 ## The board
 
-```text
-host ══ pcie  ══ card  ─ port ══ scale_up  ══╗
- ║   ══ pcie1 ══ card1 ─ port ══ scale_up1 ══╣
- ║   ══ pcie2 ══ card2 ─ port ══ scale_up2 ══╬═ 🎭 switch
- ║   ══ pcie3 ══ card3 ─ port ══ scale_up3 ══╝     ║
- ╚══════════════ pcie_switch ══ endpoint ──────────╝
+```mermaid
+flowchart LR
+    subgraph hostg["host · 🎭 a scripted host"]
+        direction TB
+        script["the host's script:<br/>🧵 sp.FabricManager<br/>🧵 the runtime, sp.Card × 4"]
+        rc["PCIe root complex<br/>root ports 0 to 4"]
+        uart["console: host"]
+        script --> rc
+        script --> uart
+    end
+    subgraph cards["card, card1, card2, card3 · four accelerator cards"]
+        direction TB
+        c0["card · serial 0 · ID 0x0A<br/>firmware · 🎭 tensor engine · scale-up port"]
+        c1["card1 · serial 1 · ID 0x2B<br/>firmware · 🎭 tensor engine · scale-up port"]
+        c2["card2 · serial 2 · ID 0x3C<br/>firmware · 🎭 tensor engine · scale-up port"]
+        c3["card3 · serial 3 · ID 0x4D<br/>firmware · 🎭 tensor engine · scale-up port"]
+    end
+    subgraph swg["switch"]
+        direction TB
+        sw["🎭 sp.ScaleUpSwitch<br/>ports 0 to 3"]
+        swep["its PCIe function<br/>(management)"]
+        swep --> sw
+    end
+    rc -- "pcie" --> c0
+    rc -- "pcie1" --> c1
+    rc -- "pcie2" --> c2
+    rc -- "pcie3" --> c3
+    c0 <== "scale_up" ==> sw
+    c1 <== "scale_up1" ==> sw
+    c2 <== "scale_up2" ==> sw
+    c3 <== "scale_up3" ==> sw
+    rc -- "pcie_switch" --> swep
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class sw standin
+    class rc,swep pcie
+    class c0,c1,c2,c3 link
 ```
+
+How to read it: three boxes of SoCs, and two kinds of line between them. The thin lines are PCIe, by which the host loads programs onto the cards, starts their runs and manages the switch. The thick lines are the scale-up links, by which the cards reach each other's memory, and the host is on none of them. Each line's label is the link's name on the board.
 
 `socpuppet.boards.blade` describes the board once, as six SoCs and the links between them ([placement.md](placement.md)):
 
@@ -26,12 +60,18 @@ The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="sca
 
 `socpuppet.transformer` is a small transformer of ours, in numpy. 🎓 A transformer is the kind of network a large language model is: it reads a run of tokens and gives, for each position, how likely each token is to come next. This one has Llama's shape, made as small as a test can bear:
 
-```text
-tokens ─▶ embedding + positions ─▶ ┌─ layer ×4 ─────────────────────────────┐ ─▶ norm ─▶ logits
-                                   │ x += attention(norm(x))   4 heads of 8 │
-                                   │ x += feed_forward(norm(x)) 64 units    │
-                                   └────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    tokens(["32 tokens:<br/>the prompt and the answer so far"]) --> embed["embedding + positions<br/>32 numbers a token"]
+    subgraph layer["a layer, four times over"]
+        direction LR
+        att["x += attention(norm(x))<br/>4 heads, 8 numbers each"] --> ff["x += feed_forward(norm(x))<br/>64 units"]
+    end
+    embed --> att
+    ff --> norm["norm"] --> logits(["logits:<br/>how likely each of the<br/>32 tokens is to come next"])
 ```
+
+How to read it: numbers flow left to right. `x` is the model's working copy, 32 numbers for each of the 32 positions, and each block adds its result to it; the two blocks of a layer are what the cards split between them below.
 
 - **Its tokens are letters**: a space, `a` to `z` and a little punctuation, 32 in all. Its context is 32 tokens, and 32 numbers stand for each.
 - **Its weights come from a seed**, not from training, so what it says is nonsense. It says the same nonsense every time, which is what a test needs. Asked to carry on "the puppet show begins", it answers `em?kkkkk`, which is no worse than some opening nights.
@@ -39,18 +79,29 @@ tokens ─▶ embedding + positions ─▶ ┌─ layer ×4 ──────�
 
 It is here three ways, and each must answer a prompt with the same tokens: plain numpy with no simulator at all (`Transformer.generate`), one card alone (`Transformer.one_card`), and the four cards split one way or the other.
 
-💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, and only the next position's logits are read. A real stack keeps a **KV cache**: the keys and values of the tokens it has seen, so that each new token is one position's work. vLLM keeps one in pages of the accelerators' memory and decodes a token at a time. Here a program is a fixed list of steps on tensors of fixed shapes, and recomputing costs only simulated arithmetic, so the model recomputes: the answer is the same, and a program has no state between runs to get wrong. A KV cache, and the paging that goes with it, waits for M50.
+💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, and only the next position's logits are read. A real stack keeps a **KV cache**: the keys and values of the tokens it has seen, so that each new token is one position's work. vLLM keeps one in pages of the accelerators' memory and decodes a token at a time. Here a program is a fixed list of steps on tensors of fixed shapes, and recomputing costs only simulated arithmetic, so the model recomputes: the answer is the same, and a program has no state between runs to get wrong. 🚧 A KV cache, and the paging that goes with it, is not built.
 
 ## Split layer by layer
 
 🎓 **Tensor parallelism**, as Megatron-LM and vLLM do it: every card holds a share of every layer, and works out its part of each block.
 
-```text
-                 ┌ card:  head 0, units  0–15 ┐
-x ─▶ norm ─▶ ────┼ card1: head 1, units 16–31 ┼─▶ all-reduce ─▶ x += sum
-                 ├ card2: head 2, units 32–47 ┤   (across the
-                 └ card3: head 3, units 48–63 ┘    scale-up link)
+```mermaid
+flowchart LR
+    x(["x, the same<br/>on every card"]) --> n["norm(x),<br/>on every card"]
+    n --> a0["card: head 0<br/>units 0–15"]
+    n --> a1["card1: head 1<br/>units 16–31"]
+    n --> a2["card2: head 2<br/>units 32–47"]
+    n --> a3["card3: head 3<br/>units 48–63"]
+    a0 --> ar{{"all-reduce<br/>across the scale-up link"}}
+    a1 --> ar
+    a2 --> ar
+    a3 --> ar
+    ar --> sum(["x += the sum,<br/>on every card"])
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class ar link
 ```
+
+How to read it: one block of one layer. Each card works out a quarter of the block from the weights it holds, a head of the attention block or 16 units of the feed-forward block, and the all-reduce leaves the sum of the four quarters on every card. Then every card has the same `x` again, and the next block starts.
 
 - **Attention**: each card has one of the four heads, the columns of the query, key and value weights for it and the rows of the output weights. Its output is a part that the other three's add up to.
 - **Feed-forward**: each card has 16 of the 64 units, the columns of the first multiply and the rows of the second.
@@ -61,10 +112,18 @@ x ─▶ norm ─▶ ────┼ card1: head 1, units 16–31 ┼─▶ all-
 
 🎓 **Pipeline parallelism**: each card holds some of the layers, and hands its activations on to the next.
 
-```text
-tokens ─▶ card: embed, layer 0 ─▶ card1: layer 1 ─▶ card2: layer 2 ─▶ card3: layer 3, logits
-                              send ──▶       send ──▶          send ──▶
+```mermaid
+flowchart LR
+    tokens(["tokens"]) --> p0["card:<br/>embedding, layer 0"]
+    p0 == "send x" ==> p1["card1:<br/>layer 1"]
+    p1 == "send x" ==> p2["card2:<br/>layer 2"]
+    p2 == "send x" ==> p3["card3:<br/>layer 3, norm, logits"]
+    p3 --> logits(["the host reads<br/>card3's logits"])
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class p0,p1,p2,p3 link
 ```
+
+How to read it: each thick arrow is one send across the scale-up link, 4 KiB of activations, and one receive at the card it points to.
 
 Each card but the first waits for the activations from the card before it, runs its layer, and sends them on: one send a card a token, and the logits come from the last. ⚠️ With one prompt at a time, only one card works at a time while the others wait, the pipeline's bubble. A real pipeline fills it with several requests in flight at once, a micro-batch on each card; this one has one request.
 
@@ -81,17 +140,71 @@ communicator = sp.Communicator(program, rank=rank, ids=[0x0A, 0x2B, 0x3C, 0x4D])
 program.output(communicator.all_reduce(part))
 ```
 
-Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any: it is `start_together` and then `finish_together`). If one card's run fails, or its card is reset under it, `finish_together` aborts the others, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended; and if a card has been reset since its program was loaded, `start_together` starts none and raises `sp.StaleHandle`, naming the card. The cards carry the collectives out themselves, with their tensor engines, across the link:
+Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together:
 
-```text
-each card's export:  ┌ word from rank 0 │ word from 1 │ word from 2 │ word from 3 ┐ room from 0 │ room from 1 │ …
-send to a peer:      COPY the tensor into the peer's room for me, then ATOMIC_ADD 1 to the peer's word for me
-receive from a peer: WAIT until my word for the peer is 1, ATOMIC_ADD −1 to it, and read the room
+- **`run_together` starts every run before it waits for any**, since each card's run waits for its peers': it is `start_together` and then `finish_together`.
+- **If one card's run fails, or its card is reset under it, `finish_together` aborts the others**, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended.
+- **If a card has been reset since its program was loaded, `start_together` starts none** and raises `sp.StaleHandle`, naming the card.
+
+The cards carry the collectives out themselves, with their tensor engines, across the link. Every program of the group exports the same window, laid out so:
+
+```mermaid
+flowchart LR
+    subgraph window["what each card exports: its window, as its peers see it"]
+        direction LR
+        w0["word<br/>from rank 0<br/>offset 0"] --- w1["word<br/>from rank 1<br/>offset 4"] --- w2["word<br/>from rank 2<br/>offset 8"] --- w3["word<br/>from rank 3<br/>offset 12"] --- r0["room from rank 0<br/>64 KiB<br/>offset 16"] --- r1["room from rank 1<br/>64 KiB"] --- r2["room from rank 2<br/>64 KiB"] --- r3["room from rank 3<br/>64 KiB"]
+    end
+    classDef flag fill:#bfdbfe,stroke:#1d4ed8,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class w0,w1,w2,w3 flag
+    class r0,r1,r2,r3 memory
 ```
+
+How to read it: one card's window, left to right in the order of its bytes. Each peer has a **flag word** of its own here, 4 bytes, and a **room** of its own, where it writes what it sends. A card never writes its own window across the link: it writes its peers', each in the room that is for it.
+
+A send and a receive are a few steps each, one on each side:
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant s as rank 0's tensor engine (the sender)
+    participant link as the scale-up link
+    participant w as rank 1's window
+    participant r as rank 1's tensor engine (the receiver)
+    r->>w: WAIT until my word from rank 0 is at least 1
+    Note over r: the step waits: nothing has come yet
+    s->>link: COPY the tensor into rank 1's room from rank 0
+    link->>w: a write: the bytes land in the room
+    s->>link: ATOMIC_ADD 1 to rank 1's word from rank 0
+    link->>w: an atomic: the word is now 1
+    w-->>r: the word is 1: the wait is over
+    r->>w: ATOMIC_ADD −1 to my word from rank 0
+    r->>w: read the tensor from my room from rank 0
+```
+
+How to read it: the write and the atomic are the two accesses that cross the link, and they are what the switch counts. The receiver's three steps are all on its own memory. The order of the first two lines does not matter: if the sender gets there first, the receiver's wait finds the word already 1 and goes straight on.
 
 - **An all-reduce** sends the card's part to each of the other three, receives theirs, and adds the four up in the order of their ranks. Every card adds the same numbers in the same order, so every card's sum is the same to the last bit, and the layers after it agree on every card. 🎓 It is the one-shot all-reduce vLLM uses for small tensors, which pulls every peer's part where this one pushes.
 - **The flag word** is the scale-up link's way of saying "your data is there": an atomic add at the far end, which the far card's engine waits for with a `WAIT` step ([tensor engine](models/tensor-engine.md#another-cards-tensors-atomics-and-waiting)). 🎓 GPUs' collectives use flags in each other's memory the same way, and Tenstorrent's chips have semaphores in the same shape.
-- **Every call has room of its own** in the receiver's window, 64 KiB from each peer in a run unless the communicator is told otherwise, so nothing is written over before it is read. The host starts the next runs only when all four have finished, so a run starts with empty rooms.
+- **Every call has room of its own** in the receiver's window, 64 KiB from each peer in a run unless the communicator is told otherwise (`sp.Communicator(..., capacity=...)`), so nothing is written over before it is read. The host starts the next runs only when all four have finished, so a run starts with empty rooms.
+
+```mermaid
+sequenceDiagram
+    participant r0 as rank 0
+    participant r1 as rank 1
+    participant r2 as rank 2
+    participant r3 as rank 3
+    Note over r0,r3: every rank has its own part of the tensor
+    r0-)r1: send my part
+    r0-)r2: send my part
+    r0-)r3: send my part
+    Note over r1,r3: ranks 1, 2 and 3 do the same, each to the other three:<br/>12 writes and 12 atomics cross the link
+    Note over r0: receive from 1, 2 and 3 (wait for each flag)
+    Note over r0,r3: every rank adds: part 0 + part 1 + part 2 + part 3, in that order
+    Note over r0,r3: every rank now holds the same sum, to the last bit
+```
+
+How to read it: one all-reduce on four cards, drawn from rank 0's side; the other three ranks send and receive in the same way at the same time.
 
 ## The fabric, and its refusals
 
@@ -104,13 +217,180 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 
 `blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
 
-| Scenario | What goes wrong | What the host's software does |
-|---|---|---|
-| `"link down"` | The switch holds card 2's port down, straight after the cards' runs have started: a write to the switch's register, not the fabric manager's own hold, which `mend` would leave down ([why](models/scale-up-link.md#when-a-link-changes)). | Every card's run ends, each saying why: card 2's firmware stops its engine as its link goes down (`LINK_DOWN`), and the runtime aborts the others, which were waiting for it (`ABORTED`). The fabric manager's `mend` takes card 2 out, resets its port, whose link trains again by itself, and routes to it again; every program is loaded again, and the blade answers. |
-| `"card reset"` | Card 2 is reset through its own register, behind the runtime's back. | The runtime notices as it starts the next run (the card is no longer enabled), and starts nothing: the card's handle is stale. `mend` sees card 2's link went down and came up, gives the card its ID again and routes to it; card 2's program is loaded again, and the other three keep theirs. |
-| `"card reset mid-job"` | Card 2 is reset through its own register while the four are in the middle of a collective. | Card 2 has forgotten its run, which never ends: the runtime sees the card is no longer enabled, as it looks again every 10 ms of simulated time while it waits, and the run is lost (`sp.CardWasReset`). The others, waiting for card 2's part, are aborted. `mend` gives card 2 its ID again, every program is loaded again, and the blade answers. |
-| `"route to nobody"` | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE` at the step that sends there, the others are aborted, and the right programs, loaded again, answer. |
-| `"late card"` | Card 3's link is not in as the fabric comes up. | The fabric manager brings the fabric up `degraded`, without card 3, and the three all-reduce. Once card 3's link is in, `watch` sees it change and `mend` brings card 3 in, with its ID and route, while the three's programs stay loaded: they all-reduce again, and then the four answer. |
+| Scenario | What goes wrong | How the host's software finds out | What is loaded again |
+|---|---|---|---|
+| [`"link down"`](#link-down-mid-job) | The switch holds card 2's port down, straight after the cards' runs have started. | Every card's run ends, `LINK_DOWN` or `ABORTED`. | Every card's program. |
+| [`"card reset"`](#a-card-reset-between-jobs) | Card 2 is reset through its own register, between two jobs. | The runtime refuses to start the next run: card 2's handle is stale. | Card 2's program alone. |
+| [`"card reset mid-job"`](#a-card-reset-mid-job) | Card 2 is reset through its own register, in the middle of a collective. | Card 2's run is lost (`sp.CardWasReset`), and the others are aborted. | Every card's program. |
+| [`"route to nobody"`](#a-route-to-nobody) | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE`, and the others are aborted. | Every card's program, the right ones. |
+| [`"late card"`](#a-late-card) | Card 3's link is not in as the fabric comes up. | The fabric manager leaves card 3 out, and later sees its link change. | Nothing: the three keep their programs. |
+
+The three that fail in the middle of a job (a link down, a card reset mid-job, a route to nobody) are mended the same way, 🎓 which is NCCL's and NVIDIA's Fabric Manager's way in miniature: abort the communicator, mend the fabric, make the communicators again. A card reset between jobs aborts nothing, and a late card is no failure at all.
+
+```mermaid
+flowchart LR
+    fail(["a card's run fails,<br/>or its card is reset"]) --> abort["the runtime aborts<br/>the other cards' runs<br/>sp.CollectiveError"]
+    abort --> mend["the fabric manager mends:<br/>fabric.mend_until_whole()"]
+    mend --> load["the host loads the programs again:<br/>an aborted collective leaves<br/>its flags half counted"]
+    load --> again(["the cards answer the prompt:<br/>numpy's tokens"])
+```
+
+How to read it: three pieces of the host's software take a turn each. The **runtime** (`sp.Card`, and `finish_together` over it) knows how runs ended; the **fabric manager** knows the links, the IDs and the routes; and the host's own script, the only one that knows what the programs are for, loads them again.
+
+### Link down, mid-job
+
+The switch holds card 2's port down, straight after the cards' runs have started: a write to the switch's register, not the fabric manager's own hold, which `mend` would leave down ([why](models/scale-up-link.md#what-else-the-manager-does-about-change)).
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant f as the fault
+    participant rt as 🧵 the runtime
+    participant fm as 🧵 sp.FabricManager
+    participant sw as 🎭 the switch
+    participant c2 as card 2
+    participant co as cards 0, 1 and 3
+    rt->>c2: EXECUTE
+    rt->>co: EXECUTE
+    f->>sw: PORT_CONTROL[2] = DOWN
+    sw-)c2: your link is down
+    Note over c2: its firmware stops its engine
+    c2-->>rt: LINK_DOWN
+    Note over co: a step that sends to card 2 is refused: LINK_DOWN
+    rt->>co: ABORT, for those still waiting
+    co-->>rt: LINK_DOWN or ABORTED
+    Note over rt: sp.CollectiveError, with how each run ended
+    fm->>sw: mend: port 2 is down → READY = 0, no route for 0x3C
+    fm->>sw: reset port 2: hold it down, let it up
+    sw-)c2: port 2 is let up
+    c2->>sw: its port trains the link again, by itself
+    fm->>sw: ROUTE 0x3C → port 2 · READY = 1
+    rt->>c2: UNLOAD, LOAD
+    rt->>co: UNLOAD, LOAD
+    Note over rt,co: the four answer the prompt
+```
+
+How to read it: card 2 kept its ID, since only its link went down, so the manager gives it no ID again and only routes to it. Which of cards 0, 1 and 3 says `LINK_DOWN` and which `ABORTED` depends on where each run was at the moment the link went down.
+
+### A card reset, between jobs
+
+Card 2 is reset through its own register, behind the runtime's back, after the blade has answered once.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant f as the fault
+    participant rt as 🧵 the runtime
+    participant fm as 🧵 sp.FabricManager
+    participant sw as 🎭 the switch
+    participant c2 as card 2
+    f->>c2: RESET, a write to its register
+    Note over c2: forgets its programs and its ID,<br/>its link goes down, its firmware starts again
+    c2->>sw: its firmware trains the link again
+    rt->>c2: start_together: is the card still enabled?
+    c2-->>rt: no
+    Note over rt: sp.StaleHandle: no run is started on any card
+    fm->>sw: mend: port 2 went down and came up again → READY = 0, no route for 0x3C
+    fm->>c2: ASSIGN_ID 0x3C
+    fm->>sw: ROUTE 0x3C → port 2 · READY = 1
+    rt->>c2: LOAD card 2's program
+    Note over rt,c2: the four answer the prompt, the other three with the programs they kept
+```
+
+How to read it: nothing was running, so nothing is aborted, and only the card that was reset has anything to load. The runtime notices as it starts the next run, because the card is no longer enabled. 💡 If the manager looks before card 2's firmware has trained the link again, it sees the link still down and resets the port as well, which does no harm: the report then says `did reset port 2, and its link trained again`.
+
+### A card reset, mid-job
+
+Card 2 is reset through its own register while the four are in the middle of a collective.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant f as the fault
+    participant rt as 🧵 the runtime
+    participant fm as 🧵 sp.FabricManager
+    participant sw as 🎭 the switch
+    participant c2 as card 2
+    participant co as cards 0, 1 and 3
+    rt->>c2: EXECUTE
+    rt->>co: EXECUTE
+    f->>c2: RESET, a write to its register
+    Note over c2: it has forgotten its run, and will never answer
+    Note over co: each waits for card 2's part
+    loop every 10 ms of simulated time, while it waits
+        rt->>c2: is the card still enabled?
+    end
+    Note over rt: no: card 2's run is lost, sp.CardWasReset
+    rt->>co: ABORT
+    co-->>rt: ABORTED
+    Note over rt: sp.CollectiveError, with how each run ended
+    fm->>c2: mend: ASSIGN_ID 0x3C, once port 2 has said its link went down
+    fm->>sw: ROUTE 0x3C → port 2 · READY = 1
+    rt->>c2: LOAD
+    rt->>co: UNLOAD, LOAD
+    Note over rt,co: the four answer the prompt
+```
+
+How to read it: a reset card says nothing, and nor do the cards waiting for it, so no interrupt ever comes. The runtime finds out because it never waits for an interrupt longer than 10 ms of simulated time before it looks at the cards again ([a reset](models/accelerator-card.md#a-reset)).
+
+### A route to nobody
+
+Card 2's program names the accelerator ID `0x3FF` for card 3, and no route leads there.
+
+```mermaid
+sequenceDiagram
+    participant rt as 🧵 the runtime
+    participant sw as 🎭 the switch
+    participant c2 as card 2
+    participant co as cards 0, 1 and 3
+    rt->>c2: LOAD the mistaken program, EXECUTE
+    rt->>co: LOAD, EXECUTE
+    c2->>sw: a write for ID 0x3FF
+    sw-->>c2: refused: no route
+    c2-->>rt: NO_ROUTE, at the step that sends there
+    Note over co: card 3 waits for a part that will never come
+    rt->>co: ABORT
+    co-->>rt: ABORTED
+    Note over rt: sp.CollectiveError, with how each run ended
+    Note over rt: the fabric is whole: mend finds nothing to do
+    rt->>c2: UNLOAD, LOAD the right program
+    rt->>co: UNLOAD, LOAD
+    Note over rt,co: the four answer the prompt
+```
+
+How to read it: the fabric did nothing wrong here, the program did, so the fabric manager has nothing to mend. The status and the step tell the host where the mistake is.
+
+### A late card
+
+Card 3's link is not in as the fabric comes up.
+
+```mermaid
+sequenceDiagram
+    participant f as the fault
+    participant rt as 🧵 the runtime
+    participant fm as 🧵 sp.FabricManager
+    participant sw as 🎭 the switch
+    participant c3 as card 3
+    participant co as cards 0, 1 and 2
+    f->>sw: PORT_CONTROL[3] = DOWN
+    fm->>sw: bring_up(ids, degraded=True)
+    Note over fm: card 3's link is not up in time: it is left out
+    fm->>co: ASSIGN_ID to each
+    fm->>sw: three routes · READY = 1
+    rt->>co: LOAD, and all-reduce on three cards
+    f->>sw: PORT_CONTROL[3] = 0
+    sw-)c3: port 3 is let up
+    c3->>sw: its port trains the link
+    fm->>sw: watch: a port says CHANGED
+    fm->>c3: mend: ASSIGN_ID 0x4D
+    fm->>sw: ROUTE 0x4D → port 3
+    rt->>co: all-reduce again, with the programs they kept
+    rt->>c3: LOAD
+    rt->>co: UNLOAD, LOAD
+    Note over rt,co: the four answer the prompt
+```
+
+How to read it: the fabric is ready with three cards, and stays ready while the fourth is brought in, so the three's programs are not disturbed. They are loaded again at the end only because the four-card model is a different program from the three-card sum.
 
 What the host said goes into the test report, so a reader sees the mending line by line:
 
@@ -131,7 +411,8 @@ What the host said goes into the test report, so a reader sees the mending line 
    tokens em?kkkkk
 ```
 
-💡 Where each run is when the link goes down depends on the moment, so `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well. ⚠️ A Zephyr card that is reset boots from its ROM, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)). 🎓 The recovery is NCCL's and NVIDIA's Fabric Manager's in miniature: abort the communicator, mend the fabric, make the communicators again.
+- 💡 **Where each run is when the link goes down depends on the moment**, so `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
+- ⚠️ **A Zephyr card that is reset boots from its ROM**, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
 
 ## Run it
 
@@ -147,7 +428,54 @@ for line in run.transcript.lines:
     print(line.text)
 ```
 
-`split` is `"tensor parallel"` or `"pipeline parallel"`, and `card_image="…/accelerator_socpuppet_accelerator.elf"` runs the Zephyr firmware on the cards instead of 🎭 the stand-in. `cores` is any budget: on five, the host and the switch share a process and each card has one; on two, the host, the switch and the first card are in this one, and the other three cards in another ([the rule](placement.md#the-rule)). The host says:
+- **`split`** is `"tensor parallel"` or `"pipeline parallel"`.
+- **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
+- **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
+
+```mermaid
+flowchart TB
+    subgraph one["cores=1 · one process, one SystemC kernel"]
+        direction LR
+        a1["host"] ~~~ a2["switch"] ~~~ a3["card"] ~~~ a4["card1"] ~~~ a5["card2"] ~~~ a6["card3"]
+    end
+    subgraph two["cores=2 · two processes"]
+        direction LR
+        subgraph t1["this process"]
+            direction LR
+            b1["host"] ~~~ b2["switch"] ~~~ b3["card"]
+        end
+        subgraph t2["a far process"]
+            direction LR
+            b4["card1"] ~~~ b5["card2"] ~~~ b6["card3"]
+        end
+        t1 ~~~ t2
+    end
+    subgraph five["cores=5 · five processes"]
+        direction LR
+        subgraph f1["this process"]
+            direction LR
+            c1["host"] ~~~ c2["switch"]
+        end
+        subgraph f2["a far process"]
+            c3["card"]
+        end
+        subgraph f3["a far process"]
+            c4["card1"]
+        end
+        subgraph f4["a far process"]
+            c5["card2"]
+        end
+        subgraph f5["a far process"]
+            c6["card3"]
+        end
+        f1 ~~~ f2 ~~~ f3 ~~~ f4 ~~~ f5
+    end
+    one ~~~ two ~~~ five
+```
+
+How to read it: the same six SoCs three times, grouped by the process each runs in. A link between two SoCs in one box is a direct connection; a link between two boxes is carried by a [process bridge](models/process-bridge.md). The tokens and the traffic on the link are the same in all three.
+
+The host says:
 
 ```text
 refused This program reaches other cards across the scale-up link, and the fabric is not ready: …
@@ -167,7 +495,9 @@ uv run pytest tests/python/test_blade.py
 
 ```text
 🧦 the blade, tensor parallel, on 5 cores, cards on Zephyr: 0.70 s by the wall clock
-   card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+   tokens em?kkkkk
+   sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+   …
 ```
 
 - **The wall time** is the whole run's, from describing the board to the last process's end, on this machine as it was then. No test asserts on it: it says how this machine did, for a reader to compare placements.
@@ -178,19 +508,48 @@ uv run pytest tests/python/test_blade.py
 
 The host's script is steps, and they need not run in the simulation. Here a plain Python process is the host, and the four cards and the switch are served to it from the simulation in a process of its own, by vfio-user, as they are to a QEMU guest ([how](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)):
 
-```text
- this process ══ card0.sock … card3.sock ══ the simulation's process:
-  (UserSpaceHost)    ══ switch.sock ═══════  four cards, 🎭 the switch
+```mermaid
+flowchart LR
+    subgraph here["this process: plain Python, no simulator"]
+        direction TB
+        prog["the host's steps:<br/>🧵 sp.FabricManager, transformer.answer, play"]
+        ush["🧵 UserSpaceHost<br/>carries each step out"]
+        prog --> ush
+    end
+    subgraph sim["the simulation's process"]
+        direction TB
+        v["sp.VfioUserHost × 5<br/>one in front of each card, one in front of the switch"]
+        cards["four accelerator cards"]
+        sw["🎭 the scale-up switch"]
+        v --> cards
+        v --> sw
+        cards <==> sw
+    end
+    ush -- "card0.sock … card3.sock, switch.sock:<br/>a register access is a message" --> v
+    ush <-. "a memfd both map:<br/>the memory the cards' DMA reaches" .-> v
+    v -. "an eventfd for each card:<br/>its interrupt" .-> ush
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class sw standin
+    class cards link
 ```
 
-The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd at once, as the scripted host's is for any device's. `tests/python/test_blade_from_this_machine.py` runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)). Its report says the same tokens, and the same traffic on the link, as the blade's:
+How to read it: the left box is an ordinary Python program, and the right one is the simulator. Three things join them: sockets for register accesses, shared memory for the cards' rings and buffers, and an eventfd for each card's interrupt. The scale-up link is wholly inside the right box, as it is wholly inside a real blade.
+
+- **The same steps, another host.** The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`.
+- **What each step becomes**: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd at once, as the scripted host's is for any device's.
+- **The test** is `tests/python/test_blade_from_this_machine.py`, which runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)).
+
+Its report says the same tokens, and the same traffic on the link, as the blade's:
 
 ```text
 🧦 the blade from this machine's Python, tensor parallel, cards on Zephyr: 0.76 s by the wall clock, tokens em?kkkkk
    card: 192 writes, 192 atomics, 0 reads, 787200 bytes
 ```
 
-The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, switch, faults, split=..., say=...)` from `socpuppet.boards.blade`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs. 💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment: a link held down "mid-job" usually finds every run already finished, and the fabric manager mends it all the same. The tests assert only what is so whatever the moment (the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
+The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, switch, faults, split=..., say=...)` from `socpuppet.boards.blade`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs.
+
+💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment: a link held down "mid-job" usually finds every run already finished, and the fabric manager mends it all the same. The tests assert only what is so whatever the moment (the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
 
 ```text
 🧦 the blade from this machine's Python, card reset mid-job, cards on Zephyr: 1.10 s by the wall clock
@@ -221,5 +580,5 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
 - **One request at a time**, with no KV cache and no micro-batches.
-- **The host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
+- **The blade's host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🐧 Linux drives single cards, and brings the fabric up, from a QEMU guest through the card's driver ([card-linux-driver.md](models/card-linux-driver.md)); 🚧 Linux and vLLM running this whole job on the host are milestone M50's, and they call the same collectives.
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.

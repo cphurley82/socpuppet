@@ -50,17 +50,72 @@ Those are the tokens plain vLLM gives on this machine's CPU, with no plugin (`VL
 
 ## What happens
 
-```text
- vLLM's LLM ─▶ vLLM's engine: its scheduler, one request at a time
-                  │  a step: the tokens so far, for each rank
-     ┌────────────┼────────────┬────────────┐
- CardWorker 0  CardWorker 1  CardWorker 2  CardWorker 3     vLLM's processes
- vLLM's Llama, a quarter of every layer, its weights as vLLM shards them
-     │ warm-up: torch.compile ─▶ vLLM's operations rewritten ─▶ CardBackend
-     ▼
-  card0 ══════ card1 ══════ card2 ══════ card3       the scale-up link:
-  a program each, loaded once; a run each a token    the all-reduces
+```mermaid
+flowchart TB
+    api["vLLM's API: LLM(model, tensor_parallel_size=4) · llm.generate(prompt)"]
+    engine["vLLM's engine and its scheduler: one request at a time"]
+    api --> engine
+    w0["rank 0's worker process<br/>CardWorker, around vLLM's Llama:<br/>a quarter of every layer"]
+    w1["rank 1's worker process<br/>CardWorker: a quarter"]
+    w2["rank 2's worker process<br/>CardWorker: a quarter"]
+    w3["rank 3's worker process<br/>CardWorker: a quarter"]
+    engine -- "a step: the tokens so far" --> w0
+    engine --> w1
+    engine --> w2
+    engine --> w3
+    subgraph blade["the simulation's process: the blade"]
+        c0["card 0"]
+        c1["card 1"]
+        c2["card 2"]
+        c3["card 3"]
+        sw["🎭 the scale-up switch"]
+        c0 <==> sw
+        c1 <==> sw
+        c2 <==> sw
+        c3 <==> sw
+    end
+    w0 -- "vfio-user:<br/>each rank opens its own card" --> c0
+    w1 --> c1
+    w2 --> c2
+    w3 --> c3
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
+    class sw standin
+    class c0,c1,c2,c3 link
+    class w0,w1,w2,w3 ours
 ```
+
+How to read it: vLLM is the top two boxes, the four worker processes and the model inside each; socpuppet's plugin is the `CardWorker` around the model (the green boxes) and the road from it to a card. Each worker opens its own rank's card and no other. The thick lines are the scale-up link, where the all-reduces cross, and no line joins a worker to another rank's card.
+
+What each rank's worker does, at warm-up once and then for every token:
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant e as vLLM's engine
+    participant w as CardWorker, a rank
+    participant b as CardBackend
+    participant c as the rank's card
+    participant p as the other ranks' cards
+    e->>w: load the model: vLLM's loader shards the weights for this rank
+    e->>w: warm up
+    w->>b: torch.compile the model, for a context of 32 tokens
+    Note over b: vLLM's all-reduce, all-gather, RMSNorm and attention,<br/>put in terms the cards run, then lowered to an sp.Program
+    b->>c: LOAD the program: 40 MB, the weights among its constants
+    Note over w,p: every rank has loaded before any rank runs
+    loop each token
+        e->>w: a step: the tokens so far
+        w->>c: EXECUTE: the tokens, padded to 32
+        c->>p: 18 collectives across the scale-up link
+        p->>c: and theirs
+        c-->>w: the logits of the last position
+        w-->>e: the likeliest token
+        Note over w: wait for the other ranks, by gloo
+    end
+```
+
+How to read it: one rank's column of the picture above, in time. The compiling happens once; after it, a token costs the host one run on each card, and everything the cards say to each other for that token stays on the scale-up link.
 
 - **The platform**, `CardPlatform`: vLLM's tensors are this machine's CPU's (the card's memory is the programs'), its processes speak to each other by gloo, and the worker is the cards'. Where vLLM assumes a GPU it answers as a plugin for a card without CUDA does: no pinned memory, no CUDA graphs, no streams, and vLLM's own compilation off, since the worker compiles for the cards itself. It asks vLLM to put each all-reduce and each attention in the model's graph as one operation of vLLM's, `torch.ops.vllm.all_reduce` and `torch.ops.vllm.unified_attention_with_output`, so that the compiler sees them.
 - **Loading** is vLLM's: its own Llama, built for the rank, its weights loaded from the model's files and sharded by vLLM's loader, each layer's share of the heads and of the feed-forward units.

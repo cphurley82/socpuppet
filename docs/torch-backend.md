@@ -38,12 +38,21 @@ The first call hands PyTorch's graph of the model to the backend, which lowers i
 
 ## From a model to steps
 
-```text
-model ─▶ Dynamo ─▶ AOT Autograd ─▶ socpuppet.lowering ─▶ sp.Program ─▶ card
-         a graph    core ATen        fold, then a rule       steps and
-         of the     operations       for each operation      constants
-         model
+```mermaid
+flowchart TB
+    model(["a PyTorch model:<br/>an nn.Module"]) --> dynamo["Dynamo<br/>reads the model's Python"]
+    dynamo -- "an FX graph,<br/>the weights among its inputs" --> aot["AOT Autograd<br/>breaks it down"]
+    aot -- "core ATen operations<br/>(SmolLM2: 1569)" --> fold["socpuppet.lowering:<br/>fold what depends on no input"]
+    fold -- "constants, and the<br/>operations that are left" --> rules["a rule for each operation<br/>mm → LINEAR · bmm → BATCH_MATMUL<br/>permute → REARRANGE · …"]
+    rules -- "steps and constants" --> program["sp.Program"]
+    program -- "LOAD, once" --> card(["the card"])
+    classDef torch fill:#bfdbfe,stroke:#1d4ed8,color:#000
+    classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
+    class dynamo,aot torch
+    class fold,rules,program ours
 ```
+
+How to read it: left to right, what the first call of the compiled model sets off. The blue boxes are PyTorch's own, and the green ones socpuppet's. Each arrow's label is what is handed on.
 
 - **Dynamo**, `torch.compile`'s front, reads the model's Python and hands a backend a graph of it (an FX graph), with the weights among its inputs.
 - **AOT Autograd** breaks the graph down into PyTorch's core ATen operations, about 180 of them, which every backend of PyTorch's own understands. SmolLM2's 30 layers come to 1569 of them.
@@ -61,10 +70,40 @@ A model split across cards is a part for each card, each of which calls the coll
 
 ```python
 parts = [llama.tensor_parallel(model, rank=rank, ranks=4) for rank in range(4)]
-group = CardGroup(blade.host, blade.cards, ids)  # ids as the fabric manager gave them
+group = CardGroup(blade.host, blade.cards, ids)  # the fabric is up, and these are its IDs
 group.compile(parts, tokens)                     # each card's part, loaded
 logits = group(tokens)[-1]                       # every card run together
 ```
+
+Here `blade` is connected to four cards and the switch (the example above, with `cards=4`), `tokens` is the prompt, and the fabric is brought up before anything is compiled: `fabric = sp.FabricManager(blade.switch, blade.cards)`, then `blade.host.carry_out(fabric.bring_up(ids))` ([the whole of it](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)).
+
+```mermaid
+flowchart TB
+    model(["one model"]) --> split["llama.tensor_parallel(model, rank=n, ranks=4), or llama.pipeline_stage"]
+    split --> p0["rank 0's part"]
+    split --> p1["rank 1's part"]
+    split --> p2["rank 2's part"]
+    split --> p3["rank 3's part"]
+    subgraph group["CardGroup: compile each part, then run the four together"]
+        g0["card 0's<br/>program"]
+        g1["card 1's<br/>program"]
+        g2["card 2's<br/>program"]
+        g3["card 3's<br/>program"]
+        link{{"the scale-up link:<br/>all_reduce · send · receive"}}
+        g0 <==> link
+        g1 <==> link
+        g2 <==> link
+        g3 <==> link
+    end
+    p0 --> g0
+    p1 --> g1
+    p2 --> g2
+    p3 --> g3
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class g0,g1,g2,g3,link link
+```
+
+How to read it: the model is cut into a part for each card before anything is compiled, and each part is an ordinary PyTorch model that happens to call a collective where it needs the others. The thick lines are those collectives, on the scale-up link; the host reads the logits from the last card.
 
 - **`llama.tensor_parallel`** shares every layer out: the attention heads by the key and value heads, each with the query heads that share it, and the feed-forward block's units, with an all-reduce after the output projection and after the down projection. ⚠️ SmolLM2 has 3 key and value heads, so among four cards the fourth has no heads, only feed-forward units, and adds zeros. vLLM would refuse to split it four ways.
 - **`llama.pipeline_stage`** shares the layers out in order: the first card looks the tokens up, each card receives the activations from the card before and sends its own on, and the last works out the logits.

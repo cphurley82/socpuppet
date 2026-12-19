@@ -8,39 +8,93 @@ An AI accelerator card: a PCIe card that a server hands a neural network to, and
 
 The card is an SoC of its own, as the [SSD](ssd-firmware.md) is: a RISC-V CPU running Zephyr firmware, memory for programs and their tensors, and four devices the firmware drives.
 
-```text
-  the host                │ the card
-                          │
-  request ring ──┐        │  ┌──────────┐   ┌──────────────────────────────┐
-  response ring ─┤ PCIe ──┼─▶│ endpoint │──▶│ frontend: the rings' heads,  │
-  buffers ───────┘        │  └──────────┘   │ tails and doorbell           │
-                          │       ▲         └──────────────┬───────────────┘
-                          │       │                        │ cpu_irq
-                          │  ┌────┴─────┐    ┌─────────────▼────────┐
-                          │  │   DMA    │◀───│  CPU + Zephyr        │
-                          │  │  engine  │    │  firmware            │
-                          │  └────┬─────┘    └─────────────┬────────┘
-                          │       ▼                        ▼
-                          │  ┌──────────────────┐   ┌───────────────┐
-                          │  │ card memory,     │◀──│ tensor engine │──▶ Python's arithmetic
-                          │  │ 16 MiB or more   │   └───────────────┘
-                          │  └──────────────────┘
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TB
+    subgraph hostg["the host"]
+        rt["🧵 the runtime: sp.Card"]
+        rings["in the host's memory: the request ring, the response ring,<br/>and buffers for programs, inputs and outputs"]
+        rt --> rings
+    end
+    subgraph card["the card · a SoC of its own"]
+        ep["PCIe endpoint · BAR0: 4 KiB of registers"]
+        fe["accelerator frontend<br/>the rings' heads and tails, the doorbell, RESET, ABORT"]
+        cpu["RISC-V CPU + Zephyr firmware (or 🎭 a Python script)"]
+        dma["DMA engine"]
+        eng["🎭 tensor engine<br/>🧵 Python does the arithmetic"]
+        port["scale-up port"]
+        mem["card memory, 16 MiB or more:<br/>programs and their tensors"]
+        ep -- "bar0" --> fe
+        fe -. "cpu_irq" .-> cpu
+        cpu --> fe
+        cpu --> dma
+        cpu --> eng
+        cpu --> port
+        dma -- "local" --> mem
+        eng -- "local" --> mem
+        eng -- "remote" --> port
+        port -- "local" --> mem
+    end
+    peers["🎭 the scale-up switch, and the other cards beyond it"]
+    rt -- "PCIe: registers" --> ep
+    dma -- "PCIe: DMA,<br/>through the endpoint" --> rings
+    fe -. "irq0: MSI-X" .-> rt
+    port <== "scale-up link" ==> peers
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class eng,peers standin
+    class ep pcie
+    class port link
+    class mem,rings memory
 ```
+
+How to read it: the host is at the top and the card's own computer beneath it. The host reaches only the endpoint's registers; everything bigger than a register (a request, a program, an input, an output) the card's firmware fetches from the host's memory itself, with its DMA engine. The firmware drives four devices through their registers (the plain arrows out of the CPU), and two of them, the tensor engine and the scale-up port, work on the card's memory with no firmware in the way. Dotted lines are interrupts.
 
 - The [accelerator frontend](accelerator-frontend.md) is what the host's registers are: where the rings are, and the slot at each end of them.
 - The [DMA engine](dma-engine.md) is the SSD's, borrowed whole: the firmware copies each request in with it, and each response, each program and each input and output across.
 - 🎭 The [tensor engine](tensor-engine.md) is a stand-in for an NPU, a simplified model that carries out a list of steps on tensors in the card's memory, with Python doing the arithmetic.
-- The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`); the picture leaves it out.
+- The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`).
 - The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them, and everything the host sends crosses by DMA.
 - The frontend also holds the card's straps (🎓 what a real card's firmware reads from fuses and pins set when it is made): its serial number and how much memory it has. The board sets them, and the firmware reads them as it starts, so one firmware image runs on a card of any size.
 
-🎭 Where there is no CPU, a Python script stands in for the firmware: `scripted_firmware()`, in `socpuppet.accelerator_firmware`. It does what the Zephyr firmware does, section for section, and the two are held to the same contract.
+🎭 Where there is no CPU, a Python script stands in for the firmware: `scripted_firmware()`, from `socpuppet.boards.accelerator`. It does what the Zephyr firmware does, section for section, and the two are held to the same contract.
 
 ## What it does
 
 ### 🧵 A host, in Python
 
-The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is: `PcieCardDriver` is the scripted host's, through the card's registers, and `AccelCardDriver` (`socpuppet.accel`) is a program's in Linux, through the card's Linux driver, a kernel module of the repo's ([card-linux-driver.md](card-linux-driver.md)). A program outside the simulation can also use the scripted host's driver, with `socpuppet.user_space.UserSpaceHost` carrying out its register and memory accesses on the card's function and memory its DMA reaches: through VFIO in a Linux of its own, or as a vfio-user client in this machine's Python. `bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
+The runtime is `sp.Card`, from `socpuppet.accelerator_host`. It speaks to the card through a driver, and the driver is the only part that knows what the host is. There are two drivers and four hosts:
+
+```mermaid
+flowchart TB
+    subgraph same["the same on every host"]
+        direction LR
+        fm["🧵 sp.FabricManager"] ~~~ col["🧵 the collectives:<br/>run_together"] ~~~ rt["🧵 the runtime:<br/>sp.Card"]
+    end
+    same --> pcie["PcieCardDriver<br/>the card's registers, and memory its DMA reaches"]
+    same --> accel["AccelCardDriver (socpuppet.accel)<br/>an ioctl and an mmap"]
+    pcie --> h1["🎭 the scripted host<br/>a script inside the simulation"]
+    pcie --> h2["UserSpaceHost + VfioUserFunction<br/>this machine's Python, a vfio-user client"]
+    pcie --> h3["UserSpaceHost + VfioFunction<br/>🐧 a program in a Linux, through VFIO"]
+    accel --> h4["🐧 the kernel's driver, socpuppet_accel<br/>/dev/accel/accelN"]
+    h1 -- "a simulated root complex,<br/>PCIe link and endpoint" --> card["the card"]
+    h2 -- "sp.VfioUserHost" --> card
+    h3 -- "QEMU, then sp.VfioUserHost" --> card
+    h4 -- "QEMU, then sp.VfioUserHost,<br/>or the simulated RISC-V host's root port" --> card
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class pcie,accel pcie
+```
+
+How to read it: the top box is the software a test of scale-up exercises, and it is the same code whichever road it takes to the card. The two orange boxes are the drivers, and the row beneath them the four hosts.
+
+- **`PcieCardDriver`** is the scripted host's, through the card's registers. A program outside the simulation uses it too, with `socpuppet.user_space.UserSpaceHost` carrying out its register and memory accesses on the card's function and the memory its DMA reaches: as a vfio-user client in this machine's Python ([how](vfio-user-host.md#a-program-of-this-machines-drives-the-cards)), or through VFIO in a Linux of its own ([how](vfio-user-host.md#a-program-in-the-guest-drives-a-card)).
+- **`AccelCardDriver`** (`socpuppet.accel`) is a program's in Linux, through the card's Linux driver, a kernel module of the repo's ([card-linux-driver.md](card-linux-driver.md)).
+
+`bring_up_the_card()` finds the card by its vendor and device ID, enables it, and hands back a `Card`.
+
+The example below runs the card's Zephyr firmware, so it needs the image built (`uv run firmware/build.py zephyr`). 🎭 To run it with nothing built, give the board the stand-in for the firmware and leave out the `load_elf` line: `accelerator(host=host, firmware=scripted_firmware().script)`, with `scripted_firmware` from `socpuppet.boards.accelerator` too.
 
 ```python
 import numpy as np
@@ -80,12 +134,18 @@ print(np.frombuffer(answers[0], dtype="<f4").reshape(2, 4))
 
 `accelerator(host=..., cards=4)` puts four cards beneath the scripted host, each beneath a PCIe root port of its own, as cards in a server are, and `bring_up_the_cards()` opens every one the scan finds and hands back a `Card` for each, in bus order. Each has its own MiB of the host's window for its registers, its own interrupt number at the host's MSI receiver, and its own share of the host's memory for its rings and buffers. Card n is device n, in the group `card`, then `card1` and on, and its serial number is n.
 
-```text
- the host ══ root port 0 ══ card    (bus 1)
-          ══ root port 1 ══ card1   (bus 2)
-          ══ root port 2 ══ card2   (bus 3)
-          ══ root port 3 ══ card3   (bus 4)
+```mermaid
+flowchart LR
+    host["🎭 the scripted host<br/>root complex, bus 0"]
+    host --> rp0["root port 0<br/>00:00.0"] == "PCIe link" ==> c0["card · bus 1<br/>serial number 0"]
+    host --> rp1["root port 1<br/>00:01.0"] == "PCIe link" ==> c1["card1 · bus 2<br/>serial number 1"]
+    host --> rp2["root port 2<br/>00:02.0"] == "PCIe link" ==> c2["card2 · bus 3<br/>serial number 2"]
+    host --> rp3["root port 3<br/>00:03.0"] == "PCIe link" ==> c3["card3 · bus 4<br/>serial number 3"]
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class rp0,rp1,rp2,rp3 pcie
 ```
+
+How to read it: each card sits alone on a bus of its own beneath a [root port](pcie-root-port.md), as a card in a server's slot does, so the host tells the cards apart by bus number and each by its serial number.
 
 Each card's firmware is loaded through its own CPU, `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🎭 With the stand-in, each card needs a script of its own, since each keeps what it knows of its own card: `firmware=[scripted_firmware().script for _ in range(4)]`. A host has jobs in flight on every card at once by calling `execute` on each before it `wait`s for any. The scripted host has room for six cards, a MiB of its window for each port. 🧦 On [the blade](../blade.md) four cards on a [scale-up link](scale-up-link.md) share a small transformer, split across them.
 
@@ -108,6 +168,18 @@ Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the s
 
 A card reset by someone other than its runtime, with a write to `RESET` of its own, is not enabled any more, and the runtime sees that at its next look: `card.check(handle)` then refuses every handle from before as stale and leaves the card as it is, and `card.recover()` enables it again. Sending a request recovers it first, so that it can answer. A run the card was in the middle of is lost: the card has forgotten it and will never answer, so `card.wait(job)` raises `sp.CardWasReset`. 💡 The runtime sees that because it never waits for an interrupt longer than `LOOK_AGAIN`, 10 ms of simulated time: a reset card says nothing, and nor do the cards waiting for its part of a collective.
 
+```mermaid
+flowchart LR
+    reset(["the host writes<br/>RESET.CARD"]) --> fe["the frontend:<br/>as at power-on, but for its straps;<br/>the rings are gone"]
+    fe -- "card_reset,<br/>high for a microsecond" --> cpu["the CPU:<br/>starts its firmware again"]
+    fe -- "card_reset" --> eng["🎭 the tensor engine:<br/>a list being carried out stops"]
+    fe -- "card_reset" --> port["the scale-up port:<br/>no ID, no window,<br/>its link goes down"]
+    cpu --> lost(["every program and handle is gone,<br/>and a run in flight is never answered"])
+    port --> told(["the switch is told:<br/>PORT_STATUS says CHANGED"])
+```
+
+How to read it: one write, and what each part of the card forgets. What stays is the PCIe link, and the straps: the card's serial number and memory size. The host then sets its rings up and enables the card again, and the fabric manager gives it its ID again ([when a link changes](scale-up-link.md#when-a-link-changes)).
+
 ⚠️ Zephyr loaded the quick way, `platform.load_elf` into the card's RAM, sets its variables once, when it is loaded, and a reset starts it with what it had. A card whose host resets it boots from its ROM, `accelerator(boot=from_rom)`, with the firmware in its flash, as silicon does: the boot ROM copies the image again each time the card starts. `tests/python/test_accelerator_contract.py` shows how.
 
 🐧 Through the card's Linux driver it is the same: the runtime's `card.abort(job)` and `card.reset()` are its `ABORT` and `RESET` ioctls, and a program that closes the card with runs in flight has them aborted for it ([card-linux-driver.md](card-linux-driver.md#the-user-api)).
@@ -126,17 +198,54 @@ A card reset by someone other than its runtime, with a write to `RESET` of its o
 
 🎓 A program is what a compiler for a real NPU makes of a network: the steps, and the weights they use. Here it is "shape B" of the [blade's spike](../history/blade-software-spike.md): the tensor engine's own descriptors, and the constants after them, in one image. `sp.Program` makes one from tensors and steps, and works out where each tensor goes.
 
-```text
- ┌────────┬──────────────────────┬──────────────┬─────────────────────────┐
- │ header │ steps (descriptors)  │ constants    │ input, scratch, output  │
- └────────┴──────────────────────┴──────────────┴─────────────────────────┘
- ◀──────────────── the image, IMAGE_LENGTH bytes ─────────▶
- ◀──────────────────────────── MEMORY bytes on the card ──────────────────▶
+```mermaid
+flowchart LR
+    subgraph memory["on the card: MEMORY bytes"]
+        direction LR
+        subgraph image["the image: IMAGE_LENGTH bytes, what a LOAD copies"]
+            direction LR
+            header["header"] --- steps["steps<br/>STEPS descriptors,<br/>64 bytes each"] --- constants["constants:<br/>the weights"]
+        end
+        room["input · scratch · output<br/>room the LOAD leaves after the image"]
+        constants --- room
+    end
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class room memory
 ```
+
+How to read it: a program's bytes in order, from its first on the left. The inner box travels from the host; the room after it exists only on the card, and is where each run's input, working tensors and output live.
 
 In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish.
 
 A program may also use the [scale-up link](scale-up-link.md#a-program-that-uses-the-link): a step's tensor may be another card's, and the program may export a piece of its own memory for other cards to reach. Such a program is in the header's second layout. A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports. The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it. `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
+
+### A run, end to end
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant rt as 🧵 the runtime (the host)
+    participant fe as the frontend
+    participant fw as the card's firmware
+    participant dma as the DMA engine
+    participant eng as 🎭 the tensor engine
+    rt->>rt: write an EXECUTE request into the request ring,<br/>and the input into a buffer
+    rt->>fe: REQUEST_TAIL: the doorbell
+    fe-)fw: cpu_irq: DOORBELL
+    fw->>dma: copy the request in from the host's ring
+    fw->>dma: copy the input in, to the program's INPUT_OFFSET
+    fw->>eng: LIST_ADDRESS, LIST_LENGTH, COMMAND = RUN
+    Note over eng: carries out the steps on the card's memory,<br/>and across the scale-up link where a step says so
+    eng-)fw: irq: DONE
+    fw->>dma: copy the output out, to the host's buffer
+    fw->>dma: copy the response out, into the response ring
+    fw->>fe: RESPONSE_TAIL
+    fe-)rt: irq0, if the response ring was empty
+    rt->>rt: read the response: its ID and STATUS
+    rt->>fe: RESPONSE_HEAD: the acknowledgement
+```
+
+How to read it: one `card.run(...)`, from the host's doorbell to its answer. Every copy between the host's memory and the card's is the firmware's doing, through the DMA engine; the host only writes two registers. A `LOAD` is the same with a program's image in place of the input and no run of the engine.
 
 ### Messages
 

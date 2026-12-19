@@ -54,6 +54,33 @@ run.transcript.lines   # every console's lines, both processes'
 run.placement          # (("host",), ("ssd",)): who was where, this process first
 ```
 
+```mermaid
+flowchart LR
+    subgraph c1["cores=1 · one process"]
+        direction LR
+        h1["host<br/>root complex"] == "pcie:<br/>connected directly" ==> s1["ssd<br/>endpoint"]
+    end
+    subgraph c2["cores=2 · two processes"]
+        direction LR
+        subgraph p1["this process · its own SystemC kernel"]
+            direction LR
+            h2["host<br/>root complex"] --> e1["a process<br/>bridge's end"]
+        end
+        subgraph p2["a far process · its own SystemC kernel"]
+            direction LR
+            e2["a process<br/>bridge's end"] --> s2["ssd<br/>endpoint"]
+        end
+        e1 == "pcie: a local socket,<br/>carrying the PCIe extensions" ==> e2
+    end
+    c1 ~~~ c2
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef bridge fill:#f1f5f9,stroke:#475569,color:#000
+    class h1,s1,h2,s2 pcie
+    class e1,e2 bridge
+```
+
+How to read it: the same board twice. On one core the link is a plain connection between two models in one simulator. On two, each SoC has a simulator of its own, and where the link was there is a bridge's end in each process and a socket between them; neither the host's model nor the SSD's can tell the difference.
+
 `sp.run_on_cores` calls the board's function, places its SoCs, starts a process for each place but the first, which is this one, builds each process's SoCs, and runs until `until(transcript)` is true. The far processes call the board's function too, so it is a function at the top of a module and its arguments are what JSON can carry. ⚠️ A far process that ends badly, after its run, ends the run with an error that names its SoCs.
 
 - **Within a process, a link is connected directly**, as in one kernel today: a transaction crosses it as a function call, at no cost.
@@ -64,6 +91,28 @@ run.placement          # (("host",), ("ssd",)): who was where, this process firs
 ## The rule
 
 The SoCs in the order the board lists them, cut into as many runs as there are cores, or SoCs if there are fewer, of nearly equal size, the longer first (`sp.place_onto_cores`): eight into three is three, three and two. This process holds the first run. So list neighbours next to each other, and SoCs that talk often share a kernel; [the blade](blade.md) lists its host first, then the switch, so that the two share a process, then its accelerators in the order of their links.
+
+```mermaid
+flowchart LR
+    subgraph listed["the board lists eight SoCs, and may use three cores"]
+        direction LR
+        subgraph r1["this process"]
+            direction LR
+            a["1"] ~~~ b["2"] ~~~ c["3"]
+        end
+        subgraph r2["a far process"]
+            direction LR
+            d["4"] ~~~ e["5"] ~~~ f["6"]
+        end
+        subgraph r3["a far process"]
+            direction LR
+            g["7"] ~~~ h["8"]
+        end
+        r1 ~~~ r2 ~~~ r3
+    end
+```
+
+How to read it: the SoCs stay in the order the board lists them, and are cut into runs, never shuffled. That is why the order a board lists its SoCs in is the one lever a board's author has.
 
 🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. A list the user gives, and a placement chosen from the crossings counted in a one-kernel run, are for later.
 

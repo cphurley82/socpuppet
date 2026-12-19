@@ -10,15 +10,38 @@ This page is about the kernel module that lets Linux drive the [accelerator card
 
 `socpuppet_accel` is such a driver for the puppet's card, in the subsystem's shape, written from the subsystem's documentation and the card's register map; `qaic` was read for its shape only. It is the same kind of program a real card's vendor ships, and it is built and loaded the way theirs are, but it claims nothing of any vendor's: no code of theirs is in it, and it speaks only the puppet's card's interface.
 
-```text
-  a program in user space          the kernel                    the card
-  ───────────────────────          ──────────                    ────────
-  sp.Card                          socpuppet_accel
-   └ AccelCardDriver ──ioctl──▶     ├ request ring  ──DMA──▶  frontend + firmware
-       (socpuppet.accel)            ├ response ring ◀─DMA───
-       mmap'd buffers ◀────────     ├ BOs (its DMA memory)
-                                    └ MSI-X vector 0 ◀──────  "a response is waiting"
+```mermaid
+flowchart TB
+    subgraph user["a program in user space"]
+        direction TB
+        card["🧵 the runtime: sp.Card"]
+        drv["AccelCardDriver<br/>(socpuppet.accel)"]
+        bufs["its buffers: BOs it has mapped<br/>a program's image, an input, an output"]
+        card --> drv
+        drv --> bufs
+    end
+    subgraph kernel["🐧 the kernel: socpuppet_accel"]
+        direction TB
+        check["checks each request:<br/>its opcode, its buffers, its ID"]
+        rings["the request ring and the response ring<br/>in DMA memory of the driver's own"]
+        bos["the BOs: contiguous DMA memory"]
+        irqh["the handler of MSI-X vector 0:<br/>a response is waiting"]
+        check --> rings
+    end
+    subgraph cardg["the card"]
+        fe["the frontend and the firmware"]
+    end
+    drv -- "ioctl on /dev/accel/accelN:<br/>SEND · RECEIVE · ENABLE · ABORT · RESET" --> check
+    bufs <-. "mmap" .-> bos
+    rings -- "REQUEST_TAIL: the doorbell" --> fe
+    fe -- "DMA: requests in, responses out,<br/>and the BOs' contents" --> rings
+    fe -. "MSI-X" .-> irqh
+    irqh -. "poll says POLLIN" .-> drv
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class bufs,bos,rings memory
 ```
+
+How to read it: three layers, left to right. The program lays each request out itself and hands it to the kernel with an ioctl; the kernel checks it, puts it in the ring and rings the card's doorbell; the card fetches the request and the buffers it names by DMA, and interrupts when it has answered. Green boxes are memory, and the two on the left are the same memory seen from two sides.
 
 ## Getting it
 
@@ -55,7 +78,7 @@ output = host.carry_out(card.run(handle, spam, program.output_length))
 host.carry_out(card.close())
 ```
 
-The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `sp.run_together` and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, and `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it.
+The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, and `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it.
 
 ### 💡 Where the messages are laid out
 
@@ -87,10 +110,36 @@ What it checks, since a program is not trusted with the card's DMA:
 
 The scale-up switch's management function (device 0x5CA1) has no driver in the kernel. It has registers and nothing else: no DMA and no interrupt, so there is nothing for a kernel to own, and the program that drives it, the fabric manager, is in user space anyway. 🎓 NVIDIA's Fabric Manager is a daemon in user space that reaches NVSwitch through a management interface, and UALink's switch agents are the same. So a program reaches the function's BAR0 through sysfs, Linux's own `/sys/bus/pci/devices/<address>/resource0`, with `socpuppet.sysfs.SysfsFunction`, and `UserSpaceHost.open_switch` gives the fabric manager its switch driver over it.
 
+```mermaid
+flowchart LR
+    subgraph user["a program in user space"]
+        direction TB
+        fm["🧵 sp.FabricManager"]
+        cards["sp.Card × 4<br/>over AccelCardDriver"]
+        sysfs["SysfsFunction<br/>(socpuppet.sysfs)"]
+        fm --> cards
+        fm --> sysfs
+    end
+    subgraph kernel["🐧 the kernel"]
+        direction TB
+        accel["socpuppet_accel<br/>owns each card"]
+        pci["Linux's own PCI core:<br/>/sys/bus/pci/devices/…/resource0"]
+    end
+    cards -- "ioctl" --> accel
+    sysfs -- "mmap of BAR0" --> pci
+    accel --> c["the four cards"]
+    pci --> sw["🎭 the switch's management function<br/>device 0x5CA1: registers alone"]
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class sw standin
+```
+
+How to read it: the fabric manager reaches the cards and the switch by two roads. The cards have a driver in the kernel, because they have DMA and interrupts to be owned. The switch has neither, so the program maps its registers straight from sysfs.
+
 ```python
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.sysfs import SysfsFunction, functions
 
+# host is the UserSpaceHost and cards the four sp.Card of the section above, and sp is socpuppet.
 (address,) = functions(device=SWITCH_DEVICE_ID)
 with SysfsFunction(address) as switch:
     manager = sp.FabricManager(host.open_switch(switch), cards)

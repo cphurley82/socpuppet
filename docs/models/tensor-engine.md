@@ -8,17 +8,26 @@
 
 🧵 The engine does no arithmetic of its own. It knows a tensor only as so many bytes at an address, and each operation is a Python callable, looked up by its number in a table that Python gives it. `socpuppet.tensor_operations` has numpy's standard ones, and a table of one's own is a dict away: the same matrix multiply in torch, a convolution, or a deliberately wrong answer, to watch what the firmware makes of it.
 
-```text
- the card's CPU                  the engine                       Python
-    │ write the steps ─▶ the card's memory
-    │ LIST_ADDRESS, LIST_LENGTH, COMMAND = RUN ─▶ │
-    │                                             │ read a descriptor
-    │                                             │ read its operands ───▶ operation(operands, parameters)
-    │                                             │ ◀──────────────────── the result, as a buffer
-    │                                             │ write the result
-    │                                             │ ... the next step ...
-    │ ◀──────────── STATUS = DONE, irq ────────── │
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant cpu as the card's CPU
+    participant eng as 🎭 sp.TensorEngine
+    participant mem as the card's memory
+    participant py as 🧵 Python: the operations table
+    cpu->>mem: write the steps: a list of descriptors, 64 bytes each
+    cpu->>eng: LIST_ADDRESS, LIST_LENGTH, COMMAND = RUN
+    loop each step, in order
+        eng->>mem: local: read the descriptor
+        eng->>mem: local: read its operands (or remote: another card's)
+        eng->>py: operation(operands, parameters)
+        py-->>eng: the result, as a buffer
+        eng->>mem: local: write the result (or remote)
+    end
+    eng-)cpu: STATUS = DONE, irq
 ```
+
+How to read it: the engine is a loop over the list. It moves bytes and keeps count; what the bytes mean, a matrix or a vector of floats, only the Python operation knows.
 
 ## What it does
 

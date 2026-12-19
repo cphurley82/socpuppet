@@ -8,14 +8,41 @@
 
 🎓 A real scale-up switch, UALink's or NVIDIA's NVSwitch, is a chip of its own with many ports, a processor beside it running a management agent, routing tables, partitions and a great deal of buffering. This one has `port_count` ports, a table from accelerator ID to port, counters of what passes through it, and nothing else. It is written from the UALink consortium's public material alone and claims no compliance.
 
-```text
- card 0's port ═══▶ from_port0 ─┐              ┌─▶ to_port0 ═══▶ card 0's port
- card 1's port ═══▶ from_port1 ─┼─ the routes ─┼─▶ to_port1 ═══▶ card 1's port
-                                │  ID ─▶ port  │
- the host ─ PCIe ─▶ host ───────┘ (management) └─ ...
+```mermaid
+flowchart LR
+    c0["card 0's<br/>scale-up port"]
+    c1["card 1's<br/>scale-up port"]
+    subgraph sw["🎭 sp.ScaleUpSwitch(port_count=2)"]
+        direction LR
+        route["pass each access on<br/>to the port its ID's route names"]
+        subgraph regs["its registers"]
+            direction TB
+            table["the routes: ID → port<br/>ROUTE_ID · ROUTE"]
+            ports["each port's link<br/>PORT_STATUS · PORT_FAR_END · PORT_CONTROL"]
+            counters["what each port's card sent<br/>PORT_READS · PORT_WRITES · PORT_ATOMICS · PORT_BYTES"]
+            ready["the fabric manager's mark<br/>READY"]
+        end
+        route -. "looks up, and counts" .- regs
+    end
+    ep["the switch's PCIe function<br/>class 0x0680 · BAR0"]
+    host["the host:<br/>🧵 sp.FabricManager"]
+    c0 <== "from_port0 · to_port0" ==> route
+    c1 <== "from_port1 · to_port1" ==> route
+    host -- "PCIe" --> ep
+    ep -- "host" --> regs
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class route,table,ports,counters,ready standin
+    class c0,c1 link
+    class ep pcie
 ```
 
+How to read it: the thick arrows are the cards' links, each of them two of the switch's sockets, `from_port` n for what comes in and `to_port` n for what goes out. An access comes in from one card, the routes say which port it leaves by, and the counters note it. The thin arrows are the host's way in: a PCIe function whose BAR0 is the four groups of registers in the inner box, through the switch's `host` socket.
+
 ## What it does
+
+⚠️ Two things are called a port on this page. One of the switch's ports is the hardware, the switch's end of one card's link, numbered from 0. The table below is the model's own ports: its sockets, the named places where a platform wires it to the blocks around it ([ports](../architecture.md#ports)).
 
 | Port | What it is |
 |---|---|
@@ -27,9 +54,36 @@
 |---|---|
 | `port_count` | How many ports it has, 1 to 8. |
 
-An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged. It is refused, and nothing is sent, if the ID has no route or the route's port's link is down. (A card's own port refuses to send while its link is down.) A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was. Holding a port that is up down takes its link down, and the far end is told; letting it up again tells the far end that too, and the far end's port trains the link again. `PORT_STATUS`'s `CHANGED` says a port's link has come up or gone down since the host last cleared it, so that a link that went down and came straight back, as a card's does when the card is reset, is not missed between two looks. 🎓 A PCIe root port's slot status has the same kind of bit, its data link layer state changed.
+**Routing.**
 
-The switch counts what it passes on, by the port each access came in on: so a port's counters say what the card on it has sent across the link. Reads, writes and atomics are counted apart (`PORT_READS`, `PORT_WRITES`, `PORT_ATOMICS`), and `PORT_BYTES` is the data they carried, either way. An access the switch refuses is not counted; one a peer's port refuses, outside its window, is. 🎓 A real switch counts its ports' traffic for the fabric's software to read: NVIDIA's DCGM reports each NVSwitch port's. 🧵 The fabric manager reads them as `fabric.traffic()`, one `sp.LinkTraffic` for each card.
+- An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged.
+- It is refused, and nothing is sent, if the ID has no route or the route's port's link is down. (A card's own port refuses to send while its link is down.)
+- The switch routes whether or not `READY` is set: `READY` is the fabric manager's mark, for the host's runtime to read, and the switch does not act on it.
+
+**Each port's link.**
+
+- A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was: the card's serial number, in `PORT_FAR_END`.
+- Holding a port that is up down takes its link down, and the far end is told; letting it up again tells the far end that too, and the far end's port trains the link again.
+- `PORT_STATUS`'s `CHANGED` says a port's link has come up or gone down since the host last cleared it, so that a link that went down and came straight back, as a card's does when the card is reset, is not missed between two looks. 🎓 A PCIe root port's slot status has the same kind of bit, its data link layer state changed.
+
+**Counting.**
+
+- The switch counts what it passes on, by the port each access came in on: so a port's counters say what the card on it has sent across the link.
+- Reads, writes and atomics are counted apart (`PORT_READS`, `PORT_WRITES`, `PORT_ATOMICS`), and `PORT_BYTES` is the data they carried, either way.
+- An access the switch refuses is not counted; one a peer's port refuses, outside its window, is.
+- 🎓 A real switch counts its ports' traffic for the fabric's software to read: NVIDIA's DCGM reports each NVSwitch port's. 🧵 The fabric manager reads them as `fabric.traffic()`, one `sp.LinkTraffic` for each card.
+
+```mermaid
+flowchart LR
+    in(["an access arrives<br/>on from_port0,<br/>for ID 0x2B"]) --> route{"is there a route<br/>for 0x2B?"}
+    route -- "no" --> noroute(["refused: command error<br/>(the card's NO_ROUTE)<br/>not counted"])
+    route -- "yes: port 1" --> up{"is port 1's<br/>link up?"}
+    up -- "no" --> down(["refused: generic error<br/>(the card's LINK_DOWN)<br/>not counted"])
+    up -- "yes" --> count["count it against port 0:<br/>PORT_WRITES[0] + 1<br/>PORT_BYTES[0] + its length"]
+    count --> out(["out of to_port1,<br/>unchanged"])
+```
+
+How to read it: the two questions the switch asks of every access, in order, and what the card that sent it hears when the answer is no ([how an access is refused](scale-up-link.md#how-an-access-is-refused)).
 
 ### The management function
 
@@ -52,6 +106,12 @@ The switch counts what it passes on, by the port each access came in on: so a po
 | `0xE0` | `PORT_BYTES[8]` | read | How many bytes of data those reads, writes and atomics carried, either way: what a read brought back, what a write took, and an atomic's word. |
 
 <!-- regs:scale_up_switch end -->
+
+💡 `PORT_FAR_END` reads zero for a port whose link has never come up, and a card's serial number may be zero too: read `PORT_STATUS.UP` first, as the fabric manager does.
+
+## Test it
+
+`uv run ctest --preset fast -R ScaleUpLinkContract` runs the link's contract, which holds the switch to what a port relies on: each link coming up with each end knowing the other, routing by ID, the refusal of an ID with no route, a port held down, and the atomics. `uv run pytest tests/python/test_scale_up_link.py` reads its registers and counters from a host's script, and has the refusal of a step across a link that is down. 🧪 [The blade's lab](../labs/blade.md) reads `PORT_STATUS` and the counters by hand.
 
 ## What it leaves out
 

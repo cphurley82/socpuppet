@@ -8,11 +8,30 @@
 
 🎓 To its host, a PCIe device is three things: registers at an address, DMA into the host's memory, and interrupts. vfio-user is a protocol QEMU speaks over a UNIX socket for each of the three, with the device in another program: QEMU's `vfio-user-pci` device (QEMU 10.1 and later) is the client, and the program is the server. It is Linux's VFIO (the kernel's way to hand a device to a program or a virtual machine) carried over a socket, message for ioctl. [libvfio-user](https://github.com/nutanix/libvfio-user) is the server's side as a library: it plays the device's configuration space, and hands the program the rest. This component is the program, and the function's three ports, `bar0`, `dma` and `irq`, are the whole interface.
 
-```text
- QEMU's guest ══ socket ══ VfioUserHost ── bar0 ──▶ the function's registers
-   (Linux)                              ◀── dma ─── its DMA
-                                        ◀── irq ─── its interrupt lines
+```mermaid
+flowchart LR
+    subgraph qemu["🐧 QEMU: a virtual machine of this machine's own"]
+        direction TB
+        guest["the guest's Linux:<br/>its PCI core, its drivers, its programs"]
+        dev["QEMU's vfio-user-pci device<br/>(the client)"]
+        guest --> dev
+    end
+    subgraph sim["the simulation's process"]
+        direction TB
+        host["sp.VfioUserHost<br/>(the server, with libvfio-user)"]
+        fn["the function:<br/>an accelerator card, or the switch's management function"]
+        host -- "bar0: the guest's register reads and writes" --> fn
+        fn -- "dma: the function's own reads and writes" --> host
+        fn -. "irq: its interrupt lines" .-> host
+    end
+    dev == "a UNIX socket: vfio-user messages<br/>REGION_READ · REGION_WRITE · DMA_MAP · DEVICE_SET_IRQS" ==> host
+    host <-. "the guest's memory, shared by a descriptor:<br/>DMA is a copy, not a message" .-> guest
+    host -. "an eventfd for each vector:<br/>MSI-X in the guest" .-> dev
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class host,dev pcie
 ```
+
+How to read it: QEMU is on the left and the simulation on the right, two programs on this machine. A register access is a message on the socket, and QEMU waits for its answer. The other two of a device's three things take a shorter road: DMA goes straight into the guest's memory, which both programs map, and an interrupt is a write to an eventfd.
 
 ## Getting it
 
@@ -38,11 +57,19 @@ from socpuppet.pump import pump
 board = guest_accelerator(cards=4, firmware=[scripted_firmware().script for _ in range(4)])
 board.platform.build()
 sockets = listen(board, "/tmp/spam")              # card0.sock to card3.sock
-# qemu-system-x86_64 -machine q35 ... *qemu_arguments(sockets, memory_mib=512)
+# qemu = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", ..., *qemu_arguments(sockets, memory_mib=512)])
 pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None)
 ```
 
-`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. With `scale_up=True` the cards are joined by the [scale-up switch](scale-up-switch.md), and its PCIe management function is served too, from a `VfioUserHost` of its own in the group `switch`, at the last socket. `tests/python/test_qemu_guest.py` is the whole of it: QEMU boots the guest with four cards, Linux lists four of vendor 0x5350's device 0xACC0 on its bus, the guest writes a register of each and reads it back, and the guest's init loads the card's Linux driver, a kernel module in `drivers/accel/socpuppet/`, which binds each card as a compute accelerator, `/dev/accel/accel0` to `accel3`. Then a program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application; and others drive the cards through their driver instead, abort a run and reset a card, and, with the switch, bring the fabric up, its management function reached through sysfs ([card-linux-driver.md](card-linux-driver.md)).
+`socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. With `scale_up=True` the cards are joined by the [scale-up switch](scale-up-switch.md), and its PCIe management function is served too, from a `VfioUserHost` of its own in the group `switch`, at the last socket.
+
+`tests/python/test_qemu_guest.py` is the whole of it, in this order:
+
+1. QEMU boots the guest with four cards, and Linux lists four of vendor 0x5350's device 0xACC0 on its bus.
+2. The guest writes a register of each and reads it back.
+3. The guest's init loads the card's Linux driver, a kernel module in `drivers/accel/socpuppet/`, which binds each card as a compute accelerator, `/dev/accel/accel0` to `accel3`.
+4. A program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application.
+5. Others drive the cards through their driver instead, abort a run and reset a card, and, with the switch, bring the fabric up, its management function reached through sysfs ([card-linux-driver.md](card-linux-driver.md)).
 
 ## A program in the guest drives a card
 

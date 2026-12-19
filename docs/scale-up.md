@@ -1,0 +1,293 @@
+# Scale-up, from the start 🌱
+
+This page is where to begin if you want to learn how the accelerators in one AI server share a model, or to test the software that makes them do it. It says what scale-up is, shows the whole cast in one picture, defines every word the other pages use, gives an order to read them in, and lists what you can test, with the command for each.
+
+🧪 If you would rather do than read, [the lab](labs/blade.md) is half an hour of commands, and needs nothing but the build.
+
+## What scale-up is
+
+🎓 A language model is mostly big tables of numbers (its *weights*), and answering a prompt is mostly multiplying by them. An *accelerator* is a chip built to do that fast: a GPU is one, and so are the inference chips made for data centres. When a model is too big, or too slow, for one accelerator, it is split across several in the same server, and then those accelerators have to pass each other their intermediate results, thousands of times for one answer.
+
+A server with a host CPU and several accelerators is a **blade** here: one drawer of a rack. Three kinds of connection meet at each accelerator, and they do different jobs:
+
+```mermaid
+flowchart TB
+    subgraph blade["a blade: one server of the rack"]
+        direction TB
+        host["the host CPU<br/>🐧 Linux, the serving software"]
+        subgraph accs["the accelerators"]
+            direction LR
+            a0["card 0"] ~~~ a1["card 1"] ~~~ a2["card 2"] ~~~ a3["card 3"]
+        end
+        sw["a scale-up switch"]
+        host -- "PCIe: control<br/>load a program, start a run, fetch the answer" --> accs
+        accs <== "the scale-up link: the work itself<br/>card to card, with no CPU in the way" ==> sw
+    end
+    other["🚧 other blades"]
+    blade -. "scale-out: Ethernet or InfiniBand<br/>between servers · not modelled here" .- other
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class a0,a1,a2,a3 link
+    class sw standin
+```
+
+How to read it: thin arrows are PCIe, the thick one is the scale-up link, and the dotted one is the network between servers, which socpuppet does not model.
+
+| Connection | Joins | Carries | Real examples |
+|---|---|---|---|
+| **PCIe** | the host to each accelerator | Control: the host finds the card, loads a model into it, starts a run and fetches the result. Slow by comparison, and every byte passes the host | PCI Express, in every server |
+| **Scale-up** | the accelerators of one server, or one rack's pod, to each other, through a switch | The work: one accelerator reads and writes another's memory directly. Short, fast, and the host never sees the data | NVIDIA's NVLink and NVSwitch; UALink, the open standard |
+| **Scale-out** 🚧 | servers to servers | Whole requests, and models split across servers | Ethernet, InfiniBand |
+
+💡 The interesting part of scale-up is not the wire. It is the software around it: something has to give each accelerator an address, tell the switch the way to each, notice when a link goes down, and put things right while jobs are running. That software is what socpuppet's blade lets you run and test, with no hardware.
+
+⚠️ socpuppet's link is of UALink's kind, written from the consortium's public overview alone. It claims no compliance with any standard, so the pages call it "the scale-up link", its "port" and its "switch" ([why](models/scale-up-link.md#what-it-stands-for)).
+
+## The cast
+
+One blade: a host, four accelerator cards and a switch. The boxes are the parts, and each has a page.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+flowchart TB
+    subgraph host["the host · software"]
+        direction TB
+        app["a workload<br/>a script · PyTorch · vLLM"]
+        col["🧵 the collectives<br/>all_reduce · send · receive"]
+        rt["🧵 the runtime: sp.Card<br/>load · run · abort · reset"]
+        fm["🧵 the fabric manager: sp.FabricManager<br/>bring_up · mend · watch"]
+        app --> col --> rt
+        app --> fm
+    end
+    subgraph card["an accelerator card · one of four, each a chip of its own"]
+        direction TB
+        fe["the frontend<br/>rings and a doorbell"]
+        fw["the firmware<br/>Zephyr, or 🎭 a script"]
+        eng["🎭 the tensor engine<br/>runs a program's steps"]
+        mem["the card's memory<br/>programs, weights, results"]
+        port["the scale-up port<br/>its ID, and its window"]
+        fe --> fw --> eng
+        eng --> mem
+        eng --> port
+    end
+    subgraph swg["🎭 the scale-up switch"]
+        direction TB
+        mgmt["its management function<br/>ports · routes · counters"]
+        routes["routing<br/>an ID to a port"]
+        mgmt -.- routes
+    end
+    rt -- "PCIe: requests and responses" --> fe
+    fm -- "PCIe: an ID for each card" --> fe
+    fm -- "PCIe: the routes" --> mgmt
+    port <== "the scale-up link" ==> routes
+    routes <== "to the other three cards" ==> others["cards 1 to 3"]
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class eng,mgmt,routes standin
+    class port,others link
+    class mem memory
+```
+
+How to read it: the top box is software on the host, the middle box is one card, and the bottom box is the switch. Thin arrows are PCIe and the thick ones the scale-up link. Yellow boxes are 🎭 stand-ins, simplified models that answer the way the real part does: enough for the software around them to be real.
+
+| Part | What it stands for | Here | Its page |
+|---|---|---|---|
+| The host | A server's CPU, running Linux and the serving software | One of three kinds: 🎭 a Python script inside the simulation; a plain Python program on this machine; or 🐧 Linux, in a QEMU virtual machine or on a simulated RISC-V host, where a program reaches the card through the kernel's driver or straight through VFIO. The card page counts them as [four hosts on two drivers](models/accelerator-card.md#-a-host-in-python) | [the hosts](models/accelerator-card.md#-a-host-in-python) |
+| An accelerator card | A data-centre inference card: a PCIe device with a control CPU, memory of its own, a compute engine and a scale-up port | An SoC with its own RISC-V CPU and Zephyr firmware, or 🎭 a script for the firmware. 🎭 The engine does the arithmetic in one step, with no timing | [accelerator card](models/accelerator-card.md) |
+| The scale-up port | The part of an accelerator that speaks the scale-up link | Trains its link, holds the card's ID, and lets the other cards into one window of memory | [scale-up port](models/scale-up-port.md) |
+| The scale-up switch | An NVSwitch, or a UALink switch | 🎭 Routes each access by its ID at once: no lanes, no packets, no latency | [scale-up switch](models/scale-up-switch.md) |
+| The fabric manager | NVIDIA's Fabric Manager daemon, or a UALink switch's agent | `sp.FabricManager`, Python that runs on any of the hosts | [scale-up link](models/scale-up-link.md) |
+| The runtime | A vendor's library that loads models and starts runs | `sp.Card`, Python, over one of two drivers | [accelerator card](models/accelerator-card.md#-a-host-in-python) |
+| The collectives | NCCL, the library GPUs combine results with | `sp.Communicator`, which writes them into each card's program, and `run_together` from `socpuppet.collectives`, which runs the group | [the blade](blade.md#the-collectives) |
+| The driver | A kernel module that owns the card | `socpuppet_accel`, a real Linux driver, or Python that reaches the registers directly | [the card's Linux driver](models/card-linux-driver.md) |
+
+## A job, from power-on to an answer
+
+Everything that happens on the blade, in order. Each line is drawn in full on the page it links to.
+
+```mermaid
+sequenceDiagram
+    participant h as the host's software
+    participant c as each card
+    participant s as 🎭 the switch
+    Note over c,s: 1 · power on: each card's firmware trains its link
+    c->>s: here I am, serial number n
+    Note over h,s: 2 · the host finds the cards and the switch on PCIe
+    h->>c: who are you?
+    Note over h,s: 3 · the fabric manager brings the fabric up
+    h->>c: your accelerator ID is 0x3C
+    h->>s: the way to 0x3C is port 2 · the fabric is ready
+    Note over h,s: 4 · the runtime loads each card its part of the model
+    h->>c: LOAD a program
+    Note over h,s: 5 · a run: every card is started, then each is waited for
+    h->>c: EXECUTE, with the prompt
+    c->>s: a collective: write my part into card 0x0A's window
+    s->>c: and the others' parts arrive
+    c-->>h: the result, and an interrupt
+    Note over h,s: 6 · if a link changes, the fabric manager mends
+    h->>s: what changed? reset the port, put the route back
+```
+
+How to read it: time runs down. The host talks to the cards and the switch over PCIe. The arrows between a card and the switch, in steps 1 and 5, are the scale-up link: the only traffic that does not pass through the host.
+
+1. **Each card's firmware trains its link** as it starts, and the switch learns which card is on which port ([bringing the link up](models/scale-up-port.md#bringing-the-link-up)).
+2. **The host finds its devices** by scanning its PCIe bus, as any host does ([PCIe](pcie.md)).
+3. **The fabric manager brings the fabric up**: an ID for each card, a route for each ID, and a mark that says the fabric is ready ([how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up)).
+4. **The runtime loads each card a program**: a list of steps and the weights they use ([a program](models/accelerator-card.md#a-program)).
+5. **The cards run together**, and where a program says so, a card reads or writes another card's memory across the link ([one access, end to end](models/scale-up-link.md#one-access-end-to-end), [the collectives](blade.md#the-collectives)).
+6. **When something changes**, a link down or a card reset, the fabric manager and the runtime notice and recover ([when a link changes](models/scale-up-link.md#when-a-link-changes), [when things go wrong](blade.md#when-things-go-wrong)).
+
+## The words
+
+Each word is used with one meaning on every page. First the words of scale-up, then the few from the rest of a chip that these pages lean on.
+
+| Word | What it means | More |
+|---|---|---|
+| **blade** | One server: a host CPU, accelerator cards, and the switch that joins the cards | [the blade](blade.md) |
+| **card** | An accelerator, as the host sees it: a PCIe device with its own CPU, firmware, memory and engine | [accelerator card](models/accelerator-card.md) |
+| **program** | What a card runs: a list of steps (multiply, add, copy…) with its weights. A model is compiled into one program for each card | [a program](models/accelerator-card.md#a-program) |
+| **scale-up link** | The connection from a card's port to a port of the switch, and by extension the whole network of them | [scale-up link](models/scale-up-link.md) |
+| **port** | Either end of one link: a card has one scale-up port, the switch has one for each card | [scale-up port](models/scale-up-port.md) |
+| **training** | What the two ends of a link do before it can carry anything. A link is *up* once it has trained, and *down* before, or after it fails | [bringing the link up](models/scale-up-port.md#bringing-the-link-up) |
+| **accelerator ID** | A card's address on the link, ten bits. A program names another card by its ID | [scale-up link](models/scale-up-link.md#what-it-stands-for) |
+| **route** | The switch's note that an ID is reached through one of its ports | [scale-up switch](models/scale-up-switch.md#what-it-does) |
+| **fabric** | The cards and the switch, once every card has an ID and the switch a route to each. A fabric is *ready* when its manager says so | [how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up) |
+| **fabric manager** | The software on the host that makes the fabric and keeps it: `sp.FabricManager` | [scale-up link](models/scale-up-link.md#how-a-fabric-comes-up) |
+| **mend** | What the fabric manager does after a link changes: take the card out, reset its port, give it its ID again if it lost it, and bring it back in | [mending](models/scale-up-link.md#mending-fabricmend) |
+| **window** | The one stretch of a card's memory that other cards may touch. Anything outside it is refused | [what a peer may touch](models/scale-up-port.md#what-a-peer-may-touch) |
+| **atomic** | A read and a write of one word that nothing can come between: how one card tells another "your data has landed" | [what crosses it](models/scale-up-link.md#what-crosses-it) |
+| **runtime** | The software on the host that loads programs and starts runs: `sp.Card` | [a host, in Python](models/accelerator-card.md#-a-host-in-python) |
+| **job** | One piece of work for the whole group: every card's run of its program, started together. Answering one prompt is a job for each token | [the collectives](blade.md#the-collectives) |
+| **rank** | A card's place in a group that shares a job, from 0 | [the collectives](blade.md#the-collectives) |
+| **collective** | A step several cards take together, such as an all-reduce | [the collectives](blade.md#the-collectives) |
+| **all-reduce** | Every card contributes a tensor, and every card ends with the sum of them all | [the collectives](blade.md#the-collectives) |
+| **tensor parallel** | A way to split a model: every card holds a slice of every layer, and they all-reduce at every layer | [split layer by layer](blade.md#split-layer-by-layer) |
+| **pipeline parallel** | The other way: each card holds whole layers, and passes its result to the next | [split as a pipeline](blade.md#split-as-a-pipeline) |
+| **stand-in** 🎭 | A simplified model that holds a real part's place, and answers as it does | [stand-ins and contracts](architecture.md#stand-ins-and-contracts) |
+| **placement** | Which of this machine's processes each chip of the blade is simulated in. It changes the speed, never the result | [a board on a budget of cores](placement.md) |
+
+| Word, from the rest of a chip | What it means | More |
+|---|---|---|
+| **SoC** | System on a chip: a CPU, memory and devices on one piece of silicon. Each card is one, and so are the host and the switch | [architecture](architecture.md) |
+| **firmware** | The program a chip's own CPU runs to work its hardware. A card's is a [Zephyr](https://zephyrproject.org) application (Zephyr is a small operating system for such chips), on a RISC-V CPU (RISC-V is an open instruction set) | [accelerator card](models/accelerator-card.md) |
+| **register** | A numbered word a device shows its CPU or its host: writing it tells the device something, reading it asks | [architecture](architecture.md#where-the-hardwaresoftware-interface-is-written-down) |
+| **PCIe function** | One device as a host finds it on its PCIe bus. The host reaches a function's registers through its **BAR** (base address register), the piece of the host's address map the function's registers sit in | [PCIe](pcie.md) |
+| **DMA** | Direct memory access: a device reading and writing the host's memory itself, at addresses the host gave it | [PCIe](pcie.md) |
+| **interrupt**, **MSI-X** | How a device tells the host "look now". MSI-X is PCIe's kind: the device sends a message | [PCIe](pcie.md) |
+| **ring** | A queue in the host's memory, a fixed row of slots used round and round. The host puts **requests** for a card in one, and the card puts its **responses** in another | [messages](models/accelerator-card.md#messages) |
+| **doorbell** | A register the host writes to say "there is something new in the ring" | [accelerator frontend](models/accelerator-frontend.md) |
+| **handle** | The number a card gives back for a program it has loaded, which the host names the program by afterwards. A card that is reset forgets its programs, and their handles are *stale* | [a reset](models/accelerator-card.md#a-reset) |
+| **export** | What a program does to let the other cards in: it names a stretch of its memory, and the card's firmware opens the port's window over it | [what a peer may touch](models/scale-up-port.md#what-a-peer-may-touch) |
+
+## What to read, in order
+
+| | Page | What you get from it |
+|---|---|---|
+| 1 | 🧪 [The lab](labs/blade.md) | The whole thing running, with something to look at in each step |
+| 2 | [Accelerator card](models/accelerator-card.md) | What a card is, how the host talks to it, a run from request to response, and what a reset forgets |
+| 3 | [Scale-up link](models/scale-up-link.md) | The mechanism: bring-up, an access end to end, the refusals, and `mend` |
+| 4 | [Scale-up port](models/scale-up-port.md), then [scale-up switch](models/scale-up-switch.md) | The two ends, register by register |
+| 5 | [The blade](blade.md) | Four cards sharing a model both ways, the collectives, and five things going wrong |
+| 6 | [A board on a budget of cores](placement.md) | Running it on several of this machine's cores |
+| 7 | [A QEMU guest as the host](models/vfio-user-host.md) and [the card's Linux driver](models/card-linux-driver.md) | The same software driving the cards from a real Linux, through a real kernel driver |
+| 8 | [PyTorch on the cards](torch-backend.md) and [vLLM on the cards](vllm-plugin.md) | A real model, compiled for the cards and served by real serving software |
+
+## What you can test
+
+Every row is a thing the blade's software must get right, the tests that hold it, and a command that runs them from the top of a checkout. "Nothing" in the last column means the build alone ([setup](setup.md)).
+
+🎭 Most tests run twice, once on the stand-in for the cards' firmware and once on Zephyr. A test whose firmware, library or package is missing is skipped, and says how to get it. `-k "stand-in"` picks the stand-in's alone.
+
+| To test | Run | Needs |
+|---|---|---|
+| The link's contract, in C++: training, an access landing in a window, each refusal, atomics | `uv run ctest --preset fast -R ScaleUpLinkContract` | Nothing |
+| The fabric manager's decisions, with each piece of news arriving exactly when the test says | `uv run pytest tests/python/test_fabric_manager.py` | Nothing |
+| A fabric coming up, routing, the refusals, the switch's counters, a link down and mended, a card reset | `uv run pytest tests/python/test_scale_up_link.py` | Nothing; Zephyr for the tests on the real firmware |
+| The collectives: send, receive and all-reduce on four cards, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr for the tests on the real firmware |
+| The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
+| The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr for the tests on the real firmware |
+| A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
+| A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr for the tests on the real firmware |
+| The blade driven from a plain Python program outside the simulation, scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
+| 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, and brings the fabric up | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
+| A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch |
+| vLLM serving a model from four cards | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM |
+
+What each need is, and how to get it:
+
+| Need | Get it with | More |
+|---|---|---|
+| Zephyr, the cards' firmware | `uv run firmware/build.py rom zephyr` (the first build fetches a toolchain and takes a while). The images land in `build/firmware`, where the tests look. 💡 A skipped test's message is written for someone with the installed package, so it speaks of cloning the repository and of `SOCPUPPET_FIRMWARE_DIR`: in a checkout, the build is all there is to do | [boot your firmware](boot-your-firmware.md) |
+| libvfio-user 🐧 | `uv run tools/build_vfio_user.py`, then `uv run cmake --preset vfio-user && uv run cmake --build --preset vfio-user` | [setup, step 8](setup.md#8-vfio-user-optional) |
+| The guest 🐧 | `uv run tools/build_guest.py` | [setup, step 8](setup.md#8-vfio-user-optional) |
+| PyTorch | `uv sync --group pytorch` | [setup, step 9](setup.md#9-pytorch-optional) |
+| vLLM 🐧 | `uv sync --group vllm`, which brings PyTorch too | [setup, step 9](setup.md#9-pytorch-optional) |
+
+`uv run python tools/doctor.py vfio-user` 🩺 says what this machine still lacks.
+
+### Reading a report
+
+With `-rA`, the blade's tests print what happened as well as whether it passed:
+
+```text
+🧦 the blade, tensor parallel, on 5 cores, cards on the stand-in: 0.36 s by the wall clock
+   tokens em?kkkkk
+   sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+   sent card1: 192 writes, 192 atomics, 0 reads, 787200 bytes
+   …
+```
+
+The first line is the run: how the model was split, the placement, the firmware, and how long this machine took. Then the answer, and the switch's count of what each card sent across the link. A scenario's report is the host's own story instead, a line for each thing it `saw` and `did` ([reading the report](blade.md#reading-the-report)).
+
+## A test of your own
+
+Three ways in, from the least machinery to the most.
+
+**A host script.** The host is a Python generator, and each step hands over with `yield from`. Give the board your script, and assert on what it found. `examples/blade_fabric.py` is one to copy, and this is its shape:
+
+```python
+import socpuppet as sp
+from socpuppet.boards.accelerator import (
+    accelerator, bring_up_the_cards, bring_up_the_switch, scripted_firmware,
+)
+
+found = {}
+
+def script():
+    cards = yield from bring_up_the_cards()
+    switch = yield from bring_up_the_switch()
+    fabric = sp.FabricManager(switch, cards)
+    yield from fabric.bring_up([0x0A, 0x2B, 0x3C, 0x4D])
+    found["ready"] = yield from fabric.ready()
+
+board = accelerator(
+    host=script, cards=4, scale_up=True,
+    firmware=[scripted_firmware().script for _ in range(4)],
+)
+board.platform.build()
+board.platform.run_until(lambda: "ready" in found, timeout=sp.ms(1000))
+assert found["ready"]
+```
+
+⚠️ One simulation to a process: SystemC's kernel cannot be started twice, so each test that builds a board runs in a process of its own. Mark such a test `@pytest.mark.platform`, and socpuppet's pytest plugin, which comes with the package, runs it in one: that is how `tests/python/test_scale_up_link.py` runs many.
+
+**A fault.** Something goes wrong when the script makes it: the manager's own `fabric.hold_down(port)` and `fabric.let_up(port)`, or, behind the manager's back, the helpers in `socpuppet.boards.blade`:
+
+| Fault | Does | Stands for |
+|---|---|---|
+| `Faults.hold_down(port)` | Has the switch hold a port's link down | A cable out, or a link that failed |
+| `Faults.let_up(port)` | Lets it train again | The cable back in |
+| `Faults.reset_card(number)` | Resets a card through its own register: it forgets its ID and its programs | A card that crashed and restarted |
+
+In a host script they are made with `faults = Faults([card_registers(n) for n in range(4)], switch)`, with `card_registers` from `socpuppet.boards.accelerator`: where the host placed each card's registers. Then ask the fabric manager what it makes of it: `events = yield from fabric.mend()` returns what it saw and did, an event each, and a test asserts on the events it cares about (`IdGiven(card=2, id=0x3C) in events`, with `IdGiven` from `socpuppet.fabric_manager`). `examples/blade_mend.py` does both, and [the events](models/scale-up-link.md#mending-fabricmend) are listed with `mend`.
+
+**A scenario on the whole blade.** `play(scenario, cards, switch, faults, split=..., say=...)` is the host's part of each of the five scenarios, and it runs on any host: the scripted one, a Python program outside the simulation, or Linux in a guest. `sp.run_on_cores(blade, cores=5, split="tensor parallel", scenario="card reset", until=...)` runs one placed onto cores, as `examples/blade_show.py` does.
+
+💡 A fault "mid-job" lands at a moment, and on more than one core the moment varies: `link down` and `card reset mid-job` are best run on one core, where it does not. Assert what is true whatever the moment (every run ended, the port was reset, the answer afterwards is right), and put the rest in the report, as the blade's own tests do.
+
+## Where it stands
+
+- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement; five failure scenarios; a plain Python program, a QEMU guest and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards.
+- 🚧 **Not yet**: the QEMU guest running the blade's whole job; vLLM on Linux in the guest, driving the cards through the kernel driver end to end; the scenarios under Linux; the cards on a second machine. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
+- **Left out on purpose**: timing. The link has no latency, no bandwidth and no flow control, and the engine no speed: the blade checks that the software is right, not how fast the hardware would be. Each page ends with what its model leaves out.

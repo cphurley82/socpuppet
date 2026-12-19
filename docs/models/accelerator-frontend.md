@@ -10,17 +10,23 @@ It is shaped like the message interface of Qualcomm's Cloud AI 100 as Linux's `q
 
 The frontend does less than an [NVMe frontend](nvme-frontend.md): it never touches the host's memory. The firmware reads each request and writes each response itself, with the card's [DMA engine](dma-engine.md), and tells the frontend when it has. That keeps the decisions, and the bytes, in one place.
 
-```text
- the host                         the frontend                    the card's CPU
-    │ write a request ─▶ request ring (host memory)
-    │ REQUEST_TAIL (the doorbell) ─▶ │
-    │                                │ ─────── DOORBELL, cpu_irq ──────▶ │
-    │                                │       (firmware copies the request in by DMA,
-    │                                │        does it, copies the response out by DMA)
-    │                                │ ◀──────── RESPONSE_TAIL ──────── │
-    │ ◀───── irq0, if the ring was empty
-    │ read the response, then RESPONSE_HEAD ─▶ │ ──── RESPONSES_READ ─▶ │
+```mermaid
+sequenceDiagram
+    participant host as the host
+    participant fe as sp.AcceleratorFrontend
+    participant fw as the card's CPU (its firmware)
+    host->>host: write a request into the request ring, in the host's memory
+    host->>fe: bar0: REQUEST_TAIL (the doorbell)
+    fe-)fw: cpu_irq: STATUS.DOORBELL
+    Note over fw: copies the request in by DMA, does it,<br/>and copies the response out by DMA
+    fw->>fe: cpu: REQUEST_HEAD, then RESPONSE_TAIL
+    fe-)host: irq0, if the response ring was empty
+    host->>host: read the response from the response ring
+    host->>fe: bar0: RESPONSE_HEAD
+    fe-)fw: cpu_irq: STATUS.RESPONSES_READ
 ```
+
+How to read it: the frontend sits in the middle and never touches a ring's contents. It holds four numbers, a head and a tail for each ring, and turns a write of one side's number into an interrupt for the other side.
 
 ## What it does
 

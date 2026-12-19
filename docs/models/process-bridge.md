@@ -10,11 +10,47 @@ It stands for no one piece of hardware: it is how the simulator carries what the
 
 ## What it does
 
-```text
-this process                                          the far process
-bus ─▶ end.target ─▶ a request ══ pipe ══▶ far end.initiator ─▶ far bus
-bus ◀── end.initiator ◀── a request ══ pipe ══ far end.target ◀── far bus
+```mermaid
+flowchart LR
+    subgraph here["this process · its own SystemC kernel"]
+        direction LR
+        bus["this side's bus"]
+        endh["sp.ProcessBridgeEnd<br/>target · initiator"]
+        bus -- "a transaction, into target" --> endh
+        endh -- "the far side's, out of initiator" --> bus
+    end
+    subgraph far["the far process · its own SystemC kernel"]
+        direction LR
+        endf["sp.ProcessBridgeEnd<br/>initiator · target"]
+        fbus["the far side's bus"]
+        endf -- "made again, out of initiator" --> fbus
+        fbus -- "a transaction, into target" --> endf
+    end
+    endh <== "the pipe: frames in order<br/>a request · its reply · a wire · a goodbye" ==> endf
+    classDef bridge fill:#f1f5f9,stroke:#475569,color:#000
+    class endh,endf bridge
 ```
+
+How to read it: each process has one end of the bridge, and each end has two sockets. What a model sends into one end's `target` comes out of the other end's `initiator` as the same transaction, and the reply returns the same way; the bridge works in both directions at once, since each side has both sockets.
+
+A crossing, running free, start to finish:
+
+```mermaid
+sequenceDiagram
+    participant m as a model in this process
+    participant e as this process's end
+    participant f as the far process's end
+    participant t as a model in the far process
+    m->>e: a write, a plain function call
+    e->>f: a request frame: header · data · extensions
+    Note over m,e: this process waits on the stack:<br/>nothing else in it runs, and its clock stands still
+    f->>t: the same write, made again
+    t-->>f: the response status
+    f-->>e: a reply frame
+    e-->>m: the call returns: no simulated time has passed
+```
+
+How to read it: to the model on the left the bridge is an ordinary call that returns with an answer. What it cannot see is that its whole process stood still meanwhile.
 
 - **A pipe joins the two ends** (`socpuppet::ProcessBridgePipe`) and carries the bridge's messages in order: a request, its reply, and a goodbye. There are three kinds of pipe. `InProcessPipe` has both ends in one process and one kernel: it is the reference the other placements are held to. `SocketPipe` is a local stream socket between two processes, each message sent as its frame (`core/process_bridge_frame.h`: a header that says how many bytes of data and of extensions follow, then the data, then the extensions). The third carries the frames over SIL Kit, in a build with it ([below](#the-second-pipe-sil-kit)).
 - **Two sides sending at once cannot wedge.** A socket holds only a few hundred KiB, and two processes each sending the other more than that would each wait for the other to make room. So a send that would wait reads what has come meanwhile, and waits in `poll()` for room or for more. ⚠️ What it read is no longer on the socket for `poll()` to see, so whoever waits on a pipe takes what has come after its last send; a call waiting for its reply sleeps only after a round in which it neither took nor answered anything.
@@ -33,14 +69,26 @@ bus ◀── end.initiator ◀── a request ══ pipe ══ far end.targe
 
 🎓 The other way to run: every process runs to the same simulated moment, a **step** at a time (`socpuppet::RunInStep`, `models/run_in_step.h`), and none goes past a step's end until all have reached it. What one process asks of another during a step is answered at the step's end, whenever it came on the wall, so a run repeats exactly: the same lines at the same simulated times. It is a read-through where nobody turns the page until the whole cast has reached its foot: each reads at their own pace on the page, and the cast is on the same page at every turn.
 
-```text
-step k:   run the kernel to the step's end, T
-mark 1:   send a mark on every pipe; wait for every far end's;
-          release what came before it: the far ends' requests are made here, at T
-mark 2:   send a mark; wait; release: the replies to this process's requests,
-          made over there at mark 1, wake the calls that wait for them, at T
-          then ask done(): once it is true, say goodbye
+```mermaid
+sequenceDiagram
+    participant a as this process
+    participant b as the far process
+    Note over a,b: step k: each runs its kernel to the step's end, T, at its own pace on the wall
+    a->>b: a request, made during the step: held over there
+    b->>a: a request, made during the step: held here
+    a->>b: mark 1
+    b->>a: mark 1
+    Note over a,b: each has the other's mark 1: release what came before it.<br/>The far end's requests are made here, at T
+    a->>b: the reply to its request
+    b->>a: the reply to its request
+    a->>b: mark 2
+    b->>a: mark 2
+    Note over a,b: each has the other's mark 2: release the replies.<br/>The calls that waited for them wake, at T
+    Note over a: then ask done(): once it is true, say goodbye
+    Note over a,b: step k + 1
 ```
+
+How to read it: one step of two processes. Nothing that crosses is acted on when it arrives; it is held until the mark after it, so both sides act on it at the same simulated moment whichever of them the machine happened to run first.
 
 - **A mark** is a message of its own (`kMark`, numbered 5 in the frame), carrying how many marks its process has sent. What came through a pipe before a far end's mark is what it sent before reaching it, and is held until the mark is released (`ProcessBridgeEnd::ReleaseUpToMark`): so it is released at the same step's end however the wall interleaved the two processes.
 - **Who waits for whom:** every process for every far end it has a bridge to, at each mark. A process does not wait for a far end once both have said goodbye: neither will ask the other anything more, and it may have left.
