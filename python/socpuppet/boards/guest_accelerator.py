@@ -276,12 +276,14 @@ def serve_in_a_process(
     cards: int = 1,
     card_image: str | os.PathLike[str] | None = None,
     scale_up: bool = False,
+    memory_size: int = MEMORY_SIZE,
 ) -> ServingProcess:
     """Start the cards' simulation in a process of its own, serving them.
 
     It serves `cards` cards at sockets in `directory`, with the Zephyr
     firmware `card_image` on each, or 🎭 with None the stand-in for it,
-    and with `scale_up` the switch too (`guest_accelerator`). It returns
+    each with `memory_size` bytes of memory, and with `scale_up` the
+    switch too (`guest_accelerator`). It returns
     once they are served. ⚠️ A socket's path is at most 107 bytes, so keep
     `directory` short.
     """
@@ -296,6 +298,7 @@ def serve_in_a_process(
                 else ()
             ),
             *(("--scale-up",) if scale_up else ()),
+            *("--card-memory", str(memory_size)),
         ],
     )
 
@@ -322,6 +325,12 @@ def main(arguments: Sequence[str]) -> int:
         "function too",
     )
     parser.add_argument(
+        "--card-memory",
+        type=int,
+        default=MEMORY_SIZE,
+        help="each card's memory, in bytes",
+    )
+    parser.add_argument(
         "--tell",
         type=int,
         help="the descriptor to say where the sockets are on; standard "
@@ -337,6 +346,7 @@ def main(arguments: Sequence[str]) -> int:
             else [scripted_firmware().script for _ in range(given.cards)]
         ),
         scale_up=given.scale_up,
+        memory_size=given.card_memory,
     )
     board.platform.build()
     if image:

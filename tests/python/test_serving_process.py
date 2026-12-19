@@ -24,17 +24,23 @@ from socpuppet import _core
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
+    MEMORY_SIZE,
     VENDOR_ID,
 )
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
-from socpuppet.vfio_user import VfioUserClient
+from socpuppet.vfio_user import VfioUserClient, connect_to_the_blade
 
 pytestmark = pytest.mark.skipif(
     not _core.has_vfio_user,
     reason="🐧 this build has no libvfio-user: uv run python "
     "tools/build_vfio_user.py, then uv run cmake --preset vfio-user",
 )
+
+#: Memory for a card, more than a card has unless it is given it.
+MORE = 4 * MEMORY_SIZE
+#: Memory shared with each card: a little, as nothing is loaded.
+SHARE = 64 * 1024
 
 #: How long, on the wall, a process is given to end once it should:
 #: far longer than the moment it takes, so that one that never ends fails.
@@ -54,6 +60,22 @@ class TestWhenTheCardsAreServedInAProcess:
             (VENDOR_ID, DEVICE_ID, ACCELERATOR_CLASS),
             (VENDOR_ID, SWITCH_DEVICE_ID, SWITCH_CLASS),
         ]
+
+
+class TestWhenACardIsServedWithMoreMemory:
+    def test_it_says_it_has_more(self):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, cards=1, scale_up=True, memory_size=MORE
+            ) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            identity = blade.host.carry_out(blade.cards[0].identify())
+
+        assert identity.memory_size > MEMORY_SIZE
 
 
 class TestWhenTheProcessIsToldToStop:
