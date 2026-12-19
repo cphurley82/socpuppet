@@ -267,6 +267,78 @@ class TestTwoCardsOnAScaleUpLink:
 
 
 @pytest.mark.platform
+class TestTheFabricManagerMendingTheFabric:
+    def test_a_link_taken_down_is_brought_up_again_and_routes_again(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            on_b = yield from card_b.load(b_s_program().image())
+            yield from take_down(switch, B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            said = yield from fabric.mend()
+            # B's run puts B_SOURCE where A reads it.
+            yield from what_b_exports(card_b, on_b)
+            on_a = yield from card_a.load(reading(B, SOURCE).image())
+            read = yield from card_a.run(on_a, bytes(16), 16)
+            return said, (yield from fabric.ready()), read
+
+        said, ready, read = two_cards_run(steps)
+
+        assert "saw card 1's link go down, on port 1" in said
+        assert "did reset port 1, and its link trained again" in said
+        assert ready
+        assert np.frombuffer(read, dtype=np.float32) == pytest.approx(B_SOURCE)
+
+    def test_a_card_reset_is_given_its_id_again(self, two_cards_run):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from cards[1].reset()
+            said = yield from fabric.mend()
+            identity = yield from cards[1].identify()
+            return said, (yield from fabric.ready()), identity.accelerator_id
+
+        said, ready, b_s_id = two_cards_run(steps, from_rom=True)
+
+        assert "saw card 1's link go down and come up again, on port 1" in said
+        assert f"did give card 1 its ID {B:#x}" in said
+        assert ready
+        assert b_s_id == B
+
+    def test_a_fabric_whose_links_are_as_they_were_is_left_as_it_was(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            return (yield from fabric.mend())
+
+        assert two_cards_run(steps) == []
+
+    def test_brought_up_degraded_it_leaves_out_a_card_and_brings_it_in_later(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from take_down(switch, B_S_PORT)
+            left_out = yield from fabric.bring_up(
+                [A, B], timeout=SOON, degraded=True
+            )
+            ready = yield from fabric.ready()
+            yield from let_up(switch, B_S_PORT)
+            yield from soon(fabric.links, all)
+            said = yield from fabric.mend()
+            return left_out, ready, said, (yield from cards[1].identify())
+
+        left_out, ready, said, b_says = two_cards_run(steps)
+
+        assert left_out == [1]
+        assert ready
+        assert "saw card 1's link come up, on port 1" in said
+        assert f"did give card 1 its ID {B:#x}" in said
+        assert b_says.accelerator_id == B
+
+
+@pytest.mark.platform
 class TestWhatTheLinkRefuses:
     def test_an_access_outside_the_window_is_refused_with_its_step(
         self, two_cards_run

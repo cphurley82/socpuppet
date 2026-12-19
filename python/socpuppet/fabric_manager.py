@@ -76,53 +76,140 @@ class PcieSwitchDriver:
 
 
 class FabricManager:
-    """🧵 Makes the scale-up fabric of `cards`, through `switch`.
+    """🧵 Makes the scale-up fabric of `cards`, through `switch`, and mends it.
 
     `bring_up` waits for each card's link, finds which of the switch's
     ports each card is on, gives each card its accelerator ID, writes the
     switch's routes, and marks the fabric ready, as NVIDIA's Fabric
     Manager does for NVLink. Until then each `Card` refuses a program that
     uses the link (`FabricNotReady`).
+
+    `mend` looks again, as a fabric manager does when the switch tells it
+    a link has changed: a card whose link went down is taken out, its port
+    reset and the card brought back, with its ID given again if a reset
+    took it, and a card whose link has come up since is brought in.
     """
 
     def __init__(self, switch: SwitchDriver, cards: Sequence[Card]) -> None:
         self._switch = switch
         self._cards = tuple(cards)
-        #: Which of the switch's ports each card is on, in the cards'
+        #: Each card's accelerator ID and serial number, in the cards'
         #: order, once the fabric is brought up.
-        self._ports: tuple[int, ...] = ()
+        self._ids: tuple[int, ...] = ()
+        self._serials: tuple[int, ...] = ()
+        #: Which of the switch's ports each card in the fabric is on, by
+        #: the card's place in `cards`.
+        self._ports: dict[int, int] = {}
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
             card.fabric = self
 
     def bring_up(
-        self, ids: Sequence[int], *, timeout: int = ms(100)
-    ) -> Steps[None]:
+        self,
+        ids: Sequence[int],
+        *,
+        timeout: int = ms(100),
+        degraded: bool = False,
+    ) -> Steps[list[int]]:
         """Make the fabric: the cards' IDs are `ids`, in the cards' order.
 
         ⚠️ Raises TimeoutError, naming the cards by serial number, if a
-        link is not up within `timeout` of simulated time.
+        link is not up within `timeout` of simulated time. 🎓 Or, with
+        `degraded`, makes the fabric of the cards whose links are up, as
+        NVIDIA's Fabric Manager can run degraded, and `mend` brings the
+        others in once their links come up. Returns the cards left out,
+        by their place in `cards`.
         """
         if len(ids) != len(self._cards):
             raise ValueError(
                 f"The fabric manager was given {len(ids)} IDs for "
                 f"{len(self._cards)} cards. Give it one for each card."
             )
+        self._ids = tuple(ids)
         serials = []
         for card in self._cards:
             serials.append((yield from card.identify()).serial_number)
-        port_of = yield from self._wait_for_links(serials, timeout)
-        self._ports = tuple(port_of[serial] for serial in serials)
-        for card, id_, serial in zip(self._cards, ids, serials, strict=True):
-            yield from card.assign_id(id_)
-            yield from self._switch.write(scale_up_switch.ROUTE_ID, id_)
-            yield from self._switch.write(
-                scale_up_switch.ROUTE,
-                port_of[serial] | scale_up_switch.ROUTE_VALID,
+        self._serials = tuple(serials)
+        port_of = yield from self._wait_for_links(serials, timeout, degraded)
+        for number, serial in enumerate(serials):
+            if serial in port_of:
+                yield from self._bring_in(number, port_of[serial])
+        # The links coming up is what made the fabric: from here on, a
+        # change is news.
+        yield from self._look()
+        yield from self._mark_ready(True)
+        return [
+            number
+            for number, serial in enumerate(serials)
+            if serial not in port_of
+        ]
+
+    def mend(self, *, timeout: int = ms(100)) -> Steps[list[str]]:
+        """Look at every link again, and mend the fabric where one changed.
+
+        A card whose link went down since the last look, or went down and
+        came up again, as a card's does when it is reset, is taken out of
+        the fabric, which is not ready meanwhile. If its link is still
+        down, its port is reset, which trains the link again. Once its link
+        is up, it is given its ID again if it lost it, and routed to again.
+        A card left out of the fabric whose link has come up is brought in.
+        The fabric is ready again once every card taken out is back, within
+        `timeout` of simulated time.
+
+        Returns what the manager saw and did, a line each: nothing, if
+        every link is as it was.
+        """
+        said: list[str] = []
+        changed = yield from self._look()
+        out = []
+        for number, port in sorted(self._ports.items()):
+            up, went = changed[port]
+            if up and not went:
+                continue
+            said.append(
+                f"saw card {number}'s link go down"
+                f"{' and come up again' if up else ''}, on port {port}"
             )
+            out.append(number)
+        if out:
+            yield from self._mark_ready(False)
+            said.append("did mark the fabric not ready")
+        for number in out:
+            port = self._ports.pop(number)
+            yield from self._route(self._ids[number], None)
+            said.append(f"did take card {number} out of the fabric")
+            if not changed[port][0]:
+                yield from self._reset(port)
+                said.append(
+                    f"did reset port {port}, and its link trained again"
+                )
+        port_of = yield from self._wait_for_links(
+            [self._serials[number] for number in out], timeout, degraded=True
+        )
+        for number, serial in enumerate(self._serials):
+            if number in self._ports or serial not in port_of:
+                continue
+            port = port_of[serial]
+            if number not in out:
+                said.append(f"saw card {number}'s link come up, on port {port}")
+            said.extend((yield from self._bring_in(number, port)))
+        if out and all(number in self._ports for number in out):
+            yield from self._mark_ready(True)
+            said.append("did mark the fabric ready")
+        return said
+
+    def hold_down(self, port: int) -> Steps[None]:
+        """Have the switch hold one of its ports' links down."""
         yield from self._switch.write(
-            scale_up_switch.READY, scale_up_switch.READY_READY
+            scale_up_switch.PORT_CONTROL + port * WORD.size,
+            scale_up_switch.PORT_CONTROL_DOWN,
+        )
+
+    def let_up(self, port: int) -> Steps[None]:
+        """Let one of the switch's ports up again: its link trains again."""
+        yield from self._switch.write(
+            scale_up_switch.PORT_CONTROL + port * WORD.size, 0
         )
 
     def ready(self) -> Steps[bool]:
@@ -135,8 +222,8 @@ class FabricManager:
     def traffic(self) -> Steps[list[LinkTraffic]]:
         """What each card has sent across the link, in the cards' order.
 
-        As the switch's counters have it, for each card the fabric has
-        been brought up with: none before `bring_up`.
+        As the switch's counters have it, for each card in the fabric:
+        nothing, for a card the fabric has not been brought up with.
         """
         counters = {
             "reads": scale_up_switch.PORT_READS,
@@ -145,12 +232,13 @@ class FabricManager:
             "bytes": scale_up_switch.PORT_BYTES,
         }
         sent = []
-        for port in self._ports:
-            counts = {}
-            for name, counter in counters.items():
-                counts[name] = yield from self._switch.read(
-                    counter + port * WORD.size
-                )
+        for number in range(len(self._cards)):
+            counts = dict.fromkeys(counters, 0)
+            if number in self._ports:
+                for name, counter in counters.items():
+                    counts[name] = yield from self._switch.read(
+                        counter + self._ports[number] * WORD.size
+                    )
             sent.append(LinkTraffic(**counts))
         return sent
 
@@ -165,10 +253,75 @@ class FabricManager:
             up.append(bool(status & scale_up_switch.PORT_STATUS_UP))
         return up
 
+    def _look(self) -> Steps[dict[int, tuple[bool, bool]]]:
+        """Each port's link, by port: whether it is up, and has changed.
+
+        Changed since the last look, which this clears.
+        """
+        ports = yield from self._switch.read(scale_up_switch.PORTS)
+        seen = {}
+        for port in range(ports):
+            register = scale_up_switch.PORT_STATUS + port * WORD.size
+            status = yield from self._switch.read(register)
+            changed = bool(status & scale_up_switch.PORT_STATUS_CHANGED)
+            if changed:
+                yield from self._switch.write(
+                    register, scale_up_switch.PORT_STATUS_CHANGED
+                )
+            seen[port] = (
+                bool(status & scale_up_switch.PORT_STATUS_UP),
+                changed,
+            )
+        return seen
+
+    def _bring_in(self, number: int, port: int) -> Steps[list[str]]:
+        """Bring card `number`, on `port`, into the fabric.
+
+        It is given its ID, if it has not got it, and routed to. Returns
+        what was done.
+        """
+        said = []
+        id_ = self._ids[number]
+        if (yield from self._cards[number].identify()).accelerator_id != id_:
+            yield from self._cards[number].assign_id(id_)
+            said.append(f"did give card {number} its ID {id_:#x}")
+        yield from self._route(id_, port)
+        said.append(f"did route ID {id_:#x} to port {port}")
+        self._ports[number] = port
+        return said
+
+    def _route(self, id_: int, port: int | None) -> Steps[None]:
+        """Have the switch send what is for `id_` out of `port`.
+
+        With None, the switch refuses it.
+        """
+        yield from self._switch.write(scale_up_switch.ROUTE_ID, id_)
+        yield from self._switch.write(
+            scale_up_switch.ROUTE,
+            0 if port is None else port | scale_up_switch.ROUTE_VALID,
+        )
+
+    def _reset(self, port: int) -> Steps[None]:
+        """Take a port's link down and let it up again, so it trains again.
+
+        Whoever held it down, it is let up.
+        """
+        yield from self.hold_down(port)
+        yield from self.let_up(port)
+
+    def _mark_ready(self, ready: bool) -> Steps[None]:
+        yield from self._switch.write(
+            scale_up_switch.READY, scale_up_switch.READY_READY if ready else 0
+        )
+
     def _wait_for_links(
-        self, serials: Sequence[int], timeout: int
+        self, serials: Sequence[int], timeout: int, degraded: bool
     ) -> Steps[dict[int, int]]:
-        """Which port each card is on, by serial number, once all are up."""
+        """Which port each card is on, by serial number, once all are up.
+
+        All of `serials`' links: or, `degraded`, whichever are once
+        `timeout` is up.
+        """
         waited = 0
         while True:
             links = yield from self.links()
@@ -183,6 +336,8 @@ class FabricManager:
             if not missing:
                 return port_of
             if waited >= timeout:
+                if degraded:
+                    return port_of
                 raise TimeoutError(
                     "The scale-up links of the cards with serial numbers "
                     f"{missing} did not come up within {timeout // ms(1)} "

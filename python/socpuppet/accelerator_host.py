@@ -157,7 +157,12 @@ class Card:
         self._open = True
 
     def send(self, request: Request) -> Steps[int]:
-        """Send `request` with an ID of its own, and return the ID."""
+        """Send `request` with an ID of its own, and return the ID.
+
+        A card reset by someone else since the last request is enabled
+        again first (see `check`), so that it can answer.
+        """
+        yield from self._notice_a_reset()
         # IDs go from 1, and 0 is never one.
         self._last_id = self._last_id % 0xFFFF_FFFF + 1
         yield from self._driver.send(
@@ -327,10 +332,14 @@ class Card:
         card is no longer enabled. The runtime enables it again, as
         `reset` does, and every handle from before is stale.
         """
+        yield from self._notice_a_reset()
+        self._refuse_if_stale(handle)
+
+    def _notice_a_reset(self) -> Steps[None]:
+        """If someone else has reset the card, enable it again."""
         if self._open and not (yield from self._driver.enabled()):
             yield from self._driver.enable()
             self._started_again()
-        self._refuse_if_stale(handle)
 
     def reset(self) -> Steps[None]:
         """Reset the card, as at power-on, and open it again.

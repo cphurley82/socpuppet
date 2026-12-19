@@ -35,6 +35,21 @@ def host():
 
 `bring_up` waits for every card's link, and raises `TimeoutError`, naming the cards' serial numbers, if one never comes up. Until it has finished, each of its cards' `load` of a program that uses the link raises `sp.FabricNotReady`: the card asks the switch's `READY`, which the fabric manager sets last. `fabric.links()` says whether each of the switch's ports is up, `fabric.ready()` whether the fabric is, and `fabric.traffic()` what each card has sent across the link: its reads, writes and atomics, and their bytes, as the [switch](scale-up-switch.md) counts them.
 
+### When a link changes
+
+A link goes down when the switch holds its port down, and when its card is reset; it comes up again by itself, once the port is let up or the card's firmware trains it. The switch's `PORT_STATUS` says `CHANGED` either way, until the host clears it, so that a link that went down and straight back up is not missed. `fabric.mend()` looks at every port, as a fabric manager does when the switch tells it of a change, and returns what it saw and did, a line each:
+
+```text
+saw card 2's link go down, on port 2
+did mark the fabric not ready
+did take card 2 out of the fabric
+did reset port 2, and its link trained again
+did route ID 0x3c to port 2
+did mark the fabric ready
+```
+
+A card whose link changed is taken out of the fabric (its route goes, and `READY` with it), and its port is reset if its link is still down: held down and let up, which trains the link again whoever held it down. Once the link is up the card is given its ID again, if a reset took it, and routed to again. A card whose link has come up since the fabric was made is brought in: `bring_up(ids, degraded=True)` makes the fabric of the cards whose links are up within its timeout, 🎓 as NVIDIA's Fabric Manager can run degraded, and returns the ones it left out. `fabric.hold_down(port)` and `fabric.let_up(port)` work a port by hand. ⚠️ The manager does not reload anyone's programs: a program that was part of an aborted collective is loaded again by its host (see [the card's page](accelerator-card.md#when-a-run-is-stopped)).
+
 ## A program that uses the link
 
 A program names another card's memory by that card's accelerator ID and an offset into what that card's program exports, and lays out what it exports itself as one tensor with parts:
