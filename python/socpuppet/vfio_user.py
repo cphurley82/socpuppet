@@ -8,8 +8,18 @@ be a client as QEMU is, and then a program here reaches a simulated card's
 registers, its DMA and its interrupts through the same socket a guest's
 would, with no guest to boot.
 
-`VfioUserClient` speaks the messages a client sends that a function's
-host answers, one at a time, waiting for each reply: VERSION,
+A `VfioUserFunction` is a card's function (`CardFunction`), and
+`SharedMemory` memory its DMA reaches (`DmaMemory`), so a program drives
+the card with the runtime's `Card` through
+`socpuppet.user_space.UserSpaceHost`, as a script in the simulation does:
+
+    with VfioUserFunction(socket) as function, SharedMemory(size) as memory:
+        function.share(memory)
+        host = UserSpaceHost(memory)
+        card = host.open_card(function, memory_size=size)
+
+`VfioUserClient` under them speaks the messages a client sends that a
+function's host answers, one at a time, waiting for each reply: VERSION,
 DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, DEVICE_SET_IRQS (eventfds for
 MSI-X), DMA_MAP (memory shared by a descriptor), REGION_READ and
 REGION_WRITE. 🎓 The messages are those of QEMU's vfio-user protocol
@@ -20,10 +30,13 @@ whose layout is Linux's VFIO ioctl's for the same thing.
 from __future__ import annotations
 
 import array
+import contextlib
 import dataclasses
 import errno
 import json
+import mmap
 import os
+import select
 import socket
 import struct
 from collections.abc import Sequence
@@ -71,6 +84,13 @@ IRQ_ACTION_TRIGGER = 1 << 5
 
 #: What this client says it can take, in the version it sends.
 CAPABILITIES = {"capabilities": {"max_msg_fds": 8}}
+#: Where `SharedMemory` is, as the functions reach it, unless it is told:
+#: the address a QEMU guest's memory above 4 GiB starts at, which no
+#: register window of a card's is ever near.
+SHARED_AT = 0x1_0000_0000
+#: How many seconds a wait for an interrupt lasts before it gives up: far
+#: longer than a card takes to answer, which is well under a second.
+PATIENCE = 60.0
 
 
 class VfioUserError(OSError):
@@ -238,3 +258,114 @@ class VfioUserClient:
                 raise VfioUserError(errno.ECONNRESET, "the host hung up")
             received += more
         return received
+
+
+class SharedMemory:
+    """🧵 Memory this process shares with functions, by a descriptor.
+
+    `size` bytes of a memfd, mapped here, which a function's DMA reaches at
+    `address` once it is shared with it (`VfioUserFunction.share`), as a
+    QEMU guest shares its RAM. 💡 It is ordinary memory, so it is as big
+    as is asked: M51's guest had to hand a card one huge page, physical
+    and in one piece, and a client of vfio-user does not.
+    """
+
+    def __init__(self, size: int, *, address: int = SHARED_AT) -> None:
+        self.address = address
+        self._descriptor = os.memfd_create("socpuppet-dma", 0)
+        try:
+            os.ftruncate(self._descriptor, size)
+            self._map = mmap.mmap(self._descriptor, size)
+        except BaseException:
+            os.close(self._descriptor)
+            raise
+        self.view = memoryview(self._map)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def fileno(self) -> int:
+        """The memfd, which a function is handed to reach the memory by."""
+        return self._descriptor
+
+    def close(self) -> None:
+        """Let go of the memory here: a function may still hold it."""
+        self.view.release()
+        self._map.close()
+        os.close(self._descriptor)
+
+
+class VfioUserFunction:
+    """🧵 A PCI function served at the UNIX socket `path`, as a client.
+
+    It connects, and says who it is (`identity`: its vendor, device and
+    class). Its BAR0's registers are read and written through the
+    socket, and its first MSI-X vector, which is a card's response
+    ring's, comes on an eventfd of this process's.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self._client = VfioUserClient(path)
+        self._interrupts = 0
+        self._eventfd = -1
+        try:
+            self.identity = self._client.identity()
+            self._eventfd = os.eventfd(0, os.EFD_NONBLOCK)
+            self._client.set_irqs(MSIX, [self._eventfd])
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def share(self, memory: SharedMemory) -> None:
+        """Let the function's DMA reach `memory`, at its address."""
+        self._client.map_dma(memory.fileno(), memory.address, len(memory.view))
+
+    def read32(self, offset: int) -> int:
+        """Read the register at `offset` in BAR0."""
+        return int.from_bytes(self._client.read(BAR0, offset, 4), "little")
+
+    def write32(self, offset: int, value: int) -> None:
+        """Write the register at `offset` in BAR0."""
+        self._client.write(BAR0, offset, value.to_bytes(4, "little"))
+
+    def wait_for_interrupt(self) -> None:
+        """Wait for the function's first MSI-X vector."""
+        ready, _, _ = select.select([self._eventfd], [], [], PATIENCE)
+        if not ready:
+            raise TimeoutError(
+                f"No interrupt came from the function in {PATIENCE} s. Is "
+                "the simulation running, with its host pumped?"
+            )
+        self._interrupts += os.eventfd_read(self._eventfd)
+
+    def interrupts(self) -> int:
+        """How many times the function's first MSI-X vector has come."""
+        with contextlib.suppress(BlockingIOError):
+            self._interrupts += os.eventfd_read(self._eventfd)
+        return self._interrupts
+
+    def close(self) -> None:
+        """Hang up, and let go of the eventfd."""
+        self._client.close()
+        if self._eventfd >= 0:
+            os.close(self._eventfd)
+            self._eventfd = -1

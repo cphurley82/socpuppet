@@ -10,10 +10,6 @@ libvfio-user.
 
 from __future__ import annotations
 
-import contextlib
-import mmap
-import os
-import select
 import struct
 import tempfile
 
@@ -21,56 +17,35 @@ import pytest
 
 from socpuppet import _core
 from socpuppet.accelerator_program import Program
-from socpuppet.boards.accelerator_card import scripted_firmware
+from socpuppet.boards.accelerator_card import (
+    ACCELERATOR_CLASS,
+    DEVICE_ID,
+    VENDOR_ID,
+    scripted_firmware,
+)
 from socpuppet.boards.guest_accelerator import guest_accelerator, listen
 from socpuppet.tensor_operations import MATMUL
 from socpuppet.user_space import UserSpaceHost
-from socpuppet.vfio_user import BAR0, MSIX, VfioUserClient
-from vfio_user_guest import as_the_guest, memory_to_share
+from socpuppet.vfio_user import SharedMemory, VfioUserFunction
+from vfio_user_guest import as_the_guest
 
-#: How much memory the client shares with the card.
+pytestmark = [
+    pytest.mark.platform,
+    pytest.mark.skipif(
+        not _core.has_vfio_user,
+        reason="🐧 this build has no libvfio-user: uv run python "
+        "tools/build_vfio_user.py, then uv run cmake --preset vfio-user",
+    ),
+]
+
+#: How much memory the client shares with the card, unless a test says.
 MEMORY_SIZE = 0x1_0000
 #: How long, on the wall, the client is waited for: far longer than the
 #: second or so a job takes, so that one that never finishes fails rather
 #: than hangs.
 PATIENCE = 60.0
-
-
-@pytest.mark.skipif(
-    not _core.has_vfio_user,
-    reason="🐧 this build has no libvfio-user: uv run python "
-    "tools/build_vfio_user.py, then uv run cmake --preset vfio-user",
-)
-@pytest.mark.platform
-class TestWhenAProgramDrivesACardServedByVfioUser:
-    def test_the_card_runs_a_job_and_answers_by_its_interrupt(self):
-        board = guest_accelerator(
-            cards=1, firmware=[scripted_firmware().script]
-        )
-        board.platform.build()
-        with tempfile.TemporaryDirectory() as directory:
-            (socket,) = listen(board, directory)
-
-            def program() -> tuple[bytes, int]:
-                with (
-                    VfioUserClient(socket) as client,
-                    SharedMemory(client) as memory,
-                    ClientFunction(client) as function,
-                ):
-                    host = UserSpaceHost(memory)
-                    card = host.open_card(function, memory_size=MEMORY_SIZE)
-                    handle = host.carry_out(card.load(MATRICES.image()))
-                    answer = host.carry_out(card.run(handle, X, len(Y)))
-                    return answer, function.interrupts()
-
-            answer, interrupts = as_the_guest(
-                board.platform, board.hosts, program, patience=PATIENCE
-            )
-
-        assert answer == Y
-        # The driver waits for one only when a response is not in yet, and
-        # here it was each time; but the card sent them.
-        assert interrupts >= 1
+#: A huge page, the most memory a program in M51's guest gave a card.
+HUGE_PAGE = 2 * 1024 * 1024
 
 
 def floats(*values: float) -> bytes:
@@ -83,64 +58,97 @@ def floats(*values: float) -> bytes:
 X = floats(1, 0, 2, 0, 1, 1)
 W = floats(1, 2, 3, 4, 5, 6)
 Y = floats(11, 14, 8, 10)
-MATRICES = Program()
-_x = MATRICES.input(len(X))
-_y = MATRICES.scratch(len(Y))
-MATRICES.step(MATMUL, [_x, MATRICES.constant(W)], _y, parameters=(2, 3, 2))
-MATRICES.output(_y)
-
-#: Where the client shares its memory, as the card reaches it.
-SHARED_AT = 0x4000_0000
 
 
-class SharedMemory:
-    """Memory the client shares with the card, at `SHARED_AT`."""
-
-    address = SHARED_AT
-
-    def __init__(self, client: VfioUserClient) -> None:
-        self._descriptor = memory_to_share(MEMORY_SIZE)
-        client.map_dma(self._descriptor, SHARED_AT, MEMORY_SIZE)
-        self._map = mmap.mmap(self._descriptor, MEMORY_SIZE)
-        self.view = memoryview(self._map)
-
-    def __enter__(self) -> SharedMemory:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.view.release()
-        self._map.close()
-        os.close(self._descriptor)
+def matrices() -> Program:
+    """The program the card runs: its input times W."""
+    program = Program()
+    x = program.input(len(X))
+    y = program.scratch(len(Y))
+    program.step(MATMUL, [x, program.constant(W)], y, parameters=(2, 3, 2))
+    program.output(y)
+    return program
 
 
-class ClientFunction:
-    """The card's BAR0 and its interrupt, through the client."""
+class TestWhenAProgramConnectsToACardsSocket:
+    def test_the_function_says_it_is_the_puppets_accelerator(self):
+        def program(socket):
+            with VfioUserFunction(socket) as function:
+                return function.identity
 
-    def __init__(self, client: VfioUserClient) -> None:
-        self._client = client
-        self._eventfd = os.eventfd(0, os.EFD_NONBLOCK)
-        self._interrupts = 0
-        client.set_irqs(MSIX, [self._eventfd])
+        assert as_a_client_of_a_card(program) == (
+            VENDOR_ID,
+            DEVICE_ID,
+            ACCELERATOR_CLASS,
+        )
 
-    def __enter__(self) -> ClientFunction:
-        return self
 
-    def __exit__(self, *_: object) -> None:
-        os.close(self._eventfd)
+class TestWhenAProgramDrivesACardServedByVfioUser:
+    def test_the_card_runs_a_job_and_its_interrupt_reaches_the_program(self):
+        def program(socket):
+            with (
+                VfioUserFunction(socket) as function,
+                SharedMemory(MEMORY_SIZE) as memory,
+            ):
+                function.share(memory)
+                host = UserSpaceHost(memory)
+                card = host.open_card(function, memory_size=MEMORY_SIZE)
+                handle = host.carry_out(card.load(matrices().image()))
+                answer = host.carry_out(card.run(handle, X, len(Y)))
+                return answer, function.interrupts()
 
-    def read32(self, offset: int) -> int:
-        return int.from_bytes(self._client.read(BAR0, offset, 4), "little")
+        answer, interrupts = as_a_client_of_a_card(program)
 
-    def write32(self, offset: int, value: int) -> None:
-        self._client.write(BAR0, offset, value.to_bytes(4, "little"))
+        assert answer == Y
+        # The driver waits for one only when a response is not in yet, and
+        # here it was each time; but the card sent them.
+        assert interrupts >= 1
 
-    def wait_for_interrupt(self) -> None:
-        ready, _, _ = select.select([self._eventfd], [], [], PATIENCE)
-        assert ready, f"No interrupt came in {PATIENCE} s."
-        self._interrupts += os.eventfd_read(self._eventfd)
 
-    def interrupts(self) -> int:
-        """How many times the card's interrupt has come."""
-        with contextlib.suppress(BlockingIOError):
-            self._interrupts += os.eventfd_read(self._eventfd)
-        return self._interrupts
+class TestWhenTheSharedMemoryIsBiggerThanAHugePage:
+    def test_a_job_whose_program_and_input_fill_it_is_answered(self):
+        # A row of ones times a column of ones, each more than a huge page.
+        count = HUGE_PAGE // 4 + 1
+        ones = floats(*[1.0] * count)
+        program = Program()
+        row = program.input(len(ones))
+        total = program.scratch(4)
+        program.step(
+            MATMUL,
+            [row, program.constant(ones)],
+            total,
+            parameters=(1, count, 1),
+        )
+        program.output(total)
+        size = 4 * HUGE_PAGE
+
+        def client(socket):
+            with (
+                VfioUserFunction(socket) as function,
+                SharedMemory(size) as memory,
+            ):
+                function.share(memory)
+                host = UserSpaceHost(memory)
+                card = host.open_card(function, memory_size=size)
+                handle = host.carry_out(card.load(program.image()))
+                return host.carry_out(card.run(handle, ones, 4))
+
+        assert as_a_client_of_a_card(client) == floats(count)
+
+
+def as_a_client_of_a_card(program):
+    """`program(socket)`'s answer, run as the client of a card at `socket`.
+
+    The card runs 🎭 the stand-in for its firmware, and is served by its
+    host while `program` runs (`as_the_guest`).
+    """
+    board = guest_accelerator(cards=1, firmware=[scripted_firmware().script])
+    board.platform.build()
+    with tempfile.TemporaryDirectory(prefix="sp-") as directory:
+        (socket,) = listen(board, directory)
+        return as_the_guest(
+            board.platform,
+            board.hosts,
+            lambda: program(socket),
+            patience=PATIENCE,
+        )
