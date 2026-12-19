@@ -43,14 +43,17 @@ class MsiHost:
         """
         return self._first + vector
 
-    def wait(self) -> Steps[int]:
+    def wait(self, *, timeout: int | None = None) -> Steps[int]:
         """Wait for an interrupt, and take it.
+
+        With `timeout`, wait no longer than that much simulated time: then
+        what is taken may be nothing.
 
         Returns which of the receiver's numbers have had a message since
         the last time, one bit each, whichever device sent them: a
         device's vector `v` is bit `first + v`. Reading that from the
         receiver is also what makes the interrupt line fall again.
         """
-        yield wait_irq()
+        yield wait_irq(timeout=timeout)
         waiting: int = yield read32(self._receiver)
         return waiting

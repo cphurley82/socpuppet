@@ -49,7 +49,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 from socpuppet import boot_image, transformer
-from socpuppet.accelerator_host import Card, Handle, status_name
+from socpuppet.accelerator_host import Card, Handle
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import bring_up_the_cards, bring_up_the_switch
 from socpuppet.boards.accelerator_card import (
@@ -71,12 +71,12 @@ from socpuppet.boards.scripted_host import (
 from socpuppet.collectives import (
     Communicator,
     finish_together,
+    how_it_ended,
     run_together,
     start_together,
 )
 from socpuppet.components import Ns16550, ScaleUpPort, ScaleUpSwitch
 from socpuppet.errors import (
-    AcceleratorError,
     CollectiveError,
     FabricNotReady,
     StaleHandle,
@@ -449,13 +449,7 @@ def _answer_with(
 def _say_how_each_ended(failure: CollectiveError) -> Steps[None]:
     """Say how each card's run of a failed group ended."""
     for number, outcome in enumerate(failure.outcomes):
-        if isinstance(outcome, AcceleratorError):
-            yield from _say(
-                f"saw card {number}'s run end {status_name(outcome.status)} "
-                f"at step {outcome.detail}"
-            )
-        else:
-            yield from _say(f"saw card {number}'s run finish")
+        yield from _say(f"saw card {number}'s run {how_it_ended(outcome)}")
 
 
 def _mend_and_load_again(

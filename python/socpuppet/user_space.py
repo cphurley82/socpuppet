@@ -129,7 +129,7 @@ class UserSpaceHost:
                 "Give the host more memory, or each card less."
             )
 
-        def interrupt() -> Steps[int]:
+        def interrupt(*, timeout: int | None = None) -> Steps[int]:
             yield from ()
             function.wait_for_interrupt()
             return 0

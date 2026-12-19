@@ -799,6 +799,20 @@ class TestWhenTheCardIsResetBehindTheRuntimesBack:
         np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
 
 
+@pytest.mark.platform
+class TestWhenTheCardIsResetInTheMiddleOfARun:
+    def test_the_run_is_lost_and_its_wait_says_so(self, what_the_host_gets):
+        def steps(card):
+            handle = yield from card.load(waiting_for_nobody())
+            job = yield from card.execute(handle, bytes(16), 16)
+            yield from resetting_the_card_behind_its_back()
+            return (yield from failure_of(card.wait(job), sp.CardWasReset))
+
+        error = what_the_host_gets(steps, from_rom=True)
+
+        assert isinstance(error, sp.CardWasReset)
+
+
 def resetting_the_card_behind_its_back():
     """Steps that reset the card through its register, as someone other
     than its runtime would."""

@@ -81,7 +81,7 @@ communicator = sp.Communicator(program, rank=rank, ids=[0x0A, 0x2B, 0x3C, 0x4D])
 program.output(communicator.all_reduce(part))
 ```
 
-Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any: it is `start_together` and then `finish_together`). If one card's run fails, `finish_together` aborts the others, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended; and if a card has been reset since its program was loaded, `start_together` starts none and raises `sp.StaleHandle`, naming the card. The cards carry the collectives out themselves, with their tensor engines, across the link:
+Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any: it is `start_together` and then `finish_together`). If one card's run fails, or its card is reset under it, `finish_together` aborts the others, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended; and if a card has been reset since its program was loaded, `start_together` starts none and raises `sp.StaleHandle`, naming the card. The cards carry the collectives out themselves, with their tensor engines, across the link:
 
 ```text
 each card's export:  ┌ word from rank 0 │ word from 1 │ word from 2 │ word from 3 ┐ room from 0 │ room from 1 │ …
@@ -116,10 +116,10 @@ What the host said goes into the test report, so a reader sees the mending line 
 ```text
 🧦 the blade, tensor parallel, link down, on 1 core, cards on Zephyr: …
    fault: the switch holds port 2 down, mid-job
-   saw card 0's run end LINK_DOWN at step 10
-   saw card 1's run end LINK_DOWN at step 10
-   saw card 2's run end LINK_DOWN at step 8
-   saw card 3's run end ABORTED at step 0
+   saw card 0's run ended LINK_DOWN at step 10
+   saw card 1's run ended LINK_DOWN at step 10
+   saw card 2's run ended LINK_DOWN at step 8
+   saw card 3's run ended ABORTED at step 0
    saw card 2's link go down, on port 2
    did mark the fabric not ready
    did take card 2 out of the fabric

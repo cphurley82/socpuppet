@@ -30,7 +30,11 @@ from socpuppet.boards.scripted_host import (
     PCIE_WINDOW_BASE,
     ROOT_PORT_WINDOW_SIZE,
 )
-from socpuppet.collectives import run_together
+from socpuppet.collectives import (
+    finish_together,
+    run_together,
+    start_together,
+)
 from socpuppet.regs import accelerator_response, accelerator_rings
 
 #: The cards' firmware, built for their board.
@@ -57,8 +61,8 @@ NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
 
 @pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
 def four_cards_steps(request, firmware):
-    """Runs `steps(cards)` as the host, on a fabric brought up with IDS.
-    Returns what the steps return.
+    """Runs `steps(cards, fabric)` as the host, on a fabric its fabric
+    manager has brought up with IDS. Returns what the steps return.
 
     With `from_rom`, Zephyr's cards start in their boot ROMs, which copy
     the firmware from flash each time a card starts: a test that resets a
@@ -72,8 +76,9 @@ def four_cards_steps(request, firmware):
         def host():
             cards = yield from bring_up_the_cards()
             switch = yield from bring_up_the_switch()
-            yield from sp.FabricManager(switch, cards).bring_up(IDS)
-            returned.append((yield from steps(cards)))
+            fabric = sp.FabricManager(switch, cards)
+            yield from fabric.bring_up(IDS)
+            returned.append((yield from steps(cards, fabric)))
 
         board = accelerator(
             host=host,
@@ -113,7 +118,7 @@ def four_cards_run(four_cards_steps):
     rank."""
 
     def run(program_of, inputs, output_length, times=1):
-        def steps(cards):
+        def steps(cards, fabric):
             handles = yield from loading(cards, program_of)
             for _ in range(times):
                 outputs = yield from run_together(
@@ -181,7 +186,7 @@ class TestWhenOneCardsRunFails:
     def test_the_others_are_stopped_and_each_cards_outcome_is_told(
         self, four_cards_steps
     ):
-        def steps(cards):
+        def steps(cards, fabric):
             handles = yield from loading(cards, failing_on_rank(FAILING))
             try:
                 yield from run_together(
@@ -203,7 +208,7 @@ class TestWhenOneCardsRunFails:
         ]
 
     def test_the_group_loaded_again_gives_the_sums(self, four_cards_steps):
-        def steps(cards):
+        def steps(cards, fabric):
             handles = yield from loading(cards, failing_on_rank(FAILING))
             with contextlib.suppress(sp.CollectiveError):
                 yield from run_together(
@@ -228,7 +233,7 @@ class TestWhenACardWasResetBehindTheRuntimesBack:
     def test_nothing_is_started_and_the_error_names_the_card(
         self, four_cards_steps
     ):
-        def steps(cards):
+        def steps(cards, fabric):
             handles = yield from loading(cards, all_reducing)
             yield from reset_behind_its_back(RESET_CARD)
             try:
@@ -247,7 +252,7 @@ class TestWhenACardWasResetBehindTheRuntimesBack:
     def test_with_its_program_loaded_again_the_group_runs(
         self, four_cards_steps
     ):
-        def steps(cards):
+        def steps(cards, fabric):
             handles = yield from loading(cards, all_reducing)
             yield from reset_behind_its_back(RESET_CARD)
             with contextlib.suppress(sp.StaleHandle):
@@ -259,6 +264,55 @@ class TestWhenACardWasResetBehindTheRuntimesBack:
             handles[RESET_CARD] = yield from cards[RESET_CARD].load(
                 all_reducing(RESET_CARD).image()
             )
+            return (
+                yield from run_together(
+                    cards, handles, INPUTS, [LENGTH] * CARDS
+                )
+            )
+
+        outputs = four_cards_steps(steps, from_rom=True)
+
+        assert outputs == [SUMS.tobytes()] * CARDS
+
+
+@pytest.mark.platform
+class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
+    def test_its_run_is_lost_to_the_reset_and_every_other_card_stops(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            return (
+                yield from resetting_a_card_in_the_middle(RESET_CARD, handles)(
+                    cards, fabric
+                )
+            )
+
+        outcomes = four_cards_steps(steps, from_rom=True)
+
+        assert isinstance(outcomes[RESET_CARD], sp.CardWasReset)
+        # 💡 Whether another card had finished before the reset depends
+        # on the moment: each finished, or stopped saying why.
+        assert all(
+            isinstance(outcome, bytes | sp.AcceleratorError)
+            for rank, outcome in enumerate(outcomes)
+            if rank != RESET_CARD
+        )
+
+    def test_with_the_fabric_mended_and_the_programs_loaded_again_it_runs(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            yield from resetting_a_card_in_the_middle(RESET_CARD, handles)(
+                cards, fabric
+            )
+            yield from fabric.mend()
+            for card, handle in zip(cards, handles, strict=True):
+                # The reset card holds its program no more.
+                with contextlib.suppress(sp.StaleHandle):
+                    yield from card.unload(handle)
+            handles = yield from loading(cards, all_reducing)
             return (
                 yield from run_together(
                     cards, handles, INPUTS, [LENGTH] * CARDS
@@ -305,6 +359,25 @@ def reset_behind_its_back(rank):
         + accelerator_rings.RESET,
         accelerator_rings.RESET_CARD,
     )
+
+
+def resetting_a_card_in_the_middle(rank, handles):
+    """Steps that start the all-reduce loaded as `handles` on every card,
+    reset card `rank` behind its runtime's back, and return how each
+    card's run ended."""
+
+    def steps(cards, fabric):
+        jobs = yield from start_together(
+            cards, handles, INPUTS, [LENGTH] * CARDS
+        )
+        yield from reset_behind_its_back(rank)
+        try:
+            yield from finish_together(cards, jobs)
+        except sp.CollectiveError as error:
+            return error.outcomes
+        raise AssertionError("Every run finished, the reset card's too.")
+
+    return steps
 
 
 def failing_on_rank(failing):

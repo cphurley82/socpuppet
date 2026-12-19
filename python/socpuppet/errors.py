@@ -29,16 +29,30 @@ class FabricNotReady(RuntimeError):
     """
 
 
+class CardWasReset(RuntimeError):
+    """A run's card was reset before it answered, and never will.
+
+    🎓 A reset forgets every request the card held, so nothing comes back
+    for them: the runtime, which looks at its card every so often while
+    it waits, sees the card is no longer enabled and ends the wait with
+    this, as a GPU's runtime reports a job lost to the GPU's reset.
+    """
+
+
 class CollectiveError(RuntimeError):
     """A group's runs did not all finish: at least one card's failed.
 
     `outcomes` has each card's, by rank: its output if its run finished,
-    or the AcceleratorError it ended with. The runs that were still going
-    when the first failed were aborted, so every card has stopped.
+    the AcceleratorError it ended with, or CardWasReset if its card was
+    reset under it. The runs that were still going when the first failed
+    were aborted, so every card has stopped.
     """
 
     def __init__(
-        self, message: str, *, outcomes: list[bytes | Exception]
+        self,
+        message: str,
+        *,
+        outcomes: list[bytes | AcceleratorError | CardWasReset],
     ) -> None:
         super().__init__(message)
         self.outcomes = outcomes

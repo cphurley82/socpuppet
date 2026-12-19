@@ -38,8 +38,17 @@ from collections.abc import Sequence
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import Card, Job, status_name
 from socpuppet.accelerator_program import Program, Tensor
-from socpuppet.errors import AcceleratorError, CollectiveError, StaleHandle
+from socpuppet.errors import (
+    AcceleratorError,
+    CardWasReset,
+    CollectiveError,
+    StaleHandle,
+)
 from socpuppet.ops import Steps
+
+#: How a card's run of a group ended: its output, the AcceleratorError it
+#: ended with, or CardWasReset.
+type Outcome = bytes | AcceleratorError | CardWasReset
 
 #: How many bytes a peer's word takes in the window.
 _WORD = 4
@@ -229,12 +238,13 @@ def finish_together(
 ) -> Steps[list[bytes]]:
     """🧵 Wait for a group's runs, and return each card's output, by rank.
 
-    ⚠️ If a card's run fails, the others are aborted (`Card.abort`), since
-    they may be waiting for it, and this raises CollectiveError once every
-    card has stopped, with how each one's run ended. 🎓 As NCCL's
-    communicator is aborted when one of its ranks fails.
+    ⚠️ If a card's run fails, or its card is reset under it, the others
+    are aborted (`Card.abort`), since they may be waiting for it, and this
+    raises CollectiveError once every card has stopped, with how each
+    one's run ended. 🎓 As NCCL's communicator is aborted when one of its
+    ranks fails.
     """
-    outcomes: list[bytes | Exception | None] = [None] * len(cards)
+    outcomes: dict[int, Outcome] = {}
     going = set(range(len(cards)))
     failed = False
     while going:
@@ -247,34 +257,41 @@ def finish_together(
             progressed = True
             try:
                 outcomes[rank] = yield from card.wait(job)
-            except AcceleratorError as failure:
+            except (AcceleratorError, CardWasReset) as failure:
                 outcomes[rank] = failure
                 if not failed:
                     failed = True
                     for other in going:
                         yield from cards[other].abort(jobs[other])
         if going and not progressed:
+            # Any card's interrupt wakes the host, and so does a while.
             yield from cards[min(going)].interrupted()
+    by_rank = [outcomes[rank] for rank in range(len(cards))]
     if failed:
-        ended = [outcome for outcome in outcomes if outcome is not None]
         raise CollectiveError(
             "The group's runs did not all finish, and the rest were "
             "aborted: "
             + "; ".join(
-                f"card {rank}: {_how(outcome)}"
-                for rank, outcome in enumerate(ended)
+                f"card {rank}'s run {how_it_ended(outcome)}"
+                for rank, outcome in enumerate(by_rank)
             )
             + ". Each card's is in this error's `outcomes`.",
-            outcomes=ended,
+            outcomes=by_rank,
         )
-    return [outcome for outcome in outcomes if isinstance(outcome, bytes)]
+    return [outcome for outcome in by_rank if isinstance(outcome, bytes)]
 
 
-def _how(outcome: bytes | Exception) -> str:
-    """How a card's run ended, in a few words."""
+def how_it_ended(outcome: Outcome) -> str:
+    """How a card's run ended, in a few words.
+
+    That is "finished", "ended ABORTED at step 3", or "was lost to a reset
+    of its card".
+    """
     if isinstance(outcome, AcceleratorError):
-        return f"{status_name(outcome.status)} at step {outcome.detail}"
-    return "done"
+        return f"ended {status_name(outcome.status)} at step {outcome.detail}"
+    if isinstance(outcome, CardWasReset):
+        return "was lost to a reset of its card"
+    return "finished"
 
 
 def _aligned(offset: int) -> int:

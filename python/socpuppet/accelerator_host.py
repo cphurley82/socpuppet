@@ -23,7 +23,6 @@ time has steps that yield nothing.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_messages import (
@@ -34,7 +33,12 @@ from socpuppet.accelerator_messages import (
 )
 from socpuppet.accelerator_program import uses_the_link
 from socpuppet.arena import Arena
-from socpuppet.errors import AcceleratorError, FabricNotReady, StaleHandle
+from socpuppet.errors import (
+    AcceleratorError,
+    CardWasReset,
+    FabricNotReady,
+    StaleHandle,
+)
 from socpuppet.ops import Steps, read, read32, wait, write, write32
 from socpuppet.regs import (
     accelerator_identity,
@@ -60,8 +64,11 @@ class CardDriver(Protocol):
         """Take the next response from the ring, or None if there is none."""
         ...
 
-    def interrupted(self) -> Steps[None]:
-        """Wait for the card's interrupt, or another device's beside it."""
+    def interrupted(self, *, timeout: int) -> Steps[None]:
+        """Wait for the card's interrupt, or `timeout`, whichever is first.
+
+        Another device's interrupt beside the card's may end it too.
+        """
         ...
 
     def enable(self) -> Steps[None]:
@@ -101,6 +108,17 @@ class CardDriver(Protocol):
         ...
 
 
+class InterruptWait(Protocol):
+    """Steps that wait for a host's interrupt, and take it: `MsiHost.wait`.
+
+    With `timeout`, they wait no longer than that much simulated time.
+    """
+
+    def __call__(self, *, timeout: int | None = None) -> Steps[int]:
+        """Wait for the interrupt, or `timeout`, and return what came."""
+        ...
+
+
 class Fabric(Protocol):
     """🧵 What `Card` needs of the scale-up fabric its card is on.
 
@@ -129,11 +147,16 @@ class Handle(int):
 
 
 class Job(NamedTuple):
-    """A run of a program the card has been sent, and its two buffers."""
+    """A run of a program the card has been sent, and its two buffers.
+
+    `life` is the card's life it was sent in (see `Handle`): a reset of
+    the card loses it.
+    """
 
     id: int
     input: HostBuffer
     output: HostBuffer
+    life: int
 
 
 class Card:
@@ -272,13 +295,19 @@ class Card:
                 to_host=output,
             )
         )
-        return Job(id_, input_buffer, output)
+        return Job(id_, input_buffer, output, self._life)
 
     def finished(self, job: Job) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
 
-        If it has, `wait` for it gives its output, or raises, at once.
+        If it has, `wait` for it gives its output, or raises, at once. A
+        job the card was reset in the middle of has finished: it is lost.
         """
+        if job.id in self._early:
+            return True
+        yield from self._look_for_a_reset()
+        if job.life != self._life:
+            return True
         while job.id not in self._early:
             response = yield from self._driver.poll()
             if response is None:
@@ -288,17 +317,34 @@ class Card:
         return True
 
     def interrupted(self) -> Steps[None]:
-        """Wait for the card to interrupt, or another device beside it.
+        """Wait for the card to interrupt, or a while, whichever is first.
+
+        A while is `LOOK_AGAIN`, and another device's interrupt beside the
+        card's may end the wait too.
 
         💡 For a host that waits on several cards at once: it looks at
-        each with `finished`, and waits here when none has.
+        each with `finished`, and waits here when none has. 🎓 It looks
+        again after a while whatever interrupts, because a card that is
+        reset never answers, and the runs waiting for it never end.
         """
-        yield from self._driver.interrupted()
+        yield from self._driver.interrupted(timeout=LOOK_AGAIN)
 
     def wait(self, job: Job) -> Steps[bytes]:
-        """Wait for a run to finish, and return its output."""
+        """Wait for a run to finish, and return its output.
+
+        ⚠️ Raises CardWasReset if the card was reset before the run
+        answered: it never will.
+        """
         try:
-            response = yield from self.response_to(job.id)
+            while not (yield from self.finished(job)):
+                yield from self.interrupted()
+            if job.id not in self._early:
+                raise CardWasReset(
+                    f"The card was reset before it answered request "
+                    f"{job.id}, and has forgotten it. Load the program "
+                    "again, and run it again."
+                )
+            response = self._early.pop(job.id)
             _check(accelerator_request.OPCODE_EXECUTE, response)
             return (yield from self._driver.contents(job.output))
         finally:
@@ -429,6 +475,10 @@ def _check(opcode: int, response: Response) -> None:
     )
 
 
+#: How long the runtime waits for an interrupt before it looks at its card
+#: again: far longer than a run's step, and short beside a person's
+#: patience, so a card reset in the middle of a run is seen soon.
+LOOK_AGAIN = ms(10)
 #: How many slots each ring has. One is always empty, so that a full ring
 #: and an empty one look different.
 _SLOTS = 8
@@ -444,8 +494,9 @@ class PcieCardDriver:
 
     `registers` is where the host placed the card's BAR0, and `memory` and
     `memory_size` the host memory it may use for the rings and buffers.
-    `interrupt` is steps that wait for the card's interrupt
-    (`MsiHost.wait`). Call `enable` before anything else.
+    `interrupt` is steps that wait for the card's interrupt, or with a
+    timeout no longer than that (`MsiHost.wait`). Call `enable` before
+    anything else.
     """
 
     def __init__(
@@ -454,7 +505,7 @@ class PcieCardDriver:
         registers: int,
         memory: int,
         memory_size: int,
-        interrupt: Callable[[], Steps[int]],
+        interrupt: InterruptWait,
     ) -> None:
         self._registers = registers
         self._interrupt = interrupt
@@ -555,9 +606,12 @@ class PcieCardDriver:
         """Give `buffer` back to the driver's memory."""
         self._memory.release(buffer.address)
 
-    def interrupted(self) -> Steps[None]:
-        """Wait for the card's interrupt, or another device's beside it."""
-        yield from self._interrupt()
+    def interrupted(self, *, timeout: int) -> Steps[None]:
+        """Wait for the card's interrupt, or `timeout`, whichever is first.
+
+        Another device's interrupt beside the card's may end it too.
+        """
+        yield from self._interrupt(timeout=timeout)
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it."""

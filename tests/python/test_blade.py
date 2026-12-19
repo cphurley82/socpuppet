@@ -187,7 +187,7 @@ class TestTheBladeWhenThingsGoWrong:
         )
 
         saw = what_the_host_said(transcript, "saw")
-        ended = [line for line in saw if "'s run end" in line]
+        ended = [line for line in saw if "'s run ended" in line]
         assert len(ended) == CARDS
         assert all("LINK_DOWN" in line or "ABORTED" in line for line in ended)
         assert any("LINK_DOWN" in line for line in ended)
@@ -231,15 +231,15 @@ class TestTheBladeWhenThingsGoWrong:
         ended = [
             line
             for line in what_the_host_said(transcript, "saw")
-            if "'s run end" in line
+            if "'s run ended" in line
         ]
         assert ended[UNLUCKY] == (
-            f"card {UNLUCKY}'s run end NO_ROUTE at step {the_step_naming_nobody()}"
+            f"card {UNLUCKY}'s run ended NO_ROUTE at step {the_step_naming_nobody()}"
         )
         assert [line.split(" at step ")[0] for line in ended] == [
-            f"card {number}'s run end ABORTED"
+            f"card {number}'s run ended ABORTED"
             if number != UNLUCKY
-            else f"card {number}'s run end NO_ROUTE"
+            else f"card {number}'s run ended NO_ROUTE"
             for number in range(CARDS)
         ]
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]

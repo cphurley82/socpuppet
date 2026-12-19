@@ -51,6 +51,7 @@ from socpuppet.components import (
 from socpuppet.errors import (
     AcceleratorError,
     BusError,
+    CardWasReset,
     CollectiveError,
     ExpectationFailed,
     FabricNotReady,
@@ -114,6 +115,7 @@ __all__ = [
     "BoardRun",
     "BusError",
     "Card",
+    "CardWasReset",
     "CollectiveError",
     "Communicator",
     "D2dLink",
