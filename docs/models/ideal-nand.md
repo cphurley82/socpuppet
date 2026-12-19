@@ -10,13 +10,22 @@ A NAND flash chip, which is what an SSD keeps its data in.
 
 🎓 NAND flash is not written the way memory is. It has three operations, and they come in two sizes:
 
-```text
- one block
- ┌──────────┬──────────┬──────────┬─  ─┬──────────┐
- │  page 0  │  page 1  │  page 2  │ …  │ page 63  │   read:    one page
- └──────────┴──────────┴──────────┴─  ─┴──────────┘   program: one page
- └──────────────────── erase: the whole block ────┘
+```mermaid
+flowchart TB
+    subgraph ops["what can be done to it"]
+        direction LR
+        read(["read: one page"]) ~~~ program(["program: one page, once,<br/>until its block is erased"]) ~~~ erase(["erase: the whole block,<br/>nothing smaller"])
+    end
+    subgraph block["one block"]
+        direction LR
+        p0["page 0"] ~~~ p1["page 1"] ~~~ p2["page 2"] ~~~ dots["…"] ~~~ p63["page 63"]
+    end
+    ops ~~~ block
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class p0,p1,p2,p63 memory
 ```
+
+How to read it: a block is a row of 64 pages. A read or a program touches one page; an erase has no smaller unit than the block.
 
 - A **page** is what is read and what is programmed, a few kilobytes at a time. "Program" is NAND's word for write.
 - A **block** is many pages, and it is what is erased. Erasing sets every bit of every page in it to one.

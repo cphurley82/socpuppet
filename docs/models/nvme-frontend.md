@@ -8,18 +8,24 @@ The part of an SSD's controller chip that speaks NVMe to the host (🎓 NVMe is 
 
 🎓 A real controller splits the work between the two. Hardware does what has to be done the same way every time and fast: keeping track of the queues, fetching commands, writing completions, raising interrupts. Firmware does what takes judgement: what each command means, whether the host may have what it asks for, and where the data really is. The frontend is the hardware's half.
 
-```text
- the host                     the frontend                       the SSD's CPU
-    │ write a command ─▶ submission queue (host memory)
-    │ ring the doorbell ──────▶ │
-    │                           │ fetch the command ─▶ one slot
-    │                           │ ───────────── cpu_irq ───────────▶ │
-    │                           │ ◀──────── read the command ────── │
-    │                           │        (firmware does the work)
-    │                           │ ◀── what the completion says ──── │
-    │ completion queue ◀─────── │ post it
-    │ ◀──────── interrupt ───── │ fetch the next command ...
+```mermaid
+sequenceDiagram
+    participant h as the host
+    participant f as the frontend
+    participant c as the SSD's CPU
+    Note over h: write a command into the submission queue, in host memory
+    h->>f: ring the doorbell
+    Note over f: fetch the command into its one slot
+    f->>c: cpu_irq
+    c->>f: read the command
+    Note over c: the firmware does the work
+    c->>f: what the completion says
+    Note over f: post it in the completion queue, in host memory
+    f-->>h: interrupt
+    Note over f: fetch the next command, and so on
 ```
+
+How to read it: time runs down, the host on the left and the SSD's own CPU on the right. The frontend is the hardware between them: it does the queues and the interrupt, and hands the firmware one command at a time.
 
 ## What it does
 
@@ -97,19 +103,23 @@ When the host clears `CC.EN` the frontend does its part at once: every queue is 
 
 ⚠️ The firmware may be in the middle of a command when the reset comes, and the host may enable the controller again and submit before the firmware has even noticed. So the frontend keeps the two apart, with a handshake:
 
-```text
- host: CC.EN = 0 ──▶ frontend: queues gone, command gone, not ready, DISABLED set
-                     │
-                     │   until the firmware acknowledges:
-                     │     no command is fetched
-                     │     COMPLETION_POST is taken, and nothing is posted
-                     │     QUEUE_CREATE is taken, and nothing is created
-                     │     READY is not heard
-                     │
- firmware: forget the queues, write 1 to DISABLED ──▶ "I have let go of everything from before"
-                     │
- firmware: write 1 to ENABLED, set READY ──▶ the host sees the controller ready
+```mermaid
+sequenceDiagram
+    participant h as the host
+    participant f as the frontend
+    participant c as the firmware
+    h->>f: CC.EN = 0
+    Note over f: queues gone, command gone, not ready, DISABLED set
+    rect rgb(254, 243, 199)
+        Note over f,c: until the firmware acknowledges:<br/>no command is fetched<br/>COMPLETION_POST is taken, and nothing is posted<br/>QUEUE_CREATE is taken, and nothing is created<br/>READY is not heard
+    end
+    Note over c: forget the queues
+    c->>f: write 1 to DISABLED: I have let go of everything from before
+    c->>f: write 1 to ENABLED, set READY
+    f-->>h: the host sees the controller ready
 ```
+
+How to read it: time runs down. The shaded band is the stretch in which the frontend ignores the firmware's late work on behalf of the controller that was, so that nothing from before the reset leaks into after it.
 
 - **The acknowledgement is a promise.** Writing a one to `DISABLED` says the firmware holds nothing from before the reset: no command it will still complete, no queue it will still ask for. Firmware does that from wherever it does its work, and not from an interrupt handler while a thread is still busy.
 - **Nothing in the window is the firmware's mistake.** The completion of a command the reset took away has nowhere to go, so it is dropped, and not refused.
@@ -119,14 +129,20 @@ When the host clears `CC.EN` the frontend does its part at once: every queue is 
 
 🎓 Before a host switches the power off it asks the drive to shut down, by setting `CC.SHN`, and waits for `CSTS.SHST` to say the shutdown is complete: whatever the drive keeps only in RAM, its flash translation layer's table (the map from the host's block numbers to places in the flash) among it, has to reach the flash first. 🐧 Linux waits five seconds for a drive that does not say how long it takes, and then says the drive was not ready and switches off all the same.
 
-```text
- host: CC.SHN = 01 ──▶ frontend: SHUTDOWN set, CSTS.SHST = under way
-                                  │
- firmware: keep the table on the NAND, write 1 to SHUTDOWN
-                                  │
-                                  ▼
-                       CSTS.SHST = complete ──▶ the host switches the power off
+```mermaid
+sequenceDiagram
+    participant h as the host
+    participant f as the frontend
+    participant c as the firmware
+    h->>f: CC.SHN = 01
+    Note over f: SHUTDOWN set, CSTS.SHST = under way
+    Note over c: keep the table on the NAND
+    c->>f: write 1 to SHUTDOWN
+    Note over f: CSTS.SHST = complete
+    f-->>h: the host switches the power off
 ```
+
+How to read it: time runs down. The host asks, the firmware saves what it must, and only its acknowledgement lets the frontend tell the host it is safe to cut the power.
 
 - **The acknowledgement is a promise**, as for a reset: writing a one to `SHUTDOWN` says the firmware has kept what must outlive the power. The SSD's firmware erases the reserve, programs the table and writes the header last ([ssd-firmware.md](ssd-firmware.md)).
 - **A reset ends a shutdown**, with any word about it the firmware has yet to give: an acknowledgement after a reset is of the controller that is gone.

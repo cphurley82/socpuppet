@@ -19,11 +19,13 @@ platform.connect(uart.irq, aplic.source16)
 platform.connect(aplic.msi, up.add_input())   # a bus that leads to the IMSIC's page
 ```
 
-```text
- a device        its line         APLIC                     message            IMSIC
- ──────────▶  rises at source 16 ──▶ source 16 pending ──▶  write of "16"  ──▶ identity 16
-                                     and enabled: send      to the hart's page    pending
+```mermaid
+flowchart LR
+    dev["a device"] -- "its line rises,<br/>at source 16" --> aplic["APLIC<br/>source 16 is pending,<br/>and enabled: send"]
+    aplic -- "a message: a write of 16<br/>to the hart's page" --> imsic["IMSIC<br/>identity 16 pending"]
 ```
+
+How to read it: left to right, a wire becomes a message. The device only raises a line; the APLIC turns that into a write of the source's number to the IMSIC's page for the hart that is to take it.
 
 | | |
 |---|---|

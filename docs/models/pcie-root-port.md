@@ -10,11 +10,23 @@ The root port is part of the root complex, as on real hardware, where the ports 
 
 ## What it does
 
-```text
-                        bus 0
- host ─▶ root complex ──┬── root port 00:00.0 ═ link ═ device 01:00.0   (bus 1)
-                        └── root port 00:01.0 ═ link ═ device 02:00.0   (bus 2)
+```mermaid
+flowchart LR
+    host["the host's bus"] --> rc["root complex"]
+    subgraph bus0["bus 0: the root complex's own"]
+        direction TB
+        rp0["root port<br/>00:00.0"]
+        rp1["root port<br/>00:01.0"]
+    end
+    rc --> rp0
+    rc --> rp1
+    rp0 == "link" ==> d0["a device<br/>01:00.0, alone on bus 1"]
+    rp1 == "link" ==> d1["a device<br/>02:00.0, alone on bus 2"]
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class rc,rp0,rp1 pcie
 ```
+
+How to read it: an address like `01:00.0` is bus, device and function. Each root port is a device on bus 0, and whatever is plugged into it is device 0 of a bus of its own, so two cards never share a bus.
 
 ```python
 rc = io.add("rc", sp.PcieRootComplex(devices=2, root_ports=True))

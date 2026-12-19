@@ -21,11 +21,24 @@ It hits the same marks as the real link in two respects, which is what lets ever
 - **One endpoint per die.** `platform.link()` places an endpoint in each group and joins them. Each die's logic talks only to its own endpoint.
 - **Traffic both ways.** `a.target` → `b.initiator`, and `b.target` → `a.initiator`. A device on the IO die is the target of a register access and, later, the initiator of a DMA write into the compute die's memory.
 
-```text
-this die                                    the other die
-target ──────────▶ peer_initiator ════▶ peer_target ──────▶ initiator
-initiator ◀─────── peer_target    ◀════ peer_initiator ◀─── target
+```mermaid
+flowchart LR
+    subgraph this["this die's end"]
+        direction TB
+        t1["target"] --> pi1["peer_initiator"]
+        pt1["peer_target"] --> i1["initiator"]
+    end
+    subgraph other["the other die's end"]
+        direction TB
+        pt2["peer_target"] --> i2["initiator"]
+        t2["target"] --> pi2["peer_initiator"]
+    end
+    this <== "what goes into one end's target<br/>comes out of the other's initiator" ==> other
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class pi1,pt1,pi2,pt2 link
 ```
+
+How to read it: each end has a `target` for its die's bus to send into and an `initiator` for what arrives. Inside, each end's `peer_initiator` is joined to the other's `peer_target`, so a transaction crosses straight through, unchanged.
 
 Everything is passed on unchanged: transactions, debug accesses, and DMI (the direct memory interface: a pointer to a memory's bytes, which lets a CPU skip the bus).
 

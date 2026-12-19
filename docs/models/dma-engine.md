@@ -8,12 +8,17 @@ The part of an SSD's controller chip that moves data between the host's memory a
 
 🎓 DMA is direct memory access: a device reading and writing memory by itself. An NVMe drive is never handed data. A read command says where in the host's memory the answer is to go, a write command says where the data is waiting, and the drive goes there and puts it or gets it. The firmware works out the addresses, and this block does the copying, because a CPU copying a megabyte a word at a time would be the slowest part of the drive.
 
-```text
- the host's memory  ◀── host ──┐
-                               │  DMA engine  ◀── registers ── CPU
- the SSD's own      ◀── local ─┘      │
- memory (its buffer)                  └──▶ irq, when done
+```mermaid
+flowchart LR
+    cpu["the CPU's firmware"] -- "registers:<br/>from where, to where, how many bytes, go" --> dma["sp.DmaEngine"]
+    dma -- "host:<br/>reads and writes" --> hostmem["the host's memory,<br/>across PCIe"]
+    dma -- "local:<br/>reads and writes" --> own["the SoC's own memory<br/>(the SSD's buffer, the card's memory)"]
+    dma -. "irq, when done" .-> cpu
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class hostmem,own memory
 ```
+
+How to read it: the engine is a copier with two ways out. The firmware tells it what to copy, it copies between the host's memory and the SoC's own, in either direction, and raises its interrupt when it has finished.
 
 ## What it does
 

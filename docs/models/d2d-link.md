@@ -8,13 +8,32 @@ The link between two dies in one package, in the style of [UCIe](https://www.uci
 
 🎓 A die is one piece of silicon, and a chiplet design is one chip built from several dies in one package. The dies have to be joined, and UCIe (Universal Chiplet Interconnect Express) is the open standard for joining them. A UCIe link has two paths. The **mainband** is the wide one that carries the dies' traffic, and it does not work until it has been trained. The **sideband** is a narrow management channel that is up from the start: it is how the two dies agree to bring the mainband up, and how the firmware on one die reaches the other's registers before anything else works.
 
-```text
- compute die                                            IO die
- bus ─▶ target ══════ the mainband ══════▶ initiator ─▶ bus
-        initiator ◀═══════════════════════ target  ◀─── bus
-        sideband ─ its registers ══ the sideband ══ its registers ─ sideband
-        reset ─▶ the die's CPU                            irq ─▶ the die's PLIC
+```mermaid
+flowchart LR
+    subgraph compute["compute die"]
+        direction TB
+        cbus["bus"]
+        ca["d2d.a<br/>target · initiator<br/>sideband: its registers"]
+        ccpu["the die's CPU"]
+        cbus -- "into target" --> ca
+        ca -- "out of initiator" --> cbus
+        ca -. "reset" .-> ccpu
+    end
+    subgraph io["IO die"]
+        direction TB
+        ib["d2d.b<br/>initiator · target<br/>sideband: its registers"]
+        ibus["bus"]
+        plic["the die's PLIC"]
+        ib -- "out of initiator" --> ibus
+        ibus -- "into target" --> ib
+        ib -. "irq" .-> plic
+    end
+    compute <== "the mainband: the dies' traffic, once trained<br/>the sideband: management, up from the start" ==> io
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class ca,ib link
 ```
+
+How to read it: one end of the link on each die. What a die's bus sends into its end's `target` comes out of the other end's `initiator`, either way. Each end's registers are on its own die's bus, at `sideband`; `reset` holds a die's CPU until the link is up, and `irq` tells a die's interrupt controller when the link's state changes.
 
 ⚠️ **UCIe-style, from public sources, and not compliant.** The training states, the register layout and the sideband message format follow UCIe as far as public material says what they are: the Hot Chips 2023 UCIe tutorial, and Berkeley's open [uciedigital](https://github.com/ucb-bar/uciedigital) RTL for the encodings. Nothing here comes from the specification, and whole layers of a real link are missing (below). What it is for is to make a chiplet boot flow real enough to learn from and to test firmware against.
 
@@ -50,13 +69,23 @@ platform.connect(d2d.a.reset, compute_cpu.reset)
 
 UCIe's link training state machine, as far as this model has it:
 
-```text
- RESET ──▶ SBINIT ──▶ MBINIT ──▶ MBTRAIN ──▶ LINKINIT ──▶ ACTIVE
-   ▲          │          │          │           │           │
-   │          └──────────┴──────────┴───────────┴───────────┘
-   │                          │ nobody answered, or a fault
-   └────── retrained ── TRAINERROR ◀──────────┘
+```mermaid
+stateDiagram-v2
+    [*] --> RESET
+    RESET --> SBINIT: firmware writes start link training
+    SBINIT --> MBINIT
+    MBINIT --> MBTRAIN
+    MBTRAIN --> LINKINIT
+    LINKINIT --> ACTIVE
+    SBINIT --> TRAINERROR: nobody answered, or a fault
+    MBINIT --> TRAINERROR
+    MBTRAIN --> TRAINERROR
+    LINKINIT --> TRAINERROR
+    ACTIVE --> TRAINERROR: a fault
+    TRAINERROR --> RESET: firmware asks for a retrain
 ```
+
+How to read it: downwards is a link coming up, a state at a time, until ACTIVE, when the mainband carries traffic. Any state on the way, and ACTIVE itself, can end in TRAINERROR, and from there only firmware starts it over.
 
 A link is held in RESET for at least 4 ms after power-on, which is UCIe's figure. The die whose firmware writes *start link training* then sends UCIe's requests, a state at a time, and the other die hears that it has left reset and walks the same states beside it, answering. Each of the four states takes a quarter of `training_ns`. A state nobody answers within 8 ms, UCIe's figure again, ends in TRAINERROR, and so does a fault; the far die is told, and nothing crosses the mainband until firmware asks for a retrain, which starts over from RESET.
 

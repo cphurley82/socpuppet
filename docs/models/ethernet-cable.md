@@ -8,10 +8,28 @@
 
 🎓 The router is [libslirp](https://gitlab.freedesktop.org/slirp/libslirp), the library behind QEMU's user-mode network (`-netdev user`): a TCP/IP stack that answers the guest's frames as a router would, and opens sockets of this machine's own for whatever the guest connects to. To this machine it is a program like any other, which is why it needs no privilege.
 
-```text
- ssh, scp ─▶ 127.0.0.1:2222 ─▶ libslirp ─▶ EthernetCable ─▶ card ─▶ Linux's eth0 :22
- Linux's eth0 ─▶ card ─▶ EthernetCable ─▶ libslirp ─▶ this machine's sockets ─▶ anywhere
+```mermaid
+flowchart LR
+    subgraph machine["this machine"]
+        direction TB
+        ssh["ssh, scp"]
+        fwd["127.0.0.1:2222<br/>a forwarded port"]
+        socks["this machine's sockets,<br/>and so anywhere"]
+        slirp["libslirp<br/>a network in user space"]
+        ssh --> fwd --> slirp
+        slirp --> socks
+    end
+    subgraph sim["the simulation"]
+        direction TB
+        cable["🔌 sp.EthernetCable"]
+        card["the network card"]
+        eth["🐧 Linux's eth0<br/>sshd on port 22"]
+        cable <--> card <--> eth
+    end
+    slirp <== "Ethernet frames" ==> cable
 ```
+
+How to read it: frames go both ways across the thick line. Inwards, a connection to the forwarded port on this machine arrives at port 22 of the simulated Linux. Outwards, what Linux sends leaves through this machine's own sockets, so it reaches whatever this machine can.
 
 The guest's network is QEMU's: 10.0.2.0/24, the gateway (this machine, as the guest sees it) at 10.0.2.2, a DNS relay at 10.0.2.3 that asks this machine's own resolver, and the guest's address, the first the DHCP server gives, 10.0.2.15.
 

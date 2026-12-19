@@ -26,16 +26,22 @@ A device's own registers come after these, from `0x0C`, and what its `COMMAND` c
 
 ### Giving it a command
 
-```text
- firmware                          device
-    │ write the device's own registers
-    │ write COMMAND ──────────────▶ STATUS = BUSY
-    │                               (a delta cycle later) does the work
-    │                               STATUS = DONE, or ERROR
-    │ ◀──────────────────────────── the interrupt line rises, if enabled
-    │ read STATUS
-    │ write a one to DONE or ERROR ▶ the line falls
+```mermaid
+sequenceDiagram
+    participant f as firmware
+    participant d as the device
+    f->>d: write the device's own registers
+    f->>d: write COMMAND
+    Note over d: STATUS = BUSY
+    Note over d: a delta cycle later, it does the work
+    Note over d: STATUS = DONE, or ERROR
+    d-->>f: the interrupt line rises, if enabled
+    f->>d: read STATUS
+    f->>d: write a one to DONE or ERROR
+    Note over d: the line falls
 ```
+
+How to read it: time runs down, firmware on the left. One command at a time: the device is busy from the write of COMMAND until it says DONE or ERROR.
 
 - **A command is about what the registers said when it was given.** The firmware may describe the next command while this one is still busy.
 - **One command at a time.** A write to `COMMAND` while the device is busy is refused.

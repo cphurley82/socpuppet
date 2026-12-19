@@ -8,11 +8,28 @@
 
 🎓 To its host, a PCIe device is three things: registers at an address, DMA into the host's memory, and interrupts. [pciem](https://github.com/cakehonolulu/pciem) is a Linux kernel module that lets a program be those three things on the host's own bus, with no virtual machine between. Its kernel side plays the device's configuration space and its BARs (base address registers: the pieces of the host's address map where a device's registers sit), and hands the program the rest: the BAR as shared memory, a ring of the host's writes to it, an ioctl for DMA and one for interrupts. This component is the program's side, and the function's three ports, `bar0`, `dma` and `irq`, are the whole interface.
 
-```text
- this machine's Linux ══ pciem ══ PciemHost ── bar0 ──▶ the function's registers
-                                            ◀── dma ─── its DMA
-                                            ◀── irq ─── its interrupt lines
+```mermaid
+flowchart LR
+    subgraph linux["🐧 this machine's own Linux"]
+        direction TB
+        drv["a driver of Linux's own,<br/>nvme say"]
+        pciem["pciem: a kernel module that<br/>makes a PCI device out of a program"]
+        drv --> pciem
+    end
+    subgraph sim["the simulation's process"]
+        direction TB
+        host["sp.PciemHost"]
+        fn["the function:<br/>a device's own model"]
+        host -- "bar0: the driver's register reads and writes" --> fn
+        fn -- "dma: the function's own reads and writes" --> host
+        fn -. "irq: its interrupt lines" .-> host
+    end
+    pciem == "the BAR as shared memory · a ring of the host's writes<br/>an ioctl for DMA · an ioctl for interrupts" ==> host
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class host,pciem pcie
 ```
+
+How to read it: the host here is the very Linux this machine runs. pciem shows it a PCI device whose registers, DMA and interrupts are a program's, and `sp.PciemHost` is that program's end: the same three ports a function has anywhere else.
 
 ## Getting it
 

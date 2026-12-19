@@ -6,27 +6,50 @@ This page takes a fresh machine to one that builds socpuppet, passes every test,
 
 ## What gets installed, and by whom
 
-```text
-  apt / Homebrew  ──▶  the C++ compiler, git, zlib, dtc,           (root, once)
-                       libuuid and iasl for EDK2
-                       QBox's build packages, if you want QBox
-  uv              ──▶  Python 3.13, CMake, Ninja, pytest,          (your home, no root)
-                       clang-format, clang-tidy, ruff, the linters
-  cmake --preset  ──▶  SystemC, SCC, DBT-RISE, Boost and friends   (build/dev/_deps)
-  firmware/build.py ─▶  the Zephyr SDK, Zephyr, Zephyr's Python,    (build/firmware)
-                       OpenSBI, EDK2
-  tools/build_qbox.py ▶ QBox and its QEMU                          (build/qbox)
-                       (tools/qbox.py: that, socpuppet with it, and Linux)
-  tools/build_pciem.py ▶ pciem's kernel module, if you want         (build/pciem)
-                       this machine's Linux as the SSD's host
-  tools/build_silkit.py ▶ SIL Kit, if you want the process bridge   (build/silkit)
-                       over it
-  tools/build_vfio_user.py ▶ libvfio-user, if you want a QEMU       (build/vfio-user)
-                       guest as the cards' host
-  tools/build_guest.py ▶ that guest: Linux, busybox and Python      (build/guest)
-  Docker Desktop  ──▶  the devcontainer's image: the firmware      (Docker's own disk)
-                       on an Intel Mac, and QBox for Linux, if wanted
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560, "nodeSpacing": 18, "rankSpacing": 40}}}%%
+flowchart LR
+    apt["apt / Homebrew"]
+    uv["uv"]
+    cmake["cmake --preset"]
+    fw["firmware/build.py"]
+    qbox["tools/build_qbox.py<br/>(tools/qbox.py: that, socpuppet with it, and Linux)"]
+    pciem["tools/build_pciem.py"]
+    silkit["tools/build_silkit.py"]
+    vfio["tools/build_vfio_user.py"]
+    guest["tools/build_guest.py"]
+    docker["Docker Desktop"]
+    subgraph system["the system · needs root, once"]
+        s1["the C++ compiler, git, zlib, dtc,<br/>libuuid and iasl for EDK2,<br/>QBox's build packages, if you want QBox"]
+    end
+    subgraph home["your home · no root"]
+        h1["Python 3.13, CMake, Ninja, pytest,<br/>clang-format, clang-tidy, ruff, the linters"]
+    end
+    subgraph build["the checkout's build/ · delete it to start over"]
+        b1["build/dev/_deps<br/>SystemC, SCC, DBT-RISE, Boost and friends"]
+        b2["build/firmware<br/>the Zephyr SDK, Zephyr, Zephyr's Python, OpenSBI, EDK2"]
+        b3["build/qbox<br/>QBox and its QEMU"]
+        b4["build/pciem · optional<br/>pciem's kernel module: this machine's Linux as the SSD's host"]
+        b5["build/silkit · optional<br/>SIL Kit: the process bridge over it"]
+        b6["build/vfio-user · optional<br/>libvfio-user: a QEMU guest as the cards' host"]
+        b7["build/guest · optional<br/>that guest: Linux, busybox and Python"]
+    end
+    subgraph dd["Docker's own disk"]
+        d1["the devcontainer's image: the firmware on an Intel Mac,<br/>and QBox for Linux, if wanted"]
+    end
+    apt --> s1
+    uv --> h1
+    cmake --> b1
+    fw --> b2
+    qbox --> b3
+    pciem --> b4
+    silkit --> b5
+    vfio --> b6
+    guest --> b7
+    docker --> d1
 ```
+
+How to read it: on the left, what you run; on the right, what it brings and where it puts it, grouped by where that is.
 
 💡 Only the first row needs root, and pciem's module when it is loaded (step 6). Everything else lives in your home directory or in the checkout, so deleting `build/` takes the machine back to where it started.
 

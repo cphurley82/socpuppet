@@ -6,13 +6,17 @@
 
 The part of an SSD's controller chip that works the [NAND flash](ideal-nand.md). The SSD's CPU does not move data itself: it would be far too slow, and on a real chip the NAND's pins are not even connected to it. The firmware says *which page* and *where in memory*, and this block moves the page (🎓 a NAND page is the few kilobytes a flash chip reads or writes at once, and a block is the group of pages it erases together).
 
-```text
-              registers                         the chip
-   CPU ─────────────────────▶ ┌────────────┐ ──────────────▶ NAND
-                              │   flash    │    a page
-   the SSD's own memory ◀───▶ │ controller │
-                    a page    └────────────┘ ───▶ irq, when done
+```mermaid
+flowchart LR
+    cpu["the SSD's CPU"] -- "registers:<br/>BLOCK · PAGE · LOCAL_ADDRESS · COMMAND" --> fc["flash controller"]
+    fc <-- "a page" --> mem["the SSD's own memory"]
+    fc <-- "a page: read, program · a block: erase" --> nand["the NAND chip"]
+    fc -. "irq, when done" .-> cpu
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class mem,nand memory
 ```
+
+How to read it: the CPU says which page and where in memory, and the controller moves the page itself, between the SSD's memory and the chip, then raises its interrupt.
 
 ## What it does
 
@@ -54,16 +58,22 @@ The gaps at `0x18`, `0x1C` and `0x2C` are reserved, with nothing there. The firs
 
 ### Giving it a command
 
-```text
- firmware                          controller
-    │ write BLOCK, PAGE, LOCAL_ADDRESS
-    │ write COMMAND ──────────────▶ STATUS = BUSY
-    │                               (a delta cycle later) moves the page
-    │                               STATUS = DONE, or ERROR
-    │ ◀──────────────────────────── irq rises, if enabled
-    │ read STATUS
-    │ write STATUS, to clear it ──▶ irq falls
+```mermaid
+sequenceDiagram
+    participant f as firmware
+    participant c as the controller
+    f->>c: write BLOCK, PAGE, LOCAL_ADDRESS
+    f->>c: write COMMAND
+    Note over c: STATUS = BUSY
+    Note over c: a delta cycle later, it moves the page
+    Note over c: STATUS = DONE, or ERROR
+    c-->>f: irq rises, if enabled
+    f->>c: read STATUS
+    f->>c: write STATUS, to clear it
+    Note over c: irq falls
 ```
+
+How to read it: time runs down, firmware on the left. One command at a time, as with every [command device](command-device.md).
 
 - **Identify first.** The geometry registers read as zero until the controller has been told to identify the chip (command 4), and it cannot move a page before it knows how big one is: a read or a program before then ends in `ERROR`. 🎓 Real firmware does the same at start-up, by reading the chip's parameter page.
 - **A command is about what the registers said when it was given.** The firmware may write `BLOCK`, `PAGE` and `LOCAL_ADDRESS` for the next command while this one is still busy.

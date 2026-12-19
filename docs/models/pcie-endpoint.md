@@ -21,13 +21,27 @@ platform.connect(nvme.irq0, endpoint.irq0)              # its interrupt lines
 platform.connect(nvme.irq1, endpoint.irq1)
 ```
 
-```text
- the link                                       the function
- from_host ──▶ configuration space
-           ──▶ memory accesses ───────────────▶ bar0
- to_host   ◀── the function's DMA ◀──────────── dma
-           ◀── interrupts, as messages ◀─────── irq0, irq1, ...
+```mermaid
+flowchart LR
+    link["the PCIe link,<br/>towards the host"]
+    subgraph ep["sp.PcieEndpoint"]
+        direction TB
+        cfg["configuration space:<br/>IDs, BAR0, MSI-X capability"]
+        bar["memory accesses:<br/>is decoding on? is it inside BAR0?"]
+        up["upstream:<br/>the function's DMA, and its interrupts as messages"]
+    end
+    fn["the function:<br/>a device's own model"]
+    link == "from_host: configuration accesses" ==> cfg
+    link == "from_host: memory accesses" ==> bar
+    bar -- "bar0" --> fn
+    fn -- "dma" --> up
+    fn -. "irq0, irq1, ..." .-> up
+    up == "to_host" ==> link
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class cfg,bar,up pcie
 ```
+
+How to read it: the endpoint stands between the link and a device's model. Downstream, it answers configuration accesses itself and passes memory accesses that fall inside BAR0 to the function as plain register accesses. Upstream, it carries the function's DMA to the host and turns each interrupt wire into a message.
 
 It has four jobs.
 
@@ -40,16 +54,17 @@ It has four jobs.
 
 🎓 A PCIe device has no interrupt wire to the host. It interrupts by writing a small message into the host's memory map, at an address the host chose, and something at that address turns the write into an interrupt for the CPU. This is called a message-signalled interrupt, and MSI-X is the current form of it.
 
-```text
- BAR0:  ┌─────────────────────────┐ 0
-        │ the function's own      │
-        │ registers               │
-        ├─────────────────────────┤ function_size, rounded up to a page
-        │ MSI-X table             │ 16 bytes per vector: address, data, mask
-        ├─────────────────────────┤ the next page after the table
-        │ pending bits            │ one per vector
-        └─────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph bar0["BAR0, from offset 0"]
+        direction LR
+        regs["the function's own registers<br/>from 0"] --- table["MSI-X table<br/>from function_size, rounded up to a page<br/>16 bytes a vector: address, data, mask"] --- pending["pending bits<br/>from the next page after the table<br/>one a vector"]
+    end
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class table,pending pcie
 ```
+
+How to read it: BAR0's bytes in order. The first part is the function's, and the endpoint adds the two orange parts after it, so the function's registers keep the offsets its own register map gives them.
 
 - The host finds MSI-X by walking the *capability list* in configuration space, which says how many vectors there are (`vectors`) and where the table is.
 - For each vector the host writes an address and 32 bits of data into the table. When the function's interrupt line for that vector rises, the endpoint writes that data to that address, up the link.

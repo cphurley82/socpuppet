@@ -23,12 +23,19 @@ platform.connect(imsic.supervisor_irq, cpu.supervisor_irq)
 platform.connect(cpu.csr, imsic.csr)
 ```
 
-```text
- a device          message           IMSIC                    CPU
- ──────────▶  write of "32"  ──▶  identity 32 pending  ──▶  interrupt
-                to the page       irq high while an          │
-                                  enabled one is pending ◀───┘ claim: irq falls
+```mermaid
+sequenceDiagram
+    participant d as a device
+    participant i as the IMSIC
+    participant c as the CPU
+    d->>i: a message: a write of 32 to the page
+    Note over i: identity 32 is pending
+    i->>c: irq high, while an enabled identity is pending
+    c->>i: claim
+    Note over i: irq falls
 ```
+
+How to read it: time runs down. An interrupt here is a write of a number, not a wire: the number is the identity the IMSIC marks pending, and the CPU's claim of it lowers the line.
 
 Each file has three ways in and out:
 

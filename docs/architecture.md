@@ -9,60 +9,83 @@ Today the whole cast is on stage: a chiplet host (one chip built from two *dies*
 ```mermaid
 flowchart LR
     subgraph py["🧵 Python"]
+        direction TB
         desc["Platform description<br/>components, groups, connections"]
         script["script (a generator)"]
     end
     subgraph core["socpuppet._core (C++)"]
-        reg["Registry<br/>implementations by name"]
+        direction TB
         plat["Platform<br/>ports, wiring, run control"]
+        reg["Registry<br/>implementations by name"]
         exec["PythonExecutor"]
+        plat --> reg
     end
-    subgraph sim["One SystemC kernel"]
+    sim(["One SystemC kernel:<br/>the models, wired as described<br/>(the next picture)"])
+    desc -- "build()" --> plat
+    reg -- "makes each model,<br/>by its name" --> sim
+    script <-. "drives a 🎭 stand-in CPU,<br/>one op at a time" .-> exec
+    exec <-. "a process inside the kernel" .-> sim
+```
+
+How to read it: left to right, from what you write to what runs. Python describes a platform; `build()` hands the description to the C++ core, whose registry makes each model by name inside one SystemC kernel. The dotted line is the other way Python reaches in: a script that plays a CPU, a step at a time.
+
+Inside the kernel, for the host board with a drive:
+
+```mermaid
+flowchart TB
+    subgraph computedie["the compute die"]
+        direction TB
         cpu["CPU"]
         bus["router"]
         ram["memory"]
         rom["boot ROM"]
+        timer["timer"]
         syscon["system controller"]
         wdt["watchdog"]
         caplic["APLIC"]
         imsic["IMSIC"]
-        link["🎭 pass-through link"]
-        iobus["router"]
-        uart["UART"]
-        aplic["APLIC"]
-        flash["boot flash"]
-        timer["timer"]
-        rc["PCIe root complex"]
-        ep["PCIe endpoint"]
-        nvme["🎭 behavioral NVMe"]
         cpu --> bus
         bus --> ram
         bus --> rom
+        bus --> timer
         bus --> syscon
         bus --> wdt
         bus --> caplic
         bus --> imsic
-        bus --> timer
-        bus --> link --> iobus
-        iobus --> uart
-        iobus --> aplic
-        iobus --> flash
         wdt -. "bite" .-> syscon
         syscon -. "reset" .-> cpu
         wdt -. "irq" .-> caplic
         caplic -. "interrupt messages" .-> imsic
-        uart -. "irq" .-> aplic
-        aplic -. "interrupt messages,<br/>back across the link" .-> imsic
-        iobus --> rc --> ep --> nvme
     end
-    desc -- "build()" --> plat
-    plat --> reg
-    reg --> sim
-    script <-. "drives a 🎭 stand-in CPU,<br/>one op at a time" .-> exec
+    link["🎭 pass-through link"]
+    subgraph iodie["the IO die"]
+        direction TB
+        iobus["router"]
+        uart["UART"]
+        aplic["APLIC"]
+        flash["boot flash"]
+        rc["PCIe root complex"]
+        iobus --> uart
+        iobus --> aplic
+        iobus --> flash
+        iobus --> rc
+        uart -. "irq" .-> aplic
+    end
+    subgraph drive["the drive"]
+        direction TB
+        ep["PCIe endpoint"]
+        nvme["🎭 behavioral NVMe"]
+        ep --> nvme
+    end
+    bus --> link --> iobus
+    rc == "PCIe" ==> ep
+    aplic -. "interrupt messages,<br/>back across the link" .-> imsic
 
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     class link,nvme standin
 ```
+
+How to read it: solid arrows are who can reach whom, from the CPU outwards through each router (a bus: it passes an access on to whichever block answers at that address). Dotted arrows are single wires and interrupt messages, which run back towards the CPU.
 
 This is the host board, with the drive that `tests/python/test_nvme_over_pcie.py` plugs into its IO die. The boot ROM is there when the board is described with `boot=from_rom`: the CPU then starts in it, and its program finds the firmware in the boot flash on the other die ([boards.md](boards.md#booting-from-flash)). The system controller is the one driver of the CPU's reset, which it pulses when the watchdog bites or the firmware asks. The dotted lines are how the console interrupts: a wire as far as the APLIC beside it (the interrupt controller that takes wires, in RISC-V's Advanced Interrupt Architecture), and from there a message to the CPU's IMSIC (the controller that takes interrupt messages for a CPU), which is how the drive's interrupts go too. [pcie.md](pcie.md) follows the drive's path end to end, from the root complex to the function and back, and shows the other way to give it a host. The SSD that takes the stand-in drive's place has a picture of its own, below. The CPU runs real firmware. A script can take its place: the 🎭 scripted bus master, a stand-in that plays bus operations from a Python generator instead of executing instructions.
 
@@ -217,13 +240,35 @@ The result is that a failed `expect32`, or an exception raised in your script, c
 
 The host is two dies, and the link between them is not there when the power comes on. Something has to train it, and that something cannot be the compute die, whose CPU is held in reset until the link is up. So the IO die has a manager: a small CPU whose firmware trains the link, then lets the other die go by writing to a register at the far end of it, over the link's sideband, the narrow management channel that works before the link itself does.
 
-```text
- compute die (🎭 a stand-in)          IO die
- 🎭 master ─▶ bus ─┬─▶ d2d.a ═══ d2d.b ─▶ bus ─┬─▶ scratch
-                   └─▶ ram         ▲           └─▶ the link's registers
-                    reset ◀────────┘                 ▲
-                                        🎭 the manager ┘
+```mermaid
+flowchart LR
+    subgraph compute["compute die · 🎭 a stand-in for all of it"]
+        direction TB
+        master["🎭 master<br/>a script, in the CPU's place"]
+        cbus["bus"]
+        ram["ram"]
+        master --> cbus --> ram
+    end
+    subgraph io["IO die"]
+        direction TB
+        manager["🎭 the manager<br/>firmware/iomgr on a small CPU, or a script"]
+        ibus["bus"]
+        regs["the link's registers,<br/>reached over its sideband"]
+        scratch["scratch memory"]
+        manager --> ibus
+        ibus --> regs
+        ibus --> scratch
+    end
+    compute == "d2d: the link between the dies<br/>its mainband carries the bus across, once trained<br/>its reset line holds the compute die until then" ==> io
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class master,manager standin
+    class regs link
+    class ram,scratch memory
 ```
+
+How to read it: two dies and the link between them. The manager, on the IO die, writes the link's registers to train it; only then does the link let the compute die out of reset, and what the compute die's bus sends across comes out on the IO die's bus.
 
 `socpuppet.boards.io_manager` describes it, with 🎭 a script standing in for the whole compute die. The manager's CPU runs `firmware/iomgr`, a Zephyr application, on the board `socpuppet_iomgr`; or 🎭 [a script plays the manager](models/io-manager.md) where a CPU is not wanted. `examples/io_manager_hello.py` runs it that way and prints [the link's](models/d2d-link.md) bring-up, packet by packet, out of the trace.
 
@@ -239,12 +284,23 @@ The real host goes on the other die with `host(manager=...)`: the host board wit
 | Which interrupt line is which number | The same description: each `platform.connect(device.irq, plic.source3)` | The devicetree's `interrupts-extended`, `Platform.interrupt_map()`, and the same command and page |
 | Where a block's registers are, what their bits mean, what they can be told and what they hold at reset | The block's register map, `regs/<block>.rdl` | A C header that the model and its Zephyr driver both include, a Python module for the stand-ins and the boards, and the table on the block's page |
 
-```text
-                                      ┌─▶ regs/dma_engine.h ──┬─▶ the model       (C++)
- regs/dma_engine.rdl ─▶ tools/regs.py ┤                       └─▶ the driver      (Zephyr's C)
-                                      ├─▶ regs/dma_engine.py ───▶ 🎭 the stand-in, the board (Python)
-                                      └─▶ the table in docs/models/dma-engine.md
+```mermaid
+flowchart LR
+    rdl(["regs/dma_engine.rdl<br/>written once, by hand"]) --> tool["tools/regs.py"]
+    tool --> h["regs/dma_engine.h"]
+    tool --> py["regs/dma_engine.py"]
+    tool --> table["the table in<br/>docs/models/dma-engine.md"]
+    h --> model["the model · C++"]
+    h --> driver["the driver · Zephyr's C"]
+    py --> standin["🎭 the stand-in and the board · Python"]
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class rdl memory
+    class standin standin
 ```
+
+How to read it: the green box is the only thing a person writes. Everything to its right is generated from it and checked in, so the model, the driver, the stand-in and the documentation cannot disagree about an offset or a bit.
 
 - 🎓 **A register map is written in SystemRDL**, the language the industry writes them in. `regs/` has a file for each block that is socpuppet's own design: the [command device](models/command-device.md), the [DMA engine](models/dma-engine.md), the [flash controller](models/flash-controller.md), the CPU's side of the [NVMe frontend](models/nvme-frontend.md) and the [die-to-die link](models/d2d-link.md). A borrowed model (the UART, the timer, the PLIC) has its registers from its own project, and what a specification lays out (an NVMe controller's registers, PCIe's configuration space) is the specification's to describe.
 - **What is generated is checked in**, so the simulator builds with nothing but a compiler and the wheel needs no register compiler. Lint holds every generated file to its source: `uv run python tools/lint.py` fails if a header, a module or a table is not what its map gives, and `--fix` writes it again. The tables in address-map.md are held to the boards the same way.

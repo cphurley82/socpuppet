@@ -20,12 +20,16 @@ platform.connect(iommu.irq, aplic.source24)
 
 `host(drive_blocks=..., iommu=True)` puts one there on the host, between the PCIe root complex and the link to the compute die ([address-map.md](../address-map.md)).
 
-```text
- the drive      a write to 0x1000,        IOMMU                                       RAM
- ──────────▶   from requester ID 0  ──▶  device directory: ID 0's context  ──▶   a write to 0x8123_4000
-                                          its page tables: 0x1000 is 0x8123_4000
-                                          not mapped: refused, a fault record, irq
+```mermaid
+flowchart LR
+    drive["the drive"] -- "a write to 0x1000,<br/>from requester ID 0" --> iommu["IOMMU<br/>the device directory: ID 0's context<br/>its page tables: 0x1000 is 0x8123_4000"]
+    iommu -- "a write to 0x8123_4000" --> ram["RAM"]
+    iommu -. "not mapped: refused,<br/>a fault record, irq" .-> fault(["the host's software"])
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class ram memory
 ```
+
+How to read it: the drive names an address the host gave it, and the IOMMU turns it into the real one, by the tables the host wrote for that device. An address with no mapping goes nowhere: the access is refused and the host is told.
 
 | | |
 |---|---|

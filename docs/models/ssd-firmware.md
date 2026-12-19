@@ -46,19 +46,19 @@ board.platform.run()
 
 ### The loop
 
-```text
- start up: identify the NAND chip, ask the frontend what it has,
-           ask to be interrupted
-     │
-     ▼
- wait for the frontend's line ◀───────────────────────────────────┐
-     │                                                             │
-     ├─ the host reset the controller? forget the queues,          │
-     │                                 then acknowledge            │
-     ├─ the host enabled it?           acknowledge, say "ready"    │
-     └─ a command is waiting?          read it, do it,             │
-                                       have its completion posted ─┘
+```mermaid
+flowchart TB
+    start(["start up: identify the NAND chip,<br/>ask the frontend what it has,<br/>ask to be interrupted"]) --> wait["wait for the frontend's line"]
+    wait --> what{"what does the<br/>frontend say?"}
+    what -- "the host reset the controller" --> reset["forget the queues,<br/>then acknowledge"]
+    what -- "the host enabled it" --> enable["acknowledge,<br/>say ready"]
+    what -- "a command is waiting" --> command["read it, do it,<br/>have its completion posted"]
+    reset --> wait
+    enable --> wait
+    command --> wait
 ```
+
+How to read it: the firmware's whole life is the loop: sleep until the frontend raises its line, deal with whichever of the three it is, and sleep again.
 
 The reset comes first, on purpose. If the host has reset the controller and enabled it again before the firmware looked, both are waiting, and the controller the host enabled is the one after the reset. [The frontend's page](nvme-frontend.md) has the handshake.
 
@@ -72,13 +72,23 @@ The reset comes first, on purpose. If the host has reset the controller and enab
 
 🎓 A NAND page is 4 KiB here, which is eight of the drive's 512-byte blocks. The part of firmware that turns blocks into NAND pages is the flash translation layer (FTL), and this one is a table and nothing more:
 
-```text
- the drive, in pages of 8 blocks         the NAND
- page 0   ───────────────────────────▶   page 1
- page 1   (never written: reads as zeros, and is nowhere)
- ...
- page 511 ───────────────────────────▶   page 0
+```mermaid
+flowchart LR
+    subgraph drive["the drive, as the host sees it · pages of 8 blocks"]
+        direction TB
+        d0["page 0"] ~~~ d1["page 1<br/>never written: reads as zeros,<br/>and is nowhere"] ~~~ dd["…"] ~~~ d511["page 511"]
+    end
+    subgraph nand["the NAND"]
+        direction TB
+        n0["page 0"] ~~~ n1["page 1"]
+    end
+    d0 -- "the table says" --> n1
+    d511 -- "the table says" --> n0
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class n0,n1 memory
 ```
+
+How to read it: the left column is the drive the host addresses, and the right the chip. The table is the arrows: where each page that has been written really is. A page never written has no arrow, takes no room on the chip, and reads as zeros.
 
 - **A page written for the first time** takes the next NAND page nobody has. So pages land on the NAND in the order they were first written, whatever their place on the drive. `firmware.page_map` is the table. 🎓 An FTL calls it the logical-to-physical table, L2P for short, and the host's block numbers are logical block addresses, LBAs.
 - **A page that was never written** is in no NAND page, and reads as zeros. 💡 An erased NAND page reads as all ones. The zeros a host expects of a new drive come from the firmware, which knows what was never written.
@@ -89,15 +99,19 @@ The reset comes first, on purpose. If the host has reset the controller and enab
 
 🎓 A table in RAM is gone when the power is, so a real FTL keeps it on the flash too, and finds it there when it starts. This one's place for it is a **reserve**: the NAND's first blocks, which no page of the drive goes in, so that the drive is the NAND less its reserve. The reserve is the fewest whole blocks that hold a header page and a 32-bit entry for each of the NAND's pages: one block of 64 pages of 4 KiB, on a NAND of up to 1008 blocks.
 
-```text
- the NAND, page by page
- ┌────────┬──────────────────────┬──────────────────────────────────────┐
- │ header │ the table            │ the drive's pages, in the order they │
- │        │ (an entry a page of  │ were first written                   │
- │        │  the drive)          │                                      │
- └────────┴──────────────────────┴──────────────────────────────────────┘
-  └─────────── the reserve ──────┘
+```mermaid
+flowchart LR
+    subgraph reserve["the reserve"]
+        direction LR
+        header["header"] ~~~ table["the table:<br/>an entry for each<br/>page of the drive"]
+    end
+    data["the drive's pages,<br/>in the order they were first written"]
+    reserve ~~~ data
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class header,table,data memory
 ```
+
+How to read it: the chip from its first page to its last, left to right. The reserve at the front holds what the firmware must find again after the power has been off; the drive's own pages follow.
 
 The header says whose table follows it:
 

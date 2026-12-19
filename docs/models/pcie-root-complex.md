@@ -17,12 +17,31 @@ platform.connect(rc.to_device, endpoint.from_host)   # the link, down
 platform.connect(endpoint.to_host, rc.from_device)   # the link, up
 ```
 
-```text
- host bus                                   the links
- ecam ─────▶ configuration accesses ─┐
- mmio ─────▶ memory accesses ────────┴───▶ to_device, to_device1, ...
- dma  ◀───── the devices' own accesses ◀── from_device, from_device1, ...
+```mermaid
+flowchart LR
+    subgraph hostbus["the host's bus"]
+        direction TB
+        cpu["the host's CPU"]
+        mem["the host's memory"]
+    end
+    subgraph rc["sp.PcieRootComplex"]
+        direction TB
+        ecam["ecam:<br/>configuration accesses"]
+        mmio["mmio:<br/>memory accesses, to devices' BARs"]
+        dma["dma:<br/>the devices' own accesses"]
+    end
+    dev["the links:<br/>to_device, to_device1, ...<br/>from_device, from_device1, ..."]
+    cpu --> ecam
+    cpu --> mmio
+    ecam == "to_device n" ==> dev
+    mmio == "to_device n" ==> dev
+    dev == "from_device n" ==> dma
+    dma --> mem
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    class ecam,mmio,dma pcie
 ```
+
+How to read it: the root complex is the host's end of every PCIe link. Two windows of the host's address map lead down to the devices, one for configuration and one for their registers, and one path leads back up, for a device reading or writing the host's memory and for its interrupt messages.
 
 The host sees two windows in its address map.
 

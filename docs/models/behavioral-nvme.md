@@ -8,16 +8,22 @@
 
 An NVMe SSD, as the host's driver sees it. 🎓 NVMe (Non-Volatile Memory Express) is the protocol a computer speaks to a modern SSD. It is built around queues that live in the host's own memory:
 
-```text
- host driver                 host memory                    controller
-      │ 1. write a command ─▶ submission queue
-      │ 2. ring the doorbell ─────────────────────────────▶ registers
-      │                       submission queue ── 3. ─────▶ fetch the command (DMA read)
-      │                       data pages ◀─────── 4. ─────▶ blocks
-      │                       completion queue ◀─ 5. ────── post a completion (DMA write)
-      │ ◀──────────────────── 6. interrupt ────────────────
-      │ 7. read the completion, ring the other doorbell ──▶ registers
+```mermaid
+sequenceDiagram
+    participant d as the host's driver
+    participant m as host memory
+    participant c as the controller
+    d->>m: 1 · write a command into the submission queue
+    d->>c: 2 · ring the doorbell: a write to a register
+    c->>m: 3 · fetch the command (a DMA read)
+    c->>m: 4 · move the data between the data pages and its blocks (DMA)
+    c->>m: 5 · post a completion in the completion queue (a DMA write)
+    c-->>d: 6 · interrupt
+    d->>m: 7 · read the completion
+    d->>c: 7 · ring the other doorbell: the completion is taken
 ```
+
+How to read it: time runs down. The queues and the data pages live in the host's memory; the host only ever writes registers, and the controller fetches and posts everything else itself, by DMA (direct memory access: a device reading and writing the host's memory on its own).
 
 - A **doorbell** is a register the host writes to say "I have put something in the queue, up to here".
 - **DMA** (direct memory access) means the device reads and writes the host's memory itself. Nobody copies a command to the device: the device comes and gets it.
