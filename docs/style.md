@@ -8,6 +8,7 @@ This page has the style rules socpuppet's C++, C, Python, Markdown and register 
 |---|---|---|
 | C++ | [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html) | clang-format, cpplint, clang-tidy, the compiler's warnings |
 | C, for Zephyr | [Zephyr's coding style](https://docs.zephyrproject.org/latest/contribute/style/index.html) | clang-format, Zephyr's own build |
+| C, for Linux: the card's driver | [the kernel's coding style](https://docs.kernel.org/process/coding-style.html) | the kernel's `scripts/checkpatch.pl --strict`, the kernel's build with `W=1` |
 | Python | [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) for docstrings, ruff's formatter for layout | ruff, mypy |
 | Markdown | one paragraph per line, read by a stranger | rumdl, and `tools/stranger.py`, which lint runs |
 | SystemRDL, for register maps | one block to a file, in `regs/` | `tools/regs.py`, which lint runs |
@@ -88,6 +89,15 @@ The firmware in `firmware/` and the drivers in socpuppet's Zephyr module (`pytho
 - **Zephyr's build** compiles it, with Zephyr's warnings. `firmware/build.py` builds every image the tests boot.
 - A header's guard is the header's name as Zephyr would spell it, such as `SOCPUPPET_DRIVERS_DMA_ENGINE_H_`, and not its path from `src/`.
 - **A driver's functions are named for its device**: `nvme_frontend_wait`, `dma_engine_copy_to_host`. C has one namespace, so where the device's own name is one Zephyr already uses for a whole subsystem, the name starts with `socpuppet_`, as `socpuppet_pcie_*` does. The header says whose it is either way: `<socpuppet/drivers/nvme_frontend.h>`.
+
+## C, for Linux
+
+🐧 The card's Linux driver, in `drivers/accel/socpuppet/`, is a Linux kernel module, and it follows the kernel's own coding style, for the reason the Zephyr code follows Zephyr's: it is read beside the kernel's drivers, and written by looking at them.
+
+- **The kernel's `scripts/checkpatch.pl --strict`** checks it, from the tree of the kernel it is built for. clang-format only approximates the kernel's style, so a `.clang-format` in the directory turns it off, and a `CPPLINT.cfg` turns cpplint off.
+- **The kernel's build** compiles it with `W=1`, the kernel's extra warnings, and `-Werror`: `tools/build_guest.py` builds it for the guest's kernel.
+- Its user API is a header in the kernel's `uapi` shape, `uapi/drm/socpuppet_accel.h`.
+- Its files carry `GPL-2.0-only OR MIT`, where the rest of the repository is MIT alone: a module the kernel loads must be under a licence compatible with the GPL, and the MIT half keeps it the repository's.
 
 ## Python
 

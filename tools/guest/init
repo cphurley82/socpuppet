@@ -3,8 +3,9 @@
 # accelerator cards' host (tools/build_guest.py). It says what it finds on
 # its PCI bus, a line for each function, and for each card writes a
 # register and reads it back, which crosses to the simulation and back
-# (docs/models/vfio-user-host.md), runs a program of Python's if it was
-# given one, then powers the guest off. Its tools are busybox's, and
+# (docs/models/vfio-user-host.md), loads the card's driver and says what it
+# bound, runs a program of Python's if it was given one, then powers the
+# guest off. Its tools are busybox's, and
 # Alpine's Python.
 
 /bin/busybox mkdir -p /proc /sys /dev /sbin /usr/bin /usr/sbin
@@ -31,6 +32,18 @@ for function in /sys/bus/pci/devices/*; do
 	register "${function##*/}" 0x8 "$wrote"
 	echo "guest: card ${function##*/} wrote $wrote" \
 		"kept $(register "${function##*/}" 0x8)"
+done
+
+# The card's driver, drivers/accel/socpuppet, which tools/build_guest.py
+# built for this kernel: it binds each card, and registers it as a compute
+# accelerator, /dev/accel/accelN. A program that wants a card through VFIO
+# instead takes it from the driver (socpuppet.vfio).
+insmod "/lib/modules/$(uname -r)/extra/socpuppet_accel.ko"
+for function in /sys/bus/pci/devices/*; do
+	[ -e "$function/accel" ] || continue
+	echo "guest: bound ${function##*/} to" \
+		"$(basename "$(readlink "$function/driver")")" \
+		"as $(ls "$function/accel")"
 done
 
 # A program of Python's, if the guest was given one: /program, a folder

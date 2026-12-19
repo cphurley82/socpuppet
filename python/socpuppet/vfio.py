@@ -76,7 +76,8 @@ class VfioFunction:
     """🐧 A PCI function, from user space through VFIO's no-IOMMU mode.
 
     `address` is the function's, as Linux names it (`0000:00:01.0`). It is
-    given to VFIO's driver for PCI, `vfio-pci`, and the program then
+    taken from the driver it has, if it has one, and given to VFIO's
+    driver for PCI, `vfio-pci`, and the program then
     reaches its BAR0's registers and its first MSI-X vector, which is the
     card's response ring's, as an eventfd. It needs root, and Linux booted
     with `vfio.enable_unsafe_noiommu_mode=1`. 💡 The function stays bound
@@ -86,6 +87,9 @@ class VfioFunction:
     def __init__(self, address: str) -> None:
         self._interrupts = 0
         device = _DEVICES / address
+        # Taken from whichever driver has it, as the card's own may.
+        if (device / "driver").exists():
+            (device / "driver" / "unbind").write_text(address)
         (device / "driver_override").write_text("vfio-pci")
         _PROBE.write_text(address)
         group = Path(os.readlink(device / "iommu_group")).name

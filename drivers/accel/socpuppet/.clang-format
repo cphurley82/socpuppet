@@ -1,0 +1,5 @@
+# The card's Linux driver follows the kernel's own coding style, which
+# scripts/checkpatch.pl checks and clang-format only approximates: so
+# clang-format leaves these files alone. See docs/style.md.
+DisableFormat: true
+SortIncludes: Never

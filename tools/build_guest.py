@@ -12,13 +12,16 @@ QEMU boots there, two files in the root:
 
 - `bzImage`, Linux at the version the firmware pins
   (firmware/versions.toml), built from source with x86_64's defconfig and
-  tools/guest/linux.config: VFIO built in, with its no-IOMMU mode, for a
-  program in the guest that drives a card from user space;
+  tools/guest/linux.config: the compute accelerator subsystem, for the
+  card's driver, and VFIO built in, with its no-IOMMU mode, for a program
+  in the guest that drives a card from user space;
 - `initramfs.cpio`, its root filesystem in memory: Alpine's static
   busybox and its Python, with the libraries Python needs (musl and
   libffi), all of the release the firmware pins; tools/guest/register.c,
-  built static; and tools/guest/init, which says what the guest finds, runs
-  a program of Python's if it was given one, and powers it off.
+  built static; the card's driver, drivers/accel/socpuppet, built as a
+  module for the guest's kernel; and tools/guest/init, which says what the
+  guest finds, loads the driver, runs a program of Python's if it was
+  given one, and powers it off.
 
 The program is added at boot, after this archive, by whoever boots the
 guest: tests/python/test_qemu_guest.py adds tools/guest/drive_the_cards.py
@@ -53,6 +56,11 @@ GUEST = REPOSITORY / "tools" / "guest"
 OPTIONS = GUEST / "linux.config"
 INIT = GUEST / "init"
 REGISTER = GUEST / "register.c"
+#: The card's driver, a kernel module, and where in the guest it goes: under
+#: the kernel's release, where a distribution keeps a module built apart
+#: from the kernel.
+DRIVER = REPOSITORY / "drivers" / "accel" / "socpuppet"
+DRIVER_MODULE = "socpuppet_accel.ko"
 #: Where the firmware pins Linux and Alpine, which the guest shares.
 VERSIONS = tomllib.loads(
     (REPOSITORY / "firmware" / "versions.toml").read_text()
@@ -165,12 +173,14 @@ def build(root: Path) -> None:
     print(f"🐧 Building Linux {LINUX['version']} for the guest")
     command(*make(source, built), f"-j{os.cpu_count() or 1}", "bzImage")
     shutil.copy(built / "arch" / "x86" / "boot" / "bzImage", root / "bzImage")
+    module = driver(source, built, built / "socpuppet_accel")
     register = built / "register"
     command("cc", "-static", "-Os", "-o", str(register), str(REGISTER))
     initramfs(
         built,
         alpine["busybox-static"] / "bin" / "busybox.static",
         register,
+        module,
         [tree for name, tree in alpine.items() if name != "busybox-static"],
         root,
     )
@@ -293,22 +303,44 @@ def configure(source: Path, built: Path) -> None:
         )
 
 
+def driver(source: Path, built: Path, out: Path) -> Path:
+    """The card's driver, built as a module for the kernel in `built`.
+
+    🐧 A module built apart from the kernel's tree needs the kernel's list
+    of the symbols it exports, which `make modules` writes, and is built
+    into `out`, leaving the driver's source as it is. Returns the module.
+    """
+    print("🐧 Building the card's driver for the guest's kernel")
+    command(*make(source, built), f"-j{os.cpu_count() or 1}", "modules")
+    out.mkdir(exist_ok=True)
+    command(
+        *make(source, built),
+        *(f"M={DRIVER}", f"MO={out}", "W=1", "KCFLAGS=-Werror"),
+    )
+    return out / DRIVER_MODULE
+
+
 def initramfs(
     built: Path,
     busybox: Path,
     register: Path,
+    module: Path,
     packages: list[Path],
     root: Path,
 ) -> None:
-    """The guest's root, as a cpio: busybox, `register`, the init, Alpine.
+    """The guest's root, as a cpio: busybox, `register`, the driver, Alpine.
 
-    Alpine's is the files of each of its `packages`, each unpacked in its
-    tree.
+    The driver is its `module`, which goes where a distribution keeps a
+    module built apart from the kernel. Alpine's is the files of each of
+    its `packages`, each unpacked in its tree.
     🐧 An initramfs is a small root filesystem the kernel unpacks into
     memory and runs `/init` from, before it has any disk. It is made by
     the kernel's own tool, `usr/gen_init_cpio`, from a list of what goes
     in, and left uncompressed.
     """
+    release = (built / "include/config/kernel.release").read_text().strip()
+    modules = f"/lib/modules/{release}"
+    extra = f"{modules}/extra"
     listed = built / "initramfs.list"
     listed.write_text(
         "\n".join(
@@ -319,6 +351,11 @@ def initramfs(
                 f"file /bin/busybox {busybox} 0755 0 0",
                 "slink /bin/sh busybox 0777 0 0",
                 f"file /bin/register {register} 0755 0 0",
+                *(
+                    f"dir {folder} 0755 0 0"
+                    for folder in ("/lib", "/lib/modules", modules, extra)
+                ),
+                f"file {extra}/{module.name} {module} 0644 0 0",
                 f"file /init {INIT} 0755 0 0",
                 *(line for tree in packages for line in listed_tree(tree)),
             )

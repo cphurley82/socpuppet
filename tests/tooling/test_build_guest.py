@@ -20,6 +20,10 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "tools" / "build_guest.py"
+#: The release the stand-in for the kernel's build says it is.
+RELEASE = "6.0.1"
+#: The card's driver's source, which the tool builds for the guest's kernel.
+DRIVER = REPO / "drivers" / "accel" / "socpuppet"
 
 
 def _tool():
@@ -135,6 +139,14 @@ class Machine:
             (out / "arch/x86/boot/bzImage").write_bytes(b"kernel")
             (out / "usr").mkdir(exist_ok=True)
             (out / "usr/gen_init_cpio").write_text("")
+            (out / "include/config").mkdir(parents=True, exist_ok=True)
+            (out / "include/config/kernel.release").write_text(f"{RELEASE}\n")
+        elif "modules" in argv:
+            (out / "Module.symvers").write_text("")
+        elif mo := next((a for a in argv if a.startswith("MO=")), None):
+            # A module built apart from the kernel needs its symbols.
+            if (out / "Module.symvers").exists():
+                (Path(mo[3:]) / "socpuppet_accel.ko").write_bytes(b"driver")
         elif argv[0] == "cc":
             Path(argv[argv.index("-o") + 1]).write_text("register")
         elif Path(argv[0]).name == "gen_init_cpio":
@@ -263,6 +275,26 @@ def test_its_initramfs_has_the_register_tool_built_static(machine):
     built = compiled[compiled.index("-o") + 1]
     listed = (machine.root / "initramfs.cpio").read_text()
     assert f"/bin/register {built} " in listed
+
+
+def test_its_initramfs_has_the_cards_driver_where_its_kernel_looks(machine):
+    assert machine.run() is None
+
+    (built,) = [argv for argv in machine.ran if f"M={DRIVER}" in argv]
+    module = Path(next(a for a in built if a.startswith("MO="))[3:])
+    listed = (machine.root / "initramfs.cpio").read_text()
+    assert (
+        f"file /lib/modules/{RELEASE}/extra/socpuppet_accel.ko "
+        f"{module / 'socpuppet_accel.ko'} "
+    ) in listed
+
+
+def test_the_cards_driver_is_built_with_warnings_as_errors(machine):
+    assert machine.run() is None
+
+    (built,) = [argv for argv in machine.ran if f"M={DRIVER}" in argv]
+    assert "W=1" in built
+    assert "KCFLAGS=-Werror" in built
 
 
 def test_a_second_run_fetches_nothing(machine):

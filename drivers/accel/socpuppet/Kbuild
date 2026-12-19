@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only OR MIT
+#
+# socpuppet's accelerator card driver, built out of the kernel's tree:
+#   make -C KERNEL_BUILD M=$PWD MO=OUTPUT
+# The card's register maps are socpuppet's, generated for C beside its
+# Zephyr module.
+
+obj-m := socpuppet_accel.o
+ccflags-y := -I$(src)/../../../python/socpuppet/zephyr_module/include

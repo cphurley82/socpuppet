@@ -3,13 +3,15 @@
 The board is socpuppet.boards.guest_accelerator's: four cards, each served
 to the guest by an sp.VfioUserHost. QEMU boots the guest that
 tools/build_guest.py builds, whose init (tools/guest/init) says what it
-finds on its PCI bus and writes a register of each card and reads it back.
-Then it runs the program the test gives it, tools/guest/drive_the_cards.py
-with socpuppet's Python package as it is in the checkout: the program
-drives each card from user space through VFIO (socpuppet.vfio), loads a
-program into it, runs a job, and says whether the card's answer is the
-right one. Then the init powers the guest off. With KVM where /dev/kvm
-opens, and QEMU's own translation where it does not.
+finds on its PCI bus and writes a register of each card and reads it back,
+and loads the card's driver (drivers/accel/socpuppet), which binds each
+card as a compute accelerator. Then it runs the program the test gives it,
+tools/guest/drive_the_cards.py with socpuppet's Python package as it is in
+the checkout: the program takes each card from the driver and drives it
+from user space through VFIO (socpuppet.vfio), loads a program into it,
+runs a job, and says whether the card's answer is the right one. Then the
+init powers the guest off. With KVM where /dev/kvm opens, and QEMU's own
+translation where it does not.
 
 They run only where this machine has all of it: what 🩺 the doctor's
 `vfio-user` area asks for, QEMU 10.1 or later among it, a build of
@@ -60,6 +62,11 @@ JOB = re.compile(
 PROGRAM = REPO / "tools" / "guest" / "drive_the_cards.py"
 PACKAGE = REPO / "python" / "socpuppet"
 QEMU = "qemu-system-x86_64"
+#: The card's driver, a kernel module the guest's init loads: its name, its
+#: source, and the module tools/build_guest.py built from it.
+DRIVER = "socpuppet_accel"
+DRIVER_SOURCE = REPO / "drivers" / "accel" / "socpuppet"
+DRIVER_BUILT = GUEST / "build_linux" / DRIVER / f"{DRIVER}.ko"
 CARDS = 4
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -99,7 +106,24 @@ def what_is_missing() -> str | None:
         )
     if not (GUEST / "bzImage").exists():
         return "there is no guest: uv run tools/build_guest.py"
+    if not built_from_the_drivers_source():
+        return (
+            "the guest's card driver is older than drivers/accel/socpuppet: "
+            "uv run tools/build_guest.py"
+        )
     return None
+
+
+def built_from_the_drivers_source() -> bool:
+    """Whether the guest's card driver was built since its source changed."""
+    if not DRIVER_BUILT.exists():
+        return False
+    built = DRIVER_BUILT.stat().st_mtime
+    return all(
+        source.stat().st_mtime <= built
+        for source in DRIVER_SOURCE.rglob("*")
+        if source.is_file()
+    )
 
 
 pytestmark = pytest.mark.skipif(
@@ -247,6 +271,20 @@ class TestWhenTheGuestBootsWithFourCards:
         assert len(cards) == CARDS, "\n".join(guest_said)
         for words in cards:
             assert words[4] == words[6], " ".join(words)
+
+    def test_the_cards_driver_binds_each_card_as_an_accel_device(
+        self, guest_said
+    ):
+        # guest: bound FUNCTION to DRIVER as DEVICE
+        bound = [
+            line.split()[4::2]
+            for line in guest_said
+            if line.startswith("guest: bound ")
+        ]
+
+        assert sorted(bound) == [
+            [DRIVER, f"accel{number}"] for number in range(CARDS)
+        ], "\n".join(guest_said)
 
     def test_a_program_in_it_runs_a_job_on_each_card_and_gets_the_answer(
         self, guest_said
