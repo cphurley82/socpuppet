@@ -22,7 +22,6 @@ import contextlib
 import tempfile
 
 import pytest
-import torch
 
 from socpuppet import _core
 
@@ -32,6 +31,7 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
+import torch
 import transformers
 from socpuppet_vllm import cards
 from socpuppet_vllm.vfio_user import the_fabric_up

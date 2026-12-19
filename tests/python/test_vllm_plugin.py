@@ -7,7 +7,6 @@ and what a worker is told when the cards are not where it looks.
 """
 
 import pytest
-import torch
 
 pytest.importorskip(
     "vllm",
@@ -16,6 +15,7 @@ pytest.importorskip(
 )
 
 import socpuppet_vllm
+import torch
 import vllm.distributed.parallel_state  # noqa: F401 (registers its collectives)
 from socpuppet_vllm import cards, vfio_user
 from socpuppet_vllm.operations import (
