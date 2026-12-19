@@ -5,9 +5,10 @@ the cards on its PCI bus, with socpuppet's Python package beside it and no
 simulator: the cards are in the simulation, on the far side of each
 card's sp.VfioUserHost. For each card it takes the card's function from
 Linux through VFIO, in its no-IOMMU mode, and a huge page of memory for the
-card's DMA (socpuppet.vfio), loads a program into the card, runs a job,
-and says on the console whether the card's answer is the right one, and
-how many times the card's interrupt came:
+card's DMA (socpuppet.vfio). With the runtime's Card, its steps carried out
+by socpuppet.user_space.UserSpaceHost, it loads a program into the card,
+runs a job, and says on the console whether the card's answer is the right
+one, and how many times the card's interrupt came:
 
     guest: job on 0000:00:01.0: right; interrupts 2
 
@@ -18,12 +19,11 @@ guest needs no numpy to check it.
 import struct
 from pathlib import Path
 
-from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
-from socpuppet.ops import finish
 from socpuppet.tensor_operations import MATMUL
-from socpuppet.vfio import HugePage, VfioCardDriver, VfioFunction
+from socpuppet.user_space import UserSpaceHost
+from socpuppet.vfio import HugePage, VfioFunction
 
 #: Where Linux lists every PCI function it found.
 DEVICES = Path("/sys/bus/pci/devices")
@@ -66,12 +66,11 @@ def job_on(address: str) -> tuple[bytes, int]:
     Returns its answer, and how many times its interrupt came.
     """
     with VfioFunction(address) as function, HugePage() as memory:
-        driver = VfioCardDriver(function, memory)
-        finish(driver.enable())
-        card = Card(driver)
-        handle = finish(card.load(matrices().image()))
-        answer = finish(card.run(handle, X, len(Y)))
-        finish(card.close())
+        host = UserSpaceHost(memory)
+        card = host.open_card(function, memory_size=len(memory.view))
+        handle = host.carry_out(card.load(matrices().image()))
+        answer = host.carry_out(card.run(handle, X, len(Y)))
+        host.carry_out(card.close())
         return answer, function.interrupts()
 
 

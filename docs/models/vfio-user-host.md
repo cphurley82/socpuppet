@@ -46,24 +46,22 @@ pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None
 
 ## A program in the guest drives a card
 
-🧵 `socpuppet.vfio` is the card's driver for a program in a Linux of its own, which is what the guest is to its cards. It needs only the package's pure Python, never the simulator's extension:
+🧵 `socpuppet.vfio` gives a program in a Linux of its own, which is what the guest is to its cards, the card's function and memory its DMA reaches, and `socpuppet.user_space` drives the card with them. Both need only the package's pure Python, never the simulator's extension:
 
 ```python
-from socpuppet.accelerator_host import Card
-from socpuppet.ops import finish
-from socpuppet.vfio import HugePage, VfioCardDriver, VfioFunction
+from socpuppet.user_space import UserSpaceHost
+from socpuppet.vfio import HugePage, VfioFunction
 
 with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
-    driver = VfioCardDriver(function, memory)
-    finish(driver.enable())
-    card = Card(driver)
-    handle = finish(card.load(program.image()))
-    output = finish(card.run(handle, input_bytes, output_length))
+    host = UserSpaceHost(memory)
+    card = host.open_card(function, memory_size=len(memory.view))
+    handle = host.carry_out(card.load(program.image()))
+    output = host.carry_out(card.run(handle, input_bytes, output_length))
 ```
 
 - **The function, through VFIO.** `VfioFunction` gives the card to Linux's `vfio-pci` driver and takes it from VFIO: BAR0's registers by VFIO's region for it, bus mastering on, and MSI-X vector 0, the card's response ring's, as an eventfd. 🎓 The guest has no IOMMU, so VFIO is in its no-IOMMU mode, which Linux offers only when booted with `vfio.enable_unsafe_noiommu_mode=1`: the card's DMA reaches physical memory unchecked. ⚠️ That is as unsafe as it sounds on a real machine; in a guest of one's own it can harm nothing but the guest.
 - **Memory that stays put.** The card is handed physical addresses, so its rings and buffers are in a `HugePage`: 2 MiB from hugetlbfs, in one piece, which Linux never moves, whose physical address `/proc/self/pagemap` tells root. This is how DPDK drives a card with no IOMMU. Linux sets the pages aside when booted with `hugepages=N`.
-- **The ring protocol, borrowed from the scripted host.** `VfioCardDriver` is a `CardDriver` that runs the scripted host's own driver, `PcieCardDriver`, carrying out each of its register accesses on the function and each memory access on the huge page, so the two cannot drift apart. Its steps need no simulated time and yield nothing, and `socpuppet.ops.finish` runs them to their end.
+- **The host's own steps, carried out.** `card` is the runtime's `sp.Card`, on the scripted host's own driver, `PcieCardDriver`, and every step they take is written as a script in the simulation writes it. `UserSpaceHost` carries each out: a register access on the function, a memory access on the huge page, and a wait as a sleep on the wall, so the guest's program and the scripted host cannot drift apart ([accelerator-card.md](accelerator-card.md#-a-host-in-python)).
 
 `tools/guest/drive_the_cards.py` is such a program: for each card it loads a matrix multiply, runs it, checks the answer against one worked out by hand, and says how many times the card's interrupt came. The guest's init runs it if the guest was given it; the test adds it, with the package as it is in the checkout, as a second archive after the guest's own.
 

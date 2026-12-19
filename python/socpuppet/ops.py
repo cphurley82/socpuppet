@@ -98,24 +98,6 @@ def wait_irq() -> Operation:
     return Operation("wait_irq")
 
 
-def finish[Result](steps: Steps[Result]) -> Result:
-    """Run `steps` that need no bus master to their end: what they return.
-
-    🧵 Steps whose every operation is carried out outside the simulation,
-    as a driver from user space does with its device, yield nothing.
-    """
-    try:
-        operation = next(steps)
-    except StopIteration as finished:
-        result: Result = finished.value
-        return result
-    steps.close()
-    raise RuntimeError(
-        f"These steps yielded {operation}, which needs a bus master: run "
-        "them in the simulation, as a script of a bus master's."
-    )
-
-
 def to_native(yielded: object) -> tuple[str | int | bytes, ...]:
     """What the simulator needs to carry out something a script yielded.
 
