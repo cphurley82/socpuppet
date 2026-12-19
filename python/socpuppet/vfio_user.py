@@ -9,14 +9,16 @@ registers, its DMA and its interrupts through the same socket a guest's
 would, with no guest to boot.
 
 A `VfioUserFunction` is a card's function (`CardFunction`), and
-`SharedMemory` memory its DMA reaches (`DmaMemory`), so a program drives
-the card with the runtime's `Card` through
-`socpuppet.user_space.UserSpaceHost`, as a script in the simulation does:
+`SharedMemory` memory its DMA reaches (`DmaMemory`), and they are all a
+program needs to drive the cards with the runtime's `Card` and the fabric
+manager, as a script in the simulation does, the steps carried out by
+`socpuppet.user_space.UserSpaceHost`. `connect_to_the_blade` connects to
+each socket, shares memory with each function, and opens the cards and
+the switch among them (`open_the_blade`):
 
-    with VfioUserFunction(socket) as function, SharedMemory(size) as memory:
-        function.share(memory)
-        host = UserSpaceHost(memory)
-        card = host.open_card(function, memory_size=size)
+    with connect_to_the_blade(sockets, memory_per_card=size) as blade:
+        fabric = sp.FabricManager(blade.switch, blade.cards)
+        blade.host.carry_out(fabric.bring_up(ids))
 
 `VfioUserClient` under them speaks the messages a client sends that a
 function's host answers, one at a time, waiting for each reply: VERSION,
@@ -39,9 +41,11 @@ import os
 import select
 import socket
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from types import TracebackType
 from typing import Self
+
+from socpuppet.user_space import Blade, UserSpaceHost, open_the_blade
 
 #: The commands, as the protocol numbers them.
 VERSION = 1
@@ -369,3 +373,28 @@ class VfioUserFunction:
         if self._eventfd >= 0:
             os.close(self._eventfd)
             self._eventfd = -1
+
+
+@contextlib.contextmanager
+def connect_to_the_blade(
+    sockets: Sequence[str | os.PathLike[str]], *, memory_per_card: int
+) -> Iterator[Blade]:
+    """🧵 Connect to the function at each of `sockets`, and open the blade.
+
+    Memory is shared with every function, `memory_per_card` bytes for each,
+    and the cards and the switch among them are opened by who each says it
+    is (`socpuppet.user_space.open_the_blade`). Everything is let go of at
+    the end of the `with`.
+    """
+    with contextlib.ExitStack() as stack:
+        functions = [
+            stack.enter_context(VfioUserFunction(socket)) for socket in sockets
+        ]
+        memory = stack.enter_context(
+            SharedMemory(len(functions) * memory_per_card)
+        )
+        for function in functions:
+            function.share(memory)
+        yield open_the_blade(
+            UserSpaceHost(memory), functions, memory_per_card=memory_per_card
+        )

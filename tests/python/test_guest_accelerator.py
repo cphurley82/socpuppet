@@ -26,8 +26,7 @@ from socpuppet.boards.guest_accelerator import (
 )
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager
-from socpuppet.user_space import UserSpaceHost
-from socpuppet.vfio_user import SharedMemory, VfioUserClient, VfioUserFunction
+from socpuppet.vfio_user import VfioUserClient, connect_to_the_blade
 from vfio_user_guest import as_the_guest
 
 #: How long, on the wall, a client is waited for: far longer than the
@@ -190,29 +189,26 @@ class TestWhenAClientConnectsToTheScaleUpLinksSockets:
         )
         board.platform.build()
         with tempfile.TemporaryDirectory(prefix="sp-") as directory:
-            *at_cards, at_switch = listen(board, directory)
-
-            def guest() -> list[bool]:
-                with (
-                    SharedMemory(cards * SHARE) as memory,
-                    VfioUserFunction(at_switch) as switch,
-                    VfioUserFunction(at_cards[0]) as one,
-                    VfioUserFunction(at_cards[1]) as other,
-                ):
-                    host = UserSpaceHost(memory)
-                    opened = []
-                    for card in (one, other):
-                        card.share(memory)
-                        opened.append(host.open_card(card, memory_size=SHARE))
-                    fabric = FabricManager(host.open_switch(switch), opened)
-                    host.carry_out(fabric.bring_up([0x0A, 0x2B]))
-                    return host.carry_out(fabric.links())
-
+            sockets = listen(board, directory)
             links = as_the_guest(
-                board.platform, board.far_ends, guest, patience=PATIENCE
+                board.platform,
+                board.far_ends,
+                lambda: links_once_brought_up(sockets),
+                patience=PATIENCE,
             )
 
         assert links == [True] * cards
+
+
+def links_once_brought_up(sockets) -> list[bool]:
+    """Whether each of the switch's ports' links is up, as the fabric
+    manager says once it has brought the fabric of the cards at `sockets`
+    up."""
+    with connect_to_the_blade(sockets, memory_per_card=SHARE) as blade:
+        fabric = FabricManager(blade.switch, blade.cards)
+        ids = [0x0A + number for number in range(len(blade.cards))]
+        blade.host.carry_out(fabric.bring_up(ids))
+        return blade.host.carry_out(fabric.links())
 
 
 def values_of(arguments: list[str], option: str) -> list[str]:

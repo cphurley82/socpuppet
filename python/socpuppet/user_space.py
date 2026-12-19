@@ -42,11 +42,13 @@ Linux of its own, through VFIO (`socpuppet.vfio`).
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
-from typing import Protocol
+from collections.abc import Callable, Sequence
+from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.arena import Arena
+from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
+from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import PcieSwitchDriver
 from socpuppet.ops import Operation, Steps
 from socpuppet.time import s
@@ -76,6 +78,13 @@ class CardFunction(PciFunction, Protocol):
     def wait_for_interrupt(self) -> None:
         """Wait for the card's interrupt: its response ring's vector."""
         ...
+
+
+class IdentifiedFunction(CardFunction, Protocol):
+    """A function that has said who it is, as its configuration space does."""
+
+    #: Its vendor ID, device ID and class code.
+    identity: tuple[int, int, int]
 
 
 class DmaMemory(Protocol):
@@ -203,3 +212,52 @@ class UserSpaceHost:
 def _offset_of(address: int) -> int:
     """Where `address` is in its function's registers."""
     return (address - _REGISTERS) % _WINDOW
+
+
+class Blade(NamedTuple):
+    """🧵 The blade's cards and switch, opened, and the host driving them."""
+
+    #: What carries out the cards' and the switch's drivers' steps.
+    host: UserSpaceHost
+    #: The cards, in the order their functions were given.
+    cards: list[Card]
+    #: The switch's driver, which the fabric manager reaches it by.
+    switch: PcieSwitchDriver
+
+
+def open_the_blade(
+    host: UserSpaceHost,
+    functions: Sequence[IdentifiedFunction],
+    *,
+    memory_per_card: int,
+) -> Blade:
+    """Open the cards and the switch among `functions`, by who each is.
+
+    Each of the puppet's accelerator cards is opened and enabled, its
+    driver given `memory_per_card` bytes of `host`'s memory, and the
+    scale-up switch is opened for the fabric manager: as the scripted
+    host's `bring_up_the_cards` and `bring_up_the_switch` do
+    (`socpuppet.boards.accelerator`). ⚠️ Raises ValueError unless there is
+    a card and exactly one switch.
+    """
+    cards = [each for each in functions if _is(each, DEVICE_ID)]
+    switches = [each for each in functions if _is(each, SWITCH_DEVICE_ID)]
+    if not cards or len(switches) != 1:
+        raise ValueError(
+            f"A blade has cards and 1 switch, and these functions have "
+            f"{len(cards) or 'no'} card{'' if len(cards) == 1 else 's'} and "
+            f"{len(switches)} switch{'' if len(switches) == 1 else 'es'}. "
+            "Serve the cards with their switch: "
+            "guest_accelerator(cards=..., scale_up=True)."
+        )
+    return Blade(
+        host,
+        [host.open_card(card, memory_size=memory_per_card) for card in cards],
+        host.open_switch(switches[0]),
+    )
+
+
+def _is(function: IdentifiedFunction, device_id: int) -> bool:
+    """Whether `function` says it is the puppet's device `device_id`."""
+    vendor, device, _ = function.identity
+    return (vendor, device) == (VENDOR_ID, device_id)

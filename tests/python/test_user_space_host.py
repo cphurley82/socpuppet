@@ -13,6 +13,12 @@ import pytest
 
 import socpuppet as sp
 from socpuppet.accelerator_messages import Request, Response
+from socpuppet.boards.accelerator_card import (
+    ACCELERATOR_CLASS,
+    DEVICE_ID,
+    VENDOR_ID,
+)
+from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
 from socpuppet.ops import Operation
 from socpuppet.regs import (
     accelerator_request,
@@ -20,13 +26,16 @@ from socpuppet.regs import (
     accelerator_rings,
     scale_up_switch,
 )
-from socpuppet.user_space import UserSpaceHost
+from socpuppet.user_space import UserSpaceHost, open_the_blade
 
 #: Where the fakes' memory is, as the card would reach it.
 PHYSICAL = 0x1234_0000
 #: How much of it there is, and how much of it each card is given.
 MEMORY_SIZE = 0x4_0000
 SHARE = 0x1_0000
+#: Who a card's function says it is, and the switch's.
+A_CARD = (VENDOR_ID, DEVICE_ID, ACCELERATOR_CLASS)
+THE_SWITCH = (VENDOR_ID, SWITCH_DEVICE_ID, SWITCH_CLASS)
 
 
 class FakeFunction:
@@ -35,7 +44,8 @@ class FakeFunction:
     As a card, it says it is ready as soon as it is asked.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, identity: tuple[int, int, int] = (0, 0, 0)) -> None:
+        self.identity = identity
         self.registers: dict[int, int] = {}
         self.on_interrupt = lambda: None
 
@@ -169,6 +179,37 @@ class TestWhenTheHostOpensTheSwitch:
 
         assert ports == 4
         assert function.registers[scale_up_switch.ROUTE_ID] == 0x2B
+
+
+class TestWhenTheBladesFunctionsAreOpened:
+    def test_each_card_is_enabled_and_the_switch_is_the_fabric_managers(
+        self, host
+    ):
+        cards = [FakeFunction(A_CARD), FakeFunction(A_CARD)]
+        switch = FakeFunction(THE_SWITCH)
+        switch.registers[scale_up_switch.PORTS] = 2
+
+        blade = open_the_blade(
+            host, [cards[0], switch, cards[1]], memory_per_card=SHARE
+        )
+
+        assert len(blade.cards) == 2
+        assert all(
+            card.registers[accelerator_rings.CONTROL]
+            & accelerator_rings.CONTROL_ENABLE
+            for card in cards
+        )
+        assert host.carry_out(blade.switch.read(scale_up_switch.PORTS)) == 2
+
+    def test_with_no_switch_among_them_they_are_refused_saying_why(self, host):
+        with pytest.raises(ValueError, match="1 switch"):
+            open_the_blade(host, [FakeFunction(A_CARD)], memory_per_card=SHARE)
+
+    def test_with_no_card_among_them_they_are_refused_saying_why(self, host):
+        with pytest.raises(ValueError, match="no card"):
+            open_the_blade(
+                host, [FakeFunction(THE_SWITCH)], memory_per_card=SHARE
+            )
 
 
 class TestWhenAScriptWritesMemory:
