@@ -569,6 +569,9 @@ def _cat(
     dim %= len(shape)
     rows = math.prod(shape[:dim])
     inner = math.prod(shape[dim + 1 :])
+    # PyTorch leaves out an empty tensor of one dimension, whatever the
+    # others' shapes: a cache with nothing in it yet, say.
+    tensors = [each for each in tensors if _shape_of(each) != (0,)]
     joined = tensors[0]
     joined_size = _shape_of(joined)[dim]
     for each in tensors[1:]:

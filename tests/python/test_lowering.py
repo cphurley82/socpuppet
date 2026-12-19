@@ -69,6 +69,16 @@ class TestNumbersMovedAbout:
         assert on_a_card(Function(spread), x) == as_list(spread(x))
 
 
+class TestJoining:
+    def test_leaves_out_an_empty_tensor_as_pytorch_does(self):
+        def joined(x):
+            return torch.cat([torch.tensor([]), x], dim=-2)
+
+        x = torch.randn(1, 3, 4, generator=generator())
+
+        assert on_a_card(Function(joined), x) == as_list(joined(x))
+
+
 class TestArithmetic:
     def test_rms_norm_answers_as_pytorch_does(self):
         from transformers.models.llama.modeling_llama import LlamaRMSNorm
