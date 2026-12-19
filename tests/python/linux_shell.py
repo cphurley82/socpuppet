@@ -120,6 +120,7 @@ def a_host_with_the_initramfs(
     drive=None,
     manager=None,
     ram=RAM_SIZE,
+    share=None,
 ):
     """A host built with the kernel and the initramfs, its root on the
     virtio disk.
@@ -131,13 +132,15 @@ def a_host_with_the_initramfs(
     beneath a root port of its own, `cards` how many 🎭 accelerator cards
     it has beneath ports of their own, `iommu` whether they are behind an
     IOMMU, and `drive` and `manager` are what `host()` adds the drive and
-    the IO manager with. `ram` is how many bytes of RAM the host has.
+    the IO manager with. `ram` is how many bytes of RAM the host has, and
+    `share` a directory of this machine for Linux to mount (`mount -t
+    9p`), if any.
     """
     rootfs = firmware(ROOTFS_EXT4).read_bytes()
     board, layout = a_host_with_opensbi(
         firmware,
         LINUX_BIN,
-        virtio=Virtio(blocks=len(rootfs) // SECTOR),
+        virtio=Virtio(blocks=len(rootfs) // SECTOR, share=share),
         bootargs=linux.BOOTARGS,
         initrd=firmware(INITRAMFS_CPIO).read_bytes(),
         drive_blocks=drive_blocks,

@@ -7,7 +7,8 @@ opens the card through its driver (socpuppet.accel) and, with the
 runtime's Card, its steps carried out by socpuppet.user_space's
 UserSpaceHost as they are through VFIO, loads a program into the card,
 runs a job, and says on the console whether the card's answer is the
-right one, and how many times the card's interrupt came:
+right one, and how many times the card's interrupt came. Given devices'
+names (`accel0`), it drives those alone:
 
     guest: job on accel0 by its driver: right; interrupts 2
 
@@ -16,6 +17,7 @@ out by hand.
 """
 
 import struct
+import sys
 from pathlib import Path
 
 from drive_the_cards import X, Y, matrices
@@ -30,7 +32,12 @@ CLASS = Path("/sys/class/accel")
 
 
 def devices() -> list[str]:
-    """Each card's device, by its number: accel0 first."""
+    """The devices named on the command line, or else every card's.
+
+    Every card's are in the order of their numbers: accel0 first.
+    """
+    if sys.argv[1:]:
+        return sys.argv[1:]
     return sorted(
         (device.name for device in DEVICES.glob("accel*")),
         key=lambda name: int(name.removeprefix("accel")),
