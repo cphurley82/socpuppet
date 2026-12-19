@@ -65,7 +65,7 @@ _REGISTERS = 1 << 63
 _WINDOW = 1 << 32
 #: How long, in seconds, a wait for an interrupt with no timeout of its own
 #: lasts before it gives up: far longer than a card takes to answer.
-PATIENCE = 60.0
+_PATIENCE = 60.0
 
 
 class PciFunction(Protocol):
@@ -91,7 +91,10 @@ class CardFunction(PciFunction, Protocol):
         ...
 
     def wait_for_interrupt(self) -> None:
-        """Wait for the card's interrupt, its response ring's, and take it."""
+        """Take the card's interrupt, its response ring's.
+
+        The host calls it once `fileno` is readable, so it need not wait.
+        """
         ...
 
 
@@ -180,12 +183,12 @@ class UserSpaceHost:
         For steps that reach them behind its driver's back, as a scenario's
         faults do (`socpuppet.boards.blade.Faults`).
         """
-        return _REGISTERS + self._functions.index(function) * _WINDOW
+        return _window(self._functions.index(function))
 
     def _place(self, function: PciFunction) -> int:
         """Give `function`'s registers a window: where it starts."""
         self._functions.append(function)
-        return _REGISTERS + (len(self._functions) - 1) * _WINDOW
+        return _window(len(self._functions) - 1)
 
     def _do(self, operation: Operation) -> object:
         """Do what one operation says, and return what comes back."""
@@ -225,15 +228,15 @@ class UserSpaceHost:
         """Wait for any card's interrupt, and take each that has come.
 
         No longer than `seconds`, then carry on. With None, raise
-        TimeoutError once `PATIENCE` is up.
+        TimeoutError once `_PATIENCE` is up.
         """
         ready, _, _ = select.select(
-            self._cards, [], [], PATIENCE if seconds is None else seconds
+            self._cards, [], [], _PATIENCE if seconds is None else seconds
         )
         if not ready and seconds is None:
             raise TimeoutError(
                 f"No interrupt came from any of the {len(self._cards)} cards "
-                f"opened in {PATIENCE} s. Is each card's firmware running, "
+                f"opened in {_PATIENCE} s. Is each card's firmware running, "
                 "and was it sent something to answer?"
             )
         for function in ready:
@@ -256,6 +259,11 @@ class UserSpaceHost:
                 f"{self._memory.address:#x}: nothing else is there."
             )
         return start
+
+
+def _window(index: int) -> int:
+    """Where the registers of the function opened `index`th start."""
+    return _REGISTERS + index * _WINDOW
 
 
 def _offset_of(address: int) -> int:

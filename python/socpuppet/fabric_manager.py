@@ -217,6 +217,19 @@ class SwitchDriver(Protocol):
         ...
 
 
+def hold_port_down(switch: SwitchDriver, port: int) -> Steps[None]:
+    """Have the switch hold `port`'s link down, through its register."""
+    yield from switch.write(
+        scale_up_switch.PORT_CONTROL + port * WORD.size,
+        scale_up_switch.PORT_CONTROL_DOWN,
+    )
+
+
+def let_port_up(switch: SwitchDriver, port: int) -> Steps[None]:
+    """Have the switch let `port`'s link up, through its register."""
+    yield from switch.write(scale_up_switch.PORT_CONTROL + port * WORD.size, 0)
+
+
 class PcieSwitchDriver:
     """🎭 The scripted host's driver for the switch's management function.
 
@@ -467,25 +480,12 @@ class FabricManager:
         `mend` leaves it down, and its card out, until `let_up`.
         """
         self._held.add(port)
-        yield from self._hold(port)
+        yield from hold_port_down(self._switch, port)
 
     def let_up(self, port: int) -> Steps[None]:
         """Let one of the switch's ports up again: its link trains again."""
         self._held.discard(port)
-        yield from self._let(port)
-
-    def _hold(self, port: int) -> Steps[None]:
-        """Have the switch hold a port's link down."""
-        yield from self._switch.write(
-            scale_up_switch.PORT_CONTROL + port * WORD.size,
-            scale_up_switch.PORT_CONTROL_DOWN,
-        )
-
-    def _let(self, port: int) -> Steps[None]:
-        """Have the switch let a port's link up."""
-        yield from self._switch.write(
-            scale_up_switch.PORT_CONTROL + port * WORD.size, 0
-        )
+        yield from let_port_up(self._switch, port)
 
     def ready(self) -> Steps[bool]:
         """Whether the fabric is ready: the switch's mark that it is."""
@@ -603,8 +603,8 @@ class FabricManager:
         Whoever else held it down, it is let up: the manager does not hold
         it.
         """
-        yield from self._hold(port)
-        yield from self._let(port)
+        yield from hold_port_down(self._switch, port)
+        yield from let_port_up(self._switch, port)
 
     def _mark_ready(self, ready: bool) -> Steps[None]:
         yield from self._switch.write(

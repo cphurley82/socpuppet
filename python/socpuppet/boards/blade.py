@@ -50,7 +50,6 @@ from typing import Literal
 
 from socpuppet import transformer
 from socpuppet.accelerator_host import Card, Handle
-from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import (
     bring_up_the_cards,
@@ -86,11 +85,13 @@ from socpuppet.errors import (
 from socpuppet.fabric_manager import (
     FabricManager,
     SwitchDriver,
+    hold_port_down,
+    let_port_up,
 )
 from socpuppet.ops import Steps, write, write32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
-from socpuppet.regs import accelerator_rings, scale_up_switch
+from socpuppet.regs import accelerator_rings
 
 #: How many cards the blade has.
 CARDS = 4
@@ -252,10 +253,7 @@ def _answer(*, split: Split, held_down: int | None) -> Steps[None]:
     except FabricNotReady as refusal:
         yield from _say(f"refused {refusal}")
     if held_down is not None:
-        yield from switch.write(
-            scale_up_switch.PORT_CONTROL + held_down * 4,
-            scale_up_switch.PORT_CONTROL_DOWN,
-        )
+        yield from hold_port_down(switch, held_down)
     try:
         yield from fabric.bring_up(IDS)
     except TimeoutError as refusal:
@@ -314,16 +312,11 @@ class Faults:
 
     def hold_down(self, port: int) -> Steps[None]:
         """Have the switch hold `port`'s link down."""
-        yield from self._switch.write(
-            scale_up_switch.PORT_CONTROL + port * WORD.size,
-            scale_up_switch.PORT_CONTROL_DOWN,
-        )
+        yield from hold_port_down(self._switch, port)
 
     def let_up(self, port: int) -> Steps[None]:
         """Have the switch let `port`'s link up again."""
-        yield from self._switch.write(
-            scale_up_switch.PORT_CONTROL + port * WORD.size, 0
-        )
+        yield from let_port_up(self._switch, port)
 
 
 def play(
