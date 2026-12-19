@@ -23,10 +23,14 @@ steps against them:
 - **Memory.** `memory` is memory the functions' DMA reaches, at the
   address they reach it by: each card's driver is given a share of it for
   its rings and buffers, and a read or a write there is the memory's.
-- **Waits.** A wait for simulated time is a sleep as long on the wall, and
-  a wait for a card's interrupt is a wait for its function's. ⚠️ So a
-  timeout counted in waits, as the drivers' and the fabric manager's are,
-  lasts longer than it says: each look between waits crosses to the card.
+- **Waits.** A wait for simulated time is a sleep as long on the wall. A
+  wait for an interrupt is a wait for any card's, as the scripted host's
+  is for any device's: each card's function says it has interrupted on an
+  eventfd, and the host waits on all of them at once. So a runtime waiting
+  for one card sees another's, and looks at that card too: a collective
+  does not wait on one card while another has failed. ⚠️ A timeout counted
+  in waits, as the drivers' and the fabric manager's are, lasts longer
+  than it says: each look between waits crosses to the card.
 
 💡 Why a host that carries out steps, rather than a driver of its own for
 each kind of host: the steps are the host's software, written once, and
@@ -41,6 +45,7 @@ Linux of its own, through VFIO (`socpuppet.vfio`).
 
 from __future__ import annotations
 
+import select
 import time
 from collections.abc import Callable, Sequence
 from typing import NamedTuple, Protocol
@@ -50,7 +55,7 @@ from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import PcieSwitchDriver
-from socpuppet.ops import Operation, Steps
+from socpuppet.ops import Operation, Steps, wait_irq
 from socpuppet.time import s
 
 #: Where the first function's registers are in the host's address space,
@@ -58,6 +63,9 @@ from socpuppet.time import s
 #: than any function's BAR0.
 _REGISTERS = 1 << 63
 _WINDOW = 1 << 32
+#: How long, in seconds, a wait for an interrupt with no timeout of its own
+#: lasts before it gives up: far longer than a card takes to answer.
+PATIENCE = 60.0
 
 
 class PciFunction(Protocol):
@@ -75,8 +83,15 @@ class PciFunction(Protocol):
 class CardFunction(PciFunction, Protocol):
     """The card's PCI function: its registers, and its interrupt."""
 
+    def fileno(self) -> int:
+        """The eventfd the card's interrupt triggers.
+
+        It is readable once an interrupt has come, until it is taken.
+        """
+        ...
+
     def wait_for_interrupt(self) -> None:
-        """Wait for the card's interrupt: its response ring's vector."""
+        """Wait for the card's interrupt, its response ring's, and take it."""
         ...
 
 
@@ -114,6 +129,7 @@ class UserSpaceHost:
         self._shares = Arena(memory.address, len(memory.view))
         self._sleep = sleep
         self._functions: list[PciFunction] = []
+        self._cards: list[CardFunction] = []
 
     def open_card(self, function: CardFunction, *, memory_size: int) -> Card:
         """Enable the card at `function`, and return its `Card`.
@@ -130,10 +146,10 @@ class UserSpaceHost:
             )
 
         def interrupt(*, timeout: int | None = None) -> Steps[int]:
-            yield from ()
-            function.wait_for_interrupt()
+            yield wait_irq(timeout=timeout)
             return 0
 
+        self._cards.append(function)
         driver = PcieCardDriver(
             registers=self._place(function),
             memory=share,
@@ -169,6 +185,12 @@ class UserSpaceHost:
             case "wait", (int() as duration,):
                 self._sleep(duration / s(1))
                 return None
+            case "wait_irq", ():
+                self._take_an_interrupt(None)
+                return None
+            case "wait_irq", (int() as timeout,):
+                self._take_an_interrupt(timeout / s(1))
+                return None
             case "read32", (int() as address,) if address >= _REGISTERS:
                 return self._function_at(address).read32(_offset_of(address))
             case "write32", (int() as address, int() as value) if (
@@ -187,8 +209,27 @@ class UserSpaceHost:
             f"A script asked the host for {operation.kind}"
             f"{operation.operands}, and a host in user space carries out "
             "reads and writes of 32 bits in a function's registers, reads "
-            "and writes of the memory, and waits: no more."
+            "and writes of the memory, and waits, for a while or for an "
+            "interrupt: no more."
         )
+
+    def _take_an_interrupt(self, seconds: float | None) -> None:
+        """Wait for any card's interrupt, and take each that has come.
+
+        No longer than `seconds`, then carry on. With None, raise
+        TimeoutError once `PATIENCE` is up.
+        """
+        ready, _, _ = select.select(
+            self._cards, [], [], PATIENCE if seconds is None else seconds
+        )
+        if not ready and seconds is None:
+            raise TimeoutError(
+                f"No interrupt came from any of the {len(self._cards)} cards "
+                f"opened in {PATIENCE} s. Is each card's firmware running, "
+                "and was it sent something to answer?"
+            )
+        for function in ready:
+            function.wait_for_interrupt()
 
     def _function_at(self, address: int) -> PciFunction:
         """The function whose registers' window `address` is in."""

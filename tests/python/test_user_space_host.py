@@ -9,6 +9,8 @@ DMA reaches, and a wait a sleep. Here its functions are 🎭 fakes.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 import socpuppet as sp
@@ -36,18 +38,31 @@ SHARE = 0x1_0000
 #: Who a card's function says it is, and the switch's.
 A_CARD = (VENDOR_ID, DEVICE_ID, ACCELERATOR_CLASS)
 THE_SWITCH = (VENDOR_ID, SWITCH_DEVICE_ID, SWITCH_CLASS)
+#: An eventfd that is never read, so it is always readable: the interrupt
+#: of a fake that always has one waiting.
+ALWAYS_INTERRUPTING = os.eventfd(1)
 
 
 class FakeFunction:
-    """🎭 A function's registers, as a dict, and its interrupt, a callback.
+    """🎭 A function's registers, as a dict, and its interrupt, an eventfd.
 
-    As a card, it says it is ready as soon as it is asked.
+    As a card, it says it is ready as soon as it is asked. Its interrupt
+    has always come, unless it is given an eventfd of its own, `interrupt`,
+    which it takes the interrupt from. `on_interrupt` is called as each is
+    taken, and `taken` counts them.
     """
 
-    def __init__(self, identity: tuple[int, int, int] = (0, 0, 0)) -> None:
+    def __init__(
+        self,
+        identity: tuple[int, int, int] = (0, 0, 0),
+        *,
+        interrupt: int = ALWAYS_INTERRUPTING,
+    ) -> None:
         self.identity = identity
         self.registers: dict[int, int] = {}
         self.on_interrupt = lambda: None
+        self.taken = 0
+        self._interrupt = interrupt
 
     def read32(self, offset: int) -> int:
         if offset == accelerator_rings.STATUS:
@@ -57,7 +72,13 @@ class FakeFunction:
     def write32(self, offset: int, value: int) -> None:
         self.registers[offset] = value
 
+    def fileno(self) -> int:
+        return self._interrupt
+
     def wait_for_interrupt(self) -> None:
+        if self._interrupt != ALWAYS_INTERRUPTING:
+            os.eventfd_read(self._interrupt)
+        self.taken += 1
         self.on_interrupt()
 
     def register64(self, low: int, high: int) -> int:
@@ -112,6 +133,20 @@ def host(memory, wall):
 @pytest.fixture
 def function():
     return FakeFunction()
+
+
+@pytest.fixture
+def eventfds():
+    """Makes eventfds, each closed once the test is over."""
+    made = []
+
+    def make() -> int:
+        made.append(os.eventfd(0, os.EFD_NONBLOCK))
+        return made[-1]
+
+    yield make
+    for each in made:
+        os.close(each)
 
 
 class TestWhenTheHostOpensACard:
@@ -233,10 +268,35 @@ class TestWhenAScriptWaits:
         assert wall.slept == [0.25]
 
 
+class TestWhenAScriptWaitsForAnInterrupt:
+    def test_it_takes_the_interrupt_of_whichever_card_sent_one(
+        self, host, eventfds
+    ):
+        quiet = FakeFunction(interrupt=eventfds())
+        loud = FakeFunction(interrupt=eventfds())
+        host.open_card(quiet, memory_size=SHARE)
+        host.open_card(loud, memory_size=SHARE)
+        os.eventfd_write(loud.fileno(), 1)
+
+        host.carry_out(steps_of(sp.wait_irq()))
+
+        assert (quiet.taken, loud.taken) == (0, 1)
+
+    def test_given_a_while_and_no_interrupt_it_carries_on_once_it_is_over(
+        self, host, eventfds
+    ):
+        quiet = FakeFunction(interrupt=eventfds())
+        host.open_card(quiet, memory_size=SHARE)
+
+        host.carry_out(steps_of(sp.wait_irq(timeout=sp.ms(1))))
+
+        assert quiet.taken == 0
+
+
 class TestWhenAScriptAsksForSomethingTheHostDoesNotDo:
     def test_it_is_refused_saying_what(self, host):
-        with pytest.raises(ValueError, match="wait_irq"):
-            host.carry_out(steps_of(sp.wait_irq()))
+        with pytest.raises(ValueError, match="expect32"):
+            host.carry_out(steps_of(sp.expect32(0x10, 0)))
 
 
 class TestWhenAScriptReachesAnAddressWithNothingThere:

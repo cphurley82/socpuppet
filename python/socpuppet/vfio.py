@@ -120,6 +120,10 @@ class VfioFunction:
             self._device, value.to_bytes(4, "little"), self._bar0 + offset
         )
 
+    def fileno(self) -> int:
+        """The eventfd the function's interrupt triggers: for select()."""
+        return self._eventfd
+
     def wait_for_interrupt(self) -> None:
         """Wait for the function's first MSI-X vector."""
         ready, _, _ = select.select([self._eventfd], [], [], _PATIENCE)

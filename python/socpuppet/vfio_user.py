@@ -351,6 +351,10 @@ class VfioUserFunction:
         """Write the register at `offset` in BAR0."""
         self._client.write(BAR0, offset, value.to_bytes(4, "little"))
 
+    def fileno(self) -> int:
+        """The eventfd the function's interrupt triggers: for select()."""
+        return self._eventfd
+
     def wait_for_interrupt(self) -> None:
         """Wait for the function's first MSI-X vector."""
         ready, _, _ = select.select([self._eventfd], [], [], PATIENCE)
