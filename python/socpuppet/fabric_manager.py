@@ -231,10 +231,14 @@ class FabricManager:
         self._ids: tuple[int, ...] = ()
         self._serials: tuple[int, ...] = ()
         #: Which of the switch's ports each card in the fabric is on, by
-        #: the card's place in `cards`.
+        #: the card's place in `cards`, and which it was last on.
         self._ports: dict[int, int] = {}
+        self._last_port: dict[int, int] = {}
         #: The ports the manager holds down itself, on purpose.
         self._held: set[int] = set()
+        #: The cards taken out of the fabric that it is not ready without:
+        #: once each is back, it is marked ready again.
+        self._missing: set[int] = set()
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
@@ -289,14 +293,17 @@ class FabricManager:
         down, its port is reset, which trains the link again, unless the
         manager holds that port down itself. Once its link is up, it is
         given its ID again if it lost it, and routed to again. A card left
-        out of the fabric whose link has come up is brought in. The fabric
-        is ready again once every card taken out is back, but those the
-        manager holds out, within `timeout` of simulated time.
+        out of the fabric whose link has come up is brought in. A card not
+        back within `timeout` of simulated time is `LinkStayedDown`, and
+        stays missing: the fabric is ready again once every card taken out
+        is back, but those the manager holds out, whether in this `mend` or
+        a later one.
 
         Returns what the manager saw and did, an event each: nothing, if
         every link is as it was.
         """
         events: list[FabricEvent] = []
+        was_missing = bool(self._missing)
         changed = yield from self._look()
         out = {}
         for number, port in sorted(self._ports.items()):
@@ -318,13 +325,11 @@ class FabricManager:
             elif not changed[port][0]:
                 yield from self._reset(port)
                 reset.append(port)
-        expected = {
-            number: port
-            for number, port in out.items()
-            if port not in self._held
+        self._missing |= {
+            number for number, port in out.items() if port not in self._held
         }
         port_of = yield from self._wait_for_links(
-            [self._serials[number] for number in expected],
+            [self._serials[number] for number in sorted(self._missing)],
             timeout,
             degraded=True,
         )
@@ -339,12 +344,12 @@ class FabricManager:
             if number not in out:
                 events.append(LinkCameUp(number, port))
             events.extend((yield from self._bring_in(number, port)))
+            self._missing.discard(number)
         events.extend(
-            LinkStayedDown(number, port)
-            for number, port in expected.items()
-            if number not in self._ports
+            LinkStayedDown(number, self._last_port[number])
+            for number in sorted(self._missing)
         )
-        if out and all(number in self._ports for number in expected):
+        if (out or was_missing) and not self._missing:
             yield from self._mark_ready(True)
             events.append(FabricMarked(ready=True))
         return events
@@ -471,7 +476,7 @@ class FabricManager:
             done.append(IdGiven(number, id_))
         yield from self._route(id_, port)
         done.append(Routed(id_, port))
-        self._ports[number] = port
+        self._ports[number] = self._last_port[number] = port
         return done
 
     def _route(self, id_: int, port: int | None) -> Steps[None]:
