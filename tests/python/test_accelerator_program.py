@@ -51,6 +51,15 @@ class TestAProgramThatUsesTheScaleUpLink:
         assert not uses_the_link(b"spam")
 
 
+class TestAProgramsOutput:
+    def test_is_as_long_as_the_tensor_it_was_said_to_be(self):
+        program = Program()
+        program.input(16)
+        program.output(program.scratch(24))
+
+        assert program.output_length == 24
+
+
 def reading_from(tensor):
     """A program of one step that reads `tensor`, or its input if None."""
     program = Program()

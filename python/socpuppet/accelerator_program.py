@@ -310,6 +310,16 @@ class Program:
         self._output = tensor
 
     @property
+    def output_length(self) -> int:
+        """How many bytes its output is: what a host asks a run for."""
+        if self._output is None:
+            raise ValueError(
+                "This program has no output yet: say which tensor it is "
+                "with `program.output(tensor)`."
+            )
+        return self._output.length
+
+    @property
     def memory(self) -> int:
         """How many bytes of the card's memory the program takes."""
         return self._layout().memory
