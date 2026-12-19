@@ -31,7 +31,7 @@ IMAGE = "accelerator_socpuppet_accelerator.elf"
 CARDS = 4
 
 
-@pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
+@pytest.fixture(params=["the stand-in", "Zephyr"])
 def four_cards_run(request, firmware):
     """Runs `steps(cards)` as the host, with each of four cards open, in
     the order the host found them. Returns what the steps return.
@@ -39,7 +39,7 @@ def four_cards_run(request, firmware):
     Every test that asks for this runs twice: with 🎭 the stand-in for the
     cards' firmware, and with the Zephyr application on each card.
     """
-    image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
+    image = firmware(IMAGE) if request.param == "Zephyr" else None
 
     def run(steps):
         returned = []

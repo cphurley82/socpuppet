@@ -59,7 +59,7 @@ RESET_CARD = 2
 NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
 
 
-@pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
+@pytest.fixture(params=["the stand-in", "Zephyr"])
 def four_cards_steps(request, firmware):
     """Runs `steps(cards, fabric)` as the host, on a fabric its fabric
     manager has brought up with IDS. Returns what the steps return.
@@ -68,7 +68,7 @@ def four_cards_steps(request, firmware):
     the firmware from flash each time a card starts: a test that resets a
     card needs it (see test_accelerator_contract.py).
     """
-    image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
+    image = firmware(IMAGE) if request.param == "Zephyr" else None
 
     def run(steps, *, from_rom=False):
         returned = []

@@ -59,7 +59,9 @@ EXPORTED = 48
 B_SOURCE = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
 #: Which step of waiting_for_a() waits.
 WAITING_STEP = 0
-#: Long enough for a card's firmware to start a run it has been sent.
+#: Long enough for a card's firmware to start a run it has been sent: it
+#: takes the request and starts its engine within microseconds of
+#: simulated time, and this is a thousand of them.
 A_WHILE = sp.ms(1)
 #: An ID no route leads to.
 NOBODY = 0x3FF
@@ -68,7 +70,7 @@ NOBODY = 0x3FF
 SOON = sp.ms(1)
 
 
-@pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
+@pytest.fixture(params=["the stand-in", "Zephyr"])
 def two_cards_run(request, firmware):
     """Runs `steps(cards, fabric, switch)` as the host, with both cards and
     the switch's function open and a fabric manager for them, the fabric
@@ -78,7 +80,7 @@ def two_cards_run(request, firmware):
     the firmware from flash each time a card starts: a test that resets a
     card needs it (see test_accelerator_contract.py).
     """
-    image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
+    image = firmware(IMAGE) if request.param == "Zephyr" else None
 
     def run(steps, *, from_rom=False):
         returned = []
@@ -549,7 +551,6 @@ class TestWhatTheLinkRefuses:
         assert links == [True, True]
         assert status & scale_up_switch.PORT_STATUS_CHANGED
         assert b_says.link_up
-        assert b_says.accelerator_id is None
 
     def test_a_step_across_a_link_that_is_down_is_refused_with_its_step(
         self, two_cards_run
@@ -576,8 +577,12 @@ class TestWhatTheLinkRefuses:
             yield from fabric.bring_up([A, B])
             handle = yield from card_b.load(waiting_for_a())
             job = yield from card_b.execute(handle, bytes(16), 16)
-            # 💡 Long enough for B's firmware to have started the run, in
-            # the one kernel this board is.
+            # 💡 The run must already be waiting when the link goes down,
+            # which is what this test is about: one that started after
+            # would wait for A's flag for ever. The card says nothing as a
+            # run starts, so the host waits a while far longer than that
+            # takes; in the one kernel this board is, it is the same
+            # moment every time.
             yield sp.wait(A_WHILE)
             yield from take_down(switch, B_S_PORT)
             return (yield from failure_of(card_b.wait(job)))

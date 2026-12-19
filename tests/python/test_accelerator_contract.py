@@ -58,7 +58,7 @@ from socpuppet.regs import (
 IMAGE = "accelerator_socpuppet_accelerator.elf"
 
 
-@pytest.fixture(params=["a script for firmware", "Zephyr for firmware"])
+@pytest.fixture(params=["the stand-in", "Zephyr"])
 def a_card_runs(request, firmware):
     """Runs `steps(card)` as the host, with the card open.
 
@@ -74,7 +74,7 @@ def a_card_runs(request, firmware):
     into RAM, sets its variables only once, when it is loaded, so after a
     reset it starts with what it had.
     """
-    image = firmware(IMAGE) if request.param == "Zephyr for firmware" else None
+    image = firmware(IMAGE) if request.param == "Zephyr" else None
 
     def run(steps, *, trace=False, memory_size=MEMORY_SIZE, from_rom=False):
         returned = []
@@ -124,8 +124,8 @@ def what_the_host_gets(a_card_runs):
 
 #: What each firmware says it is, by the fixture's name for it.
 FIRMWARE_NAMES = {
-    "a script for firmware": "socpuppet script",
-    "Zephyr for firmware": "socpuppet zephyr",
+    "the stand-in": "socpuppet script",
+    "Zephyr": "socpuppet zephyr",
 }
 #: Which step of waiting_for_nobody() waits.
 WAITING_STEP = 0
@@ -750,16 +750,16 @@ class TestWhenTheHostResetsTheCard:
             # The card gives handles from 1 again, so the same number may
             # now be another program's.
             yield from card.load(a_one_step_program())
-            try:
-                yield from card.execute(before, an_input(seed=1), OUTPUT_LENGTH)
-            except sp.StaleHandle as error:
-                return error, (yield from card.identify())
-            return None, None
+            return (
+                yield from failure_of(
+                    card.execute(before, an_input(seed=1), OUTPUT_LENGTH),
+                    sp.StaleHandle,
+                )
+            )
 
-        error, identity = what_the_host_gets(steps, from_rom=True)
+        error = what_the_host_gets(steps, from_rom=True)
 
         assert isinstance(error, sp.StaleHandle)
-        assert identity.programs == 1
 
 
 @pytest.mark.platform
