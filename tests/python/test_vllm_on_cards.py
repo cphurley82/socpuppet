@@ -14,13 +14,15 @@ its all-reduces carried out by the cards. It must answer with plain
 vLLM's tokens on the CPU: stories42M's (`vllm_serving.REFERENCE`), on 🎭
 the stand-in for the cards' firmware and on their Zephyr firmware, with
 its tokens, its times on the wall and what crossed the scale-up link in
-the test report. It needs vLLM and a build with libvfio-user.
+the test report; and a seeded tiny Llama's, on the stand-in. They need
+vLLM and a build with libvfio-user.
 """
 
 import contextlib
 import tempfile
 
 import pytest
+import torch
 
 from socpuppet import _core
 
@@ -30,6 +32,7 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
+import transformers
 from socpuppet_vllm import cards
 from socpuppet_vllm.vfio_user import the_fabric_up
 
@@ -41,6 +44,7 @@ from vllm_serving import (
     REFERENCE,
     STORIES42M,
     generate,
+    generate_on_the_cpu,
 )
 
 pytestmark = [
@@ -122,3 +126,47 @@ def report(cards_run, answered, traffic):
         f"loaded) and answered in {answered['answered']:.1f} s; across the "
         f"link {traffic}"
     )
+
+
+def seeded_tiny_llama(into):
+    """A Llama of seeded random weights, with no tokenizer.
+
+    Its 8 query heads and 4 key-value heads split four ways, so that two
+    of a card's queries share its key-value head (grouped-query
+    attention), and its output layer is its own, not the embedding's:
+    two things stories42M has not.
+    """
+    torch.manual_seed(0)
+    config = transformers.LlamaConfig(
+        vocab_size=256,
+        hidden_size=256,
+        intermediate_size=512,
+        num_hidden_layers=2,
+        num_attention_heads=8,
+        num_key_value_heads=4,
+        max_position_embeddings=64,
+        tie_word_embeddings=False,
+        # Weights far from 0, so that no two tokens come close to a tie.
+        initializer_range=0.2,
+        dtype=torch.float32,
+    )
+    transformers.LlamaForCausalLM(config).save_pretrained(into)
+    return into
+
+
+def test_vllm_serves_a_seeded_tiny_llama_from_four_cards_as_on_the_cpu(
+    tmp_path,
+):
+    model = seeded_tiny_llama(tmp_path / "tiny")
+    prompt = [1, 2, 3, 4, 5]
+    on_the_cpu = generate_on_the_cpu(model, prompt_tokens=prompt)
+
+    with the_cards() as (environment, _):
+        on_the_cards = generate(
+            model,
+            tensor_parallel=CARDS,
+            environment=environment,
+            prompt_tokens=prompt,
+        )
+
+    assert on_the_cards["tokens"] == on_the_cpu["tokens"]

@@ -36,10 +36,18 @@ _REPO = Path(__file__).parents[2]
 _PATIENCE = 600
 
 
-def generate(model, *, tensor_parallel=1, environment=None, timeout=_PATIENCE):
+def generate(
+    model,
+    *,
+    tensor_parallel=1,
+    environment=None,
+    timeout=_PATIENCE,
+    prompt_tokens=None,
+):
     """vLLM's answer to `PROMPT`, `TOKENS` greedy tokens of `model`.
 
-    `environment` is added to this one's: it is how vLLM is pointed at the
+    Or to `prompt_tokens`, for a model with no tokenizer. `environment` is
+    added to this one's: it is how vLLM is pointed at the
     CPU (VLLM_TARGET_DEVICE=cpu) or at socpuppet's plugin. Returns what the
     process said: the prompt's tokens, the answer's, its text, and the
     seconds the engine took to start and to answer.
@@ -60,8 +68,11 @@ def generate(model, *, tensor_parallel=1, environment=None, timeout=_PATIENCE):
             str(model),
             "--tensor-parallel",
             str(tensor_parallel),
-            "--prompt",
-            PROMPT,
+            *(
+                ["--prompt", PROMPT]
+                if prompt_tokens is None
+                else ["--prompt-tokens", ",".join(map(str, prompt_tokens))]
+            ),
             "--tokens",
             str(TOKENS),
         ],

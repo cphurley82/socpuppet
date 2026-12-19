@@ -46,7 +46,7 @@ with (
  "text": ". It was a very special show.", ...}
 ```
 
-Those are the tokens plain vLLM gives on this machine's CPU, with no plugin (`VLLM_TARGET_DEVICE=cpu`), split four ways or not. `tests/python/test_vllm_on_cards.py` checks them on 🎭 the stand-in for the cards' firmware and on their Zephyr firmware; `tests/python/test_vllm_reference.py` checks plain vLLM's. They need vLLM and a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)), and skip without either, saying so.
+Those are the tokens plain vLLM gives on this machine's CPU, with no plugin (`VLLM_TARGET_DEVICE=cpu`), split four ways or not. `tests/python/test_vllm_on_cards.py` checks them on 🎭 the stand-in for the cards' firmware and on their Zephyr firmware, and a seeded tiny Llama's against plain vLLM's; `tests/python/test_vllm_reference.py` checks plain vLLM's. They need vLLM and a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)), and skip without either, saying so.
 
 ## What happens
 
