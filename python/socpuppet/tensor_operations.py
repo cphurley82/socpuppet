@@ -61,6 +61,11 @@ RMS_NORM = 6
 #: transformer lets each word look at the words before it.
 ATTENTION = 7
 
+#: `MULTIPLY`: a rows by columns matrix times a second of the same shape,
+#: number by number, or times a row of `columns` (every row by it), from
+#: parameters (rows, columns), as `ADD` adds.
+MULTIPLY = 8
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -222,6 +227,25 @@ def attention(
     return mixed  # type: ignore[no-any-return]
 
 
+def multiply(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `MULTIPLY`: the first operand times the second, or its rows.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    lengths = [len(operand) for operand in operands]
+    matrix, row = rows * columns * _FLOAT_BYTES, columns * _FLOAT_BYTES
+    if lengths not in ([matrix, matrix], [matrix, row]):
+        return None
+    a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(-1, columns)
+    return a * b  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -232,6 +256,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         GATHER: gather,
         RMS_NORM: rms_norm,
         ATTENTION: attention,
+        MULTIPLY: multiply,
     }
 )
 

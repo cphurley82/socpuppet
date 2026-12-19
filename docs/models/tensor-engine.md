@@ -54,6 +54,7 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 | 5 | `GATHER` | `rows, columns` | A row of the rows by columns table for each index in the second operand, 32-bit integers, in their order. 🎓 How a language model looks its tokens up in its table of embeddings. |
 | 6 | `RMS_NORM` | `rows, columns` | Each row divided by its root mean square (with `RMS_NORM_EPSILON`, 10⁻⁵, added to the mean square first), then times the second operand, a row of `columns`, number by number. 🎓 Root mean square normalization keeps a network's numbers to a size it can work with; Llama's models have one before every block. |
 | 7 | `ATTENTION` | `positions, heads, head size` | Causal attention: the three operands are the queries, keys and values, each a positions by (heads times head size) matrix, and each head of each position takes a mix of the values of its own position and the ones before it, weighted by a softmax of its query times their keys over the square root of the head's size. 🎓 How a transformer lets each word look at the words before it. Each head is worked out on its own, so its answer is the same to the last bit whichever heads are beside it. |
+| 8 | `MULTIPLY` | `rows, columns` | A matrix times a second of the same shape, number by number, or times one row, each of its rows by it, as `ADD` adds. |
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
 
