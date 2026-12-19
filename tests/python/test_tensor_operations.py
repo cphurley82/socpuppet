@@ -180,6 +180,22 @@ class TestRearrange:
         assert result is None
 
 
+class TestConcatenate:
+    def test_puts_each_row_of_the_second_after_the_firsts(self):
+        result = tensor_operations.concatenate(
+            [floats(1, 2, 3, 4), floats(10, 20)], (2, 2, 1, 0)
+        )
+
+        assert as_floats(result) == [1, 2, 10, 3, 4, 20]
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.concatenate(
+            [floats(1, 2, 3, 4), floats(10)], (2, 2, 1, 0)
+        )
+
+        assert result is None
+
+
 def two_by_three():
     """The 2 by 3 matrix [[1, 2, 3], [4, 5, 6]], as the card keeps it."""
     return floats(1, 2, 3, 4, 5, 6)

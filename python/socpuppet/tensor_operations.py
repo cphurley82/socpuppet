@@ -108,6 +108,11 @@ SOFTMAX = 13
 #: `as_strided` views an array.
 REARRANGE = 14
 
+#: `CONCATENATE`: each row of the first operand, `first` numbers, then
+#: the same row of the second, `second` numbers, from parameters (rows,
+#: first, second).
+CONCATENATE = 15
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -430,6 +435,26 @@ def rearrange(
     ).copy()
 
 
+def concatenate(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `CONCATENATE`: the two operands' rows, side by side.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say.
+    """
+    np = _numpy()
+    rows, first, second = parameters[:3]
+    if [len(operand) for operand in operands] != [
+        rows * first * _FLOAT_BYTES,
+        rows * second * _FLOAT_BYTES,
+    ]:
+        return None
+    a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, first)
+    b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(rows, second)
+    return np.concatenate([a, b], axis=1)  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -447,6 +472,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         MEAN: mean,
         SOFTMAX: softmax,
         REARRANGE: rearrange,
+        CONCATENATE: concatenate,
     }
 )
 
