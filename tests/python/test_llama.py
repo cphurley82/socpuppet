@@ -16,6 +16,7 @@ torch = pytest.importorskip(
 )
 
 import numpy_card  # noqa: E402
+from greedy import answered, context, pytorchs_answer  # noqa: E402
 from socpuppet import llama  # noqa: E402
 from socpuppet.torch_backend import capture  # noqa: E402
 
@@ -27,26 +28,15 @@ class TestTheTinyModelOnACard:
     def test_answers_the_prompt_with_pytorchs_tokens(self, record_property):
         model = llama.tiny()
         lowered = capture(model, context())
-        differences = []
 
-        def on_the_card(tokens):
-            output = numpy_card.run(
-                lowered.program.image(), lowered.input_bytes([tokens])
-            )
-            logits = lowered.output_tensor(output)
-            with torch.no_grad():
-                expected = model(tokens).logits
-            differences.append(float((logits - expected).abs().max()))
-            return logits
-
-        answer = llama.answer(on_the_card, prompt(), llama.TOKENS)
+        answer, differences = answered(model, prompt(), on_a_card(lowered))
 
         record_property(
             "report",
             f"🧦 the tiny Llama on a card in numpy: tokens {answer}, logits "
             f"within {max(differences):.2g} of PyTorch's",
         )
-        assert answer == pytorchs_answer(model)
+        assert answer == pytorchs_answer(model, prompt())
 
 
 class TestSharingOut:
@@ -63,17 +53,29 @@ class TestSharingOut:
 
 
 class TestTensorParallelParts:
-    def test_share_out_the_heads_by_the_keys_and_values(self):
+    def test_share_out_the_keys_and_values_heads_by_rank(self):
+        model = llama.tiny()
+        parts = split(llama.tensor_parallel, model)
+
+        together = torch.cat(
+            [
+                attention.k_proj.weight
+                for attention in first_attention_of(parts)
+                if hasattr(attention, "k_proj")
+            ]
+        )
+
+        assert torch.equal(
+            together, model.model.layers[0].self_attn.k_proj.weight
+        )
+
+    def test_leave_the_last_card_no_heads_where_there_are_three(self):
         parts = split(llama.tensor_parallel)
 
-        heads = [
-            part.model.layers[0].self_attn.k_proj.out_features // HEAD
-            if hasattr(part.model.layers[0].self_attn, "k_proj")
-            else 0
-            for part in parts
-        ]
-
-        assert heads == [1, 1, 1, 0]
+        assert [
+            hasattr(attention, "k_proj")
+            for attention in first_attention_of(parts)
+        ] == [True, True, True, False]
 
     def test_have_the_model_s_feed_forward_units_between_them(self):
         model = llama.tiny()
@@ -121,34 +123,44 @@ class TestFetchingSmolLM2:
     ):
         for name in llama.SMOLLM2_FILES:
             (tmp_path / name).write_bytes(b"")
-        monkeypatch.setattr(llama, "snapshot_download", refuse_to_download)
+        hub = Hub()
+        monkeypatch.setattr(llama, "snapshot_download", hub.snapshot_download)
 
         assert llama.fetch_smollm2(tmp_path) == tmp_path
+        assert hub.asked == []
 
-    def test_without_them_asks_for_its_pinned_revision_and_no_more(
+    def test_without_them_fetches_its_files_at_its_pinned_revision(
         self, tmp_path, monkeypatch
     ):
-        asked = {}
-        monkeypatch.setattr(
-            llama, "snapshot_download", lambda **given: asked.update(given)
+        hub = Hub()
+        monkeypatch.setattr(llama, "snapshot_download", hub.snapshot_download)
+
+        directory = llama.fetch_smollm2(tmp_path)
+
+        assert hub.asked == [
+            ("HuggingFaceTB/SmolLM2-135M", llama.SMOLLM2_REVISION)
+        ]
+        assert sorted(each.name for each in directory.iterdir()) == sorted(
+            llama.SMOLLM2_FILES
         )
 
-        llama.fetch_smollm2(tmp_path)
 
-        assert asked == {
-            "repo_id": "HuggingFaceTB/SmolLM2-135M",
-            "revision": llama.SMOLLM2_REVISION,
-            "allow_patterns": list(llama.SMOLLM2_FILES),
-            "local_dir": tmp_path,
-        }
+class Hub:
+    """🎭 The Hugging Face Hub: every file of every model, empty.
 
+    It keeps which repositories it was asked for, at which revisions.
+    """
 
-def refuse_to_download(**_):
-    raise AssertionError("the Hub was asked for the model")
+    def __init__(self):
+        self.asked = []
 
-
-#: How many numbers each of the tiny model's heads has.
-HEAD = 8
+    def snapshot_download(
+        self, *, repo_id, revision, allow_patterns, local_dir, **_
+    ):
+        self.asked.append((repo_id, revision))
+        for name in allow_patterns:
+            (local_dir / name).write_bytes(b"")
+        return str(local_dir)
 
 
 def split(part_of, model=None):
@@ -157,23 +169,23 @@ def split(part_of, model=None):
     return [part_of(model, rank=rank, ranks=4) for rank in range(4)]
 
 
-def pytorchs_answer(model):
-    """The tokens PyTorch's own greedy search answers the prompt with."""
-    with torch.no_grad():
-        made = model.generate(
-            torch.tensor([prompt()]),
-            max_new_tokens=llama.TOKENS,
-            min_new_tokens=llama.TOKENS,
-            do_sample=False,
+def first_attention_of(parts):
+    """Each part's attention block of its first layer."""
+    return [part.model.layers[0].self_attn for part in parts]
+
+
+def on_a_card(lowered):
+    """The logits 🎭 the card in numpy answers with, run on some tokens."""
+
+    def logits_of(tokens):
+        output = numpy_card.run(
+            lowered.program.image(), lowered.input_bytes([tokens])
         )
-    return made[0, len(prompt()) :].tolist()
+        return lowered.output_tensor(output)
+
+    return logits_of
 
 
 def prompt():
     """The prompt, as the tiny model's tokens."""
     return llama.encode(llama.PROMPT)
-
-
-def context():
-    """A context of the length the model is compiled for: its shape."""
-    return torch.zeros(1, llama.CONTEXT, dtype=torch.long)

@@ -38,6 +38,7 @@ torch = pytest.importorskip(
 
 from transformers import AutoTokenizer  # noqa: E402
 
+from greedy import answered, context, pytorchs_answer  # noqa: E402
 from socpuppet import llama  # noqa: E402
 from socpuppet.boards.blade import CARDS, IDS  # noqa: E402
 from socpuppet.boards.guest_accelerator import serve_in_a_process  # noqa: E402
@@ -116,67 +117,81 @@ SMOLLM2_PROMPT = "The puppet show begins"
 @FIRMWARE
 class TestAModelCompiledForOneCard:
     def test_answers_the_prompt_with_pytorchs_tokens(
-        self, firmware, cards_run, language_model, record_property
+        self, firmware, cards_run, language_model, report
     ):
-        model = language_model.model
-        began = time.monotonic()
+        model, prompt = language_model.model, language_model.prompt
 
-        with the_blade(firmware, cards_run, language_model, 1) as (blade, _):
-            backend = CardBackend(blade.host, blade.cards[0])
-            compiled = torch.compile(
-                model, backend=backend, dynamic=False, fullgraph=True
-            )
-            answer, differences = answered(
-                language_model, compiled_logits(compiled)
-            )
-            backend.unload()
+        with (
+            the_blade(firmware, cards_run, language_model, 1) as (blade, _),
+            on_one_card(blade, model) as logits_of,
+        ):
+            answer, differences = answered(model, prompt, logits_of)
 
-        record_property(
-            "report",
-            f"🧦 {language_model.name} by torch.compile, one card, on "
-            f"{cards_run}: {said(language_model, answer, differences)}, in "
-            f"{time.monotonic() - began:.0f} s on the wall",
+        report(
+            f"{language_model.name} by torch.compile, one card, on {cards_run}",
+            language_model,
+            answer,
+            differences,
         )
-        assert answer == pytorchs_answer(language_model)
+        assert answer == pytorchs_answer(model, prompt)
 
 
 @FIRMWARE
 @pytest.mark.parametrize("split", ["tensor parallel", "pipeline parallel"])
 class TestAModelSplitAcrossFourCards:
     def test_answers_the_prompt_with_pytorchs_tokens(
-        self, firmware, cards_run, split, language_model, record_property
+        self, firmware, cards_run, split, language_model, report
     ):
-        part_of = SPLITS[split]
+        model, prompt = language_model.model, language_model.prompt
         parts = [
-            part_of(language_model.model, rank=rank, ranks=CARDS)
+            SPLITS[split](model, rank=rank, ranks=CARDS)
             for rank in range(CARDS)
         ]
-        began = time.monotonic()
 
-        with the_blade(firmware, cards_run, language_model, CARDS) as (
-            blade,
-            fabric,
+        with (
+            the_blade(firmware, cards_run, language_model, CARDS) as (
+                blade,
+                fabric,
+            ),
+            on_four_cards(blade, parts) as logits_of,
         ):
-            group = CardGroup(blade.host, blade.cards, IDS)
-            group.compile(parts, context())
-            answer, differences = answered(
-                language_model, lambda tokens: group(tokens)[-1]
-            )
+            answer, differences = answered(model, prompt, logits_of)
             sent = blade.host.carry_out(fabric.traffic())
-            group.unload()
 
+        report(
+            f"{language_model.name} by torch.compile, {split} across "
+            f"{CARDS} cards, on {cards_run}",
+            language_model,
+            answer,
+            differences,
+            sent,
+        )
+        assert answer == pytorchs_answer(model, prompt)
+
+
+@pytest.fixture
+def report(record_property):
+    """Puts what a test saw in the test report, with its time on the wall.
+
+    The time is from the test's start, once its model is loaded.
+    """
+    began = time.monotonic()
+
+    def reported(what, language_model, answer, differences, sent=()):
+        traffic = ", ".join(
+            f"card{rank or ''} {each.writes} writes of {each.bytes} bytes"
+            for rank, each in enumerate(sent)
+        )
         record_property(
             "report",
-            f"🧦 {language_model.name} by torch.compile, {split} across "
-            f"{CARDS} cards, on {cards_run}: "
-            f"{said(language_model, answer, differences)}, in "
-            f"{time.monotonic() - began:.0f} s on the wall; across the link "
-            + ", ".join(
-                f"card{rank or ''} {each.writes} writes of {each.bytes} bytes"
-                for rank, each in enumerate(sent)
-            ),
+            f"🧦 {what}: tokens {answer} "
+            f"({language_model.decode(answer)!r}), logits within "
+            f"{max(differences):.2g} of PyTorch's, in "
+            f"{time.monotonic() - began:.0f} s on the wall"
+            + (f"; across the link {traffic}" if traffic else ""),
         )
-        assert answer == pytorchs_answer(language_model)
+
+    return reported
 
 
 @contextlib.contextmanager
@@ -200,55 +215,31 @@ def the_blade(firmware, cards_run, language_model, cards):
         yield blade, fabric
 
 
-def answered(language_model, logits_of):
-    """What `logits_of` answers the prompt with, and how far each run's
-    logits were from PyTorch's own."""
-    differences = []
-
-    def checked(tokens):
-        logits = logits_of(tokens)
-        with torch.no_grad():
-            expected = language_model.model(tokens).logits
-        differences.append(float((logits - expected).abs().max()))
-        return logits
-
-    return (
-        llama.answer(checked, language_model.prompt, llama.TOKENS),
-        differences,
+@contextlib.contextmanager
+def on_one_card(blade, model):
+    """The logits of `model`, compiled for the blade's first card."""
+    backend = CardBackend(blade.host, blade.cards[0])
+    compiled = torch.compile(
+        model, backend=backend, dynamic=False, fullgraph=True
     )
-
-
-def said(language_model, answer, differences):
-    """The answer, for the report, and how near PyTorch's its logits were."""
-    return (
-        f"tokens {answer} ({language_model.decode(answer)!r}), logits "
-        f"within {max(differences):.2g} of PyTorch's"
-    )
-
-
-def compiled_logits(compiled):
-    """The logits of the model torch.compile made, for some tokens."""
 
     def logits_of(tokens):
         with torch.no_grad():
             return compiled(tokens).logits
 
-    return logits_of
+    try:
+        yield logits_of
+    finally:
+        backend.unload()
 
 
-def pytorchs_answer(language_model):
-    """The tokens PyTorch's own greedy search answers the prompt with."""
-    prompt = language_model.prompt
-    with torch.no_grad():
-        made = language_model.model.generate(
-            torch.tensor([prompt]),
-            max_new_tokens=llama.TOKENS,
-            min_new_tokens=llama.TOKENS,
-            do_sample=False,
-        )
-    return made[0, len(prompt) :].tolist()
-
-
-def context():
-    """A context of the length the model is compiled for: its shape."""
-    return torch.zeros(1, llama.CONTEXT, dtype=torch.long)
+@contextlib.contextmanager
+def on_four_cards(blade, parts):
+    """The logits of a model split into `parts`, one on each card: the
+    last card's."""
+    group = CardGroup(blade.host, blade.cards, IDS)
+    group.compile(parts, context())
+    try:
+        yield lambda tokens: group(tokens)[-1]
+    finally:
+        group.unload()

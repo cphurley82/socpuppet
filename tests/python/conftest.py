@@ -66,7 +66,7 @@ def fresh_dynamo():
     for 8 backends at most, and tests compile one function for many.
     """
     torch = pytest.importorskip("torch")
-    torch._dynamo.reset()
+    torch.compiler.reset()
 
 
 @pytest.fixture
