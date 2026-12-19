@@ -40,6 +40,7 @@ from socpuppet.boards.accelerator_card import (
     scripted_firmware,
 )
 from socpuppet.boards.guest_accelerator import (
+    GuestAcceleratorBoard,
     guest_accelerator,
     listen,
     qemu_arguments,
@@ -51,22 +52,28 @@ DOCTOR = REPO / "tools" / "doctor.py"
 GUEST = REPO / "build" / "guest"
 #: What the program says of each card's job: the card, whether its answer
 #: was right, and how many times its interrupt came.
-JOB = re.compile(r"guest: job on (\S+): (.+); interrupts (\d+)")
+JOB = re.compile(
+    r"guest: job on (?P<card>\S+): (?P<verdict>.+); "
+    r"interrupts (?P<interrupts>\d+)"
+)
 #: The program the guest runs, and the package it drives the cards with.
 PROGRAM = REPO / "tools" / "guest" / "drive_the_cards.py"
 PACKAGE = REPO / "python" / "socpuppet"
 QEMU = "qemu-system-x86_64"
 CARDS = 4
+#: The cards' firmware, built for their board.
+IMAGE = "accelerator_socpuppet_accelerator.elf"
 #: How long, on the wall, the guest is given to boot, look, drive the
 #: cards and power off, which takes well under a minute under QEMU's
 #: translation: this is room for a slow machine, and fails a guest that
 #: never finishes.
 PATIENCE = 300.0
 #: What Linux is told as it boots: its console, to stop at a panic, VFIO's
-#: mode for a machine with no IOMMU, and huge pages to set aside for the
-#: program's memory, which the cards' DMA reaches by physical address.
+#: mode for a machine with no IOMMU, and a huge page to set aside for the
+#: program's memory, which the cards' DMA reaches by physical address: one,
+#: as the program drives one card at a time.
 KERNEL_ARGUMENTS = (
-    "console=ttyS0 panic=-1 quiet vfio.enable_unsafe_noiommu_mode=1 hugepages=8"
+    "console=ttyS0 panic=-1 quiet vfio.enable_unsafe_noiommu_mode=1 hugepages=1"
 )
 
 
@@ -111,12 +118,34 @@ def accelerator() -> list[str]:
 
 @pytest.fixture(scope="class")
 def guest_said() -> list[str]:
-    """What the guest's init said, a line each, with its four cards."""
+    """What the guest said, a line each, with its four cards.
+
+    🎭 Each card's firmware is the stand-in.
+    """
     board = guest_accelerator(
         cards=CARDS,
         firmware=[scripted_firmware().script for _ in range(CARDS)],
     )
     board.platform.build()
+    return booted(board)
+
+
+@pytest.fixture(scope="class")
+def guest_of_zephyr_said(firmware) -> list[str]:
+    """What the guest said, with four cards each running Zephyr."""
+    image = firmware(IMAGE)
+    board = guest_accelerator(cards=CARDS)
+    board.platform.build()
+    for card in board.cards:
+        board.platform.load_elf(image, via=card.cpu.socket)
+    return booted(board)
+
+
+def booted(board: GuestAcceleratorBoard) -> list[str]:
+    """What the guest says, booted with `board`'s cards, a line each.
+
+    The board is built, and its cards' firmware loaded.
+    """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         sockets = listen(board, directory)
         initramfs = Path(directory) / "initramfs.cpio"
@@ -222,20 +251,28 @@ class TestWhenTheGuestBootsWithFourCards:
     def test_a_program_in_it_runs_a_job_on_each_card_and_gets_the_answer(
         self, guest_said
     ):
-        jobs = [
-            job.groups()
-            for line in guest_said
-            if (job := JOB.fullmatch(line)) is not None
-        ]
+        verdicts = [job["verdict"] for job in jobs(guest_said)]
 
-        assert [verdict for _, verdict, _ in jobs] == ["right"] * CARDS, (
-            "\n".join(guest_said)
-        )
+        assert verdicts == ["right"] * CARDS, "\n".join(guest_said)
 
     def test_each_cards_interrupt_reaches_the_program(self, guest_said):
-        interrupts = [
-            int(job[3]) for line in guest_said if (job := JOB.fullmatch(line))
-        ]
+        interrupts = [int(job["interrupts"]) for job in jobs(guest_said)]
 
         assert len(interrupts) == CARDS, "\n".join(guest_said)
         assert all(interrupts), "\n".join(guest_said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenTheGuestBootsWithFourCardsRunningZephyr:
+    def test_a_program_in_it_runs_a_job_on_each_card_and_gets_the_answer(
+        self, guest_of_zephyr_said
+    ):
+        verdicts = [job["verdict"] for job in jobs(guest_of_zephyr_said)]
+
+        assert verdicts == ["right"] * CARDS, "\n".join(guest_of_zephyr_said)
+
+
+def jobs(said: list[str]) -> list[re.Match[str]]:
+    """What the guest's program said of each card's job (`JOB`)."""
+    return [job for line in said if (job := JOB.fullmatch(line)) is not None]
