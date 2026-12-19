@@ -10,6 +10,9 @@ enum tensor_engine_command_e {
     RUN = 1 {
         desc = "Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other.";
     };
+    ABORT = 2 {
+        desc = "Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next.";
+    };
 };
 
 enum tensor_engine_fault_e {
@@ -28,6 +31,9 @@ enum tensor_engine_fault_e {
     LINK_DOWN = 4 {
         desc = "A link on the way to the peer is down.";
     };
+    ABORTED = 5 {
+        desc = "The CPU stopped the list at this step, with the command `ABORT`.";
+    };
 };
 
 addrmap tensor_engine {
@@ -40,7 +46,7 @@ addrmap tensor_engine {
     // The three registers of a command device, with what this one's
     // command register can be told.
     command_r COMMAND @ 0x00;
-    COMMAND->desc = "Write a command to have the list the other registers say carried out. Reads as zero.";
+    COMMAND->desc = "Write a command to have the list the other registers say carried out, or stopped. Reads as zero.";
     COMMAND.VALUE->encode = tensor_engine_command_e;
     command_status_r STATUS @ 0x04;
     command_interrupt_enable_r INTERRUPT_ENABLE @ 0x08;

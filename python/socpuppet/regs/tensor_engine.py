@@ -10,12 +10,17 @@ the register map and run `uv run python tools/lint.py --fix`.
 #: How many bytes of address space the block takes.
 SIZE = 0x20
 
-#: Write a command to have the list the other registers say carried out. Reads
-#: as zero.
+#: Write a command to have the list the other registers say carried out, or
+#: stopped. Reads as zero.
 COMMAND = 0x00
 #: Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH`
 #: say, one after the other.
 COMMAND_RUN = 1
+#: Stop the list being carried out: a step that waits stops waiting, and the
+#: list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`,
+#: unlike `RUN`. With no list being carried out it does nothing, so that it
+#: cannot stop the next.
+COMMAND_ABORT = 2
 
 #: How the last command went. Giving the next command forgets it.
 STATUS = 0x04
@@ -61,3 +66,5 @@ FAULT_OUTSIDE_WINDOW = 2
 FAULT_NO_ROUTE = 3
 #: A link on the way to the peer is down.
 FAULT_LINK_DOWN = 4
+#: The CPU stopped the list at this step, with the command `ABORT`.
+FAULT_ABORTED = 5

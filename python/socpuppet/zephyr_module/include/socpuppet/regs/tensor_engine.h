@@ -15,15 +15,22 @@
 #define TENSOR_ENGINE_SIZE 0x20U
 
 /*
- * Write a command to have the list the other registers say carried out. Reads
- * as zero.
+ * Write a command to have the list the other registers say carried out, or
+ * stopped. Reads as zero.
  */
-#define TENSOR_ENGINE_COMMAND     0x00U
+#define TENSOR_ENGINE_COMMAND       0x00U
 /*
  * Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH`
  * say, one after the other.
  */
-#define TENSOR_ENGINE_COMMAND_RUN 1U
+#define TENSOR_ENGINE_COMMAND_RUN   1U
+/*
+ * Stop the list being carried out: a step that waits stops waiting, and the
+ * list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`,
+ * unlike `RUN`. With no list being carried out it does nothing, so that it
+ * cannot stop the next.
+ */
+#define TENSOR_ENGINE_COMMAND_ABORT 2U
 
 /* How the last command went. Giving the next command forgets it. */
 #define TENSOR_ENGINE_STATUS       0x04U
@@ -83,5 +90,7 @@
 #define TENSOR_ENGINE_FAULT_NO_ROUTE       3U
 /* A link on the way to the peer is down. */
 #define TENSOR_ENGINE_FAULT_LINK_DOWN      4U
+/* The CPU stopped the list at this step, with the command `ABORT`. */
+#define TENSOR_ENGINE_FAULT_ABORTED        5U
 
 #endif /* SOCPUPPET_REGS_TENSOR_ENGINE_H_ */

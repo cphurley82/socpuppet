@@ -108,8 +108,15 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
   const auto value = LoadLittleEndian<std::uint32_t>(in);
   switch (offset) {
     case TENSOR_ENGINE_COMMAND:
+      if (value == TENSOR_ENGINE_COMMAND_ABORT) {
+        // An abort is for the list under way: kept while idle, it would
+        // stop the next one.
+        abort_asked_ = status_.Busy();
+        break;
+      }
       if (status_.Busy() || value != TENSOR_ENGINE_COMMAND_RUN) return false;
       job_ = Job{.list_address = list_address_, .list_length = list_length_};
+      abort_asked_ = false;
       status_.Start();
       break;
     case TENSOR_ENGINE_STATUS:
@@ -272,6 +279,9 @@ std::uint32_t TensorEngineLogic::WaitFor(
     if (!memory_.Read(word.address, seen)) return TENSOR_ENGINE_FAULT_STEP;
     if (LoadLittleEndian<std::uint32_t>(seen) >= at_least) break;
     pause_.Awhile();
+    // Only a wait lets the CPU in while a list is carried out, so only a
+    // wait can be stopped.
+    if (abort_asked_) return TENSOR_ENGINE_FAULT_ABORTED;
   }
   return Write(result, seen);
 }

@@ -98,6 +98,8 @@ class TensorEngineLogic {
   // Which step of the last list failed, if one did, and why.
   std::uint32_t failed_at_ = 0;
   std::uint32_t fault_ = 0;
+  // Whether the CPU has asked for the list under way to be stopped.
+  bool abort_asked_ = false;
 };
 
 }  // namespace socpuppet

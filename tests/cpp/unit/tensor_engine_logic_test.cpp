@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -114,7 +115,8 @@ class SomePeers : public PeerMemory {
 
 // The engine's pause while a step waits for a word, in the place of the
 // simulator's time passing: what a peer does meanwhile is to add `adds` to
-// the word at `word` of the card's memory at each pause.
+// the word at `word` of the card's memory at each pause, and what the
+// card's CPU does is `meanwhile`, if anything.
 class SomeTimePassing : public Pause {
  public:
   explicit SomeTimePassing(MemoryAt& memory) : memory_(memory) {}
@@ -124,10 +126,12 @@ class SomeTimePassing : public Pause {
     memory_.Read(word, was);
     memory_.Write(
         word, LittleEndianBytes(LoadLittleEndian<std::uint32_t>(was) + adds));
+    if (meanwhile) meanwhile();
   }
 
   std::uint64_t word = 0;
   std::uint32_t adds = 0;
+  std::function<void()> meanwhile;
 
  private:
   MemoryAt& memory_;
@@ -639,6 +643,50 @@ TEST(WhenAStepWaitsForMoreThanOneWord, TheStepFails) {
   rig.Run({step});
 
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
+
+TEST(WhenTheCpuAbortsAListWhileAStepWaits,
+     TheListEndsInErrorAtThatStepAndTheFaultSaysAborted) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.Put(kB, {1, 2, 3, 4});
+  rig.time.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_ABORT);
+  };
+
+  rig.Run({Add(kB, kB, kC), WaitFor(kA, 1, kD), Add(kB, kB, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAILED_AT), 1U);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_ABORTED);
+}
+
+TEST(WhenTheCpuAbortsWhileTheEngineIsIdle, TheNextListIsCarriedOutWhole) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.time.word = kA;
+  rig.time.adds = 1;
+  ASSERT_TRUE(rig.Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_ABORT));
+
+  rig.Run({WaitFor(kA, 1, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
+}
+
+TEST(WhenAListWasAborted, TheNextListIsCarriedOutWhole) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.time.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_ABORT);
+  };
+  rig.Run({WaitFor(kA, 1, kD)});
+  rig.time.meanwhile = nullptr;
+  rig.time.word = kA;
+  rig.time.adds = 1;
+
+  rig.Run({WaitFor(kA, 1, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
 }
 
 TEST(WhenAStepFailsOfItself, TheFaultSaysTheStep) {

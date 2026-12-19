@@ -62,7 +62,7 @@ On a card with a [scale-up link](scale-up-link.md), a step's operands and its re
 
 Three operations are the engine's own, at the top of the numbers, so a table never has them. `ATOMIC_ADD` adds `PARAMETER[0]` to a 32-bit word, and `COMPARE_AND_SWAP` makes it `PARAMETER[0]` if it was `PARAMETER[1]`: the word is the step's one operand, and its result is the word's old value, each 4 bytes; each is done in one go, at the far end when `REMOTE` says the word is a peer's. 🎓 Two cards adding to one counter at once is how one tells another it has finished: neither add is lost.
 
-`WAIT` is how the other one hears it: the step waits until a 32-bit word of the card's own memory is at least `PARAMETER[0]`, looking at it once every simulated microsecond, and its result is the word's value then. Meanwhile other cards add to the word across the link. 🎓 It is a semaphore, and what a GPU's collectives do with a flag in their memory: one card writes its data into another's window, then adds one to a word there, and the other waits for the word before it reads the data. In Python it is `program.wait_for(word, at_least=n, seen=tensor)`. ⚠️ A wait for a word nobody adds to lasts until the card's firmware gives up on its engine: a tenth of a second of the card's own time for the Zephyr firmware, a second for 🎭 its stand-in. A peer that is gone for good is milestone M46's.
+`WAIT` is how the other one hears it: the step waits until a 32-bit word of the card's own memory is at least `PARAMETER[0]`, looking at it once every simulated microsecond, and its result is the word's value then. Meanwhile other cards add to the word across the link. 🎓 It is a semaphore, and what a GPU's collectives do with a flag in their memory: one card writes its data into another's window, then adds one to a word there, and the other waits for the word before it reads the data. In Python it is `program.wait_for(word, at_least=n, seen=tensor)`. ⚠️ A wait for a word nobody adds to lasts until the card's CPU stops it: the command `ABORT` ends the list at the step that waits, with the fault `ABORTED`. 🎓 A GPU's kernel that spins on a flag is stopped the same way, from outside it, when NCCL's communicator is aborted. The card's firmware gives up on its engine after a tenth of a second of the card's own time on Zephyr, a second for 🎭 its stand-in.
 
 ### A step that cannot be carried out
 
@@ -75,9 +75,10 @@ The engine stops at the first step that cannot be, sets `ERROR`, and says in `FA
 - the list is empty, which is more likely the firmware's mistake than its meaning;
 - an atomic or a wait has other than one operand, or its operand or result is not one word;
 - a wait's word is another card's: a card waits on its own memory;
-- another card's port, or the switch between, refuses an access across the scale-up link.
+- another card's port, or the switch between, refuses an access across the scale-up link;
+- the CPU stops it, with the command `ABORT`, while it waits.
 
-`FAULT` says which: `STEP` for the step itself, or the link's refusal (`OUTSIDE_WINDOW`, `NO_ROUTE` or `LINK_DOWN`), so that the firmware and then the host can tell a refusal from a bug.
+`FAULT` says which: `STEP` for the step itself, the link's refusal (`OUTSIDE_WINDOW`, `NO_ROUTE` or `LINK_DOWN`), or `ABORTED`, so that the firmware and then the host can tell a refusal from a bug.
 
 An operation that raises is a bug in the arithmetic, not something for the firmware to hear about: the run stops with its exception, as it does when a script raises.
 
@@ -87,13 +88,13 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `COMMAND` | write | Write a command to have the list the other registers say carried out. Reads as zero. 1 `RUN`: Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other. |
+| `0x00` | `COMMAND` | write | Write a command to have the list the other registers say carried out, or stopped. Reads as zero. 1 `RUN`: Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other. 2 `ABORT`: Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next. |
 | `0x04` | `STATUS` | read, write | How the last command went. Giving the next command forgets it. Bit 0 `DONE` (write one to clear): The command was carried out. Bit 1 `ERROR` (write one to clear): The command was not carried out, or not all of it. Bit 2 `BUSY` (read only): A command has been given and is not yet carried out. No other is taken meanwhile. |
 | `0x08` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise the interrupt line while they are set. Bit 0 `DONE`. Bit 1 `ERROR`. |
 | `0x0C` | `LIST_ADDRESS` | read, write | Where in the card's memory the list of descriptors starts. Each is 64 bytes, laid out as `tensor_descriptor` says, and the next follows at once. |
 | `0x10` | `LIST_LENGTH` | read, write | How many descriptors the list has. |
 | `0x14` | `FAILED_AT` | read | Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too. |
-| `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. |
+| `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. 5 `ABORTED`: The CPU stopped the list at this step, with the command `ABORT`. |
 
 <!-- regs:tensor_engine end -->
 
@@ -119,7 +120,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 - **Time.** A list is carried out in no simulated time at all, however big its tensors, but for the time a `WAIT` waits. 🚧 A timing model comes later.
 - **Its own memory.** A real NPU has on-chip SRAM it fills and drains with DMA of its own, and tiles a big matrix to fit. This one reads its operands straight from the card's memory, whole.
 - **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know only 32-bit floats.
-- **More than one list at a time.** A command is refused while one is being carried out.
+- **More than one list at a time.** A `RUN` is refused while a list is being carried out; only an `ABORT` is taken then.
 - **A debugger's hands.** A debugger can read the registers and cannot write them.
 - **Atomics from the card's CPU.** The engine's atomics are atomic against each other's, here and across the link, but the card's CPU reads and writes its memory as it likes: a word that peers add to is the engine's to touch.
 
