@@ -56,6 +56,22 @@ class CardDriver(Protocol):
         """Take the next response from the ring, waiting for one."""
         ...
 
+    def poll(self) -> Steps[bytes | None]:
+        """Take the next response from the ring, or None if there is none."""
+        ...
+
+    def interrupted(self) -> Steps[None]:
+        """Wait for the card's interrupt, or another device's beside it."""
+        ...
+
+    def enable(self) -> Steps[None]:
+        """Enable the card, and wait for its firmware to say it is ready."""
+        ...
+
+    def enabled(self) -> Steps[bool]:
+        """Whether the card is enabled: a reset of the card disables it."""
+        ...
+
     def allocate(self, length: int) -> HostBuffer:
         """A buffer of `length` bytes the card can reach."""
         ...
@@ -137,6 +153,8 @@ class Card:
         #: How many times the card has been reset: the handles it gave
         #: before the last are stale.
         self._life = 0
+        #: Whether the card is open: from its bring-up until `close`.
+        self._open = True
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID."""
@@ -216,7 +234,7 @@ class Card:
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""
-        self._refuse_if_stale(handle)
+        yield from self.check(handle)
         yield from self._ask_expecting_ok(
             Request(opcode=accelerator_request.OPCODE_UNLOAD, handle=handle)
         )
@@ -230,7 +248,7 @@ class Card:
         ⚠️ A handle from before the card was last reset is refused with
         StaleHandle, and nothing is sent.
         """
-        self._refuse_if_stale(handle)
+        yield from self.check(handle)
         input_buffer = self._driver.allocate(len(input_))
         try:
             output = self._driver.allocate(output_length)
@@ -247,6 +265,27 @@ class Card:
             )
         )
         return Job(id_, input_buffer, output)
+
+    def finished(self, job: Job) -> Steps[bool]:
+        """Whether `job` has finished, without waiting for it.
+
+        If it has, `wait` for it gives its output, or raises, at once.
+        """
+        while job.id not in self._early:
+            response = yield from self._driver.poll()
+            if response is None:
+                return False
+            taken = Response.from_bytes(response)
+            self._early[taken.id] = taken
+        return True
+
+    def interrupted(self) -> Steps[None]:
+        """Wait for the card to interrupt, or another device beside it.
+
+        💡 For a host that waits on several cards at once: it looks at
+        each with `finished`, and waits here when none has.
+        """
+        yield from self._driver.interrupted()
 
     def wait(self, job: Job) -> Steps[bytes]:
         """Wait for a run to finish, and return its output."""
@@ -278,7 +317,20 @@ class Card:
 
     def close(self) -> Steps[None]:
         """Disable the card. It forgets its programs."""
+        self._open = False
         yield from self._driver.close()
+
+    def check(self, handle: int) -> Steps[None]:
+        """Raise StaleHandle if `handle` is from before the card's last reset.
+
+        💡 A reset by someone other than this runtime is seen here: the
+        card is no longer enabled. The runtime enables it again, as
+        `reset` does, and every handle from before is stale.
+        """
+        if self._open and not (yield from self._driver.enabled()):
+            yield from self._driver.enable()
+            self._started_again()
+        self._refuse_if_stale(handle)
 
     def reset(self) -> Steps[None]:
         """Reset the card, as at power-on, and open it again.
@@ -288,6 +340,10 @@ class Card:
         it had not answered never will be.
         """
         yield from self._driver.reset()
+        self._started_again()
+
+    def _started_again(self) -> None:
+        """Forget what the card held before it started again."""
         self._early.clear()
         self._life += 1
 
@@ -319,11 +375,16 @@ _STATUS_NAMES = {
 }
 
 
+def status_name(status: int) -> str:
+    """A response's status by its name: ABORTED, for one."""
+    return _STATUS_NAMES.get(status, "not a status there is")
+
+
 def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
     if response.status == accelerator_response.STATUS_OK:
         return
-    name = _STATUS_NAMES.get(response.status, "not a status there is")
+    name = status_name(response.status)
     raise AcceleratorError(
         f"The accelerator card answered request {response.id} (opcode "
         f"{opcode}) with status {response.status} ({name}), detail "
@@ -413,10 +474,16 @@ class PcieCardDriver:
 
     def receive(self) -> Steps[bytes]:
         """Take the next response, waiting for the card's interrupt."""
-        while (
+        while (response := (yield from self.poll())) is None:
+            yield from self._interrupt()
+        return response
+
+    def poll(self) -> Steps[bytes | None]:
+        """Take the next response, or None if the card has written none."""
+        if (
             yield from self._get(accelerator_rings.RESPONSE_TAIL)
         ) == self._response_head:
-            yield from self._interrupt()
+            return None
         slot = (
             self._responses.address
             + self._response_head * accelerator_response.SIZE
@@ -453,6 +520,15 @@ class PcieCardDriver:
     def free(self, buffer: HostBuffer) -> None:
         """Give `buffer` back to the driver's memory."""
         self._memory.release(buffer.address)
+
+    def interrupted(self) -> Steps[None]:
+        """Wait for the card's interrupt, or another device's beside it."""
+        yield from self._interrupt()
+
+    def enabled(self) -> Steps[bool]:
+        """Whether the card is enabled: a reset of the card disables it."""
+        control = yield from self._get(accelerator_rings.CONTROL)
+        return bool(control & accelerator_rings.CONTROL_ENABLE)
 
     def close(self) -> Steps[None]:
         """Disable the card."""

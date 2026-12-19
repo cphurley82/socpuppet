@@ -29,6 +29,21 @@ class FabricNotReady(RuntimeError):
     """
 
 
+class CollectiveError(RuntimeError):
+    """A group's runs did not all finish: at least one card's failed.
+
+    `outcomes` has each card's, by rank: its output if its run finished,
+    or the AcceleratorError it ended with. The runs that were still going
+    when the first failed were aborted, so every card has stopped.
+    """
+
+    def __init__(
+        self, message: str, *, outcomes: list[bytes | Exception]
+    ) -> None:
+        super().__init__(message)
+        self.outcomes = outcomes
+
+
 class StaleHandle(RuntimeError):
     """A handle the card gave before it was reset, which it holds no more.
 

@@ -81,7 +81,7 @@ communicator = sp.Communicator(program, rank=rank, ids=[0x0A, 0x2B, 0x3C, 0x4D])
 program.output(communicator.all_reduce(part))
 ```
 
-Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any). The cards carry the collectives out themselves, with their tensor engines, across the link:
+Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any: it is `start_together` and then `finish_together`). If one card's run fails, `finish_together` aborts the others, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended; and if a card has been reset since its program was loaded, `start_together` starts none and raises `sp.StaleHandle`, naming the card. The cards carry the collectives out themselves, with their tensor engines, across the link:
 
 ```text
 each card's export:  ┌ word from rank 0 │ word from 1 │ word from 2 │ word from 3 ┐ room from 0 │ room from 1 │ …

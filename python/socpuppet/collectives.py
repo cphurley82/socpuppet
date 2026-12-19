@@ -36,8 +36,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card, Job
+from socpuppet.accelerator_host import Card, Job, status_name
 from socpuppet.accelerator_program import Program, Tensor
+from socpuppet.errors import AcceleratorError, CollectiveError, StaleHandle
 from socpuppet.ops import Steps
 
 #: How many bytes a peer's word takes in the window.
@@ -180,22 +181,100 @@ def run_together(
     """🧵 Run a group's programs, one on each card, together.
 
     `handles` are the programs, `inputs` their inputs and `output_lengths`
-    how long each one's output is, in the cards' order. Every run is
-    started before any is waited for, since a card's run waits for its
-    peers', and each has finished before this returns:
-    ⚠️ so the next runs of the group start only once all of these are
-    done, which the communicators' rooms rely on. Returns each card's
-    output.
+    how long each one's output is, in the cards' order. It is
+    `start_together` and then `finish_together`: ⚠️ so the next runs of
+    the group start only once all of these are done, which the
+    communicators' rooms rely on. Returns each card's output.
     """
+    jobs = yield from start_together(cards, handles, inputs, output_lengths)
+    return (yield from finish_together(cards, jobs))
+
+
+def start_together(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    inputs: Sequence[bytes],
+    output_lengths: Sequence[int],
+) -> Steps[list[Job]]:
+    """🧵 Start a group's runs, one on each card, and return the jobs.
+
+    Every run is started before any is waited for, since a card's run
+    waits for its peers'. ⚠️ If a card has been reset since its handle was
+    given, none is started: a run whose peer will never come would wait
+    for ever. It raises StaleHandle, naming every such card.
+    """
+    stale = []
+    for rank, (card, handle) in enumerate(zip(cards, handles, strict=True)):
+        try:
+            yield from card.check(handle)
+        except StaleHandle:
+            stale.append(rank)
+    if stale:
+        named = ", ".join(f"card {rank}" for rank in stale)
+        raise StaleHandle(
+            f"The group's runs were not started: {named} (by rank) was "
+            "reset after its program was loaded, and holds it no more. Load "
+            "its program again, and start the group with the new handle."
+        )
     jobs: list[Job] = []
     for card, handle, input_, length in zip(
         cards, handles, inputs, output_lengths, strict=True
     ):
         jobs.append((yield from card.execute(handle, input_, length)))
-    outputs = []
-    for card, job in zip(cards, jobs, strict=True):
-        outputs.append((yield from card.wait(job)))
-    return outputs
+    return jobs
+
+
+def finish_together(
+    cards: Sequence[Card], jobs: Sequence[Job]
+) -> Steps[list[bytes]]:
+    """🧵 Wait for a group's runs, and return each card's output, by rank.
+
+    ⚠️ If a card's run fails, the others are aborted (`Card.abort`), since
+    they may be waiting for it, and this raises CollectiveError once every
+    card has stopped, with how each one's run ended. 🎓 As NCCL's
+    communicator is aborted when one of its ranks fails.
+    """
+    outcomes: list[bytes | Exception | None] = [None] * len(cards)
+    going = set(range(len(cards)))
+    failed = False
+    while going:
+        progressed = False
+        for rank in sorted(going):
+            card, job = cards[rank], jobs[rank]
+            if not (yield from card.finished(job)):
+                continue
+            going.discard(rank)
+            progressed = True
+            try:
+                outcomes[rank] = yield from card.wait(job)
+            except AcceleratorError as failure:
+                outcomes[rank] = failure
+                if not failed:
+                    failed = True
+                    for other in going:
+                        yield from cards[other].abort(jobs[other])
+        if going and not progressed:
+            yield from cards[min(going)].interrupted()
+    if failed:
+        ended = [outcome for outcome in outcomes if outcome is not None]
+        raise CollectiveError(
+            "The group's runs did not all finish, and the rest were "
+            "aborted: "
+            + "; ".join(
+                f"card {rank}: {_how(outcome)}"
+                for rank, outcome in enumerate(ended)
+            )
+            + ". Each card's is in this error's `outcomes`.",
+            outcomes=ended,
+        )
+    return [outcome for outcome in outcomes if isinstance(outcome, bytes)]
+
+
+def _how(outcome: bytes | Exception) -> str:
+    """How a card's run ended, in a few words."""
+    if isinstance(outcome, AcceleratorError):
+        return f"{status_name(outcome.status)} at step {outcome.detail}"
+    return "done"
 
 
 def _aligned(offset: int) -> int:
