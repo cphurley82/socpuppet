@@ -172,9 +172,9 @@ class TestTheBladeInOneKernel:
 @pytest.mark.platform
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 class TestTheBladeWhenThingsGoWrong:
-    """Each scenario on both firmwares. 💡 The link taken down mid-job
-    depends on the moment, so it runs in one kernel; the others do not,
-    and run placed onto five cores too."""
+    """Each scenario on both firmwares. 💡 The link taken down and the card
+    reset mid-job depend on the moment, so they run in one kernel; the
+    others do not, and run placed onto five cores too."""
 
     def test_a_link_down_mid_job_ends_every_cards_run_saying_why_and_it_answers_again(
         self, the_blade, firmware, numpy_s_answer, cards_run
@@ -216,6 +216,27 @@ class TestTheBladeWhenThingsGoWrong:
             f"load card {UNLUCKY}'s program again"
         ]
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
+
+    def test_a_card_reset_mid_job_loses_its_run_stops_the_others_and_it_answers_again(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario="card reset mid-job",
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        saw = what_the_host_said(transcript, "saw")
+        did = what_the_host_said(transcript, "did")
+        ended = [line for line in saw if "'s run " in line]
+        assert len(ended) == CARDS
+        assert ended[UNLUCKY] == (
+            f"card {UNLUCKY}'s run was lost to a reset of its card"
+        )
+        assert f"give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in did
+        assert "load every card's program again" in did
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
     @pytest.mark.parametrize("cores", [1, 5])
     def test_a_route_to_nobody_ends_the_job_naming_the_step_and_it_answers_after(

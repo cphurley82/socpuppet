@@ -52,7 +52,11 @@ from socpuppet import boot_image, transformer
 from socpuppet.accelerator_host import Card, Handle
 from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
-from socpuppet.boards.accelerator import bring_up_the_cards, bring_up_the_switch
+from socpuppet.boards.accelerator import (
+    bring_up_the_cards,
+    bring_up_the_switch,
+    card_registers,
+)
 from socpuppet.boards.accelerator_card import (
     AcceleratorCard,
     add_accelerator_behind_an_endpoint,
@@ -65,8 +69,6 @@ from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
 from socpuppet.boards.host import IO_BASE, UART_OFFSET
 from socpuppet.boards.scale_up import add_scale_up_switch_behind_an_endpoint
 from socpuppet.boards.scripted_host import (
-    PCIE_WINDOW_BASE,
-    ROOT_PORT_WINDOW_SIZE,
     add_scripted_host,
 )
 from socpuppet.collectives import (
@@ -110,11 +112,16 @@ SWITCH_DEVICE = CARDS
 #: What can go wrong on the blade, each a scenario of its own
 #: (docs/blade.md#when-things-go-wrong).
 type Scenario = Literal[
-    "link down", "card reset", "route to nobody", "late card"
+    "link down",
+    "card reset",
+    "card reset mid-job",
+    "route to nobody",
+    "late card",
 ]
 SCENARIOS: tuple[Scenario, ...] = (
     "link down",
     "card reset",
+    "card reset mid-job",
     "route to nobody",
     "late card",
 )
@@ -286,8 +293,8 @@ def _link_down(*, split: Split) -> Steps[None]:
     handles = yield from _load(cards, split_up)
     first = [transformer.context(transformer.encode(PROMPT))] * CARDS
     try:
-        yield from _start_and_fault(
-            cards, handles, first, split_up, switch, port=UNLUCKY
+        yield from _start_and(
+            cards, handles, first, split_up, _hold_down(switch, UNLUCKY)
         )
     except CollectiveError as failure:
         yield from _say_how_each_ended(failure)
@@ -298,33 +305,47 @@ def _link_down(*, split: Split) -> Steps[None]:
     yield from _say("done")
 
 
-def _start_and_fault(
+def _start_and(
     cards: Sequence[Card],
     handles: Sequence[int],
     inputs: Sequence[bytes],
     split_up: Sequence[Program],
-    switch: PcieSwitchDriver,
-    *,
-    port: int,
+    fault: Steps[None],
 ) -> Steps[list[bytes]]:
-    """Start a group's runs, hold `port` down, and finish them.
-
-    The port is held down through the switch's register, not by the fabric
-    manager, which would keep it down on purpose: to the manager it is a
-    fault, as a cable pulled out would be.
-    """
+    """Start a group's runs, do `fault` to the blade, and finish them."""
     jobs = yield from start_together(
         cards,
         handles,
         inputs,
         [program.output_length for program in split_up],
     )
+    yield from fault
+    return (yield from finish_together(cards, jobs))
+
+
+def _hold_down(switch: PcieSwitchDriver, port: int) -> Steps[None]:
+    """The fault: the switch holds `port` down, mid-job.
+
+    The port is held down through the switch's register, not by the fabric
+    manager, which would keep it down on purpose: to the manager it is a
+    fault, as a cable pulled out would be.
+    """
     yield from _say(f"fault: the switch holds port {port} down, mid-job")
     yield from switch.write(
         scale_up_switch.PORT_CONTROL + port * WORD.size,
         scale_up_switch.PORT_CONTROL_DOWN,
     )
-    return (yield from finish_together(cards, jobs))
+
+
+def _reset(number: int, when: str) -> Steps[None]:
+    """The fault: card `number` is reset through its register, `when`."""
+    yield from _say(
+        f"fault: card {number} is reset through its register, {when}"
+    )
+    yield write32(
+        card_registers(number) + accelerator_rings.RESET,
+        accelerator_rings.RESET_CARD,
+    )
 
 
 def _card_reset(*, split: Split) -> Steps[None]:
@@ -338,16 +359,7 @@ def _card_reset(*, split: Split) -> Steps[None]:
     split_up = programs(split, transformer.Transformer())
     handles = yield from _load(cards, split_up)
     yield from _answer_with(cards, handles, split_up)
-    yield from _say(
-        f"fault: card {UNLUCKY} is reset through its register, behind the "
-        "runtime's back"
-    )
-    yield write32(
-        PCIE_WINDOW_BASE
-        + UNLUCKY * ROOT_PORT_WINDOW_SIZE
-        + accelerator_rings.RESET,
-        accelerator_rings.RESET_CARD,
-    )
+    yield from _reset(UNLUCKY, "behind the runtime's back")
     try:
         yield from _answer_with(cards, handles, split_up)
     except StaleHandle:
@@ -355,6 +367,31 @@ def _card_reset(*, split: Split) -> Steps[None]:
             cards, fabric, handles, split_up
         )
         yield from _answer_with(cards, handles, split_up)
+    yield from _say("done")
+
+
+def _card_reset_mid_job(*, split: Split) -> Steps[None]:
+    """A card is reset while the four are in the middle of a collective.
+
+    Its run is lost, for the card has forgotten it, and the others, which
+    wait for its part, are aborted. The fabric manager gives the card its
+    ID again, every program is loaded again, and the four answer. 💡 Where
+    the others' runs are depends on the moment, as in `_link_down`.
+    """
+    cards, fabric = yield from _the_fabric_up()
+    split_up = programs(split, transformer.Transformer())
+    handles = yield from _load(cards, split_up)
+    first = [transformer.context(transformer.encode(PROMPT))] * CARDS
+    try:
+        yield from _start_and(
+            cards, handles, first, split_up, _reset(UNLUCKY, "mid-job")
+        )
+    except CollectiveError as failure:
+        yield from _say_how_each_ended(failure)
+        handles = yield from _mend_and_load_again(
+            cards, fabric, handles, split_up
+        )
+    yield from _answer_with(cards, handles, split_up)
     yield from _say("done")
 
 
@@ -423,6 +460,7 @@ def _late_card(*, split: Split) -> Steps[None]:
 _SCRIPTS = {
     "link down": _link_down,
     "card reset": _card_reset,
+    "card reset mid-job": _card_reset_mid_job,
     "route to nobody": _route_to_nobody,
     "late card": _late_card,
 }

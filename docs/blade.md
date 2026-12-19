@@ -102,12 +102,13 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 
 ## When things go wrong
 
-`blade(..., scenario=...)` has something go wrong, and the host's software mend it: four scenarios, each a short sketch with a small cast. The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
+`blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
 
 | Scenario | What goes wrong | What the host's software does |
 |---|---|---|
-| `"link down"` | The switch holds card 2's port down, straight after the cards' runs have started. | Every card's run ends, each saying why: card 2's firmware stops its engine as its link goes down (`LINK_DOWN`), and the runtime aborts the others, which were waiting for it (`ABORTED`). The fabric manager's `mend` takes card 2 out, resets its port, whose link trains again by itself, and routes to it again; every program is loaded again, and the blade answers. |
+| `"link down"` | The switch holds card 2's port down, straight after the cards' runs have started: a write to the switch's register, not the fabric manager's own hold, which `mend` would leave down ([why](models/scale-up-link.md#when-a-link-changes)). | Every card's run ends, each saying why: card 2's firmware stops its engine as its link goes down (`LINK_DOWN`), and the runtime aborts the others, which were waiting for it (`ABORTED`). The fabric manager's `mend` takes card 2 out, resets its port, whose link trains again by itself, and routes to it again; every program is loaded again, and the blade answers. |
 | `"card reset"` | Card 2 is reset through its own register, behind the runtime's back. | The runtime notices as it starts the next run (the card is no longer enabled), and starts nothing: the card's handle is stale. `mend` sees card 2's link went down and came up, gives the card its ID again and routes to it; card 2's program is loaded again, and the other three keep theirs. |
+| `"card reset mid-job"` | Card 2 is reset through its own register while the four are in the middle of a collective. | Card 2 has forgotten its run, which never ends: the runtime sees the card is no longer enabled, as it looks again every 10 ms of simulated time while it waits, and the run is lost (`sp.CardWasReset`). The others, waiting for card 2's part, are aborted. `mend` gives card 2 its ID again, every program is loaded again, and the blade answers. |
 | `"route to nobody"` | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE` at the step that sends there, the others are aborted, and the right programs, loaded again, answer. |
 | `"late card"` | Card 3's link is not in as the fabric comes up. | The fabric manager brings the fabric up `degraded`, without card 3, and the three all-reduce. Once card 3's link is in, `watch` sees it change and `mend` brings card 3 in, with its ID and route, while the three's programs stay loaded: they all-reduce again, and then the four answer. |
 
@@ -130,7 +131,7 @@ What the host said goes into the test report, so a reader sees the mending line 
    tokens em?kkkkk
 ```
 
-💡 Where each run is when the link goes down depends on the moment, so `"link down"` runs in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED` may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well. ⚠️ A Zephyr card that is reset boots from its ROM, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)). 🎓 The recovery is NCCL's and NVIDIA's Fabric Manager's in miniature: abort the communicator, mend the fabric, make the communicators again.
+💡 Where each run is when the link goes down depends on the moment, so `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well. ⚠️ A Zephyr card that is reset boots from its ROM, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)). 🎓 The recovery is NCCL's and NVIDIA's Fabric Manager's in miniature: abort the communicator, mend the fabric, make the communicators again.
 
 ## Run it
 
