@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include <tlm>
@@ -79,27 +80,44 @@ struct ScaleUpLinkControl : tlm::tlm_extension<ScaleUpLinkControl> {
   std::uint32_t serial_number;
 };
 
-// Tells the far end of `socket` `message`, as a transaction that carries
-// it, and returns whether the far end took it. A training (kTrain) is a
-// read, which the switch answers in `answer` with the number of its port,
-// and says the card's `serial_number`; any other message is a write of
-// nothing. `Socket` is an initiator socket, whichever kind.
+// Sends a control message out of `socket`, as a transaction that carries
+// it: a `command` of `data`. Returns whether the far end took it. `Socket`
+// is an initiator socket, whichever kind.
 template <typename Socket>
-bool Tell(Socket& socket, ScaleUpLinkMessage message,
-          std::uint32_t serial_number = 0,
-          std::span<std::uint8_t> answer = {}) {
-  std::array<std::uint8_t, 4> nothing{};
-  const bool training = message == ScaleUpLinkMessage::kTrain;
+bool SendControl(Socket& socket, const ScaleUpLinkControl& control,
+                 tlm::tlm_command command, std::span<std::uint8_t> data) {
   tlm::tlm_generic_payload transaction;
-  SetUpAccess(transaction,
-              training ? tlm::TLM_READ_COMMAND : tlm::TLM_WRITE_COMMAND, 0,
-              training ? answer : std::span<std::uint8_t>(nothing));
-  ScaleUpLinkControl told(message, serial_number);
-  transaction.set_extension(&told);
+  SetUpAccess(transaction, command, 0, data);
+  ScaleUpLinkControl carried = control;
+  transaction.set_extension(&carried);
   sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
   socket->b_transport(transaction, delay);
-  transaction.clear_extension(&told);
+  transaction.clear_extension(&carried);
   return transaction.is_response_ok();
+}
+
+// Tells the far end of `socket` `message`, which is not a training: a write
+// of nothing.
+template <typename Socket>
+void Tell(Socket& socket, ScaleUpLinkMessage message) {
+  std::array<std::uint8_t, 4> nothing{};
+  SendControl(socket, ScaleUpLinkControl(message, 0), tlm::TLM_WRITE_COMMAND,
+              nothing);
+}
+
+// Asks the switch at the far end of `socket` to train the link, saying the
+// card's `serial_number`: a read, which the switch answers with the number
+// of its port. Nothing if it refused.
+template <typename Socket>
+std::optional<std::uint32_t> AskToTrain(Socket& socket,
+                                        std::uint32_t serial_number) {
+  std::array<std::uint8_t, 4> port{};
+  if (!SendControl(
+          socket, ScaleUpLinkControl(ScaleUpLinkMessage::kTrain, serial_number),
+          tlm::TLM_READ_COMMAND, port)) {
+    return std::nullopt;
+  }
+  return LoadLittleEndian<std::uint32_t>(port);
 }
 
 // How an access across the link went (ScaleUpOutcome) is its TLM response

@@ -99,12 +99,7 @@ class ScaleUpPort : public sc_core::sc_module {
       wait(training_);
       // A reset in the meantime ended it: the far end hears nothing.
       if (!logic_.Training()) continue;
-      std::array<std::uint8_t, 4> port{};
-      const bool trained =
-          Tell(link, ScaleUpLinkMessage::kTrain, logic_.SerialNumber(), port);
-      logic_.TrainingEnded(
-          trained ? std::optional{LoadLittleEndian<std::uint32_t>(port)}
-                  : std::nullopt);
+      logic_.TrainingEnded(AskToTrain(link, logic_.SerialNumber()));
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
     }
   }
