@@ -79,9 +79,10 @@ LINTERS = [
     ),
     Linter(
         "mypy",
-        # The package, where a wrong type would reach a user, and the
-        # tools and firmware scripts, which lint, CI and the tests run.
-        patterns=("python/*.py", "tools/*.py", "firmware/*.py"),
+        # The package and its plugins, where a wrong type would reach a
+        # user, and the tools and firmware scripts, which lint, CI and the
+        # tests run.
+        patterns=("python/*.py", "plugins/*.py", "tools/*.py", "firmware/*.py"),
         check=("mypy", "--no-error-summary"),
     ),
     Linter(

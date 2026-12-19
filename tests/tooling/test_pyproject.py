@@ -107,11 +107,19 @@ def test_nothing_an_optional_group_brings_is_a_requirement_of_the_wheel(
 
 @pytest.mark.parametrize("group", OPTIONAL_GROUPS)
 def test_every_package_of_an_optional_group_is_pinned(group):
-    # A wheel's own address, with its version in the name, pins it too.
+    # A wheel's own address, with its version in the name, pins it too,
+    # and a distribution of the repository's own is the checkout's.
+    ours = {
+        name
+        for name, source in PYPROJECT["tool"]["uv"]["sources"].items()
+        if "path" in source
+    }
     unpinned = [
         each
         for each in requirements_of(group)
-        if "==" not in each and " @ https://" not in each
+        if "==" not in each
+        and " @ https://" not in each
+        and REQUIREMENT_NAME.match(each).group() not in ours
     ]
 
     assert unpinned == []
@@ -182,3 +190,19 @@ def programs_installed_by(requirements):
             pytest.fail(f"{name} is not installed here: run `uv sync`")
         programs |= {f.name for f in files if scripts in f.parts}
     return programs
+
+
+def test_the_vllm_plugin_is_the_repositorys_own_distribution_installed_editable():
+    # 🎓 vLLM finds a platform plugin by its entry point, which only an
+    # installed distribution has: the vllm group installs the plugin's
+    # from plugins/vllm, editable, so the checkout's code is what runs.
+    assert "socpuppet-vllm" in {
+        REQUIREMENT_NAME.match(each).group() for each in requirements_of("vllm")
+    }
+    source = PYPROJECT["tool"]["uv"]["sources"]["socpuppet-vllm"]
+    assert source["editable"]
+    plugin = tomllib.loads(
+        (REPO / source["path"] / "pyproject.toml").read_text()
+    )["project"]
+    assert plugin["name"] == "socpuppet-vllm"
+    assert "vllm.platform_plugins" in plugin["entry-points"]

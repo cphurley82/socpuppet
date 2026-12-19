@@ -3795,6 +3795,7 @@ spike = [
 vllm = [
     { name = "huggingface-hub" },
     { name = "safetensors" },
+    { name = "socpuppet-vllm", marker = "sys_platform == 'linux'" },
     { name = "tokenizers" },
     { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
@@ -3852,6 +3853,7 @@ spike = [{ name = "numpy", specifier = ">=2.3" }]
 vllm = [
     { name = "huggingface-hub", specifier = "==2.8.0" },
     { name = "safetensors", specifier = "==0.8.0" },
+    { name = "socpuppet-vllm", marker = "sys_platform == 'linux'", editable = "plugins/vllm" },
     { name = "tokenizers", specifier = "==0.23.3" },
     { name = "torch", specifier = "==2.14.0", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchaudio", marker = "sys_platform == 'linux'", specifier = "==2.11.1", index = "https://download.pytorch.org/whl/cpu" },
@@ -3861,6 +3863,11 @@ vllm = [
     { name = "vllm", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", url = "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_aarch64.whl" },
     { name = "vllm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", url = "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl" },
 ]
+
+[[package]]
+name = "socpuppet-vllm"
+version = "0.0.1"
+source = { editable = "plugins/vllm" }
 
 [[package]]
 name = "sse-starlette"

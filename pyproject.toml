@@ -120,6 +120,8 @@ vllm = [
     "torchvision==0.29.2 ; sys_platform == 'linux'",
     "vllm @ https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl ; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "vllm @ https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_39_aarch64.whl ; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    # socpuppet's own plugin for it, from plugins/vllm, editable.
+    "socpuppet-vllm ; sys_platform == 'linux'",
 ]
 
 [tool.uv]
@@ -142,6 +144,7 @@ torch = [{ index = "pytorch-cpu" }]
 torchaudio = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
 torchcodec = [{ index = "pytorch-cpu" }]
+socpuppet-vllm = { path = "plugins/vllm", editable = true }
 
 [tool.scikit-build]
 # This is the packaging path (`uv build`, `pip install .`). It builds the

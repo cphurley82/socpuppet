@@ -1,0 +1,25 @@
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+# 🧵 socpuppet's platform plugin for vLLM: a distribution of its own, so
+# that vLLM finds it by its entry point, and so that it can one day be
+# published apart from socpuppet, as accelerators' plugins are. In the
+# repository it is installed, editable, by `uv sync --group vllm`, and
+# socpuppet itself comes from the checkout, so it names no dependency yet:
+# published, it would need socpuppet and vLLM at their versions.
+[project]
+name = "socpuppet-vllm"
+version = "0.0.1"
+description = "vLLM's platform plugin for socpuppet's simulated accelerator cards."
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+# vLLM looks its platforms up by this entry point, in every process it
+# starts: the function says which platform, or None for not this one.
+[project.entry-points."vllm.platform_plugins"]
+socpuppet = "socpuppet_vllm:register"
+
+[tool.uv.build-backend]
+module-root = ""
