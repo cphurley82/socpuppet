@@ -78,6 +78,17 @@ LINEAR = 9
 #: head's queries by its keys, a batch of heads at once.
 BATCH_MATMUL = 10
 
+#: `UNARY`: a function of each of the operand's numbers, which parameter 0
+#: names: `UNARY_NEGATE`, `UNARY_RSQRT` (one over its square root) or
+#: `UNARY_SIGMOID`, from the operand alone.
+UNARY = 11
+UNARY_NEGATE = 1
+UNARY_RSQRT = 2
+#: 🎓 The sigmoid, 1 / (1 + e^-x), squeezes a number between 0 and 1; a
+#: number times its sigmoid is SiLU, the activation of Llama's
+#: feed-forward blocks.
+UNARY_SIGMOID = 3
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -298,6 +309,33 @@ def batch_matmul(
     return a @ b  # type: ignore[no-any-return]
 
 
+def unary(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `UNARY`: the function parameter 0 names, of each number.
+
+    None, which fails the step, for a function there is not, or anything
+    but one operand of floats.
+    """
+    np = _numpy()
+    functions = {
+        UNARY_NEGATE: np.negative,
+        UNARY_RSQRT: lambda x: np.float32(1) / np.sqrt(x),
+        UNARY_SIGMOID: lambda x: np.float32(1) / (np.float32(1) + np.exp(-x)),
+    }
+    function = functions.get(parameters[0])
+    if (
+        function is None
+        or len(operands) != 1
+        or len(operands[0]) % _FLOAT_BYTES
+    ):
+        return None
+    x = np.frombuffer(operands[0], dtype=_FLOAT)
+    # e^-x is infinite for x far below 0, and the sigmoid 0 there, rightly.
+    with np.errstate(over="ignore"):
+        return function(x)  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -311,6 +349,7 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         MULTIPLY: multiply,
         LINEAR: linear,
         BATCH_MATMUL: batch_matmul,
+        UNARY: unary,
     }
 )
 

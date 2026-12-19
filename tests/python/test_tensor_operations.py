@@ -10,6 +10,7 @@ does with them.
 import struct
 
 import numpy as np
+import pytest
 
 from socpuppet import tensor_operations
 
@@ -72,6 +73,34 @@ class TestBatchMatmul:
         result = tensor_operations.batch_matmul(
             [floats(1, 2, 3, 4), floats(10, 100)], (2, 1, 2, 1)
         )
+
+        assert result is None
+
+
+class TestUnary:
+    def test_negate_changes_every_numbers_sign(self):
+        result = tensor_operations.unary(
+            [floats(1.5, -2, 0)], (tensor_operations.UNARY_NEGATE, 0, 0, 0)
+        )
+
+        assert as_floats(result) == [-1.5, 2, 0]
+
+    def test_rsqrt_is_one_over_each_numbers_square_root(self):
+        result = tensor_operations.unary(
+            [floats(4, 0.25)], (tensor_operations.UNARY_RSQRT, 0, 0, 0)
+        )
+
+        assert as_floats(result) == [0.5, 2]
+
+    def test_sigmoid_is_one_half_at_0_and_near_0_and_1_far_out(self):
+        result = tensor_operations.unary(
+            [floats(0, -100, 100)], (tensor_operations.UNARY_SIGMOID, 0, 0, 0)
+        )
+
+        assert as_floats(result) == pytest.approx([0.5, 0, 1])
+
+    def test_of_a_function_there_is_not_fails(self):
+        result = tensor_operations.unary([floats(1)], (0xBAD, 0, 0, 0))
 
         assert result is None
 
