@@ -11,6 +11,9 @@ of), and the machine is the card's tensor engine, whose steps
     mm(x, permute(weight))    ─▶  LINEAR    (the weight as nn.Linear has it)
     _softmax(scores, -1)      ─▶  SOFTMAX
     permute, slice, expand    ─▶  REARRANGE (a fresh layout)
+    split, select             ─▶  REARRANGE, a slice for each part
+    ge, lt, &, |, ~ of tokens ─▶  INTEGER   (32-bit integers, and truths)
+    where(truths, a, b)       ─▶  SELECT
     view, unsqueeze, clone    ─▶  nothing: the same bytes, another shape
     arange, cos, a mask ...   ─▶  nothing: worked out ahead of time
 
@@ -34,6 +37,7 @@ pytorch`, or `pip install torch`.
 from __future__ import annotations
 
 import math
+import operator
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -121,12 +125,14 @@ class Lowered:
     #: places among them, in order: the rest are the model's weights, which
     #: the program carries.
     given: list[int]
-    #: The shape of the program's output, a tensor of 32-bit floats.
+    #: The shape of the program's output.
     output_shape: tuple[int, ...]
     #: The room its collectives take in its card's window for any one peer,
     #: in bytes, what `sp.Communicator` calls its capacity: every card of
     #: a group must agree on it.
     capacity: int = 0
+    #: Whether the output is 32-bit integers, not floats.
+    output_integer: bool = False
 
     def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
         """The program's input, made of the model's `inputs`, in order.
@@ -143,7 +149,8 @@ class Lowered:
 
     def output_tensor(self, output: bytes) -> torch.Tensor:
         """The program's output, as the tensor the graph answers with."""
-        return torch.frombuffer(bytearray(output), dtype=torch.float32).reshape(
+        dtype = torch.int32 if self.output_integer else torch.float32
+        return torch.frombuffer(bytearray(output), dtype=dtype).reshape(
             self.output_shape
         )
 
@@ -156,7 +163,7 @@ type Collectives = Callable[[Program, int], Communicator] | None
 
 def lower(
     graph_module: GraphModule,
-    inputs: Sequence[torch.Tensor],
+    inputs: Sequence[Any],
     *,
     weights: Sequence[bool],
     collectives: Collectives = None,
@@ -165,9 +172,10 @@ def lower(
 
     `inputs` are what the graph is called with, and `weights` says which
     of them are the model's weights, whose values are taken as they are;
-    the rest make the program's input. `collectives` makes the program's
-    communicator, if the graph calls the collectives. Raises LoweringError
-    for a graph the card cannot run.
+    the rest make the program's input. An input that is no tensor (a
+    layer's name, say) is taken as it is, as the weights are.
+    `collectives` makes the program's communicator, if the graph calls the
+    collectives. Raises LoweringError for a graph the card cannot run.
     """
     return _Lowering(graph_module, inputs, weights, collectives).lowered()
 
@@ -208,7 +216,7 @@ class _Lowering:
     def __init__(
         self,
         graph_module: GraphModule,
-        inputs: Sequence[torch.Tensor],
+        inputs: Sequence[Any],
         weights: Sequence[bool],
         collectives: Collectives,
     ) -> None:
@@ -218,6 +226,10 @@ class _Lowering:
         self.program = Program()
         self.values: dict[Node, _Anything] = {}
         self.constants: dict[tuple[Any, ...], Tensor] = {}
+        #: Whether the node being lowered answers with integers, and with
+        #: truths among them, as the graph's types say.
+        self.integer = False
+        self.truths = False
         nodes = list(graph_module.graph.nodes)
         marked = [n for n in nodes if _is_a_collective(n)]
         self.capacity = _capacity_for(marked)
@@ -244,7 +256,9 @@ class _Lowering:
                 "backend is given what it was compiled with."
             )
         given = [
-            index for index, weight in enumerate(self.weights) if not weight
+            index
+            for index, weight in enumerate(self.weights)
+            if not weight and isinstance(self.graph_inputs[index], torch.Tensor)
         ]
         length = sum(_bytes_of(self.graph_inputs[index]) for index in given)
         whole = self.program.input(max(length, _BYTES))
@@ -254,7 +268,10 @@ class _Lowering:
             if node.op == "placeholder":
                 index = placeholders.index(node)
                 value = self.graph_inputs[index]
-                if self.weights[index]:
+                if not isinstance(value, torch.Tensor):
+                    # A name, say, which an operation is told: as it is.
+                    self.values[node] = value
+                elif self.weights[index]:
                     self.values[node] = _Known(value)
                 else:
                     part = self.program.part(whole, at, _bytes_of(value))
@@ -288,7 +305,9 @@ class _Lowering:
                 "is nothing for a card to do: work it out on the CPU."
             )
         self.program.output(result.tensor)
-        return Lowered(self.program, given, result.shape, self.capacity)
+        return Lowered(
+            self.program, given, result.shape, self.capacity, result.integer
+        )
 
     # ---- Each node.
 
@@ -303,8 +322,17 @@ class _Lowering:
         rule = _RULES.get(node.target)
         if rule is None:
             raise LoweringError(_refusal(node))
-        shape = tuple(node.meta["val"].shape)
-        return rule(self, shape, *args, **kwargs)
+        made = node.meta.get("val")
+        shape = tuple(made.shape) if isinstance(made, torch.Tensor) else ()
+        # 💡 PyTorch has worked out each answer's type already, by its rules
+        # of promotion: what the rule writes is integers if the answer is.
+        answer = made if isinstance(made, torch.Tensor) else None
+        self.integer = answer is not None and not answer.is_floating_point()
+        self.truths = answer is not None and answer.dtype == torch.bool
+        result = rule(self, shape, *args, **kwargs)
+        if isinstance(result, _Value):
+            result.integer = self.integer
+        return result
 
     def value_of(self, each: Any) -> Any:
         return self.values[each] if isinstance(each, Node) else each
@@ -417,14 +445,38 @@ def _to_copy(
     return _same_bytes(lowering, shape, x)
 
 
+def _view_as(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Value, dtype: torch.dtype
+) -> _Value:
+    """A tensor's bytes seen as another type: as they are, if it is theirs."""
+    if dtype.is_floating_point == x.integer or dtype.itemsize != _BYTES:
+        raise LoweringError(
+            f"The graph views a tensor's bytes as {dtype}, which they are "
+            "not on the card: its numbers are 32-bit floats and 32-bit "
+            "integers, each as they are."
+        )
+    return _same_bytes(lowering, shape, x)
+
+
+def _copy(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    into: _Anything,
+    x: _Anything,
+    *rest: Any,
+) -> _Value:
+    """A copy into a tensor: on the card, the copy is what was copied."""
+    return _broadcast(lowering, x, shape)
+
+
 def _embedding(
     lowering: _Lowering,
     shape: tuple[int, ...],
-    weight: _Known,
+    weight: _Anything,
     indices: _Value,
     *rest: Any,
 ) -> _Value:
-    rows, columns = weight.value.shape
+    rows, columns = _shape_of(weight)
     return lowering.step(
         tensor_operations.GATHER, [weight, indices], shape, [rows, columns]
     )
@@ -467,6 +519,8 @@ def _elementwise(operation: int, commutes: bool) -> Callable[..., _Value]:
                 "The graph adds with an alpha other than 1, which the card "
                 "has no step for: multiply first."
             )
+        if _of_integers(lowering, a, b):
+            return _integers(lowering, shape, a, b, _INTEGER_KINDS[operation])
         if (
             commutes
             and _fits(b, shape) == "whole"
@@ -486,6 +540,191 @@ def _elementwise(operation: int, commutes: bool) -> Callable[..., _Value]:
         )
 
     return rule
+
+
+#: The engine's integer step for each of its float steps.
+_INTEGER_KINDS = {
+    tensor_operations.ADD: tensor_operations.INTEGER_ADD,
+    tensor_operations.MULTIPLY: tensor_operations.INTEGER_MULTIPLY,
+}
+
+
+def _sub(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    a: _Anything,
+    b: _Anything,
+    **kwargs: Any,
+) -> _Value:
+    """One tensor less another.
+
+    Integers by a step of their own, floats by adding the other's negative.
+    """
+    if _of_integers(lowering, a, b):
+        if kwargs.get("alpha", 1) != 1:
+            raise LoweringError(
+                "The graph takes away with an alpha other than 1, which the "
+                "card has no step for: multiply first."
+            )
+        return _integers(
+            lowering, shape, a, b, tensor_operations.INTEGER_SUBTRACT
+        )
+    negative = (
+        _unary(tensor_operations.UNARY_NEGATE)(lowering, _shape_of(b), b)
+        if isinstance(b, _Value)
+        else -_known_tensor(b)
+    )
+    return _elementwise(tensor_operations.ADD, commutes=True)(
+        lowering, shape, a, negative, **kwargs
+    )
+
+
+def _of_integers(lowering: _Lowering, a: _Anything, b: _Anything) -> bool:
+    """Whether an elementwise step is of integers: refused if of both."""
+    of_integers = _is_integer(a) or _is_integer(b)
+    if lowering.integer != of_integers or (
+        of_integers and not all(_is_whole_number(each) for each in (a, b))
+    ):
+        raise LoweringError(
+            "The graph works out floats with integers in one step, which "
+            "the card has no step for: its numbers are 32-bit floats and "
+            "32-bit integers, each kept as they are. Cast it before it "
+            "reaches the card."
+        )
+    return lowering.integer
+
+
+def _is_whole_number(each: _Anything) -> bool:
+    """Whether `each` is integers, or a whole number from the graph."""
+    return _is_integer(each) or isinstance(each, int)
+
+
+def _integer(kind: int) -> Callable[..., _Value]:
+    def rule(
+        lowering: _Lowering, shape: tuple[int, ...], a: _Anything, b: _Anything
+    ) -> _Value:
+        return _integers(lowering, shape, a, b, kind)
+
+    return rule
+
+
+def _not(lowering: _Lowering, shape: tuple[int, ...], x: _Value) -> _Value:
+    """A truth's opposite: whether it is below 1."""
+    if not lowering.truths:
+        raise LoweringError(
+            "The graph takes bitwise_not of numbers other than truths, "
+            "which the card has no step for: of truths, it is their "
+            "opposite."
+        )
+    return _integers(lowering, shape, x, 1, tensor_operations.INTEGER_BELOW)
+
+
+def _integers(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    a: _Anything,
+    b: _Anything,
+    kind: int,
+) -> _Value:
+    """An INTEGER step of `kind` on `a` and `b`, each the shape or one number.
+
+    A tensor that is neither is broadcast to the shape first; a number
+    from the graph is a 32-bit integer constant.
+    """
+    operands: list[_Anything] = []
+    for each in (a, b):
+        if not isinstance(each, _Value | _Known | torch.Tensor):
+            # 💡 A tensor made for the step, not a _Known: its numbers, not
+            # where they happen to be, say which constant it is.
+            each = torch.tensor([int(each)], dtype=torch.int32)
+        if _count_of(each) not in (math.prod(shape), 1):
+            each = _broadcast(lowering, each, shape)
+        operands.append(each)
+    if _count_of(operands[0]) != math.prod(shape):
+        operands[0] = _broadcast(lowering, operands[0], shape)
+    return lowering.step(
+        tensor_operations.INTEGER,
+        operands,
+        shape,
+        [math.prod(shape), kind],
+    )
+
+
+def _where(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    condition: _Anything,
+    a: _Anything,
+    b: _Anything,
+) -> _Value:
+    """PyTorch's where: by SELECT, with a truth for each number or row."""
+    if lowering.integer:
+        raise LoweringError(
+            "The graph chooses between integers, and the card's choice is "
+            "between floats alone: choose before the integers reach it."
+        )
+    columns = shape[-1] if shape else 1
+    rows = math.prod(shape) // columns
+    if _count_of(condition) not in (rows * columns, rows):
+        condition = _broadcast(lowering, condition, shape)
+    choices = [
+        each
+        if _count_of(each) in (rows * columns, 1)
+        else _broadcast(lowering, each, shape)
+        for each in (a, b)
+    ]
+    return lowering.step(
+        tensor_operations.SELECT,
+        [condition, *choices],
+        shape,
+        [rows, columns],
+    )
+
+
+def _split(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    sizes: Sequence[int],
+    dim: int = 0,
+) -> list[_Value]:
+    """A tensor in parts along `dim`, each by a slice of its own."""
+    source = _shape_of(x)
+    dim %= len(source)
+    parts = []
+    start = 0
+    for size in sizes:
+        part = (*source[:dim], size, *source[dim + 1 :])
+        parts.append(_slice(lowering, part, x, dim, start, start + size))
+        start += size
+    return parts
+
+
+def _select(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    dim: int,
+    index: int,
+) -> _Value:
+    """One place along `dim`, picked out: a slice of one, without its dim."""
+    source = _shape_of(x)
+    dim %= len(source)
+    index %= source[dim]
+    kept = (*source[:dim], 1, *source[dim + 1 :])
+    return _Value(
+        _slice(lowering, kept, x, dim, index, index + 1).tensor, shape
+    )
+
+
+def _item(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    items: Sequence[_Value],
+    index: int,
+) -> _Value:
+    """One of a step's several answers: a split's part, say."""
+    return items[index]
 
 
 def _pow(
@@ -657,7 +896,7 @@ def _receive_rule(
     )
 
 
-_RULES: dict[Any, Callable[..., _Value]] = {
+_RULES: dict[Any, Callable[..., _Value | list[_Value]]] = {
     aten.view.default: _same_bytes,
     aten._unsafe_view.default: _same_bytes,
     aten.reshape.default: _same_bytes,
@@ -682,6 +921,18 @@ _RULES: dict[Any, Callable[..., _Value]] = {
     aten.slice.Tensor: _slice,
     aten.expand.default: _expand,
     aten.cat.default: _cat,
+    aten.sub.Tensor: _sub,
+    aten.ge.Scalar: _integer(tensor_operations.INTEGER_AT_LEAST),
+    aten.lt.Scalar: _integer(tensor_operations.INTEGER_BELOW),
+    aten.bitwise_and.Tensor: _integer(tensor_operations.INTEGER_AND),
+    aten.bitwise_or.Tensor: _integer(tensor_operations.INTEGER_OR),
+    aten.bitwise_not.default: _not,
+    aten.where.self: _where,
+    aten.split_with_sizes.default: _split,
+    aten.select.int: _select,
+    operator.getitem: _item,
+    aten.copy.default: _copy,
+    aten.view.dtype: _view_as,
     torch.ops.socpuppet.all_reduce.default: _all_reduce_rule,
     torch.ops.socpuppet.send.default: _send_rule,
     torch.ops.socpuppet.receive.default: _receive_rule,
@@ -722,11 +973,30 @@ def _shape_of(each: _Anything) -> tuple[int, ...]:
         return each.shape
     if isinstance(each, _Known):
         return tuple(each.value.shape)
+    if isinstance(each, torch.Tensor):
+        return tuple(each.shape)
     return ()
 
 
 def _count_of(each: _Anything) -> int:
     return math.prod(_shape_of(each))
+
+
+def _is_integer(each: _Anything) -> bool:
+    """Whether `each` is a tensor of integers or truths on the card."""
+    if isinstance(each, _Value):
+        return each.integer
+    if isinstance(each, _Known):
+        return not each.value.is_floating_point()
+    if isinstance(each, torch.Tensor):
+        return not each.is_floating_point()
+    return False
+
+
+def _known_tensor(each: _Anything) -> torch.Tensor:
+    if isinstance(each, _Known):
+        return each.value
+    return torch.tensor(each)
 
 
 def _fits(each: _Anything, shape: tuple[int, ...]) -> str | None:

@@ -15,11 +15,14 @@ torch = pytest.importorskip(
     reason="🧵 PyTorch is not installed: `uv sync --group pytorch` brings it",
 )
 
+from torch.fx.experimental.proxy_tensor import make_fx  # noqa: E402
+
 import numpy_card  # noqa: E402
 from socpuppet.collectives import Communicator  # noqa: E402
 from socpuppet.lowering import (  # noqa: E402
     LoweringError,
     all_reduce,
+    lower,
     receive,
     send,
 )
@@ -93,6 +96,21 @@ class TestArithmetic:
 
         assert on_a_card(norm, x) == close_to(norm(x))
 
+    def test_one_tensor_less_another_is_pytorchs_to_the_bit(self):
+        def less(x, y):
+            return x - y
+
+        x = torch.randn(2, 4, generator=generator())
+        y = torch.randn(2, 4, generator=generator())
+
+        assert on_a_card(Function(less), x, y) == as_list(less(x, y))
+
+    def test_a_tensor_less_a_weight_is_pytorchs_to_the_bit(self):
+        less = Less(torch.randn(4, generator=generator()))
+        x = torch.randn(2, 4, generator=generator())
+
+        assert on_a_card(less, x) == as_list(less(x))
+
     def test_softmax_of_scores_mixing_values_answers_as_pytorch_does(self):
         def attend(q):
             scores = torch.softmax(q @ q.transpose(1, 2) * 0.5, dim=-1)
@@ -101,6 +119,94 @@ class TestArithmetic:
         q = torch.randn(2, 3, 4, generator=generator())
 
         assert on_a_card(Function(attend), q) == close_to(attend(q))
+
+
+class TestSplitting:
+    def test_a_row_split_in_two_is_pytorchs_to_the_bit(self):
+        # vLLM's layers split their fused weights' answers so: the
+        # queries, keys and values; the gate and the feed-forward's input.
+        def swapped(x):
+            first, second = x.split([2, 6], dim=-1)
+            return torch.cat([second, first * 2], dim=-1)
+
+        x = torch.randn(3, 8, generator=generator())
+
+        assert on_a_card(Function(swapped), x) == as_list(swapped(x))
+
+    def test_one_row_picked_out_is_pytorchs_to_the_bit(self):
+        def last(x):
+            return x[-1] * 2
+
+        x = torch.randn(3, 4, generator=generator())
+
+        assert on_a_card(Function(last), x) == as_list(last(x))
+
+    def test_rows_of_an_input_looked_up_are_pytorchs_to_the_bit(self):
+        # As a model's last position is picked out of its hidden states.
+        def picked(x):
+            return torch.nn.functional.embedding(torch.tensor([4, 0]), x)
+
+        x = torch.randn(5, 4, generator=generator())
+
+        assert on_a_card(Function(picked), x) == as_list(picked(x))
+
+
+class TestACopy:
+    def test_into_a_fresh_tensor_is_the_tensor_copied(self):
+        def copied(x):
+            made = torch.empty(x.shape)
+            made.copy_(x * 2)
+            return made
+
+        x = torch.randn(2, 4, generator=generator())
+
+        assert on_a_card(Function(copied), x) == as_list(copied(x))
+
+
+class TestTokensWorkedOut:
+    def test_a_table_split_by_vocabulary_answers_as_pytorch_does(self):
+        quarter = QuarterOfATable()
+        tokens = torch.tensor([3, 17, 31, 32, 16, 63])
+
+        assert on_a_card(quarter, tokens) == as_list(quarter(tokens))
+
+
+class TestTokensAndFloats:
+    def test_tokens_moved_about_are_still_tokens(self):
+        def shifted(tokens):
+            return tokens[1:] + 1
+
+        tokens = torch.tensor([3, 17, 31, 32])
+
+        assert on_a_card(Function(shifted), tokens) == as_list(shifted(tokens))
+
+    def test_floats_with_tokens_are_refused(self):
+        def masked(x, tokens):
+            return x * tokens
+
+        with pytest.raises(LoweringError, match="floats with integers"):
+            on_a_card(Function(masked), torch.ones(3), torch.tensor([1, 0, 1]))
+
+    def test_tokens_times_a_fraction_are_refused(self):
+        def halved(tokens):
+            return tokens * 0.5
+
+        with pytest.raises(LoweringError, match="floats with integers"):
+            on_a_card(Function(halved), torch.tensor([2, 4]))
+
+    def test_bitwise_not_of_numbers_is_refused(self):
+        def flipped(tokens):
+            return ~tokens
+
+        with pytest.raises(LoweringError, match="truths"):
+            on_a_card(Function(flipped), torch.tensor([2, 4]))
+
+    def test_a_choice_between_tokens_is_refused(self):
+        def chosen(tokens):
+            return torch.where(tokens >= 2, tokens, 0)
+
+        with pytest.raises(LoweringError, match="between floats"):
+            on_a_card(Function(chosen), torch.tensor([2, 4]))
 
 
 class TestWhatDependsOnNoInput:
@@ -124,12 +230,32 @@ class TestACast:
 
         assert on_a_card(Function(cast), x) == as_list(cast(x))
 
+    def test_of_floats_viewed_as_floats_is_the_same_numbers(self):
+        def viewed(x):
+            return x.view(torch.float32) * 2
+
+        x = torch.randn(3, generator=generator())
+
+        assert on_a_card(Function(viewed), x) == as_list(viewed(x))
+
     def test_of_tokens_to_floats_is_refused(self):
         def cast(tokens):
             return tokens.to(torch.float32) * 2
 
         with pytest.raises(LoweringError, match="_to_copy"):
             capture(Function(cast), torch.tensor([1, 2, 3]))
+
+
+class TestAnInputThatIsNoTensor:
+    def test_is_known_and_never_given_to_the_card(self):
+        # 🎓 vLLM hands its attention's and collectives' operations the
+        # name of their layer or group as an input of the graph.
+        graph = make_fx(lambda x, name: x * 2)(torch.ones(3), "tp:0")
+        x = torch.randn(3, generator=generator())
+
+        lowered = lower(graph, [x, "tp:0"], weights=[False, False])
+
+        assert run(lowered, [x]) == as_list(x * 2)
 
 
 class TestAnOperationTheCardHasNot:
@@ -179,8 +305,41 @@ class Function(torch.nn.Module):
         super().__init__()
         self.function = function
 
+    def forward(self, *inputs):
+        return self.function(*inputs)
+
+
+class Less(torch.nn.Module):
+    """Takes a weight of its own away."""
+
+    def __init__(self, weight):
+        super().__init__()
+        self.weight = torch.nn.Parameter(weight)
+
     def forward(self, x):
-        return self.function(x)
+        return x - self.weight
+
+
+class QuarterOfATable(torch.nn.Module):
+    """🎓 A card's quarter of a table split across four by vocabulary.
+
+    It holds rows 16 to 31 of a table of 64, and looks up the tokens that
+    are its own, with 0s for the rest, which other cards hold: the way
+    vLLM's vocabulary-parallel embedding works its tokens out, and a table
+    of no added tokens, from 64 to 64.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.rows = seeded(torch.nn.Embedding(16, 8))
+
+    def forward(self, tokens):
+        mine = (tokens >= 16) & (tokens < 32)
+        added = (tokens >= 64) & (tokens < 64)
+        offset = 16 * mine + 0 * added
+        either = mine | added
+        looked_up = self.rows(either * (tokens - offset))
+        return torch.where((~either).unsqueeze(-1), 0.0, looked_up)
 
 
 class TiedEmbedding(torch.nn.Module):
@@ -196,7 +355,11 @@ class TiedEmbedding(torch.nn.Module):
 
 def on_a_card(model, *inputs):
     """What 🎭 the card in numpy answers, for `model` on `inputs`."""
-    lowered = capture(model, *inputs)
+    return run(capture(model, *inputs), inputs)
+
+
+def run(lowered, inputs):
+    """What 🎭 the card in numpy answers, running `lowered` on `inputs`."""
     output = numpy_card.run(
         lowered.program.image(), lowered.input_bytes(inputs)
     )
