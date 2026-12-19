@@ -97,6 +97,8 @@ class ScaleUpPort : public sc_core::sc_module {
       wait(training_asked_);
       if (!logic_.TakeTrainingAsked()) continue;
       wait(training_);
+      // A reset in the meantime ended it: the far end hears nothing.
+      if (!logic_.Training()) continue;
       std::array<std::uint8_t, 4> port{};
       tlm::tlm_generic_payload transaction;
       SetUpAccess(transaction, tlm::TLM_READ_COMMAND, 0, port);

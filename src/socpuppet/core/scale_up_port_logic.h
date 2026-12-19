@@ -26,6 +26,7 @@ class ScaleUpPortLogic {
   // up, asks nothing.
   bool TakeTrainingAsked();
   // Training is over: the switch's port `far_end` answered, or nothing did.
+  // A training the port was reset in the middle of changes nothing.
   void TrainingEnded(std::optional<std::uint32_t> far_end);
   // The far end has taken the link down.
   void FarEndTookTheLinkDown();
@@ -37,6 +38,8 @@ class ScaleUpPortLogic {
   void Reset() { *this = ScaleUpPortLogic(); }
 
   bool Up() const { return up_; }
+  // Whether the link is being trained: asked for, and not ended or reset.
+  bool Training() const { return training_; }
   // What this end tells the far end it is, as the link is trained.
   std::uint32_t SerialNumber() const { return serial_number_; }
   // The card's accelerator ID, once the host has given it one.

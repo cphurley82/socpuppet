@@ -84,6 +84,8 @@ TEST(WhenTheFirmwareAsksToTrainALinkThatIsUp, NothingIsAsked) {
 TEST(WhenTheFarEndTakesTheLinkDown,
      ItIsDownWithNoFarEndAndHasChangedAndInterrupts) {
   Rig rig;
+  rig.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(rig.port.TakeTrainingAsked());
   rig.port.TrainingEnded(1);
   rig.Write(SCALE_UP_PORT_STATUS, SCALE_UP_PORT_STATUS_CHANGED);
   rig.Write(SCALE_UP_PORT_INTERRUPT_ENABLE,
@@ -151,6 +153,33 @@ TEST(WhenThePortHasBeenReset, ItDoesNotTrainAgainWhenTheFarEndIsReady) {
   rig.port.FarEndIsReady();
 
   EXPECT_FALSE(rig.port.TakeTrainingAsked());
+}
+
+TEST(WhenThePortIsResetWhileItsLinkIsBeingTrained, TheTrainingIsOver) {
+  Rig rig;
+  rig.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(rig.port.TakeTrainingAsked());
+
+  rig.port.Reset();
+
+  EXPECT_FALSE(rig.port.Training());
+}
+
+TEST(WhenThePortIsResetWhileItsLinkIsBeingTrained,
+     TheTrainingsEndLeavesItAsAtPowerOn) {
+  Rig with_the_reset;
+  with_the_reset.Write(SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
+  ASSERT_TRUE(with_the_reset.port.TakeTrainingAsked());
+  with_the_reset.port.Reset();
+  Rig at_power_on;
+
+  with_the_reset.port.TrainingEnded(1);
+
+  EXPECT_FALSE(with_the_reset.port.Up());
+  for (std::uint64_t at = 0; at < SCALE_UP_PORT_SIZE; at += 4) {
+    EXPECT_EQ(with_the_reset.ReadIfAny(at), at_power_on.ReadIfAny(at))
+        << "the register at " << at;
+  }
 }
 
 TEST(WhenTheFirmwareGivesTheCardItsId, ThePortHasIt) {

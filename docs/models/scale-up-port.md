@@ -27,7 +27,7 @@ The accelerator card's end of its [scale-up link](scale-up-link.md): the block t
 | `from_link` | From the switch: a peer's accesses, and the link going down. `sp.ScaleUpPort.link_ports()` names it and `link`, for `board.link`. |
 | `local` | Into the card's memory, where a peer's access lands. |
 | `irq` | High while the link has changed and the firmware asked to be told. |
-| `reset` | The card's reset: as it rises, the port is as at power-on, with no ID, no window and nothing asked of it, and a link that was up goes down, which the switch is told. Left unconnected, it never rises. |
+| `reset` | The card's reset: as it rises, the port is as at power-on, with no ID, no window and nothing asked of it, and a link that was up goes down, which the switch is told. A link being trained as it rises is not trained: the switch hears nothing of it. Left unconnected, it never rises. |
 
 | Parameter | What it is |
 |---|---|

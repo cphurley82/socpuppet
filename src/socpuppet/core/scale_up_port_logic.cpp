@@ -102,6 +102,8 @@ bool ScaleUpPortLogic::TakeTrainingAsked() {
 }
 
 void ScaleUpPortLogic::TrainingEnded(std::optional<std::uint32_t> far_end) {
+  // A reset ended the training before it was over.
+  if (!training_) return;
   training_ = false;
   up_ = far_end.has_value();
   far_end_ = far_end.value_or(0);
