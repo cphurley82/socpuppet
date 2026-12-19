@@ -581,11 +581,13 @@ FetchContent_Declare(vpv_peripherals
   # aclint-write-ahead: a CPU that set the compare value while it was ahead
   # of the clock was charged the time it was ahead by a second time, so its
   # clock jumped at every write.
-  # The four for the PLIC: its last source's priority was read
+  # The five for the PLIC: its last source's priority was read
   # from past the end of an array; a source that was already pending when
   # it was enabled never interrupted; one whose line was still high when
-  # its handler completed never interrupted again; and one whose line
-  # pulsed while its handler was running was not heard.
+  # its handler completed never interrupted again; one whose line
+  # pulsed while its handler was running was not heard; and a reset kept a
+  # claim no handler would ever complete, so that source never interrupted
+  # again.
   # uart-interrupt-from-state: the UART's interrupt was folded together
   # from a queue of events and came out wrong for a driver that enables an
   # interrupt whose cause is already there, as every driver does to start
@@ -622,6 +624,7 @@ FetchContent_Declare(vpv_peripherals
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-plic-look-again.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-plic-level-sources.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-plic-edge-while-claimed.patch
+    ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-plic-reset-forgets-claims.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-uart-interrupt-from-state.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-aplic-msi-mode.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/vpv-peripherals-aon-watchdog.patch

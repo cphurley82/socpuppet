@@ -240,7 +240,9 @@ class Plic(Component):
     It is where the interrupt lines of a platform's devices meet. Connect a
     device's interrupt to one of `source1` to `source31`, and `irq` to the
     CPU's `irq`. The firmware gives each source a priority and enables the
-    ones it wants. The model is borrowed from VPV-Peripherals.
+    ones it wants. While `reset` is high it is as at power-on, a claim not
+    yet completed forgotten with the rest; unconnected, it stays low. The
+    model is borrowed from VPV-Peripherals.
     """
 
     implementation = "plic"
@@ -249,6 +251,7 @@ class Plic(Component):
     port_specs = (
         target("socket"),
         wire_out("irq"),
+        wire_in("reset"),
         *(wire_in(f"source{number}") for number in range(1, SOURCES + 1)),
     )
     #: The PLIC's registers are spread over 64 MB of address space.

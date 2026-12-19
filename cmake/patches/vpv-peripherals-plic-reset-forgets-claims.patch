@@ -1,0 +1,20 @@
+diff --git a/rvi/plic.h b/rvi/plic.h
+index adc4e5e..be7ba88 100644
+--- a/rvi/plic.h
++++ b/rvi/plic.h
+@@ -276,9 +276,13 @@ void plic<NUM_SOURCES, NUM_CONTEXTS>::clock_cb() {
+ 
+ template <uint32_t NUM_SOURCES, uint32_t NUM_CONTEXTS>
+ void plic<NUM_SOURCES, NUM_CONTEXTS>::reset_cb() {
+-    if (rst_i.read())
++    if (rst_i.read()) {
+         regs->reset_start();
+-    else
++        // A claim the CPU had not completed is forgotten with the rest: whatever was handling it was reset too.
++        src_irq_cleared.fill(true);
++        src_irq_rose_while_claimed.fill(false);
++        for (uint32_t ctx = 0; ctx < NUM_CONTEXTS; ++ctx) handle_pending_irq(ctx);
++    } else
+         regs->reset_stop();
+ }
+ 

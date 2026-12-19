@@ -17,12 +17,12 @@ namespace socpuppet {
 
 // The borrowed PLIC and what it needs around it. It has one "context", a
 // CPU and privilege mode that can be interrupted: ours is the one CPU in
-// machine mode. Its reset is never asserted, and its clock input only sets
+// machine mode. Its reset is the adapter's, and its clock input only sets
 // how long a register access is said to take, which we leave at no time.
 struct Plic::Model {
   explicit Model(Plic& owner) {
     plic_.clk_i.bind(access_time_);
-    plic_.rst_i.bind(reset_tied_low_);
+    plic_.rst_i.bind(owner.reset);
     for (std::size_t source = 0; source < kSources; ++source) {
       plic_.interrupts_i[source].bind(owner.sources[source]);
     }
@@ -34,7 +34,6 @@ struct Plic::Model {
 
  private:
   sc_core::sc_signal<sc_core::sc_time> access_time_{"access_time"};
-  sc_core::sc_signal<bool> reset_tied_low_{"reset_tied_low"};
   // The borrowed model writes its output from whichever process is running:
   // its own method when a source's line rises, and the caller's thread
   // when a register is written. SystemC lets one process write a signal in
@@ -75,6 +74,7 @@ Plic::~Plic() = default;
 
 void Plic::before_end_of_elaboration() {
   TieLowIfUnconnected(sources, tied_low_);
+  TieLowIfUnconnected(reset, tied_low_);
 }
 
 void Plic::b_transport(tlm::tlm_generic_payload& transaction,

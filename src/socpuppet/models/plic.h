@@ -29,6 +29,9 @@ class Plic : public sc_core::sc_module {
   sc_core::sc_vector<sc_core::sc_in<bool>> sources{"source", kSources};
   // The machine external interrupt, for a CPU's `irq`.
   sc_core::sc_out<bool> irq{"irq"};
+  // While high, the controller is held as at power-on: no priorities, no
+  // enables, nothing pending or claimed. Left unconnected, it stays low.
+  sc_core::sc_in<bool> reset{"reset"};
 
   explicit Plic(const sc_core::sc_module_name& name);
   ~Plic() override;

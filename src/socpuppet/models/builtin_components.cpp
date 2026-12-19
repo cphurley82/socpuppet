@@ -593,6 +593,7 @@ Registry BuiltinComponents() {
     std::vector<Port> ports{
         TargetPort("socket", module->socket),
         WireSourcePort("irq", module->irq),
+        WireSinkPort("reset", module->reset),
     };
     AddNumberedPorts(ports, "source", 1, module->sources, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};

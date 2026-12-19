@@ -48,6 +48,7 @@ class InterruptControllerContract : public ::testing::Test {
       }
     }
     controller_.irq.bind(interrupt_);
+    controller_.reset.bind(reset_);
   }
 
   // Runs `body` in a simulation thread wired to the controller, to
@@ -106,6 +107,13 @@ class InterruptControllerContract : public ::testing::Test {
     RaiseWithoutSettling(bus, source);
     Lower(bus, source);
   }
+  // Holds the controller in reset a while, and lets it go.
+  void Reset(BusDriver& bus) {
+    reset_.write(true);
+    Settle(bus);
+    reset_.write(false);
+    Settle(bus);
+  }
 
   ControllerType controller_{"controller"};
   // The lines of the sources, by source number. Entry 0 is unused.
@@ -113,6 +121,7 @@ class InterruptControllerContract : public ::testing::Test {
   // A wire takes one driver, so a controller drives its output from one
   // process of its own, however many of its processes change its mind.
   sc_core::sc_signal<bool> interrupt_{"interrupt"};
+  sc_core::sc_signal<bool> reset_{"reset"};
 };
 
 TYPED_TEST_SUITE_P(InterruptControllerContract);
@@ -228,6 +237,44 @@ TYPED_TEST_P(InterruptControllerContract, AClaimWithNothingPendingReadsZero) {
   });
 
   EXPECT_EQ(claimed, 0U);
+}
+
+TYPED_TEST_P(InterruptControllerContract,
+             AResetForgetsEveryPriorityAndEnableAndTheInterruptFalls) {
+  std::uint32_t priority = 1;
+  std::uint32_t enabled = 1;
+  this->OnTheBus([&](BusDriver& bus) {
+    this->Enable(bus, 3, /*priority=*/1);
+    this->Raise(bus, 3);
+
+    this->Reset(bus);
+
+    priority = this->LookAt(bus, this->Priority(3));
+    enabled = this->LookAt(bus, this->kEnable);
+  });
+
+  EXPECT_EQ(priority, 0U);
+  EXPECT_EQ(enabled, 0U);
+  EXPECT_FALSE(this->interrupt_.read());
+}
+
+TYPED_TEST_P(InterruptControllerContract,
+             ASourceClaimedAndNotCompletedBeforeAResetInterruptsAfterIt) {
+  // 🎓 The CPU was reset with the controller in the middle of a handler,
+  // so nothing will complete the claim: after the reset, the source is
+  // as it was at power-on.
+  this->OnTheBus([&](BusDriver& bus) {
+    this->Enable(bus, 3, /*priority=*/1);
+    this->Raise(bus, 3);
+    bus.Read32(this->kClaimComplete);
+    this->Lower(bus, 3);
+    this->Reset(bus);
+    this->Enable(bus, 3, /*priority=*/1);
+
+    this->Raise(bus, 3);
+  });
+
+  EXPECT_TRUE(this->interrupt_.read());
 }
 
 TYPED_TEST_P(InterruptControllerContract,
@@ -421,6 +468,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     ASourceThatPulsesAfterItWasCompletedInterruptsAgain,
     ASourceThatRisesInTheSameDeltaCycleAsAnEnableWriteInterrupts,
     APriorityIsSeenByADebugAccess, ADebugAccessToTheClaimRegisterDoesNotClaim,
+    AResetForgetsEveryPriorityAndEnableAndTheInterruptFalls,
+    ASourceClaimedAndNotCompletedBeforeAResetInterruptsAfterIt,
     ARegisterForSourcesItDoesNotHaveReadsZeroAndIgnoresWrites);
 
 #endif  // TESTS_CPP_CONTRACTS_INTERRUPT_CONTROLLER_CONTRACT_H_

@@ -197,11 +197,15 @@ def add_accelerator_function(
         cpu = place.add("cpu", ScriptedBusMaster(script=firmware))
         platform.connect(frontend.cpu_irq, cpu.irq)
     # The host's reset of the card starts its CPU again, from the top of
-    # its firmware, and its engine and port as at power-on.
+    # its firmware, and its engine and port as at power-on, and its
+    # interrupt controller: a claim the CPU had not completed would hold
+    # that interrupt back for ever.
     platform.connect(
         frontend.card_reset,
         cpu.reset if cpu_kit is None else cpu_kit.syscon.hold,
     )
+    if cpu_kit is not None:
+        platform.connect(frontend.card_reset, cpu_kit.plic.reset)
     platform.connect(frontend.card_reset, engine.reset)
     platform.connect(frontend.card_reset, port.reset)
     # What the CPU sees: the four devices' registers, and the memory.

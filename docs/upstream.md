@@ -785,6 +785,16 @@ Two more things read in the same file and not acted on:
 - **Kind**: missing feature.
 - **When it lands**: drop the patch.
 
+### The PLIC's reset keeps a claim that will never be completed
+
+- **Where**: `rvi/plic.h`, `reset_cb`.
+- **What is wrong**: while `rst_i` is high the registers are reset, priorities and enables among them, but which sources are claimed and waiting for completion is kept, outside the registers. 🎓 A reset of the PLIC comes with the CPU's, as a whole chip is reset, so the handler that claimed a source is gone and will never complete it. That source then never interrupts again, however often its line rises: an accelerator card reset while its firmware was taking the doorbell's interrupt waited for ever for the host to enable it.
+- **How to see it**: raise a line, claim, pulse `rst_i`, enable the source again and raise the line. The output stays low. In socpuppet that is `InterruptControllerContract.ASourceClaimedAndNotCompletedBeforeAResetInterruptsAfterIt`, with the patch taken out.
+- **What we do**: `cmake/patches/vpv-peripherals-plic-reset-forgets-claims.patch`. The reset marks every source unclaimed, forgets a request made while one was claimed, and works the outputs out afresh, so the CPU's line falls.
+- **Upstream fix**: the same, in both builds: everything the model keeps about a source belongs to the reset.
+- **Kind**: bug.
+- **When it lands**: drop the patch.
+
 ### The PLIC, the ACLINT and the SiFive SPI write their interrupt outputs from whichever process is running
 
 - **Where**: `rvi/plic.h`, `write_irq`, reached from `source_irq_cb` (the model's own method) and from the claim/complete callbacks, which run in the thread of whoever is accessing the register (with `cmake/patches/vpv-peripherals-plic-look-again.patch`, the priority, enable and threshold writes reach it the same way). And `minres/aclint.cpp`, `update_mtime`, which writes `mtime_int_o` and is both a method of the model's own and what the `mtime` and `mtimecmp` write callbacks call. And `sifive/spi.cpp`, `update_irq`, which writes `irq_o`, a method of the model's own that the `rxdata` read callback also calls.

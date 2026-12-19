@@ -78,8 +78,8 @@ concept MachineTimerSlot =
     };
 
 // An interrupt controller: built from a name, reached through one TLM
-// target socket, with a vector of interrupt inputs called `sources` and
-// one interrupt output for the CPU.
+// target socket, with a vector of interrupt inputs called `sources`, one
+// interrupt output for the CPU, and a reset input.
 template <typename T>
 concept InterruptControllerSlot =
     std::constructible_from<T, sc_core::sc_module_name> &&
@@ -89,6 +89,7 @@ concept InterruptControllerSlot =
         controller.sources
       } -> std::convertible_to<sc_core::sc_vector<sc_core::sc_in<bool>>&>;
       { controller.irq } -> std::convertible_to<sc_core::sc_out<bool>&>;
+      { controller.reset } -> std::convertible_to<sc_core::sc_in<bool>&>;
     };
 
 // An interrupt controller that is sent messages, where the one above has
