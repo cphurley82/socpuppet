@@ -21,6 +21,7 @@ from socpuppet.boards.accelerator_card import (
     VENDOR_ID,
 )
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
+from socpuppet.collectives import finish_together, start_together
 from socpuppet.ops import Operation
 from socpuppet.regs import (
     accelerator_request,
@@ -317,6 +318,35 @@ class TestWhenAScriptWaitsForAnInterrupt:
         assert quiet.taken == 0
 
 
+class TestWhenOneCardOfAGroupFailsWhileTheHostWaitsOnAnother:
+    def test_the_group_ends_and_the_failing_cards_interrupt_is_taken(
+        self, host, memory, eventfds
+    ):
+        waiting = FakeFunction(interrupt=eventfds())
+        failing = FakeFunction(interrupt=eventfds())
+        cards = [
+            host.open_card(waiting, memory_size=SHARE),
+            host.open_card(failing, memory_size=SHARE),
+        ]
+        answer_only_an_abort(waiting, memory)
+        fail_once_looked_at(failing, memory)
+
+        def steps():
+            jobs = yield from start_together(
+                cards, [1, 1], [b"spam"] * 2, [4] * 2
+            )
+            yield from finish_together(cards, jobs)
+
+        with pytest.raises(sp.CollectiveError) as ended:
+            host.carry_out(steps())
+
+        assert [outcome.status for outcome in ended.value.outcomes] == [
+            accelerator_response.STATUS_ABORTED,
+            accelerator_response.STATUS_NO_ROUTE,
+        ]
+        assert failing.taken == 1
+
+
 class TestWhenAScriptAsksForSomethingTheHostDoesNotDo:
     def test_it_is_refused_saying_what(self, host):
         with pytest.raises(ValueError, match="expect32"):
@@ -379,6 +409,53 @@ def answer_on_interrupt(
         function.registers[accelerator_rings.RESPONSE_TAIL] = 1
 
     function.on_interrupt = answer
+
+
+def answer_only_an_abort(function: FakeFunction, memory: FakeMemory) -> None:
+    """Have the card answer its first request, a run, only once the run
+    is aborted: ABORTED, and its interrupt. 🎭 A card whose run waits for
+    a peer that never comes."""
+    write32 = function.write32
+
+    def aborting(offset: int, value: int) -> None:
+        write32(offset, value)
+        if offset == accelerator_rings.ABORT:
+            answer_the_first_request(
+                function, memory, accelerator_response.STATUS_ABORTED
+            )
+
+    function.write32 = aborting
+
+
+def fail_once_looked_at(function: FakeFunction, memory: FakeMemory) -> None:
+    """Have the card's run fail just after the host first looks for its
+    answer and finds none: NO_ROUTE, and its interrupt. So the interrupt
+    comes while the host waits."""
+    read32 = function.read32
+    looked = []
+
+    def looking(offset: int) -> int:
+        value = read32(offset)
+        if offset == accelerator_rings.RESPONSE_TAIL and not looked:
+            looked.append(offset)
+            answer_the_first_request(
+                function, memory, accelerator_response.STATUS_NO_ROUTE
+            )
+        return value
+
+    function.read32 = looking
+
+
+def answer_the_first_request(
+    function: FakeFunction, memory: FakeMemory, status: int
+) -> None:
+    """Answer the card's first request with `status`, in the response
+    ring, move its tail on, and interrupt."""
+    requests, responses = rings_of(function)
+    request = Request.from_bytes(memory.at(requests, accelerator_request.SIZE))
+    memory.put(responses, Response(id=request.id, status=status).to_bytes())
+    function.registers[accelerator_rings.RESPONSE_TAIL] = 1
+    os.eventfd_write(function.fileno(), 1)
 
 
 def steps_of(operation: Operation):
