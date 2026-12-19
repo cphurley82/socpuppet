@@ -113,6 +113,15 @@ add_test(NAME example_boot_from_flash
 set_tests_properties(example_boot_from_flash
                      PROPERTIES SKIP_RETURN_CODE 77)
 
+# The blade's lab (docs/labs/blade.md): each runs on 🎭 the stand-in for
+# the cards' firmware, so it needs no image.
+foreach(example blade_fabric blade_mend blade_show)
+  add_test(NAME example_${example}
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
+            ${SOCPUPPET_TEST_PYTHON} examples/${example}.py
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+endforeach()
+
 # Each is a few seconds, and runs in the quick test preset.
 set_tests_properties(
   example_passthrough_hello example_nvme_hello example_ssd_hello
@@ -120,6 +129,7 @@ set_tests_properties(
   example_ssd_firmware_hello
   example_host_and_ssd_hello example_chiplet_host_hello
   example_shell_from_python example_full_bootchain example_boot_from_flash
+  example_blade_fabric example_blade_mend example_blade_show
   PROPERTIES LABELS example)
 
 # These boot Linux: minutes on the interpreter, seconds on QBox's hart. So
