@@ -57,6 +57,22 @@ void scale_up_port_state(const struct device *dev, struct scale_up_port_state *s
 	state->far_end = sys_read32(config->base + SCALE_UP_PORT_FAR_END);
 }
 
+void scale_up_port_watch(const struct device *dev)
+{
+	const struct scale_up_port_config *config = dev->config;
+
+	sys_write32(SCALE_UP_PORT_STATUS_CHANGED, config->base + SCALE_UP_PORT_STATUS);
+}
+
+bool scale_up_port_went_down(const struct device *dev)
+{
+	const struct scale_up_port_config *config = dev->config;
+	uint32_t status = sys_read32(config->base + SCALE_UP_PORT_STATUS);
+
+	return (status & SCALE_UP_PORT_STATUS_CHANGED) != 0 &&
+	       (status & SCALE_UP_PORT_STATUS_UP) == 0;
+}
+
 void scale_up_port_open_window(const struct device *dev, uint32_t base, uint32_t length)
 {
 	const struct scale_up_port_config *config = dev->config;

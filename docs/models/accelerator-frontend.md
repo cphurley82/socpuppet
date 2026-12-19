@@ -49,6 +49,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 - ⚠️ **Read the tail again after writing the head.** A response the card wrote while the head lagged behind raises no interrupt of its own: the ring was never empty. `qaic`'s driver does the same.
 - **Enabling is a reset.** Both rings start again from slot 0. Disabling takes `READY` away at once, and the firmware forgets every program.
 - **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the tensor engine and the scale-up port. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does).
+- **`ABORT` stops runs.** The host writes a request's ID, and the firmware, which reads it as its own `ABORT`, stops that run and every run sent before it ([the card's page](accelerator-card.md#when-a-run-is-stopped)). Enabling the card sets it to zero.
 
 #### The host's registers
 
@@ -69,6 +70,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x028` | `RESPONSE_HEAD` | read, write | The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the interrupt. After writing it, read `RESPONSE_TAIL` again: a response the card wrote while the head lagged behind raises no interrupt of its own. |
 | `0x02C` | `RESPONSE_TAIL` | read | The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on its vector 0. |
 | `0x030` | `RESET` | write | Resets the whole card. Each bit is an action. Bit 0 `CARD`: Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first. |
+| `0x034` | `ABORT` | read, write | Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it, and that the card has not yet answered, ends with the status `ABORTED`, whether it has started or not. The firmware reads it as the card's CPU's `ABORT`. Enabling the card sets it to zero, which stops nothing. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -103,6 +105,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x30` | `RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty. |
 | `0x34` | `SERIAL_NUMBER` | read | The card's serial number, which no other card on the host shares. The host reads it in the card's identity. |
 | `0x38` | `MEMORY_SIZE` | read | How many bytes of memory the card has, from where its devicetree says its memory starts. |
+| `0x3C` | `ABORT` | read | The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants stopped. Zero until the host writes it, and again whenever the host enables the card. |
 
 <!-- regs:accelerator_frontend end -->
 

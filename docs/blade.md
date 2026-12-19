@@ -171,7 +171,7 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 ## What it leaves out
 
-- ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take, and only the card's firmware gives up on it: after a tenth of a second of the card's own time on Zephyr, a second on the stand-in. Running free, a waiting card's clock runs ahead of its peers', so that is a tenth of a second of this machine's time, not of the blade's. A peer that never sends, a card gone or a link down mid-job, is milestone M46's.
+- ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
 - **One request at a time**, with no KV cache and no micro-batches.
 - **The host is a script**, in the simulation or in a plain process of this machine's. 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.

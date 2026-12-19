@@ -15,16 +15,28 @@
 #include <zephyr/device.h>
 
 /*
- * Carries out the `steps` descriptors at `list`, one after the other, and
- * waits for them.
- *
- * Returns 0, or -EIO if a step could not be carried out, and then
- * `failed_at` says which, counted from 0: the steps before it were.
- * Returns -ETIMEDOUT if the engine never finished, and then `failed_at`
- * says what the engine says, which may be nothing to go by.
+ * Starts carrying out the `steps` descriptors at `list`, one after the
+ * other. tensor_engine_finished() says when they have been.
  */
-int tensor_engine_run(const struct device *dev, const void *list, uint32_t steps,
-		      uint32_t *failed_at);
+void tensor_engine_start(const struct device *dev, const void *list, uint32_t steps);
+
+/*
+ * Whether the list last started has been carried out: -EBUSY while it is
+ * being, 0 once every step has been, or -EIO if a step could not be, and
+ * then `failed_at` says which, counted from 0: the steps before it were.
+ *
+ * A step that waits for another card waits as long as that card takes, so
+ * the caller asks until it is not busy, and stops the list with
+ * tensor_engine_abort() if it has a reason to.
+ */
+int tensor_engine_finished(const struct device *dev, uint32_t *failed_at);
+
+/*
+ * Stops the list being carried out: a step that waits stops waiting, and
+ * the list ends there, its fault TENSOR_ENGINE_FAULT_ABORTED. With no list
+ * being carried out it does nothing.
+ */
+void tensor_engine_abort(const struct device *dev);
 
 /*
  * Why the last step that could not be carried out could not: one of

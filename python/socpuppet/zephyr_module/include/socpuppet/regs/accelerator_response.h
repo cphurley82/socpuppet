@@ -67,6 +67,12 @@
 #define ACCELERATOR_RESPONSE_STATUS_LINK_DOWN      10U
 /* An `ASSIGN_ID`'s ID does not fit in ten bits. */
 #define ACCELERATOR_RESPONSE_STATUS_BAD_ID         11U
+/*
+ * An `EXECUTE` was stopped before it was done: the host asked, with its
+ * `ABORT` register, or the card's scale-up link went down while a step
+ * waited. `DETAIL` says the step it stopped at, or 0 if none had started.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_ABORTED        12U
 
 /*
  * A `LOAD`'s answer: the handle the program is known by from now on. Never 0.

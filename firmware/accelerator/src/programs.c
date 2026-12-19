@@ -16,6 +16,7 @@
  * is left as it is: what that card exports is that card's to know.
  */
 
+#include <errno.h>
 #include <stdbool.h>
 
 #include <zephyr/sys/util.h>
@@ -202,7 +203,7 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
@@ -354,6 +355,9 @@ static struct response load(const struct request *request)
 	program.allocated = (uint32_t)rounded;
 	*slot = program;
 	if (program.export_length != 0) {
+		/* What another card may reach starts as zeros, not as whatever
+		 * the memory held before: a program's flags start unset. */
+		memset((void *)(program.at + program.export_offset), 0, program.export_length);
 		scale_up_port_open_window(card_port, (uint32_t)(program.at + program.export_offset),
 					  program.export_length);
 		exporter = program.handle;
@@ -394,9 +398,54 @@ static uint32_t status_of_fault(uint32_t fault)
 	}
 }
 
+/*
+ * Has the engine carry out the `steps` descriptors at `list` for request
+ * `id`, and waits for it. Returns 0 if every step was carried out, or the
+ * status to answer with, and then `failed_at` says at which step it ended.
+ *
+ * A step that waits waits as long as its peers take, so the firmware has
+ * no patience of its own: it stops the engine only if the host asks, or
+ * the card's link goes down meanwhile.
+ */
+static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, uint32_t *failed_at)
+{
+	uint32_t stopped_for = ACCELERATOR_RESPONSE_STATUS_OK;
+	int finished;
+
+	scale_up_port_watch(card_port);
+	tensor_engine_start(card_engine, list, steps);
+	while ((finished = tensor_engine_finished(card_engine, failed_at)) == -EBUSY) {
+		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
+			continue;
+		}
+		if (accelerator_frontend_aborts(card_frontend, id)) {
+			stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
+		} else if (scale_up_port_went_down(card_port)) {
+			stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+		} else {
+			continue;
+		}
+		tensor_engine_abort(card_engine);
+	}
+	if (finished == 0) {
+		return ACCELERATOR_RESPONSE_STATUS_OK;
+	}
+	uint32_t fault = tensor_engine_fault(card_engine);
+
+	if (fault == TENSOR_ENGINE_FAULT_ABORTED && stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
+		return stopped_for;
+	}
+	return status_of_fault(fault);
+}
+
 static struct response execute(const struct request *request)
 {
 	struct response response = {.id = request->id};
+
+	if (accelerator_frontend_aborts(card_frontend, request->id)) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_ABORTED;
+		return response;
+	}
 	const struct program *program = find(request->handle);
 
 	if (program == NULL) {
@@ -415,12 +464,12 @@ static struct response execute(const struct request *request)
 		return response;
 	}
 	uint32_t failed_at = 0;
-	int ran =
-		tensor_engine_run(card_engine, (const void *)(program->at + program->steps_offset),
-				  program->steps, &failed_at);
+	uint32_t ran =
+		run_the_engine(request->id, (const void *)(program->at + program->steps_offset),
+			       program->steps, &failed_at);
 
-	if (ran != 0) {
-		response.status = status_of_fault(tensor_engine_fault(card_engine));
+	if (ran != ACCELERATOR_RESPONSE_STATUS_OK) {
+		response.status = ran;
 		response.detail = failed_at;
 		return response;
 	}

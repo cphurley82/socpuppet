@@ -44,7 +44,7 @@ from socpuppet.regs import (
     tensor_descriptor,
     tensor_engine,
 )
-from socpuppet.time import ns
+from socpuppet.time import ns, us
 
 #: What the firmware keeps for itself at the start of the card's memory:
 #: room for a request, a response, a program's header and the card's
@@ -66,6 +66,12 @@ _MOST_OPERANDS = tensor_descriptor.OPERAND_ADDRESS_SIZE // WORD.size
 #: How long the firmware waits for the host to make room in a full
 #: response ring before it looks again.
 _A_MOMENT = ns(100)
+
+
+#: How long the firmware waits before it looks at a busy engine again, at
+#: first: each wait is twice the last, up to `_LONGEST_LOOK`.
+_FIRST_LOOK = ns(100)
+_LONGEST_LOOK = us(10)
 
 
 #: What the engine's FAULT says, as the status the host is answered with.
@@ -262,7 +268,7 @@ class AcceleratorFirmware:
             )
         if request.opcode == accelerator_request.OPCODE_EXECUTE:
             status, detail = yield from self._execute(
-                request.handle, request.from_host, request.to_host
+                request.id, request.handle, request.from_host, request.to_host
             )
             return Response(request.id, status, detail=detail)
         if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
@@ -298,7 +304,7 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_SECOND,
+            interface_version=accelerator_identity.INTERFACE_VERSION_THIRD,
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
@@ -392,6 +398,12 @@ class AcceleratorFirmware:
         self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
         self._programs[self._last_handle] = program
         if program.export_length:
+            # What another card may reach starts as zeros, not as whatever
+            # the memory held before: a program's flags start unset.
+            yield write(
+                program.at + program.export_offset,
+                bytes(program.export_length),
+            )
             yield from self._open_the_window(program)
             self._exporter = self._last_handle
         return accelerator_response.STATUS_OK, self._last_handle
@@ -463,9 +475,11 @@ class AcceleratorFirmware:
         return accelerator_response.STATUS_OK
 
     def _execute(
-        self, handle: int, input_: HostBuffer, output: HostBuffer
+        self, id_: int, handle: int, input_: HostBuffer, output: HostBuffer
     ) -> Steps[tuple[int, int]]:
-        """Run a program once. Returns the status, and its detail."""
+        """Run a program once, for request `id_`: its status and detail."""
+        if (yield from self._host_stops(id_)):
+            return accelerator_response.STATUS_ABORTED, 0
         program = self._programs.get(handle)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE, 0
@@ -488,11 +502,12 @@ class AcceleratorFirmware:
             program.at + program.steps_offset,
         )
         yield write32(engine + tensor_engine.LIST_LENGTH, program.steps)
-        if not (
-            yield from command_device.do(engine, tensor_engine.COMMAND_RUN)
-        ):
+        stopped_for = yield from self._run_the_engine(id_)
+        if stopped_for is not None:
             failed_at = yield read32(engine + tensor_engine.FAILED_AT)
             fault = yield read32(engine + tensor_engine.FAULT)
+            if fault == tensor_engine.FAULT_ABORTED and stopped_for:
+                return stopped_for, failed_at
             return (
                 _STATUS_OF_FAULT.get(
                     fault, accelerator_response.STATUS_ENGINE_FAULT
@@ -508,6 +523,60 @@ class AcceleratorFirmware:
         ):
             return accelerator_response.STATUS_HOST_MEMORY, 0
         return accelerator_response.STATUS_OK, 0
+
+    def _run_the_engine(self, id_: int) -> Steps[int | None]:
+        """Have the engine carry out its list for request `id_`, and wait.
+
+        None if every step was carried out. Otherwise why the firmware
+        stopped it, as the status to answer with, or 0 if it stopped of
+        itself. 💡 A step that waits waits as long as its peers take, so
+        the firmware has no patience of its own: the engine is stopped
+        only if the host asks or the card's link goes down meanwhile.
+        """
+        engine = self._engine
+        port = self._port
+        # Whether the link goes down from here on.
+        yield write32(port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED)
+        yield write32(engine + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
+        stopped_for = 0
+        between = _FIRST_LOOK
+        while True:
+            status = yield read32(engine + tensor_engine.STATUS)
+            if not status & tensor_engine.STATUS_BUSY:
+                if status & tensor_engine.STATUS_ERROR:
+                    return stopped_for
+                return None
+            if not stopped_for:
+                stopped_for = yield from self._why_stop(id_)
+                if stopped_for:
+                    yield write32(
+                        engine + tensor_engine.COMMAND,
+                        tensor_engine.COMMAND_ABORT,
+                    )
+            yield wait(between)
+            between = min(2 * between, _LONGEST_LOOK)
+
+    def _why_stop(self, id_: int) -> Steps[int]:
+        """Why the run for request `id_` is to stop: a status, or 0.
+
+        The status is the one to answer the request with.
+        """
+        if (yield from self._host_stops(id_)):
+            return accelerator_response.STATUS_ABORTED
+        link = yield read32(self._port + scale_up_port.STATUS)
+        if link & scale_up_port.STATUS_CHANGED and not (
+            link & scale_up_port.STATUS_UP
+        ):
+            return accelerator_response.STATUS_LINK_DOWN
+        return 0
+
+    def _host_stops(self, id_: int) -> Steps[bool]:
+        """Whether the host has asked for request `id_`'s run to stop.
+
+        It has if its ABORT is that ID or a later one.
+        """
+        last = yield from self._get(accelerator_frontend.ABORT)
+        return _not_after(id_, last)
 
     # ---- The rings.
 
@@ -571,6 +640,15 @@ class AcceleratorFirmware:
                 length=host.length,
             )
         )
+
+
+def _not_after(id_: int, last: int) -> bool:
+    """Whether request ID `id_` is `last` or was sent before it.
+
+    IDs go round from 0xFFFF_FFFF to 1, so before is within half of all
+    IDs before it. A `last` of 0 is none.
+    """
+    return last != 0 and (last - id_) % 0x1_0000_0000 < 0x8000_0000
 
 
 def _inside(offset: int, length: int, size: int) -> bool:

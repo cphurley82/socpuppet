@@ -295,8 +295,8 @@ class Program:
         goes once it is big enough: 4 bytes.
 
         ⚠️ It waits as long as the word takes: a peer that never adds
-        leaves the engine waiting, and only the card's firmware gives up,
-        once its patience runs out (docs/blade.md).
+        leaves the engine waiting until the host aborts the run
+        (`Card.abort`), or the card's link goes down.
         """
         self.step(
             tensor_descriptor.OPERATION_WAIT,

@@ -44,6 +44,12 @@
  * link's three refusals.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND 2U
+/*
+ * The second's, and what a fault in the middle of a job needs: a program's
+ * step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status
+ * `ABORTED`, and an export that starts as zeros.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD  3U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U

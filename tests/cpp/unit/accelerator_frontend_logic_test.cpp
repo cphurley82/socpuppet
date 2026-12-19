@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -32,6 +33,17 @@ struct Rig {
   std::uint32_t HostRead(std::uint64_t offset) const {
     std::array<std::uint8_t, 4> bytes{0xA5, 0xA5, 0xA5, 0xA5};
     EXPECT_TRUE(frontend.ReadHostRegister(offset, bytes));
+    return LoadLittleEndian<std::uint32_t>(bytes);
+  }
+  // What a read at `offset` gives each side, if there is a register there.
+  std::optional<std::uint32_t> HostReadIfAny(std::uint64_t offset) const {
+    std::array<std::uint8_t, 4> bytes{};
+    if (!frontend.ReadHostRegister(offset, bytes)) return std::nullopt;
+    return LoadLittleEndian<std::uint32_t>(bytes);
+  }
+  std::optional<std::uint32_t> CpuReadIfAny(std::uint64_t offset) const {
+    std::array<std::uint8_t, 4> bytes{};
+    if (!frontend.ReadCpuRegister(offset, bytes)) return std::nullopt;
     return LoadLittleEndian<std::uint32_t>(bytes);
   }
   bool CpuWrite(std::uint64_t offset, std::uint32_t value) {
@@ -184,6 +196,27 @@ TEST(WhenTheFirmwareSaysItIsReadyBeforeItAcknowledgesADisable,
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
 }
 
+TEST(WhenTheHostAsksForRunsToBeStopped, TheCpuReadsWhichAndTheHostToo) {
+  Rig rig;
+  rig.HostSetsUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_ABORT, 41);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_ABORT), 41U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_ABORT), 41U);
+}
+
+TEST(WhenTheHostEnablesTheCardAgain, NoRunIsToBeStopped) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_ABORT, 41);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_ABORT), 0U);
+}
+
 TEST(WhenTheHostResetsTheCard, TheCardsResetIsAskedOnce) {
   Rig rig;
 
@@ -200,18 +233,18 @@ TEST(WhenTheHostResetsTheCard, TheFrontendIsAsAtPowerOnButForItsStraps) {
   with_the_reset.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
                           ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL);
   with_the_reset.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 1);
+  with_the_reset.HostWrite(ACCELERATOR_RINGS_ABORT, 41);
   Rig at_power_on({.serial_number = 7, .memory_size = 0x10'0000});
 
   with_the_reset.HostWrite(ACCELERATOR_RINGS_RESET,
                            ACCELERATOR_RINGS_RESET_CARD);
 
-  for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_RESET; at += 4) {
-    EXPECT_EQ(with_the_reset.HostRead(at), at_power_on.HostRead(at))
+  for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_SIZE; at += 4) {
+    EXPECT_EQ(with_the_reset.HostReadIfAny(at), at_power_on.HostReadIfAny(at))
         << "the host's register at " << at;
   }
-  // MEMORY_SIZE is the CPU's last register.
-  for (std::uint64_t at = 0; at <= ACCELERATOR_FRONTEND_MEMORY_SIZE; at += 4) {
-    EXPECT_EQ(with_the_reset.CpuRead(at), at_power_on.CpuRead(at))
+  for (std::uint64_t at = 0; at < ACCELERATOR_FRONTEND_SIZE; at += 4) {
+    EXPECT_EQ(with_the_reset.CpuReadIfAny(at), at_power_on.CpuReadIfAny(at))
         << "the CPU's register at " << at;
   }
 }

@@ -72,3 +72,9 @@ RESET = 0x030
 #: firmware trains it again. The host sets its rings up and enables the card
 #: again afterwards, as it did at first.
 RESET_CARD = 1 << 0
+
+#: Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it,
+#: and that the card has not yet answered, ends with the status `ABORTED`,
+#: whether it has started or not. The firmware reads it as the card's CPU's
+#: `ABORT`. Enabling the card sets it to zero, which stops nothing.
+ABORT = 0x034

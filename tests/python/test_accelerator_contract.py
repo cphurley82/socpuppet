@@ -126,6 +126,10 @@ FIRMWARE_NAMES = {
     "a script for firmware": "socpuppet script",
     "Zephyr for firmware": "socpuppet zephyr",
 }
+#: Which step of waiting_for_nobody() waits.
+WAITING_STEP = 0
+#: Sixteen bytes that are not zeros.
+ONES = b"\x01" * 16
 #: A handle on a fresh card, which has given none out.
 A_HANDLE_NEVER_GIVEN = 7
 #: An operation the engine's standard table has not.
@@ -153,7 +157,7 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
         identity, _ = a_card_runs(lambda card: card.identify())
 
         assert identity.interface_version == (
-            accelerator_identity.INTERFACE_VERSION_SECOND
+            accelerator_identity.INTERFACE_VERSION_THIRD
         )
         assert identity.firmware_name == a_card_runs.firmware_name
         assert identity.firmware_version > 0
@@ -639,6 +643,71 @@ class TestWhenTheHostClosesTheCardAndOpensItAgain:
 
 
 @pytest.mark.platform
+class TestWhenTheHostAbortsARun:
+    def test_a_run_that_waits_ends_aborted_and_says_at_which_step(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            handle = yield from card.load(waiting_for_nobody())
+            job = yield from card.execute(handle, bytes(16), 16)
+            yield from card.abort(job)
+            return (yield from failure_of(card.wait(job)))
+
+        failure = what_the_host_gets(steps)
+
+        assert failure.status == accelerator_response.STATUS_ABORTED
+        assert failure.detail == WAITING_STEP
+
+    def test_the_card_answers_what_it_is_asked_next(self, what_the_host_gets):
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps(card):
+            handle = yield from card.load(waiting_for_nobody())
+            job = yield from card.execute(handle, bytes(16), 16)
+            yield from card.abort(job)
+            yield from failure_of(card.wait(job))
+            return (yield from executing(mlp, [x])(card))
+
+        (output,) = what_the_host_gets(steps)
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+    def test_the_runs_sent_before_it_are_aborted_too(self, what_the_host_gets):
+        def steps(card):
+            handle = yield from card.load(waiting_for_nobody())
+            first = yield from card.execute(handle, bytes(16), 16)
+            second = yield from card.execute(handle, bytes(16), 16)
+            yield from card.abort(second)
+            return (
+                (yield from failure_of(card.wait(first))),
+                (yield from failure_of(card.wait(second))),
+            )
+
+        first, second = what_the_host_gets(steps)
+
+        assert first.status == accelerator_response.STATUS_ABORTED
+        assert second.status == accelerator_response.STATUS_ABORTED
+
+
+@pytest.mark.platform
+class TestWhatAProgramExports:
+    def test_starts_as_zeros_whatever_was_in_that_memory_before(
+        self, what_the_host_gets
+    ):
+        def steps(card):
+            handle = yield from card.load(exporting_its_input())
+            yield from card.run(handle, ONES, len(ONES))
+            yield from card.unload(handle)
+            handle = yield from card.load(exporting_what_it_has())
+            return (yield from card.run(handle, ONES, len(ONES)))
+
+        output = what_the_host_gets(steps)
+
+        assert output == bytes(len(ONES))
+
+
+@pytest.mark.platform
 class TestWhenTheHostResetsTheCard:
     def test_it_forgets_its_programs_and_its_id(self, what_the_host_gets):
         image = a_small_mlp().program.image()
@@ -690,6 +759,41 @@ class TestWhenTheHostResetsTheCard:
 
         assert isinstance(error, sp.StaleHandle)
         assert identity.programs == 1
+
+
+def waiting_for_nobody():
+    """The image of a program that waits for a word of its export that no
+    card adds to, at step WAITING_STEP."""
+    program = Program()
+    x = program.input(16)
+    exported = program.export(16)
+    program.wait_for(
+        program.part(exported, 0, 4), at_least=1, seen=program.scratch(4)
+    )
+    program.output(x)
+    return program.image()
+
+
+def exporting_its_input():
+    """The image of a program that copies its input into what it exports,
+    and outputs that."""
+    program = Program()
+    x = program.input(len(ONES))
+    exported = program.export(len(ONES))
+    program.step(tensor_operations.COPY, [x], exported)
+    program.output(exported)
+    return program.image()
+
+
+def exporting_what_it_has():
+    """The image of a program laid out as exporting_its_input()'s, which
+    outputs what it exports and leaves it as it is."""
+    program = Program()
+    program.input(len(ONES))
+    exported = program.export(len(ONES))
+    program.step(tensor_operations.COPY, [exported], exported)
+    program.output(exported)
+    return program.image()
 
 
 def a_one_step_program():

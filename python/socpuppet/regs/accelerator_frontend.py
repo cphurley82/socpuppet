@@ -77,3 +77,8 @@ SERIAL_NUMBER = 0x34
 #: How many bytes of memory the card has, from where its devicetree says its
 #: memory starts.
 MEMORY_SIZE = 0x38
+
+#: The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants
+#: stopped. Zero until the host writes it, and again whenever the host enables
+#: the card.
+ABORT = 0x3C

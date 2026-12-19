@@ -111,6 +111,15 @@ uint32_t accelerator_frontend_memory_size(const struct device *dev)
 	return get(dev, ACCELERATOR_FRONTEND_MEMORY_SIZE);
 }
 
+bool accelerator_frontend_aborts(const struct device *dev, uint32_t id)
+{
+	uint32_t last = get(dev, ACCELERATOR_FRONTEND_ABORT);
+
+	/* IDs go round from 0xFFFFFFFF to 1, so before is within half of all
+	 * IDs before it. A last of 0 is none. */
+	return last != 0 && last - id < 0x80000000U;
+}
+
 void accelerator_frontend_say_ready(const struct device *dev)
 {
 	set(dev, ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);

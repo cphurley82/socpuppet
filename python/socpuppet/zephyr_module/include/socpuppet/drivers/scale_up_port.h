@@ -38,6 +38,16 @@ int scale_up_port_assign_id(const struct device *dev, uint32_t accelerator_id);
 /* What the port says now. */
 void scale_up_port_state(const struct device *dev, struct scale_up_port_state *state);
 
+/*
+ * Starts looking out for the link going down: scale_up_port_went_down()
+ * says whether it has since.
+ */
+void scale_up_port_watch(const struct device *dev);
+
+/* Whether the link has gone down since scale_up_port_watch(), and is not
+ * up again. */
+bool scale_up_port_went_down(const struct device *dev);
+
 /* Lets other cards reach the `length` bytes at `base` of the card's
  * memory, and nothing else of it. */
 void scale_up_port_open_window(const struct device *dev, uint32_t base, uint32_t length);

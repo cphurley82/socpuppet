@@ -77,6 +77,9 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
     case ACCELERATOR_RINGS_RESPONSE_TAIL:
       value = responses_.tail;
       break;
+    case ACCELERATOR_RINGS_ABORT:
+      value = abort_;
+      break;
     default:
       return false;
   }
@@ -114,6 +117,9 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
     case ACCELERATOR_RINGS_RESPONSE_SLOTS:
       responses_.slots = value;
       break;
+    case ACCELERATOR_RINGS_ABORT:
+      abort_ = value;
+      break;
     case ACCELERATOR_RINGS_RESET:
       if ((value & ACCELERATOR_RINGS_RESET_CARD) != 0) {
         // As at power-on, but for what the board strapped.
@@ -143,6 +149,7 @@ void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
   if (enable) {
     requests_.head = requests_.tail = 0;
     responses_.head = responses_.tail = 0;
+    abort_ = 0;
     events_ |= ACCELERATOR_FRONTEND_STATUS_ENABLED;
   } else {
     ready_ = false;
@@ -199,6 +206,9 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
       break;
     case ACCELERATOR_FRONTEND_MEMORY_SIZE:
       value = straps_.memory_size;
+      break;
+    case ACCELERATOR_FRONTEND_ABORT:
+      value = abort_;
       break;
     default:
       return false;

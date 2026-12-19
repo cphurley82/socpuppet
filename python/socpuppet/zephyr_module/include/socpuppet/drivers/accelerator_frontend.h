@@ -81,6 +81,12 @@ void accelerator_frontend_get_rings(const struct device *dev, struct accelerator
 uint32_t accelerator_frontend_serial_number(const struct device *dev);
 uint32_t accelerator_frontend_memory_size(const struct device *dev);
 
+/*
+ * Whether the host has asked for the run of request `id` to be stopped:
+ * the host's ABORT names it, or a request sent after it.
+ */
+bool accelerator_frontend_aborts(const struct device *dev, uint32_t id);
+
 /* Says that the firmware takes requests. The host waits for this. */
 void accelerator_frontend_say_ready(const struct device *dev);
 

@@ -80,6 +80,10 @@ class CardDriver(Protocol):
         """Reset the card, and enable it again once it has started."""
         ...
 
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop the runs of request `last` and before it."""
+        ...
+
 
 class Fabric(Protocol):
     """🧵 What `Card` needs of the scale-up fabric its card is on.
@@ -253,6 +257,17 @@ class Card:
         finally:
             self._driver.free(job.input)
             self._driver.free(job.output)
+
+    def abort(self, job: Job) -> Steps[None]:
+        """Have the card stop `job`, and every run started before it.
+
+        Each ends with the status ABORTED, which its `wait` raises as an
+        AcceleratorError, whether it had started or not: its `DETAIL` says
+        the step it stopped at. A run that is done by then is answered as
+        it went. 🎓 It is what NCCL's `ncclCommAbort` is for: a run that
+        waits for a peer that will never come waits for ever otherwise.
+        """
+        yield from self._driver.abort(job.id)
 
     def run(
         self, handle: int, input_: bytes, output_length: int
@@ -442,6 +457,10 @@ class PcieCardDriver:
     def close(self) -> Steps[None]:
         """Disable the card."""
         yield from self._set(accelerator_rings.CONTROL, 0)
+
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop the runs of request `last` and before."""
+        yield from self._set(accelerator_rings.ABORT, last)
 
     def reset(self) -> Steps[None]:
         """Reset the card, and enable it again once it has started."""

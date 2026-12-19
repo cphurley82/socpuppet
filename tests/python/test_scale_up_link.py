@@ -46,6 +46,10 @@ SOURCE, LANDING, COUNTER = 0, 16, 32
 EXPORTED = 48
 #: What B's program puts in SOURCE.
 B_SOURCE = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+#: Which step of waiting_for_a() waits.
+WAITING_STEP = 0
+#: Long enough for a card's firmware to start a run it has been sent.
+A_WHILE = sp.ms(1)
 #: An ID no route leads to.
 NOBODY = 0x3FF
 #: How long a test waits for a change on the link to show: training takes
@@ -391,6 +395,25 @@ class TestWhatTheLinkRefuses:
         assert failure.status == accelerator_response.STATUS_LINK_DOWN
         assert failure.detail == 1
 
+    def test_a_run_waiting_when_its_link_goes_down_ends_saying_so_and_where(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_b = cards[1]
+            yield from fabric.bring_up([A, B])
+            handle = yield from card_b.load(waiting_for_a())
+            job = yield from card_b.execute(handle, bytes(16), 16)
+            # 💡 Long enough for B's firmware to have started the run, in
+            # the one kernel this board is.
+            yield sp.wait(A_WHILE)
+            yield from take_down(switch, B_S_PORT)
+            return (yield from failure_of(card_b.wait(job)))
+
+        failure = two_cards_run(steps)
+
+        assert failure.status == accelerator_response.STATUS_LINK_DOWN
+        assert failure.detail == WAITING_STEP
+
     def test_a_fabric_whose_link_never_comes_up_names_the_card(
         self, two_cards_run
     ):
@@ -467,6 +490,19 @@ def reading(peer, offset):
     program.step(tensor_operations.RELU, [program.peer(peer, offset, 16)], y)
     program.output(y)
     return program
+
+
+def waiting_for_a():
+    """The image of a program that waits, at step WAITING_STEP, for a word
+    of its export that card A would add to, and A never does."""
+    program = Program()
+    x = program.input(16)
+    exported = program.export(16)
+    program.wait_for(
+        program.part(exported, 0, 4), at_least=1, seen=program.scratch(4)
+    )
+    program.output(x)
+    return program.image()
 
 
 def take_down(switch, port):

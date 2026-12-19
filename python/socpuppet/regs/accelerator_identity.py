@@ -34,6 +34,10 @@ INTERFACE_VERSION_FIRST = 1
 #: `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the
 #: link's three refusals.
 INTERFACE_VERSION_SECOND = 2
+#: The second's, and what a fault in the middle of a job needs: a program's
+#: step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status
+#: `ABORTED`, and an export that starts as zeros.
+INTERFACE_VERSION_THIRD = 3
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18

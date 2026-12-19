@@ -99,4 +99,12 @@
  */
 #define ACCELERATOR_RINGS_RESET_CARD (1U << 0U)
 
+/*
+ * Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it,
+ * and that the card has not yet answered, ends with the status `ABORTED`,
+ * whether it has started or not. The firmware reads it as the card's CPU's
+ * `ABORT`. Enabling the card sets it to zero, which stops nothing.
+ */
+#define ACCELERATOR_RINGS_ABORT 0x034U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

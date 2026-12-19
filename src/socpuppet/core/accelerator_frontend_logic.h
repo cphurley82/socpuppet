@@ -107,6 +107,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // may not rise again until the host has had the chance to see it fall.
   bool quieted_ = false;
   bool reset_asked_ = false;
+  // The ID of the last of the runs the host wants stopped.
+  std::uint32_t abort_ = 0;
 };
 
 }  // namespace socpuppet

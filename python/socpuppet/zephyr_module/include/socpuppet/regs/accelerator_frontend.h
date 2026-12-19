@@ -96,4 +96,11 @@
  */
 #define ACCELERATOR_FRONTEND_MEMORY_SIZE 0x38U
 
+/*
+ * The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants
+ * stopped. Zero until the host writes it, and again whenever the host enables
+ * the card.
+ */
+#define ACCELERATOR_FRONTEND_ABORT 0x3CU
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

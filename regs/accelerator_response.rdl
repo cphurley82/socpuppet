@@ -24,6 +24,7 @@ enum accelerator_response_status_e {
     NO_ROUTE = 9 { desc = "The scale-up link has no route to the card a step named, or this card has no accelerator ID yet. `DETAIL` says which step."; };
     LINK_DOWN = 10 { desc = "A link on the way to the card a step named is down. `DETAIL` says which step."; };
     BAD_ID = 11 { desc = "An `ASSIGN_ID`'s ID does not fit in ten bits."; };
+    ABORTED = 12 { desc = "An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register, or the card's scale-up link went down while a step waited. `DETAIL` says the step it stopped at, or 0 if none had started."; };
 };
 
 addrmap accelerator_response {

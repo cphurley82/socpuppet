@@ -10,7 +10,7 @@
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
-    // Thirteen registers, and the rest of a page spare.
+    // Fourteen registers, and the rest of a page spare.
     block_size = 0x1000;
     default regwidth = 32;
 
@@ -86,4 +86,8 @@ addrmap accelerator_rings {
             desc = "Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first.";
         } CARD[0:0] = 0;
     } RESET @ 0x30;
+    reg {
+        desc = "Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it, and that the card has not yet answered, ends with the status `ABORTED`, whether it has started or not. The firmware reads it as the card's CPU's `ABORT`. Enabling the card sets it to zero, which stops nothing.";
+        field { sw = rw; } ID[31:0] = 0;
+    } ABORT @ 0x34;
 };
