@@ -284,7 +284,7 @@ uv sync --group pytorch       # PyTorch's CPU wheels, about 1 GB installed
 
 PyTorch comes from its own index of CPU wheels, `download.pytorch.org/whl/cpu`, since PyPI's for Linux brings CUDA's libraries, gigabytes of them, which a simulated card has no use for. Every package of the group is pinned. PyTorch is BSD-3-Clause, and transformers and the rest Apache-2.0.
 
-✅ The tests of the backend run once it is there, and without it each is skipped, saying so. ⚠️ A plain `uv sync` takes the group away again; `uv run` leaves it.
+✅ The tests of the backend run once it is there, and without it each is skipped, saying so. Those that run SmolLM2-135M on the cards fetch it from the Hub into `build/models/` the first time, 270 MB. ⚠️ A plain `uv sync` takes the group away again; `uv run` leaves it. How to use it is [PyTorch on the cards](torch-backend.md).
 
 ## 10. Before your first push
 

@@ -189,6 +189,8 @@ The program finds the cards and the switch by who each says it is, brings the fa
    card: 192 writes, 192 atomics, 0 reads, 787200 bytes
 ```
 
+The cards take a PyTorch model too: `torch.compile` with socpuppet's backend turns the model into their programs, on one card or split across the four as here, and SmolLM2-135M, a real language model from the Hugging Face Hub, answers with the tokens PyTorch gives ([PyTorch on the cards](torch-backend.md)).
+
 ## Free, or in step
 
 Every run here is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step would be for a run that must repeat line for line, a trace of the link compared with the last run's say, and nothing here asks that.

@@ -1,0 +1,111 @@
+# 🧵 PyTorch on the cards
+
+This page is socpuppet's backend for `torch.compile`: how a PyTorch model becomes a program for the [accelerator cards](models/accelerator-card.md), how to run one on a card or split across four, how near its answers come to PyTorch's own, and what it leaves out.
+
+🎓 **The real thing.** A vendor's AI accelerator comes with a compiler and a runtime under PyTorch. IBM's Spyre, a PCIe inference card, is the nearest in kind: its vLLM plugin compiles the model once, at warm-up, through a `torch.compile` backend, for fixed shapes, into a program the card keeps with the weights, and then talks to the card once a step ([the software spike](history/blade-software-spike.md), shape B). `socpuppet.torch_backend` is 🎭 a stand-in for that compiler and runtime, a simplified one: the same shape, with the [tensor engine](models/tensor-engine.md)'s operations as its instruction set, and nothing of any vendor's but the idea.
+
+⚠️ PyTorch is not one of socpuppet's own dependencies: `uv sync --group pytorch` brings it, with transformers and what fetches a model from the Hugging Face Hub ([setup](setup.md#9-pytorch-optional)).
+
+## Run it
+
+The cards are served from a process of their own, and this process is their host, a vfio-user client, as on [the blade](blade.md#-from-this-machines-python). It needs a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)):
+
+```python
+import tempfile
+
+import torch
+
+from socpuppet import llama
+from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.torch_backend import CardBackend
+from socpuppet.vfio_user import connect_to_the_blade
+
+model = llama.tiny()  # a Llama of SmolLM2's shape, small, weights from a seed
+with (
+    tempfile.TemporaryDirectory(prefix="sp-") as directory,
+    serve_in_a_process(directory, cards=1, scale_up=True) as served,
+    connect_to_the_blade(served.sockets, memory_per_card=4 << 20) as blade,
+    torch.no_grad(),
+):
+    backend = CardBackend(blade.host, blade.cards[0])
+    compiled = torch.compile(model, backend=backend, dynamic=False, fullgraph=True)
+    prompt = llama.encode(llama.PROMPT)
+    answer = llama.answer(lambda tokens: compiled(tokens).logits, prompt, 8)
+print(answer)  # [118, 60, 23, 129, 174, 194, 101, 10], as PyTorch's own
+```
+
+The first call hands PyTorch's graph of the model to the backend, which lowers it to the card's steps and loads it, the weights as the program's constants: once. Each call after is one run on the card, the tokens in and the logits out. `llama.answer` asks for one token a call, greedily. `tests/python/test_torch_on_cards.py` runs it on 🎭 the stand-in for the cards' firmware and on their Zephyr firmware, for the tiny model and for SmolLM2-135M.
+
+## From a model to steps
+
+```text
+model ─▶ Dynamo ─▶ AOT Autograd ─▶ socpuppet.lowering ─▶ sp.Program ─▶ card
+         a graph    core ATen        fold, then a rule       steps and
+         of the     operations       for each operation      constants
+         model
+```
+
+- **Dynamo**, `torch.compile`'s front, reads the model's Python and hands a backend a graph of it (an FX graph), with the weights among its inputs.
+- **AOT Autograd** breaks the graph down into PyTorch's core ATen operations, about 180 of them, which every backend of PyTorch's own understands. SmolLM2's 30 layers come to 1569 of them.
+- **Folding.** What depends on no input (the positions, the rotary tables, the causal mask, a weight's transpose) is worked out once, by PyTorch on this machine's CPU, and carried as a constant.
+- **A rule for each operation** that is left turns it into a few of the engine's general operations: a view is the same bytes, `mm` against a weight is `LINEAR`, `bmm` is `BATCH_MATMUL`, a permute, a slice or a broadcast is `REARRANGE`, `cat` is `CONCATENATE`, `rsqrt`, `neg` and `sigmoid` are `UNARY`, and `add`, `mul`, `mean` and `_softmax` are what they say. A weight tied to another (SmolLM2's embedding is its output's too) is carried once.
+- **A refusal** names the operation and what to do. Transformers' default attention, `sdpa`, is one operation the card has not, so the refusal says to load the model with `attn_implementation="eager"`, which spells attention out in multiplies and a softmax.
+
+💡 The engine's operations are Python (`socpuppet.tensor_operations`), numbered in [its table](models/tensor-engine.md), and a new one is a function and a row there: the C++ engine reads the operands and hands them over, whatever the number.
+
+The choice of AOT Autograd's graph over `torch.export` and ONNX was settled by a short experiment, `spikes/torch-lowering/`: all three capture SmolLM2 whole, and this one is what a `torch.compile` backend is handed, which is what vLLM's model runner will call.
+
+## Split across four cards
+
+A model split across cards is a part for each card, each of which calls the collectives where it meets the others: three operations of socpuppet's own in the graph, `socpuppet.lowering.all_reduce`, `send` and `receive`, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives). 🎓 vLLM does the same: when its platform asks, it puts each all-reduce in the graph as one operation, `torch.ops.vllm.all_reduce`, for the backend to see.
+
+```python
+parts = [llama.tensor_parallel(model, rank=rank, ranks=4) for rank in range(4)]
+group = CardGroup(blade.host, blade.cards, ids)  # ids as the fabric manager gave them
+group.compile(parts, tokens)                     # each card's part, loaded
+logits = group(tokens)[-1]                       # every card run together
+```
+
+- **`llama.tensor_parallel`** shares every layer out: the attention heads by the key and value heads, each with the query heads that share it, and the feed-forward block's units, with an all-reduce after the output projection and after the down projection. ⚠️ SmolLM2 has 3 key and value heads, so among four cards the fourth has no heads, only feed-forward units, and adds zeros. vLLM would refuse to split it four ways.
+- **`llama.pipeline_stage`** shares the layers out in order: the first card looks the tokens up, each card receives the activations from the card before and sends its own on, and the last works out the logits.
+- **`CardGroup`** compiles each card's part in turn, then runs the four together. It refuses parts whose collectives would cut the cards' windows differently.
+
+## How near PyTorch
+
+The tokens are PyTorch's, every one: the tests compare them with what transformers' own greedy search gives on the CPU. The logits are not PyTorch's to the bit:
+
+| Model | One card | Tensor parallel | Pipeline |
+|---|---|---|---|
+| the tiny Llama (logits about ±7) | within 2.5×10⁻⁵ | within 3×10⁻⁵ | within 2.5×10⁻⁵ |
+| SmolLM2-135M (logits about ±30) | within 8×10⁻⁴ | within 7×10⁻⁴ | within 8×10⁻⁴ |
+
+🎓 The card's arithmetic is numpy's, whose matrix multiplies are OpenBLAS's, and PyTorch's on the CPU are Intel's MKL: each adds a row's products in an order of its own, and floats added in another order differ in their last bits. `1/sqrt` and `x*x` agree to the bit; `exp`, and so the softmax and SiLU, differ in the last bit or two. The smallest gap between the likeliest token and the next in the tiny model's answer is 0.10, thousands of times what the bits move.
+
+## Fixed shapes, weights on the card
+
+- **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape compiles again.
+- **The weights stay on the card** from the first call: change the model's, and compile it again.
+- **The host talks to a card once a token**: one run, the tokens in and the logits out.
+- 💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does. A **KV cache** keeps the keys and values of the tokens seen so far, so each new token is one position's work. One here needs a program with state that outlives a run (the cache's tensors in the card's memory), the position as an input, and attention that reads the cache; vLLM's pages of it are more again. That is for vLLM's plugin (M54).
+
+## Big tensors
+
+SmolLM2-135M's program is 538 MB on one card, its weights as 32-bit floats, and takes 640 MB of the card's memory with its scratch; split four ways, a card's is 100 to 230 MB. Its limits, found by running it:
+
+- **The card's memory** is 16 MiB unless it is given more: `serve_in_a_process(memory_size=...)`. A card has at most 3 GiB.
+- **The tensor engine takes an operand of up to 256 MiB.** SmolLM2's table of embeddings is 113 MB.
+- **The host's shared memory holds the whole program**: a load copies it to the card in one DMA, from one buffer (`connect_to_the_blade(memory_per_card=...)`). The memory is a memfd the simulation maps, so the copy is no message on the socket, however big.
+
+## SmolLM2-135M
+
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is Hugging Face's, under the Apache License 2.0: a Llama of 135 million weights, 30 layers, 9 heads, the smallest model that is honestly a language model. `llama.fetch_smollm2` fetches it into `build/models/` the first time, at the revision pinned in `socpuppet.llama`, and `llama.smollm2` loads it as the cards take it. Its tokenizer runs on the host. Asked to carry on "The puppet show begins", it answers `.\n\nThe puppet show begins.`, on the CPU and on every arrangement of the cards.
+
+On this machine, a 24-core x86-64 with other work at low priority, its test took 28 s on the wall for eight tokens on one card, about 6 s of it compiling (Dynamo, AOT Autograd and the lowering, 4.5 s) and loading, and a token 0.3 to 2 s after; 25 s on a pipeline of four, and 49 s split layer by layer. A token split layer by layer sends 60 all-reduces across the link, 13 MB from each card; a pipeline's sends 74 KB from each card but the last.
+
+## What it leaves out
+
+- **Inference only**: no gradients, no training.
+- **32-bit floats only.** SmolLM2's bf16 weights are made 32-bit when it is loaded.
+- **One shape, and one output**: the logits, with no cache or hidden states beside them.
+- **No KV cache**, as above.
+- **Time.** The cards' arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card.

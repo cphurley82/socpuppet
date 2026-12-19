@@ -22,6 +22,7 @@ Start with [Your first show](first-show.md): a chip that answers when you type a
 - [Run Zephyr's tests on the puppet](twister.md): Zephyr's own suites, and yours, on every board.
 - [A board on a budget of cores](placement.md): a board of several SoCs described once, placed onto the cores it may use, a process for each place, and run as one.
 - 🧦 [The blade](blade.md): a host and four accelerator cards on a scale-up link share a small transformer, split layer by layer or as a pipeline, with collectives of our own, in one kernel or placed onto cores.
+- 🧵 [PyTorch on the cards](torch-backend.md): a backend for `torch.compile` turns a PyTorch model into the cards' programs, and SmolLM2-135M answers on one card or four with PyTorch's tokens.
 - [Booting Linux](linux.md): 🐧 a stock kernel on OpenSBI, with your terminal at its shell (`socpuppet linux`) or Python typing at it, the virtio cast, a shared directory, and what to do when it does not boot.
 
 ## 🔧 Working on socpuppet
