@@ -41,6 +41,15 @@ bool ScaleUpSwitchLogic::ReadRegister(std::uint64_t offset,
     value = ports_[*far].far_end;
   } else if (const auto held = PortAt(offset, SCALE_UP_SWITCH_PORT_CONTROL)) {
     value = ports_[*held].held_down ? SCALE_UP_SWITCH_PORT_CONTROL_DOWN : 0U;
+  } else if (const auto reads = PortAt(offset, SCALE_UP_SWITCH_PORT_READS)) {
+    value = Accesses(*reads, ScaleUpAccess::kRead);
+  } else if (const auto writes = PortAt(offset, SCALE_UP_SWITCH_PORT_WRITES)) {
+    value = Accesses(*writes, ScaleUpAccess::kWrite);
+  } else if (const auto atomics =
+                 PortAt(offset, SCALE_UP_SWITCH_PORT_ATOMICS)) {
+    value = Accesses(*atomics, ScaleUpAccess::kAtomic);
+  } else if (const auto bytes = PortAt(offset, SCALE_UP_SWITCH_PORT_BYTES)) {
+    value = ports_[*bytes].bytes;
   } else {
     switch (offset) {
       case SCALE_UP_SWITCH_PORTS:
@@ -116,6 +125,18 @@ std::optional<std::uint32_t> ScaleUpSwitchLogic::RouteTo(
 
 std::vector<std::uint32_t> ScaleUpSwitchLogic::TakeTakenDown() {
   return std::exchange(taken_down_, {});
+}
+
+void ScaleUpSwitchLogic::Count(std::uint32_t port, ScaleUpAccess kind,
+                               std::uint32_t bytes) {
+  Port& counted = ports_[port];
+  ++counted.accesses[static_cast<std::size_t>(kind)];
+  counted.bytes += bytes;
+}
+
+std::uint32_t ScaleUpSwitchLogic::Accesses(std::uint32_t port,
+                                           ScaleUpAccess kind) const {
+  return ports_[port].accesses[static_cast<std::size_t>(kind)];
 }
 
 }  // namespace socpuppet

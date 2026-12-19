@@ -2,14 +2,15 @@
 
 What the host's fabric manager reads and writes of the switch: how many ports
 it has, how each port's link is and what said it was at the far end, the route
-table from accelerator ID to port, and whether the fabric is ready.
+table from accelerator ID to port, whether the fabric is ready, and what each
+port's card has sent across it.
 
 Generated from regs/scale_up_switch.rdl by tools/regs.py. Do not edit: change
 the register map and run `uv run python tools/lint.py --fix`.
 """
 
 #: How many bytes of address space the block takes.
-SIZE = 0x80
+SIZE = 0x100
 
 #: How many ports the switch has, 1 to 8.
 PORTS = 0x00
@@ -55,3 +56,23 @@ PORT_CONTROL_SIZE = 0x20
 #: Hold the link down: a link that is up goes down, and the far end is told;
 #: none comes up while this is set.
 PORT_CONTROL_DOWN = 1 << 0
+
+#: How many reads the card on each port has sent that the switch passed on to
+#: another port: what crossed the link, counted where it came in. Each count
+#: wraps at 32 bits.
+PORT_READS = 0x80
+PORT_READS_SIZE = 0x20
+
+#: How many writes the card on each port has sent that the switch passed on.
+PORT_WRITES = 0xA0
+PORT_WRITES_SIZE = 0x20
+
+#: How many atomics the card on each port has sent that the switch passed on:
+#: adds, and compares and swaps.
+PORT_ATOMICS = 0xC0
+PORT_ATOMICS_SIZE = 0x20
+
+#: How many bytes of data those reads, writes and atomics carried, either way:
+#: what a read brought back, what a write took, and an atomic's word.
+PORT_BYTES = 0xE0
+PORT_BYTES_SIZE = 0x20

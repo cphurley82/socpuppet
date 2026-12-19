@@ -12,7 +12,7 @@ management function.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import WORD
@@ -23,6 +23,20 @@ from socpuppet.time import ms, us
 #: How long the manager waits between looks at the links: training takes
 #: a microsecond or so, and booting the cards' firmware milliseconds.
 _A_MOMENT = us(100)
+
+
+class LinkTraffic(NamedTuple):
+    """What one card has sent across the scale-up link, as the switch counts.
+
+    Each access the switch passed on to another card's port: how many
+    reads, writes and atomics, and how many bytes of data they carried,
+    either way. Each count wraps at 32 bits.
+    """
+
+    reads: int
+    writes: int
+    atomics: int
+    bytes: int
 
 
 class SwitchDriver(Protocol):
@@ -74,6 +88,9 @@ class FabricManager:
     def __init__(self, switch: SwitchDriver, cards: Sequence[Card]) -> None:
         self._switch = switch
         self._cards = tuple(cards)
+        #: Which of the switch's ports each card is on, in the cards'
+        #: order, once the fabric is brought up.
+        self._ports: tuple[int, ...] = ()
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
@@ -96,6 +113,7 @@ class FabricManager:
         for card in self._cards:
             serials.append((yield from card.identify()).serial_number)
         port_of = yield from self._wait_for_links(serials, timeout)
+        self._ports = tuple(port_of[serial] for serial in serials)
         for card, id_, serial in zip(self._cards, ids, serials, strict=True):
             yield from card.assign_id(id_)
             yield from self._switch.write(scale_up_switch.ROUTE_ID, id_)
@@ -113,6 +131,28 @@ class FabricManager:
             (yield from self._switch.read(scale_up_switch.READY))
             & scale_up_switch.READY_READY
         )
+
+    def traffic(self) -> Steps[list[LinkTraffic]]:
+        """What each card has sent across the link, in the cards' order.
+
+        As the switch's counters have it, for each card the fabric has
+        been brought up with: none before `bring_up`.
+        """
+        counters = {
+            "reads": scale_up_switch.PORT_READS,
+            "writes": scale_up_switch.PORT_WRITES,
+            "atomics": scale_up_switch.PORT_ATOMICS,
+            "bytes": scale_up_switch.PORT_BYTES,
+        }
+        sent = []
+        for port in self._ports:
+            counts = {}
+            for name, counter in counters.items():
+                counts[name] = yield from self._switch.read(
+                    counter + port * WORD.size
+                )
+            sent.append(LinkTraffic(**counts))
+        return sent
 
     def links(self) -> Steps[list[bool]]:
         """Whether each of the switch's ports' links is up."""

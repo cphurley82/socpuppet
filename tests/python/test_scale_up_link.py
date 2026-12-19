@@ -162,6 +162,27 @@ class TestTwoCardsOnAScaleUpLink:
         assert landed == pytest.approx(np.maximum(expected, 0))
         assert counter == 5
 
+    def test_the_fabric_manager_counts_what_each_card_sent_across_the_link(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            card_a, card_b = cards
+            yield from fabric.bring_up([A, B])
+            yield from card_b.load(b_s_program().image())
+            on_a = yield from card_a.load(a_reads_writes_and_adds().image())
+            yield from card_a.run(on_a, bytes(16), 16)
+            return (yield from fabric.traffic())
+
+        sent_by_a, sent_by_b = two_cards_run(steps)
+
+        # A read 16 bytes of B's, wrote 16 and added to one word.
+        assert sent_by_a == sp.LinkTraffic(
+            reads=1, writes=1, atomics=1, bytes=16 + 16 + 4
+        )
+        assert sent_by_b == sp.LinkTraffic(
+            reads=0, writes=0, atomics=0, bytes=0
+        )
+
     def test_two_cards_adding_to_one_word_lose_no_update(self, two_cards_run):
         adds = 8
 

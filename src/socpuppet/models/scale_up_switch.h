@@ -19,7 +19,8 @@
 namespace socpuppet {
 
 // 🎭 socpuppet's stand-in for a scale-up switch: ports, a table from
-// accelerator ID to port, and nothing else of a real switch
+// accelerator ID to port, counters of what each port's card sent, and
+// nothing else of a real switch
 // (docs/models/scale-up-switch.md). This is the SystemC shell; what it
 // knows, and its registers, is ScaleUpSwitchLogic.
 //
@@ -114,7 +115,16 @@ class ScaleUpSwitch : public sc_core::sc_module {
       transaction.set_response_status(StatusOf(ScaleUpOutcome::kLinkDown));
       return;
     }
+    logic_.Count(port, KindOf(transaction), transaction.get_data_length());
     to_port[*to]->b_transport(transaction, delay);
+  }
+
+  // Which kind of access `transaction` is, as the switch counts them.
+  static ScaleUpAccess KindOf(tlm::tlm_generic_payload& transaction) {
+    ScaleUpAtomic* atomic = nullptr;
+    transaction.get_extension(atomic);
+    if (atomic != nullptr) return ScaleUpAccess::kAtomic;
+    return transaction.is_read() ? ScaleUpAccess::kRead : ScaleUpAccess::kWrite;
   }
 
   // The only message a card's port sends: it asks to bring the link up,

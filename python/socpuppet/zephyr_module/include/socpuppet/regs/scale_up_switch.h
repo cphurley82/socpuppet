@@ -3,8 +3,8 @@
  *
  * What the host's fabric manager reads and writes of the switch: how many
  * ports it has, how each port's link is and what said it was at the far end,
- * the route table from accelerator ID to port, and whether the fabric is
- * ready.
+ * the route table from accelerator ID to port, whether the fabric is ready,
+ * and what each port's card has sent across it.
  *
  * Generated from regs/scale_up_switch.rdl by tools/regs.py. Do not edit:
  * change the register map and run `uv run python tools/lint.py --fix`.
@@ -14,7 +14,7 @@
 #define SOCPUPPET_REGS_SCALE_UP_SWITCH_H_
 
 /* How many bytes of address space the block takes. */
-#define SCALE_UP_SWITCH_SIZE 0x80U
+#define SCALE_UP_SWITCH_SIZE 0x100U
 
 /* How many ports the switch has, 1 to 8. */
 #define SCALE_UP_SWITCH_PORTS 0x00U
@@ -72,5 +72,33 @@
  * none comes up while this is set.
  */
 #define SCALE_UP_SWITCH_PORT_CONTROL_DOWN (1U << 0U)
+
+/*
+ * How many reads the card on each port has sent that the switch passed on to
+ * another port: what crossed the link, counted where it came in. Each count
+ * wraps at 32 bits.
+ */
+#define SCALE_UP_SWITCH_PORT_READS      0x80U
+#define SCALE_UP_SWITCH_PORT_READS_SIZE 0x20U
+
+/*
+ * How many writes the card on each port has sent that the switch passed on.
+ */
+#define SCALE_UP_SWITCH_PORT_WRITES      0xA0U
+#define SCALE_UP_SWITCH_PORT_WRITES_SIZE 0x20U
+
+/*
+ * How many atomics the card on each port has sent that the switch passed on:
+ * adds, and compares and swaps.
+ */
+#define SCALE_UP_SWITCH_PORT_ATOMICS      0xC0U
+#define SCALE_UP_SWITCH_PORT_ATOMICS_SIZE 0x20U
+
+/*
+ * How many bytes of data those reads, writes and atomics carried, either way:
+ * what a read brought back, what a write took, and an atomic's word.
+ */
+#define SCALE_UP_SWITCH_PORT_BYTES      0xE0U
+#define SCALE_UP_SWITCH_PORT_BYTES_SIZE 0x20U
 
 #endif /* SOCPUPPET_REGS_SCALE_UP_SWITCH_H_ */

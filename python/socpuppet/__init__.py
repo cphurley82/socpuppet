@@ -57,7 +57,7 @@ from socpuppet.errors import (
     VirtioError,
 )
 from socpuppet.ethernet_cable import EthernetCable
-from socpuppet.fabric_manager import FabricManager
+from socpuppet.fabric_manager import FabricManager, LinkTraffic
 from socpuppet.io_manager import IoManager
 from socpuppet.msi_host import MsiHost
 from socpuppet.nvme_host import NvmeHost, NvmeNamespace
@@ -126,6 +126,7 @@ __all__ = [
     "IoManager",
     "Iommu",
     "Job",
+    "LinkTraffic",
     "MachineTimer",
     "Memory",
     "MsiHost",

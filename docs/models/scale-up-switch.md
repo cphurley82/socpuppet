@@ -6,7 +6,7 @@
 
 🎭 A stand-in for the switch of a [scale-up link](scale-up-link.md): a simplified model where the cards' [ports](scale-up-port.md) meet, which passes each access on to the port of the accelerator it is for.
 
-🎓 A real scale-up switch, UALink's or NVIDIA's NVSwitch, is a chip of its own with many ports, a processor beside it running a management agent, routing tables, partitions and a great deal of buffering. This one has `port_count` ports, a table from accelerator ID to port, and nothing else. It is written from the UALink consortium's public material alone and claims no compliance.
+🎓 A real scale-up switch, UALink's or NVIDIA's NVSwitch, is a chip of its own with many ports, a processor beside it running a management agent, routing tables, partitions and a great deal of buffering. This one has `port_count` ports, a table from accelerator ID to port, counters of what passes through it, and nothing else. It is written from the UALink consortium's public material alone and claims no compliance.
 
 ```text
  card 0's port ═══▶ from_port0 ─┐              ┌─▶ to_port0 ═══▶ card 0's port
@@ -29,6 +29,8 @@
 
 An access that comes in on a port goes out of the port its accelerator ID's route names, unchanged. It is refused, and nothing is sent, if the ID has no route or the route's port's link is down. (A card's own port refuses to send while its link is down.) A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was. Holding a port that is up down takes its link down, and the far end is told.
 
+The switch counts what it passes on, by the port each access came in on: so a port's counters say what the card on it has sent across the link. Reads, writes and atomics are counted apart (`PORT_READS`, `PORT_WRITES`, `PORT_ATOMICS`), and `PORT_BYTES` is the data they carried, either way. An access the switch refuses is not counted; one a peer's port refuses, outside its window, is. 🎓 A real switch counts its ports' traffic for the fabric's software to read: NVIDIA's DCGM reports each NVSwitch port's. 🧵 The fabric manager reads them as `fabric.traffic()`, one `sp.LinkTraffic` for each card.
+
 ### The management function
 
 🎓 A real switch is managed by software on a processor of its own, which the fabric manager talks to over a network. Here the host reaches the switch through a PCIe function beneath a root port, as it reaches the cards: class 0x0680, a bridge of no standard kind, and the registers below at its BAR0. It is what Linux will find, and what socpuppet's 🧵 `FabricManager` drives.
@@ -44,6 +46,10 @@ An access that comes in on a port goes out of the port its accelerator ID's rout
 | `0x20` | `PORT_STATUS[8]` | read | How each port's link is. Bit 0 `UP`: The link is up: the far end trained it, and the port has not been held down since. |
 | `0x40` | `PORT_FAR_END[8]` | read | What the far end of each port said it was, as it trained the link: a card's serial number. Zero for a port whose link has never come up. |
 | `0x60` | `PORT_CONTROL[8]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. |
+| `0x80` | `PORT_READS[8]` | read | How many reads the card on each port has sent that the switch passed on to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits. |
+| `0xA0` | `PORT_WRITES[8]` | read | How many writes the card on each port has sent that the switch passed on. |
+| `0xC0` | `PORT_ATOMICS[8]` | read | How many atomics the card on each port has sent that the switch passed on: adds, and compares and swaps. |
+| `0xE0` | `PORT_BYTES[8]` | read | How many bytes of data those reads, writes and atomics carried, either way: what a read brought back, what a write took, and an atomic's word. |
 
 <!-- regs:scale_up_switch end -->
 

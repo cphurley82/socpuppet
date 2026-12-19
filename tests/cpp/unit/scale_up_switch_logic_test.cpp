@@ -122,4 +122,28 @@ TEST(WhenTheHostReadsAPortsRegisterTheSwitchHasNot, ItIsRefused) {
 
 }  // namespace
 
+TEST(WhenTheSwitchHasPassedAccessesOnFromAPort,
+     ItsCountersSayHowManyOfEachKindAndHowManyBytes) {
+  Rig rig;
+
+  rig.the_switch.Count(2, ScaleUpAccess::kRead, 16);
+  rig.the_switch.Count(2, ScaleUpAccess::kWrite, 8);
+  rig.the_switch.Count(2, ScaleUpAccess::kWrite, 8);
+  rig.the_switch.Count(2, ScaleUpAccess::kAtomic, 4);
+
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_READS + 2 * kWord), 1U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_WRITES + 2 * kWord), 2U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_ATOMICS + 2 * kWord), 1U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_BYTES + 2 * kWord), 36U);
+}
+
+TEST(WhenTheSwitchHasPassedAccessesOnFromAPort, NoOtherPortsCountersMove) {
+  Rig rig;
+
+  rig.the_switch.Count(2, ScaleUpAccess::kRead, 16);
+
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_READS + kWord), 0U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_BYTES + kWord), 0U);
+}
+
 }  // namespace socpuppet

@@ -2,6 +2,7 @@
 #define SOCPUPPET_CORE_SCALE_UP_SWITCH_LOGIC_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -12,10 +13,17 @@
 
 namespace socpuppet {
 
+// The kinds of access a card sends across the link, as the switch counts
+// them.
+enum class ScaleUpAccess : std::uint8_t { kRead, kWrite, kAtomic };
+// How many kinds there are.
+inline constexpr std::size_t kScaleUpAccessKinds = 3;
+
 // What socpuppet's 🎭 scale-up switch stand-in is, with no simulator
 // attached (docs/models/scale-up-switch.md): how each of its ports' links
 // is, what said it was at the far end of each, its routes from accelerator
-// ID to port, and the registers the host manages it through
+// ID to port, what each port's card has sent, and the registers the host
+// manages it through
 // (regs/scale_up_switch.rdl). Its SystemC shell, models/scale_up_switch.h,
 // carries the accesses.
 class ScaleUpSwitchLogic {
@@ -51,16 +59,26 @@ class ScaleUpSwitchLogic {
   // ends are to be told.
   std::vector<std::uint32_t> TakeTakenDown();
 
+  // Counts an access of `kind`, carrying `bytes` of data, that came in on
+  // `port` and that the switch passed on.
+  void Count(std::uint32_t port, ScaleUpAccess kind, std::uint32_t bytes);
+
  private:
   struct Port {
     bool up = false;
     bool held_down = false;
     std::uint32_t far_end = 0;
+    // What its card has sent that the switch passed on: reads, writes and
+    // atomics, by ScaleUpAccess, and their bytes. Each wraps at 32 bits.
+    std::array<std::uint32_t, kScaleUpAccessKinds> accesses{};
+    std::uint32_t bytes = 0;
   };
   // A port's register in one of the per-port arrays, if `offset` is in
   // the array that starts at `first` and the switch has that port.
   std::optional<std::uint32_t> PortAt(std::uint64_t offset,
                                       std::uint64_t first) const;
+  // How many accesses of `kind` the switch has passed on from `port`.
+  std::uint32_t Accesses(std::uint32_t port, ScaleUpAccess kind) const;
 
   std::vector<Port> ports_;
   // The route for each accelerator ID: a port's number and VALID, as the

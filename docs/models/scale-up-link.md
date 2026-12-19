@@ -33,7 +33,7 @@ def host():
     yield from fabric.bring_up([0x0A, 0x2B])     # each card's ID, in order
 ```
 
-`bring_up` waits for every card's link, and raises `TimeoutError`, naming the cards' serial numbers, if one never comes up. Until it has finished, each of its cards' `load` of a program that uses the link raises `sp.FabricNotReady`: the card asks the switch's `READY`, which the fabric manager sets last. `fabric.links()` says whether each of the switch's ports is up, and `fabric.ready()` whether the fabric is.
+`bring_up` waits for every card's link, and raises `TimeoutError`, naming the cards' serial numbers, if one never comes up. Until it has finished, each of its cards' `load` of a program that uses the link raises `sp.FabricNotReady`: the card asks the switch's `READY`, which the fabric manager sets last. `fabric.links()` says whether each of the switch's ports is up, `fabric.ready()` whether the fabric is, and `fabric.traffic()` what each card has sent across the link: its reads, writes and atomics, and their bytes, as the [switch](scale-up-switch.md) counts them.
 
 ## A program that uses the link
 

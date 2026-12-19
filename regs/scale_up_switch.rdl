@@ -8,9 +8,9 @@
 
 addrmap scale_up_switch {
     name = "Scale-up switch";
-    desc = "What the host's fabric manager reads and writes of the switch: how many ports it has, how each port's link is and what said it was at the far end, the route table from accelerator ID to port, and whether the fabric is ready.";
-    // Four registers, then three of eight, one for each port it can have.
-    block_size = 0x80;
+    desc = "What the host's fabric manager reads and writes of the switch: how many ports it has, how each port's link is and what said it was at the far end, the route table from accelerator ID to port, whether the fabric is ready, and what each port's card has sent across it.";
+    // Four registers, then seven of eight, one for each port it can have.
+    block_size = 0x100;
     default regwidth = 32;
 
     reg {
@@ -63,4 +63,24 @@ addrmap scale_up_switch {
             desc = "Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set.";
         } DOWN[0:0] = 0;
     } PORT_CONTROL[8] @ 0x60 += 0x4;
+
+    reg {
+        desc = "How many reads the card on each port has sent that the switch passed on to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_READS[8] @ 0x80 += 0x4;
+
+    reg {
+        desc = "How many writes the card on each port has sent that the switch passed on.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_WRITES[8] @ 0xA0 += 0x4;
+
+    reg {
+        desc = "How many atomics the card on each port has sent that the switch passed on: adds, and compares and swaps.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_ATOMICS[8] @ 0xC0 += 0x4;
+
+    reg {
+        desc = "How many bytes of data those reads, writes and atomics carried, either way: what a read brought back, what a write took, and an atomic's word.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_BYTES[8] @ 0xE0 += 0x4;
 };
