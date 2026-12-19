@@ -50,41 +50,17 @@ import struct
 import time
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol, Self
+from typing import Self
 
 from socpuppet.accelerator_host import PcieCardDriver
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.ops import Operation, Steps
 from socpuppet.time import s
+from socpuppet.user_space import CardFunction, DmaMemory
 
 #: Where the scripted driver is told the card's registers are. Nothing in
 #: memory is there, so an access is to one or the other.
 _REGISTERS = 1 << 63
-
-
-class CardFunction(Protocol):
-    """The card's PCI function, as the driver reaches it."""
-
-    def read32(self, offset: int) -> int:
-        """Read the register at `offset` in BAR0."""
-        ...
-
-    def write32(self, offset: int, value: int) -> None:
-        """Write the register at `offset` in BAR0."""
-        ...
-
-    def wait_for_interrupt(self) -> None:
-        """Wait for the card's interrupt: its response ring's vector."""
-        ...
-
-
-class DmaMemory(Protocol):
-    """Memory the card's DMA reaches, which the program has mapped."""
-
-    #: Where the card reaches its first byte: its physical address.
-    address: int
-    #: The memory, as the program reaches it.
-    view: memoryview
 
 
 class VfioCardDriver:

@@ -1,0 +1,261 @@
+"""🧵 A host's scripts, carried out from a program in user space.
+
+`UserSpaceHost` is what a program outside the simulation drives the cards
+and the switch with: the runtime's `Card`, the fabric manager and the
+collectives, as they are written for the scripted host, each operation
+they yield carried out on a function's registers or on memory the cards'
+DMA reaches, and a wait a sleep. Here its functions are 🎭 fakes.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import socpuppet as sp
+from socpuppet.accelerator_messages import Request, Response
+from socpuppet.ops import Operation
+from socpuppet.regs import (
+    accelerator_request,
+    accelerator_response,
+    accelerator_rings,
+    scale_up_switch,
+)
+from socpuppet.user_space import UserSpaceHost
+
+#: Where the fakes' memory is, as the card would reach it.
+PHYSICAL = 0x1234_0000
+#: How much of it there is, and how much of it each card is given.
+MEMORY_SIZE = 0x4_0000
+SHARE = 0x1_0000
+
+
+class FakeFunction:
+    """🎭 A function's registers, as a dict, and its interrupt, a callback.
+
+    As a card, it says it is ready as soon as it is asked.
+    """
+
+    def __init__(self) -> None:
+        self.registers: dict[int, int] = {}
+        self.on_interrupt = lambda: None
+
+    def read32(self, offset: int) -> int:
+        if offset == accelerator_rings.STATUS:
+            return accelerator_rings.STATUS_READY
+        return self.registers.get(offset, 0)
+
+    def write32(self, offset: int, value: int) -> None:
+        self.registers[offset] = value
+
+    def wait_for_interrupt(self) -> None:
+        self.on_interrupt()
+
+    def register64(self, low: int, high: int) -> int:
+        """The 64-bit value the driver wrote in two halves, `low` first."""
+        return self.registers[high] << 32 | self.registers[low]
+
+
+class FakeMemory:
+    """🎭 Memory the cards can reach, at `PHYSICAL`."""
+
+    address = PHYSICAL
+
+    def __init__(self) -> None:
+        self.view = memoryview(bytearray(MEMORY_SIZE))
+
+    def at(self, address: int, length: int) -> bytes:
+        """What is at the physical `address`."""
+        start = address - self.address
+        return bytes(self.view[start : start + length])
+
+    def put(self, address: int, data: bytes) -> None:
+        """Put `data` at the physical `address`, as the card's DMA would."""
+        start = address - self.address
+        self.view[start : start + len(data)] = data
+
+
+class Wall:
+    """🎭 The wall clock's sleep: how long each was, and nobody waits."""
+
+    def __init__(self) -> None:
+        self.slept: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+
+
+@pytest.fixture
+def memory():
+    return FakeMemory()
+
+
+@pytest.fixture
+def wall():
+    return Wall()
+
+
+@pytest.fixture
+def host(memory, wall):
+    return UserSpaceHost(memory, sleep=wall.sleep)
+
+
+@pytest.fixture
+def function():
+    return FakeFunction()
+
+
+class TestWhenTheHostOpensACard:
+    def test_the_card_is_enabled(self, host, function):
+        host.open_card(function, memory_size=SHARE)
+
+        control = function.registers[accelerator_rings.CONTROL]
+        assert control & accelerator_rings.CONTROL_ENABLE
+
+    def test_its_rings_are_in_the_memory_at_their_physical_address(
+        self, host, function
+    ):
+        host.open_card(function, memory_size=SHARE)
+
+        assert all(
+            PHYSICAL <= ring < PHYSICAL + MEMORY_SIZE
+            for ring in rings_of(function)
+        )
+
+
+class TestWhenTheHostOpensTwoCards:
+    def test_each_has_its_rings_in_a_share_of_the_memory_of_its_own(self, host):
+        one, other = FakeFunction(), FakeFunction()
+
+        host.open_card(one, memory_size=SHARE)
+        host.open_card(other, memory_size=SHARE)
+
+        ones_shares = {share_of(ring) for ring in rings_of(one)}
+        others_shares = {share_of(ring) for ring in rings_of(other)}
+        assert len(ones_shares) == len(others_shares) == 1
+        assert ones_shares != others_shares
+
+
+class TestWhenACardIsGivenMoreMemoryThanIsLeft:
+    def test_it_is_refused(self, host, function):
+        with pytest.raises(MemoryError, match="memory"):
+            host.open_card(function, memory_size=MEMORY_SIZE + 1)
+
+
+class TestWhenACardIsAskedSomething:
+    def test_its_answer_is_had_once_its_interrupt_has_come(
+        self, host, function, memory
+    ):
+        card = host.open_card(function, memory_size=SHARE)
+        answer_on_interrupt(function, memory, detail=0x5EA)
+
+        response = host.carry_out(
+            card.ask(
+                Request(opcode=accelerator_request.OPCODE_UNLOAD, handle=7)
+            )
+        )
+
+        assert response.detail == 0x5EA
+
+
+class TestWhenTheHostOpensTheSwitch:
+    def test_the_switch_drivers_reads_and_writes_reach_its_registers(
+        self, host, function
+    ):
+        switch = host.open_switch(function)
+        function.registers[scale_up_switch.PORTS] = 4
+
+        ports = host.carry_out(switch.read(scale_up_switch.PORTS))
+        host.carry_out(switch.write(scale_up_switch.ROUTE_ID, 0x2B))
+
+        assert ports == 4
+        assert function.registers[scale_up_switch.ROUTE_ID] == 0x2B
+
+
+class TestWhenAScriptWritesMemory:
+    def test_the_bytes_are_in_the_memory_at_that_address(self, host, memory):
+        host.carry_out(steps_of(sp.write(PHYSICAL + 0x40, b"spam")))
+
+        assert memory.at(PHYSICAL + 0x40, 4) == b"spam"
+
+
+class TestWhenAScriptReadsMemory:
+    def test_it_reads_what_is_there(self, host, memory):
+        memory.put(PHYSICAL + 0x80, b"eggs")
+
+        assert host.carry_out(steps_of(sp.read(PHYSICAL + 0x80, 4))) == b"eggs"
+
+
+class TestWhenAScriptWaits:
+    def test_the_host_sleeps_as_long_on_the_wall(self, host, wall):
+        host.carry_out(steps_of(sp.wait(sp.ms(250))))
+
+        assert wall.slept == [0.25]
+
+
+class TestWhenAScriptAsksForSomethingTheHostDoesNotDo:
+    def test_it_is_refused_saying_what(self, host):
+        with pytest.raises(ValueError, match="wait_irq"):
+            host.carry_out(steps_of(sp.wait_irq()))
+
+
+class TestWhenAScriptReachesAnAddressWithNothingThere:
+    def test_it_is_refused_saying_where(self, host):
+        with pytest.raises(ValueError, match="0x10"):
+            host.carry_out(steps_of(sp.read(0x10, 4)))
+
+
+class TestWhenAScriptReadsPastTheEndOfTheMemory:
+    def test_it_is_refused_saying_where(self, host):
+        last = PHYSICAL + MEMORY_SIZE - 2
+
+        with pytest.raises(ValueError, match=f"{last:#x}"):
+            host.carry_out(steps_of(sp.read(last, 4)))
+
+
+def rings_of(function: FakeFunction) -> list[int]:
+    """Where the card's driver told it its two rings are."""
+    return [
+        function.register64(
+            accelerator_rings.REQUEST_BASE_LOW,
+            accelerator_rings.REQUEST_BASE_HIGH,
+        ),
+        function.register64(
+            accelerator_rings.RESPONSE_BASE_LOW,
+            accelerator_rings.RESPONSE_BASE_HIGH,
+        ),
+    ]
+
+
+def share_of(address: int) -> int:
+    """Which card-sized share of the memory `address` is in."""
+    return (address - PHYSICAL) // SHARE
+
+
+def answer_on_interrupt(
+    function: FakeFunction, memory: FakeMemory, *, detail: int
+) -> None:
+    """Have the card answer its first request when its interrupt is waited
+    for, as a card does: its response, with `detail`, in the response ring,
+    and its tail moved on."""
+    requests, responses = rings_of(function)
+
+    def answer() -> None:
+        request = Request.from_bytes(
+            memory.at(requests, accelerator_request.SIZE)
+        )
+        memory.put(
+            responses,
+            Response(
+                id=request.id,
+                status=accelerator_response.STATUS_OK,
+                detail=detail,
+            ).to_bytes(),
+        )
+        function.registers[accelerator_rings.RESPONSE_TAIL] = 1
+
+    function.on_interrupt = answer
+
+
+def steps_of(operation: Operation):
+    """Steps that yield `operation`, and return what comes back."""
+    return (yield operation)
