@@ -1,0 +1,161 @@
+# The blade 🧦
+
+This page is the blade: a host and four AI accelerator cards that share a small transformer between them, how the model is split across the cards, the collectives that join the parts back up, and how to run it and read what it reports.
+
+🎓 A **blade** is one server of an AI rack: a host CPU, a few accelerators beneath it on PCIe, and a switch that joins the accelerators' own fast link, the **scale-up link**, so that one card reads and writes another's memory without the host in the way. NVIDIA's HGX boards are the best known, eight GPUs and their NVSwitches beside a host. A model too big for one accelerator, or too slow on one, is split across them, and the cards trade their parts across the link many times for every token.
+
+## The board
+
+```text
+host ══ pcie  ══ card  ─ port ══ scale_up  ══╗
+ ║   ══ pcie1 ══ card1 ─ port ══ scale_up1 ══╣
+ ║   ══ pcie2 ══ card2 ─ port ══ scale_up2 ══╬═ 🎭 switch
+ ║   ══ pcie3 ══ card3 ─ port ══ scale_up3 ══╝     ║
+ ╚══════════════ pcie_switch ══ endpoint ──────────╝
+```
+
+`socpuppet.boards.blade` describes the board once, as six SoCs and the links between them ([placement.md](placement.md)):
+
+- **host**: a 🎭 scripted host, which is a simplified model: a Python script with PCIe root ports and a console, in place of a CPU and its firmware. It is the fabric manager, and it asks the cards the questions.
+- **switch**: 🎭 the [scale-up switch](models/scale-up-switch.md), and the PCIe function the host manages it through. A real scale-up switch is a chip of its own, so it is a SoC of its own here. It is listed second, after the host, so that on fewer cores than SoCs it shares a process with the host: the host is at the other end of its management link, and the switch is at the end of every scale-up link, so it belongs with neither card more than another.
+- **card** to **card3**: four [accelerator cards](models/accelerator-card.md), each beneath a root port of the host's, card n on the switch's port n. Each runs the Zephyr firmware, or 🎭 the Python stand-in for it.
+
+The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="scale_up"`, so the same board runs as one kernel or as a process for each place.
+
+## The model
+
+`socpuppet.transformer` is a small transformer of ours, in numpy. 🎓 A transformer is the kind of network a large language model is: it reads a run of tokens and gives, for each position, how likely each token is to come next. This one has Llama's shape, made as small as a test can bear:
+
+```text
+tokens ─▶ embedding + positions ─▶ ┌─ layer ×4 ─────────────────────────────┐ ─▶ norm ─▶ logits
+                                   │ x += attention(norm(x))   4 heads of 8 │
+                                   │ x += feed_forward(norm(x)) 64 units    │
+                                   └────────────────────────────────────────┘
+```
+
+- **Its tokens are letters**: a space, `a` to `z` and a little punctuation, 32 in all. Its context is 32 tokens, and 32 numbers stand for each.
+- **Its weights come from a seed**, not from training, so what it says is nonsense. It says the same nonsense every time, which is what a test needs. Asked to carry on "the puppet show begins", it answers `em?kkkkk`, which is no worse than some opening nights.
+- **The tensor engine has an operation for each piece**: a matrix multiply, an add, a ReLU, a copy, a gather to look the tokens up, a root mean square normalization, and causal attention ([tensor engine](models/tensor-engine.md)).
+
+It is here three ways, and each must answer a prompt with the same tokens: plain numpy with no simulator at all (`Transformer.generate`), one card alone (`Transformer.one_card`), and the four cards split one way or the other.
+
+💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, and only the next position's logits are read. A real stack keeps a **KV cache**: the keys and values of the tokens it has seen, so that each new token is one position's work. vLLM keeps one in pages of the accelerators' memory and decodes a token at a time. Here a program is a fixed list of steps on tensors of fixed shapes, and recomputing costs only simulated arithmetic, so the model recomputes: the answer is the same, and a program has no state between runs to get wrong. A KV cache, and the paging that goes with it, waits for M50.
+
+## Split layer by layer
+
+🎓 **Tensor parallelism**, as Megatron-LM and vLLM do it: every card holds a share of every layer, and works out its part of each block.
+
+```text
+                 ┌ card:  head 0, units  0–15 ┐
+x ─▶ norm ─▶ ────┼ card1: head 1, units 16–31 ┼─▶ all-reduce ─▶ x += sum
+                 ├ card2: head 2, units 32–47 ┤   (across the
+                 └ card3: head 3, units 48–63 ┘    scale-up link)
+```
+
+- **Attention**: each card has one of the four heads, the columns of the query, key and value weights for it and the rows of the output weights. Its output is a part that the other three's add up to.
+- **Feed-forward**: each card has 16 of the 64 units, the columns of the first multiply and the rows of the second.
+- **After each block** the cards add their parts up with an all-reduce, so every card has the whole sum before the next block: two all-reduces a layer, eight a token.
+- **The rest is done on every card**: the embedding, the norms, the logits. The host reads the last card's logits.
+
+## Split as a pipeline
+
+🎓 **Pipeline parallelism**: each card holds some of the layers, and hands its activations on to the next.
+
+```text
+tokens ─▶ card: embed, layer 0 ─▶ card1: layer 1 ─▶ card2: layer 2 ─▶ card3: layer 3, logits
+                              send ──▶       send ──▶          send ──▶
+```
+
+Each card but the first waits for the activations from the card before it, runs its layer, and sends them on: one send a card a token, and the logits come from the last. ⚠️ With one prompt at a time, only one card works at a time while the others wait, the pipeline's bubble. A real pipeline fills it with several requests in flight at once, a micro-batch on each card; this one has one request.
+
+## The collectives
+
+When a model is split, the cards have to combine their parts. A **collective** is an operation the cards of a group do together: an all-reduce adds up a tensor that every card has a part of, and leaves the sum on every card; a send and a receive hand a tensor from one card to another. 🎓 NCCL is NVIDIA's library of them, and PyTorch's `torch.distributed` calls it, and vLLM calls that.
+
+`socpuppet.collectives` is socpuppet's, and it knows nothing of transformers: M50's vLLM plugin will call the same library. A `sp.Communicator` writes one card's share of the collectives into its program, told its rank, which is its place in the group, and the group's accelerator IDs:
+
+```python
+program = sp.Program()
+part = program.input(length)
+communicator = sp.Communicator(program, rank=rank, ids=[0x0A, 0x2B, 0x3C, 0x4D])
+program.output(communicator.all_reduce(part))
+```
+
+Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together (`run_together`, which starts every run before it waits for any). The cards carry the collectives out themselves, with their tensor engines, across the link:
+
+```text
+each card's export:  ┌ word from rank 0 │ word from 1 │ word from 2 │ word from 3 ┐ room from 0 │ room from 1 │ …
+send to a peer:      COPY the tensor into the peer's room for me, then ATOMIC_ADD 1 to the peer's word for me
+receive from a peer: WAIT until my word for the peer is 1, ATOMIC_ADD −1 to it, and read the room
+```
+
+- **An all-reduce** sends the card's part to each of the other three, receives theirs, and adds the four up in the order of their ranks. Every card adds the same numbers in the same order, so every card's sum is the same to the last bit, and the layers after it agree on every card. 🎓 It is the one-shot all-reduce vLLM uses for small tensors, which pulls every peer's part where this one pushes.
+- **The flag word** is the scale-up link's way of saying "your data is there": an atomic add at the far end, which the far card's engine waits for with a `WAIT` step ([tensor engine](models/tensor-engine.md#another-cards-tensors-atomics-and-waiting)). 🎓 GPUs' collectives use flags in each other's memory the same way, and Tenstorrent's chips have semaphores in the same shape.
+- **Every call has room of its own** in the receiver's window, 64 KiB from each peer in a run unless the communicator is told otherwise, so nothing is written over before it is read. The host starts the next runs only when all four have finished, so a run starts with empty rooms.
+
+## The fabric, and its refusals
+
+The host brings the fabric up before the cards trade anything: `sp.FabricManager` waits for every card's link, gives each card its accelerator ID, writes the switch's routes and marks the fabric ready ([how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up)). Two things are refused, and the run shows both:
+
+- **A program that uses the link, loaded before the fabric is ready**: the host tries it first, and the runtime refuses with `sp.FabricNotReady`. The host prints `refused` and the reason.
+- **A card whose link is down**: with `held_down=n` the host holds the switch's port n down first, and the fabric manager's `TimeoutError` names the card by its serial number. Nothing is answered.
+
+## Run it
+
+```python
+import socpuppet as sp
+from socpuppet.boards.blade import blade
+
+run = sp.run_on_cores(
+    blade, cores=5, split="tensor parallel",
+    until=lambda transcript: any(line.text == "done" for line in transcript.lines),
+)
+for line in run.transcript.lines:
+    print(line.text)
+```
+
+`split` is `"tensor parallel"` or `"pipeline parallel"`, and `card_image="…/accelerator_socpuppet_accelerator.elf"` runs the Zephyr firmware on the cards instead of 🎭 the stand-in. `cores` is any budget: on five, the host and the switch share a process and each card has one; on two, the host, the switch and the first card are in this one, and the other three cards in another ([the rule](placement.md#the-rule)). The host says:
+
+```text
+refused This program reaches other cards across the scale-up link, and the fabric is not ready: …
+tokens em?kkkkk
+sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+…
+done
+```
+
+`tests/python/test_blade.py` runs both splits on one core, five and two, on the stand-in and on Zephyr, and checks each answer against numpy's. Each run's wall time and what each card sent go into the test report, printed after the results:
+
+```bash
+uv run pytest tests/python/test_blade.py
+```
+
+### Reading the report
+
+```text
+🧦 the blade, tensor parallel, on 5 cores, cards on Zephyr: 0.70 s by the wall clock
+   card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+```
+
+- **The wall time** is the whole run's, from describing the board to the last process's end, on this machine as it was then. No test asserts on it: it says how this machine did, for a reader to compare placements.
+- **What crossed the link** is the switch's count of what each card sent ([its counters](models/scale-up-switch.md)), the same at every placement. Split layer by layer, each card sends its part to three others after both blocks of four layers, for eight tokens: 8 × 4 × 2 × 3 = 192 writes of 4 KiB, and an atomic after each to say it has landed. As a pipeline, each card but the last sends its activations on once a token: 8 writes, and 8 atomics.
+- 💡 So each card of the pipeline sends 24 times fewer bytes, and the layer-by-layer split keeps all four cards busy at once: the trade a real deployment weighs, with tensor parallelism inside a server, where the link is fast, and pipelines between servers.
+
+## Free, or in step
+
+Every run here is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step would be for a run that must repeat line for line, a trace of the link compared with the last run's say, and nothing here asks that.
+
+## Floating point
+
+The cards work in 32-bit floats, and adding floats in another order gives other last bits. So:
+
+- **The pipeline is one card, to the last bit.** Each card carries out the very steps one card alone would for its layers, in the same order, so the last card's logits are one card's.
+- **Every card of the layer-by-layer split agrees with every other to the last bit**, because every all-reduce adds the four parts in rank order on every card.
+- **The layer-by-layer split, one card and numpy agree within a tolerance**, not to the bit: one card's multiply over 32 numbers adds them in another order than four cards' parts of 8 added up afterwards, and numpy works attention out in another order again. They differ by about 10⁻⁶. The tests compare tokens, and the split's logits with numpy's within a relative 10⁻⁴; the model's seed leaves at least 0.07 between the likeliest token and the next at every step, far more than the last bits move.
+
+## What it leaves out
+
+- ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take, and only the card's firmware gives up on it: after a tenth of a second of the card's own time on Zephyr, a second on the stand-in. Running free, a waiting card's clock runs ahead of its peers', so that is a tenth of a second of this machine's time, not of the blade's. A peer that never sends, a card gone or a link down mid-job, is milestone M46's.
+- **One request at a time**, with no KV cache and no micro-batches.
+- **The host is a script.** 🚧 Linux and vLLM on the host, through a driver and a runtime, are milestone M50's, and they call the same collectives.
+- **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.

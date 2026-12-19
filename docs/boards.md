@@ -457,6 +457,8 @@ print(board.card.cpu_kit.uart.output)
 
 `accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. `bring_up_the_switch()` opens that function, and 🧵 `sp.FabricManager` makes the fabric ([the link's page](models/scale-up-link.md#how-a-fabric-comes-up)). Not on the host board yet.
 
+🧦 [The blade](blade.md) is four cards and the switch beneath a scripted host, as a board of six SoCs placed onto any number of cores: the cards answer a prompt with a small transformer split across them, and their collectives cross the link.
+
 ## The whole cast: three firmwares
 
 Everything above comes together in one description: the host across the real link, with the manager's own CPU to bring the link up and the SSD's own CPU to be its drive. Three CPUs, three images, one simulation. The host's image and the SSD's are the two built [above](#the-host-with-the-ssd), and the manager's is built the same way:

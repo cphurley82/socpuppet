@@ -63,7 +63,7 @@ run.placement          # (("host",), ("ssd",)): who was where, this process firs
 
 ## The rule
 
-The SoCs in the order the board lists them, cut into as many runs as there are cores, or SoCs if there are fewer, of nearly equal size, the longer first (`sp.place_onto_cores`): eight into three is three, three and two. This process holds the first run. So list neighbours next to each other, and SoCs that talk often share a kernel; a blade lists its host first and its accelerators in the order of their link.
+The SoCs in the order the board lists them, cut into as many runs as there are cores, or SoCs if there are fewer, of nearly equal size, the longer first (`sp.place_onto_cores`): eight into three is three, three and two. This process holds the first run. So list neighbours next to each other, and SoCs that talk often share a kernel; [the blade](blade.md) lists its host first, then the switch, so that the two share a process, then its accelerators in the order of their links.
 
 🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. A list the user gives, and a placement chosen from the crossings counted in a one-kernel run, are for later.
 

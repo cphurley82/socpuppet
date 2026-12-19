@@ -74,7 +74,7 @@ board.platform.run_until(lambda: answers, timeout=sp.ms(100))
 print(np.frombuffer(answers[0], dtype="<f4").reshape(2, 4))
 ```
 
-`accelerator(host=..., firmware=scripted_firmware().script)` puts the stand-in in the CPU's place, with no ELF to load. `card.execute` starts a run and `card.wait` waits for it, so several can be in flight at once; `card.run` is the two together. A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail. `card.identify()` gives the card's `sp.Identity`: how much memory it has and has free, how many programs it holds, its serial number, which version of this interface it speaks, and which firmware it runs (`"socpuppet zephyr"`, or `"socpuppet script"` for the stand-in).
+`accelerator(host=..., firmware=scripted_firmware().script)` puts the stand-in in the CPU's place, with no ELF to load. `card.execute` starts a run and `card.wait` waits for it, so several can be in flight at once; `card.run` is the two together, and `program.output_length` says how long the output is. A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail. `card.identify()` gives the card's `sp.Identity`: how much memory it has and has free, how many programs it holds, its serial number, which version of this interface it speaks, and which firmware it runs (`"socpuppet zephyr"`, or `"socpuppet script"` for the stand-in).
 
 ### Four cards
 
@@ -87,7 +87,7 @@ print(np.frombuffer(answers[0], dtype="<f4").reshape(2, 4))
           ══ root port 3 ══ card3   (bus 4)
 ```
 
-Each card's firmware is loaded through its own CPU, `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🎭 With the stand-in, each card needs a script of its own, since each keeps what it knows of its own card: `firmware=[scripted_firmware().script for _ in range(4)]`. A host has jobs in flight on every card at once by calling `execute` on each before it `wait`s for any. The scripted host has room for six cards, a MiB of its window for each port.
+Each card's firmware is loaded through its own CPU, `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🎭 With the stand-in, each card needs a script of its own, since each keeps what it knows of its own card: `firmware=[scripted_firmware().script for _ in range(4)]`. A host has jobs in flight on every card at once by calling `execute` on each before it `wait`s for any. The scripted host has room for six cards, a MiB of its window for each port. 🧦 On [the blade](../blade.md) four cards on a [scale-up link](scale-up-link.md) share a small transformer, split across them.
 
 🐧 The host board carries cards too, beside or instead of its drives: `host(cards=4, root_ports=True)`, from `socpuppet.boards.host`, has four cards with 🎭 the stand-in for their firmware on the links after the drives', and `board.cards` has them. Linux finds each on a bus of its own, places its registers in its port's window and sees its MSI-X capability. No driver of Linux's knows the card yet, so none is bound to it.
 

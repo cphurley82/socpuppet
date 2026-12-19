@@ -6,7 +6,7 @@
      ║   ══ pcie3 ══ card3 ─ port ══ scale_up3 ══╝     ║
      ╚══════ pcie_switch ══ endpoint ─────────────────╝
 
-🎓 A blade is one tray of an AI server: a host CPU, a few accelerators on
+🎓 A blade is one server of an AI rack: a host CPU, a few accelerators on
 PCIe beneath it, and a switch that joins the accelerators' own fast link,
 so that they share a model between them without the host in the way.
 NVIDIA's HGX boards are the best known: eight GPUs and NVSwitches beside
