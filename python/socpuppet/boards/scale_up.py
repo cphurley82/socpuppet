@@ -167,10 +167,7 @@ def add_card_soc(
         ports={
             **endpoint_ports(card.endpoint),
             **(
-                {
-                    name: getattr(card.port, name)
-                    for name in ScaleUpPort.link_ports()
-                }
+                scale_up_ports(card)
                 if card.forwarder is None
                 else forwarder_ports(card.forwarder)
             ),
@@ -180,6 +177,48 @@ def add_card_soc(
         else lambda: load_firmware(
             platform, image, via=card.cpu.socket, rom=rom
         ),
+    )
+
+
+def scale_up_ports(card: AcceleratorCard) -> dict[str, Port]:
+    """🧵 A card's scale-up port's own ports, for a link to a switch.
+
+    They are what a SoC with the card offers a board's links
+    (`sp.Soc.ports`), by the names `ScaleUpPort.link_ports` has.
+    """
+    return {name: getattr(card.port, name) for name in ScaleUpPort.link_ports()}
+
+
+def switch_ports(switch: Placed) -> dict[str, Port]:
+    """🧵 A switch's ports for its cards' links, by their own names.
+
+    They are what a SoC with the switch offers a board's links
+    (`sp.Soc.ports`): `ScaleUpSwitch.link_ports` names each link's two.
+    """
+    return {
+        name: getattr(switch, name)
+        for port in range(switch.component.parameters["port_count"])
+        for name in ScaleUpSwitch.link_ports(port)
+    }
+
+
+def switch_link(
+    board: Board, name: str, card: str, switch: str, *, port: int
+) -> None:
+    """🧵 Describe the scale-up link `name` between two SoCs of `board`.
+
+    It joins the scale-up port of the card on SoC `card` to port `port` of
+    the switch on SoC `switch` (`switch_ports`).
+    """
+    to_switch, from_switch = ScaleUpPort.link_ports()
+    down, up = ScaleUpSwitch.link_ports(port)
+    board.link(
+        name,
+        card,
+        switch,
+        to_b=(to_switch, up),
+        to_a=(down, from_switch),
+        extensions="scale_up",
     )
 
 

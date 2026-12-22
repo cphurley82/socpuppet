@@ -57,9 +57,10 @@ from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
 from socpuppet.boards.scale_up import (
     add_card_soc,
     add_scale_up_switch_behind_an_endpoint,
+    switch_link,
+    switch_ports,
 )
 from socpuppet.boards.scripted_host import add_console, add_scripted_host, say
-from socpuppet.components import ScaleUpPort, ScaleUpSwitch
 from socpuppet.errors import FabricNotReady
 from socpuppet.fabric_manager import FabricManager, hold_port_down
 from socpuppet.ops import Steps
@@ -120,18 +121,11 @@ def blade(
                 add_card_soc, number=number, image=card_image, rom=card_rom
             ),
         )
-    to_switch, from_switch = ScaleUpPort.link_ports()
     for number in range(CARDS):
         card = card_name(number)
         pcie_link(board, f"pcie{number or ''}", "host", card, device=number)
-        down, up = ScaleUpSwitch.link_ports(number)
-        board.link(
-            f"scale_up{number or ''}",
-            card,
-            "switch",
-            to_b=(to_switch, up),
-            to_a=(down, from_switch),
-            extensions="scale_up",
+        switch_link(
+            board, f"scale_up{number or ''}", card, "switch", port=number
         )
     pcie_link(
         board, "switch_management", "host", "switch", device=SWITCH_DEVICE
@@ -212,10 +206,6 @@ def _the_switch(platform: Platform) -> Soc:
     return Soc(
         ports={
             **endpoint_ports(fabric.endpoint),
-            **{
-                name: getattr(fabric.switch, name)
-                for number in range(CARDS)
-                for name in ScaleUpSwitch.link_ports(number)
-            },
+            **switch_ports(fabric.switch),
         }
     )
