@@ -276,6 +276,18 @@ def guest_answering_the_prompt_said() -> list[str]:
 
 
 @pytest.fixture(scope="class")
+def guest_of_zephyr_answering_the_prompt_said(firmware) -> list[str]:
+    """What the guest said, its program bringing up the blade and having
+    four cards running Zephyr answer M45's prompt."""
+    image = firmware(IMAGE)
+    board = guest_accelerator(cards=CARDS, scale_up=True)
+    board.platform.build()
+    for card in board.cards:
+        board.platform.load_elf(image, via=card.cpu.socket)
+    return booted(board, program=ANSWERS_THE_PROMPT)
+
+
+@pytest.fixture(scope="class")
 def guest_loading_a_big_program_said() -> list[str]:
     """What the guest said, its program loading a big program into a card
     through its driver.
@@ -562,6 +574,22 @@ class TestWhenAProgramInTheGuestAnswersThePromptByItsDriver:
         assert answers(said)["one card"] == python_host_s_answer(), "\n".join(
             said
         )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenAProgramInTheGuestHasCardsRunningZephyrAnswerThePrompt:
+    @pytest.mark.parametrize("how", [*SPLITS, "one card"])
+    def test_they_answer_with_the_tokens_of_the_python_host(
+        self, guest_of_zephyr_answering_the_prompt_said, how
+    ):
+        said = guest_of_zephyr_answering_the_prompt_said
+
+        assert answers(said)[how] == python_host_s_answer(), "\n".join(said)
 
 
 @pytest.mark.long
