@@ -212,10 +212,10 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | The blade with its cards on another machine: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr for the tests on the real firmware |
 | The blade driven from a plain Python program outside the simulation, scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
-| 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, and has the four cards answer the prompt both ways | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
+| 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, has the four cards answer the prompt both ways, and mends the five scenarios | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
 | A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch |
 | vLLM serving a model from four cards | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM |
-| 🐧 vLLM on Linux in a QEMU guest serving the same from four cards, through the card's driver, the fabric brought up through the switch first | `uv run pytest tests/python/test_vllm_in_the_guest.py -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
+| 🐧 vLLM on Linux in a QEMU guest serving the same from four cards, through the card's driver, the fabric brought up through the switch first, and a link mended between two requests | `uv run pytest tests/python/test_vllm_in_the_guest.py -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
 
 What each need is, and how to get it:
 
@@ -293,6 +293,6 @@ In a host script they are made with `faults = Faults([card_registers(n) for n in
 
 ## Where it stands
 
-- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement, on one machine or with its cards on another ([across machines](placement.md#across-machines)); five failure scenarios; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards; and 🐧 vLLM on Linux in the guest, driving the four cards through the kernel driver end to end ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).
-- 🚧 **Not yet**: the scenarios under Linux; and the fabric manager and a split job on the simulated RISC-V host, where Linux drives one card so far. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
+- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement, on one machine or with its cards on another ([across machines](placement.md#across-machines)); five failure scenarios, mended by a scripted host, by a plain Python program and by Linux in a guest; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards; and 🐧 vLLM on Linux in the guest, driving the four cards through the kernel driver end to end ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).
+- 🚧 **Not yet**: vLLM coming through a card's reset, or a fault in the middle of a request; and the fabric manager and a split job on the simulated RISC-V host, where Linux drives one card so far. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
 - **Left out on purpose**: timing. The link has no latency, no bandwidth and no flow control, and the engine no speed: the blade checks that the software is right, not how fast the hardware would be. Each page ends with what its model leaves out.

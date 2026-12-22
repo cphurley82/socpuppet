@@ -78,7 +78,7 @@ output = host.carry_out(card.run(handle, spam, program.output_length))
 host.carry_out(card.close())
 ```
 
-The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, and `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it.
+The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it, and `tools/guest/mend_the_blade.py` has [the blade go wrong](../blade.md#-with-linux-as-the-host) and mends it.
 
 ### 💡 Where the messages are laid out
 
@@ -105,6 +105,16 @@ What it checks, since a program is not trusted with the card's DMA:
 | `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started: the card forgets its programs, and the runtime's old handles are stale. |
 
 `poll` on the device says `POLLIN` once a response waits, so a program waits for any of several cards with one `select`. One program has a card at a time: a second `open` gets `EBUSY`, since the card has one pair of rings. A program that closes the card with runs in flight has them aborted, and the card turned off, before the next can open it.
+
+### A card reset behind its back
+
+A card can be reset by something other than its driver: a crash, or a write to its `RESET` register through sysfs, which is how the tests play one. The card does not interrupt to say so, so the driver is not told, and a program learns of it by asking:
+
+- **`DRM_IOCTL_SOCPUPPET_STATE` says the card is not enabled.** This is the question to ask, and the runtime asks it before each run and every 10 ms or so while it waits for one. It then counts the card's old handles stale (`sp.StaleHandle`) and a run in flight lost (`sp.CardWasReset`).
+- **`DRM_IOCTL_SOCPUPPET_RECEIVE` fails with `EIO`** if the driver had taken responses from the ring: the card's end of the ring is back at slot 0, the two no longer agree, and what is in the slots is not an answer. ⚠️ If both happen to be at slot 0, the ring looks empty, and it is `EAGAIN` or `ETIMEDOUT` as if the card were slow. And a program already asleep in it sleeps until its timeout, since no interrupt comes.
+- **`DRM_IOCTL_SOCPUPPET_ENABLE` starts again**: the rings are set up afresh, and the buffers of the requests the card never answered are let go.
+
+🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus.
 
 ### 🎭 The switch is left to user space
 

@@ -112,6 +112,14 @@ Five scenarios, each a fault and the host's software recovering from it, with th
 
 💡 The two mid-job scenarios do their fault once three of the four runs have started, waiting for the fourth's part, so no run is over when it comes. Which step each had reached, and whether it says `LINK_DOWN` or `ABORTED`, depends on the moment. On one core the moment is always the same; on more, those vary from run to run, and the story does not.
 
+🐧 The same five are mended by Linux too, in a QEMU guest that reaches the cards through their kernel driver, if this machine has one built ([setup, step 8](../setup.md#8-vfio-user-optional)):
+
+```sh
+uv run pytest tests/python/test_qemu_guest.py -k "GoesWrong and stand-in" -q -rA
+```
+
+Look for the same `fault`, `saw` and `did` lines, said this time on the guest's console; [with Linux as the host](../blade.md#-with-linux-as-the-host) says what the kernel adds.
+
 ## 7. The tests behind all this, and the real firmware
 
 ```sh

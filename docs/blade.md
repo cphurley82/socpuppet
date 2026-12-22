@@ -215,7 +215,7 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 
 ## When things go wrong
 
-`blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
+`blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. Three hosts play them, with the same steps (`socpuppet.blade_scenarios`): the blade's scripted host in the simulation, [this machine's Python](#-from-this-machines-python), and 🐧 [Linux in a QEMU guest](#-with-linux-as-the-host). The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
 
 | Scenario | What goes wrong | How the host's software finds out | What is loaded again |
 |---|---|---|---|
@@ -416,6 +416,51 @@ What the host said goes into the test report, so a reader sees the mending line 
 - 💡 **No run is over when a mid-job fault comes**, on any host: the last card's run, which the other three wait for, is started after it. Where each run is by then does depend on the moment, so in the simulation `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
 - ⚠️ **A Zephyr card that is reset boots from its ROM**, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
 
+### 🐧 With Linux as the host
+
+The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch through sysfs. What is new is that the fault has a kernel to get around, and that the kernel has something to say about it.
+
+```mermaid
+flowchart LR
+    subgraph user["a program in the guest"]
+        direction TB
+        fault["the fault:<br/>Faults"]
+        rt["🧵 the runtime:<br/>sp.Card × 4"]
+        fm["🧵 sp.FabricManager"]
+        fm --> rt
+    end
+    subgraph kernel["🐧 the kernel"]
+        direction TB
+        drv["socpuppet_accel<br/>/dev/accel/accel2"]
+        sysfs["the PCI core's sysfs:<br/>…/resource0"]
+    end
+    rt -- "ioctl" --> drv
+    fault -. "maps the registers" .-> sysfs
+    fm -- "maps the registers" --> sysfs
+    drv --> card["card 2"]
+    sysfs -. "RESET" .-> card
+    sysfs -. "PORT_CONTROL[2] = DOWN" .-> sw["🎭 the switch"]
+    sysfs --> sw
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class sw standin
+```
+
+How to read it: the solid arrows are the software doing its work, and the dotted ones are the fault. A reset goes from the program to card 2 by the lower road, past the driver, so neither the driver nor the runtime is told, as neither is when a real card crashes. The switch has no driver to get past.
+
+| Scenario | How it is made from Linux | What Linux adds to the story |
+|---|---|---|
+| `"link down"` | A write to the switch's `PORT_CONTROL`, through sysfs | The driver knows nothing of the link: each run's response comes back through it as any does, and says `LINK_DOWN` in its own status. No `errno` is involved |
+| `"card reset"` | A write to the card's `RESET`, through sysfs | The driver's `STATE` ioctl says the card is no longer enabled, which is how the runtime knows the handle is stale. `ENABLE` sets the card's rings up again |
+| `"card reset mid-job"` | The same, with runs going | The run's buffers stay allocated until the card is enabled again, in case the card still writes to them. A program that asks the driver for the lost response gets [`EIO`, or nothing](models/card-linux-driver.md#a-card-reset-behind-its-back) |
+| `"route to nobody"` | A wrong ID in the program, as on any host | Nothing: the driver checks a request's buffers, not what a program for the card says |
+| `"late card"` | The switch holds the port down before `bring_up`, through sysfs | The driver binds the card and enables it all the same: a card is on PCIe whether or not its scale-up link is up |
+
+💡 Linux tells nobody that a link changed. The fabric manager finds out by looking (`watch`), as it does on the other hosts; a real switch would interrupt a driver of its own, which would wake the manager.
+
+`tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
+
+vLLM in the guest comes through one of them so far, a link that goes down between two requests ([vLLM on Linux](vllm-in-the-guest.md#a-link-down-between-two-requests)).
+
 ## Run it
 
 ```python
@@ -584,5 +629,5 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
 - **One request at a time**, with no KV cache and no micro-batches.
-- **The blade's host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🐧 Linux drives the cards, brings the fabric up and has the four answer the prompt, split both ways, from a QEMU guest through the card's driver, with the same transformer and runtime ([card-linux-driver.md](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)); and vLLM on Linux in that guest serves a model from the four through the driver, calling the same collectives ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)). 🚧 On the simulated RISC-V host, Linux drives the cards one at a time, and the fabric there is not built ([what is left](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
+- **The blade's host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🐧 Linux drives the cards, brings the fabric up and has the four answer the prompt, split both ways, from a QEMU guest through the card's driver, and mends the five scenarios, with the same transformer and runtime ([card-linux-driver.md](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)); and vLLM on Linux in that guest serves a model from the four through the driver, calling the same collectives ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)). 🚧 On the simulated RISC-V host, Linux drives the cards one at a time, and the fabric there is not built ([what is left](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.

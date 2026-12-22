@@ -73,6 +73,7 @@ pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None
 4. A program in the guest drives each card from user space, as the next section says, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application.
 5. Others drive the cards through their driver instead, abort a run and reset a card, and, with the switch, bring the fabric up, its management function reached through sysfs ([card-linux-driver.md](card-linux-driver.md)).
 6. A program in the guest, `tools/guest/answer_the_prompt.py`, brings the fabric up as 5 does and has the four cards answer [M45's prompt](../blade.md#the-model) with M45's small transformer, split layer by layer and as a pipeline, and then one card alone: the three say the same letters as M45's Python host, numpy's own, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application (`TestWhenAProgramInTheGuestAnswersThePromptByItsDriver`, `TestWhenAProgramInTheGuestHasCardsRunningZephyrAnswerThePrompt`). It is the same code that runs in the simulation and from this machine's Python: `socpuppet.transformer.answer` and `programs`, the fabric manager and the collectives, carried out by `UserSpaceHost` over the card's driver.
+7. Another, `tools/guest/mend_the_blade.py`, plays [the blade's five scenarios](../blade.md#-with-linux-as-the-host), a boot each, on both firmwares: something goes wrong, the host's software mends it, and the cards answer with the same letters.
 
 ## A program in the guest drives a card
 
