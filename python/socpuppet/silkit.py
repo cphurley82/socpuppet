@@ -15,6 +15,7 @@ without, each of these refuses, saying how to get it.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,22 +25,14 @@ from types import TracebackType
 
 #: How long a registry has to say where it listens, in seconds of the wall.
 _REGISTRY_LISTENS_WITHIN = 10
-#: How long a registry has to stop once asked, in seconds of the wall.
-_REGISTRY_STOPS_WITHIN = 10
+#: How long a registry and its keeper have to stop once asked, in seconds of
+#: the wall: the keeper's own wait for the registry, and a little more.
+_REGISTRY_STOPS_WITHIN = 15
 
-# What starts a registry: this Python, which asks Linux to end it when the
-# thread that started it ends (prctl's PR_SET_PDEATHSIG, 1), unless that has
-# already happened, then becomes the registry. The request outlives the
-# change of program, so a registry outlives no `Registry`, however the
-# process that held it ends.
-_ENDING_WITH_THIS_PROCESS = (
-    "import ctypes, os, signal, sys\n"
-    "if sys.platform == 'linux':\n"
-    "    ctypes.CDLL(None).prctl(1, signal.SIGTERM)\n"
-    "if os.getppid() != int(sys.argv[1]):\n"
-    "    sys.exit(0)\n"
-    "os.execv(sys.argv[2], sys.argv[2:])\n"
-)
+# What keeps a registry, and stops it once the process that started it goes
+# (_registry_keeper.py): run with -I, so that none of this package's modules
+# (time.py, platform.py) stands in for the standard library's.
+_KEEPER = Path(__file__).with_name("_registry_keeper.py")
 
 
 def refuse_without_silkit() -> None:
@@ -61,8 +54,8 @@ class Registry:
 
     It listens at the address `listen_at`, on a port the system picks, and
     says which in `uri`, for participants to join (`Participant`). Use it in
-    a `with`: it is stopped at the end, and on Linux, if the thread that
-    started it ends first, it ends with it.
+    a `with`: it is stopped at the end, and if the process that started it
+    ends first, however it ends, it ends with it.
 
     ⚠️ SIL Kit asks nothing of whoever connects: listen at an address other
     machines reach only on a network you trust.
@@ -82,9 +75,8 @@ class Registry:
             self._process = subprocess.Popen(
                 [
                     sys.executable,
-                    "-c",
-                    _ENDING_WITH_THIS_PROCESS,
-                    str(os.getpid()),
+                    "-I",
+                    str(_KEEPER),
                     _core.silkit_registry_program,
                     "--listen-uri",
                     f"silkit://{self._listen_at}:0",
@@ -93,7 +85,11 @@ class Registry:
                     "--log",
                     "off",
                 ],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
+                # 💡 A group of its own, so that the terminal's Ctrl-C is
+                # this process's alone, and one kill reaches both.
+                process_group=0,
             )
             self._uri = self._listening_at(said)
         return self
@@ -105,12 +101,12 @@ class Registry:
         traceback: TracebackType | None,
     ) -> None:
         if self._process is not None:
-            self._process.terminate()
+            assert self._process.stdin is not None
+            self._process.stdin.close()  # the keeper's sign to stop it
             try:
                 self._process.wait(timeout=_REGISTRY_STOPS_WITHIN)
             except subprocess.TimeoutExpired:
-                self._process.kill()
-                self._process.wait()
+                self._kill()
 
     @property
     def uri(self) -> str:
@@ -124,9 +120,15 @@ class Registry:
 
     @property
     def pid(self) -> int:
-        """The id of its process."""
+        """The id of its keeper: its parent, which it ends with."""
         assert self._process is not None, "a registry runs once entered"
         return self._process.pid
+
+    def _kill(self) -> None:
+        """Kill the registry and its keeper at once, and wait for them."""
+        assert self._process is not None
+        os.killpg(self._process.pid, signal.SIGKILL)
+        self._process.wait()
 
     def _listening_at(self, said: Path) -> str:
         """Where the registry listens, once it has written it to `said`."""
@@ -146,8 +148,7 @@ class Registry:
                 if found:
                     return uri.strip().strip("'\"")
             time.sleep(0.01)
-        self._process.kill()
-        self._process.wait()
+        self._kill()
         raise RuntimeError(
             f"SIL Kit's registry did not say where it listens within "
             f"{_REGISTRY_LISTENS_WITHIN} seconds."
