@@ -9,6 +9,7 @@ with no simulator: a link comes up or goes down when the test says so, and a
 wait is a step of the grid's own clock.
 """
 
+from collections.abc import Collection
 from types import SimpleNamespace
 
 import socpuppet as sp
@@ -21,10 +22,17 @@ class Grid:
 
     Which port of a card's forwarder leads to which neighbour follows no rule
     a manager could guess. `told` is how many columns the manager is told
-    there are, if not the truth.
+    there are, if not the truth, and `unplugged` the links whose cables have
+    never been in.
     """
 
-    def __init__(self, rows: int, columns: int, told: int | None = None):
+    def __init__(
+        self,
+        rows: int,
+        columns: int,
+        told: int | None = None,
+        unplugged: Collection[tuple[int, int]] = (),
+    ):
         self.now = 0
         self._then: list[tuple[int, object]] = []
         count = rows * columns
@@ -36,7 +44,7 @@ class Grid:
             if one // columns == other // columns
             or one % columns == other % columns
         ]
-        self.cards = [FakeCard(0x50 + card) for card in range(count)]
+        self.cards = [FakeCard(self, card) for card in range(count)]
         self._wiring = []
         for card in range(count):
             joined = [
@@ -54,10 +62,14 @@ class Grid:
             )
             for card in range(count)
         ]
-        #: What the test wants done after each write to any table.
+        #: What the test wants done after each write to any table, and
+        #: after a card is given its ID.
         self.when_written = lambda: None
+        self.when_given = lambda card: None
+        #: And as a card's forwarder is asked who is on a port.
+        self.when_asked_who = lambda card: None
         #: The links whose cable is out: nothing brings them up.
-        self._unplugged: set[tuple[int, int]] = set()
+        self._unplugged = set(unplugged)
         for link in self.links:
             self.settle(link)
         self.fabric = sp.GridFabricManager(
@@ -114,6 +126,10 @@ class Grid:
     def reset(self, card: int) -> None:
         """A card is reset, and its firmware has not started again yet."""
         self.reset_unheard(card)
+        self.hear(card)
+
+    def hear(self, card: int) -> None:
+        """A card's neighbours hear what has become of their links to it."""
         for link in self.links_of(card):
             self.settle(link)
 
@@ -126,8 +142,7 @@ class Grid:
     def start(self, card: int) -> None:
         """A reset card's firmware has started, and trains its links."""
         self.cards[card].is_running = True
-        for link in self.links_of(card):
-            self.settle(link)
+        self.hear(card)
 
     def settle(self, link: tuple[int, int]) -> None:
         """The link is up if nothing keeps it down, and both ends know it."""
@@ -179,8 +194,10 @@ class FakeCard:
     wait for ever: here it is an error.
     """
 
-    def __init__(self, serial: int) -> None:
-        self.serial = serial
+    def __init__(self, grid: Grid, card: int) -> None:
+        self._grid = grid
+        self._card = card
+        self.serial = 0x50 + card
         self.accelerator_id: int | None = None
         self.is_running = True
         self.fabric = None
@@ -194,6 +211,7 @@ class FakeCard:
         yield from ()
         assert self.is_running, "The card's firmware is not running."
         self.accelerator_id = accelerator_id
+        self._grid.when_given(self._card)
 
     def reset(self) -> None:
         """The card forgets its ID, and its firmware has to start again."""
@@ -241,7 +259,10 @@ class FakeForwarder:
                 else 0
             )
         if first == scale_up_forwarder.PORT_FAR_END:
-            return self.far_ends[port]
+            self._grid.when_asked_who(self._card)
+            # As after a reset: nobody, until a link has come up.
+            told = self.up[port] or self.changed[port]
+            return self.far_ends[port] if told else 0
         raise AssertionError(f"The fake has no register at {register:#x}.")
 
     def write(self, register: int, value: int):

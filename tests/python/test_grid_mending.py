@@ -36,12 +36,22 @@ from socpuppet.grid_fabric_manager import (
 
 #: Less time than the manager waits for a link in a `mend`.
 A_LITTLE = sp.us(500)
+#: The links of the card in the middle of a 3 by 3 grid.
+LINKS_OF_4 = [(1, 4), (3, 4), (4, 5), (4, 7)]
 
 
 @pytest.fixture
 def three_by_three():
     """A grid of 3 by 3 whose fabric is up."""
     return brought_up(3, 3)
+
+
+@pytest.fixture
+def without_card_4():
+    """A grid of 3 by 3 brought up while card 4's links were not in."""
+    grid = Grid(3, 3, unplugged=LINKS_OF_4)
+    grid.play(grid.fabric.bring_up(grid.ids, degraded=True))
+    return grid
 
 
 class TestWithALinkOfARowOut:
@@ -131,6 +141,18 @@ class TestWithALinkOfARowOut:
 
         assert LinkCameUp(0, grid.port(0, 1), neighbour=1) in said
         assert grid.ways() == plain
+
+    def test_the_detour_is_there_while_the_link_is_waited_for(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.unplug(0, 1)
+        seen = []
+        grid.at(A_LITTLE, lambda: seen.append(grid.way(0, 1)))
+
+        grid.play(grid.fabric.mend(timeout=2 * A_LITTLE))
+
+        assert seen == [[2, 1]]
 
 
 class TestWithALinkOfAColumnOut:
@@ -233,16 +255,6 @@ class TestALinkHeldDownBehindTheManagersBack:
         assert LinkReset(0, 1, trained_again=True) in said
         assert grid.ways() == plain
 
-    def test_has_its_detour_before_it_has_trained_again(self, three_by_three):
-        grid = three_by_three
-        grid.unplug(0, 1)
-        seen = []
-        grid.at(A_LITTLE, lambda: seen.append(grid.way(0, 1)))
-
-        grid.play(grid.fabric.mend(timeout=2 * A_LITTLE))
-
-        assert seen == [[2, 1]]
-
 
 class TestALinkThatWentDownAndCameUpBetweenTwoLooks:
     def test_is_said_and_nothing_goes_another_way(self, three_by_three):
@@ -271,6 +283,22 @@ class TestALinkTheManagerHoldsDownItself:
         assert grid.play(grid.fabric.ready())
         # It is not coming back, so nothing waited for it.
         assert grid.now == 0
+
+    def test_is_not_used_when_both_its_ends_are_reset_at_once(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.play(grid.fabric.hold_down(0, 1))
+        grid.play(grid.fabric.mend())
+        for card in (0, 1):
+            grid.reset(card)
+        for card in (0, 1):
+            grid.start(card)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.way(0, 1) == [2, 1]
+        assert grid.unreached() == set()
 
     def test_once_let_up_is_used_again(self, three_by_three):
         grid = three_by_three
@@ -360,7 +388,7 @@ class TestACardWithAllItsLinksOut:
 
         said = grid.play(grid.fabric.mend_until_whole(timeout=A_LITTLE))
 
-        assert said[-1] == FabricMarked(ready=True)
+        assert FabricMarked(ready=True) in said
         assert grid.ways() == plain
         assert grid.play(grid.fabric.ready())
 
@@ -373,6 +401,21 @@ class TestACardWithAllItsLinksOut:
 
         assert CardCutOff(4) not in said
         assert grid.play(grid.fabric.ready())
+
+    def test_that_the_manager_lets_up_and_that_stays_down_is_missed(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        for link in LINKS_OF_4:
+            grid.play(grid.fabric.hold_down(*link))
+        grid.play(grid.fabric.mend())
+        grid.unplug(1, 4)
+
+        grid.play(grid.fabric.let_up(1, 4))
+        said = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert CardCutOff(4) in said
+        assert not grid.play(grid.fabric.ready())
 
 
 class TestWhileACardThatWasResetIsAway:
@@ -513,22 +556,181 @@ class TestWhenACardThatWasResetIsBack:
         assert grid.way(0, 1) == [2, 1]
 
 
+class TestACardWhoseLinksAreNotAllUpWhenItIsBack:
+    def test_the_rest_are_waited_for_and_not_taken_down_again(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.reset(4)
+        for link in LINKS_OF_4[1:]:
+            grid.unplug(*link)
+            grid.at(A_LITTLE, lambda link=link: grid.plug_in(*link))
+        grid.start(4)
+
+        said = grid.play(grid.fabric.mend())
+
+        assert not [event for event in said if isinstance(event, LinkReset)]
+        assert grid.ways() == plain
+
+
+class TestACardResetAgainAsItIsGivenItsId:
+    def test_the_next_mend_gives_it_both_again(self, three_by_three):
+        grid = three_by_three
+        plain = grid.ways()
+
+        def reset_again(card):
+            grid.when_given = lambda card: None
+            grid.reset(card)
+            grid.start(card)
+
+        grid.when_given = reset_again
+        grid.reset(4)
+        grid.start(4)
+        grid.play(grid.fabric.mend())
+        between = grid.play(grid.fabric.ready())
+        grid.play(grid.fabric.mend())
+
+        assert not between
+        assert grid.cards[4].accelerator_id == grid.ids[4]
+        assert grid.ways() == plain
+
+
+class TestACardResetAsTheManagerAsksWhoItsNeighboursAre:
+    def test_is_waited_for_as_any_that_has_not_started(self):
+        grid = Grid(2, 2)
+
+        def reset_it(card):
+            grid.when_asked_who = lambda card: None
+            grid.reset(card)
+            grid.at(grid.now + A_LITTLE, lambda: grid.start(card))
+
+        grid.when_asked_who = reset_it
+
+        grid.play(grid.fabric.bring_up(grid.ids))
+
+        assert grid.ways() == brought_up(2, 2).ways()
+
+
+class TestWithNoLinkUpAtAll:
+    @pytest.mark.parametrize("away", [(0, 3), (0, 1, 2, 3)])
+    def test_no_card_that_is_away_is_asked_anything(self, away):
+        # Of a 2 by 2 grid, cards 0 and 3 are at both ends of every link.
+        grid = brought_up(2, 2)
+        for card in away:
+            grid.reset(card)
+
+        # A fake card that is asked while it is away says so by an error.
+        said = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert {CardCutOff(card) for card in away} <= set(said)
+
+
 class TestAResetTheNeighboursHaveNotHeardOf:
-    def test_the_card_is_left_out_until_its_links_are_up_at_both_ends(
+    def test_the_card_is_left_out_until_they_have_and_its_links_are_up(
         self, three_by_three
     ):
         grid = three_by_three
         plain = grid.ways()
         grid.reset_unheard(4)
+        given_at = []
+        grid.when_given = lambda card: given_at.append(grid.now)
+        grid.at(sp.ms(1), lambda: grid.hear(4))
+        grid.at(sp.ms(2), lambda: grid.start(4))
 
-        grid.play(grid.fabric.mend(timeout=A_LITTLE))
-        before = grid.cards[4].accelerator_id, grid.way(0, 4)
-        grid.reset(4)
-        grid.start(4)
         grid.play(grid.fabric.mend())
 
-        assert before == (None, None)
+        assert given_at == [sp.ms(2)]
         assert grid.ways() == plain
+
+
+class TestBringingUpAGridWithoutACardWhoseLinksAreNotIn:
+    def test_it_is_left_out_and_said_to_be_and_has_no_id(self):
+        grid = Grid(3, 3, unplugged=LINKS_OF_4)
+
+        left_out = grid.play(grid.fabric.bring_up(grid.ids, degraded=True))
+
+        assert left_out == [4]
+        assert grid.cards[4].accelerator_id is None
+
+    def test_the_others_reach_each_other_and_the_fabric_is_ready(self):
+        grid = Grid(3, 3, unplugged=LINKS_OF_4)
+
+        grid.play(grid.fabric.bring_up(grid.ids, degraded=True))
+
+        assert grid.unreached() == pairs_with(4, 9)
+        assert grid.play(grid.fabric.ready())
+
+    def test_it_is_not_missed_by_a_mend_nor_waited_for(self, without_card_4):
+        grid = without_card_4
+        brought_up_at = grid.now
+
+        assert grid.play(grid.fabric.mend_until_whole()) == []
+        assert grid.now == brought_up_at
+
+    def test_with_every_link_in_no_card_is_left_out(self):
+        grid = Grid(3, 3)
+
+        assert grid.play(grid.fabric.bring_up(grid.ids, degraded=True)) == []
+
+
+class TestWhenACardThatWasLeftOutIsPluggedIn:
+    def test_a_watch_sees_it_and_a_mend_gives_it_its_id_and_its_ways(
+        self, without_card_4
+    ):
+        grid = without_card_4
+        for link in grid.links_of(4):
+            grid.plug_in(*link)
+
+        assert grid.play(grid.fabric.watch())
+        said = grid.play(grid.fabric.mend())
+
+        assert IdGiven(4, grid.ids[4]) in said
+        assert grid.ways() == brought_up(3, 3).ways()
+
+    def test_a_link_at_a_time_one_mend_waits_for_them_all(self, without_card_4):
+        grid = without_card_4
+        first, *rest = grid.links_of(4)
+        grid.plug_in(*first)
+        for link in rest:
+            grid.at(grid.now + A_LITTLE, lambda link=link: grid.plug_in(*link))
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == brought_up(3, 3).ways()
+
+    def test_the_others_are_never_kept_from_each_other_meanwhile(
+        self, without_card_4
+    ):
+        grid = without_card_4
+        for link in grid.links_of(4):
+            grid.plug_in(*link)
+        unreached = set()
+        grid.when_written = lambda: unreached.update(grid.unreached())
+
+        said = grid.play(grid.fabric.mend())
+
+        assert unreached == pairs_with(4, 9)
+        assert FabricMarked(ready=False) not in said
+
+
+class TestBringingUpAGridWithOneLinkNotIn:
+    def test_no_card_is_left_out_and_everything_goes_round_the_link(self):
+        grid = Grid(3, 3, unplugged=[(0, 1)])
+
+        left_out = grid.play(grid.fabric.bring_up(grid.ids, degraded=True))
+
+        assert left_out == []
+        assert grid.unreached() == set()
+
+    def test_once_it_is_in_a_mend_has_everything_go_the_plain_way(self):
+        grid = Grid(3, 3, unplugged=[(0, 1)])
+        grid.play(grid.fabric.bring_up(grid.ids, degraded=True))
+        grid.plug_in(0, 1)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == brought_up(3, 3).ways()
 
 
 class TestAGridInTwoPieces:

@@ -219,7 +219,8 @@ class _Seen(NamedTuple):
 
     #: The cards that were reset since they were given their tables.
     were_reset: list[int]
-    #: The links that both ends say are up.
+    #: The links that both ends say are up, but for one that the manager
+    #: holds down: a reset of its ends lets it go until they are in again.
     up: frozenset[Link]
     #: The links that either end says went up or down since the last look.
     changed: frozenset[Link]
@@ -290,10 +291,16 @@ class GridFabricManager:
         #: The cards that have their ID and a table, and have not been
         #: reset since: only these does anything go by.
         self._in: set[int] = set()
+        #: The cards that have been in the fabric at some time. One that has
+        #: not is late, and is not missed.
+        self._expected: set[int] = set()
         #: Each card's table, as it was last written.
         self._tables: list[Table] = [{} for _ in cards]
         #: The links that were up at the last look.
         self._up: frozenset[Link] = frozenset()
+        #: The links that have been in the fabric at some time. One that has
+        #: not is late, and nothing is wrong with it.
+        self._used: set[Link] = set()
         #: The links the manager holds down itself, on purpose.
         self._held: set[Link] = set()
         #: The cards every other can reach, and those that cannot be
@@ -310,8 +317,12 @@ class GridFabricManager:
         return self._shape.columns
 
     def bring_up(
-        self, ids: Sequence[int], *, timeout: int = ms(100)
-    ) -> Steps[None]:
+        self,
+        ids: Sequence[int],
+        *,
+        timeout: int = ms(100),
+        degraded: bool = False,
+    ) -> Steps[list[int]]:
         """Make the fabric: the cards' IDs are `ids`, in the cards' order.
 
         Waits for every link, finds out which port each neighbour is on,
@@ -320,23 +331,32 @@ class GridFabricManager:
         ⚠️ Raises ValueError unless `ids` has one ID for each card and no
         ID twice, and if a link joins two cards that share neither a row
         nor a column. Raises TimeoutError, naming the cards at its ends, if
-        a link is not up within `timeout` of simulated time.
+        a link is not up within `timeout` of simulated time. Or, with
+        `degraded`, makes the fabric with the links that are up, everything
+        going round those that are not, and `mend` uses each once it comes
+        up. Returns the cards left out, by their place in `cards`: those
+        that no way leads to.
         """
         refuse_unless_one_id_each(ids, self._cards)
         self._ids = tuple(ids)
         self._in.clear()
+        self._expected.clear()
+        self._used.clear()
         self._tables = [{} for _ in self._cards]
         self._up = frozenset()
         for number, card in enumerate(self._cards):
             serial = (yield from card.identify()).serial_number
             self._number_of[serial] = number
         down = yield from self._wait_for(self._shape.links(), timeout)
-        if down:
+        if down and not degraded:
             self._raise_that_they_are_down(down, timeout)
         # The links coming up is what made the fabric: from here on, a
         # change is news.
         yield from self._take_stock()
         self._mark_ready(True)
+        return [
+            card for card in range(self._shape.cards) if card not in self._in
+        ]
 
     def mend(self, *, timeout: int = ms(100)) -> Steps[list[GridEvent]]:
         """Look at every link again, and mend the fabric where one changed.
@@ -360,24 +380,40 @@ class GridFabricManager:
         ready without it, unless it is the manager that holds down every
         link it has.
 
+        A card or a link that `bring_up` went ahead without is used once it
+        has come up, and is neither missed nor waited for until then.
+
         Returns what the manager saw and did, an event each: nothing, if
-        every link is up, and has been since the last look.
+        every link of the fabric is up, and has been since the last look.
         """
         events = yield from self._take_stock()
-        down = [link for link in self._shape.links() if self._is_out(link)]
+        joined = {event.card for event in events if isinstance(event, IdGiven)}
+        down = [
+            link
+            for link in self._shape.links()
+            if self._is_out(link)
+            # A late link is not waited for until a card it joins comes in.
+            and (link in self._used or not joined.isdisjoint(link))
+        ]
         # A reset card's links train by themselves, once its firmware asks.
-        reset = [link for link in down if self._in.issuperset(link)]
+        reset = [
+            link
+            for link in down
+            if self._in.issuperset(link) and joined.isdisjoint(link)
+        ]
         for link in reset:
             yield from self._reset(link)
         if down:
             yield from self._wait_for(down, timeout)
             events.extend((yield from self._take_stock(reset)))
         events.extend(
-            self._stayed_down(link) for link in down if link not in self._up
+            self._stayed_down(link)
+            for link in down
+            if link in self._used and link not in self._up
         )
         events.extend(CardCutOff(card) for card in sorted(self._missing))
-        if not self._ready and not self._missing:
-            events.append(self._mark_ready(True))
+        if self._ready == bool(self._missing):
+            events.append(self._mark_ready(not self._missing))
         return events
 
     def mend_until_whole(
@@ -495,6 +531,7 @@ class GridFabricManager:
             events.extend(self._what_became_of(link, seen, link in reset))
         lost = self._up - seen.up
         self._up = seen.up
+        self._used |= seen.up
         if lost or seen.were_reset:
             events.append(self._mark_ready(False))
         for card in self._newcomers():
@@ -530,7 +567,9 @@ class GridFabricManager:
             return []
         everyone = range(self._shape.cards)
         joined = main_piece(tables(self._shape, self._up), everyone)
-        return sorted(joined - self._in)
+        # A card alone has no link up, and its firmware may not be running:
+        # to give it an ID would be to wait for it.
+        return sorted(joined - self._in) if len(joined) > 1 else []
 
     def _bring_in(self, card: int) -> Steps[IdGiven]:
         """Give `card` its accelerator ID, and its table's entry for itself.
@@ -540,12 +579,15 @@ class GridFabricManager:
         A link of its that the manager holds down is held at its end again:
         a reset has let it go.
         """
-        yield from self._cards[card].assign_id(self._ids[card])
+        # 💡 In this order: were the card reset between the two, or after,
+        # its table would be empty, which is how the next look knows.
         yield from self._write_route(card, card, _OWN_PORT)
+        yield from self._cards[card].assign_id(self._ids[card])
         for neighbour, port in self._ports[card].items():
             if link_between(card, neighbour) in self._held:
                 yield from hold_link_down(self._forwarders[card], port)
         self._in.add(card)
+        self._expected.add(card)
         return IdGiven(card, self._ids[card])
 
     def _write_the_tables(self) -> Steps[list[GridEvent]]:
@@ -585,8 +627,8 @@ class GridFabricManager:
         self._reached = reached
         self._missing = frozenset(
             card
-            for card in range(self._shape.cards)
-            if card not in reached and not self._is_held_out(card)
+            for card in self._expected - reached
+            if not self._is_held_out(card)
         )
         return events
 
@@ -709,7 +751,11 @@ class GridFabricManager:
                         + self._ports[card][neighbour] * WORD.size,
                         scale_up_forwarder.PORT_STATUS_CHANGED,
                     )
-        return _Seen(were_reset, _at_both_ends(up_at), frozenset(changed))
+        return _Seen(
+            were_reset,
+            _at_both_ends(up_at) - self._held,
+            frozenset(changed),
+        )
 
     def _was_reset(self, card: int) -> Steps[bool]:
         """Whether `card`, which had its table, has lost it: it was reset.
@@ -756,19 +802,26 @@ class GridFabricManager:
             if port not in on_port:
                 if not status:
                     continue
-                on_port[port] = yield from self._who_is_on(card, port)
+                serial = yield from self._of_port(
+                    card, scale_up_forwarder.PORT_FAR_END, port
+                )
+                # Had the card been reset since, it would have said nobody.
+                if not (
+                    yield from self._of_port(
+                        card, scale_up_forwarder.PORT_STATUS, port
+                    )
+                ):
+                    continue
+                on_port[port] = self._neighbour_with(serial, card)
                 self._ports[card][on_port[port]] = port
             statuses[on_port[port]] = status
         return statuses
 
-    def _who_is_on(self, card: int, port: int) -> Steps[int]:
-        """Which neighbour is at the far end of `port` of `card`'s forwarder.
+    def _neighbour_with(self, serial: int, card: int) -> int:
+        """The neighbour of `card` with that serial number.
 
-        Raises ValueError if it is a card that should not be.
+        Raises ValueError if it is a card that should not be linked to it.
         """
-        serial = yield from self._of_port(
-            card, scale_up_forwarder.PORT_FAR_END, port
-        )
         far = self._number_of.get(serial)
         if far is not None and far in self._shape.neighbours(card):
             return far
