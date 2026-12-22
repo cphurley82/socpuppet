@@ -17,27 +17,47 @@ one link away. Any other is two: what card 0 sends to card 5 goes along
 the row to card 2, whose forwarder sends it down the column. With one
 order for every access, no ring of cards can each wait for the next, which
 is how a real fabric avoids deadlock.
+
+When a link is down, everything that went by it goes another way: the
+detours, and the one rule that makes them and the plain ways alike, are
+`socpuppet.grid_routing`'s. `GridFabricManager.mend` sees what has changed,
+writes the tables that need it and tries the link again.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import dataclasses
+from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import WORD
 from socpuppet.fabric_manager import (
+    CardTakenOut,
+    FabricMarked,
     FabricRegisters,
+    LinkCameUp,
+    LinkStayedDown,
+    LinkWentDown,
     MappedFabricRegisters,
+    look_until,
+    mend_until_none_is_missing,
     refuse_unless_one_id_each,
 )
-from socpuppet.ops import Steps, read32, wait
+from socpuppet.grid_routing import (
+    GridShape,
+    Link,
+    Table,
+    link_between,
+    main_piece,
+    tables,
+)
+from socpuppet.ops import Steps, read32
 from socpuppet.regs import accelerator_rings, scale_up_forwarder
-from socpuppet.time import ms, us
+from socpuppet.time import ms
 
-#: How long the manager waits between looks at the links.
-_A_MOMENT = us(100)
-#: How many links an error names, of those that are down.
+#: How many links an error names, of those that are down, and how many ways
+#: an event does, of those that changed.
 _MOST_NAMED = 8
 #: A forwarder's port 0 is its own card's.
 _OWN_PORT = 0
@@ -63,6 +83,126 @@ class NeighbourTraffic(NamedTuple):
     forwarded_bytes: int
 
 
+# ---- What the manager saw and did that a blade's does not say.
+
+
+@dataclasses.dataclass(frozen=True)
+class TableChanged:
+    """The manager wrote new entries in the table of card `card`'s forwarder.
+
+    `ways` has a pair for each: which card the entry is for, and which
+    neighbour what is for it goes to next, or None if no way leads there.
+    """
+
+    card: int
+    ways: tuple[tuple[int, int | None], ...]
+
+    def __str__(self) -> str:
+        said = [_way(to, neighbour) for to, neighbour in self.ways]
+        return f"did write card {self.card}'s table: " + _the_first_of(said)
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkReset:
+    """The link between two cards was taken down and let up, at both ends.
+
+    `trained_again` if it did, in the time given.
+    """
+
+    card: int
+    neighbour: int
+    trained_again: bool
+
+    def __str__(self) -> str:
+        how = "trained again" if self.trained_again else "did not train again"
+        return (
+            f"did reset the link between cards {self.card} and "
+            f"{self.neighbour}, and it {how}"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkKeptDown:
+    """The manager itself holds the link between two cards, and left it so."""
+
+    card: int
+    neighbour: int
+
+    def __str__(self) -> str:
+        return (
+            f"did keep the link between cards {self.card} and "
+            f"{self.neighbour} down, as the fabric manager holds it"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class CardCutOff:
+    """No way leads to card `card`: it is missing from the fabric."""
+
+    card: int
+
+    def __str__(self) -> str:
+        return f"saw card {self.card} cut off: no way leads to it"
+
+
+#: What a grid's `mend` says it saw and did.
+type GridEvent = (
+    LinkWentDown
+    | LinkCameUp
+    | LinkStayedDown
+    | FabricMarked
+    | CardTakenOut
+    | TableChanged
+    | LinkReset
+    | LinkKeptDown
+    | CardCutOff
+)
+
+
+def _way(to: int, neighbour: int | None) -> str:
+    """An entry of a table, in words."""
+    if neighbour is None:
+        return f"no way to card {to}"
+    if neighbour == to:
+        return f"to card {to} straight"
+    return f"to card {to} through card {neighbour}"
+
+
+def _the_first_of(said: Sequence[str]) -> str:
+    """`said`, with commas between, or as many as a person would read."""
+    more = len(said) - _MOST_NAMED
+    return ", ".join(said[:_MOST_NAMED]) + (
+        f", and {more} more" if more > 0 else ""
+    )
+
+
+def hold_link_down(forwarder: FabricRegisters, port: int) -> Steps[None]:
+    """Have a card's forwarder hold down the link on `port`."""
+    yield from forwarder.write(
+        scale_up_forwarder.PORT_CONTROL + port * WORD.size,
+        scale_up_forwarder.PORT_CONTROL_DOWN,
+    )
+
+
+def let_link_up(forwarder: FabricRegisters, port: int) -> Steps[None]:
+    """Have a card's forwarder let up the link on `port`.
+
+    Its two ends train it again, unless the other holds it down too.
+    """
+    yield from forwarder.write(
+        scale_up_forwarder.PORT_CONTROL + port * WORD.size, 0
+    )
+
+
+class _Seen(NamedTuple):
+    """What a look at every forwarder saw."""
+
+    #: The links that both ends say are up.
+    up: frozenset[Link]
+    #: The links that either end says went up or down since the last look.
+    changed: frozenset[Link]
+
+
 def forwarder_of(registers: int) -> Steps[MappedFabricRegisters]:
     """Find the forwarder of the card whose registers are at `registers`.
 
@@ -80,7 +220,7 @@ def forwarder_of(registers: int) -> Steps[MappedFabricRegisters]:
 
 
 class GridFabricManager:
-    """🧵 Makes the scale-up fabric of `cards`, joined in rows and columns.
+    """🧵 Makes the scale-up fabric of a grid of `cards`, and mends it.
 
     `cards` come row by row, `columns` to a row, and `forwarders` has each
     one's forwarder's registers, in the same order. The manager is told
@@ -95,7 +235,12 @@ class GridFabricManager:
 
     It is to a grid what `socpuppet.fabric_manager.FabricManager` is to a
     blade: until `bring_up` has made the fabric, each `Card` refuses a
-    program that uses the link (`FabricNotReady`).
+    program that uses the link (`FabricNotReady`), and `mend` looks again,
+    has everything go round a link that is down, and tries that link again.
+
+    💡 The manager remembers which links it holds down itself
+    (`hold_down`), and `mend` leaves those down until `let_up`. A link held
+    down by anything else is a fault to mend.
     """
 
     def __init__(
@@ -113,14 +258,23 @@ class GridFabricManager:
             )
         self._forwarders = tuple(forwarders)
         self._cards = tuple(cards)
-        self._columns = columns
-        #: Each card's neighbours, by their places in `cards`.
-        self._neighbours = [
-            self._sharing_a_row_or_column(card) for card in range(len(cards))
-        ]
+        self._shape = GridShape(len(cards), columns)
+        self._ids: tuple[int, ...] = ()
+        #: Each card's place in `cards`, by its serial number.
+        self._number_of: dict[int, int] = {}
         #: Which port of each card's forwarder each neighbour is on, by the
-        #: neighbour's place in `cards`: found by `bring_up`.
-        self._ports: list[dict[int, int]] = []
+        #: neighbour's place in `cards`: found once the link has come up.
+        self._ports: list[dict[int, int]] = [{} for _ in cards]
+        #: Each card's table, as it was last written.
+        self._tables: list[Table] = [{} for _ in cards]
+        #: The links that were up at the last look.
+        self._up: frozenset[Link] = frozenset()
+        #: The links the manager holds down itself, on purpose.
+        self._held: set[Link] = set()
+        #: The cards every other can reach, and those that cannot be
+        #: reached and are missed: the fabric is not ready without them.
+        self._reached: frozenset[int] = frozenset()
+        self._missing: frozenset[int] = frozenset()
         self._ready = False
         for card in self._cards:
             card.fabric = self
@@ -128,7 +282,7 @@ class GridFabricManager:
     @property
     def columns(self) -> int:
         """How many cards are in a row: what a `Communicator` is to know."""
-        return self._columns
+        return self._shape.columns
 
     def bring_up(
         self, ids: Sequence[int], *, timeout: int = ms(100)
@@ -144,21 +298,114 @@ class GridFabricManager:
         a link is not up within `timeout` of simulated time.
         """
         refuse_unless_one_id_each(ids, self._cards)
-        number_of = {}
+        self._ids = tuple(ids)
+        self._tables = [{} for _ in self._cards]
+        self._up = frozenset()
         for number, card in enumerate(self._cards):
-            number_of[(yield from card.identify()).serial_number] = number
-        self._ports = yield from self._wait_for_links(number_of, timeout)
-        for number, card in enumerate(self._cards):
-            yield from card.assign_id(ids[number])
-            yield from self._write_table(number, ids)
+            serial = (yield from card.identify()).serial_number
+            self._number_of[serial] = number
+        down = yield from self._wait_for(self._shape.links(), timeout)
+        if down:
+            self._raise_that_they_are_down(down, timeout)
+        for card, id_ in zip(self._cards, ids, strict=True):
+            yield from card.assign_id(id_)
+        # The links coming up is what made the fabric: from here on, a
+        # change is news.
+        yield from self._take_stock()
         self._ready = True
 
-    def ready(self) -> Steps[bool]:
-        """Whether `bring_up` has made the fabric.
+    def mend(self, *, timeout: int = ms(100)) -> Steps[list[GridEvent]]:
+        """Look at every link again, and mend the fabric where one changed.
 
-        💡 A blade's switch has a register that says so, which any program
-        on the host can read. A grid has no one place for such a mark, so
-        the manager remembers it, for the cards of its own program.
+        What went by a link that is down goes another way at once
+        (`socpuppet.grid_routing` has the rule), and only the tables that
+        need it are written. Then the link is reset at both ends, which
+        trains it again, unless the manager holds it down itself; and if it
+        is back within `timeout` of simulated time, everything goes the
+        plain way again. One that is not is `LinkStayedDown`: the detour
+        stays, and the next `mend` tries it again.
+
+        The fabric is not ready while its tables are written, and is ready
+        again, by a detour or not, once every card can reach every other. A
+        card that no way leads to is `CardCutOff`, and the fabric stays not
+        ready without it, unless it is the manager that holds down every
+        link it has.
+
+        Returns what the manager saw and did, an event each: nothing, if
+        every link is up, and has been since the last look.
+        """
+        events = yield from self._take_stock()
+        down = [link for link in self._shape.links() if self._is_out(link)]
+        for link in down:
+            yield from self._reset(link)
+        if down:
+            yield from self._wait_for(down, timeout)
+            events.extend((yield from self._take_stock(reset=down)))
+        events.extend(
+            self._stayed_down(link) for link in down if link not in self._up
+        )
+        events.extend(CardCutOff(card) for card in sorted(self._missing))
+        if not self._ready and not self._missing:
+            self._ready = True
+            events.append(FabricMarked(ready=True))
+        return events
+
+    def mend_until_whole(
+        self, *, looks: int = 10, timeout: int = ms(100)
+    ) -> Steps[list[GridEvent]]:
+        """Mend, and watch and mend again, until no card is missing.
+
+        💡 A link that stays down with a detour round it leaves no card
+        missing, and is not waited for: `watch` says when it is back.
+        Returns what every `mend` saw and did. ⚠️ Raises TimeoutError,
+        naming the cards still missing and what was seen and done, after
+        `looks` of them.
+        """
+        return (
+            yield from mend_until_none_is_missing(
+                lambda: self.mend(timeout=timeout),
+                lambda: self.watch(timeout=timeout),
+                lambda: self._missing,
+                looks=looks,
+            )
+        )
+
+    def watch(self, *, timeout: int = ms(100)) -> Steps[bool]:
+        """Wait for a link to change: whether one did within `timeout`.
+
+        A link has changed if a forwarder at either end says it has since
+        the last `mend` looked, which is what to call next.
+        """
+        return (yield from look_until(self._any_has_changed, timeout=timeout))
+
+    def hold_down(self, card: int, neighbour: int) -> Steps[None]:
+        """Hold the link between two cards down, on purpose, at both ends.
+
+        `mend` has everything go round it, and leaves it down until
+        `let_up`. ⚠️ Raises ValueError if the two have no link that has
+        ever come up.
+        """
+        link = link_between(card, neighbour)
+        self._refuse_a_link_there_is_not(link)
+        self._held.add(link)
+        for end in self._ends(link):
+            yield from hold_link_down(*end)
+
+    def let_up(self, card: int, neighbour: int) -> Steps[None]:
+        """Let the link between two cards up again: it trains again."""
+        link = link_between(card, neighbour)
+        self._refuse_a_link_there_is_not(link)
+        self._held.discard(link)
+        for end in self._ends(link):
+            yield from let_link_up(*end)
+
+    def ready(self) -> Steps[bool]:
+        """Whether every card can reach every other, as far as it is known.
+
+        As `bring_up` or the last `mend` left it. 💡 A blade's switch has a
+        register that says so, which any program on the host can read. A
+        grid has no one place for such a mark, so the manager remembers it,
+        for the cards of its own program.
         """
         yield from ()
         return self._ready
@@ -187,127 +434,290 @@ class GridFabricManager:
                 sent.append(NeighbourTraffic(card, neighbour, *counts))
         return sent
 
-    def _sharing_a_row_or_column(self, card: int) -> frozenset[int]:
-        """The cards that share `card`'s row or its column."""
-        return frozenset(
-            other
-            for other in range(len(self._cards))
-            if other != card
-            and (
-                self._row(other) == self._row(card)
-                or self._column(other) == self._column(card)
+    # ---- Seeing what is up, and writing the tables to match.
+
+    def _take_stock(
+        self, reset: Collection[Link] = ()
+    ) -> Steps[list[GridEvent]]:
+        """Look at every link, and write every table that no longer fits.
+
+        `reset` are the links the manager has just reset, whose change is
+        its own doing. Returns what it saw and did.
+        """
+        seen = yield from self._look()
+        events: list[GridEvent] = []
+        for link in self._shape.links():
+            events.extend(self._what_became_of(link, seen, link in reset))
+        lost = self._up - seen.up
+        self._up = seen.up
+        if lost:
+            self._ready = False
+            events.append(FabricMarked(ready=False))
+        events.extend((yield from self._write_the_tables()))
+        return events
+
+    def _what_became_of(
+        self, link: Link, seen: _Seen, was_reset: bool
+    ) -> list[GridEvent]:
+        """What there is to say of `link`, if anything, by a look at it."""
+        card, neighbour = link
+        is_up, was_up = link in seen.up, link in self._up
+        if was_reset:
+            return [LinkReset(card, neighbour, trained_again=is_up)]
+        if was_up and (not is_up or link in seen.changed):
+            went = LinkWentDown(
+                card,
+                self._ports[card][neighbour],
+                came_up_again=is_up,
+                neighbour=neighbour,
             )
+            kept = link in self._held and not is_up
+            return [went, LinkKeptDown(card, neighbour)] if kept else [went]
+        if is_up and not was_up:
+            port = self._ports[card][neighbour]
+            return [LinkCameUp(card, port, neighbour=neighbour)]
+        return []
+
+    def _write_the_tables(self) -> Steps[list[GridEvent]]:
+        """Have every table be the rule's for the links that are up.
+
+        Only the entries that are not already are written.
+        """
+        events: list[GridEvent] = []
+        made = tables(self._shape, self._up)
+        for card, table in enumerate(made):
+            events.extend((yield from self._write_table(card, table)))
+        reached = main_piece(made)
+        events.extend(
+            CardTakenOut(card) for card in sorted(self._reached - reached)
+        )
+        self._reached = reached
+        self._missing = frozenset(
+            card
+            for card in range(self._shape.cards)
+            if card not in reached and not self._is_held_out(card)
+        )
+        return events
+
+    def _write_table(self, card: int, table: Table) -> Steps[list[GridEvent]]:
+        """Have `card`'s table be `table`, and its own ID its own port's."""
+        written = self._tables[card]
+        if not written:
+            yield from self._write_route(card, card, _OWN_PORT)
+        changed = tuple(
+            (to, table.get(to))
+            for to in range(self._shape.cards)
+            if to != card and table.get(to) != written.get(to)
+        )
+        for to, neighbour in changed:
+            yield from self._write_route(
+                card,
+                to,
+                None if neighbour is None else self._ports[card][neighbour],
+            )
+        self._tables[card] = table
+        return [TableChanged(card, changed)] if changed else []
+
+    def _write_route(self, card: int, to: int, port: int | None) -> Steps[None]:
+        """Have what is for card `to` leave `card`'s forwarder by `port`.
+
+        With None, the forwarder refuses it.
+        """
+        forwarder = self._forwarders[card]
+        yield from forwarder.write(scale_up_forwarder.ROUTE_ID, self._ids[to])
+        yield from forwarder.write(
+            scale_up_forwarder.ROUTE,
+            0 if port is None else port | scale_up_forwarder.ROUTE_VALID,
         )
 
-    def _row(self, card: int) -> int:
-        return card // self._columns
+    # ---- What is down.
 
-    def _column(self, card: int) -> int:
-        return card % self._columns
+    def _is_out(self, link: Link) -> bool:
+        """Whether `link` is down, and not by the manager's own hold."""
+        return link not in self._up and link not in self._held
 
-    def _next_on_the_way(self, card: int, to: int) -> int:
-        """Which neighbour of `card` what is for `to` goes to next.
+    def _is_held_out(self, card: int) -> bool:
+        """Whether the manager itself holds down every link `card` has."""
+        return all(
+            link_between(card, neighbour) in self._held
+            for neighbour in self._shape.neighbours(card)
+        )
 
-        Along the row first: to the card of this row in `to`'s column,
-        unless this is that card, and then down the column to `to`.
+    def _stayed_down(self, link: Link) -> LinkStayedDown:
+        card, neighbour = link
+        return LinkStayedDown(
+            card, self._ports[card][neighbour], neighbour=neighbour
+        )
+
+    def _reset(self, link: Link) -> Steps[None]:
+        """Take a link down at both ends, and let it up again at both.
+
+        Whichever of them held it down, and whoever had it do so, neither
+        does now.
         """
-        if self._column(card) == self._column(to):
-            return to
-        return self._row(card) * self._columns + self._column(to)
+        for end in self._ends(link):
+            yield from hold_link_down(*end)
+        for end in self._ends(link):
+            yield from let_link_up(*end)
 
-    def _write_table(self, card: int, ids: Sequence[int]) -> Steps[None]:
-        """Write `card`'s table: the port each card's ID leaves by."""
-        forwarder = self._forwarders[card]
-        for to, id_ in enumerate(ids):
-            port = (
-                _OWN_PORT
-                if to == card
-                else self._ports[card][self._next_on_the_way(card, to)]
+    def _ends(self, link: Link) -> list[tuple[FabricRegisters, int]]:
+        """The forwarder at each end of `link`, and the port it is on."""
+        return [
+            (self._forwarders[near], self._ports[near][far])
+            for near, far in (link, link[::-1])
+        ]
+
+    def _refuse_a_link_there_is_not(self, link: Link) -> None:
+        card, neighbour = link
+        if (
+            neighbour not in self._ports[card]
+            or card not in self._ports[neighbour]
+        ):
+            raise ValueError(
+                f"The fabric manager knows of no link between cards {card} "
+                f"and {neighbour}. Name two cards of one row or of one "
+                "column, once the fabric has been brought up."
             )
-            yield from forwarder.write(scale_up_forwarder.ROUTE_ID, id_)
-            yield from forwarder.write(
-                scale_up_forwarder.ROUTE, port | scale_up_forwarder.ROUTE_VALID
-            )
 
-    def _wait_for_links(
-        self, number_of: dict[int, int], timeout: int
-    ) -> Steps[list[dict[int, int]]]:
-        """Each card's neighbours' ports, once every link of the grid is up.
+    def _raise_that_they_are_down(
+        self, down: Sequence[Link], timeout: int
+    ) -> None:
+        named = _the_first_of(
+            [f"card {card} to card {neighbour}" for card, neighbour in down]
+        )
+        raise TimeoutError(
+            f"These links of the grid did not come up within "
+            f"{timeout // ms(1)} ms: {named}. Is each card joined to every "
+            "card of its row and of its column, and its firmware running?"
+        )
 
-        `number_of` has each card's place in `cards` by its serial number.
+    # ---- Reading the forwarders.
+
+    def _wait_for(
+        self, links: Iterable[Link], timeout: int
+    ) -> Steps[list[Link]]:
+        """Wait for `links` to be up, for no longer than `timeout`.
+
+        Returns those that are still down.
         """
-        waited = 0
-        while True:
-            ports = []
-            for card in range(len(self._cards)):
-                ports.append((yield from self._look(card, number_of)))
-            # A link is one, whichever of its ends says it is down.
-            down = sorted(
-                {
-                    (min(card, neighbour), max(card, neighbour))
-                    for card in range(len(self._cards))
-                    for neighbour in self._neighbours[card]
-                    if neighbour not in ports[card]
-                }
-            )
-            if not down:
-                return ports
-            if waited >= timeout:
-                named = ", ".join(
-                    f"card {card} to card {neighbour}"
-                    for card, neighbour in down[:_MOST_NAMED]
-                )
-                if len(down) > _MOST_NAMED:
-                    named += f" and {len(down) - _MOST_NAMED} more"
-                raise TimeoutError(
-                    f"These links of the grid did not come up within "
-                    f"{timeout // ms(1)} ms: {named}. Is each card joined "
-                    "to every card of its row and of its column, and its "
-                    "firmware running?"
-                )
-            yield wait(_A_MOMENT)
-            waited += _A_MOMENT
+        down = list(links)
 
-    def _look(
-        self, card: int, number_of: dict[int, int]
-    ) -> Steps[dict[int, int]]:
-        """Which port each neighbour of `card` whose link is up is on."""
-        ports = {}
+        def they_are_up() -> Steps[bool]:
+            # A link that is up is not looked at again: a grid has many.
+            nonlocal down
+            up = yield from self._up_among(
+                {card for link in down for card in link}
+            )
+            down = [link for link in down if link not in up]
+            return not down
+
+        yield from look_until(they_are_up, timeout=timeout)
+        return down
+
+    def _look(self) -> Steps[_Seen]:
+        """How every link is, and which have changed since the last look.
+
+        It clears what says that they have.
+        """
+        up_at, changed = set(), set()
+        for card in range(self._shape.cards):
+            statuses = yield from self._statuses(card)
+            for neighbour, status in statuses.items():
+                if status & scale_up_forwarder.PORT_STATUS_UP:
+                    up_at.add((card, neighbour))
+                if status & scale_up_forwarder.PORT_STATUS_CHANGED:
+                    changed.add(link_between(card, neighbour))
+                    yield from self._forwarders[card].write(
+                        scale_up_forwarder.PORT_STATUS
+                        + self._ports[card][neighbour] * WORD.size,
+                        scale_up_forwarder.PORT_STATUS_CHANGED,
+                    )
+        return _Seen(_at_both_ends(up_at), frozenset(changed))
+
+    def _up_among(self, cards: Collection[int]) -> Steps[frozenset[Link]]:
+        """The links between any two of `cards` that are up, at both ends."""
+        up_at = set()
+        for card in cards:
+            statuses = yield from self._statuses(card)
+            for neighbour, status in statuses.items():
+                if status & scale_up_forwarder.PORT_STATUS_UP:
+                    up_at.add((card, neighbour))
+        return _at_both_ends(up_at)
+
+    def _any_has_changed(self) -> Steps[bool]:
+        """Whether a forwarder says any of its links has changed."""
+        for card in range(self._shape.cards):
+            for status in (yield from self._statuses(card)).values():
+                if status & scale_up_forwarder.PORT_STATUS_CHANGED:
+                    return True
+        return False
+
+    def _statuses(self, card: int) -> Steps[dict[int, int]]:
+        """How each of `card`'s links is, by neighbour, as its forwarder says.
+
+        Only those that have come up at some time: until one has, nothing
+        says which neighbour is on its port.
+        """
+        on_port = {port: far for far, port in self._ports[card].items()}
+        statuses = {}
         count = yield from self._forwarders[card].read(scale_up_forwarder.PORTS)
         for port in range(_OWN_PORT + 1, count):
             status = yield from self._of_port(
                 card, scale_up_forwarder.PORT_STATUS, port
             )
-            if not status & scale_up_forwarder.PORT_STATUS_UP:
-                continue
-            serial = yield from self._of_port(
-                card, scale_up_forwarder.PORT_FAR_END, port
-            )
-            far = number_of.get(serial)
-            if far is None or far not in self._neighbours[card]:
-                who = (
-                    f"a card with serial number {serial}, which is not one "
-                    "the manager was given"
-                    if far is None
-                    else f"card {far}, at {self._place(far)}"
-                )
-                raise ValueError(
-                    f"The links are not a grid's with {self._columns} cards "
-                    f"to a row: card {card}, at {self._place(card)}, is "
-                    f"linked to {who}. A card of a grid is linked to the "
-                    "cards of its row and of its column alone. Give the "
-                    "manager the cards row by row, and check how many are "
-                    "in a row."
-                )
-            ports[far] = port
-        return ports
+            if port not in on_port:
+                if not status:
+                    continue
+                on_port[port] = yield from self._who_is_on(card, port)
+                self._ports[card][on_port[port]] = port
+            statuses[on_port[port]] = status
+        return statuses
+
+    def _who_is_on(self, card: int, port: int) -> Steps[int]:
+        """Which neighbour is at the far end of `port` of `card`'s forwarder.
+
+        Raises ValueError if it is a card that should not be.
+        """
+        serial = yield from self._of_port(
+            card, scale_up_forwarder.PORT_FAR_END, port
+        )
+        far = self._number_of.get(serial)
+        if far is not None and far in self._shape.neighbours(card):
+            return far
+        who = (
+            f"a card with serial number {serial}, which is not one the "
+            "manager was given"
+            if far is None
+            else f"card {far}, at {self._place(far)}"
+        )
+        raise ValueError(
+            f"The links are not a grid's with {self._shape.columns} cards to "
+            f"a row: card {card}, at {self._place(card)}, is linked to "
+            f"{who}. A card of a grid is linked to the cards of its row and "
+            "of its column alone. Give the manager the cards row by row, and "
+            "check how many are in a row."
+        )
 
     def _place(self, card: int) -> str:
         """Where `card` is on the grid, in words."""
-        return f"row {self._row(card)}, column {self._column(card)}"
+        return f"row {self._shape.row(card)}, column {self._shape.column(card)}"
 
     def _of_port(self, card: int, registers: int, port: int) -> Steps[int]:
         """`port`'s of the per-port `registers` of `card`'s forwarder."""
         return (
             yield from self._forwarders[card].read(registers + port * WORD.size)
         )
+
+
+def _at_both_ends(up_at: Collection[tuple[int, int]]) -> frozenset[Link]:
+    """The links that are up at both ends.
+
+    `up_at` has a card and a neighbour for each end that says it is. 💡 The
+    two may disagree for a moment, as when one card was reset and the other
+    has not heard.
+    """
+    return frozenset(
+        (one, other)
+        for one, other in up_at
+        if one < other and (other, one) in up_at
+    )

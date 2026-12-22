@@ -43,7 +43,15 @@ class LinkTraffic(NamedTuple):
 # ---- What the manager saw and did, as `mend` says it: an event each.
 #
 # 💡 Each is a small frozen record, so a program that keeps the fabric, a
-# daemon say, can act on it, and its `str()` is a line for a person.
+# daemon say, can act on it, and its `str()` is a line for a person. A
+# grid's manager says the same of its links, and which neighbour a link of
+# a card's is to (`socpuppet.grid_fabric_manager` has what it says beside).
+
+
+def _link_of(card: int, neighbour: int | None) -> str:
+    """Card `card`'s link, in words: to the switch, or to `neighbour`."""
+    to = "" if neighbour is None else f" to card {neighbour}"
+    return f"card {card}'s link{to}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,17 +59,18 @@ class LinkWentDown:
     """Card `card`'s link, on port `port`, went down since the last look.
 
     `came_up_again` if it is up again already, as a reset card's link is.
+    On a grid the link is to card `neighbour`, and the port `card`'s own.
     """
 
     card: int
     port: int
     came_up_again: bool
+    neighbour: int | None = None
 
     def __str__(self) -> str:
         again = " and come up again" if self.came_up_again else ""
-        return (
-            f"saw card {self.card}'s link go down{again}, on port {self.port}"
-        )
+        link = _link_of(self.card, self.neighbour)
+        return f"saw {link} go down{again}, on port {self.port}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -70,9 +79,11 @@ class LinkCameUp:
 
     card: int
     port: int
+    neighbour: int | None = None
 
     def __str__(self) -> str:
-        return f"saw card {self.card}'s link come up, on port {self.port}"
+        link = _link_of(self.card, self.neighbour)
+        return f"saw {link} come up, on port {self.port}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -81,9 +92,11 @@ class LinkStayedDown:
 
     card: int
     port: int
+    neighbour: int | None = None
 
     def __str__(self) -> str:
-        return f"saw card {self.card}'s link stay down, on port {self.port}"
+        link = _link_of(self.card, self.neighbour)
+        return f"saw {link} stay down, on port {self.port}"
 
 
 @dataclasses.dataclass(frozen=True)
