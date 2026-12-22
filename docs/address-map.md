@@ -112,6 +112,19 @@ With `root_ports=True`, each drive is beneath a [root port](models/pcie-root-por
 
 <!-- address-map:host-root-ports end -->
 
+With `pcie_switch=True` as well, the drives are beneath a [PCIe switch](models/pcie-switch.md) on one root port. Each still takes a bus and a MiB of the memory window, and there may be more of them, so both windows are 16 MiB: sixteen buses, of which bus 0, the switch's link and the bus inside the switch take three, which leaves thirteen for drives and cards. There is no room for that beside the boot flash in the 32 MiB the compute die otherwise sees of the IO die, so with a switch it sees 64 MiB, and the two windows are in the second half:
+
+<!-- address-map:host-pcie-switch start -->
+
+| Address | Size | What answers | Its model | Through |
+| --- | --- | --- | --- | --- |
+| `0x1200_0000` | 16 MiB | `io.rc.mmio` | [PCIe root complex](models/pcie-root-complex.md) | `compute.bus` from `0x1000_0000` |
+| `0x1300_0000` | 16 MiB | `io.rc.ecam` | [PCIe root complex](models/pcie-root-complex.md) | `compute.bus` from `0x1000_0000` |
+
+<!-- address-map:host-pcie-switch end -->
+
+Who shares the windows out is whoever runs on the host, a script or Linux: it numbers the buses as it finds them, and gives each bridge its part of the memory window.
+
 The interrupt lines of the board with no drive:
 
 <!-- interrupts:host start -->

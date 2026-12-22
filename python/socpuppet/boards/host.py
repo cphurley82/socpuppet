@@ -109,6 +109,7 @@ from socpuppet.boards.drive import (
     VECTORS,
     BehavioralDrive,
     add_behavioral_drive,
+    connect_the_link,
 )
 from socpuppet.boards.manager import Manager
 from socpuppet.boards.scale_up import ScaleUpFabric, add_scale_up_switch
@@ -126,6 +127,7 @@ from socpuppet.components import (
     Ns16550,
     PassThroughLink,
     PcieRootComplex,
+    PcieSwitch,
     QboxCpu,
     Router,
     Rtc,
@@ -212,6 +214,19 @@ ROOT_PORTS_ECAM_SIZE = 0x80_0000
 #: drive, a card or the scale-up switch's management function beneath each.
 ROOT_PORT_WINDOW_SIZE = 0x10_0000
 ROOT_PORTS_MOST_LINKS = ROOT_PORTS_WINDOW_SIZE // ROOT_PORT_WINDOW_SIZE
+#: With a PCIe switch there may be more beneath one root port than those
+#: windows have room for, and no more room in the 32 MiB the compute die sees
+#: of the IO die. So it sees 64 MiB, and in the second half of them are a
+#: memory window of 16 MiB, a MiB for each downstream port, and after it a
+#: configuration window of 16 buses. Three of those are bus 0, the one the
+#: switch is on and the one inside it, and each of the rest is beneath a
+#: downstream port.
+PCIE_SWITCH_IO_SIZE = 0x0400_0000
+PCIE_SWITCH_WINDOW_OFFSET = IO_SIZE
+PCIE_SWITCH_WINDOW_SIZE = 0x100_0000
+PCIE_SWITCH_ECAM_OFFSET = PCIE_SWITCH_WINDOW_OFFSET + PCIE_SWITCH_WINDOW_SIZE
+PCIE_SWITCH_ECAM_SIZE = 0x100_0000
+PCIE_SWITCH_MOST_LINKS = PCIE_SWITCH_ECAM_SIZE // ECAM_SIZE - 3
 #: With an IOMMU: where its registers are, counted from the start of the IO
 #: die's window, the page after the boot flash's controller; and which
 #: source of the IO die's APLIC its line is, the number after the virtio
@@ -395,6 +410,9 @@ class Host[Drive: PcieDrive](NamedTuple):
     #: 🎭 The switch the cards' scale-up ports meet at, and its management
     #: function, if the host was described with one (`scale_up`).
     fabric: ScaleUpFabric | None = None
+    #: The PCIe switch the SSDs and the cards are beneath, if the host was
+    #: described with one (`pcie_switch=True`).
+    pcie_switch: Placed | None = None
     #: The IO die's manager, if the host was described with one.
     manager: Manager | None = None
     #: The boot ROM the CPU starts in, if the host was described with one.
@@ -418,6 +436,7 @@ def host(
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    pcie_switch: bool = False,
     cards: int = 0,
     card: AddCard | None = None,
     scale_up: bool = False,
@@ -442,6 +461,7 @@ def host[Drive: PcieDrive](
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    pcie_switch: bool = False,
     cards: int = 0,
     card: AddCard | None = None,
     scale_up: bool = False,
@@ -466,6 +486,7 @@ def host(
     drive_blocks: int | None = None,
     drives: int = 1,
     root_ports: bool = False,
+    pcie_switch: bool = False,
     cards: int = 0,
     card: AddCard | None = None,
     scale_up: bool = False,
@@ -515,10 +536,18 @@ def host(
     eight buses, and the memory window is 6 MiB, a MiB for each of up to
     six ports, the least a root port's window can be.
 
+    With `pcie_switch=True` as well as `root_ports=True`, there is one root
+    port with a PCIe switch beneath it (`sp.PcieSwitch`), and the SSDs are
+    beneath the switch's downstream ports, up to thirteen of them: bus 1 is
+    the switch's, bus 2 is inside it, and the SSDs are on buses 3, 4 and so
+    on. The two windows are then bigger and elsewhere: 16 MiB, and sixteen
+    buses.
+
     With `cards` as well, the host has that many accelerator cards beneath
     root ports of their own, on the links after the SSDs', in the groups
     `card`, `card1` and on: `root_ports=True` and no more than six SSDs
-    and cards in all.
+    and cards in all. With a PCIe switch they are beneath its downstream
+    ports instead, after the SSDs', and thirteen in all.
 
     `card` is the function that describes each card. 🎭 With none it is a
     card with the stand-in for its firmware, `add_scripted_accelerator`,
@@ -530,8 +559,9 @@ def host(
 
     With `scale_up` as well, the cards' scale-up ports meet at 🎭 a switch
     in the group `fabric`, card n on its port n, and the host manages the
-    switch through a PCIe function of its own beneath the root port after
-    the cards' (`socpuppet.boards.scale_up`): it takes one of the six.
+    switch through a PCIe function of its own beneath the port after the
+    cards' (`socpuppet.boards.scale_up`): it takes one of the six, or of
+    the thirteen.
 
     `drive` is the function that describes each SSD. 🎭 With none it is
     the stand-in drive, `add_behavioral_drive`. `drive=add_ssd`, from
@@ -612,6 +642,12 @@ def host(
             "beneath a root port of its own, as in a server. Give it root "
             f"ports too: host(cards={cards}, root_ports=True)."
         )
+    if pcie_switch and not root_ports:
+        raise ValueError(
+            "The host was given a PCIe switch, and a switch goes beneath a "
+            "root port. Give it root ports too: "
+            "host(drive_blocks=4096, root_ports=True, pcie_switch=True)."
+        )
     if card is not None and not cards:
         raise ValueError(
             "The host was given a kind of `card` and not told how many. Say "
@@ -623,12 +659,12 @@ def host(
             "join. Give it cards too: "
             "host(cards=4, root_ports=True, scale_up=True)."
         )
-    # A drive or a card on each of the root complex's links, and the
-    # switch's management function on the last.
+    # A drive or a card on each of the root complex's links, or the PCIe
+    # switch's, and the scale-up switch's management function on the last.
     ssds_on_links = 0 if drive_blocks is None else drives
     drives_and_cards = ssds_on_links + cards
     links = drives_and_cards + 1 if scale_up else drives_and_cards
-    if root_ports and links > ROOT_PORTS_MOST_LINKS:
+    if root_ports and not pcie_switch and links > ROOT_PORTS_MOST_LINKS:
         room = ROOT_PORTS_MOST_LINKS - 1 if scale_up else ROOT_PORTS_MOST_LINKS
         beside = (
             " beside a scale-up switch, whose management function takes a "
@@ -642,6 +678,15 @@ def host(
             "port's memory window is a MiB at least, and the host's has "
             f"{ROOT_PORTS_MOST_LINKS} MiB. Give it {room} drives and cards "
             "or fewer."
+        )
+    if pcie_switch and links > PCIE_SWITCH_MOST_LINKS:
+        room = PCIE_SWITCH_MOST_LINKS - (1 if scale_up else 0)
+        raise ValueError(
+            f"The host was given {drives_and_cards} drives and cards beneath "
+            f"a PCIe switch, and has room for {room}: each is on a bus of its "
+            "own, as a scale-up switch's management function is, and the "
+            f"host's configuration window has {PCIE_SWITCH_MOST_LINKS} buses "
+            f"to spare. Give it {room} drives and cards or fewer."
         )
     if iommu and drive_blocks is None:
         raise ValueError(
@@ -721,7 +766,11 @@ def host(
             size=BOOT_FLASH_SIZE,
         )
     # Down the link: the compute die sees the IO die's bus in a window.
-    compute.bus.map(d2d.a.target, base=IO_BASE, size=IO_SIZE)
+    compute.bus.map(
+        d2d.a.target,
+        base=IO_BASE,
+        size=PCIE_SWITCH_IO_SIZE if pcie_switch else IO_SIZE,
+    )
     platform.connect(d2d.b.initiator, io.bus.target)
     # And up it: what the IO die sends comes onto the compute die's bus.
     io.up.map(d2d.b.target, base=0, size=UPLINK_REACH)
@@ -729,21 +778,24 @@ def host(
     host_drive: HostDrive[Any] | None = None
     host_cards: tuple[AcceleratorCard, ...] = ()
     fabric: ScaleUpFabric | None = None
+    placed_switch: Placed | None = None
     if links:
-        root_complex, placed_iommu = _root_complex(
+        root_complex, placed_switch, placed_iommu = _root_complex(
             platform,
             io_group,
             io,
             links=links,
             root_ports=root_ports,
+            pcie_switch=pcie_switch,
             iommu=iommu,
         )
+        above = placed_switch or root_complex
         if drive_blocks is not None:
             add_drive = drive or add_behavioral_drive
             ssds = tuple(
                 add_drive(
                     platform,
-                    root_complex,
+                    above,
                     blocks=drive_blocks,
                     # Device 0's group is `ssd`, as it was when there could
                     # be one, as its link's ports are `to_device` and
@@ -759,17 +811,18 @@ def host(
         host_cards = tuple(
             add_card(
                 platform,
-                root_complex,
+                above,
                 group=card_group(platform, number),
                 device=ssds_on_links + number,
             )
             for number in range(cards)
         )
-        # And the switch's management function is on the link after theirs.
+        # And the scale-up switch's management function is on the link after
+        # theirs.
         if scale_up:
             fabric = add_scale_up_switch(
                 platform,
-                root_complex,
+                above,
                 host_cards,
                 group=platform.group("fabric"),
                 device=drives_and_cards,
@@ -789,6 +842,7 @@ def host(
         drive=host_drive,
         cards=host_cards,
         fabric=fabric,
+        pcie_switch=placed_switch,
         manager=placed_manager,
         rom=compute.rom,
         virtio=slots,
@@ -965,26 +1019,40 @@ def _root_complex(
     *,
     links: int,
     root_ports: bool,
+    pcie_switch: bool,
     iommu: bool,
-) -> tuple[Placed, Placed | None]:
+) -> tuple[Placed, Placed | None, Placed | None]:
     """Describe a PCIe root complex on the IO die, with `links` links.
 
     With `root_ports`, each link is beneath a root port of its own. With
-    `iommu`, what comes up them goes through an IOMMU, which is returned
-    with the root complex.
+    `pcie_switch`, the links are a PCIe switch's, beneath the one root port.
+    With `iommu`, what comes up them goes through an IOMMU. The switch and
+    the IOMMU are returned with the root complex, in that order.
     """
     root_complex = place.add(
-        "rc", PcieRootComplex(devices=links, root_ports=root_ports)
+        "rc",
+        PcieRootComplex(
+            devices=1 if pcie_switch else links, root_ports=root_ports
+        ),
     )
-    # The memory window starts where it always has, and with root ports it
-    # is bigger and the configuration window is after it.
-    ecam_offset, ecam_size, window_size = (
-        (ROOT_PORTS_ECAM_OFFSET, ROOT_PORTS_ECAM_SIZE, ROOT_PORTS_WINDOW_SIZE)
-        if root_ports
-        else (ECAM_OFFSET, ECAM_SIZE, PCIE_WINDOW_SIZE)
-    )
+    placed_switch = None
+    if pcie_switch:
+        placed_switch = place.add("pcie_switch", PcieSwitch(devices=links))
+        connect_the_link(platform, root_complex, placed_switch, device=0)
+        ecam_offset, ecam_size = PCIE_SWITCH_ECAM_OFFSET, PCIE_SWITCH_ECAM_SIZE
+        window_offset = PCIE_SWITCH_WINDOW_OFFSET
+        window_size = PCIE_SWITCH_WINDOW_SIZE
+    elif root_ports:
+        # The memory window starts where it does on the flat bus. It is
+        # bigger, and the configuration window is after it.
+        ecam_offset, ecam_size = ROOT_PORTS_ECAM_OFFSET, ROOT_PORTS_ECAM_SIZE
+        window_offset = PCIE_WINDOW_OFFSET
+        window_size = ROOT_PORTS_WINDOW_SIZE
+    else:
+        ecam_offset, ecam_size = ECAM_OFFSET, ECAM_SIZE
+        window_offset, window_size = PCIE_WINDOW_OFFSET, PCIE_WINDOW_SIZE
     io.bus.map(root_complex.ecam, base=ecam_offset, size=ecam_size)
-    io.bus.map(root_complex.mmio, base=PCIE_WINDOW_OFFSET, size=window_size)
+    io.bus.map(root_complex.mmio, base=window_offset, size=window_size)
     # What a device sends up goes the way the APLIC's messages do: its
     # DMA to the RAM, and its interrupt messages to the IMSIC's page. With
     # an IOMMU, through it, messages too: it translates whatever a device
@@ -1000,7 +1068,7 @@ def _root_complex(
         )
         sends_up = placed_iommu.initiator
     platform.connect(sends_up, io.up.add_input())
-    return root_complex, placed_iommu
+    return root_complex, placed_switch, placed_iommu
 
 
 def switched_off(board: Host[Any]) -> bool:

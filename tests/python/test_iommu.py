@@ -385,3 +385,62 @@ class TestWhenLinuxBootsWithDrivesBeneathRootPortsBehindTheIommu:
         assert sizes.split() == [str(BLOCKS)] * 2
         # Linux's driver says "Fault" for each record it takes.
         assert "Fault" not in dmesg
+
+
+#: The requester IDs of two drives beneath a PCIe switch: the switch's link
+#: is bus 1, the bus inside it bus 2, and a drive is device 0 of buses 3 and
+#: 4.
+BENEATH_THE_SWITCH = (3 << 8, 4 << 8)
+
+
+@pytest.fixture(scope="class")
+def linux_with_a_switch_behind_an_iommu(firmware):
+    """Two stand-in drives beneath a PCIe switch and behind the IOMMU,
+    booted through the initramfs to Linux's shell."""
+    board = a_host_with_the_initramfs(
+        firmware,
+        drive_blocks=BLOCKS,
+        drives=2,
+        root_ports=True,
+        pcie_switch=True,
+        iommu=True,
+        ram=RAM_FOR_ROOT_PORTS_AND_THE_IOMMU,
+    )
+    prompted = run_to_the_prompt(board)
+    assert prompted, (
+        "Linux never prompted. OpenSBI's console:\n"
+        f"{plain(board.uart.output)[-3000:]}\nThe virtio console:\n"
+        f"{plain(board.virtio.console.output)[-3000:]}"
+    )
+    return board
+
+
+@needs_dtc
+@pytest.mark.platform(scope="class")
+@pytest.mark.long
+class TestWhenLinuxBootsWithDrivesBeneathAPcieSwitchBehindTheIommu:
+    # 💡 One boot for the class: its tests look at the same booted board.
+    def test_linux_gives_each_a_context_at_its_requester_id_with_its_bus(
+        self, linux_with_a_switch_behind_an_iommu
+    ):
+        # 🎓 A switch passes a drive's accesses up as they came, so the
+        # IOMMU knows it by the bus beneath its downstream port.
+        board = linux_with_a_switch_behind_an_iommu
+
+        for drive in BENEATH_THE_SWITCH:
+            tc, _ = the_drives_context(board, drive)
+            assert tc & TC_V, f"Linux gave {drive:#06x} no valid context."
+
+    def test_each_drives_namespace_reads_back_through_it_and_nothing_was_refused(
+        self, linux_with_a_switch_behind_an_iommu
+    ):
+        board = linux_with_a_switch_behind_an_iommu
+
+        sizes = type_and_wait_for_the_prompt(
+            board, "cat /sys/block/nvme0n1/size /sys/block/nvme1n1/size"
+        )
+        dmesg = type_and_wait_for_the_prompt(board, "dmesg")
+
+        assert sizes.split() == [str(BLOCKS)] * 2
+        # Linux's driver says "Fault" for each record it takes.
+        assert "Fault" not in dmesg

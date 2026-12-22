@@ -33,6 +33,7 @@ from socpuppet.boards.host import (
     IO_SIZE,
     IOMMU_OFFSET,
     IOMMU_SOURCE,
+    PCIE_SWITCH_ECAM_OFFSET,
     RAM_BASE,
     ROOT_PORTS_ECAM_OFFSET,
     RTC_OFFSET,
@@ -1164,6 +1165,77 @@ class TestTheHostWithTwoDrivesBeneathRootPorts:
     def test_is_refused_without_a_drive(self):
         with pytest.raises(ValueError, match="drive_blocks"):
             host(root_ports=True)
+
+
+class TestTheHostWithEightDrivesBeneathAPcieSwitch:
+    @pytest.mark.platform
+    def test_shows_one_root_port_on_bus_0_and_nobody_after_it(self):
+        board = host(
+            drive_blocks=64, drives=8, root_ports=True, pcie_switch=True
+        )
+        board.platform.build()
+
+        # A function's class is the upper three bytes of its third word, and
+        # of an empty slot every bit reads as one.
+        classes = [
+            board.platform.peek32(
+                IO_BASE + PCIE_SWITCH_ECAM_OFFSET + (device << 15) + 0x08
+            )
+            >> 8
+            for device in (0, 1)
+        ]
+
+        assert classes == [PCI_TO_PCI_BRIDGE, 0xFF_FFFF]
+
+    def test_tells_linux_it_may_number_sixteen_buses(self):
+        devicetree = host(
+            drive_blocks=64, drives=8, root_ports=True, pcie_switch=True
+        ).platform.devicetree(dialect="linux")
+
+        assert "bus-range = <0 15>;" in node_of("io_rc", devicetree)
+
+    def test_may_have_thirteen_drives_one_for_each_bus_left(self):
+        # Sixteen buses: the root complex's own, the one the switch is on,
+        # the one inside it, and thirteen for the drives.
+        board = host(
+            drive_blocks=64, drives=13, root_ports=True, pcie_switch=True
+        )
+
+        assert len(board.drive.ssds) == 13
+
+    def test_is_refused_with_more_drives_than_there_are_buses_for(self):
+        with pytest.raises(ValueError, match="13 drives and cards or fewer"):
+            host(drive_blocks=64, drives=14, root_ports=True, pcie_switch=True)
+
+    def test_is_refused_without_root_ports(self):
+        with pytest.raises(ValueError, match="root_ports=True"):
+            host(drive_blocks=64, drives=8, pcie_switch=True)
+
+    def test_has_the_scale_up_switchs_management_function_beneath_it_too(
+        self,
+    ):
+        board = host(cards=2, root_ports=True, pcie_switch=True, scale_up=True)
+
+        switch = board.pcie_switch
+        _, up = switch.component.link_ports(2)
+        (function,) = what_drives(board.platform, getattr(switch, up))
+        assert function.startswith("fabric.")
+
+    def test_may_have_accelerator_cards_beneath_the_switch_too(self):
+        board = host(
+            drive_blocks=64, cards=2, root_ports=True, pcie_switch=True
+        )
+
+        switch = board.pcie_switch
+        beneath = [
+            what_drives(board.platform, getattr(switch, up))
+            for _, up in map(switch.component.link_ports, range(3))
+        ]
+        assert beneath == [
+            ["ssd.endpoint.to_host"],
+            ["card.endpoint.to_host"],
+            ["card1.endpoint.to_host"],
+        ]
 
 
 class TestTheHostWithAcceleratorCardsBeneathRootPorts:

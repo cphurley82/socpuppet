@@ -64,9 +64,26 @@ for port in (f for f in found if f.secondary_bus is not None):
 
 ⚠️ `wait()` takes every number that is waiting, whichever drive's it is, so a script waits on one drive at a time. `tests/python/test_pcie.py` brings two drives up this way and reads back from each what was written to it.
 
+### Eight drives beneath a switch
+
+A [PCIe switch](pcie-switch.md) beneath the root port is more bridges, and `scan()` goes down through them the same way: with eight drives it returns the root port `00:00.0`, the switch's upstream port `01:00.0`, then each downstream port, `02:00.0` to `02:07.0`, with its drive after it, `03:00.0` to `0a:00.0`. Every bridge on the way to a drive needs a window that holds the drive's registers, so the root port and the upstream port are given the whole window first, and each downstream port a MiB of it:
+
+```python
+found = yield from pci.scan()
+for bridge in (f for f in found if f.bus < 2):              # the root port, the upstream port
+    yield from pci.open_window(bridge, base=WINDOW_BASE, size=8 * 0x10_0000)
+for port in (f for f in found if f.bus == 2):               # the downstream ports
+    (drive,) = (f for f in found if f.bus == port.secondary_bus)
+    registers = WINDOW_BASE + port.device * 0x10_0000
+    yield from pci.open_window(port, base=registers, size=0x10_0000)
+    yield from pci.place(drive, registers)
+```
+
+`tests/python/test_pcie_switch.py` does this and uses all eight.
+
 ## What it leaves out
 
-- **Most of enumeration.** Function 0 of each device only, and bridges have been tried one deep, root ports with an endpoint beneath, since socpuppet has no switch. It does not size anything or share out the window: the script says where each function and each port's window goes.
+- **Most of enumeration.** Function 0 of each device only. It does not size anything or share out the window: the script says where each function and each port's window goes.
 - **Any BAR but the first, and any interrupt but MSI-X.**
 - **Per-vector handling.** `wait()` says which numbers came and the NVMe driver here does not look, because it only ever waits for one thing.
 

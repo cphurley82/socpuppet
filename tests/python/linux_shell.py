@@ -115,6 +115,7 @@ def a_host_with_the_initramfs(
     drive_blocks=None,
     drives=1,
     root_ports=False,
+    pcie_switch=False,
     cards=0,
     card=None,
     scale_up=False,
@@ -131,11 +132,12 @@ def a_host_with_the_initramfs(
     `/init` loads the kernel's NVMe modules and mounts the root
     `linux.BOOTARGS` names. `drive_blocks`, if any, is how big the host's
     drive is, `drives` how many it has, `root_ports` whether each is
-    beneath a root port of its own, `cards` how many accelerator cards it
-    has beneath ports of their own, `scale_up` whether 🎭 a switch joins
-    them, `iommu` whether the drives are behind an IOMMU, and `drive`,
-    `card` and `manager` are what `host()` adds the drive, each card and
-    the IO manager with. `ram` is how many bytes of RAM the host has, and
+    beneath a root port of its own, `pcie_switch` whether they share one
+    through a PCIe switch, `cards` how many accelerator cards it has beneath
+    ports of their own, `scale_up` whether 🎭 a switch joins them,
+    `iommu` whether the drives are behind an IOMMU, and `drive`, `card` and
+    `manager` are what `host()` adds the drive, each card and the IO manager
+    with. `ram` is how many bytes of RAM the host has, and
     `share` a directory of this machine for Linux to mount (`mount -t
     9p`), if any.
     """
@@ -149,6 +151,7 @@ def a_host_with_the_initramfs(
         drive_blocks=drive_blocks,
         drives=drives,
         root_ports=root_ports,
+        pcie_switch=pcie_switch,
         cards=cards,
         card=card,
         scale_up=scale_up,

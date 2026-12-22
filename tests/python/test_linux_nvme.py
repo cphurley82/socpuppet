@@ -10,7 +10,8 @@ behind the one root complex (`host(drives=2)`), which Linux finds by
 scanning the bus, each with its own place on it and its own interrupts.
 And two drives each beneath a root port of its own
 (`host(drives=2, root_ports=True)`), which Linux's own PCI core finds on
-the buses it numbers beneath the ports. The drive as the root is `test_linux_root_on_the_drive.py`.
+the buses it numbers beneath the ports. And eight drives beneath one root
+port, through a PCIe switch (`pcie_switch=True`). The drive as the root is `test_linux_root_on_the_drive.py`.
 """
 
 import re
@@ -243,3 +244,110 @@ class TestWhenLinuxsPciCoreFindsTwoDrivesBeneathRootPorts:
         for queue in ("nvme0q0", "nvme0q1", "nvme1q0", "nvme1q1"):
             assert re.search(rf"PCI-MSIX-.* {queue}\s*$", interrupts, re.M)
             assert messages_taken(interrupts, queue) > 0, interrupts
+
+
+#: How many drives are beneath the switch.
+BENEATH_THE_SWITCH = 8
+#: RAM for eight drives, whose driver keeps queues for each. ⚠️ In the
+#: board's 64 MiB the kernel runs out as it brings them up ("System is
+#: deadlocked on memory").
+RAM_FOR_EIGHT_DRIVES = 128 * 1024 * 1024
+
+
+@pytest.fixture(scope="class")
+def linux_with_eight_drives_beneath_a_switch(firmware):
+    """A host with eight stand-in drives beneath a PCIe switch, on its one
+    root port, booted through the initramfs to Linux's prompt, its root on
+    the virtio disk."""
+    board = a_host_with_the_initramfs(
+        firmware,
+        drive_blocks=DRIVE_BLOCKS,
+        drives=BENEATH_THE_SWITCH,
+        root_ports=True,
+        pcie_switch=True,
+        ram=RAM_FOR_EIGHT_DRIVES,
+    )
+    prompted = run_to_the_prompt(board)
+    assert prompted, (
+        "Linux never prompted. OpenSBI's console:\n"
+        f"{plain(board.uart.output)[-3000:]}\nThe virtio console:\n"
+        f"{plain(board.virtio.console.output)[-3000:]}"
+    )
+    return board
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenLinuxsPciCoreFindsEightDrivesBeneathAPcieSwitch:
+    # 💡 One boot for the class: its tests look at the same booted board.
+    def test_each_drive_is_on_a_bus_of_its_own_beneath_its_downstream_port(
+        self, linux_with_eight_drives_beneath_a_switch
+    ):
+        # 🎓 The root port's bus is 1, with the switch's upstream port; bus 2
+        # is inside the switch, with the downstream ports; and beneath each
+        # of those is a drive's. 💡 In sysfs a device's directory is inside
+        # its bridge's.
+        board = linux_with_eight_drives_beneath_a_switch
+
+        # Short, so the console does not wrap it into what comes back.
+        children = type_and_wait_for_the_prompt(
+            board, "cd /sys/bus/pci/devices; ls -d */0000:*; cd /"
+        )
+
+        assert sorted(children.split()) == [
+            "0000:00:00.0/0000:01:00.0",
+            *(
+                f"0000:01:00.0/0000:02:{port:02x}.0"
+                for port in range(BENEATH_THE_SWITCH)
+            ),
+            *(
+                f"0000:02:{port:02x}.0/0000:{3 + port:02x}:00.0"
+                for port in range(BENEATH_THE_SWITCH)
+            ),
+        ]
+
+    def test_it_says_the_ports_are_a_switchs(
+        self, linux_with_eight_drives_beneath_a_switch
+    ):
+        board = linux_with_eight_drives_beneath_a_switch
+
+        dmesg = type_and_wait_for_the_prompt(board, "dmesg")
+
+        assert dmesg.count("PCIe Root Port") == 1
+        assert dmesg.count("PCIe Switch Upstream Port") == 1
+        assert dmesg.count("PCIe Switch Downstream Port") == BENEATH_THE_SWITCH
+
+    def test_a_block_written_to_each_reads_back_from_that_one(
+        self, linux_with_eight_drives_beneath_a_switch
+    ):
+        board = linux_with_eight_drives_beneath_a_switch
+
+        # Straight to the drive and back, past Linux's page cache. All are
+        # written before any is read.
+        for number in range(BENEATH_THE_SWITCH):
+            type_and_wait_for_the_prompt(
+                board,
+                f"echo drive {number} |"
+                f" dd of=/dev/nvme{number}n1 conv=sync oflag=direct",
+            )
+        read_back = [
+            type_and_wait_for_the_prompt(
+                board,
+                f"dd if=/dev/nvme{number}n1 count=1 iflag=direct | head -n1",
+            )
+            for number in range(BENEATH_THE_SWITCH)
+        ]
+
+        for number, said in enumerate(read_back):
+            assert f"drive {number}" in said.splitlines()
+
+    def test_each_takes_msi_x_messages_on_queues_of_its_own(
+        self, linux_with_eight_drives_beneath_a_switch
+    ):
+        board = linux_with_eight_drives_beneath_a_switch
+
+        interrupts = type_and_wait_for_the_prompt(board, "cat /proc/interrupts")
+
+        for number in range(BENEATH_THE_SWITCH):
+            for queue in (f"nvme{number}q0", f"nvme{number}q1"):
+                assert re.search(rf"PCI-MSIX-.* {queue}\s*$", interrupts, re.M)
+                assert messages_taken(interrupts, queue) > 0, interrupts

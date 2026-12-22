@@ -69,6 +69,10 @@ def tables() -> dict[str, str]:
     with_a_drive = host.host(drive_blocks=1).platform
     # A drive beneath a root port, whose windows are bigger and elsewhere.
     with_root_ports = host.host(drive_blocks=1, root_ports=True).platform
+    # A drive beneath a PCIe switch, whose windows are bigger again.
+    with_a_pcie_switch = host.host(
+        drive_blocks=1, root_ports=True, pcie_switch=True
+    ).platform
     # The IOMMU, which goes in front of a drive.
     with_an_iommu = host.host(drive_blocks=1, iommu=True).platform
     # 🎭 The virtio slots, which the host has only when asked.
@@ -98,6 +102,17 @@ def tables() -> dict[str, str]:
         ),
         "address-map:host-root-ports": address_table(
             only_in(with_root_ports.address_map(), host_board.address_map())
+        ),
+        "address-map:host-pcie-switch": address_table(
+            # The compute die's window onto the IO die is bigger with a
+            # switch, so every entry through it differs from the host's in
+            # that. What is new is what answers.
+            [
+                entry
+                for entry in with_a_pcie_switch.address_map()
+                if entry.component
+                not in {each.component for each in host_board.address_map()}
+            ]
         ),
         "address-map:host-iommu": address_table(
             only_in(with_an_iommu.address_map(), with_a_drive.address_map())
