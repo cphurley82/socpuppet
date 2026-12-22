@@ -22,13 +22,23 @@ manager gave them. Every card's program makes the same calls in the same
 order, as NCCL asks of its ranks, and the host runs the programs together
 (`run_together`).
 
-How it works: every program exports the same window (`Program.export`): a
-word for each rank of the group, then room for what each rank sends it,
-`capacity` bytes from each. A send writes a tensor into the peer's room
-for this rank, across the link, then adds one to the peer's word for this
-rank; a receive waits for its word from that peer (`Program.wait_for`),
-takes the one back, and reads the tensor from its own window. Each call
-has room of its own, so nothing is written over before it is read.
+How it works: every program exports a window (`Program.export`): a word
+for each rank that may send to it, then room for what each of them
+sends, `capacity` bytes from each. Those are the ranks of the group, or
+on a grid the ones of its row and its column. A send writes a tensor
+into the peer's room for this rank, across the link, then adds one to
+the peer's word for this rank; a receive waits for its word from that
+peer (`Program.wait_for`), takes the one back, and reads the tensor from
+its own window. Each call has room of its own, so nothing is written
+over before it is read.
+
+🎓 Which cards send to which follows the fabric they are on. Through a
+blade's switch every card is as near as any other, and an all-reduce is
+every card to every other. On a grid (docs/grid.md) a card is joined to
+the cards of its row and of its column alone, and a third card would have
+to forward the rest: told `columns`, how many cards are in a row, a
+communicator adds the parts up along each row and then down each column,
+and no send of an all-reduce needs forwarding.
 """
 
 from __future__ import annotations
@@ -68,6 +78,11 @@ class Communicator:
     `rank` is the card's place in the group, and `ids` the accelerator IDs
     of the group's cards, by rank. `capacity` is how many bytes one peer
     may send this card in one run of the program, all its sends together.
+    `columns` is for a group that is a whole grid, its ranks row by row: how
+    many cards are in a row (`GridFabricManager.columns`), the same for every
+    card of the group. ⚠️ A card then has room for its neighbours alone, and
+    a `send` to another is refused. With None, every card reaches every other
+    alike, as through a switch.
     ⚠️ It exports the program's window, so the program exports nothing
     else.
     """
@@ -79,15 +94,23 @@ class Communicator:
         rank: int,
         ids: Sequence[int],
         capacity: int = CAPACITY,
+        columns: int | None = None,
     ) -> None:
         self._program = program
         self.rank = rank
         self._ids = tuple(ids)
+        #: How many cards are in a row: without a grid, all of them are.
+        self._columns = self.size if columns is None else columns
+        if self.size % self._columns:
+            raise ValueError(
+                f"The communicator was given {self.size} cards in rows of "
+                f"{columns}, and the last row is not full. Give it the IDs "
+                "of the whole grid, row by row, and how many are in a row."
+            )
         self._capacity = _aligned(capacity)
-        self._room_from = _aligned(self.size * _WORD)
-        self._window = program.export(
-            self._room_from + self.size * self._capacity
-        )
+        rooms = len(self._with_a_room_at(rank))
+        self._room_from = _aligned(rooms * _WORD)
+        self._window = program.export(self._room_from + rooms * self._capacity)
         #: How far into its room for this rank each peer's sends have got,
         #: and how far into this rank's room for each peer its receives.
         self._sent = [0] * self.size
@@ -104,17 +127,18 @@ class Communicator:
     def send(self, tensor: Tensor, *, peer: int) -> None:
         """Send `tensor` to the card of rank `peer`, which `receive`s it."""
         at = self._room(self._sent, peer, tensor.length)
+        mine = self._with_a_room_at(peer).index(self.rank)
         self._program.step(
             tensor_operations.COPY,
             [tensor],
             self._program.peer(
                 self._ids[peer],
-                self._room_from + self.rank * self._capacity + at,
+                self._room_from + mine * self._capacity + at,
                 tensor.length,
             ),
         )
         self._program.atomic_add(
-            self._program.peer(self._ids[peer], self.rank * _WORD, _WORD),
+            self._program.peer(self._ids[peer], mine * _WORD, _WORD),
             1,
             self._seen,
         )
@@ -122,32 +146,56 @@ class Communicator:
     def receive(self, length: int, *, peer: int) -> Tensor:
         """The `length` bytes the card of rank `peer` sends, once they come."""
         at = self._room(self._received, peer, length)
-        word = self._program.part(self._window, peer * _WORD, _WORD)
+        theirs = self._with_a_room_at(self.rank).index(peer)
+        word = self._program.part(self._window, theirs * _WORD, _WORD)
         self._program.wait_for(word, at_least=1, seen=self._seen)
         self._program.atomic_add(word, _TAKE_ONE, self._seen)
         return self._program.part(
-            self._window, self._room_from + peer * self._capacity + at, length
+            self._window,
+            self._room_from + theirs * self._capacity + at,
+            length,
         )
 
     def all_reduce(self, tensor: Tensor) -> Tensor:
         """The sum of `tensor` over every card of the group: 32-bit floats.
 
-        Every card adds the parts up in the order of their ranks, so every
-        card's sum is the same, to the last bit.
+        Every card adds the same parts up in the same order, so every
+        card's sum is the same, to the last bit. That is the order of their
+        ranks; or, on a grid, each row's parts in that order, and then the
+        rows' sums from the top row down. ⚠️ Floats added in another order
+        round differently, so the two orders' last bits may differ.
 
-        🎓 Every card sends its whole part to every other, which is the
-        fastest way for a small tensor and the costliest of the link for a
-        big one: NCCL passes big ones around a ring, or up and down a tree,
-        so each card sends about two parts in all, however many cards.
+        🎓 Every card sends its whole part to every other of its row and
+        then of its column, which is the fastest way for a small tensor and
+        the costliest of the link for a big one: NCCL passes big ones
+        around a ring, or up and down a tree, so each card sends about two
+        parts in all, however many cards.
         """
-        for peer in range(self.size):
+        row, column = divmod(self.rank, self._columns)
+        first_of_the_row = row * self._columns
+        row_sum = self._all_reduce_among(
+            range(first_of_the_row, first_of_the_row + self._columns), tensor
+        )
+        return self._all_reduce_among(
+            range(column, self.size, self._columns), row_sum
+        )
+
+    def _all_reduce_among(self, ranks: Sequence[int], tensor: Tensor) -> Tensor:
+        """The sum of `tensor` over `ranks`, this card's among them.
+
+        Each sends its whole part to each other, and adds the parts up in
+        the order of `ranks`.
+        """
+        if len(ranks) == 1:
+            return tensor
+        for peer in ranks:
             if peer != self.rank:
                 self.send(tensor, peer=peer)
         parts = [
             tensor
             if peer == self.rank
             else self.receive(tensor.length, peer=peer)
-            for peer in range(self.size)
+            for peer in ranks
         ]
         total = self._program.scratch(tensor.length)
         floats = tensor.length // _WORD
@@ -163,12 +211,41 @@ class Communicator:
             )
         return total
 
+    def _with_a_room_at(self, rank: int) -> list[int]:
+        """The ranks that have a word and a room in rank `rank`'s window.
+
+        In their order there: the cards of its row and of its column, which
+        without a grid is all of them. ⚠️ It has one for itself too, which
+        nothing is sent to.
+        """
+        row, column = divmod(rank, self._columns)
+        return [
+            other
+            for other in range(self.size)
+            if other // self._columns == row or other % self._columns == column
+        ]
+
     def _room(self, used: list[int], peer: int, length: int) -> int:
         """Where the next `length` bytes between this rank and `peer` go.
 
         `used` is how far into the room for them the calls have got, which
         this moves on.
         """
+        if peer not in range(self.size):
+            raise ValueError(
+                f"The communicator of rank {self.rank} was asked to pass "
+                f"{length} bytes between it and rank {peer}, and its group "
+                f"has ranks 0 to {self.size - 1}."
+            )
+        if peer not in self._with_a_room_at(self.rank):
+            raise ValueError(
+                f"The communicator of rank {self.rank} was asked to pass "
+                f"{length} bytes between it and rank {peer}, which is no "
+                f"neighbour of its on a grid of {self._columns} columns. "
+                "Pass it by way of a rank that shares a row with one and a "
+                "column with the other; or leave out columns=, and the "
+                "fabric forwards it."
+            )
         at = used[peer]
         if at + length > self._capacity:
             raise ValueError(

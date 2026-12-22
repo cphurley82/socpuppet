@@ -125,6 +125,11 @@ class GridFabricManager:
         for card in self._cards:
             card.fabric = self
 
+    @property
+    def columns(self) -> int:
+        """How many cards are in a row: what a `Communicator` is to know."""
+        return self._columns
+
     def bring_up(
         self, ids: Sequence[int], *, timeout: int = ms(100)
     ) -> Steps[None]:

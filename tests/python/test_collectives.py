@@ -1,4 +1,4 @@
-"""🧵 Collectives across the scale-up link: four cards combine their parts.
+"""🧵 Collectives across the scale-up link: cards combine their parts.
 
     host ══ root ports ══ cards 0 to 3 ─ ports ═══ 🎭 switch
 
@@ -6,8 +6,12 @@ Each card runs a program that a `sp.Communicator` has written its
 collectives into, and the host runs the four together. The cards carry the
 collectives out among themselves, over the link, with no host in the way.
 
-Every test runs twice: with 🎭 the Python stand-in for the cards'
-firmware, and with the Zephyr application on each card's own CPU.
+On a grid (`socpuppet.boards.grid`) there is no switch, and a communicator
+that is told how many cards are in a row has them combine their parts by
+rows and then by columns.
+
+Every test of a run is run twice: with 🎭 the Python stand-in for the
+cards' firmware, and with the Zephyr application on each card's own CPU.
 """
 
 import contextlib
@@ -17,7 +21,14 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
+from grid_talk import (
+    Sent,
+    the_head_node_is_done,
+    the_head_node_said,
+    what_was_sent,
+)
 from socpuppet import tensor_operations
+from socpuppet.accelerator_messages import WORD, word
 from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -26,16 +37,22 @@ from socpuppet.boards.accelerator import (
     scripted_firmware,
 )
 from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.grid import grid
 from socpuppet.boards.scripted_host import (
     PCIE_WINDOW_BASE,
     ROOT_PORT_WINDOW_SIZE,
+    say,
 )
 from socpuppet.collectives import (
     finish_together,
     run_together,
     start_together,
 )
-from socpuppet.regs import accelerator_response, accelerator_rings
+from socpuppet.regs import (
+    accelerator_program,
+    accelerator_response,
+    accelerator_rings,
+)
 
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -159,6 +176,63 @@ class TestAnAllReduceAcrossFourCards:
         twice = [part + part for part in PARTS]
         twice = ((twice[0] + twice[1]) + twice[2]) + twice[3]
         assert outputs == [once.tobytes() + twice.tobytes()] * CARDS
+
+
+@pytest.fixture(params=["the stand-in", "Zephyr"])
+def on_a_grid(request, firmware):
+    """Runs the all-reduce of `parts_for` its cards on a grid, whose
+    communicators are told its shape. Returns what its head node said."""
+    image = str(firmware(IMAGE)) if request.param == "Zephyr" else None
+
+    def run(*, rows, columns):
+        board_run = sp.run_on_cores(
+            grid_all_reducing,
+            cores=1,
+            until=the_head_node_is_done,
+            timeout=sp.ms(1000),
+            rows=rows,
+            columns=columns,
+            card_image=image,
+        )
+        return the_head_node_said(board_run.transcript)
+
+    return run
+
+
+@pytest.mark.platform
+class TestAnAllReduceOnAGrid:
+    def test_every_card_has_the_sum_of_the_rows_sums_to_the_same_bit(
+        self, on_a_grid
+    ):
+        said = on_a_grid(rows=2, columns=3)
+
+        a, b, c, d, e, f = parts_for(6)
+        by_rows_and_then_columns = ((a + b) + c) + ((d + e) + f)
+        assert the_sums(said) == [by_rows_and_then_columns.tobytes()] * 6
+
+    def test_each_card_sends_its_neighbours_one_part_and_forwards_nothing(
+        self, on_a_grid
+    ):
+        said = on_a_grid(rows=2, columns=3)
+
+        # Two neighbours along the row and one down the column, for each of
+        # six: a write of the part, and an atomic that says it is there.
+        one_part = Sent(
+            accesses=2,
+            bytes=LENGTH + WORD.size,
+            forwarded=0,
+            forwarded_bytes=0,
+        )
+        assert list(what_was_sent(said).values()) == [one_part] * (6 * 3)
+
+    @pytest.mark.parametrize(("rows", "columns"), [(1, 3), (3, 1)])
+    def test_of_one_row_or_one_column_it_is_the_sum_in_rank_order(
+        self, on_a_grid, rows, columns
+    ):
+        said = on_a_grid(rows=rows, columns=columns)
+
+        a, b, c = parts_for(3)
+        assert the_sums(said) == [((a + b) + c).tobytes()] * 3
 
 
 @pytest.mark.platform
@@ -319,6 +393,36 @@ class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
 
 
 class TestACommunicator:
+    def test_told_of_rows_its_cards_do_not_fill_is_refused(self):
+        with pytest.raises(ValueError, match=r"4 cards.*rows of 3"):
+            sp.Communicator(sp.Program(), rank=0, ids=IDS, columns=3)
+
+    def test_sending_to_a_rank_its_group_has_not_is_refused(self):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=IDS)
+
+        with pytest.raises(ValueError, match=r"rank 9.*ranks 0 to 3"):
+            communicator.send(program.scratch(16), peer=9)
+
+    def test_on_a_grid_it_exports_room_for_its_row_and_its_column_alone(self):
+        capacity = 64 * 1024
+        program = sp.Program()
+        sp.Communicator(
+            program, rank=9, ids=range(64), capacity=capacity, columns=8
+        )
+
+        # Of an 8 by 8 grid's 64 cards, a row and a column are 15, itself among them: what a
+        # program exports is zeroed as it is loaded, so room for nobody
+        # takes a card's firmware time.
+        assert 15 * capacity < exported_by(program) < 16 * capacity
+
+    def test_on_a_grid_sending_to_a_card_that_is_no_neighbour_is_refused(self):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=IDS, columns=2)
+
+        with pytest.raises(ValueError, match=r"rank 3.*no neighbour"):
+            communicator.send(program.scratch(16), peer=3)
+
     def test_sending_one_peer_more_than_its_capacity_is_refused(self):
         program = sp.Program()
         communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
@@ -332,6 +436,50 @@ class TestACommunicator:
 
         with pytest.raises(ValueError, match=r"32 bytes.*capacity of 16"):
             communicator.receive(32, peer=1)
+
+
+def parts_for(cards):
+    """A part for each card, whose sum depends on the order they are added
+    in: to the last bits, as sums of floats do."""
+    return [PARTS[0] * np.float32(1.1) ** card for card in range(cards)]
+
+
+def exported_by(program):
+    """How many bytes of its memory `program` lets other cards reach. It
+    gives the program the input and the output that an image needs."""
+    program.output(program.input(WORD.size))
+    return word(program.image(), accelerator_program.EXPORT_LENGTH)
+
+
+def grid_all_reducing(board, **arguments):
+    """A grid whose head node runs `all_reducing_on_a_grid`."""
+    grid(board, script=all_reducing_on_a_grid, **arguments)
+
+
+def all_reducing_on_a_grid(cards, fabric, ids):
+    """A head node's script: the cards all-reduce `parts_for` them, and it
+    says each one's sum, as hexadecimal digits."""
+    yield from fabric.bring_up(ids)
+    handles = yield from loading(
+        cards, lambda rank: all_reducing(rank, ids, fabric.columns)
+    )
+    outputs = yield from run_together(
+        cards,
+        handles,
+        [part.tobytes() for part in parts_for(len(cards))],
+        [LENGTH] * len(cards),
+    )
+    for output in outputs:
+        yield from say(f"sum {output.hex()}")
+
+
+def the_sums(said):
+    """The cards' sums, by rank, that `all_reducing_on_a_grid` said."""
+    return [
+        bytes.fromhex(line.removeprefix("sum "))
+        for line in said
+        if line.startswith("sum ")
+    ]
 
 
 def loading(cards, program_of):
@@ -393,11 +541,11 @@ def failing_on_rank(failing):
     return program_of
 
 
-def all_reducing(rank):
+def all_reducing(rank, ids=IDS, columns=None):
     """A program whose output is the all-reduce of its input."""
     program = sp.Program()
     part = program.input(LENGTH)
-    communicator = sp.Communicator(program, rank=rank, ids=IDS)
+    communicator = sp.Communicator(program, rank=rank, ids=ids, columns=columns)
     program.output(communicator.all_reduce(part))
     return program
 
