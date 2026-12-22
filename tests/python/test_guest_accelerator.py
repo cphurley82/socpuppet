@@ -6,11 +6,19 @@ socpuppet's own vfio-user client in QEMU's place (socpuppet.vfio_user);
 the guest itself is tests/python/test_qemu_guest.py's.
 """
 
+import functools
 import json
 import tempfile
+from contextlib import ExitStack
 
 import pytest
 
+from grid_talk import (
+    by_the_rule,
+    every_pair,
+    what_was_reached,
+    what_was_sent,
+)
 from socpuppet import _core
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
@@ -18,15 +26,24 @@ from socpuppet.boards.accelerator_card import (
     VENDOR_ID,
     scripted_firmware,
 )
+from socpuppet.boards.grid import run_script, try_every_pair
 from socpuppet.boards.guest_accelerator import (
     MOST_CARDS,
     guest_accelerator,
+    guest_grid,
     listen,
     qemu_arguments,
 )
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager
-from socpuppet.vfio_user import VfioUserClient, connect_to_the_blade
+from socpuppet.grid_fabric_manager import forwarder_of
+from socpuppet.user_space import UserSpaceHost
+from socpuppet.vfio_user import (
+    SharedMemory,
+    VfioUserClient,
+    VfioUserFunction,
+    connect_to_the_blade,
+)
 from vfio_user_guest import as_the_guest
 
 #: How long, on the wall, a client is waited for: far longer than the
@@ -88,6 +105,30 @@ class TestAGuestAcceleratorBoardWithTheScaleUpLink:
             "card1.host",
             "switch.host",
         ]
+
+
+class TestAGuestGrid:
+    def test_has_rows_times_columns_cards_and_no_switch(self):
+        board = guest_grid(rows=2, columns=3)
+
+        assert len(board.hosts) == 6
+        assert board.switch is None
+
+    @pytest.mark.parametrize(
+        ("rows", "columns", "says"),
+        [
+            pytest.param(1, 1, "at least two chips", id="one card"),
+            pytest.param(-2, -2, "at least two chips", id="less than none"),
+            pytest.param(
+                1, MOST_CARDS + 1, f"1 to {MOST_CARDS}", id="one too many"
+            ),
+        ],
+    )
+    def test_of_a_size_a_guest_cannot_be_given_is_refused_saying_why(
+        self, rows, columns, says
+    ):
+        with pytest.raises(ValueError, match=says):
+            guest_grid(rows=rows, columns=columns)
 
 
 class TestQemusArguments:
@@ -198,6 +239,75 @@ class TestWhenAClientConnectsToTheScaleUpLinksSockets:
             )
 
         assert links == [True] * cards
+
+
+@pytest.mark.platform
+@pytest.mark.skipif(
+    not _core.has_vfio_user,
+    reason=(
+        "this build has no libvfio-user: uv run python "
+        "tools/build_vfio_user.py, then uv run cmake --preset vfio-user"
+    ),
+)
+class TestWhenAClientConnectsToAGridsSockets:
+    def test_it_brings_the_fabric_up_and_every_card_reaches_every_other(self):
+        rows, columns = 2, 3
+        board = guest_grid(
+            rows=rows,
+            columns=columns,
+            firmware=[
+                scripted_firmware().script for _ in range(rows * columns)
+            ],
+        )
+        board.platform.build()
+        with tempfile.TemporaryDirectory(prefix="sp-") as directory:
+            sockets = listen(board, directory)
+            said = as_the_guest(
+                board.platform,
+                board.far_ends,
+                lambda: said_of_the_grid_at(sockets, columns=columns),
+                patience=PATIENCE,
+            )
+
+        assert what_was_reached(said) == every_pair(rows, columns)
+        assert what_was_sent(said) == by_the_rule(rows, columns)
+
+
+def said_of_the_grid_at(sockets, *, columns) -> list[str]:
+    """What the client says, a line each, as it brings up the grid of the
+    cards at `sockets`, `columns` to a row, and tries every pair."""
+    said = []
+
+    def say(line):
+        yield from ()
+        said.append(line)
+
+    with ExitStack() as opened:
+        functions = [
+            opened.enter_context(VfioUserFunction(socket)) for socket in sockets
+        ]
+        memory = opened.enter_context(SharedMemory(len(functions) * SHARE))
+        for function in functions:
+            function.share(memory)
+        host = UserSpaceHost(memory)
+        cards = [
+            host.open_card(function, memory_size=SHARE)
+            for function in functions
+        ]
+        forwarders = [
+            host.carry_out(forwarder_of(host.registers_of(function)))
+            for function in functions
+        ]
+        host.carry_out(
+            run_script(
+                functools.partial(try_every_pair, say=say),
+                forwarders,
+                cards,
+                columns=columns,
+                say=say,
+            )
+        )
+    return said
 
 
 def links_once_brought_up(sockets) -> list[bool]:

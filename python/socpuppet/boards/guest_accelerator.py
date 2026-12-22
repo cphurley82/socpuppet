@@ -23,6 +23,8 @@ With `scale_up=True`, the cards' scale-up ports are joined by 🎭 the
 switch, as on the blade (docs/blade.md), and the switch's management
 function is served at a socket of its own too: a client finds four cards
 and the switch, and its fabric manager brings the fabric up through it.
+`guest_grid(rows=..., columns=...)` joins them in rows and columns instead,
+with no switch, as the grid's chips are (docs/grid.md).
 
 💡 It is a board of its own rather than an option of `accelerator`'s:
 that board's host is a script in the simulation, with a root complex and
@@ -69,13 +71,14 @@ from socpuppet.boards.accelerator_card import (
 )
 from socpuppet.boards.boot import Boot, from_rom
 from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.grid import links_of, refuse_unless_a_grid
 from socpuppet.boards.scale_up import (
     SWITCH_CLASS,
     SWITCH_DEVICE_ID,
+    connect_neighbours,
     connect_the_ports,
 )
 from socpuppet.components import (
-    AcceleratorFrontend,
     ScaleUpSwitch,
     Script,
     TensorOperation,
@@ -134,6 +137,7 @@ def guest_accelerator(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     scale_up: bool = False,
+    neighbours: int = 0,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
 
@@ -148,6 +152,10 @@ def guest_accelerator(
     switch in the group `switch`, whose management function is served by
     a host of its own, as each card's is: the fabric manager's way to the
     switch.
+
+    Or with `neighbours`, each card has a forwarder with a port for each of
+    so many, for a board that joins them with no switch to join by
+    `connect_neighbours`, as `guest_grid` does.
     """
     if not 1 <= cards <= MOST_CARDS:
         raise ValueError(
@@ -175,6 +183,7 @@ def guest_accelerator(
             boot=boot,
             memory_size=memory_size,
             serial_number=number,
+            neighbours=neighbours,
         )
         host = group.add(
             "host",
@@ -182,11 +191,11 @@ def guest_accelerator(
                 vendor_id=VENDOR_ID,
                 device_id=DEVICE_ID,
                 class_code=ACCELERATOR_CLASS,
-                function_size=AcceleratorFrontend.BAR0_SIZE,
+                function_size=card.bar0_size,
                 vectors=VECTORS,
             ),
         )
-        platform.connect(host.bar0, card.frontend.bar0)
+        platform.connect(host.bar0, card.bar0)
         platform.connect(card.dma.host, host.dma)
         platform.connect(card.frontend.irq0, host.irq0)
         placed.append(card)
@@ -198,6 +207,36 @@ def guest_accelerator(
         tuple(hosts),
         _switch_for(platform, placed) if scale_up else None,
     )
+
+
+def guest_grid(
+    *,
+    rows: int,
+    columns: int,
+    firmware: Sequence[Script] | None = None,
+) -> GuestAcceleratorBoard:
+    """🧦 Describe a grid of `rows` by `columns` cards, served to a QEMU guest.
+
+    The cards come row by row, each with a forwarder, joined to every card
+    of its row and of its column by the grid's one rule
+    (`socpuppet.boards.grid.links_of`), and served by a host of its own as
+    `guest_accelerator`'s are. `firmware` is as it has it. The guest is the
+    grid's head node: its fabric manager reaches each forwarder in its own
+    card's BAR0. A grid need not be square, and has at most `MOST_CARDS`.
+    """
+    refuse_unless_a_grid(rows, columns)
+    board = guest_accelerator(
+        cards=rows * columns,
+        firmware=firmware,
+        neighbours=rows + columns - 2,
+    )
+    for (card, port), (other, far_port) in links_of(rows=rows, columns=columns):
+        connect_neighbours(
+            board.platform,
+            (board.cards[card], port),
+            (board.cards[other], far_port),
+        )
+    return board
 
 
 def _switch_for(
