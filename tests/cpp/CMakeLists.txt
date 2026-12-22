@@ -117,6 +117,17 @@ target_link_libraries(kernel_tests PRIVATE
 # repository: "tests/cpp/support/bus_driver.h".
 target_include_directories(kernel_tests PRIVATE ${PROJECT_SOURCE_DIR})
 socpuppet_dev_checks(kernel_tests)
+# ⚠️ GCC 13 alone: two of its warnings are wrong about the copy of a vector
+# of one byte, a wire's level in a process bridge's message, once the copy
+# is inlined into a test (docs/upstream.md, under GCC): with the first off,
+# the second says the same of the same line. GCC 15 and clang have no such
+# complaint, and still check the tests for both.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND
+   CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+  target_compile_options(kernel_tests PRIVATE
+    -Wno-array-bounds -Wno-stringop-overflow)
+endif()
 # What the CPU tests expect a CPU to run with when nothing says.
 target_compile_definitions(kernel_tests PRIVATE
   SOCPUPPET_DBT_RISE_DEFAULT_BACKEND="${SOCPUPPET_DBT_RISE_DEFAULT_BACKEND}")

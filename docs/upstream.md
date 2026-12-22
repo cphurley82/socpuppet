@@ -2041,3 +2041,17 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: an item of a native format at an aligned address read and written as its own type, or a sentence in `memoryview`'s and `mmap`'s documentation that an item is not one access.
 - **Kind**: portability.
 - **When it lands**: the two calls go, and a `memoryview` of the mapping takes their place.
+
+## GCC
+
+[GCC](https://gcc.gnu.org/), the GNU compiler, and libstdc++, its C++ standard library: 13.3 as Ubuntu 24.04 packages it, which is the oldest compiler socpuppet builds with. GPL-3.0-or-later, with the runtime library exception.
+
+### GCC 13's `-Warray-bounds` and `-Wstringop-overflow` are wrong about the copy of a vector of one byte
+
+- **Where**: libstdc++'s `bits/stl_algobase.h`, `__copy_move<…>::__copy_m`, which since GCC 13 copies a range with `__builtin_memmove` if it has more than one element and with an assignment if it has exactly one; and the compiler's `-Warray-bounds` and `-Wstringop-overflow`, which look at that `memmove` after inlining.
+- **What is wrong**: copying a `std::vector<std::uint8_t>` that was made with one element, GCC 13 at `-O2` knows the copy's buffer is one byte and does not know that the source is one byte long, so it takes the branch for more than one element to be reachable and warns that its `memmove` would run past the buffer: `'void* __builtin_memmove(void*, const void*, long unsigned int)' forming offset 1 is out of the bounds [0, 1] [-Werror=array-bounds=]`. That branch is never taken for a vector of one. With `-Wno-array-bounds`, `-Wstringop-overflow` says the same of the same line: `writing between 2 and 9223372036854775807 bytes into a region of size 1 overflows the destination`. A vector made with two bytes draws neither.
+- **How to see it**: with GCC 13.3, without the options below, `uv run cmake --build --preset dev` stops in `tests/cpp/contracts/scale_up_link_test.cpp`, `tests/cpp/contracts/scale_up_forwarder_test.cpp` and `tests/cpp/platform/pcie_test.cpp`. Each inlines `ProcessBridgeEnd::SendWires` (`src/socpuppet/models/process_bridge_end.h`), which sends a wire's level as a message whose data is one byte, into `InProcessPipe::Send` (`src/socpuppet/core/in_process_pipe.h`), which copies the message. GCC 15 and Apple's clang build the same files without complaint.
+- **What we do**: `tests/cpp/CMakeLists.txt` gives `kernel_tests` `-Wno-array-bounds -Wno-stringop-overflow` with GCC 13 and with no other compiler, so the other compilers still check the tests for both. Writing the one byte another way (`std::vector<std::uint8_t>(1, level)`) changes nothing. The library and the Python extension build without the options: there the pipe is not known to be the in-process one, and the copy is not inlined.
+- **Upstream fix**: none to propose: GCC 15 no longer warns. It reads like one of GCC 13's false positives of `-Warray-bounds` in a `std::vector`'s copy; search GCC's bug tracker for it before reporting anything.
+- **Kind**: build.
+- **When it lands**: when Ubuntu 24.04 is no longer built for, the `if()` in `tests/cpp/CMakeLists.txt` goes.
