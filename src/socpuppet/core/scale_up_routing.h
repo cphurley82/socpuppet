@@ -18,13 +18,14 @@ enum class ScaleUpAccess : std::uint8_t { kRead, kWrite, kAtomic };
 // How many kinds there are.
 inline constexpr std::size_t kScaleUpAccessKinds = 3;
 
-// What a block that routes scale-up accesses among several ports knows, with
-// no simulator attached: how each port's link is, what said it was at the far
-// end of each, which port each accelerator ID leaves by, and what each port
-// has carried; and the registers the host reads and writes it all through.
-// Two blocks do: 🎭 the switch (core/scale_up_switch_logic.h) and a card's
-// forwarder (core/scale_up_forwarder_logic.h). Each has its registers where
-// its own map says.
+// What a block that routes scale-up accesses among several ports knows, with no
+// simulator attached: how each port's link is, what said it was at the far end
+// of each, which port each accelerator ID leaves by, and what each port has
+// carried; the host's mark that the fabric is ready; and the registers the host
+// reads and writes it all through. Two blocks do: 🎭 the switch
+// (core/scale_up_switch_logic.h) and a card's forwarder
+// (core/scale_up_forwarder_logic.h). Each has its registers where its own map
+// says.
 class ScaleUpRouting {
  public:
   // The far end of `port`, which said it is `serial_number`, asks to bring
@@ -55,11 +56,13 @@ class ScaleUpRouting {
 
  protected:
   // Where a block's register map has the registers this answers, as offsets:
-  // the two of the route table, and the first of each per-port array, which
-  // have a word for each of `most_ports` ports.
+  // the mark that the fabric is ready, the two of the route table, and the
+  // first of each per-port array, which have a word for each of `most_ports`
+  // ports.
   struct Layout {
     std::uint32_t most_ports;
     std::uint64_t ports;
+    std::uint64_t ready;
     std::uint64_t route_id;
     std::uint64_t route;
     std::uint64_t port_status;
@@ -108,6 +111,8 @@ class ScaleUpRouting {
 
   const Layout* layout_;
   std::vector<Port> ports_;
+  // The host's mark that the fabric is ready, which changes nothing here.
+  bool ready_ = false;
   // The route for each accelerator ID: a port's number and VALID, as the
   // ROUTE register has them.
   std::array<std::uint32_t, kScaleUpIds> routes_{};

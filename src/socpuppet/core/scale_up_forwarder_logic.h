@@ -113,6 +113,7 @@ class ScaleUpForwarderLogic : public ScaleUpRouting {
   static constexpr Layout kLayout{
       .most_ports = kMostPorts,
       .ports = SCALE_UP_FORWARDER_PORTS,
+      .ready = SCALE_UP_FORWARDER_READY,
       .route_id = SCALE_UP_FORWARDER_ROUTE_ID,
       .route = SCALE_UP_FORWARDER_ROUTE,
       .port_status = SCALE_UP_FORWARDER_PORT_STATUS,

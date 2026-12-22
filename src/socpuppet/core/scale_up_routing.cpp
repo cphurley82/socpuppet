@@ -14,6 +14,7 @@ constexpr std::uint64_t kRegisterBytes = 4;
 
 // The bits of the registers below, which every block that routes has alike:
 // the switch's map is where they are written.
+constexpr std::uint32_t kReady = SCALE_UP_SWITCH_READY_READY;
 constexpr std::uint32_t kUp = SCALE_UP_SWITCH_PORT_STATUS_UP;
 constexpr std::uint32_t kChanged = SCALE_UP_SWITCH_PORT_STATUS_CHANGED;
 constexpr std::uint32_t kDown = SCALE_UP_SWITCH_PORT_CONTROL_DOWN;
@@ -42,6 +43,7 @@ std::optional<std::uint32_t> ScaleUpRouting::PortAt(std::uint64_t offset,
 std::optional<std::uint32_t> ScaleUpRouting::ReadRegister(
     std::uint64_t offset) const {
   if (offset == layout_->ports) return Ports();
+  if (offset == layout_->ready) return ready_ ? kReady : 0U;
   if (offset == layout_->route_id) return route_id_;
   if (offset == layout_->route) return routes_[route_id_];
   if (const auto status = PortAt(offset, layout_->port_status)) {
@@ -70,6 +72,10 @@ std::optional<std::uint32_t> ScaleUpRouting::ReadRegister(
 }
 
 bool ScaleUpRouting::WriteRegister(std::uint64_t offset, std::uint32_t value) {
+  if (offset == layout_->ready) {
+    ready_ = (value & kReady) != 0;
+    return true;
+  }
   if (offset == layout_->route_id) {
     route_id_ = value & kIdMask;
     return true;

@@ -15,8 +15,8 @@ enum scale_up_forwarder_reason_e {
 
 addrmap scale_up_forwarder {
     name = "Scale-up forwarder";
-    desc = "What the host reads and writes of a card's forwarder: how many ports it has, the table of which port each accelerator ID leaves by, how each port's link is and what said it was at the far end, what each port has sent and how much of it was forwarded, and the last access that was refused.";
-    // Three registers, then ten arrays of 32, one for each port it can have.
+    desc = "What the host reads and writes of a card's forwarder: how many ports it has, the table of which port each accelerator ID leaves by, whether the fabric is ready, how each port's link is and what said it was at the far end, what each port has sent and how much of it was forwarded, and the last access that was refused.";
+    // Four registers, then ten arrays of 32, one for each port it can have.
     block_size = 0x800;
     default regwidth = 32;
 
@@ -41,6 +41,14 @@ addrmap scale_up_forwarder {
             desc = "There is a route. An access for an ID with none is refused as having no route.";
         } VALID[31:31] = 0;
     } ROUTE @ 0x08;
+
+    reg {
+        desc = "Whether the fabric is ready, as whoever made it says on each of its cards.";
+        field {
+            sw = rw;
+            desc = "The fabric is ready: this card, and every other in it, has its ID and its table. The card's reset clears this card's. The forwarder forwards whether or not this is set; it is for the host's programs that did not make the fabric, to read before they use the links.";
+        } READY[0:0] = 0;
+    } READY @ 0x0C;
 
     reg {
         desc = "How each port's link is.";

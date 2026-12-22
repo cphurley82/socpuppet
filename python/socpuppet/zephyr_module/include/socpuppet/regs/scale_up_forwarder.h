@@ -2,9 +2,10 @@
  * Scale-up forwarder: the registers.
  *
  * What the host reads and writes of a card's forwarder: how many ports it
- * has, the table of which port each accelerator ID leaves by, how each port's
- * link is and what said it was at the far end, what each port has sent and
- * how much of it was forwarded, and the last access that was refused.
+ * has, the table of which port each accelerator ID leaves by, whether the
+ * fabric is ready, how each port's link is and what said it was at the far
+ * end, what each port has sent and how much of it was forwarded, and the last
+ * access that was refused.
  *
  * Generated from regs/scale_up_forwarder.rdl by tools/regs.py. Do not edit:
  * change the register map and run `uv run python tools/lint.py --fix`.
@@ -44,6 +45,18 @@
  * route.
  */
 #define SCALE_UP_FORWARDER_ROUTE_VALID      (1U << 31U)
+
+/*
+ * Whether the fabric is ready, as whoever made it says on each of its cards.
+ */
+#define SCALE_UP_FORWARDER_READY       0x00CU
+/*
+ * The fabric is ready: this card, and every other in it, has its ID and its
+ * table. The card's reset clears this card's. The forwarder forwards whether
+ * or not this is set; it is for the host's programs that did not make the
+ * fabric, to read before they use the links.
+ */
+#define SCALE_UP_FORWARDER_READY_READY (1U << 0U)
 
 /* How each port's link is. */
 #define SCALE_UP_FORWARDER_PORT_STATUS         0x080U

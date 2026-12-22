@@ -189,6 +189,16 @@ inline void RemoveRow(BusDriver& bus, std::uint16_t id) {
   bus.Write32(kForwarderBase + SCALE_UP_FORWARDER_ROUTE, 0);
 }
 
+// Whether the card's fabric is marked ready, as its forwarder says.
+inline bool IsReady(BusDriver& bus) {
+  return (bus.Read32(kForwarderBase + SCALE_UP_FORWARDER_READY) &
+          SCALE_UP_FORWARDER_READY_READY) != 0;
+}
+inline void MarkReady(BusDriver& bus, bool ready) {
+  bus.Write32(kForwarderBase + SCALE_UP_FORWARDER_READY,
+              ready ? SCALE_UP_FORWARDER_READY_READY : 0U);
+}
+
 // What a forwarder says of the last access refused.
 struct Refusal {
   std::uint32_t reason = SCALE_UP_FORWARDER_PORT_REFUSED_REASON_NONE;
@@ -570,6 +580,51 @@ TYPED_TEST_P(ScaleUpForwarderContract,
   EXPECT_TRUE(up_at_a_after);
 }
 
+// ---- The mark that the fabric is ready.
+
+TYPED_TEST_P(ScaleUpForwarderContract,
+             ACardWithItsTableIsNotReadyUntilItsHostMarksIt) {
+  bool with_a_table_alone = true;
+  bool once_marked = false;
+
+  this->Run([&](BusDriver& a) {
+    with_a_table_alone = IsReady(a);
+    MarkReady(a, true);
+    once_marked = IsReady(a);
+  });
+
+  EXPECT_FALSE(with_a_table_alone);
+  EXPECT_TRUE(once_marked);
+}
+
+TYPED_TEST_P(ScaleUpForwarderContract,
+             ACardIsNoLongerReadyOnceItsHostTakesTheMarkBack) {
+  bool once_unmarked = true;
+
+  this->Run([&](BusDriver& a) {
+    MarkReady(a, true);
+    MarkReady(a, false);
+    once_unmarked = IsReady(a);
+  });
+
+  EXPECT_FALSE(once_unmarked);
+}
+
+TYPED_TEST_P(ScaleUpForwarderContract, ACardResetIsNoLongerReady) {
+  bool ready_before = false;
+  bool ready_after = true;
+
+  this->Run(kIdle, [&](BusDriver& b) {
+    MarkReady(b, true);
+    ready_before = IsReady(b);
+    this->Reset(b, "b");
+    ready_after = IsReady(b);
+  });
+
+  EXPECT_TRUE(ready_before);
+  EXPECT_FALSE(ready_after);
+}
+
 // ---- What is forwarded.
 
 TYPED_TEST_P(ScaleUpForwarderContract,
@@ -823,6 +878,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     TwoLinksHeldDownOneAfterTheOtherAreBothDownAtTheirFarEnds,
     ALinkHeldDownAsItIsComingUpIsDownAtBothEnds, ACardResetForgetsItsTable,
     ACardResetTakesItsLinksDownUntilItsFirmwareAsksAgain,
+    ACardWithItsTableIsNotReadyUntilItsHostMarksIt,
+    ACardIsNoLongerReadyOnceItsHostTakesTheMarkBack, ACardResetIsNoLongerReady,
     AnAccessForACardTwoLinksAwayReachesItsWindowThroughAnIdleCard,
     AnAccessForACardOneLinkAwayReachesItsWindow,
     TwoCardsAddingToOneWordOfAThirdsLoseNoUpdateWhenOneIsForwarded,

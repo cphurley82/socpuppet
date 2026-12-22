@@ -10,9 +10,9 @@
 namespace socpuppet {
 
 // What socpuppet's 🎭 scale-up switch stand-in is, with no simulator
-// attached (docs/models/scale-up-switch.md): the ports, the routes and the
-// counters every block that routes has (ScaleUpRouting), each access
-// counted against the port it came in on, and the fabric manager's mark;
+// attached (docs/models/scale-up-switch.md): the ports, the routes, the
+// counters and the fabric manager's mark every block that routes has
+// (ScaleUpRouting), each access counted against the port it came in on;
 // all of it behind the registers the host manages it through
 // (regs/scale_up_switch.rdl). Its SystemC shell, models/scale_up_switch.h,
 // carries the accesses.
@@ -36,6 +36,7 @@ class ScaleUpSwitchLogic : public ScaleUpRouting {
   static constexpr Layout kLayout{
       .most_ports = kMostPorts,
       .ports = SCALE_UP_SWITCH_PORTS,
+      .ready = SCALE_UP_SWITCH_READY,
       .route_id = SCALE_UP_SWITCH_ROUTE_ID,
       .route = SCALE_UP_SWITCH_ROUTE,
       .port_status = SCALE_UP_SWITCH_PORT_STATUS,
@@ -46,8 +47,6 @@ class ScaleUpSwitchLogic : public ScaleUpRouting {
       .port_atomics = SCALE_UP_SWITCH_PORT_ATOMICS,
       .port_bytes = SCALE_UP_SWITCH_PORT_BYTES,
   };
-
-  bool ready_ = false;
 };
 
 }  // namespace socpuppet

@@ -61,7 +61,7 @@ How to read it: follow the thick arrows from A's engine to C's memory. Each forw
 | `from_port0`, `to_port0` | The card's own [scale-up port](scale-up-port.md), which meets the forwarder as it would a switch. |
 | `from_port1`, `to_port1` ... | The link to each neighbour: what comes from its forwarder, and what goes to it. `sp.ScaleUpForwarder.link_ports(n)` names port `n`'s two. A port with no neighbour may be left unconnected. |
 | `host` | The registers, which the host reaches through the card's own PCIe function. |
-| `reset` | The card's reset. As it rises the forwarder is as at power-on, its table empty, and each neighbour whose link was up is told that it is down. |
+| `reset` | The card's reset. As it rises the forwarder is as at power-on, its table empty and its fabric not ready, and each neighbour whose link was up is told that it is down. |
 
 | Parameter | What it is |
 |---|---|
@@ -71,7 +71,8 @@ How to read it: follow the thick arrows from A's engine to C's memory. Each forw
 ### Where an access goes
 
 - **The table decides.** An access goes out of the port its accelerator ID's route names. The card's own ID is in the table too, with port 0.
-- **The host writes the table**, through the card's PCIe function. 🧵 `sp.GridFabricManager` does it for a [grid](../grid.md#how-the-fabric-comes-up), and for any other shape a host writes its own. There is no register that says the tables are done, as the [switch](scale-up-switch.md) has: whoever wrote them has to remember.
+- **The host writes the table**, through the card's PCIe function. 🧵 `sp.GridFabricManager` does it for a [grid](../grid.md#how-the-fabric-comes-up), and for any other shape a host writes its own.
+- **The host says when it is done**, with `READY`. 💡 The forwarder makes nothing of it: it is a mark for the host's other programs, which cannot see what the one that wrote the tables remembers. The [switch](scale-up-switch.md) has one register for its whole fabric, and here there is no one place for it, so each card has its own, to be set once *every* card has its ID and its table. ⚠️ A card's reset clears that card's mark and no other's, so a program that wants to know of the whole fabric reads the mark of every card it means to use: one that is late, and has not joined, has none.
 - **No access goes back the way it came.** If the route of an access from a neighbour names that neighbour's port, the access is refused.
 - **No access goes round for ever.** Each forwarder adds one to a count the access carries, and one that has been forwarded 8 times is refused. A grid's shortest way is forwarded once; only a mistake in the tables reaches 8. 🎓 An internet packet's time to live is the same safeguard.
 - **A hop costs no simulated time**, as the rest of the scale-up link costs none.
@@ -83,7 +84,7 @@ The card's firmware needs no change, and does not know that the forwarder is the
 - **A link comes up once both cards' firmware has asked.** The first to ask is refused, and the second brings the link up at both ends.
 - **`PORT_FAR_END` says who is there**: the serial number of the card at the other end, which is how a host finds out how the cards are wired.
 - **The host may hold a link down** with `PORT_CONTROL`, and let it up again. The far end is told each time, and trains the link again by itself.
-- **After a card's reset** its links stay down until its firmware asks again, and its table is empty until the host writes it again. 💡 An empty table is how a grid's fabric manager knows a reset card, and it [has everything go round it](../grid.md#when-things-go-wrong) until it is back.
+- **After a card's reset** its links stay down until its firmware asks again, and its table is empty, and its `READY` clear, until the host writes them again. 💡 An empty table is how a grid's fabric manager knows a reset card, and it [has everything go round it](../grid.md#when-things-go-wrong) until it is back.
 
 ⚠️ The card's identity has a `LINK` word and a `SWITCH_PORT` word, and its scale-up port has a `STATUS`. On a card with a forwarder these speak of the short link between the port and the forwarder, which is up whenever the firmware has asked. To know about a neighbour's link, read the forwarder's `PORT_STATUS`.
 
@@ -115,6 +116,7 @@ They are in the card's BAR0 (the piece of the host's address map its PCIe functi
 | `0x000` | `PORTS` | read | How many ports the forwarder has: port 0, which is this card's own scale-up port, and one for each neighbour. 2 to 32. |
 | `0x004` | `ROUTE_ID` | read, write | Which accelerator ID `ROUTE` is about. Bits 9 to 0 `ID`: The ID, ten bits. |
 | `0x008` | `ROUTE` | read, write | The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it. Bits 7 to 0 `PORT`: Which port an access for the ID goes out of: 0 for this card's own ID, and a neighbour's port for any other. Bit 31 `VALID`: There is a route. An access for an ID with none is refused as having no route. |
+| `0x00C` | `READY` | read, write | Whether the fabric is ready, as whoever made it says on each of its cards. Bit 0 `READY`: The fabric is ready: this card, and every other in it, has its ID and its table. The card's reset clears this card's. The forwarder forwards whether or not this is set; it is for the host's programs that did not make the fabric, to read before they use the links. |
 | `0x080` | `PORT_STATUS[32]` | read, write | How each port's link is. Bit 0 `UP` (read only): The link is up: both ends have asked for it, and neither has taken it down since. Bit 1 `CHANGED` (write one to clear): The link has come up or gone down since the host last cleared this. |
 | `0x100` | `PORT_FAR_END[32]` | read | What the far end of each port said it was, as the link was trained: the serial number of the card there. Zero for a port whose link has never come up. |
 | `0x180` | `PORT_CONTROL[32]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again. |
@@ -153,7 +155,7 @@ With each card a SoC of its own on a board placed onto cores ([placement.md](../
 
 | To see | Run | It needs |
 |---|---|---|
-| The contract: each link's training, holding down and reset, what is forwarded, counted and refused, over direct links, slow ones and process bridges | `uv run ctest --preset fast -R ScaleUpForwarderContract` | the build |
+| The contract: each link's training, holding down and reset, the ready mark, what is forwarded, counted and refused, over direct links, slow ones and process bridges | `uv run ctest --preset fast -R ScaleUpForwarderContract` | the build |
 | Three cards in an L: the first reads, writes and adds to the third's memory, and is refused with either link down; and the same with a process for each card | `uv run pytest tests/python/test_scale_up_forwarder.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

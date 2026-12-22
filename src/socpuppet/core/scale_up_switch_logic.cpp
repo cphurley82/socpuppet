@@ -10,9 +10,7 @@ bool ScaleUpSwitchLogic::ReadRegister(std::uint64_t offset,
                                       std::span<std::uint8_t> out) const {
   if (out.size() != sizeof(std::uint32_t)) return false;
   const std::optional<std::uint32_t> value =
-      offset == SCALE_UP_SWITCH_READY
-          ? std::optional{ready_ ? SCALE_UP_SWITCH_READY_READY : 0U}
-          : ScaleUpRouting::ReadRegister(offset);
+      ScaleUpRouting::ReadRegister(offset);
   if (!value) return false;
   StoreLittleEndian(*value, out);
   return true;
@@ -20,13 +18,9 @@ bool ScaleUpSwitchLogic::ReadRegister(std::uint64_t offset,
 
 bool ScaleUpSwitchLogic::WriteRegister(std::uint64_t offset,
                                        std::span<const std::uint8_t> in) {
-  if (in.size() != sizeof(std::uint32_t)) return false;
-  const auto value = LoadLittleEndian<std::uint32_t>(in);
-  if (offset == SCALE_UP_SWITCH_READY) {
-    ready_ = (value & SCALE_UP_SWITCH_READY_READY) != 0;
-    return true;
-  }
-  return ScaleUpRouting::WriteRegister(offset, value);
+  return in.size() == sizeof(std::uint32_t) &&
+         ScaleUpRouting::WriteRegister(offset,
+                                       LoadLittleEndian<std::uint32_t>(in));
 }
 
 }  // namespace socpuppet

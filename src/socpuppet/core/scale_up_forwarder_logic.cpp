@@ -12,6 +12,7 @@ namespace {
 
 // ScaleUpRouting reads and writes the bits as the switch's map has them, so
 // this map has them in the same places.
+static_assert(SCALE_UP_FORWARDER_READY_READY == SCALE_UP_SWITCH_READY_READY);
 static_assert(SCALE_UP_FORWARDER_PORT_STATUS_UP ==
               SCALE_UP_SWITCH_PORT_STATUS_UP);
 static_assert(SCALE_UP_FORWARDER_PORT_STATUS_CHANGED ==
