@@ -616,6 +616,16 @@ class TestWhenAProgramInTheGuestStopsAndResetsACardByItsDriver:
             "the next job right" in said
         ), "\n".join(said)
 
+    def test_a_card_reset_behind_the_drivers_back_fails_a_receive_with_eio(
+        self, guest_stopping_and_resetting_said
+    ):
+        said = guest_stopping_and_resetting_said
+
+        assert (
+            "guest: reset behind the driver on accel0: not enabled; "
+            "receive EIO; the run lost; the next job right" in said
+        ), "\n".join(said)
+
 
 @pytest.mark.long
 @pytest.mark.platform(scope="class")

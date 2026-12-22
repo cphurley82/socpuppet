@@ -9,6 +9,8 @@ and says on the console how the card took each:
     guest: abort on accel0: ABORTED at step 0; the next job right
     guest: closed with a run waiting on accel0; the next job right
     guest: reset accel0: programs 0; old handle stale; the next job right
+    guest: reset behind the driver on accel0: not enabled; receive EIO; \
+the run lost; the next job right
 
 - **An abort.** A run whose program waits for a word no card will ever
   add waits for ever, until the host aborts it: it ends ABORTED, saying
@@ -17,16 +19,27 @@ and says on the console how the card took each:
   the device closes, so the next program to open the card has it.
 - **A reset.** The card forgets its programs, a handle from before is
   refused as stale, and a program loaded again runs.
+- **A reset behind the driver's back.** A write to the card's RESET
+  register through sysfs, which neither the driver nor the program is
+  told of, with a run waiting: the driver says the card is not enabled,
+  and fails a receive with EIO, since the rings it has are of a card that
+  is no more. The runtime calls the run lost, and enables the card again
+  as it is next asked for something.
 
 Each next job is drive_the_cards.py's matrix multiply.
 """
 
-from drive_the_cards import X, Y, matrices
+import errno
 
-from socpuppet.accel import open_card
+from drive_the_cards import X, Y, matrices
+from drive_the_cards_by_their_driver import function_of
+
+from socpuppet.accel import AccelCardDriver, open_card
 from socpuppet.accelerator_host import Card, status_name
 from socpuppet.accelerator_program import Program
-from socpuppet.errors import AcceleratorError, StaleHandle
+from socpuppet.errors import AcceleratorError, CardWasReset, StaleHandle
+from socpuppet.regs import accelerator_rings
+from socpuppet.sysfs import SysfsFunction
 from socpuppet.user_space import UserSpaceHost
 
 DEVICE = "/dev/accel/accel0"
@@ -99,6 +112,42 @@ def reset() -> str:
         HOST.carry_out(card.close())
 
 
+def reset_behind_the_driver() -> str:
+    """Reset the card by its register, with a run waiting.
+
+    Returns what its driver says, and how the run and the next job go.
+    """
+    driver = AccelCardDriver(DEVICE)
+    HOST.carry_out(driver.enable())
+    card = Card(driver)
+    try:
+        handle = HOST.carry_out(card.load(waiting_for_nobody()))
+        job = HOST.carry_out(card.execute(handle, bytes(16), 16))
+        with SysfsFunction(function_of("accel0")) as function:
+            function.write32(
+                accelerator_rings.RESET, accelerator_rings.RESET_CARD
+            )
+        enabled = (
+            "enabled" if HOST.carry_out(driver.enabled()) else "not enabled"
+        )
+        try:
+            HOST.carry_out(driver.poll())
+            received = "nothing"
+        except OSError as error:
+            received = errno.errorcode[error.errno or 0]
+        try:
+            HOST.carry_out(card.wait(job))
+            run = "the run finished"
+        except CardWasReset:
+            run = "the run lost"
+        return (
+            f"{enabled}; receive {received}; {run}; "
+            f"the next job {the_next_job(card)}"
+        )
+    finally:
+        HOST.carry_out(card.close())
+
+
 def main() -> None:
     """Stop and reset the card, and say how each went."""
     print(f"guest: abort on accel0: {abort()}", flush=True)
@@ -108,6 +157,11 @@ def main() -> None:
         flush=True,
     )
     print(f"guest: reset accel0: {reset()}", flush=True)
+    print(
+        f"guest: reset behind the driver on accel0: "
+        f"{reset_behind_the_driver()}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
