@@ -705,7 +705,9 @@ inline void ProcessBridges::WaitForWhatComes(
     return static_cast<int>(std::clamp<std::chrono::milliseconds::rep>(
         left.count(), 0, std::numeric_limits<int>::max()));
   };
-  while (::poll(pipes.data(), pipes.size(), timeout()) < 0) {
+  // ⚠️ nfds_t is narrower than a size on macOS.
+  const auto count = static_cast<nfds_t>(pipes.size());
+  while (::poll(pipes.data(), count, timeout()) < 0) {
     if (errno == EINTR) continue;
     throw std::runtime_error(
         std::string("cannot wait for a process bridge's far ends: ") +
