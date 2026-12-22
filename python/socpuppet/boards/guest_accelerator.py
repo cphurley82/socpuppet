@@ -30,8 +30,12 @@ with no switch, as the grid's chips are (docs/grid.md).
 that board's host is a script in the simulation, with a root complex and
 root ports, and this one's host is outside it, with none of those. The
 cards are split as `accelerator`'s are, card n in the group `card`, then
-`card1`, `card2` and on, each with its host in its group, so that a run
-that places each card on a core of its own keeps its host beside it.
+`card1`, `card2` and on, each with its host in its group.
+
+🧵 `guest_cards` describes the same cards as SoCs, to place onto cores
+(`sp.run_on_cores`, docs/placement.md): each keeps its host beside it, so
+the process a card is in serves it to the guest, and only the scale-up
+links cross between processes.
 
 🧵 A program in this machine's own Python can be the cards' client as
 QEMU is (socpuppet.vfio_user), and then the simulation runs in a process
@@ -41,16 +45,18 @@ by hand:
     python -m socpuppet.boards.guest_accelerator /tmp/sp --cards 4 --scale-up
 
 It builds the board, serves each card (and the switch) at a socket in the
-directory, says where, as a JSON list, and is pumped until its standard
+directory, says where, as a JSON list, and runs until its standard
 input ends (Ctrl-D, or the program that started it going), or it is sent
 SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`). Until then a line `reset 2`
 on its standard input resets card 2, as a hand on the card would: whoever
-has the card open is not told.
+has the card open is not told. With `--cores 5`, the switch and each of four
+cards has a process of its own.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -67,6 +73,7 @@ from socpuppet.boards.accelerator_card import (
     AcceleratorCard,
     add_accelerator_function,
     card_group,
+    card_name,
     scripted_firmware,
 )
 from socpuppet.boards.boot import Boot, from_rom
@@ -77,6 +84,9 @@ from socpuppet.boards.scale_up import (
     SWITCH_DEVICE_ID,
     connect_neighbours,
     connect_the_ports,
+    scale_up_ports,
+    switch_link,
+    switch_ports,
 )
 from socpuppet.components import (
     ScaleUpSwitch,
@@ -85,8 +95,8 @@ from socpuppet.components import (
     VfioUserHost,
 )
 from socpuppet.placed import Placed, PlacedVfioUserHost
+from socpuppet.placement import Board, Soc, Tell, run_on_cores
 from socpuppet.platform import Platform
-from socpuppet.pump import pump
 from socpuppet.regs import accelerator_rings, scale_up_switch
 from socpuppet.serving import ServingProcess, UntilToldToStop, tell_where
 from socpuppet.tensor_operations import OPERATIONS
@@ -159,11 +169,7 @@ def guest_accelerator(
     so many, for a board that joins them with no switch to join by
     `connect_neighbours`, as `guest_grid` does.
     """
-    if not 1 <= cards <= MOST_CARDS:
-        raise ValueError(
-            f"The board was asked for {cards} cards, and a guest has room "
-            f"for 1 to {MOST_CARDS}. Give it 1 to {MOST_CARDS}."
-        )
+    _refuse_cards_a_guest_has_no_room_for(cards)
     scripts: Sequence[Script | None] = (
         [None] * cards if firmware is None else firmware
     )
@@ -176,30 +182,15 @@ def guest_accelerator(
     placed = []
     hosts = []
     for number, script in enumerate(scripts):
-        group = card_group(platform, number)
-        card = add_accelerator_function(
+        card, host = _add_a_card_and_its_host(
             platform,
-            group=group,
+            number,
             firmware=script,
             operations=operations,
             boot=boot,
             memory_size=memory_size,
-            serial_number=number,
             neighbours=neighbours,
         )
-        host = group.add(
-            "host",
-            VfioUserHost(
-                vendor_id=VENDOR_ID,
-                device_id=DEVICE_ID,
-                class_code=ACCELERATOR_CLASS,
-                function_size=card.bar0_size,
-                vectors=VECTORS,
-            ),
-        )
-        platform.connect(host.bar0, card.bar0)
-        platform.connect(card.dma.host, host.dma)
-        platform.connect(card.frontend.irq0, host.irq0)
         placed.append(card)
         hosts.append(host)
     return GuestAcceleratorBoard(
@@ -241,12 +232,172 @@ def guest_grid(
     return board
 
 
+def guest_cards(
+    board: Board,
+    *,
+    directory: str,
+    cards: int = 1,
+    card_image: str | None = None,
+    card_rom: str | None = None,
+    scale_up: bool = False,
+    memory_size: int = MEMORY_SIZE,
+) -> None:
+    """🧵 Describe the same cards as SoCs, to place onto cores.
+
+    It is `guest_accelerator`'s board for `sp.run_on_cores`: each card is a
+    SoC with the host that serves it in it, and so is the switch, which is
+    listed first. 💡 So whichever process a card is placed in serves that
+    card to the guest itself: the guest's register accesses, the card's DMA
+    and its interrupt stay there, and only the scale-up links cross from
+    one process to another.
+
+    Once its process has loaded it, each is served at its socket in
+    `directory` (`sockets_in`). Each card runs `card_image`, the Zephyr
+    firmware's ELF file, or 🎭 with None the stand-in for it, and with
+    `card_rom` boots it from its flash.
+    """
+    _refuse_cards_a_guest_has_no_room_for(cards)
+    sockets = sockets_in(directory, cards=cards, scale_up=scale_up)
+    if scale_up:
+        board.soc(
+            "switch",
+            functools.partial(_the_switch, cards=cards, socket=sockets[-1]),
+        )
+    for number in range(cards):
+        name = card_name(number)
+        board.soc(
+            name,
+            functools.partial(
+                _a_card,
+                number=number,
+                socket=sockets[number],
+                image=card_image,
+                rom=card_rom,
+                memory_size=memory_size,
+            ),
+        )
+        if scale_up:
+            switch_link(
+                board, f"scale_up{number or ''}", name, "switch", port=number
+            )
+
+
+def _the_switch(platform: Platform, *, cards: int, socket: Path) -> Soc:
+    switch, host = _add_a_switch_and_its_host(platform, ports=cards)
+    return Soc(
+        ports=switch_ports(switch),
+        load=lambda: host.listen(socket),
+        far_ends=[host],
+    )
+
+
+def _a_card(
+    platform: Platform,
+    *,
+    number: int,
+    socket: Path,
+    image: str | None,
+    rom: str | None,
+    memory_size: int,
+) -> Soc:
+    card, host = _add_a_card_and_its_host(
+        platform,
+        number,
+        firmware=None if image else scripted_firmware().script,
+        operations=OPERATIONS,
+        boot=from_rom if image and rom else None,
+        memory_size=memory_size,
+    )
+
+    def load() -> None:
+        if image is not None:
+            load_firmware(platform, image, via=card.cpu.socket, rom=rom)
+        host.listen(socket)
+
+    def hear(line: str) -> None:
+        """Reset the card, which is all it is ever told (`_hear`).
+
+        💡 The write to the card's RESET register is a debugger's, which
+        lands at once, and the card's CPU and its link hear of it at the next
+        real access to the card's registers, from whoever has the card open.
+        """
+        assert line == "reset"
+        platform.poke32(
+            accelerator_rings.RESET, accelerator_rings.RESET_CARD, via=host.bar0
+        )
+
+    return Soc(
+        ports=scale_up_ports(card),
+        load=load,
+        far_ends=[host],
+        hear=hear,
+    )
+
+
+def _refuse_cards_a_guest_has_no_room_for(cards: int) -> None:
+    if not 1 <= cards <= MOST_CARDS:
+        raise ValueError(
+            f"The board was asked for {cards} cards, and a guest has room "
+            f"for 1 to {MOST_CARDS}. Give it 1 to {MOST_CARDS}."
+        )
+
+
+def _add_a_card_and_its_host(
+    platform: Platform,
+    number: int,
+    *,
+    firmware: Script | None,
+    operations: Mapping[int, TensorOperation],
+    boot: Boot | None,
+    memory_size: int,
+    neighbours: int = 0,
+) -> tuple[AcceleratorCard, PlacedVfioUserHost]:
+    """Card `number`, and the host that serves it to the guest.
+
+    With `neighbours`, it has a forwarder with a port for each of so many.
+    """
+    group = card_group(platform, number)
+    card = add_accelerator_function(
+        platform,
+        group=group,
+        firmware=firmware,
+        operations=operations,
+        boot=boot,
+        memory_size=memory_size,
+        serial_number=number,
+        neighbours=neighbours,
+    )
+    host = group.add(
+        "host",
+        VfioUserHost(
+            vendor_id=VENDOR_ID,
+            device_id=DEVICE_ID,
+            class_code=ACCELERATOR_CLASS,
+            function_size=card.bar0_size,
+            vectors=VECTORS,
+        ),
+    )
+    platform.connect(host.bar0, card.bar0)
+    platform.connect(card.dma.host, host.dma)
+    platform.connect(card.frontend.irq0, host.irq0)
+    return card, host
+
+
 def _switch_for(
     platform: Platform, cards: Sequence[AcceleratorCard]
 ) -> GuestSwitch:
     """🎭 A switch that joins `cards`, served to the guest by a host."""
+    served = _add_a_switch_and_its_host(platform, ports=len(cards))
+    connect_the_ports(platform, served.switch, cards)
+    return served
+
+
+def _add_a_switch_and_its_host(
+    platform: Platform, *, ports: int
+) -> GuestSwitch:
+    """🎭 A switch of `ports` ports, and the host that serves it."""
     group = platform.group("switch")
-    switch = group.add("switch", ScaleUpSwitch(port_count=len(cards)))
+    switch = group.add("switch", ScaleUpSwitch(port_count=ports))
     host = group.add(
         "host",
         VfioUserHost(
@@ -259,7 +410,6 @@ def _switch_for(
         ),
     )
     platform.connect(host.bar0, switch.host)
-    connect_the_ports(platform, switch, cards)
     return GuestSwitch(switch, host)
 
 
@@ -273,14 +423,25 @@ def listen(
     one. ⚠️ A socket's path is at most 107 bytes, so keep `directory`
     short.
     """
-    sockets = [
-        Path(directory) / f"card{n}.sock" for n in range(len(board.hosts))
-    ]
-    if board.switch is not None:
-        sockets.append(Path(directory) / "switch.sock")
+    sockets = sockets_in(
+        directory, cards=len(board.cards), scale_up=board.switch is not None
+    )
     for host, socket in zip(board.far_ends, sockets, strict=True):
         host.listen(socket)
     return sockets
+
+
+def sockets_in(
+    directory: str | os.PathLike[str], *, cards: int, scale_up: bool
+) -> list[Path]:
+    """Where in `directory` the cards are served: card n at `card<n>.sock`.
+
+    With `scale_up` the switch is served too, last, at `switch.sock`.
+    """
+    names = [f"card{number}" for number in range(cards)]
+    if scale_up:
+        names.append("switch")
+    return [Path(directory) / f"{name}.sock" for name in names]
 
 
 def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
@@ -314,24 +475,18 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
     ]
 
 
-def _hear(board: GuestAcceleratorBoard, line: str) -> None:
+def _hear(tell: Tell, cards: int, line: str) -> None:
     """Do what a line of the process's standard input says: `reset 2`.
 
-    💡 The write to the card's RESET register is a debugger's, which lands
-    at once, and the card's CPU and its link hear of it at the next real
-    access to the card's registers, from whoever has the card open.
+    `tell` tells one of the board's SoCs, whichever process it is in.
     """
     asked, _, number = line.partition(" ")
-    if asked == "reset" and number in map(str, range(len(board.hosts))):
-        board.platform.poke32(
-            accelerator_rings.RESET,
-            accelerator_rings.RESET_CARD,
-            via=board.hosts[int(number)].bar0,
-        )
+    if asked == "reset" and number in map(str, range(cards)):
+        tell(card_name(int(number)), asked)
         return
     print(
         f"The simulation was told {line!r}, and does nothing about it. It "
-        f"knows `reset N`, for a card from 0 to {len(board.hosts) - 1}.",
+        f"knows `reset N`, for a card from 0 to {cards - 1}.",
         file=sys.stderr,
     )
 
@@ -344,6 +499,7 @@ def serve_in_a_process(
     card_rom: str | os.PathLike[str] | None = None,
     scale_up: bool = False,
     memory_size: int = MEMORY_SIZE,
+    cores: int = 1,
 ) -> ServingProcess:
     """Start the cards' simulation in a process of its own, serving them.
 
@@ -356,6 +512,11 @@ def serve_in_a_process(
     once they are served. Told `reset 2` (`ServingProcess.tell`), it resets
     card 2 behind the back of whoever has it open. ⚠️ A socket's path is at
     most 107 bytes, so keep `directory` short.
+
+    🧵 With `cores`, the cards and the switch are placed onto so many
+    (`sp.run_on_cores`), each process but the first started by the one this
+    starts, and ended with it. More than one needs `scale_up`, whose links
+    are what joins the processes.
     """
     return ServingProcess.start(
         __name__,
@@ -374,6 +535,7 @@ def serve_in_a_process(
             ),
             *(("--scale-up",) if scale_up else ()),
             *("--card-memory", str(memory_size)),
+            *("--cores", str(cores)),
         ],
     )
 
@@ -416,32 +578,42 @@ def main(arguments: Sequence[str]) -> int:
         help="the descriptor to say where the sockets are on; standard "
         "output if none",
     )
+    parser.add_argument(
+        "--cores",
+        type=int,
+        default=1,
+        help="how many cores to place the cards and the switch onto, a "
+        "process each; more than one needs --scale-up",
+    )
     given = parser.parse_args(arguments)
-    image, rom = given.card_image, given.card_rom
-    board = guest_accelerator(
+    until = UntilToldToStop()
+
+    def serve(tell: Tell) -> None:
+        until.hear = functools.partial(_hear, tell, given.cards)
+        tell_where(sockets, given.tell)
+
+    sockets = sockets_in(
+        given.directory, cards=given.cards, scale_up=given.scale_up
+    )
+    run_on_cores(
+        guest_cards,
+        cores=given.cores,
+        until=lambda _: until.told,
+        far_ends=[until],
+        once_loaded=serve,
+        directory=given.directory,
         cards=given.cards,
-        firmware=(
-            None
-            if image
-            else [scripted_firmware().script for _ in range(given.cards)]
-        ),
-        boot=from_rom if image and rom else None,
+        card_image=given.card_image,
+        card_rom=given.card_rom,
         scale_up=given.scale_up,
         memory_size=given.card_memory,
-    )
-    board.platform.build()
-    if image:
-        for card in board.cards:
-            load_firmware(board.platform, image, via=card.cpu.socket, rom=rom)
-    until = UntilToldToStop(lambda line: _hear(board, line))
-    tell_where(listen(board, given.directory), given.tell)
-    pump(
-        board.platform,
-        far_ends=[*board.far_ends, until],
-        until=lambda: until.told,
     )
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # ⚠️ Run as a program this module is `__main__`, which a process it starts
+    # cannot import the board's function from: so `main` is its module's.
+    from socpuppet.boards import guest_accelerator as this_module
+
+    sys.exit(this_module.main(sys.argv[1:]))

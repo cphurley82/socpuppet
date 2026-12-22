@@ -15,7 +15,8 @@ host's carried out by `UserSpaceHost`. The tokens must be numpy's, as
 they are on the blade in the simulation (test_blade.py).
 
 What each test runs on: both splits, with the cards on 🎭 the Python
-stand-in for their firmware and on their Zephyr firmware. Each run's wall
+stand-in for their firmware and on their Zephyr firmware, in one process
+and each in a process of its own (`cores=`). Each run's wall
 time and what crossed the scale-up link go into the test report; no test
 asserts on a wall time. They need a build with libvfio-user.
 
@@ -68,10 +69,12 @@ def numpy_s_answer():
 
 
 class TestTheBladeFromThisMachinesPython:
+    # 🧵 On one core, and on one for the switch and one for each card.
+    @pytest.mark.parametrize("cores", [1, 1 + CARDS])
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
     @pytest.mark.parametrize("split", SPLITS)
     def test_answers_the_prompt_with_numpy_s_tokens(
-        self, firmware, numpy_s_answer, record_property, split, cards_run
+        self, firmware, numpy_s_answer, record_property, split, cards_run, cores
     ):
         card_image = firmware(IMAGE) if cards_run == "Zephyr" else None
         started = time.perf_counter()
@@ -79,14 +82,18 @@ class TestTheBladeFromThisMachinesPython:
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
             serve_in_a_process(
-                directory, cards=CARDS, card_image=card_image, scale_up=True
+                directory,
+                cards=CARDS,
+                card_image=card_image,
+                scale_up=True,
+                cores=cores,
             ) as served,
         ):
             tokens, sent = the_host_answers(served.sockets, split)
 
         seconds = time.perf_counter() - started
         record_property(
-            "report", report(split, cards_run, seconds, tokens, sent)
+            "report", report(split, cards_run, cores, seconds, tokens, sent)
         )
         assert tokens == numpy_s_answer
 
@@ -252,13 +259,14 @@ def the_host_answers(sockets, split):
         )
 
 
-def report(split, cards_run, seconds, tokens, sent):
+def report(split, cards_run, cores, seconds, tokens, sent):
     """What a run says in the test report: its wall time, its tokens, and
     what each card sent across the scale-up link."""
     return "\n".join(
         [
             f"🧦 the blade from this machine's Python, {split}, cards on "
-            f"{cards_run}: {seconds:.2f} s by the wall clock, tokens {tokens}",
+            f"{cards_run}, cores={cores}: {seconds:.2f} s by the wall clock, "
+            f"tokens {tokens}",
             *(
                 f"   card{number or ''}: {each.writes} writes, "
                 f"{each.atomics} atomics, {each.reads} reads, "

@@ -5,7 +5,9 @@ of vfio-user, needs the simulation running beside it: the cards' board
 built, a socket listening for each card (and the switch), and the
 platform pumped. `serve_in_a_process` starts that process and hands back
 the sockets; it ends when it is told to, or when the program that
-started it goes, and leaves nothing behind. These need a build with
+started it goes, and leaves nothing behind. With `cores=` it places the
+cards and the switch onto so many, a process each, and the same holds of
+them all. These need a build with
 libvfio-user; the program here is a plain process that builds no
 platform of its own.
 """
@@ -14,12 +16,20 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 
 import pytest
 
-from processes import start_python
+from processes import (
+    children_of,
+    ended_or_killed,
+    ends_within,
+    environment,
+    start_python,
+)
 from socpuppet import _core
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator_card import (
@@ -50,11 +60,21 @@ SHARE = 64 * 1024
 PATIENCE = 30.0
 
 
+#: The budgets of cores the cards are served on: one kernel for them all,
+#: and a process each for the switch and two cards.
+BUDGETS = pytest.mark.parametrize("cores", [1, 3])
+
+
 class TestWhenTheCardsAreServedInAProcess:
-    def test_a_client_finds_a_card_at_each_socket_and_the_switch_last(self):
+    @BUDGETS
+    def test_a_client_finds_a_card_at_each_socket_and_the_switch_last(
+        self, cores
+    ):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_in_a_process(directory, cards=2, scale_up=True) as served,
+            serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=cores
+            ) as served,
         ):
             found = [identity_at(socket) for socket in served.sockets]
 
@@ -81,11 +101,36 @@ class TestWhenACardIsServedWithMoreMemory:
         assert identity.memory_size > MEMORY_SIZE
 
 
-class TestWhenTheProcessIsToldToResetACard:
-    def test_the_program_that_has_the_card_finds_it_was_reset(self):
+class TestWhenTheCardsAreServedOnSeveralCores:
+    def test_there_is_a_process_for_each(self):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_in_a_process(directory, cards=2, scale_up=True) as served,
+            serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=3
+            ) as served,
+        ):
+            others = children_of(served.pid)
+
+        assert len(others) == 3 - 1
+
+    def test_cards_with_no_link_between_them_are_refused(self, capfd):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            pytest.raises(RuntimeError, match="before it said where"),
+        ):
+            serve_in_a_process(directory, cards=2, cores=2)
+
+        assert "No link joins card1 to card" in capfd.readouterr().err
+
+
+class TestWhenTheProcessIsToldToResetACard:
+    @BUDGETS
+    def test_the_program_that_has_the_card_finds_it_was_reset(self, cores):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=cores
+            ) as served,
             connect_to_the_blade(
                 served.sockets, memory_per_card=SHARE
             ) as blade,
@@ -111,9 +156,12 @@ class TestWhenTheProcessIsToldToResetACard:
 
 
 class TestWhenTheProcessIsToldToStop:
-    def test_it_ends_well_and_takes_its_sockets_with_it(self):
+    @BUDGETS
+    def test_it_ends_well_and_takes_its_sockets_with_it(self, cores):
         with tempfile.TemporaryDirectory(prefix="sp-") as directory:
-            with serve_in_a_process(directory, cards=1) as served:
+            with serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=cores
+            ) as served:
                 status = served.stop()
 
             assert status == 0
@@ -121,13 +169,31 @@ class TestWhenTheProcessIsToldToStop:
 
 
 class TestWhenTheProcessIsSentSigterm:
-    def test_it_ends_well(self):
+    @BUDGETS
+    def test_it_ends_well(self, cores):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_in_a_process(directory, cards=1) as served,
+            serve_in_a_process(
+                directory, cards=2, scale_up=True, cores=cores
+            ) as served,
         ):
             os.kill(served.pid, signal.SIGTERM)
             assert served.wait(PATIENCE) == 0
+
+
+class TestWhenCtrlCIsPressedAtTheTerminalItRunsIn:
+    # 🎓 A terminal sends Ctrl-C's SIGINT to every process of the command it
+    # runs, those the command started among them.
+    @BUDGETS
+    def test_it_ends_well(self, cores):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            ended_or_killed(run_by_hand(directory, cores=cores)) as run,
+        ):
+            run.stdout.readline()  # it says where it serves, once it does
+            os.killpg(run.pid, signal.SIGINT)
+
+            assert run.wait(PATIENCE) == 0
 
 
 class TestWhenTheProcessCannotServe:
@@ -140,24 +206,49 @@ class TestWhenTheProcessCannotServe:
 
 
 class TestWhenTheProgramThatStartedItGoesWithoutAWord:
-    def test_the_process_ends_too(self):
+    @BUDGETS
+    def test_the_process_ends_too_and_any_it_started(self, cores):
         with tempfile.TemporaryDirectory(prefix="sp-") as directory:
             program = start_python(
                 f"""
                 import os
+                from processes import children_of
                 from socpuppet.boards.guest_accelerator import (
                     serve_in_a_process,
                 )
 
-                served = serve_in_a_process({directory!r}, cards=1)
-                print(served.pid, flush=True)
+                served = serve_in_a_process(
+                    {directory!r}, cards=2, scale_up=True, cores={cores}
+                )
+                print(served.pid, *children_of(served.pid), flush=True)
                 os._exit(0)
                 """
             )
-            pid = int(program.stdout.readline())
+            started = [int(pid) for pid in program.stdout.readline().split()]
             program.wait()
 
-            assert ended_within(pid, PATIENCE)
+            assert len(started) == cores
+            assert all(ends_within(pid, PATIENCE) for pid in started)
+
+
+def run_by_hand(directory: str, *, cores: int) -> subprocess.Popen:
+    """The cards' simulation, run as a person at a terminal would.
+
+    It is the leader of a group of its own, as a shell makes a command,
+    and serves two cards and the switch in `directory`.
+    """
+    return subprocess.Popen(
+        [
+            sys.executable,
+            *("-m", "socpuppet.boards.guest_accelerator", directory),
+            *("--cards", "2", "--scale-up"),
+            *("--cores", str(cores)),
+        ],
+        env=environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
 
 
 def identity_at(socket):
@@ -186,18 +277,3 @@ def goes_stale_within(seconds: float, blade, *, card: int, handle) -> bool:
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)
-
-
-def ended_within(pid: int, seconds: float) -> bool:
-    """Whether the process `pid` has ended, or does within `seconds`.
-
-    It is not this process's child, so it is looked for rather than waited.
-    """
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.1)
-    return False

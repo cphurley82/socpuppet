@@ -140,10 +140,15 @@ def run_file(path, *, cwd=None, **extra_environment):
 
 def children_of_this_process():
     """The ids of the processes this one started that have not ended."""
+    return children_of(os.getpid())
+
+
+def children_of(parent):
+    """The ids of the processes `parent` started that have not ended."""
     return sorted(
         process
-        for process, parent, state in _every_process()
-        if parent == os.getpid() and not state.startswith("Z")
+        for process, started_by, state in _every_process()
+        if started_by == parent and not state.startswith("Z")
     )
 
 

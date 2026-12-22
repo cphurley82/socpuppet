@@ -139,12 +139,16 @@ class UntilToldToStop:
 
     The simulation is to stop once `told`: once its input ends, as it does
     when the program that started it goes, or once it is sent SIGTERM or
-    SIGINT. Each line that comes before then is handed to `hear`.
+    SIGINT. Each line that comes before then is handed to `hear`, which
+    does nothing about it until it is set.
     """
 
-    def __init__(self, hear: Callable[[str], None] = lambda line: None) -> None:
+    #: What does something about a line.
+    hear: Callable[[str], None]
+
+    def __init__(self) -> None:
         self.told = False
-        self._hear = hear
+        self.hear = lambda line: None
         self._partial = b""
         for each in (signal.SIGTERM, signal.SIGINT):
             signal.signal(each, self._signalled)
@@ -164,7 +168,7 @@ class UntilToldToStop:
             self.told = True
         *lines, self._partial = (self._partial + came).split(b"\n")
         for line in lines:
-            self._hear(line.decode(errors="replace").strip())
+            self.hear(line.decode(errors="replace").strip())
 
     def refresh(self) -> None:
         """Nothing: it has nothing to bring up to date."""
