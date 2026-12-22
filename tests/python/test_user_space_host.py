@@ -10,6 +10,7 @@ DMA reaches, and a wait a sleep. Here its functions are 🎭 fakes.
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
@@ -30,6 +31,13 @@ from socpuppet.regs import (
     scale_up_switch,
 )
 from socpuppet.user_space import UserSpaceHost, open_the_blade
+
+if sys.platform != "linux":
+    pytest.skip(
+        "🐧 the fakes' interrupts are eventfds, as VFIO's are, and only "
+        "Linux has eventfds: run these on Linux",
+        allow_module_level=True,
+    )
 
 #: Where the fakes' memory is, as the card would reach it.
 PHYSICAL = 0x1234_0000
