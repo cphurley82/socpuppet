@@ -8,139 +8,168 @@ it. It plays the two parts a blade's software has, one after the other:
 
 - **the operator**: brings the fabric up with the fabric manager, each
   card through its driver and the switch's management function through
-  sysfs, and records it (`socpuppet_vllm.accel.the_fabric_up`);
+  sysfs, records it (`socpuppet_vllm.accel.the_fabric_up`), and tends it
+  until vLLM has ended (`TheFabric.tended`);
 - **vLLM**, as it is: `python -m socpuppet_vllm.generate` with the
   arguments, told where the cards are, so that vLLM's platform plugin
   serves from them, each of its workers a rank with a card of its own.
 
-vLLM prints its answer as a line of JSON. Then the program says what each
-card sent across the scale-up link, and ends as vLLM ended:
+vLLM's answer is a line of JSON, and after it the program says what each
+card has sent across the scale-up link by then. It ends as vLLM ended:
 
     guest: across the link card0 432 writes of 29812416 bytes, ...
 
-With `--link-down PORT`, vLLM is asked the prompt twice, and between the
-two the link on that port of the switch goes down: something other than
-the operator writes the switch's register, as a cable pulled out would
-look. The operator mends it while vLLM waits for the next request, and
-says what it saw and did:
+With `--link-down N` or `--reset-card N`, vLLM is asked the prompt twice,
+and something goes wrong with card N: between the two requests, or with
+`--mid-request` in the middle of the second, once its cards are talking.
+A link goes down by a write to the switch's register that the operator did
+not ask for, as a cable pulled out would look, and a card is reset by a
+write to its own through sysfs, while its worker has it open and is not
+told. The operator tends the fabric all the while, and says what it saw
+and did:
 
-    guest: fault: the switch holds port 2 down, between two requests
-    guest: saw card 2's link go down, on port 2
+    guest: fault: card 2 is reset, between two requests
+    guest: heard card 2's worker say: the card was reset, ...
+    guest: did open generation 2
     ...
-    guest: did mark the fabric ready
+    guest: did mark generation 2 ready
 """
 
 import argparse
+import json
 import os
-import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
 
 from socpuppet_vllm import cards
 from socpuppet_vllm.accel import devices, the_fabric_up
+from socpuppet_vllm.conversation import Conversation
 from socpuppet_vllm.fabric import TheFabric
 
-from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
-from socpuppet.fabric_manager import hold_port_down
-from socpuppet.sysfs import SysfsFunction, functions
-from socpuppet.user_space import UserSpaceHost
+from socpuppet.regs import accelerator_rings
+from socpuppet.sysfs import SysfsFunction
 
 #: Where the operator records the fabric, for vLLM's workers.
 RECORD = Path("/run/socpuppet")
 #: The first accelerator ID the operator gives: the cards' are this and
 #: the next, in their order.
 FIRST_ID = 0x10
+#: How many seconds the second request may take to reach the cards: far
+#: longer than it does.
+PATIENCE = 60.0
 
 
-def vllm_told(prompt: str, arguments: Sequence[str]) -> dict[str, Any]:
-    """How vLLM is started on `prompt`, told where its cards are."""
-    return {
-        "args": [
-            *(sys.executable, "-m", "socpuppet_vllm.generate", *arguments),
-            *("--prompt", prompt),
-        ],
-        "env": {**os.environ, cards.WHERE: f"accel:{RECORD}"},
-    }
+def say(line: str) -> None:
+    """Say a line of the operator's on the guest's console."""
+    print(f"guest: {line}", flush=True)
 
 
-def serve_across_a_link_down(
-    prompt: str, arguments: Sequence[str], fabric: TheFabric, port: int
+def reset_the_card(number: int) -> None:
+    """Reset card `number` behind the back of its driver and its worker."""
+    # 🐧 The card's PCI function, by its name in sysfs.
+    function = Path("/sys/class/accel", devices()[number].name, "device")
+    with SysfsFunction(function.resolve().name) as card:
+        card.write32(accelerator_rings.RESET, accelerator_rings.RESET_CARD)
+
+
+def fault_to_play(
+    given: argparse.Namespace, fabric: TheFabric
+) -> Callable[[], None] | None:
+    """What goes wrong, as the arguments ask for it, or None."""
+    when = (
+        "in the middle of the second request"
+        if given.mid_request
+        else "between two requests"
+    )
+
+    def take_the_link_down() -> None:
+        say(f"fault: card {given.link_down}'s link goes down, {when}")
+        # 💡 A card is on the port of its own number, as the board has it.
+        fabric.take_a_link_down(given.link_down)
+
+    def reset() -> None:
+        say(f"fault: card {given.reset_card} is reset, {when}")
+        reset_the_card(given.reset_card)
+
+    if given.link_down is not None:
+        return take_the_link_down
+    return None if given.reset_card is None else reset
+
+
+def tell_the_answer(vllm: Conversation, fabric: TheFabric) -> None:
+    """Print vLLM's next answer, and what the cards have sent by then."""
+    print(json.dumps(vllm.answer()), flush=True)
+    say(
+        "across the link "
+        + ", ".join(
+            f"card{rank} {each.writes} writes of {each.bytes} bytes"
+            for rank, each in enumerate(fabric.traffic())
+        )
+    )
+
+
+def serve(
+    prompt: str,
+    arguments: Sequence[str],
+    fabric: TheFabric,
+    *,
+    fault: Callable[[], None] | None,
+    mid_request: bool,
 ) -> int:
-    """Have vLLM answer `prompt` twice, a link down and mended between.
+    """Have vLLM answer `prompt`, and again if there is a fault to play.
 
     Returns how vLLM ended.
     """
-    with subprocess.Popen(
-        **vllm_told("-", arguments),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    ) as vllm:
-        assert vllm.stdin is not None
-        assert vllm.stdout is not None
-        print(prompt, file=vllm.stdin, flush=True)
-        for line in vllm.stdout:
-            print(line, end="", flush=True)
-            if line.startswith("{"):  # its answer
-                break
-        take_a_link_down(port)
-        for event in fabric.mend():
-            print(f"guest: {event}", flush=True)
-        print(prompt, file=vllm.stdin)
-        vllm.stdin.close()
-        for line in vllm.stdout:
-            print(line, end="", flush=True)
-    return vllm.returncode
-
-
-def take_a_link_down(port: int) -> None:
-    """Have the switch hold `port`'s link down, behind the operator's back."""
-    print(
-        f"guest: fault: the switch holds port {port} down, between two "
-        "requests",
-        flush=True,
-    )
-    host = UserSpaceHost()
-    (address,) = functions(device=SWITCH_DEVICE_ID)
-    with SysfsFunction(address) as switch:
-        host.carry_out(hold_port_down(host.open_switch(switch), port))
+    told = {**os.environ, cards.WHERE: f"accel:{RECORD}"}
+    with Conversation(arguments, told) as vllm:
+        vllm.ask(prompt)
+        tell_the_answer(vllm, fabric)
+        if fault is not None:
+            if not mid_request:
+                fault()
+            vllm.ask(prompt)
+            if mid_request:
+                fabric.wait_for_traffic(timeout=PATIENCE)
+                fault()
+            tell_the_answer(vllm, fabric)
+        return vllm.end()
 
 
 def main(arguments: Sequence[str]) -> int:
-    """Bring the fabric up, have vLLM serve, and say what crossed the link."""
+    """Bring the fabric up, tend it, and have vLLM serve from its cards."""
     parser = argparse.ArgumentParser(prog="serve_a_prompt.py")
     parser.add_argument("--prompt", required=True)
-    parser.add_argument(
+    faults = parser.add_mutually_exclusive_group()
+    faults.add_argument(
         "--link-down",
         type=int,
-        metavar="PORT",
-        help="ask twice, this port's link going down between the two",
+        metavar="CARD",
+        help="ask twice, and take this card's link down before the second",
+    )
+    faults.add_argument(
+        "--reset-card",
+        type=int,
+        metavar="CARD",
+        help="ask twice, and reset this card before the second",
+    )
+    parser.add_argument(
+        "--mid-request",
+        action="store_true",
+        help="the fault comes in the middle of the second request instead",
     )
     given, for_vllm = parser.parse_known_args(arguments)
     RECORD.mkdir(parents=True, exist_ok=True)
     ids = [FIRST_ID + rank for rank in range(len(devices()))]
-    with the_fabric_up(RECORD, ids) as fabric:
-        print(f"guest: fabric of {len(ids)} cards up", flush=True)
-        if given.link_down is None:
-            ended = subprocess.run(
-                **vllm_told(given.prompt, for_vllm), check=False
-            ).returncode
-        else:
-            ended = serve_across_a_link_down(
-                given.prompt, for_vllm, fabric, given.link_down
-            )
-        traffic = fabric.traffic()
-    print(
-        "guest: across the link "
-        + ", ".join(
-            f"card{rank} {each.writes} writes of {each.bytes} bytes"
-            for rank, each in enumerate(traffic)
-        ),
-        flush=True,
-    )
-    return ended
+    with the_fabric_up(RECORD, ids) as fabric, fabric.tended(say):
+        say(f"fabric of {len(ids)} cards up")
+        return serve(
+            given.prompt,
+            for_vllm,
+            fabric,
+            fault=fault_to_play(given, fabric),
+            mid_request=given.mid_request,
+        )
 
 
 if __name__ == "__main__":

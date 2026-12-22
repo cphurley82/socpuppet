@@ -1,0 +1,319 @@
+"""🧵 A rank's part in a step the whole group runs, faults and all.
+
+A step is one run on every card at once, and each card's run waits for
+its peers'. The cards belong to four of vLLM's workers, processes that
+cannot reach each other's cards, so no one of them can do what a runtime
+that has all four does when one fails (`socpuppet.collectives`): stop the
+others', mend, load again, and go on. A `Rank` is one worker's part in
+doing it together.
+
+Two things join the ranks. What they know they pool, in step: `everyone`
+gives each rank what every rank said (vLLM's group does it, by gloo). And
+what they cannot know, that the fabric changed, or that a peer failed while
+they still wait for it, they read in the operator's record
+(`socpuppet_vllm.fabric`), whose **generation** goes up each time.
+
+A step, then, in each rank, is:
+
+1. **Join** the fabric's newest generation, if it is not the one this rank
+   is in: enable the card if it was reset, give it its ID if it lost it,
+   say it is well, and wait until the operator says the generation is
+   ready. Go on once every rank is in the same one.
+2. **Load** the program again, if the card has forgotten it, or the run
+   before this was stopped halfway.
+3. **Run** it, watching the record: a run still going when the generation
+   moves on is aborted, since a peer it waits for may never come.
+4. **Agree.** If every rank's run finished, that is the step. If one did
+   not, all start again from 1. A rank whose card failed told the operator
+   at once, which is what stops the others' runs. 💡 A step reads the
+   whole context afresh and leaves nothing on the cards, so running it
+   again gives what the first would have.
+
+⚠️ The ranks stay in step because each calls `everyone` the same number of
+times. So whatever goes wrong in one between two calls is caught, and
+pooled at the next: nothing may be raised there.
+
+A step that is not done in the time it is given, or after `ATTEMPTS`,
+is `StepFailed`, in every rank together, and the next step starts at 1.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
+
+from socpuppet.accelerator_host import status_name
+from socpuppet.errors import (
+    AcceleratorError,
+    CardWasReset,
+    FabricNotReady,
+    StaleHandle,
+)
+from socpuppet.ops import Steps
+from socpuppet_vllm.cards import OpenCard
+from socpuppet_vllm.fabric import Standing, Word
+
+if TYPE_CHECKING:
+    from socpuppet.torch_backend import CardBackend
+
+#: How many times a step is tried: a fault may come while the one before it
+#: is being mended, and a program that fails each time is not a fault.
+ATTEMPTS = 3
+#: How long to wait between two looks at the operator's record, in seconds.
+_A_MOMENT = 0.01
+#: How long a run is given to end once it is aborted, in seconds: far longer
+#: than its card's firmware takes to answer.
+_STOPS_WITHIN = 10.0
+#: What a fault of the card, or of the fabric, raises from the runtime. The
+#: card's driver in Linux says OSError of a card reset as it is asked.
+_FAULTS = (
+    AcceleratorError,
+    CardWasReset,
+    FabricNotReady,
+    StaleHandle,
+    OSError,
+)
+
+
+class StepFailed(RuntimeError):
+    """A step was not done, on any rank, and could not be mended in time."""
+
+
+class _NotTogether(Exception):
+    """A part of a step was not done by every rank: it may be tried again."""
+
+
+class Rank:
+    """🧵 One rank of a group, its card and its program, in step with the rest.
+
+    `backend` has the rank's program (`CardBackend`), and `everyone` gives
+    back what every rank called it with, by rank: every rank calls it the
+    same number of times. `patience` is how many seconds a step is given,
+    its mending with it.
+    """
+
+    def __init__(
+        self,
+        opened: OpenCard,
+        backend: CardBackend,
+        *,
+        rank: int,
+        everyone: Callable[[Any], list[Any]],
+        patience: float,
+    ) -> None:
+        self._host, self._card, ids, self._record = opened
+        self._id = ids[rank]
+        self._backend = backend
+        self._rank = rank
+        self._everyone = everyone
+        self._patience = patience
+        #: The generation of the fabric this rank is in, and the first one
+        #: it could run a step in: a later one, once something went wrong.
+        self._joined = 0
+        self._needs = 1
+        self._must_load = False
+
+    def join(self) -> None:
+        """Be in the fabric's newest generation, every rank together.
+
+        Raises StepFailed, in every rank, if they are not in time.
+        """
+        self._join(time.monotonic() + self._patience)
+
+    def run(self, input_: bytes) -> bytes:
+        """Run the group's program on `input_`: this card's output.
+
+        Every rank calls it together. Raises StepFailed, in every rank, if
+        it could not be done.
+        """
+        deadline = time.monotonic() + self._patience
+        failures = []
+        for _ in range(ATTEMPTS):
+            self._look_for_a_reset()
+            try:
+                self._join(deadline)
+                self._together(self._load_if_it_must)
+                return self._together(lambda: self._run(input_, deadline))
+            except _NotTogether as failure:
+                failures.append(str(failure))
+            except StepFailed as late:
+                failures.append(str(late))
+                break
+        raise StepFailed(" Then: ".join(failures))
+
+    # ---- Joining a generation.
+
+    def _join(self, deadline: float) -> None:
+        while True:
+            newest = max(
+                self._everyone(max(self._needs, self._standing().generation))
+            )
+            if newest != self._joined:
+                self._enter(newest, deadline)
+            joined = self._everyone((self._joined, self._is_past(deadline)))
+            if {generation for generation, _ in joined} == {newest}:
+                return
+            if any(late for _, late in joined):
+                raise StepFailed(
+                    f"The fabric was not mended within {self._patience} s. "
+                    "Is its operator tending it (TheFabric.tended), and is "
+                    "every card's link let up? The next request tries again."
+                )
+
+    def _enter(self, generation: int, deadline: float) -> None:
+        """Be in `generation`, or a later one, if it is ready in time."""
+        while (now := self._standing()).generation < generation:
+            if self._is_past(deadline):
+                return
+            time.sleep(_A_MOMENT)
+        try:
+            self._host.carry_out(self._make_the_card_well())
+        except Exception as fault:
+            self._over(now.generation, _in_words(fault))
+            return
+        self._say(Word(now.generation))
+        entering = now.generation
+        while now.generation == entering:
+            if now.ready:
+                self._joined = entering
+                return
+            if self._is_past(deadline):
+                return
+            time.sleep(_A_MOMENT)
+            now = self._standing()
+
+    def _make_the_card_well(self) -> Steps[None]:
+        """Enable the card if a reset disabled it, and give it its ID.
+
+        🎓 The fabric manager gave it, and would again had it the card open:
+        the ID is still the one it chose, which the record has.
+        """
+        yield from self._card.recover()
+        identity = yield from self._card.identify()
+        if identity.accelerator_id != self._id:
+            yield from self._card.assign_id(self._id)
+
+    # ---- A step.
+
+    def _look_for_a_reset(self) -> None:
+        """See whether the card has forgotten the program since it ran."""
+        if self._must_load:
+            return
+        handle, _ = self._backend.loaded()
+        try:
+            self._host.carry_out(self._card.check(handle))
+        except StaleHandle:
+            self._must_load = True
+            self._over(
+                self._joined,
+                "the card was reset, and has lost its ID and its program",
+            )
+        except _FAULTS as fault:
+            self._must_load = True
+            self._over(self._joined, _in_words(fault))
+
+    def _load_if_it_must(self) -> None:
+        if self._must_load:
+            self._backend.load_again()
+            self._must_load = False
+
+    def _run(self, input_: bytes, deadline: float) -> bytes:
+        """One run, stopped if the fabric changes under it, or it is late."""
+        handle, lowered = self._backend.loaded()
+        carry_out = self._host.carry_out
+        job = carry_out(
+            self._card.execute(handle, input_, lowered.program.output_length)
+        )
+        stops_by = None
+        while not carry_out(self._card.finished(job)):
+            if stops_by is None:
+                if (
+                    self._is_past(deadline)
+                    or self._standing().generation != self._joined
+                ):
+                    carry_out(self._card.abort(job))
+                    stops_by = time.monotonic() + _STOPS_WITHIN
+            elif self._is_past(stops_by):
+                raise TimeoutError(
+                    f"The card did not stop its run within {_STOPS_WITHIN} s "
+                    "of being told to. Is its firmware running?"
+                )
+            carry_out(self._card.interrupted())
+        return carry_out(self._card.wait(job))
+
+    def _together[Result](self, part: Callable[[], Result]) -> Result:
+        """Do `part` as every rank does its own: what this one's returned.
+
+        Raises _NotTogether, in every rank, unless every rank's was done.
+        What is no fault of a card's or the fabric's is a mistake in the
+        software, which trying again does not mend: it is raised as it is,
+        and in the other ranks as a RuntimeError.
+        """
+        result: Result | None = None
+        raised: Exception | None = None
+        try:
+            result = part()
+        except Exception as error:
+            raised = error
+            # 💡 Told before the ranks agree: a peer's run may be waiting for
+            # this one's, and only the next generation stops it.
+            self._over(self._joined, _in_words(error))
+        ended = self._everyone(
+            None
+            if raised is None
+            else (_in_words(raised), isinstance(raised, _FAULTS))
+        )
+        failed = {
+            rank: each for rank, each in enumerate(ended) if each is not None
+        }
+        if not failed:
+            return cast("Result", result)
+        how = "The step was not done on every card: " + "; ".join(
+            f"card {rank}: {words}" for rank, (words, _) in failed.items()
+        )
+        if not all(is_a_fault for _, is_a_fault in failed.values()):
+            if raised is not None and not isinstance(raised, _FAULTS):
+                raise raised
+            raise RuntimeError(how)
+        # 🎓 A collective stopped halfway leaves its words half counted, so
+        # every rank loads its program again, as NCCL's communicators are
+        # made again once one is aborted.
+        self._must_load = True
+        self._needs = self._joined + 1
+        raise _NotTogether(how)
+
+    # ---- The operator's record.
+
+    def _standing(self) -> Standing:
+        """How the fabric stands: no generation, while no operator says."""
+        try:
+            return self._record.standing()
+        except OSError:
+            return Standing((), generation=0, ready=False)
+
+    def _over(self, generation: int, fault: str) -> None:
+        """`fault` ended `generation` here: tell the operator so."""
+        self._say(Word(generation, fault))
+        self._needs = generation + 1
+
+    def _say(self, word: Word) -> None:
+        # A word that cannot be written is one the operator never reads, and
+        # the step's patience ends the wait for it.
+        with contextlib.suppress(OSError):
+            self._record.say(self._rank, word)
+
+    def _is_past(self, deadline: float) -> bool:
+        return time.monotonic() >= deadline
+
+
+def _in_words(raised: Exception) -> str:
+    """What was raised, in a few words, for the operator and the log."""
+    if isinstance(raised, AcceleratorError):
+        status = status_name(raised.status)
+        return f"the card answered {status}, detail {raised.detail}"
+    if isinstance(raised, CardWasReset):
+        return "the card was reset before its run ended"
+    # Some errors say nothing of themselves.
+    return str(raised) or repr(raised)

@@ -18,9 +18,10 @@ split four ways, each of its workers a rank whose card it drives through
 the driver, the all-reduces carried by the cards across the scale-up
 link. It must answer with plain vLLM's tokens on the CPU
 (`vllm_serving.REFERENCE`), on 🎭 the stand-in for the cards' firmware and
-on their Zephyr firmware. Asked twice, with a card's scale-up link taken down
-between the two, it must answer the second as the first, the operator's
-fabric manager having mended the link. With KVM where /dev/kvm opens, and QEMU's own
+on their Zephyr firmware. Asked twice, with a card reset or its scale-up link
+taken down before the second or in the middle of it, it must answer the
+second as the first, the operator and the workers having mended the fabric
+between them. With KVM where /dev/kvm opens, and QEMU's own
 translation where it does not, where it takes minutes.
 
 They run only where this machine has all of it: what test_qemu_guest.py
@@ -39,8 +40,11 @@ from typing import NamedTuple
 
 import pytest
 
+from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.accelerator_card import scripted_firmware
+from socpuppet.boards.boot import from_rom
+from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
@@ -147,12 +151,29 @@ def cards_run(request) -> str:
     return request.param
 
 
+@pytest.fixture(scope="class", params=["--reset-card", "--link-down"])
+def fault(request) -> str:
+    """What goes wrong with card `UNLUCKY`, each in turn."""
+    return request.param
+
+
 @pytest.fixture(scope="class")
-def served_across_a_link_down(cards_run, firmware, model) -> Served:
-    """What the guest said, its prompt asked twice and a card's link taken
-    down between the two."""
+def served_with_a_fault_between(cards_run, fault, firmware, model) -> Served:
+    """What the guest said, its prompt asked twice, a fault between the two."""
     return served(
-        cards_running(cards_run, firmware), model, f"--link-down {UNLUCKY}"
+        cards_running(cards_run, firmware), model, f"{fault} {UNLUCKY}"
+    )
+
+
+@pytest.fixture(scope="class")
+def served_with_a_fault_mid_request(
+    cards_run, fault, firmware, model
+) -> Served:
+    """What the guest said, a fault in the middle of its second request."""
+    return served(
+        cards_running(cards_run, firmware),
+        model,
+        f"{fault} {UNLUCKY} --mid-request",
     )
 
 
@@ -171,7 +192,7 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
     ):
         run = served_on_the_stand_in
 
-        sent = writes_across_the_link(run)
+        (sent,) = writes_across_the_link(run)
         assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
 
 
@@ -190,26 +211,70 @@ class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
     ):
         run = served_on_zephyr
 
-        sent = writes_across_the_link(run)
+        (sent,) = writes_across_the_link(run)
         assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
 
 
 @pytest.mark.platform(scope="class")
-class TestWhenALinkGoesDownBetweenTwoRequestsToVllmInTheGuest:
-    def test_the_operator_mends_it_and_the_second_has_the_cpus_tokens_too(
-        self, served_across_a_link_down, cards_run, record_property
+class TestWhenAFaultComesBetweenTwoRequestsToVllmInTheGuest:
+    def test_it_is_mended_and_the_second_has_the_cpus_tokens_too(
+        self, served_with_a_fault_between, cards_run, record_property
     ):
-        run = served_across_a_link_down
+        run = served_with_a_fault_between
 
         record_property("report", mending_report(cards_run, run))
-        assert [each["tokens"] for each in answers(run)] == [
-            REFERENCE,
-            REFERENCE,
-        ], run.tail()
-        assert (
-            f"guest: did reset port {UNLUCKY}, and its link trained again"
-            in run.said
-        ), run.tail()
+        assert_both_were_answered(run)
+        assert_it_was_mended(run)
+
+    def test_every_card_still_sends_its_part_afterwards(
+        self, served_with_a_fault_between
+    ):
+        assert_every_card_sent_more_after_it(served_with_a_fault_between)
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenAFaultComesInTheMiddleOfARequestToVllmInTheGuest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self, served_with_a_fault_mid_request, cards_run, record_property
+    ):
+        run = served_with_a_fault_mid_request
+
+        record_property("report", mending_report(cards_run, run))
+        assert_both_were_answered(run)
+        assert_it_was_mended(run)
+
+    def test_every_card_still_sends_its_part_afterwards(
+        self, served_with_a_fault_mid_request
+    ):
+        assert_every_card_sent_more_after_it(served_with_a_fault_mid_request)
+
+
+def assert_both_were_answered(run: Served) -> None:
+    """Both of vLLM's answers have the tokens it gives on the CPU."""
+    assert [each["tokens"] for each in answers(run)] == [
+        REFERENCE,
+        REFERENCE,
+    ], run.tail()
+
+
+def assert_it_was_mended(run: Served) -> None:
+    """The operator saw the unlucky card's link go down, and mended it."""
+    assert any(
+        line.startswith(f"guest: saw card {UNLUCKY}'s link go down")
+        for line in run.said
+    ), run.tail()
+    assert any(
+        re.fullmatch(r"guest: did mark generation \d+ ready", line)
+        for line in run.said
+    ), run.tail()
+
+
+def assert_every_card_sent_more_after_it(run: Served) -> None:
+    """Every card had sent more by the second answer than by the first."""
+    first, second = writes_across_the_link(run)
+    assert [now > then for then, now in zip(first, second, strict=True)] == [
+        True
+    ] * CARDS, run.tail()
 
 
 class Served(NamedTuple):
@@ -228,22 +293,24 @@ class Served(NamedTuple):
 def cards_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
     """The board, built: four cards with room for the model, and the switch.
 
-    The cards run their Zephyr firmware, or 🎭 the stand-in for it.
+    The cards run their Zephyr firmware, from their ROMs, as a card that is
+    reset needs, or 🎭 the stand-in for it.
     """
     zephyr = cards_run == "Zephyr"
-    image = firmware(IMAGE) if zephyr else None
     board = guest_accelerator(
         cards=CARDS,
         firmware=None
         if zephyr
         else [scripted_firmware().script for _ in range(CARDS)],
+        boot=from_rom if zephyr else None,
         scale_up=True,
         memory_size=CARD_MEMORY,
     )
     board.platform.build()
-    if image:
+    if zephyr:
+        image, rom = firmware(IMAGE), firmware(ROM_FOR_A_32_BIT_CPU)
         for card in board.cards:
-            board.platform.load_elf(image, via=card.cpu.socket)
+            load_firmware(board.platform, image, via=card.cpu.socket, rom=rom)
     return board
 
 
@@ -336,17 +403,16 @@ def answers(run: Served) -> list[dict]:
         pytest.fail("An answer was no JSON. The guest said:\n" + run.tail())
 
 
-def writes_across_the_link(run: Served) -> list[int]:
-    """How many writes each card sent across the link, as the guest said.
+def writes_across_the_link(run: Served) -> list[list[int]]:
+    """How many writes each card had sent across the link, by each answer.
 
     💡 The tokens alone would be the same had vLLM worked them out on the
     guest's CPU: the switch's counters say the cards did.
     """
     return [
-        int(sent["writes"])
+        [int(sent["writes"]) for sent in SENT.finditer(line)]
         for line in run.said
         if "across the link" in line
-        for sent in SENT.finditer(line)
     ]
 
 
@@ -354,13 +420,16 @@ def mending_report(cards_run: str, run: Served) -> str:
     """What the operator saw and did between vLLM's two answers."""
     return "\n".join(
         [
-            "🐧 vLLM in the guest, a link down between two requests, "
+            "🐧 vLLM in the guest, asked twice, something going wrong, "
             f"{cards_run}:",
             *(
                 f"   {line.removeprefix('guest: ')}"
                 for line in run.said
                 if line.startswith(
-                    ("{", "guest: fault", "guest: saw", "guest: did")
+                    (
+                        *("{", "guest: fault", "guest: heard", "guest: across"),
+                        *("guest: saw", "guest: did"),
+                    )
                 )
             ),
         ]

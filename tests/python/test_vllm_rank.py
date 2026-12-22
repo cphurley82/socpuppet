@@ -1,0 +1,289 @@
+"""🧵 A group's ranks run a step together through faults, with no vLLM.
+
+vLLM's workers are a rank each, in a process each, and
+`socpuppet_vllm.rank` is what each does so that the group comes through a
+fault of a card or a link. Here two ranks are two threads, each with a
+card of its own as a worker has (a vfio-user client of the simulation's
+process), and their program all-reduces its input, so a step's answer is
+the sum. The operator tends the fabric as it does for vLLM, or is away. A
+fault comes between two steps, or as rank 1's run starts, when rank 0's is
+already waiting for it. They need a build with libvfio-user and the
+plugin; vLLM through the same faults is test_vllm_on_cards.py's.
+"""
+
+import contextlib
+import struct
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
+from socpuppet import _core
+
+pytest.importorskip(
+    "socpuppet_vllm",
+    reason="🧵 the plugin is not installed: `uv sync --group vllm` brings it",
+)
+
+from socpuppet_vllm.rank import Rank, StepFailed
+from socpuppet_vllm.vfio_user import open_card, the_fabric_up
+
+from socpuppet.accelerator_program import Program
+from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.collectives import Communicator
+from socpuppet.errors import StaleHandle
+
+pytestmark = pytest.mark.skipif(
+    not _core.has_vfio_user,
+    reason="🐧 this build has no libvfio-user: uv run python "
+    "tools/build_vfio_user.py, then uv run cmake --preset vfio-user",
+)
+
+IDS = (0x0A, 0x2B)
+RANKS = range(len(IDS))
+#: The rank the faults come to: its card, on the switch's port of its
+#: number.
+UNLUCKY = 1
+#: Memory for a card's DMA: a little, as the programs are small.
+SHARED = 1024 * 1024
+#: Seconds a step is given: far longer than mending takes, so that a step
+#: that is never mended fails; and where the operator is away, little, since
+#: the test waits it out, and room for the next step's mending still.
+PATIENCE = 60.0
+SOON = 5.0
+
+
+@pytest.fixture
+def blade():
+    """The simulation's process, and the fabric of its two cards, up."""
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(directory, cards=len(IDS), scale_up=True) as served,
+        the_fabric_up(served.sockets, IDS) as fabric,
+    ):
+        yield SimpleNamespace(directory=directory, fabric=fabric, served=served)
+
+
+def reset_the_card(blade):
+    blade.served.tell(f"reset {UNLUCKY}")
+
+
+def take_the_link_down(blade):
+    blade.fabric.take_a_link_down(UNLUCKY)
+
+
+FAULTS = pytest.mark.parametrize("fault", [reset_the_card, take_the_link_down])
+
+
+class TestWhenAFaultComesBetweenTwoStepsAndTheOperatorTendsTheFabric:
+    @FAULTS
+    def test_the_second_step_is_done_too(self, blade, fault):
+        with blade.fabric.tended() as said, a_group(blade) as group:
+            first = group.adds_up(1, 2)
+            fault(blade)
+            if fault is reset_the_card:
+                group.wait_for_the_reset()
+            second = group.adds_up(3, 4)
+
+        assert (first, second) == ([3, 3], [7, 7])
+        assert_something_was_mended(said)
+
+
+class TestWhenAFaultComesInTheMiddleOfAStepAndTheOperatorTendsTheFabric:
+    @FAULTS
+    def test_the_step_is_done_all_the_same(self, blade, fault):
+        with blade.fabric.tended() as said, a_group(blade) as group:
+            group.as_the_unlucky_run_starts(lambda: fault(blade))
+
+            assert group.adds_up(1, 2) == [3, 3]
+
+        assert_something_was_mended(said)
+
+
+class TestWhenAFaultComesInTheMiddleOfAStepAndTheOperatorIsAway:
+    @FAULTS
+    def test_the_step_fails_on_every_rank_and_none_waits_for_ever(
+        self, blade, fault
+    ):
+        with a_group(blade, patience=SOON) as group:
+            group.as_the_unlucky_run_starts(lambda: fault(blade))
+
+            with pytest.raises(StepFailed, match=f"card {UNLUCKY}: "):
+                group.adds_up(1, 2)
+
+            assert group.ended == ["StepFailed", "StepFailed"]
+
+    @FAULTS
+    def test_once_the_operator_is_back_the_next_step_is_done(
+        self, blade, fault
+    ):
+        with a_group(blade, patience=SOON) as group:
+            group.as_the_unlucky_run_starts(lambda: fault(blade))
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+            with blade.fabric.tended():
+                assert group.adds_up(3, 4) == [7, 7]
+
+
+class TestWhenTheProgramItselfFails:
+    def test_the_step_fails_though_the_fabric_is_whole(self, blade):
+        nobody = 0x3FF
+        with (
+            blade.fabric.tended(),
+            a_group(blade, ids=(nobody, IDS[1])) as group,
+            pytest.raises(StepFailed, match="NO_ROUTE"),
+        ):
+            group.adds_up(1, 2)
+
+
+class TestWhenAnErrorThatIsNoFaultEndsOneRanksRun:
+    def test_the_step_ends_on_every_rank_and_is_not_tried_again(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_run_starts(lambda: [][0])
+
+            with pytest.raises(RuntimeError, match=f"card {UNLUCKY}: list"):
+                group.adds_up(1, 2)
+
+            assert group.ended == ["RuntimeError", "IndexError"]
+
+
+class TestWhenAFaultSaysNothingOfItself:
+    def test_the_step_is_tried_again_all_the_same(self, blade):
+        def time_out():
+            raise TimeoutError
+
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_run_starts(time_out)
+
+            assert group.adds_up(1, 2) == [3, 3]
+
+
+def assert_something_was_mended(said):
+    """The operator opened a generation, and marked one ready after it."""
+    assert any(line.startswith("did open generation") for line in said), said
+    assert any(line.endswith("ready") for line in said), said
+
+
+class Group:
+    """Two ranks of one program, which adds up a number from each."""
+
+    def __init__(self, ranks, opened, backends, threads):
+        self._ranks = ranks
+        self._opened = opened
+        self._backends = backends
+        self._threads = threads
+        #: How each rank's last step ended, by rank.
+        self.ended = []
+
+    def adds_up(self, *numbers):
+        """The sum of `numbers`, one from each rank, as each rank has it.
+
+        Raises what a rank's step raised, once every rank's has ended.
+        """
+        steps = [
+            self._threads.submit(rank.run, struct.pack("<4f", *[number] * 4))
+            for rank, number in zip(self._ranks, numbers, strict=True)
+        ]
+        failures = [step.exception() for step in steps]
+        self.ended = [type(failure).__name__ for failure in failures]
+        return [struct.unpack("<4f", step.result())[0] for step in steps]
+
+    def wait_for_the_reset(self):
+        """Wait until the unlucky rank's card has been reset."""
+        rank = self._opened[UNLUCKY]
+        handle, _ = self._backends[UNLUCKY].loaded()
+        deadline = time.monotonic() + PATIENCE
+        while time.monotonic() < deadline:
+            try:
+                rank.host.carry_out(rank.card.check(handle))
+            except StaleHandle:
+                return
+        pytest.fail(f"The card was not reset within {PATIENCE} s.")
+
+    def as_the_unlucky_run_starts(self, happens):
+        """Have `happens` called as the unlucky rank's next run starts, once.
+
+        Its peer's run may have started by then, and waits for this one.
+        """
+        card = self._opened[UNLUCKY].card
+        execute = card.execute
+
+        def execute_after(*args):
+            card.execute = execute
+            happens()
+            return execute(*args)
+
+        card.execute = execute_after
+
+
+class Backend:
+    """🎭 A rank's program, in place of one PyTorch compiled."""
+
+    def __init__(self, host, card, *, rank, ids):
+        self._host, self._card = host, card
+        self._program = Program()
+        part = self._program.input(16)
+        self._program.output(
+            Communicator(self._program, rank=rank, ids=ids).all_reduce(part)
+        )
+        self._handle = None
+        self.load_again()
+
+    def loaded(self):
+        return self._handle, SimpleNamespace(program=self._program)
+
+    def load_again(self):
+        if self._handle is not None:
+            with contextlib.suppress(StaleHandle):
+                self._host.carry_out(self._card.unload(self._handle))
+        self._handle = self._host.carry_out(
+            self._card.load(self._program.image())
+        )
+
+
+@contextlib.contextmanager
+def a_group(blade, *, ids=IDS, patience=PATIENCE):
+    """The two ranks, their cards opened and their programs loaded.
+
+    The programs name the cards by `ids`. What every rank says is pooled
+    as vLLM's group does it, each waiting for the other.
+    """
+    said = [None] * len(IDS)
+    met = threading.Barrier(len(IDS), timeout=PATIENCE)
+
+    def everyone_for(rank):
+        def everyone(mine):
+            said[rank] = mine
+            met.wait()
+            pooled = list(said)
+            met.wait()
+            return pooled
+
+        return everyone
+
+    with contextlib.ExitStack() as opened, ThreadPoolExecutor() as threads:
+        cards = [
+            opened.enter_context(
+                open_card(blade.directory, rank, shared=SHARED)
+            )
+            for rank in RANKS
+        ]
+        backends = [
+            Backend(card.host, card.card, rank=rank, ids=ids)
+            for rank, card in zip(RANKS, cards, strict=True)
+        ]
+        ranks = [
+            Rank(
+                card,
+                backend,
+                rank=rank,
+                everyone=everyone_for(rank),
+                patience=patience,
+            )
+            for rank, card, backend in zip(RANKS, cards, backends, strict=True)
+        ]
+        yield Group(ranks, cards, backends, threads)

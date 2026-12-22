@@ -29,11 +29,10 @@ from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 from socpuppet_vllm.cards import OpenCard
 from socpuppet_vllm.fabric import (
-    Recorded,
+    FabricRecord,
     TheFabric,
     bring_up,
     recorded,
-    recorded_ids,
 )
 
 #: Where Linux puts a compute accelerator's device.
@@ -77,13 +76,14 @@ def the_fabric_up(
         try:
             for device in devices():
                 cards.append(accel.open_card(device))
-            manager = FabricManager(host.open_switch(switch), cards)
+            driver = host.open_switch(switch)
+            manager = FabricManager(driver, cards)
             bring_up(host, manager, ids)
         finally:
             for card in cards:
                 host.carry_out(card.close())
-        with recorded(directory, ids):
-            yield TheFabric(host, manager)
+        with recorded(directory, ids) as record:
+            yield TheFabric(host, driver, manager, record)
 
 
 @contextlib.contextmanager
@@ -95,11 +95,12 @@ def open_card(
     The operator recorded the fabric in `directory`. Raises
     FileNotFoundError if it has not brought the fabric up.
     """
-    ids = recorded_ids(directory)
+    record = FabricRecord(directory)
+    ids = record.standing().ids
     host = UserSpaceHost()
     card = accel.open_card(devices()[rank])
-    card.fabric = Recorded(directory)
+    card.fabric = record
     try:
-        yield OpenCard(host, card, ids)
+        yield OpenCard(host, card, ids, record)
     finally:
         host.carry_out(card.close())

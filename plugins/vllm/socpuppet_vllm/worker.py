@@ -17,6 +17,10 @@ it as a program on its card:
 - **A step.** Once a token: the request's tokens so far, padded to the
   context, go to the card, and the logits of the last come back, every
   rank's the whole vocabulary's. The next token is the likeliest.
+- **A fault.** A step in which a card or a link failed is mended and run
+  again, with the other ranks (`socpuppet_vllm.rank`), so the request
+  never knows. One that could not be mended in time fails its request
+  alone (`socpuppet_vllm.scheduler`), and vLLM serves the next.
 
 ⚠️ What it leaves out: there is no key-value cache, so each step reads the
 whole context afresh, which a cache would spare; one request at a time;
@@ -27,6 +31,8 @@ context (`socpuppet_vllm.platform.CONTEXT`).
 from __future__ import annotations
 
 import contextlib
+import logging
+import os
 import time
 from typing import Any, override
 
@@ -41,12 +47,30 @@ from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from socpuppet.torch_backend import CardBackend
-from socpuppet_vllm.cards import OpenCard, open_card
+from socpuppet_vllm.cards import (
+    DEFAULT_PATIENCE,
+    PATIENCE,
+    OpenCard,
+    open_card,
+)
 from socpuppet_vllm.operations import in_socpuppets_terms
+from socpuppet_vllm.rank import Rank, StepFailed
+from socpuppet_vllm.scheduler import failed_step
 
 #: The memory vLLM is told the key-value cache has, for its scheduler's
 #: sums: the cards keep none (see above).
 _CACHE_BYTES = 64 * 1024 * 1024
+
+#: 💡 Beneath vLLM's own logger, whose handler and level it so has.
+_log = logging.getLogger("vllm.socpuppet")
+
+
+def _what_every_rank_said(mine: Any) -> list[Any]:
+    """`mine`, and the same of the group's other ranks, by rank: by gloo."""
+    group = get_tp_group()
+    said: list[Any] = [None] * group.world_size
+    torch.distributed.all_gather_object(said, mine, group=group.cpu_group)
+    return said
 
 
 class CardWorker(WorkerBase):
@@ -59,6 +83,7 @@ class CardWorker(WorkerBase):
         self._model: Any = None
         self._step: Any = None
         self._backend: CardBackend | None = None
+        self._rank: Rank | None = None
         #: The tokens of each request, its prompt and its answer so far.
         self._tokens: dict[str, list[int]] = {}
 
@@ -115,12 +140,23 @@ class CardWorker(WorkerBase):
         """Compile the model for the context, load it, and wait for all."""
         assert self._opened is not None
         started = time.monotonic()
-        host, card, ids = self._opened
+        host, card, ids, _ = self._opened
         group = get_tp_group()
         context = self.model_config.max_model_len
         self._backend = CardBackend(
             host, card, rank=group.rank_in_group, ids=ids
         )
+        self._rank = Rank(
+            self._opened,
+            self._backend,
+            rank=group.rank_in_group,
+            everyone=_what_every_rank_said,
+            patience=float(os.environ.get(PATIENCE, DEFAULT_PATIENCE)),
+        )
+        # The fabric may have changed since the operator brought it up. ⚠️ A
+        # fault from here until the program is loaded still ends vLLM's
+        # start.
+        self._rank.join()
         layers = self.vllm_config.compilation_config.static_forward_context
         backend = self._backend
         rank = group.rank_in_group
@@ -175,26 +211,37 @@ class CardWorker(WorkerBase):
             return EMPTY_MODEL_RUNNER_OUTPUT
         (request_id,) = scheduler_output.num_scheduled_tokens
         tokens = self._tokens[request_id]
-        token = self._next_token(tokens)
+        try:
+            token = self._next_token(tokens)
+        except StepFailed as failure:
+            _log.error("Request %s failed: %s", request_id, failure)
+            return failed_step(request_id, str(failure))
         tokens.append(token)
         return ModelRunnerOutput(
             req_ids=[request_id], sampled_token_ids=[[token]]
         )
 
     def _next_token(self, tokens: list[int]) -> int:
-        """The likeliest token after `tokens`, from a run on the card."""
+        """The likeliest token after `tokens`, from a run on every card.
+
+        Raises StepFailed if the cards could not do it.
+        """
+        assert self._backend is not None
+        assert self._rank is not None
         context = self.model_config.max_model_len
         padded = torch.tensor(tokens + [0] * (context - len(tokens)))
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),
             torch.no_grad(),
+            self._backend.held_back(),
         ):
-            logits = self._step(padded, torch.tensor([len(tokens) - 1]))
-        # 💡 The next runs start once every rank's run is done: so no card
-        # writes into a peer's window what it has not read yet.
-        get_tp_group().barrier()
-        return int(logits[0].argmax())
+            # 💡 Held back, the model works out its program's input and runs
+            # nothing: the run is the rank's, in step with the others'.
+            self._step(padded, torch.tensor([len(tokens) - 1]))
+        output = self._rank.run(self._backend.held)
+        _, lowered = self._backend.loaded()
+        return int(lowered.output_tensor(output)[0].argmax())
 
     # ---- Ending.
 

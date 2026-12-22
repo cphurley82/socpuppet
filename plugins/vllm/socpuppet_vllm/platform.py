@@ -168,6 +168,9 @@ class CardPlatform(Platform):
         compilation.custom_ops = ["none"]
 
         scheduler = vllm_config.scheduler_config
+        # vLLM's own, which also fails a request alone when the cards could
+        # not do its step.
+        scheduler.scheduler_cls = "socpuppet_vllm.scheduler.CardScheduler"
         scheduler.max_num_seqs = 1
         scheduler.async_scheduling = False
         model = vllm_config.model_config

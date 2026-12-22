@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 from socpuppet.accelerator_host import Card
 from socpuppet.user_space import UserSpaceHost
+from socpuppet_vllm.fabric import FabricRecord
 
 #: Where the plugin is told how the cards are reached.
 WHERE = "SOCPUPPET_CARDS"
@@ -32,6 +33,13 @@ WHERE = "SOCPUPPET_CARDS"
 #: load copies it. Through the driver, the driver has the memory.
 SHARED_MEMORY = "SOCPUPPET_CARD_SHARED_MEMORY"
 DEFAULT_SHARED_MEMORY = 64 * 1024 * 1024
+#: How many seconds a worker gives a step, a token, before its request
+#: fails: the time a fault takes to mend is in it. A request the card is
+#: slow to answer, a load for one, is waited for past it. ⚠️ Less than vLLM's own
+#: patience with a step (VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS, 300), after
+#: which it ends its engine.
+PATIENCE = "SOCPUPPET_PATIENCE"
+DEFAULT_PATIENCE = 120.0
 
 
 class OpenCard(NamedTuple):
@@ -43,6 +51,8 @@ class OpenCard(NamedTuple):
     card: Card
     #: The accelerator IDs of the group's cards, by rank.
     ids: tuple[int, ...]
+    #: Where the fabric's operator and the workers tell each other.
+    record: FabricRecord
 
 
 def told() -> str | None:

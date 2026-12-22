@@ -16,10 +16,19 @@ the stand-in for the cards' firmware and on their Zephyr firmware, with
 its tokens, its times on the wall and what crossed the scale-up link in
 the test report; and a seeded tiny Llama's, on the stand-in. They need
 vLLM and a build with libvfio-user.
+
+Then a card is reset, or its link goes down, between two requests or in
+the middle of one, with the operator tending the fabric: every request
+must be answered with the same tokens. And with the operator away, the
+request a fault comes to must fail alone, and the next be answered once
+the operator is back. 💡 That is also how a fault is shown to matter:
+with nobody to mend it, its request does not come through.
 """
 
 import contextlib
+import re
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,17 +43,23 @@ pytest.importorskip(
 import torch
 import transformers
 from socpuppet_vllm import cards
+from socpuppet_vllm.conversation import Conversation
 from socpuppet_vllm.vfio_user import the_fabric_up
 
+from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import stories
+from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.blade import CARDS, IDS
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from vllm_serving import (
+    PATIENCE,
     PROMPT,
     REFERENCE,
     STORIES42M,
+    TOKENS,
     generate,
     generate_on_the_cpu,
+    its_environment,
 )
 
 pytestmark = [
@@ -63,32 +78,39 @@ MiB = 1024 * 1024
 #: room for its quarter of stories42M, 40 MB, whole, as a load copies it.
 CARD_MEMORY = 256 * MiB
 SHARED = 96 * MiB
+#: The seconds a worker gives a step where nobody is to mend a fault: little,
+#: since the test waits it out, and room for the next request's mending.
+A_SHORT_PATIENCE = 20.0
 
 
 @contextlib.contextmanager
-def the_cards(card_image=None):
+def the_blade(firmware, cards_run="the stand-in"):
     """🧵 The blade's cards served, the fabric up, and how vLLM finds them.
 
-    Yields what vLLM's environment needs to be told, and the fabric, to
-    read what crossed the link.
+    `told` is what vLLM's environment needs to be told, `fabric` the
+    operator's, and `served` the simulation's process. Zephyr's cards boot
+    from their ROMs, as a card that is reset needs.
     """
+    zephyr = cards_run == "Zephyr"
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
         serve_in_a_process(
             directory,
             cards=CARDS,
-            card_image=card_image,
+            card_image=firmware(IMAGE) if zephyr else None,
+            card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
             scale_up=True,
             memory_size=CARD_MEMORY,
         ) as served,
         the_fabric_up(served.sockets, IDS) as fabric,
     ):
-        yield (
-            {
+        yield SimpleNamespace(
+            told={
                 cards.WHERE: f"vfio-user:{directory}",
                 cards.SHARED_MEMORY: str(SHARED),
             },
-            fabric,
+            fabric=fabric,
+            served=served,
         )
 
 
@@ -105,16 +127,160 @@ def test_vllm_serves_the_prompt_from_four_cards_with_its_cpu_tokens(
     firmware, cards_run, record_property
 ):
     model = stories.fetch_stories42m(STORIES42M)
-    card_image = firmware(IMAGE) if cards_run == "Zephyr" else None
 
-    with the_cards(card_image) as (environment, fabric):
+    with the_blade(firmware, cards_run) as blade:
         answered = generate(
-            model, tensor_parallel=CARDS, environment=environment
+            model, tensor_parallel=CARDS, environment=blade.told
         )
-        traffic = crossed(fabric)
+        traffic = crossed(blade.fabric)
 
     record_property("report", report(cards_run, answered, traffic))
     assert answered["tokens"] == REFERENCE
+
+
+def reset_the_card(blade):
+    """Card `UNLUCKY` is reset, and its worker is not told."""
+    blade.served.tell(f"reset {UNLUCKY}")
+
+
+def take_the_link_down(blade):
+    """Card `UNLUCKY`'s link goes down, and the operator is not told."""
+    blade.fabric.take_a_link_down(UNLUCKY)
+
+
+FAULTS = pytest.mark.parametrize("fault", [reset_the_card, take_the_link_down])
+FIRMWARES = pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+
+
+@pytest.fixture
+def blade(firmware, cards_run):
+    """The cards served and the fabric up, for something to go wrong with."""
+    with the_blade(firmware, cards_run) as blade:
+        yield blade
+
+
+@FIRMWARES
+@FAULTS
+def test_a_fault_between_two_requests_is_mended_and_both_have_the_cpus_tokens(
+    blade, cards_run, fault, record_property
+):
+    with (
+        blade.fabric.tended() as said,
+        vllm_on(blade) as vllm,
+    ):
+        vllm.ask(PROMPT)
+        first = vllm.answer()
+        sent_before = writes_of(blade.fabric)
+        fault(blade)
+        vllm.ask(PROMPT)
+        second = vllm.answer()
+
+    record_property("report", mending_report(cards_run, fault, said))
+    assert [first["tokens"], second["tokens"]] == [REFERENCE, REFERENCE]
+    assert_it_was_mended(said)
+    assert_every_card_sent_more_than(sent_before, blade.fabric)
+
+
+@FIRMWARES
+@FAULTS
+def test_a_fault_in_the_middle_of_a_request_is_mended_and_it_is_answered(
+    blade, cards_run, fault, record_property
+):
+    with (
+        blade.fabric.tended() as said,
+        vllm_on(blade) as vllm,
+    ):
+        vllm.ask(PROMPT)
+        blade.fabric.wait_for_traffic(timeout=PATIENCE)
+        fault(blade)
+        answered = vllm.answer()
+        sent_before = writes_of(blade.fabric)
+        vllm.ask(PROMPT)
+        after = vllm.answer()
+
+    record_property("report", mending_report(cards_run, fault, said))
+    assert [answered["tokens"], after["tokens"]] == [REFERENCE, REFERENCE]
+    assert_it_was_mended(said)
+    assert_every_card_sent_more_than(sent_before, blade.fabric)
+
+
+@FAULTS
+def test_a_fault_nobody_mends_fails_its_request_alone_and_the_next_is_answered(
+    firmware, fault, record_property
+):
+    with (
+        the_blade(firmware) as blade,
+        vllm_on(blade, patience=A_SHORT_PATIENCE) as vllm,
+    ):
+        vllm.ask(PROMPT)
+        blade.fabric.wait_for_traffic(timeout=PATIENCE)
+        fault(blade)
+        failed = vllm.answer()
+        sent_before = writes_of(blade.fabric)
+        with blade.fabric.tended() as said:
+            vllm.ask(PROMPT)
+            after = vllm.answer()
+        assert_every_card_sent_more_than(sent_before, blade.fabric)
+
+    record_property("report", mending_report("the stand-in", fault, said))
+    assert failed["ended"] == "error"
+    assert after["tokens"] == REFERENCE
+
+
+def vllm_on(blade, *, patience=None):
+    """vLLM, serving stories42M from the blade's cards, to be asked.
+
+    `patience` is how long a worker gives a step, in seconds: its own
+    default if None.
+    """
+    told = dict(blade.told)
+    if patience is not None:
+        told[cards.PATIENCE] = str(patience)
+    return Conversation(
+        [
+            str(stories.fetch_stories42m(STORIES42M)),
+            *("--tensor-parallel", str(CARDS), "--tokens", str(TOKENS)),
+        ],
+        its_environment(told),
+        patience=PATIENCE,
+    )
+
+
+def writes_of(fabric):
+    """How many writes each card has made across the link, by rank."""
+    return [each.writes for each in fabric.traffic()]
+
+
+def assert_every_card_sent_more_than(before, fabric):
+    now = writes_of(fabric)
+    assert all(
+        later > earlier for earlier, later in zip(before, now, strict=True)
+    ), f"The cards had sent {before}, and have sent {now}."
+
+
+def assert_it_was_mended(said):
+    """The operator saw the unlucky card's link go down, and mended it.
+
+    💡 That is what it always sees, of a reset too. Whether it hears of the
+    fault from a worker before that depends on the moment.
+    """
+    assert any(
+        line.startswith(f"saw card {UNLUCKY}'s link go down") for line in said
+    ), said
+    assert any(
+        re.fullmatch(r"did mark generation \d+ ready", line) for line in said
+    ), said
+
+
+def mending_report(cards_run, fault, said):
+    """What the operator saw and did, for the test report."""
+    return "\n".join(
+        [
+            f"🧦 vLLM on four cards, {cards_run}, "
+            f"{fault.__name__.replace('_', ' ')}:",
+            *(f"   {line}" for line in said),
+        ]
+    )
 
 
 def report(cards_run, answered, traffic):
@@ -155,17 +321,17 @@ def seeded_tiny_llama(into):
 
 
 def test_vllm_serves_a_seeded_tiny_llama_from_four_cards_as_on_the_cpu(
-    tmp_path,
+    tmp_path, firmware
 ):
     model = seeded_tiny_llama(tmp_path / "tiny")
     prompt = [1, 2, 3, 4, 5]
     on_the_cpu = generate_on_the_cpu(model, prompt_tokens=prompt)
 
-    with the_cards() as (environment, _):
+    with the_blade(firmware) as blade:
         on_the_cards = generate(
             model,
             tensor_parallel=CARDS,
-            environment=environment,
+            environment=blade.told,
             prompt_tokens=prompt,
         )
 

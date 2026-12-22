@@ -33,7 +33,7 @@ _QUIET_CPU = {"VLLM_CPU_KVCACHE_SPACE": "1", "CUDA_VISIBLE_DEVICES": ""}
 _REPO = Path(__file__).parents[2]
 #: Seconds a run may take: five times the slowest seen, Zephyr's cards with
 #: every core of a 24-core machine busy, about two minutes.
-_PATIENCE = 600
+PATIENCE = 600
 
 
 def generate(
@@ -41,7 +41,7 @@ def generate(
     *,
     tensor_parallel=1,
     environment=None,
-    timeout=_PATIENCE,
+    timeout=PATIENCE,
     prompt_tokens=None,
 ):
     """vLLM's answer to `PROMPT`, `TOKENS` greedy tokens of `model`.
@@ -52,14 +52,6 @@ def generate(
     process said: the prompt's tokens, the answer's, its text, and the
     seconds the engine took to start and to answer.
     """
-    env = {
-        **os.environ,
-        **_QUIET_CPU,
-        "PYTHONPATH": os.pathsep.join(
-            [str(_REPO / "python"), os.environ.get("PYTHONPATH", "")]
-        ),
-        **(environment or {}),
-    }
     run = subprocess.run(
         [
             sys.executable,
@@ -76,7 +68,7 @@ def generate(
             "--tokens",
             str(TOKENS),
         ],
-        env=env,
+        env=its_environment(environment or {}),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -96,6 +88,18 @@ def generate(
         line for line in run.stdout.splitlines() if line.startswith("{")
     ]
     return json.loads(answer)
+
+
+def its_environment(more):
+    """vLLM's process's environment: this one's, and `more`."""
+    return {
+        **os.environ,
+        **_QUIET_CPU,
+        "PYTHONPATH": os.pathsep.join(
+            [str(_REPO / "python"), os.environ.get("PYTHONPATH", "")]
+        ),
+        **more,
+    }
 
 
 def generate_on_the_cpu(model, **asked):

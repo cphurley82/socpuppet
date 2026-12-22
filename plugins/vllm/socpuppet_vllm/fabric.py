@@ -1,18 +1,31 @@
-"""🧵 The operator's part: the fabric up before vLLM starts, and its record.
+"""🧵 The operator's part: the fabric up before vLLM starts, and kept up.
 
 🎓 On a real blade the fabric manager is a daemon of the machine's: it
 brings the switch and the links up at boot, before any program runs, and
 NVIDIA's drivers ask it whether the fabric is ready. Here the operator
 does the same with `sp.FabricManager`, giving the cards their accelerator
-IDs and the switch its routes, then writes the IDs down in a record,
-`fabric.json`, in a directory the workers are told of, lets the cards go
-so that each worker can open its own, and keeps the switch, for its
-counters and to mend a link that goes down between two requests. A worker
-takes the fabric as ready while the record is there.
+IDs and the switch its routes, then lets the cards go so that each worker
+can open its own, and keeps the switch, for its counters and to mend with.
+
+From then on neither side can mend a fault alone: the operator has the
+switch and no card, and each of vLLM's workers has its rank's card and no
+switch. They tell each other through files in one directory
+(`FabricRecord`), each written by one side alone:
+
+- **`fabric.json` is the operator's**: the cards' IDs, the fabric's
+  **generation**, a number that goes up each time something has gone wrong,
+  and whether that generation is ready.
+- **`card2.json` is card 2's worker's word** (`Word`), about a generation:
+  that its card is enabled and has its ID, or what went wrong.
+
+So a fault is mended in turns. The operator, seeing a link change or
+reading that a worker's run failed, opens the next generation, not ready;
+mends the links and the routes; waits for every worker's word that its
+card is well; and says the generation is ready. What the workers do is
+`socpuppet_vllm.rank`'s.
 
 How the operator opens the cards and the switch, and lets them go, is
-the way's (`socpuppet_vllm.vfio_user`, `socpuppet_vllm.accel`); bringing
-the fabric up and recording it is here.
+the way's (`socpuppet_vllm.vfio_user`, `socpuppet_vllm.accel`).
 """
 
 from __future__ import annotations
@@ -20,40 +33,257 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Iterator, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
-from socpuppet.fabric_manager import FabricEvent, FabricManager, LinkTraffic
+from socpuppet.fabric_manager import (
+    FabricEvent,
+    FabricManager,
+    FabricRegisters,
+    LinkStayedDown,
+    LinkTraffic,
+    ResetNotHeard,
+    hold_port_down,
+)
 from socpuppet.ops import Steps
 from socpuppet.user_space import UserSpaceHost
 
 #: What the operator writes once the fabric is up.
 FABRIC = "fabric.json"
+#: How long the operator waits between two looks at the switch and at the
+#: workers' words, in seconds: short beside a token's time.
+_BETWEEN_LOOKS = 0.02
+
+
+class Standing(NamedTuple):
+    """How the fabric stands, as its operator says."""
+
+    #: The accelerator IDs of the cards, by rank.
+    ids: tuple[int, ...]
+    #: Which fabric this is: 1 as it is brought up, and one more each time
+    #: something has gone wrong with it.
+    generation: int
+    #: Whether every card is well and routed to, in this generation.
+    ready: bool
+
+
+class Word(NamedTuple):
+    """What a worker says of its card, in a generation of the fabric."""
+
+    generation: int
+    #: What went wrong, or None: the card is enabled and has its ID.
+    fault: str | None = None
+
+
+class FabricRecord:
+    """🧵 The directory where the operator and the workers tell each other.
+
+    Each file is replaced whole, so a reader never sees half of one. It is
+    a card's `fabric` too, in a worker: the runtime asks it whether the
+    fabric is ready before it loads a program that crosses the link.
+    """
+
+    def __init__(self, directory: str | os.PathLike[str]) -> None:
+        self._directory = Path(directory)
+
+    def stand(self, standing: Standing) -> None:
+        """Say how the fabric stands: the operator's to say."""
+        self._put(FABRIC, standing._asdict())
+
+    def standing(self) -> Standing:
+        """How the fabric stands.
+
+        Raises FileNotFoundError if the operator has not brought it up.
+        """
+        try:
+            said = json.loads((self._directory / FABRIC).read_text())
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"There is no {self._directory / FABRIC}: the fabric is not "
+                "up. Bring it up before vLLM starts (the_fabric_up, in "
+                "socpuppet_vllm.vfio_user or socpuppet_vllm.accel), and keep "
+                "it up until vLLM has ended."
+            ) from None
+        return Standing(tuple(said["ids"]), said["generation"], said["ready"])
+
+    def clear(self) -> None:
+        """Take the record away, and every worker's word with it."""
+        for written in (FABRIC, "card*.json"):
+            for each in self._directory.glob(written):
+                each.unlink(missing_ok=True)
+
+    def say(self, rank: int, word: Word) -> None:
+        """Say `word` of card `rank`: its worker's to say."""
+        self._put(f"card{rank}.json", word._asdict())
+
+    def word_of(self, rank: int) -> Word | None:
+        """The last word of card `rank`'s worker, or None before its first."""
+        try:
+            said = (self._directory / f"card{rank}.json").read_text()
+        except FileNotFoundError:
+            return None
+        return Word(**json.loads(said))
+
+    def ready(self) -> Steps[bool]:
+        """Whether the fabric is up, and ready."""
+        yield from ()
+        try:
+            return self.standing().ready
+        except FileNotFoundError:
+            return False
+
+    def _put(self, name: str, what: dict[str, object]) -> None:
+        written = self._directory / f".{name}.{os.getpid()}"
+        written.write_text(json.dumps(what))
+        written.replace(self._directory / name)
 
 
 class TheFabric:
     """🧵 The fabric, up, as its operator keeps it: by the switch alone.
 
-    The cards are the workers' by now.
+    `switch` is the switch's driver, which `manager` has too. The cards are
+    the workers' by now, and what the operator knows of them it reads in
+    `record`.
     """
 
-    def __init__(self, host: UserSpaceHost, manager: FabricManager) -> None:
+    def __init__(
+        self,
+        host: UserSpaceHost,
+        switch: FabricRegisters,
+        manager: FabricManager,
+        record: FabricRecord,
+    ) -> None:
         manager.let_the_cards_go()
         self._host = host
+        self._switch = switch
         self._manager = manager
+        self._record = record
+        #: Whether every link is up and every card routed to, as far as the
+        #: last look saw.
+        self._whole = True
+        #: What was seen and done to mend this generation, so far.
+        self._events: list[FabricEvent] = []
+        #: One thread at a time has the switch: `tended` looks from its own.
+        self._switch_lock = threading.Lock()
 
     def traffic(self) -> list[LinkTraffic]:
         """What each card has sent across the link, by rank."""
-        return self._host.carry_out(self._manager.traffic())
+        with self._switch_lock:
+            return self._host.carry_out(self._manager.traffic())
 
-    def mend(self) -> list[FabricEvent]:
-        """Mend each link that went down: what was seen and done.
+    def wait_for_traffic(self, *, timeout: float) -> None:
+        """Wait until a run is crossing the link: a token's middle.
 
-        ⚠️ Between requests: a run that was crossing the link has failed,
-        and vLLM with it. And for a link alone: a card that was reset has
-        lost its ID and its worker's program too, which this cannot see.
+        Raises TimeoutError if none does within `timeout` seconds.
         """
-        return self._host.carry_out(self._manager.mend_until_whole())
+        before = self.traffic()
+        deadline = time.monotonic() + timeout
+        while self.traffic() == before:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"No card sent anything across the link in {timeout} s. "
+                    "Is vLLM running, and answering a request?"
+                )
+            time.sleep(0.001)
+
+    def take_a_link_down(self, port: int) -> None:
+        """🎭 A fault, for a test: the switch holds `port`'s link down.
+
+        The fabric manager did not ask for it, so to it this looks like a
+        cable pulled out.
+        """
+        with self._switch_lock:
+            self._host.carry_out(hold_port_down(self._switch, port))
+
+    @contextlib.contextmanager
+    def tended(
+        self, say: Callable[[str], None] = lambda line: None
+    ) -> Iterator[list[str]]:
+        """Within it, the fabric is looked after, as a daemon would.
+
+        Yields every line of what the operator saw and did, as it grows,
+        and hands each to `say` too, from the thread that looks.
+        """
+        said: list[str] = []
+        over = threading.Event()
+
+        def tend() -> None:
+            try:
+                while True:
+                    for line in self.look():
+                        said.append(line)
+                        say(line)
+                    if over.wait(_BETWEEN_LOOKS):
+                        return
+            except Exception as error:
+                say(f"stopped tending the fabric: {error}")
+                raise
+
+        with ThreadPoolExecutor(1, "the-operator") as operator:
+            tending = operator.submit(tend)
+            try:
+                yield said
+            finally:
+                over.set()
+            # What stopped it, if it did not get this far, is raised here.
+            tending.result()
+
+    def look(self) -> list[str]:
+        """Look once at the switch and the workers' words: do what is next.
+
+        Returns what the operator saw and did, a line each: nothing, if the
+        fabric is as it was.
+        """
+        standing = self._record.standing()
+        # 💡 The words first, and the switch after: a card its worker calls
+        # well had been reset before that, if it was, so by now the switch
+        # has heard its link go down.
+        words = {
+            rank: word
+            for rank in range(len(standing.ids))
+            if (word := self._record.word_of(rank)) is not None
+            and word.generation == standing.generation
+        }
+        said = [
+            f"heard card {rank}'s worker say: {word.fault}"
+            for rank, word in words.items()
+            if word.fault is not None
+        ]
+        with self._switch_lock:
+            changed = self._host.carry_out(self._manager.watch(timeout=0))
+            if said or changed:
+                standing = standing._replace(
+                    generation=standing.generation + 1, ready=False
+                )
+                self._record.stand(standing)
+                said.append(f"did open generation {standing.generation}")
+                self._whole = False
+                self._events = []
+            if not self._whole:
+                return said + self._mend()
+        if standing.ready or len(words) < len(standing.ids):
+            return said
+        self._record.stand(standing._replace(ready=True))
+        return [
+            "heard every card's worker say its card is well",
+            f"did mark generation {standing.generation} ready",
+        ]
+
+    def _mend(self) -> list[str]:
+        """Mend the links and the routes: what was seen and done, if new."""
+        events = self._host.carry_out(self._manager.mend())
+        self._whole = not any(
+            isinstance(event, LinkStayedDown | ResetNotHeard)
+            for event in events
+        )
+        # A link that stays down is said once, however often it is seen to.
+        new = [event for event in events if event not in self._events]
+        self._events += new
+        return [str(event) for event in new]
 
 
 def bring_up(
@@ -75,48 +305,16 @@ def bring_up(
 @contextlib.contextmanager
 def recorded(
     directory: str | os.PathLike[str], ids: Sequence[int]
-) -> Iterator[None]:
-    """🧵 The fabric recorded in `directory`, its cards' IDs `ids`.
+) -> Iterator[FabricRecord]:
+    """🧵 The fabric recorded in `directory`, its cards' IDs `ids`: ready.
 
     The record is taken away at the end. Record it once the operator has
-    let the cards go: a worker takes the fabric as ready, and opens its
-    card, while the record is there.
+    let the cards go: a worker opens its card once the record is there.
     """
-    written = Path(directory) / FABRIC
-    written.write_text(json.dumps({"ids": list(ids)}))
+    record = FabricRecord(directory)
+    record.clear()
+    record.stand(Standing(tuple(ids), generation=1, ready=True))
     try:
-        yield
+        yield record
     finally:
-        written.unlink(missing_ok=True)
-
-
-def recorded_ids(directory: str | os.PathLike[str]) -> tuple[int, ...]:
-    """The accelerator IDs the operator recorded in `directory`, by rank.
-
-    Raises FileNotFoundError if the operator has not brought the fabric up.
-    """
-    recorded = Path(directory) / FABRIC
-    try:
-        return tuple(json.loads(recorded.read_text())["ids"])
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f"There is no {recorded}: the fabric is not up. Bring it up "
-            "before vLLM starts (the_fabric_up, in socpuppet_vllm.vfio_user "
-            "or socpuppet_vllm.accel)."
-        ) from None
-
-
-class Recorded:
-    """The fabric as its operator wrote it down: ready while it is there.
-
-    A card's `fabric`, in a worker: the runtime asks it whether the fabric
-    is ready before a run that crosses the link.
-    """
-
-    def __init__(self, directory: str | os.PathLike[str]) -> None:
-        self._recorded = Path(directory) / FABRIC
-
-    def ready(self) -> Steps[bool]:
-        """Whether the record is there."""
-        yield from ()
-        return self._recorded.exists()
+        record.clear()

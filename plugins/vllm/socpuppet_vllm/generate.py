@@ -4,8 +4,9 @@
 
 It loads MODEL (a directory of transformers' files, or a name on the Hub),
 answers the prompt greedily, and prints what it answered as a line of
-JSON: the prompt's tokens, the answer's, the answer's text, and the
-seconds vLLM took to start and to answer. Whichever platform vLLM picks
+JSON: the prompt's tokens, the answer's, the answer's text, why it ended
+("length", or "error" for a request that failed), and the seconds vLLM
+took to start and to answer. Whichever platform vLLM picks
 serves it: plain vLLM on the CPU with VLLM_TARGET_DEVICE=cpu. For a model
 with no tokenizer, give the prompt's tokens instead (--prompt-tokens 1,2,3).
 With --prompt -, it answers each line of its standard input in turn, until
@@ -83,6 +84,7 @@ def main(arguments: Sequence[str]) -> int:
                     "prompt": list(answer.prompt_token_ids or []),
                     "tokens": list(answer.outputs[0].token_ids),
                     "text": answer.outputs[0].text or "",
+                    "ended": answer.outputs[0].finish_reason,
                     "started": ready - started,
                     "answered": done - asked,
                 }

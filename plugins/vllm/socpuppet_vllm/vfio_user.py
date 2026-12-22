@@ -23,11 +23,10 @@ from socpuppet.user_space import UserSpaceHost, open_the_blade
 from socpuppet.vfio_user import SharedMemory, VfioUserFunction
 from socpuppet_vllm.cards import OpenCard
 from socpuppet_vllm.fabric import (
-    Recorded,
+    FabricRecord,
     TheFabric,
     bring_up,
     recorded,
-    recorded_ids,
 )
 
 #: How much memory the operator's host gives each card while it brings the
@@ -66,8 +65,8 @@ def the_fabric_up(
         for function in functions:
             if function.identity[1] != SWITCH_DEVICE_ID:
                 function.close()
-        with recorded(Path(sockets[0]).parent, ids):
-            yield TheFabric(blade.host, manager)
+        with recorded(Path(sockets[0]).parent, ids) as record:
+            yield TheFabric(blade.host, blade.switch, manager, record)
 
 
 @contextlib.contextmanager
@@ -79,7 +78,8 @@ def open_card(
     Its DMA reaches `shared` bytes of this process's memory. Raises
     FileNotFoundError if the operator has not brought the fabric up.
     """
-    ids = recorded_ids(directory)
+    record = FabricRecord(directory)
+    ids = record.standing().ids
     with (
         VfioUserFunction(Path(directory) / f"card{rank}.sock") as function,
         SharedMemory(shared) as memory,
@@ -87,8 +87,8 @@ def open_card(
         function.share(memory)
         host = UserSpaceHost(memory)
         card = host.open_card(function, memory_size=shared)
-        card.fabric = Recorded(directory)
+        card.fabric = record
         try:
-            yield OpenCard(host, card, ids)
+            yield OpenCard(host, card, ids, record)
         finally:
             host.carry_out(card.close())
