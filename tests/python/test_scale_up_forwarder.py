@@ -37,7 +37,6 @@ from forwarding import (
     Refusal,
     a_reaches_c,
     bring_up_the_l,
-    forwarder_of,
     hold_down,
     last_refusal,
     of_port,
@@ -47,12 +46,14 @@ from socpuppet.boards.accelerator import (
     add_accelerator,
     bring_up_the_card,
     bring_up_the_cards,
+    card_registers,
     scripted_firmware,
 )
 from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.scale_up import connect_neighbours
 from socpuppet.boards.scripted_host import add_scripted_host, idle_host
 from socpuppet.errors import AcceleratorError
+from socpuppet.grid_fabric_manager import forwarder_of
 from socpuppet.regs import accelerator_response, scale_up_forwarder
 
 #: The cards' firmware, built for their board.
@@ -178,18 +179,16 @@ class TestThreeCardsInAnLPlacedOntoCores:
 
 @pytest.mark.platform
 class TestACardWithNoNeighbours:
-    def test_tells_its_host_it_has_no_forwarder(self):
-        found = []
-
+    def test_is_refused_a_search_for_its_forwarder_saying_it_has_none(self):
         def host():
             yield from bring_up_the_card()
-            found.append((yield from forwarder_of(0)))
+            yield from forwarder_of(card_registers(0))
 
         board = accelerator(host=host, firmware=scripted_firmware().script)
         board.platform.build()
-        board.platform.run_until(lambda: bool(found), timeout=LONG_ENOUGH)
 
-        assert found == [None]
+        with pytest.raises(LookupError, match="has no forwarder"):
+            board.platform.run(LONG_ENOUGH)
 
 
 class TestJoiningACardWithNoForwarderToANeighbour:

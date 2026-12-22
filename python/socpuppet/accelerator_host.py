@@ -122,11 +122,13 @@ class InterruptWait(Protocol):
 class Fabric(Protocol):
     """🧵 What `Card` needs of the scale-up fabric its card is on.
 
-    Whether it is ready: `socpuppet.fabric_manager.FabricManager` says so.
+    Whether it is ready: its fabric manager says so, a blade's
+    (`socpuppet.fabric_manager.FabricManager`) or a grid's
+    (`socpuppet.grid_fabric_manager.GridFabricManager`).
     """
 
     def ready(self) -> Steps[bool]:
-        """Whether every card has its ID, and the switch its routes."""
+        """Whether every card has its ID, and every route is written."""
         ...
 
 
@@ -236,8 +238,10 @@ class Card:
             raise FabricNotReady(
                 "This program reaches other cards across the scale-up link, "
                 "and the fabric is not ready: no fabric manager has given "
-                "the cards their IDs and the switch its routes. Bring the "
-                "fabric up first, with socpuppet.FabricManager's bring_up()."
+                "the cards their IDs and the fabric its routes. Bring the "
+                "fabric up first, with the bring_up() of a "
+                "socpuppet.FabricManager, or a GridFabricManager for cards "
+                "with no switch between them."
             )
         buffer = self._driver.allocate(len(image))
         try:

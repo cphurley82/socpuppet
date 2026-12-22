@@ -65,6 +65,7 @@ from socpuppet.errors import (
 )
 from socpuppet.ethernet_cable import EthernetCable
 from socpuppet.fabric_manager import FabricManager, LinkTraffic
+from socpuppet.grid_fabric_manager import GridFabricManager, NeighbourTraffic
 from socpuppet.io_manager import IoManager
 from socpuppet.machines import AnotherMachine, Machine
 from socpuppet.msi_host import MsiHost
@@ -132,6 +133,7 @@ __all__ = [
     "FabricNotReady",
     "FlashController",
     "Gpio",
+    "GridFabricManager",
     "I2cController",
     "IdealNand",
     "Identity",
@@ -145,6 +147,7 @@ __all__ = [
     "Memory",
     "MsiHost",
     "MsiReceiver",
+    "NeighbourTraffic",
     "Ns16550",
     "NvmeError",
     "NvmeFrontend",

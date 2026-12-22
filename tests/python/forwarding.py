@@ -20,8 +20,8 @@ import socpuppet as sp
 from socpuppet import tensor_operations
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import card_registers
-from socpuppet.fabric_manager import MappedFabricRegisters
-from socpuppet.regs import accelerator_rings, scale_up_forwarder
+from socpuppet.grid_fabric_manager import forwarder_of
+from socpuppet.regs import scale_up_forwarder
 
 #: The cards, in the order of the root ports they are beneath, and their
 #: accelerator IDs.
@@ -76,16 +76,6 @@ class _TheTestSaysItIsReady:
         return True
 
 
-def forwarder_of(number):
-    """Steps that find card `number`'s forwarder's registers in its BAR0,
-    as its host does. Returns their driver, or None if it has none."""
-    registers = card_registers(number)
-    offset = yield sp.read32(registers + accelerator_rings.FORWARDER)
-    return (
-        MappedFabricRegisters(registers=registers + offset) if offset else None
-    )
-
-
 def bring_up_the_l(cards):
     """The host's part: each card's links up, its ID, and its table.
 
@@ -93,7 +83,7 @@ def bring_up_the_l(cards):
     """
     forwarders = []
     for number in range(len(cards)):
-        forwarders.append((yield from forwarder_of(number)))
+        forwarders.append((yield from forwarder_of(card_registers(number))))
     for name, port in (*ROW, *COLUMN):
         while not (yield from is_up(forwarders[CARDS.index(name)], port)):
             yield sp.wait(sp.us(1))
