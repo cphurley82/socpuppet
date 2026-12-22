@@ -152,13 +152,25 @@ class TestQemusArguments:
         arguments = qemu_arguments(sockets, memory_mib=256)
 
         devices = [json.loads(each) for each in values_of(arguments, "-device")]
-        assert devices == [
-            {
-                "driver": "vfio-user-pci",
-                "socket": {"path": str(socket), "type": "unix"},
-            }
-            for socket in sockets
+        assert [device["driver"] for device in devices] == [
+            "vfio-user-pci",
+            "vfio-user-pci",
         ]
+        assert [device["socket"] for device in devices] == [
+            {"path": str(socket), "type": "unix"} for socket in sockets
+        ]
+
+    # 🎓 QEMU's own patience, 5 s, is a real card's: a simulated one answers
+    # when what its process computes is done, and QEMU hangs up on it if not.
+    def test_have_qemu_wait_a_minute_for_a_simulated_cards_answer(
+        self, tmp_path
+    ):
+        arguments = qemu_arguments([tmp_path / "card0.sock"], memory_mib=256)
+
+        (device,) = [
+            json.loads(each) for each in values_of(arguments, "-device")
+        ]
+        assert device["x-msg-timeout"] == 60_000
 
 
 @pytest.mark.platform

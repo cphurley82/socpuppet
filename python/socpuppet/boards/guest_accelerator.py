@@ -106,6 +106,12 @@ from socpuppet.tensor_operations import OPERATIONS
 #: disks and shares. 🎓 More would go beneath PCIe root ports or a switch, as
 #: they do on a real machine (docs/models/vfio-user-host.md).
 MOST_CARDS = 16
+#: How many milliseconds QEMU waits for a card to answer, a register's read
+#: say. ⚠️ A simulated card answers when its process gets to it, and that is
+#: after the arithmetic it is in the middle of: seconds, for a language model
+#: on a busy machine. QEMU's own 5 s is a real card's, and once they are up
+#: QEMU hangs up on the card for good.
+ANSWERS_WITHIN_MS = 60_000
 
 
 class GuestSwitch(NamedTuple):
@@ -450,7 +456,7 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
     ⚠️ The guest's memory is a memfd that QEMU shares with each card's
     host (`share=on`): the card's DMA reaches it there, and reaches nothing
     of a guest whose memory is not shared. Each card is a `vfio-user-pci`
-    device at its socket.
+    device at its socket, given `ANSWERS_WITHIN_MS` to answer.
     """
     return [
         *(
@@ -468,6 +474,7 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
                     {
                         "driver": "vfio-user-pci",
                         "socket": {"path": str(socket), "type": "unix"},
+                        "x-msg-timeout": ANSWERS_WITHIN_MS,
                     }
                 ),
             )
