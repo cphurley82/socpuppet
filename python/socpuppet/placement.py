@@ -229,6 +229,33 @@ def place_onto_cores(
     return tuple(places)
 
 
+def place_onto_machines(
+    socs: Sequence[str], cores: Sequence[int]
+) -> tuple[tuple[tuple[str, ...], ...], ...]:
+    """Which SoCs share each process on each machine, given each its cores.
+
+    `cores` has each machine's budget, this one's first. The SoCs are
+    placed onto every machine's cores at once (`place_onto_cores`), and the
+    processes fill the machines in order, as many on each as it has cores:
+    so neighbours in the board's list share a machine as they share a
+    kernel. A machine past the last SoC holds none.
+    """
+    for machine, budget in enumerate(cores):
+        if budget < 1:
+            raise ValueError(
+                f"A board's machine {machine} was given {budget} cores, "
+                "counting this one as machine 0, and each runs on at least "
+                "one core."
+            )
+    processes = place_onto_cores(socs, sum(cores))
+    machines = []
+    start = 0
+    for budget in cores:
+        machines.append(processes[start : start + budget])
+        start += budget
+    return tuple(machines)
+
+
 def run_on_cores(
     describe: Callable[..., None],
     *,

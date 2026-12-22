@@ -84,6 +84,7 @@ from socpuppet.placement import (
     BoardRun,
     Soc,
     place_onto_cores,
+    place_onto_machines,
     run_on_cores,
 )
 from socpuppet.platform import FAR_END_TIMEOUT, Platform
@@ -192,6 +193,7 @@ __all__ = [
     "ms",
     "ns",
     "place_onto_cores",
+    "place_onto_machines",
     "read",
     "read32",
     "read64",

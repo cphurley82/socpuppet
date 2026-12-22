@@ -56,6 +56,51 @@ class TestPlacingSocsOntoABudgetOfCores:
             sp.place_onto_cores(["host"], cores=0)
 
 
+#: The blade's SoCs, in the order it lists them.
+BLADE = ["host", "switch", "card", "card1", "card2", "card3"]
+
+
+class TestPlacingSocsOntoSeveralMachines:
+    # 🎓 Placed as onto every machine's cores at once, and the processes
+    # then fill the machines in order, this one first: neighbours in the
+    # board's list share a machine as they share a kernel.
+    @pytest.mark.parametrize(
+        ("cores", "placed"),
+        [
+            pytest.param(
+                [2, 4],
+                (
+                    (("host",), ("switch",)),
+                    (("card",), ("card1",), ("card2",), ("card3",)),
+                ),
+                id="a core for each SoC",
+            ),
+            pytest.param(
+                [1, 2],
+                (
+                    (("host", "switch"),),
+                    (("card", "card1"), ("card2", "card3")),
+                ),
+                id="fewer cores than SoCs",
+            ),
+        ],
+    )
+    def test_each_machine_holds_a_process_for_each_of_its_cores_in_the_board_s_order(
+        self, cores, placed
+    ):
+        assert sp.place_onto_machines(BLADE, cores=cores) == placed
+
+    def test_a_machine_past_the_last_soc_holds_none(self):
+        assert sp.place_onto_machines(["host", "ssd"], cores=[2, 4]) == (
+            (("host",), ("ssd",)),
+            (),
+        )
+
+    def test_a_machine_of_no_cores_is_refused(self):
+        with pytest.raises(ValueError, match="machine 1 was given 0 cores"):
+            sp.place_onto_machines(BLADE, cores=[2, 0])
+
+
 @pytest.mark.platform
 class TestAScriptWritingToARamOnAnotherSoc:
     @pytest.mark.parametrize("cores", [1, 2])
