@@ -380,10 +380,15 @@ def add_scripted_accelerator(
     )
 
 
-def card_group(platform: Platform, number: int) -> Group:
-    """The group a host's card `number` is described in.
+def card_name(number: int) -> str:
+    """What a host's card `number` is called.
 
-    Card 0's is `card`, as it was when there could be one, and each after
-    it is named for its number: `card1`, `card2`.
+    Card 0 is `card`, as it was when there could be one, and each after it
+    is named for its number: `card1`, `card2`.
     """
-    return platform.group(f"card{number or ''}")
+    return f"card{number or ''}"
+
+
+def card_group(platform: Platform, number: int) -> Group:
+    """The group a host's card `number` is described in, by its name."""
+    return platform.group(card_name(number))

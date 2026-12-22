@@ -30,6 +30,7 @@ from socpuppet.boards import host as host_board
 from socpuppet.components import (
     Memory,
     MsiReceiver,
+    Ns16550,
     PcieRootComplex,
     Router,
     Script,
@@ -37,9 +38,9 @@ from socpuppet.components import (
 )
 from socpuppet.msi_host import MsiHost
 from socpuppet.nvme_host import NvmeHost
-from socpuppet.ops import Operation, Steps
+from socpuppet.ops import Operation, Steps, write
 from socpuppet.pcie_host import PcieHost
-from socpuppet.placed import Placed, PlacedRouter
+from socpuppet.placed import Placed, PlacedRouter, PlacedUart
 from socpuppet.platform import Group, Platform
 
 # ---- Where things are: where the host board has them, by that board's
@@ -54,6 +55,9 @@ RAM_SIZE = 1024 * 1024
 #: The register that takes the drive's interrupt messages. It is where
 #: the host board has the page its interrupt controller takes them at.
 MSI_BASE = host_board.IMSIC_BASE
+#: Where the host has its console, if it has one: where the host board has
+#: its UART.
+UART_BASE = host_board.IO_BASE + host_board.UART_OFFSET
 #: The root complex's two windows: configuration space, and the memory
 #: window a device's registers are placed in.
 ECAM_BASE = host_board.IO_BASE + host_board.ECAM_OFFSET
@@ -171,6 +175,19 @@ def add_scripted_host(
     return ScriptedHost(
         cpu=cpu, bus=bus, ram=ram, msi=msi, root_complex=root_complex
     )
+
+
+def add_console(host: ScriptedHost, group: Group) -> PlacedUart:
+    """A console for a scripted host, in `group`: its script can `say` on it."""
+    uart = group.add("uart", Ns16550())
+    host.bus.map(uart.socket, base=UART_BASE)
+    return uart
+
+
+def say(line: str) -> Steps[None]:
+    """Steps that print `line` on the host's console (`add_console`)."""
+    for byte in f"{line}\n".encode():
+        yield write(UART_BASE, bytes([byte]))
 
 
 def idle_host() -> Iterator[Operation]:

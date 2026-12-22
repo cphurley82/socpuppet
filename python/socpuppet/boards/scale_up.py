@@ -9,6 +9,11 @@ whose accelerator ID it is for (docs/models/scale-up-link.md). The host
 reaches the switch's management registers through a PCIe function of the
 switch's own, beneath a root port as a card is: that is how its fabric
 manager finds the switch, sees each card's link, and writes the routes.
+
+Or there is no switch, and each card's forwarder is joined to its
+neighbours' (docs/models/scale-up-forwarder.md): `connect_neighbours` joins
+two in one platform, and `neighbours_link` two on a board of several SoCs.
+`add_card_soc` is a card as one of those, for either kind of link.
 """
 
 from __future__ import annotations
@@ -16,8 +21,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from socpuppet.boards.accelerator_card import VENDOR_ID, AcceleratorCard
-from socpuppet.boards.drive import connect_the_link
+from socpuppet.boards.accelerator_card import (
+    VENDOR_ID,
+    AcceleratorCard,
+    add_accelerator_behind_an_endpoint,
+    card_group,
+    scripted_firmware,
+)
+from socpuppet.boards.boot import from_rom
+from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.drive import connect_the_link, endpoint_ports
 from socpuppet.components import (
     PcieEndpoint,
     ScaleUpForwarder,
@@ -25,7 +38,7 @@ from socpuppet.components import (
     ScaleUpSwitch,
 )
 from socpuppet.placed import Placed, Port
-from socpuppet.placement import Board
+from socpuppet.placement import Board, Soc
 from socpuppet.platform import Group, Platform
 from socpuppet.regs import scale_up_switch
 
@@ -120,6 +133,54 @@ def connect_neighbours(
         out, _ = _forwarders_ports(*near)
         _, into = _forwarders_ports(*far)
         platform.connect(out, into)
+
+
+def add_card_soc(
+    platform: Platform,
+    *,
+    number: int,
+    image: str | None,
+    rom: str | None = None,
+    neighbours: int = 0,
+) -> Soc:
+    """🧵 Accelerator card `number` as a SoC of a board of its own.
+
+    What it offers the board's links is its PCIe endpoint's ports and its
+    scale-up link's: its scale-up port's, for a link to a switch, or with
+    `neighbours` its forwarder's, for a link to each of so many. It runs
+    `image`, the Zephyr firmware's ELF file, or 🎭 with None the Python
+    stand-in for it; with `rom` it boots `image` from its flash.
+    """
+    card = add_accelerator_behind_an_endpoint(
+        platform,
+        group=card_group(platform, number),
+        firmware=None if image else scripted_firmware().script,
+        # 🎓 A real card's serial number is its own. A stand-in's is its
+        # number, as the one-kernel board's are.
+        serial_number=number,
+        boot=from_rom if image and rom else None,
+        neighbours=neighbours,
+    )
+    # It has one: the card was described behind it.
+    assert card.endpoint is not None
+    return Soc(
+        ports={
+            **endpoint_ports(card.endpoint),
+            **(
+                {
+                    name: getattr(card.port, name)
+                    for name in ScaleUpPort.link_ports()
+                }
+                if card.forwarder is None
+                else forwarder_ports(card.forwarder)
+            ),
+        },
+        load=None
+        if image is None
+        else lambda: load_firmware(
+            platform, image, via=card.cpu.socket, rom=rom
+        ),
+    )
 
 
 def forwarder_ports(forwarder: Placed) -> dict[str, Port]:
