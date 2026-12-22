@@ -293,6 +293,6 @@ In a host script they are made with `faults = Faults([card_registers(n) for n in
 
 ## Where it stands
 
-- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement; five failure scenarios; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards.
-- 🚧 **Not yet**: vLLM on Linux in the guest, driving the cards through the kernel driver end to end; the scenarios under Linux; the cards on a second machine. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
+- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement, on one machine or with its cards on another ([across machines](placement.md#across-machines)); five failure scenarios; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards; and 🐧 vLLM on Linux in the guest, driving the four cards through the kernel driver end to end ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).
+- 🚧 **Not yet**: the scenarios under Linux; and the fabric manager and a split job on the simulated RISC-V host, where Linux drives one card so far. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
 - **Left out on purpose**: timing. The link has no latency, no bandwidth and no flow control, and the engine no speed: the blade checks that the software is right, not how fast the hardware would be. Each page ends with what its model leaves out.
