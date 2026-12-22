@@ -57,7 +57,9 @@ def add_behavioral_drive(
 
     `blocks` is how many 512-byte blocks it holds. Its two components go in
     `group`, or at the top of the platform if there is none. It is device
-    `device` on the root complex's bus, on that device's link.
+    `device` on the root complex's bus, on that device's link. `root_complex`
+    may be a `PcieSwitch` too, and the drive is then beneath its downstream
+    port `device`.
     """
     place = platform if group is None else group
     # 🎓 A real drive's serial number is its own. A stand-in's is its device
@@ -161,7 +163,10 @@ def connect_the_link(
 ) -> None:
     """Connect a PCIe endpoint to device `device`'s link of `root_complex`.
 
-    One direction each: down to the endpoint, and up from it.
+    One direction each: down to the endpoint, and up from it. Either end may
+    be a `PcieSwitch`: in the root complex's place, `device` is which of its
+    downstream ports, and in the endpoint's it is the switch's own link to
+    the host.
     """
     down, up = PcieRootComplex.link_ports(device)
     from_host, to_host = PcieEndpoint.link_ports()

@@ -78,6 +78,8 @@ class PcieConfigurationSpace {
   enum class PciExpressType : std::uint8_t {
     kEndpoint = 0x0,
     kRootPort = 0x4,
+    kUpstreamPort = 0x5,
+    kDownstreamPort = 0x6,
   };
 
   // Gives the function the PCI Express capability, as version 2 of it

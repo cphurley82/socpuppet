@@ -56,6 +56,7 @@ from socpuppet.components.pcie import (
     PcieFunctionFront,
     PciemHost,
     PcieRootComplex,
+    PcieSwitch,
     VfioUserHost,
 )
 from socpuppet.components.peripherals import (
@@ -126,6 +127,7 @@ __all__ = [
     "PcieEndpoint",
     "PcieFunctionFront",
     "PcieRootComplex",
+    "PcieSwitch",
     "PciemHost",
     "Plic",
     "PortSpec",

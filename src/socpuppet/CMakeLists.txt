@@ -410,6 +410,7 @@ target_sources(socpuppet_models INTERFACE
     models/pcie_endpoint.h
     models/pcie_link.h
     models/pcie_root_complex.h
+    models/pcie_switch.h
     models/pciem_host.h
     models/pcie_link_extensions.h
     models/process_bridge_end.h

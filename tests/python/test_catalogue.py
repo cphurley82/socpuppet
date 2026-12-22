@@ -91,6 +91,7 @@ EXAMPLES = [
         vectors=3,
     ),
     sp.PcieRootComplex(),
+    sp.PcieSwitch(devices=3),
     sp.Plic(),
     process_bridge_end_with_two_wires(),
     sp.QboxCpu(xlen=64, reset_vector=0x8000_0000),
@@ -182,6 +183,13 @@ class TestAPcieEndpointWithANumberOfVectorsMsixCannotHave:
                 function_size=0x2000,
                 vectors=vectors,
             )
+
+
+class TestAPcieSwitchWithANumberOfDownstreamPortsItsBusHasNoRoomFor:
+    @pytest.mark.parametrize("devices", [0, 33])
+    def test_is_refused_and_the_error_gives_the_range(self, devices):
+        with pytest.raises(ValueError, match="1 to 32"):
+            sp.PcieSwitch(devices=devices)
 
 
 class TestAnImsicWithANumberOfIdentitiesTheSpecificationDoesNotAllow:

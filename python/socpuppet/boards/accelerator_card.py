@@ -337,8 +337,9 @@ def add_accelerator(
 
     It is `add_accelerator_behind_an_endpoint` on a link, so that a host
     finds the card by scanning its bus. It is device `device` on the root
-    complex's bus, on that device's link, and its serial number is its
-    device number, so that no two cards on one host share one, as no two
+    complex's bus, on that device's link (or, if `root_complex` is a
+    `PcieSwitch`, beneath its downstream port `device`), and its serial number
+    is its device number, so that no two cards on one host share one, as no two
     real cards do.
     """
     card = add_accelerator_behind_an_endpoint(

@@ -75,6 +75,15 @@ class PcieHost {
     return ReadConfig(function, 0x08).value >> 8U;
   }
 
+  // What kind of PCI Express function or port it says it is, for a
+  // function whose first capability is PCI Express: bits 7 to 4 of the
+  // register in the upper half of the capability's first word.
+  std::uint32_t PciExpressPortTypeOf(PciAddress function) {
+    const std::uint64_t pci_express =
+        ReadConfig(function, kCapabilities).value & 0xFCU;
+    return ReadConfig(function, pci_express).value >> 20U & 0xFU;
+  }
+
   PciAccess WriteConfig(PciAddress function, std::uint64_t offset,
                         std::uint32_t value) {
     return Write(Config(function, offset), value);

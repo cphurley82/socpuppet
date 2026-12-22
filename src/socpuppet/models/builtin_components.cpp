@@ -35,6 +35,7 @@
 #include "socpuppet/models/pcie_endpoint.h"
 #include "socpuppet/models/pcie_link_extensions.h"
 #include "socpuppet/models/pcie_root_complex.h"
+#include "socpuppet/models/pcie_switch.h"
 #include "socpuppet/models/process_bridge_end.h"
 #if SOCPUPPET_HAS_PCIEM
 #include "socpuppet/core/pciem_device.h"
@@ -95,6 +96,20 @@ static_assert(CpuSlot<QboxCpu>);
 #endif
 
 namespace {
+
+// A port for each end of the links to a PCIe component's devices. Device 0's
+// link is "to_device" and "from_device", as it was when a root complex had
+// room for one, and each after it has its number: "to_device1",
+// "from_device1".
+void AddLinksToDevices(std::vector<Port>& ports, auto& module, bool required) {
+  for (std::size_t device = 0; device < module.to_device.size(); ++device) {
+    const std::string number = device == 0 ? "" : std::to_string(device);
+    ports.push_back(InitiatorPort("to_device" + number,
+                                  module.to_device[device], required));
+    ports.push_back(TargetPort("from_device" + number,
+                               module.from_device[device], required));
+  }
+}
 
 // The ports of a RISC-V hart here: the bus, `time` from a machine timer,
 // `csr` to an IMSIC, and the interrupt and reset inputs. Both CPUs have
@@ -602,16 +617,19 @@ Registry BuiltinComponents() {
         TargetPort("mmio", module->mmio),
         InitiatorPort("dma", module->dma),
     };
-    // Device 0's link is "to_device" and "from_device", as it was when
-    // a root complex had room for one, and each after it has its
-    // number: "to_device1", "from_device1".
-    for (std::size_t device = 0; device < module->to_device.size(); ++device) {
-      const std::string number = device == 0 ? "" : std::to_string(device);
-      ports.push_back(
-          InitiatorPort("to_device" + number, module->to_device[device]));
-      ports.push_back(
-          TargetPort("from_device" + number, module->from_device[device]));
-    }
+    AddLinksToDevices(ports, *module, /*required=*/true);
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("pcie_switch", [](const char* name, Parameters& parameters) {
+    auto module = std::make_unique<PcieSwitch>(
+        name, parameters.Required(
+                  "devices", {.least = 1, .most = PcieSwitch::kMostDevices}));
+    std::vector<Port> ports{
+        TargetPort("from_host", module->from_host),
+        InitiatorPort("to_host", module->to_host),
+    };
+    // A downstream port may have nothing beneath it.
+    AddLinksToDevices(ports, *module, /*required=*/false);
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   // Its sources are ports "source1" to "source31", numbered as the PLIC

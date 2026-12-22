@@ -214,7 +214,10 @@ class PcieRootComplex(Component):
         the flat bus it is that device of bus 0. With root ports it is
         device 0 of the bus beneath its port, and that bus is n + 1 for
         port n: the number a host gives it scanning as Linux and
-        `PcieHost` do, beneath each bridge before along the bus.
+        `PcieHost` do, beneath each bridge before along the bus. That is
+        with a device on every link: a `PcieSwitch` takes a bus more for
+        itself and one for each of its ports, and what is beneath it is on
+        those.
         """
         if self.root_ports:
             return (device + 1) << 8
@@ -303,6 +306,62 @@ class PcieRootComplex(Component):
             for device in range(self.devices)
         )
         return (f"iommus = {behind};",)
+
+
+class PcieSwitch(Component):
+    """A PCIe switch: many devices beneath one port of the host's.
+
+    🎓 It is made of bridges, as a root port is one: an *upstream port*
+    towards the host, a bus inside the switch, and on that bus a
+    *downstream port* for each device, with a bus beneath it. The host
+    numbers those buses and opens each port's memory window as it finds
+    them, and an access goes down only where a window holds it.
+
+    `devices` is how many downstream ports it has, 1 to 32, which are the
+    devices a bus has room for. Downstream port 0's link is `to_device`
+    (down) and `from_device` (up), and each after it has its number, as a
+    `PcieRootComplex`'s are: `link_ports(device)` names them. So whatever is
+    connected to a device's link of a root complex is connected to a
+    switch's the same way. A port may be left with nothing beneath it.
+
+    `from_host` and `to_host` are its own link, to a root port or to a
+    downstream port of another switch. ⚠️ Not to a flat root complex, which
+    has no bridge: a host would find the upstream port there and nothing
+    beneath it.
+    """
+
+    implementation = "pcie_switch"
+
+    devices: int
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.devices <= 32:
+            raise ValueError(
+                "A PCIe switch has 1 to 32 downstream ports, which is what "
+                f"the bus inside it has room for, and {self.devices} were "
+                "asked for. Put a switch beneath a switch for more."
+            )
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """The link to the host, and each downstream port's."""
+        down, up = PcieEndpoint.link_ports()
+        links = []
+        for device in range(self.devices):
+            to_device, from_device = self.link_ports(device)
+            links += [
+                initiator(to_device, required=False),
+                target(from_device, required=False),
+            ]
+        return (target(down), initiator(up), *links)
+
+    @staticmethod
+    def link_ports(device: int) -> tuple[str, str]:
+        """The ports of downstream port `device`'s link: down, then up.
+
+        They are named as a `PcieRootComplex`'s are.
+        """
+        return PcieRootComplex.link_ports(device)
 
 
 class Iommu(Component):
