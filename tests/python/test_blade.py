@@ -2,7 +2,7 @@
 
     host ══ pcie ══ card, card1, card2, card3 ═ scale_up ═╗
      ║                                                   🎭 switch
-     ╚═══ pcie_switch ═══════════════════════════════════╝
+     ╚═══ switch_management ═════════════════════════════╝
 
 The board is `socpuppet.boards.blade`'s, its six SoCs placed onto one
 core, five, or two (docs/placement.md). The host's script has the four

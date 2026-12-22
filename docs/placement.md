@@ -195,7 +195,7 @@ flowchart LR
     end
     host == "pcie, pcie1… over SIL Kit:<br/>registers, DMA, interrupts" ==> card
     switch == "scale_up, scale_up1… over SIL Kit:<br/>each card's writes, atomics, training" ==> card
-    host -- "pcie_switch: a SIL Kit pipe,<br/>within this machine" --> switch
+    host -- "switch_management: a SIL Kit pipe,<br/>within this machine" --> switch
     p2 -. "its consoles' lines, over ssh" .-> p0
     classDef net fill:#e9d5ff,stroke:#7e22ce,color:#000
     class reg net

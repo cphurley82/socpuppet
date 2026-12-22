@@ -37,7 +37,7 @@ flowchart LR
     c1 <== "scale_up1" ==> sw
     c2 <== "scale_up2" ==> sw
     c3 <== "scale_up3" ==> sw
-    rc -- "pcie_switch" --> swep
+    rc -- "switch_management" --> swep
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000

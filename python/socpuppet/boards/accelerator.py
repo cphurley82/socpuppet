@@ -91,7 +91,7 @@ from socpuppet.boards.scripted_host import (
 )
 from socpuppet.components import Script, TensorOperation
 from socpuppet.errors import PcieError
-from socpuppet.fabric_manager import PcieSwitchDriver
+from socpuppet.fabric_manager import MappedFabricRegisters
 from socpuppet.msi_host import MsiHost
 from socpuppet.ops import Steps
 from socpuppet.pcie_host import PcieFunction, PcieHost
@@ -352,7 +352,7 @@ def bring_up_the_switch(
     *,
     ecam: int = ROOT_PORTS_ECAM_BASE,
     window: int = PCIE_WINDOW_BASE,
-) -> Steps[PcieSwitchDriver]:
+) -> Steps[MappedFabricRegisters]:
     """What the scripted host does to reach 🎭 the scale-up switch.
 
     A piece of a host script, as `bring_up_the_card` is. It scans the bus
@@ -385,7 +385,7 @@ def bring_up_the_switch(
                 port, base=registers, size=ROOT_PORT_WINDOW_SIZE
             )
     yield from pci.place(switch, registers)
-    return PcieSwitchDriver(registers=registers)
+    return MappedFabricRegisters(registers=registers)
 
 
 def _cards_in(found: Sequence[PcieFunction]) -> list[PcieFunction]:

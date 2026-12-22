@@ -4,7 +4,7 @@
      ║   ══ pcie1 ══ card1 ─ port ══ scale_up1 ══╣
      ║   ══ pcie2 ══ card2 ─ port ══ scale_up2 ══╬═ 🎭 switch
      ║   ══ pcie3 ══ card3 ─ port ══ scale_up3 ══╝     ║
-     ╚══════ pcie_switch ══ endpoint ─────────────────╝
+     ╚══════ switch_management ══ endpoint ───────────╝
 
 🎓 A blade is one server of an AI rack: a host CPU, a few accelerators on
 PCIe beneath it, and a switch that joins the accelerators' own fast link,
@@ -141,7 +141,9 @@ def blade(
             to_a=(down, from_switch),
             extensions="scale_up",
         )
-    pcie_link(board, "pcie_switch", "host", "switch", device=SWITCH_DEVICE)
+    pcie_link(
+        board, "switch_management", "host", "switch", device=SWITCH_DEVICE
+    )
 
 
 def _card(number: int) -> str:

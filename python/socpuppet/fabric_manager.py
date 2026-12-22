@@ -201,15 +201,17 @@ type FabricEvent = (
 )
 
 
-class SwitchDriver(Protocol):
-    """What the fabric manager needs of the switch: its registers.
+class FabricRegisters(Protocol):
+    """A piece of the scale-up fabric, as its manager reaches it.
 
-    The scripted host's is `PcieSwitchDriver`; a Linux driver's would be
-    another, behind the same few calls.
+    The piece is 🎭 the scale-up switch, or a card's forwarder, and what the
+    manager needs of it is its registers. A host that has them in its address
+    map has `MappedFabricRegisters`; a Linux driver's would be another, behind
+    the same few calls.
     """
 
     def read(self, register: int) -> Steps[int]:
-        """The 32-bit register at offset `register` of the switch's map."""
+        """The 32-bit register at offset `register` of the piece's map."""
         ...
 
     def write(self, register: int, value: int) -> Steps[None]:
@@ -217,7 +219,7 @@ class SwitchDriver(Protocol):
         ...
 
 
-def hold_port_down(switch: SwitchDriver, port: int) -> Steps[None]:
+def hold_port_down(switch: FabricRegisters, port: int) -> Steps[None]:
     """Have the switch hold `port`'s link down, through its register."""
     yield from switch.write(
         scale_up_switch.PORT_CONTROL + port * WORD.size,
@@ -225,23 +227,25 @@ def hold_port_down(switch: SwitchDriver, port: int) -> Steps[None]:
     )
 
 
-def let_port_up(switch: SwitchDriver, port: int) -> Steps[None]:
+def let_port_up(switch: FabricRegisters, port: int) -> Steps[None]:
     """Have the switch let `port`'s link up, through its register."""
     yield from switch.write(scale_up_switch.PORT_CONTROL + port * WORD.size, 0)
 
 
-class PcieSwitchDriver:
-    """🎭 The scripted host's driver for the switch's management function.
+class MappedFabricRegisters:
+    """The registers of the scale-up switch, or of a forwarder, in a host's map.
 
-    `registers` is where the host placed the function's BAR0, which is the
-    switch's register map (regs/scale_up_switch.rdl).
+    `registers` is where the host finds the first of them, having placed the
+    PCIe function they are in: the switch's are the whole of its management
+    function's BAR0 (regs/scale_up_switch.rdl), and a forwarder's are part of
+    its card's (regs/scale_up_forwarder.rdl).
     """
 
     def __init__(self, *, registers: int) -> None:
         self._registers = registers
 
     def read(self, register: int) -> Steps[int]:
-        """The 32-bit register at offset `register` of the switch's map."""
+        """The 32-bit register at offset `register` of the piece's map."""
         value: int = yield read32(self._registers + register)
         return value
 
@@ -270,7 +274,7 @@ class FabricManager:
     is a fault to mend, as a link that went down of its own accord is.
     """
 
-    def __init__(self, switch: SwitchDriver, cards: Sequence[Card]) -> None:
+    def __init__(self, switch: FabricRegisters, cards: Sequence[Card]) -> None:
         self._switch = switch
         self._cards = tuple(cards)
         #: Each card's accelerator ID and serial number, in the cards'

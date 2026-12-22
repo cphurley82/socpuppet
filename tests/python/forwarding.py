@@ -20,7 +20,7 @@ import socpuppet as sp
 from socpuppet import tensor_operations
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import card_registers
-from socpuppet.fabric_manager import PcieSwitchDriver
+from socpuppet.fabric_manager import MappedFabricRegisters
 from socpuppet.regs import accelerator_rings, scale_up_forwarder
 
 #: The cards, in the order of the root ports they are beneath, and their
@@ -81,7 +81,9 @@ def forwarder_of(number):
     as its host does. Returns their driver, or None if it has none."""
     registers = card_registers(number)
     offset = yield sp.read32(registers + accelerator_rings.FORWARDER)
-    return PcieSwitchDriver(registers=registers + offset) if offset else None
+    return (
+        MappedFabricRegisters(registers=registers + offset) if offset else None
+    )
 
 
 def bring_up_the_l(cards):

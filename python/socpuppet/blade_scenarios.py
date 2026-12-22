@@ -33,7 +33,7 @@ from socpuppet.collectives import (
 from socpuppet.errors import CollectiveError, StaleHandle
 from socpuppet.fabric_manager import (
     FabricManager,
-    SwitchDriver,
+    FabricRegisters,
     hold_port_down,
     let_port_up,
 )
@@ -79,7 +79,7 @@ class Faults:
     the driver of the switch's management function.
     """
 
-    def __init__(self, cards: Sequence[int], switch: SwitchDriver) -> None:
+    def __init__(self, cards: Sequence[int], switch: FabricRegisters) -> None:
         self._cards = tuple(cards)
         self._switch = switch
 

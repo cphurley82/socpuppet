@@ -18,7 +18,7 @@ steps against them:
 
 - **Registers.** Each function opened has a window of the host's address
   space for its BAR0, so the scripted host's own drivers (`PcieCardDriver`,
-  `PcieSwitchDriver`) are given a place for its registers as they would be
+  `MappedFabricRegisters`) are given a place for its registers as they would be
   on the bus, and a read or a write there is the function's.
 - **Memory.** `memory` is memory the functions' DMA reaches, at the
   address they reach it by: each card's driver is given a share of it for
@@ -54,7 +54,7 @@ from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
-from socpuppet.fabric_manager import PcieSwitchDriver
+from socpuppet.fabric_manager import MappedFabricRegisters
 from socpuppet.ops import Operation, Steps, wait_irq
 from socpuppet.time import s
 
@@ -181,9 +181,9 @@ class UserSpaceHost:
         self.carry_out(driver.enable())
         return Card(driver)
 
-    def open_switch(self, function: PciFunction) -> PcieSwitchDriver:
+    def open_switch(self, function: PciFunction) -> MappedFabricRegisters:
         """The driver the fabric manager reaches the switch at `function` by."""
-        return PcieSwitchDriver(registers=self.place(function))
+        return MappedFabricRegisters(registers=self.place(function))
 
     def carry_out[Result](self, steps: Steps[Result]) -> Result:
         """Carry out `steps`, each operation in turn: what they return."""
@@ -303,7 +303,7 @@ class Blade(NamedTuple):
     #: The cards, in the order their functions were given.
     cards: list[Card]
     #: The switch's driver, which the fabric manager reaches it by.
-    switch: PcieSwitchDriver
+    switch: MappedFabricRegisters
     #: Where the host placed each card's registers, in the cards' order.
     registers: list[int]
 

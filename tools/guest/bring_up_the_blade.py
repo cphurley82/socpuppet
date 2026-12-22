@@ -25,7 +25,7 @@ from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.collectives import Communicator, run_together
-from socpuppet.fabric_manager import FabricManager, SwitchDriver
+from socpuppet.fabric_manager import FabricManager, FabricRegisters
 from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 
@@ -48,7 +48,7 @@ def all_reducing(rank: int, ids: list[int]) -> Program:
 @contextmanager
 def the_blade_opened(
     host: UserSpaceHost,
-) -> Iterator[tuple[list[Card], SwitchDriver, list[int]]]:
+) -> Iterator[tuple[list[Card], FabricRegisters, list[int]]]:
     """The blade's cards and its switch, opened, and an ID for each card.
 
     Opens each card through its driver and the switch through sysfs, and
