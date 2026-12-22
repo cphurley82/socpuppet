@@ -29,6 +29,7 @@ Each that is missing skips them, saying how to get it.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import tomllib
 from pathlib import Path
@@ -76,6 +77,8 @@ CPUS = 8
 #: about five minutes under QEMU's translation on a 24-core machine with
 #: other work running, so this is room for a slower one.
 PATIENCE = 1800.0
+#: What the guest's program says each card sent across the scale-up link.
+SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of \d+ bytes")
 #: What Linux is told as it boots: its console, to stop at a panic, its
 #: root, read-only, and room set aside for the driver's buffers in one
 #: piece (CMA), which each card's program is loaded from whole. After `--`,
@@ -159,6 +162,14 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
         assert answer(run)["tokens"] == REFERENCE, run.tail()
         record_property("report", report("the stand-in", run))
 
+    def test_every_card_sends_its_part_across_the_scale_up_link(
+        self, served_on_the_stand_in
+    ):
+        run = served_on_the_stand_in
+
+        sent = writes_across_the_link(run)
+        assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
+
 
 @pytest.mark.platform(scope="class")
 class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
@@ -169,6 +180,14 @@ class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
 
         assert answer(run)["tokens"] == REFERENCE, run.tail()
         record_property("report", report("Zephyr", run))
+
+    def test_every_card_sends_its_part_across_the_scale_up_link(
+        self, served_on_zephyr
+    ):
+        run = served_on_zephyr
+
+        sent = writes_across_the_link(run)
+        assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
 
 
 class Served(NamedTuple):
@@ -259,6 +278,20 @@ def answer(run: Served) -> dict:
         )
     (answered,) = answers
     return json.loads(answered)
+
+
+def writes_across_the_link(run: Served) -> list[int]:
+    """How many writes each card sent across the link, as the guest said.
+
+    💡 The tokens alone would be the same had vLLM worked them out on the
+    guest's CPU: the switch's counters say the cards did.
+    """
+    return [
+        int(sent["writes"])
+        for line in run.said
+        if "across the link" in line
+        for sent in SENT.finditer(line)
+    ]
 
 
 def report(cards_run: str, run: Served) -> str:
