@@ -261,6 +261,17 @@ What it says is a list of events, each a small record whose `str()` is a line fo
 | `LinkKeptDown(card, neighbour)` | `did keep the link between cards 0 and 1 down, as the fabric manager holds it` |
 | `CardCutOff(card)` | `saw card 4 cut off: no way leads to it` |
 
+### A job comes through it
+
+The chips of a 4 by 4 grid are in the middle of answering [the prompt](#a-model-on-the-grid) when the link between `card` and `card1` goes down:
+
+1. **The job breaks.** The two chips cannot send each other their parts, so the all-reduce cannot finish. The head node aborts the other chips' runs, and gets a `CollectiveError` that says how each one ended.
+2. **The manager mends the fabric**, and the detour is in the tables.
+3. **The head node loads every chip's program again**, the same programs as before. An all-reduce that was cut short leaves its count of what has arrived half done, and a fresh load starts it from nothing.
+4. **The chips answer**, `em?kkkkk`, the same eight letters. Once the link is back and the manager has mended again, they answer with them once more, with no load between.
+
+💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did.
+
 ### Make something go wrong
 
 🧪 `GridFaults`, from `socpuppet.grid_scenarios`, does it behind the manager's back, as a person at the head node would. This is a head node's script, for `grid(board, ..., script=...)`:
@@ -392,7 +403,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
 | The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
-| A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4 | `uv run pytest tests/python/test_grid_scenarios.py` | the build; the Zephyr firmware for its Zephyr part |
+| A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 a link down in the middle of answering the prompt | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The fabric manager alone: tables, wiring it was not told, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 | Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
 
@@ -402,7 +413,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 
 - **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
 - **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
-- 🚧 **A job that comes through a fault.** The fabric is mended under chips that reach each other's memory, and not yet under a model that is split across them; nor from Linux ([the roadmap](roadmap.md#the-grid-phase-11)).
+- 🚧 **A job that comes through a chip's reset, or starts with a chip late.** A model split across the chips has come through a link that went down. After the other two, the chips reach each other's memory again, and no model has been run ([the roadmap](roadmap.md#the-grid-phase-11)).
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
 - 🚧 **Linux as the head node**, and vLLM. "The fabric is ready" is kept in the manager's own memory, where the blade's switch has a register for it, so a second program cannot ask.

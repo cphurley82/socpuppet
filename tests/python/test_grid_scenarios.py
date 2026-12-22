@@ -28,7 +28,7 @@ import pytest
 
 import socpuppet as sp
 from forwarding import last_refusal
-from socpuppet import tensor_operations
+from socpuppet import tensor_operations, transformer
 from socpuppet.boards.accelerator import card_registers
 from socpuppet.boards.grid import (
     grid,
@@ -37,7 +37,8 @@ from socpuppet.boards.grid import (
     pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import WINDOWS_FOR_EVERY_BUS
-from socpuppet.errors import AcceleratorError
+from socpuppet.collectives import finish_together, start_together
+from socpuppet.errors import AcceleratorError, CollectiveError
 from socpuppet.fabric_manager import IdGiven
 from socpuppet.grid_fabric_manager import (
     CardCutOff,
@@ -46,6 +47,7 @@ from socpuppet.grid_fabric_manager import (
 )
 from socpuppet.grid_scenarios import GridFaults
 from socpuppet.regs import accelerator_response, scale_up_forwarder
+from socpuppet.transformer import PROMPT, TOKENS
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -53,6 +55,10 @@ IMAGE = "accelerator_socpuppet_accelerator.elf"
 STUCK = sp.ms(60_000)
 #: What a chip does to another: it reads a word of its memory, and writes one.
 ACCESSES_A_PAIR = 2
+#: What a chip sends each neighbour while the chips answer the prompt: a part
+#: and an atomic that says it is there, for each block of each layer, for
+#: each token.
+ACCESSES_A_JOB = TOKENS * transformer.LAYERS * 2 * 2
 #: The chip that is reset, or late.
 UNLUCKY = 1
 #: The sizes each scenario is played at, on 🎭 the stand-in for the chips'
@@ -210,6 +216,39 @@ class TestTwoLinksDownAtOnce:
 
 
 @pytest.mark.platform
+class TestAModelWhoseLinkGoesDownInTheMiddleOfItsJob:
+    def test_is_answered_by_the_detour_and_then_as_before_with_the_same_tokens(
+        self, the_head_node_does
+    ):
+        came_of_it = the_head_node_does(
+            the_first_link_goes_down_in_the_middle_of_a_job, 4, 4
+        )
+
+        letters = transformer.decode(
+            transformer.Transformer().generate(
+                transformer.encode(PROMPT), TOKENS
+            )
+        )
+        # Every chip sends to its neighbours alone. The two whose link is
+        # down still send to each other, and chip 2 forwards it.
+        plain = {
+            (chip, neighbour): Carried(ACCESSES_A_JOB, forwarded=0)
+            for chip in range(16)
+            for neighbour in neighbours_of(chip, rows=4, columns=4)
+        }
+        first_half = Carried(2 * ACCESSES_A_JOB, forwarded=0)
+        second_half = Carried(2 * ACCESSES_A_JOB, forwarded=ACCESSES_A_JOB)
+        nothing = Carried(0, forwarded=0)
+        assert came_of_it.by_the_detour == Answered(
+            letters,
+            plain
+            | {(0, 1): nothing, (0, 2): first_half, (2, 1): second_half}
+            | {(1, 0): nothing, (1, 2): first_half, (2, 0): second_half},
+        )
+        assert came_of_it.after == Answered(letters, plain)
+
+
+@pytest.mark.platform
 class TestAGridWithACoreForEachChip:
     # Each chip's word that its link went down crosses from its process.
     @pytest.mark.parametrize(
@@ -342,6 +381,104 @@ def the_first_chip_loses_its_whole_row(show):
     return (yield from everyone_tries(show))
 
 
+class Carried(NamedTuple):
+    """What a link carried one way: how many accesses, and how many of them
+    the chip that sent them forwarded for another."""
+
+    accesses: int
+    forwarded: int
+
+
+class Answered(NamedTuple):
+    """The letters the chips answered the prompt with, and what each link
+    carried meanwhile, by the two chips it joins."""
+
+    letters: str
+    carried: dict[tuple[int, int], Carried]
+
+
+class JobBroken(NamedTuple):
+    by_the_detour: Answered
+    after: Answered
+
+
+def the_first_link_goes_down_in_the_middle_of_a_job(show):
+    yield from show.fabric.bring_up(show.ids)
+    programs = transformer.programs(
+        "tensor parallel",
+        transformer.Transformer(),
+        show.ids,
+        columns=show.columns,
+    )
+    handles = yield from load_the_model(show, programs)
+    yield from the_job_is_broken_by(
+        show.hold_down(0, 1), show, programs, handles
+    )
+    yield from show.fabric.mend(timeout=0)
+    # A run that was aborted leaves its flags half counted, so every chip's
+    # program is loaded afresh.
+    for card, handle in zip(show.cards, handles, strict=True):
+        yield from card.unload(handle)
+    handles = yield from load_the_model(show, programs)
+    by_the_detour = yield from the_chips_answer(show, programs, handles)
+    yield from show.fabric.mend()
+    return JobBroken(
+        by_the_detour, (yield from the_chips_answer(show, programs, handles))
+    )
+
+
+def the_job_is_broken_by(fault, show, programs, handles):
+    """Steps that do `fault` in the middle of the chips' first run.
+
+    The last chip's run is started after the fault. The others wait for its
+    part in the first of the run's eight all-reduces, so none is over when
+    the fault comes.
+    """
+    context = transformer.context(transformer.encode(PROMPT))
+    lengths = [program.output_length for program in programs]
+    jobs = yield from start_together(
+        show.cards[:-1],
+        handles[:-1],
+        [context] * len(handles[:-1]),
+        lengths[:-1],
+    )
+    yield from fault
+    jobs.append(
+        (yield from show.cards[-1].execute(handles[-1], context, lengths[-1]))
+    )
+    with pytest.raises(CollectiveError):
+        yield from finish_together(show.cards, jobs)
+
+
+def load_the_model(show, programs):
+    handles = []
+    for card, program in zip(show.cards, programs, strict=True):
+        handles.append((yield from card.load(program.image())))
+    return handles
+
+
+def the_chips_answer(show, programs, handles):
+    before = yield from show.fabric.traffic()
+    tokens = yield from transformer.answer_with(
+        show.cards,
+        handles,
+        [program.output_length for program in programs],
+        transformer.encode(PROMPT),
+        TOKENS,
+    )
+    after = yield from show.fabric.traffic()
+    return Answered(
+        transformer.decode(tokens),
+        {
+            (now.card, now.neighbour): Carried(
+                accesses_of(now) - accesses_of(then),
+                now.forwarded - then.forwarded,
+            )
+            for then, now in zip(before, after, strict=True)
+        },
+    )
+
+
 def a_link_goes_down_and_is_mended(show):
     yield from show.fabric.bring_up(show.ids)
     yield from show.hold_down(0, 1)
@@ -402,10 +539,14 @@ def accesses_so_far(show):
     """Steps that read what every link has carried, each way."""
     return Counter(
         {
-            (sent.card, sent.neighbour): sent.reads + sent.writes + sent.atomics
+            (sent.card, sent.neighbour): accesses_of(sent)
             for sent in (yield from show.fabric.traffic())
         }
     )
+
+
+def accesses_of(sent):
+    return sent.reads + sent.writes + sent.atomics
 
 
 #: What the last script returned. The head node is the board's first SoC, so
