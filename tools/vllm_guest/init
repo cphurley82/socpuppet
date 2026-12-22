@@ -1,0 +1,147 @@
+#!/usr/local/bin/python3 -I
+"""🐧 The first program Linux runs in the vLLM guest.
+
+The vLLM guest (tools/build_vllm_guest.py) is the QEMU guest of
+tools/build_guest.py, its kernel booted with a root disk of its own:
+Ubuntu's base, Python, PyTorch and vLLM. The root is read-only, and has
+no shell tools for what an init does, so this init is Python, as
+everything above it is. It mounts what Linux and vLLM need, brings the
+loopback network up (vLLM's processes talk over it), mounts the shares
+QEMU gives the guest, loads the card's driver and says what it bound,
+runs the program it was given, and powers the guest off:
+
+- the share tagged `program`, at /program: a folder with a `__main__.py`,
+  the packages it imports, and the card's driver, `socpuppet_accel.ko`,
+  built for this kernel;
+- the share tagged `model`, if QEMU gives one, at /model.
+
+The program is run with the arguments the kernel's command line gives
+after `--`, which Linux hands to this init.
+"""
+
+import ctypes
+import fcntl
+import os
+import socket
+import struct
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+
+LIBC = ctypes.CDLL(None, use_errno=True)
+#: mount(2)'s flag for a read-only mount.
+READ_ONLY = 1
+#: Where the guest keeps what it writes, in memory: the root is read-only.
+#: /dev is the kernel's own devtmpfs, which Linux mounts itself
+#: (CONFIG_DEVTMPFS_MOUNT), so /dev/shm is a folder made there.
+MEMORY = ("/tmp", "/run", "/dev/shm", "/root")
+#: Where Linux says what tag each share has.
+TAGS = Path("/sys/bus/virtio/drivers/9pnet_virtio")
+#: The card's driver, as the program's share has it.
+DRIVER = Path("/program/socpuppet_accel.ko")
+#: x86-64's number for finit_module(2), which loads a module from a file.
+FINIT_MODULE = 313
+#: ioctl(2)'s request to set a network interface's flags, and the flags
+#: that say it is up and running.
+SIOCSIFFLAGS = 0x8914
+UP_AND_RUNNING = 0x1 | 0x40
+#: reboot(2)'s command to power the machine off.
+POWER_OFF = 0x4321FEDC
+
+
+def say(line: str) -> None:
+    """Say `line` on the console."""
+    print(f"guest: {line}", flush=True)
+
+
+def mount(
+    source: str, target: str, kind: str, *, flags: int = 0, data: str = ""
+) -> None:
+    """Mount `source` at `target`."""
+    if LIBC.mount(
+        source.encode(), target.encode(), kind.encode(), flags, data.encode()
+    ):
+        raise OSError(ctypes.get_errno(), f"mount {kind} at {target}")
+
+
+def shares() -> list[str]:
+    """The tags of the shares QEMU gives the guest."""
+    return [
+        (device / "mount_tag").read_text().rstrip("\0")
+        for device in TAGS.glob("virtio*")
+    ]
+
+
+def loopback_up() -> None:
+    """Bring the loopback interface up: Linux gives it 127.0.0.1."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        flags = struct.pack("16sH14s", b"lo", UP_AND_RUNNING, b"")
+        fcntl.ioctl(sock, SIOCSIFFLAGS, flags)
+
+
+def load(module: Path) -> None:
+    """Load a kernel module, as insmod does."""
+    descriptor = os.open(module, os.O_RDONLY)
+    try:
+        if LIBC.syscall(FINIT_MODULE, descriptor, b"", 0):
+            raise OSError(ctypes.get_errno(), f"loading {module}")
+    finally:
+        os.close(descriptor)
+
+
+def bound() -> None:
+    """Say which driver bound which function, and as which accelerator."""
+    for function in sorted(Path("/sys/bus/pci/devices").iterdir()):
+        for accelerator in sorted((function / "accel").glob("accel*")):
+            driver = (function / "driver").readlink().name
+            say(f"bound {function.name} to {driver} as {accelerator.name}")
+
+
+def main() -> None:
+    """Set the guest up, run the program, and say how it went."""
+    mount("proc", "/proc", "proc")
+    mount("sysfs", "/sys", "sysfs")
+    os.makedirs("/dev/shm", exist_ok=True)
+    for folder in MEMORY:
+        mount("tmpfs", folder, "tmpfs")
+    loopback_up()
+    # Each share at /<tag>, a folder the recipe made on the root
+    # (MOUNT_POINTS in tools/build_vllm_guest.py): /program and /model.
+    for tag in shares():
+        mount(
+            tag,
+            f"/{tag}",
+            "9p",
+            flags=READ_ONLY,
+            data="trans=virtio,version=9p2000.L,cache=loose",
+        )
+    say("up")
+    load(DRIVER)
+    bound()
+    ran = subprocess.run(
+        [sys.executable, "/program", *sys.argv[1:]],
+        env={
+            "HOME": "/root",
+            "PATH": "/usr/local/bin:/usr/bin",
+            "PYTHONPATH": "/program",
+            "NO_COLOR": "1",
+        },
+        check=False,
+    )
+    if ran.returncode:
+        say(f"the program failed, ending {ran.returncode}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException:
+        traceback.print_exc()
+        say("the init failed")
+    finally:
+        # ⚠️ Linux stops with a panic if its first program ends, so this
+        # one powers the guest off instead, however the program went.
+        say("done")
+        os.sync()
+        LIBC.reboot(POWER_OFF)

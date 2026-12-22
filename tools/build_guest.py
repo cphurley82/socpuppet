@@ -294,15 +294,7 @@ def unpacked(tree: Path, url: str, sha256: str, *, inside: str = "") -> Path:
     with tempfile.TemporaryDirectory(dir=tree.parent) as staging:
         fetched = Path(staging) / url.rsplit("/", 1)[-1]
         download(url, fetched)
-        with fetched.open("rb") as file:
-            actual = hashlib.file_digest(file, "sha256").hexdigest()
-        if actual != sha256:
-            raise Failed(
-                f"{fetched.name}'s SHA-256 is {actual}, not the {sha256} it "
-                "was pinned with. Run this again; if it fails the same way, "
-                "the file was changed where it is kept, and its pin is "
-                "for whoever looks after the guest to settle."
-            )
+        check_pin(fetched, sha256)
         unpacking = Path(staging) / "unpacked"
         if fetched.suffix == ".whl":
             with zipfile.ZipFile(fetched) as wheel:
@@ -312,6 +304,19 @@ def unpacked(tree: Path, url: str, sha256: str, *, inside: str = "") -> Path:
                 archive.extractall(unpacking, filter="tar")
         (unpacking / inside).rename(tree)
     return tree
+
+
+def check_pin(fetched: Path, sha256: str) -> None:
+    """Stop if the file `fetched` is not the one pinned by `sha256`."""
+    with fetched.open("rb") as file:
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    if actual != sha256:
+        raise Failed(
+            f"{fetched.name}'s SHA-256 is {actual}, not the {sha256} it "
+            "was pinned with. Run this again; if it fails the same way, "
+            "the file was changed where it is kept, and its pin is "
+            "for whoever looks after the guest to settle."
+        )
 
 
 def download(url: str, to: Path) -> None:
