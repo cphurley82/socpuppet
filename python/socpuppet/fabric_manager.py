@@ -254,6 +254,25 @@ class MappedFabricRegisters:
         yield write32(self._registers + register, value)
 
 
+def refuse_unless_one_id_each(
+    ids: Sequence[int], cards: Sequence[Card]
+) -> None:
+    """Raise ValueError unless `ids` has an ID for each card, none twice."""
+    if len(ids) != len(cards):
+        raise ValueError(
+            f"The fabric manager was given {len(ids)} IDs for "
+            f"{len(cards)} cards. Give it one for each card."
+        )
+    for number, id_ in enumerate(ids):
+        first = ids.index(id_)
+        if first != number:
+            raise ValueError(
+                f"The fabric manager was given the ID {id_:#04x} for "
+                f"cards {first} and {number}. Give each card an ID of "
+                "its own."
+            )
+
+
 class FabricManager:
     """🧵 Makes the scale-up fabric of `cards`, through `switch`, and mends it.
 
@@ -320,19 +339,7 @@ class FabricManager:
         once their links come up. Returns the cards left out, by their
         place in `cards`.
         """
-        if len(ids) != len(self._cards):
-            raise ValueError(
-                f"The fabric manager was given {len(ids)} IDs for "
-                f"{len(self._cards)} cards. Give it one for each card."
-            )
-        for number, id_ in enumerate(ids):
-            first = ids.index(id_)
-            if first != number:
-                raise ValueError(
-                    f"The fabric manager was given the ID {id_:#04x} for "
-                    f"cards {first} and {number}. Give each card an ID of "
-                    "its own."
-                )
+        refuse_unless_one_id_each(ids, self._cards)
         self._ids = tuple(ids)
         serials = []
         for card in self._cards:
