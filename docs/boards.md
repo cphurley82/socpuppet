@@ -479,6 +479,8 @@ How to read it: the host is on the left, and what is plugged into it on the righ
 
 🧦 [The blade](blade.md) is four cards and the switch beneath a scripted host, as a board of six SoCs placed onto any number of cores: the cards answer a prompt with a small transformer split across them, and their collectives cross the link.
 
+🧦 [The grid](grid.md) is accelerator chips in rows and columns, as many as you ask for, each joined to every other of its row and its column with no switch, beneath one scripted host that reaches them through PCIe switches.
+
 ## The whole cast: three firmwares
 
 Everything above comes together in one description: the host across the real link, with the manager's own CPU to bring the link up and the SSD's own CPU to be its drive. Three CPUs, three images, one simulation. The host's image and the SSD's are the two built [above](#the-host-with-the-ssd), and the manager's is built the same way:

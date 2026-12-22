@@ -1,0 +1,188 @@
+# The grid 🧦
+
+This page is the grid: AI accelerator chips in rows and columns, each joined straight to every other chip of its row and of its column, and one computer that manages them all. It says how such a fabric is wired, how a chip reaches one it has no link to, how to run a grid of any size and how to test the software that brings one up.
+
+🌱 New to this? [Scale-up, from the start](scale-up.md) says what accelerators send each other and why, and defines the words. The other way to join them, through a switch, is [the blade](blade.md).
+
+## What it is
+
+A chip of the grid is an [accelerator card](models/accelerator-card.md), the blade's with a [forwarder](models/scale-up-forwarder.md) in it, and the code calls it `card`. A **row link** or a **column link** is a [scale-up link](models/scale-up-link.md) between two chips, with nothing in the middle. The **head node** is the computer that manages the chips: it reaches each one by PCIe, the link a computer has to its plug-in devices, and does not carry what the chips say to each other.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+flowchart TB
+    subgraph head["head · the head node"]
+        direction LR
+        script["🎭 a script, with<br/>🧵 sp.GridFabricManager"] --> rp["root port"] --> sw["sp.PcieSwitch<br/>a port for each chip"]
+    end
+    subgraph row0["row 0"]
+        direction LR
+        c0["card<br/>column 0"] <== "row link" ==> c1["card1<br/>column 1"] <== "row link" ==> c2["card2<br/>column 2"]
+        c0 <== "row link" ==> c2
+    end
+    subgraph row1["row 1"]
+        direction LR
+        c3["card3<br/>column 0"] <== "row link" ==> c4["card4<br/>column 1"] <== "row link" ==> c5["card5<br/>column 2"]
+        c3 <== "row link" ==> c5
+    end
+    head -- "PCIe: to each chip" --> row0
+    head -- "PCIe: to each chip" --> row1
+    row0 <== "three column links:<br/>card to card3<br/>card1 to card4<br/>card2 to card5" ==> row1
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class script standin
+    class rp,sw pcie
+    class c0,c1,c2,c3,c4,c5 link
+```
+
+How to read it: a grid of 2 rows by 3 columns. Thick arrows are scale-up links, and each chip has three: two along its row and one down its column. The thick arrow between the rows is three links, one for each column. Thin arrows are PCIe: one to each of the six chips, from the switch in the head node.
+
+🎓 The shape is a known one. Public papers call it a *flattened butterfly* (Kim, Dally and Abts, *Flattened Butterfly: A Cost-Efficient Topology for High-Radix Networks*, 2007) and, in any number of dimensions, *HyperX* (Ahn and others, *HyperX: Topology, Routing, and Packaging of Efficient Large-Scale Networks*, 2009). Its bargain: no switch chips to buy, and never more than two links between any two chips, for more links on every chip as the grid grows. ⚠️ The grid is written from public material alone, and claims no compliance with UALink, PCIe or anything else.
+
+## How big
+
+Rows and columns are two numbers you give the board. A grid need not be square.
+
+| Rows by columns | Chips | Links a chip | Scale-up links in all | PCIe switches |
+|---|---|---|---|---|
+| 2 by 2 | 4 | 2 | 4 | 1 |
+| 2 by 3 | 6 | 3 | 9 | 1 |
+| 4 by 4 | 16 | 6 | 48 | 1 |
+| 8 by 8 | 64 | 14 | 448 | 2 |
+| 15 by 15 | 225 | 28 | 3,150 | 8 |
+
+A chip has `rows + columns - 2` links. Two things set the largest grid, and `grid` refuses a bigger one, saying which:
+
+- **239 chips.** The head node numbers its PCIe buses, and there are 256: one is its own, each switch takes two and each chip one. 15 by 15 is the largest square.
+- **31 links a chip**, the ports a forwarder has for neighbours.
+
+**The switch rule**: there is one [PCIe switch](models/pcie-switch.md) for every 32 chips, which is all the ports one has, and each switch is on a root port (a place where a PCIe link starts) of its own.
+
+**The port rule**: a forwarder's port 0 is its own chip's, and from port 1 come the other chips of its row, left to right, then the others of its column, top to bottom.
+
+## How a chip reaches another
+
+Each chip has an **accelerator ID**, its address on the scale-up links, and each forwarder has a **table**: which of its ports each ID leaves by. A chip of the same row or column is one link away. Any other is two: along the row first, then the column.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+flowchart TB
+    ea["card's 🎭 tensor engine<br/>writes to the chip with ID 0x105"]
+    fa["card's forwarder · row 0, column 0<br/>0x100 → port 0, itself<br/>0x101 → port 1, card1<br/>0x102 → port 2, card2<br/>0x103 → port 3, card3<br/>0x104 → port 1, card1<br/><b>0x105 → port 2, card2</b>"]
+    fb["card2's forwarder · row 0, column 2<br/><b>0x105 → port 3, card5</b>"]
+    fc["card5's forwarder · row 1, column 2<br/><b>0x105 → port 0, itself</b>"]
+    mc["card5's memory<br/>the window it opened"]
+    idle["card2's firmware and engine<br/>never hear of it"]
+    ea ==> fa
+    fa == "1 · along the row" ==> fb
+    fb == "2 · down the column" ==> fc
+    fb ~~~ idle
+    fc ==> mc
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class ea standin
+    class fa,fb,fc link
+    class mc memory
+```
+
+How to read it: from the top, `card` writes to the memory of `card5`, on the grid drawn above, and shares neither a row nor a column with it. Each purple box is a forwarder, with the entry it follows in bold. `card2` shares a row with one and a column with the other, so the write goes in at one of its ports and out at another, in hardware: its processor and its tensor engine take no part.
+
+🎓 Going along the row first, always, is called *dimension-order routing*. If some traffic went the other way round, a ring of chips could each be holding what the next has no room for, and wait for ever: a deadlock. One order for everybody makes such a ring impossible. The model's links hold nothing, so it could not deadlock here, but the tables are the ones a real grid would want.
+
+## How the fabric comes up
+
+🧵 `sp.GridFabricManager` is the head node's software that turns wired chips into a fabric. It does it in this order:
+
+1. **Who is who.** It asks each chip for its serial number, over PCIe.
+2. **Which link goes where.** It waits for every link to come up, and reads from each forwarder the serial number of the chip at the far end of each port. ⚠️ It does not know the port rule: it finds the wiring out, and refuses links that are not a grid's, naming the two chips.
+3. **IDs and tables.** It gives each chip its ID and writes each forwarder's table, through that chip's own PCIe function, as there is no switch to hold the routes for everybody.
+
+```python
+fabric = sp.GridFabricManager(forwarders, cards, columns=3)   # the cards row by row
+yield from fabric.bring_up([0x100, 0x101, 0x102, 0x103, 0x104, 0x105])
+for sent in (yield from fabric.traffic()):                    # each way of each link
+    print(sent.card, sent.neighbour, sent.bytes, sent.forwarded_bytes)
+```
+
+`forwarders` has each card's forwarder, found with `sp.forwarder_of(registers)`. A link that stays down is a `TimeoutError` that names it.
+
+💡 The manager has to be told where each chip is, by the order of `cards` and by `columns`. The links cannot say: turn a grid on its side and every chip has the neighbours it had before. 🎓 On a real machine that is the slot a chip is in.
+
+## Run it
+
+```bash
+PYTHONPATH=python uv run python examples/grid_show.py
+PYTHONPATH=python uv run python examples/grid_show.py --rows 4 --columns 4 --cores 4
+```
+
+It needs the build and nothing else. Every chip reads a word of every other's memory and writes one there, and the head node says how it went:
+
+```text
+The chips, each joined to all of its row and all of its column:
+  card     card1    card2
+  card3    card4    card5
+What the head node said, and of the links the first chip's alone:
+  reached 30 of 30 pairs
+  sent card to card1: 4 accesses, 16 bytes, of which forwarded 0 accesses, 0 bytes
+  sent card to card2: 4 accesses, 16 bytes, of which forwarded 0 accesses, 0 bytes
+  sent card to card3: 6 accesses, 24 bytes, of which forwarded 4 accesses, 16 bytes
+  done
+```
+
+💡 The counts show the rule at work. What `card` sent down its column to `card3` is mostly other chips' traffic: `card1` and `card2` reach `card3` through it. Along the row it forwards nothing, since every access goes along the row first, from the chip that made it.
+
+In Python, `card_image` is the Zephyr firmware for the chips, and without it each chip runs 🎭 a stand-in, a simplified model of that firmware:
+
+```python
+import socpuppet as sp
+from socpuppet.boards.grid import grid
+
+run = sp.run_on_cores(
+    grid, cores=1, rows=4, columns=4,
+    until=lambda transcript: any(line.text == "done" for line in transcript.lines),
+)
+for line in run.transcript.lines:
+    print(line.text)
+```
+
+## How long it takes
+
+Bringing a grid up and trying every pair, by the wall clock, on a desktop with 24 cores. Each is the middle one of five runs, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
+
+| Grid | Firmware | 1 core | 8 cores | A core for each chip and the head node, or 24 |
+|---|---|---|---|---|
+| 2 by 2 | 🎭 stand-in | 0.04 s | | 0.10 s (5) |
+| 4 by 4 | 🎭 stand-in | 0.15 s | 0.17 s | 0.25 s (17) |
+| 8 by 8 | 🎭 stand-in | 0.68 s | 1.4 s | 2.0 s (24) |
+| 15 by 15 | 🎭 stand-in | 3.5 s | | |
+| 2 by 2 | Zephyr | 0.08 s | | 0.11 s (5) |
+| 4 by 4 | Zephyr | 0.30 s | 0.23 s | 0.24 s (17) |
+| 8 by 8 | Zephyr | 1.3 s | 1.6 s | 2.3 s (24) |
+
+⚠️ **More cores do not make this faster**, but for Zephyr at 4 by 4, a little. The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message. Cores pay when the chips compute at the same time. In one process an 8 by 8 grid takes 1.1 GB of this machine's memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in.
+
+## Test it
+
+| To see | Run | It needs |
+|---|---|---|
+| Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
+| The fabric manager alone: tables, wiring it was not told, a link down, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
+
+🎓 The words arriving would not show which way they went. So the first test works out what each link should have carried if everything goes along the row and then down the column, and compares every forwarder's counters with it.
+
+## What it leaves out
+
+- 🚧 **Work for the chips.** They reach each other, and do not yet share a model: collectives that go by rows and then by columns, and the blade's transformer, come next ([the roadmap](roadmap.md#the-grid-phase-11)).
+- 🚧 **Things going wrong.** `bring_up` needs every link. There is no `mend` or `watch` as the blade's manager has, and no way round a link that is down. ⚠️ A chip that is reset forgets its ID and its table, and the manager's `ready()` does not notice.
+- 🚧 **Linux as the head node**, and vLLM. "The fabric is ready" is kept in the manager's own memory, where the blade's switch has a register for it, so a second program cannot ask.
+- **The second way.** Two chips that share neither a row nor a column have two shortest ways between them. A real grid may use both, to spread its traffic.
+- **Time.** An access crosses at once however many links it takes, so a grid here says whether the software is right, not how fast a real one would be.
+- **A third dimension.** Grids joined to each other would be *scale-out*, a network between servers, which is another fabric with other software.
+
+## Under the hood
+
+- `python/socpuppet/boards/grid.py` is the board, one SoC for each chip and one for the head node. The PCIe switches are in the head node's SoC: on a real machine they are chips of their own, and here that leaves one process to cross on the way to a chip and not two.
+- `python/socpuppet/grid_fabric_manager.py` is the fabric manager.
+- The head node's PCIe windows are bigger than the other boards', with room for all 256 buses (`WINDOWS_FOR_EVERY_BUS`), at the addresses QEMU's `virt` machine has its own. Its [MSI receiver](models/msi-receiver.md), which takes the chips' interrupts, has 32 numbers, so on a big grid chips share them, and the driver of each looks at its own chip before it waits.

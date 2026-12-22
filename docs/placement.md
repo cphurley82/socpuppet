@@ -116,6 +116,8 @@ How to read it: the SoCs stay in the order the board lists them, and are cut int
 
 🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. Across machines it is the same rule, machine by machine ([below](#across-machines)).
 
+⚠️ More cores are not always faster. [The grid](grid.md#how-long-it-takes) has the figures for 5 to 65 SoCs whose host tries them one at a time: with 65, on 🎭 the stand-in for their firmware, one core is twice as fast as eight.
+
 ## Free, or in step
 
 On more than one core the processes run free unless told otherwise: each as fast as it can, on a clock of its own. `in_step=True` runs them in step instead: every process runs to the same simulated moment, a `step` at a time (1 ms unless told), and none goes past a step's end until all have reached it ([process-bridge.md](models/process-bridge.md#in-step)).

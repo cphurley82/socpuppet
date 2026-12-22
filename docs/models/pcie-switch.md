@@ -55,7 +55,7 @@ A switch's links to its devices are named as a root complex's are, so whatever g
 - **What a device sends** (its DMA, meaning its own reads and writes of the host's memory, and its interrupts, which are writes too) goes up as it came, marked with the requester ID that says which function sent it: the drive on bus 4 is `0x0400`. So an [IOMMU](iommu.md) knows a device beneath a switch as it knows any other. It passes only once the host has made both bridges on the way *bus masters*, and is refused with an error until then.
 - **A debugger's look** goes both ways, by the same routes.
 
-🧵 `sp.PcieHost`'s `scan()` numbers the buses, beneath each bridge before along the bus, and `open_window` opens each port's window: the root port's and the upstream port's with room for everything beneath, then each downstream port's inside them ([pcie-host.md](pcie-host.md#eight-drives-beneath-a-switch)).
+🧵 `sp.PcieHost`'s `scan()` numbers the buses, beneath each bridge before along the bus, and `open_window` opens each port's window: the root port's and the upstream port's with room for everything beneath, then each downstream port's inside them ([pcie-host.md](pcie-host.md#eight-drives-beneath-a-switch)). For accelerator cards `bring_up_the_cards()` does all of it, however many switches are above them.
 
 🐧 Linux needs nothing of socpuppet's. Its PCI core finds a `PCIe Switch Upstream Port` and a `PCIe Switch Downstream Port` for each device, numbers the buses, opens every window itself (8 MiB in the root port and the upstream port, 1 MiB in each downstream port), and its NVMe driver uses eight drives beneath one root port, on buses 3 to 10, each with interrupts of its own (`tests/python/test_linux_nvme.py`).
 
@@ -63,7 +63,7 @@ A switch's links to its devices are named as a root complex's are, so whatever g
 
 - **Downstream ports: 1 to 32.** They are the devices of the bus inside the switch, and a bus has room for 32.
 - **Switches beneath switches**, by a switch's own link to a downstream port of another. The contract suite holds one two deep. Nothing limits the depth but bus numbers.
-- **Buses: 256**, for a whole root complex. Each switch takes two, the one its link is on and the one inside it, and each device one. Each bus takes 1 MiB of the root complex's configuration window, and each device at least 1 MiB of the memory window. 64 cards beneath two switches of 32, each beneath a root port, are 69 buses.
+- **Buses: 256**, for a whole root complex. Each switch takes two, the one its link is on and the one inside it, and each device one. Each bus takes 1 MiB of the root complex's configuration window, and each device at least 1 MiB of the memory window. 64 cards beneath two switches of 32, each beneath a root port, are 69 buses: that is [the grid](../grid.md) at 8 by 8, whose host has windows for all 256.
 - **On the host board: 13** devices beneath the one switch ([address-map.md](../address-map.md)).
 
 ## On the host board

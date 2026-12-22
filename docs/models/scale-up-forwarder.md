@@ -71,7 +71,7 @@ How to read it: follow the thick arrows from A's engine to C's memory. Each forw
 ### Where an access goes
 
 - **The table decides.** An access goes out of the port its accelerator ID's route names. The card's own ID is in the table too, with port 0.
-- **The host writes the table**, through the card's PCIe function. 🚧 No fabric manager does it for a grid yet ([the roadmap](../roadmap.md#the-grid-phase-11)): a test's host writes it itself.
+- **The host writes the table**, through the card's PCIe function. 🧵 `sp.GridFabricManager` does it for a [grid](../grid.md#how-the-fabric-comes-up), and for any other shape a host writes its own. There is no register that says the tables are done, as the [switch](scale-up-switch.md) has: whoever wrote them has to remember.
 - **No access goes back the way it came.** If the route of an access from a neighbour names that neighbour's port, the access is refused.
 - **No access goes round for ever.** Each forwarder adds one to a count the access carries, and one that has been forwarded 8 times is refused. A grid's shortest way is forwarded once; only a mistake in the tables reaches 8. 🎓 An internet packet's time to live is the same safeguard.
 - **A hop costs no simulated time**, as the rest of the scale-up link costs none.
@@ -147,7 +147,7 @@ connect_neighbours(platform, (a, 1), (b, 1))   # the row
 connect_neighbours(platform, (b, 2), (c, 1))   # the column
 ```
 
-With each card a SoC of its own on a board placed onto cores ([placement.md](../placement.md)), the link is `board.link(..., extensions="scale_up")` between the two forwarders' `link_ports`. `three_cards_in_an_l` in `tests/python/boards_of_several_socs.py` is a whole board of that kind, and `tests/python/forwarding.py` has the host's steps: finding the registers, and writing the tables.
+With each card a SoC of its own on a board placed onto cores ([placement.md](../placement.md)), `add_card_soc(..., neighbours=n)` describes the card and `neighbours_link(board, name, (card, port), (other, port))` joins two, both in `socpuppet.boards.scale_up`. [The grid](../grid.md) is a whole board of that kind, and `three_cards_in_an_l` in `tests/python/boards_of_several_socs.py` a small one. On the host, `sp.forwarder_of(registers)` finds a card's forwarder, and `tests/python/forwarding.py` writes tables by hand.
 
 ## Test it
 
