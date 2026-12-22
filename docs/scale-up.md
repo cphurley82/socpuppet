@@ -210,7 +210,7 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr for the tests on the real firmware |
 | The blade driven from a plain Python program outside the simulation, scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
-| 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, and brings the fabric up | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
+| 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, and has the four cards answer the prompt both ways | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
 | A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch |
 | vLLM serving a model from four cards | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM |
 
@@ -288,6 +288,6 @@ In a host script they are made with `faults = Faults([card_registers(n) for n in
 
 ## Where it stands
 
-- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement; five failure scenarios; a plain Python program, a QEMU guest and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards.
-- 🚧 **Not yet**: the QEMU guest running the blade's whole job; vLLM on Linux in the guest, driving the cards through the kernel driver end to end; the scenarios under Linux; the cards on a second machine. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
+- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement; five failure scenarios; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards.
+- 🚧 **Not yet**: vLLM on Linux in the guest, driving the cards through the kernel driver end to end; the scenarios under Linux; the cards on a second machine. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
 - **Left out on purpose**: timing. The link has no latency, no bandwidth and no flow control, and the engine no speed: the blade checks that the software is right, not how fast the hardware would be. Each page ends with what its model leaves out.

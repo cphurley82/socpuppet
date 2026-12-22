@@ -32,7 +32,7 @@ flowchart LR
         b4["build/pciem · optional<br/>pciem's kernel module: this machine's Linux as the SSD's host"]
         b5["build/silkit · optional<br/>SIL Kit: the process bridge over it"]
         b6["build/vfio-user · optional<br/>libvfio-user: a QEMU guest as the cards' host"]
-        b7["build/guest · optional<br/>that guest: Linux, busybox and Python"]
+        b7["build/guest · optional<br/>that guest: Linux, busybox, Python and numpy"]
     end
     subgraph dd["Docker's own disk"]
         d1["the devcontainer's image: the firmware on an Intel Mac,<br/>and QBox for Linux, if wanted"]
@@ -291,7 +291,7 @@ uv run tools/build_guest.py           # the guest QEMU boots, into build/guest
 uv run python tools/doctor.py vfio-user
 ```
 
-🚧 The guest is Linux, at the firmware's pin, with Alpine's busybox and Python 3.14 (and the two libraries Python needs, musl and libffi), and the card's Linux driver ([models/card-linux-driver.md](models/card-linux-driver.md)), built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. It is a kernel of 15 MB and a root of 27 MB, and the first build takes a minute or two on a 24-core machine, after downloads of about 160 MB; a second fetches nothing and takes seconds. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
+🚧 The guest is Linux, at the firmware's pin, with Alpine's busybox and Python 3.14 (and the three libraries Python needs, musl, libffi and zlib), numpy from PyPI's own wheel for musl (which brings OpenBLAS with it, so it adds one pin and no more of Alpine's packages), and the card's Linux driver ([models/card-linux-driver.md](models/card-linux-driver.md)), built here by a recipe of the repo's: there is no released image of it yet. It is built for x86_64 alone so far. It is a kernel of 15 MB and a root of 76 MB (numpy is 50 of them), and the first build takes a minute or two on a 24-core machine, after downloads of about 180 MB; a second fetches nothing and takes seconds. [models/vfio-user-host.md](models/vfio-user-host.md) says what the host does with it.
 
 💡 For the card's driver on the simulated RISC-V host as well, with the firmware built from source (step 4), `uv run tools/build_host_driver.py --firmware build/firmware` builds it against the firmware's Linux, with Alpine's Python for riscv64, into `build/host-driver` (seconds, after a download of about 10 MB).
 
