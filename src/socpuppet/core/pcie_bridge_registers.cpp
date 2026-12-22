@@ -26,6 +26,7 @@ constexpr std::uint16_t kBusMastering = 1U << 2U;
 // (subordinate).
 constexpr std::size_t kBusNumbers = 0x18;
 constexpr std::size_t kSecondaryBus = 0x19;
+constexpr std::size_t kSubordinateBus = 0x1A;
 constexpr std::uint32_t kEveryBusNumber = 0xFF'FF'FF;
 // The memory window: the first and the last MiB of it, as bits 31 to 20 of
 // an address in the top twelve bits of each register. The other kinds of
@@ -67,6 +68,11 @@ void PcieBridgeRegisters::WriteConfiguration(std::uint64_t offset,
 
 std::uint8_t PcieBridgeRegisters::SecondaryBus() const {
   return configuration_.Load<std::uint8_t>(kSecondaryBus);
+}
+
+bool PcieBridgeRegisters::ForwardsConfiguration(std::uint8_t bus) const {
+  return SecondaryBus() != 0 && bus >= SecondaryBus() &&
+         bus <= configuration_.Load<std::uint8_t>(kSubordinateBus);
 }
 
 bool PcieBridgeRegisters::ForwardsMemory(std::uint64_t address,

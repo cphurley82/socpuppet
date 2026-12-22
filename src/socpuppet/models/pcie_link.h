@@ -3,10 +3,12 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include <systemc>
 #include <tlm>
 
+#include "socpuppet/core/pcie_configuration_access.h"
 #include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
@@ -24,6 +26,10 @@ namespace socpuppet {
 // configuration access carries this extension, and its address is an
 // offset into those registers.
 //
+// A configuration access that nobody at the far end of a link answers for is
+// answered with TLM_ADDRESS_ERROR_RESPONSE (by debug transport, no bytes are
+// transferred), and the root complex makes that the all ones a host reads.
+//
 // A packet a function sends up the link also says who sent it, and that
 // rides along too, as PcieRequesterId below.
 //
@@ -35,34 +41,41 @@ namespace socpuppet {
 // device that answers an access that is not its own with some other error
 // keeps it from the devices after it.
 struct PcieConfigurationAccess : tlm::tlm_extension<PcieConfigurationAccess> {
-  explicit PcieConfigurationAccess(std::uint16_t function) : to(function) {}
+  explicit PcieConfigurationAccess(
+      std::uint16_t function,
+      PcieConfigurationType access_type = PcieConfigurationType::kType0)
+      : to(function), type(access_type) {}
   tlm::tlm_extension_base* clone() const override {
     return new PcieConfigurationAccess(*this);
   }
   void copy_from(const tlm::tlm_extension_base& other) override {
-    to = static_cast<const PcieConfigurationAccess&>(other).to;
+    *this = static_cast<const PcieConfigurationAccess&>(other);
   }
 
   // Which function the access is for: its bus, device and function
   // numbers, packed as a requester ID is.
   std::uint16_t to;
+  // Whether that is the device at the link's far end, or on a bus further
+  // down.
+  PcieConfigurationType type;
 };
 
 // Makes a transaction a configuration access to the register at `offset`
 // of the function `to`, by its bus, device and function numbers packed as a
 // requester ID is, for as long as this is alive: send it down a link
 // meanwhile. The transaction is the caller's again afterwards, with its own
-// address back.
+// address back, and what it was marked with before, if it was.
 class AsConfigurationAccess {
  public:
-  AsConfigurationAccess(tlm::tlm_generic_payload& transaction,
-                        std::uint64_t offset, std::uint16_t to)
+  AsConfigurationAccess(
+      tlm::tlm_generic_payload& transaction, std::uint64_t offset,
+      std::uint16_t to,
+      PcieConfigurationType type = PcieConfigurationType::kType0)
       : transaction_(transaction),
         at_the_register_(transaction, offset),
-        marker_(to) {
-    transaction_.set_extension(&marker_);
-  }
-  ~AsConfigurationAccess() { transaction_.clear_extension(&marker_); }
+        marker_(to, type),
+        marked_before_(transaction.set_extension(&marker_)) {}
+  ~AsConfigurationAccess() { transaction_.set_extension(marked_before_); }
   AsConfigurationAccess(const AsConfigurationAccess&) = delete;
   AsConfigurationAccess& operator=(const AsConfigurationAccess&) = delete;
 
@@ -70,6 +83,7 @@ class AsConfigurationAccess {
   tlm::tlm_generic_payload& transaction_;
   AtAddress at_the_register_;
   PcieConfigurationAccess marker_;
+  PcieConfigurationAccess* marked_before_;
 };
 
 // What makes a transaction that came down a link a configuration access,
@@ -81,10 +95,19 @@ inline const PcieConfigurationAccess* ConfigurationAccessOf(
   return marker;
 }
 
-// Whether a transaction that came down a link is a configuration access.
-// Anything else is a memory access.
-inline bool IsConfigurationAccess(const tlm::tlm_generic_payload& transaction) {
-  return ConfigurationAccessOf(transaction) != nullptr;
+// Carries out a configuration access on the registers it is for, those of an
+// endpoint or of a bridge, and answers it. `offset` is which register.
+template <typename Registers>
+void AccessConfiguration(Registers& registers, std::uint64_t offset,
+                         tlm::tlm_generic_payload& transaction) {
+  const std::span data{transaction.get_data_ptr(),
+                       transaction.get_data_length()};
+  if (transaction.is_read()) {
+    registers.ReadConfiguration(offset, data);
+  } else {
+    registers.WriteConfiguration(offset, data);
+  }
+  transaction.set_response_status(tlm::TLM_OK_RESPONSE);
 }
 
 // Which function sent a transaction up a link: its requester ID, which is

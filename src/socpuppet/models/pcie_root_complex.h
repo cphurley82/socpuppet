@@ -144,24 +144,26 @@ class PcieRootComplex : public sc_core::sc_module {
   }
 
   // Answers a configuration access that goes down no link: a root port's
-  // registers are the root complex's own, and an empty slot is nobody's. A
-  // real bus answers a read of an empty slot with all ones and lets a
-  // write fall on the floor, and that is how a host finds out which slots
-  // are taken.
+  // registers are the root complex's own, and anything else is an empty
+  // slot.
   void AnswerHere(const PcieConfigurationDestination& destination,
                   tlm::tlm_generic_payload& transaction) {
-    const std::span data{transaction.get_data_ptr(),
-                         transaction.get_data_length()};
     if (const auto* port = std::get_if<PcieToABridge>(&destination)) {
-      if (transaction.is_read()) {
-        root_ports_[port->bridge].ReadConfiguration(OffsetOf(transaction),
-                                                    data);
-      } else {
-        root_ports_[port->bridge].WriteConfiguration(OffsetOf(transaction),
-                                                     data);
-      }
-    } else if (transaction.is_read()) {
-      std::ranges::fill(data, std::uint8_t{0xFF});
+      AccessConfiguration(root_ports_[port->bridge], OffsetOf(transaction),
+                          transaction);
+    } else {
+      AnswerAsAnEmptySlot(transaction);
+    }
+  }
+
+  // 🎓 A read of a slot with nobody in it, on bus 0 or anywhere beneath,
+  // gives all ones, and a write falls on the floor, with no error. That is
+  // how a host finds out which slots are taken.
+  static void AnswerAsAnEmptySlot(tlm::tlm_generic_payload& transaction) {
+    if (transaction.is_read()) {
+      std::ranges::fill(
+          std::span{transaction.get_data_ptr(), transaction.get_data_length()},
+          std::uint8_t{0xFF});
     }
     transaction.set_response_status(tlm::TLM_OK_RESPONSE);
   }
@@ -175,8 +177,13 @@ class PcieRootComplex : public sc_core::sc_module {
       MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
                                   on_the_link);
       AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
-                                   RequesterIdAt(transaction)};
+                                   RequesterIdAt(transaction), down->type};
       to_device[down->link]->b_transport(on_the_link, delay);
+      if (on_the_link.get_response_status() ==
+          tlm::TLM_ADDRESS_ERROR_RESPONSE) {
+        AnswerAsAnEmptySlot(transaction);
+        return;
+      }
       transaction.set_response_status(on_the_link.get_response_status());
       return;
     }
@@ -193,8 +200,13 @@ class PcieRootComplex : public sc_core::sc_module {
       MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
                                   on_the_link);
       AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
-                                   RequesterIdAt(transaction)};
-      return to_device[down->link]->transport_dbg(on_the_link);
+                                   RequesterIdAt(transaction), down->type};
+      if (const unsigned transferred =
+              to_device[down->link]->transport_dbg(on_the_link)) {
+        return transferred;
+      }
+      AnswerAsAnEmptySlot(transaction);
+      return transaction.get_data_length();
     }
     AnswerHere(destination, transaction);
     return transaction.get_data_length();

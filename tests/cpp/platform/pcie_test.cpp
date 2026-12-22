@@ -948,6 +948,23 @@ TEST(APcieLinksExtensions, CrossAsBytesWithTheValuesTheyHad) {
   EXPECT_EQ(RequesterIdOf(there), 0xBEEF);
 }
 
+// 🎓 A configuration access says whether it is for the device at the link's
+// far end (type 0) or for one further down (type 1).
+TEST(APcieLinksExtensions, CrossAsBytesWithTheConfigurationAccesssType) {
+  PcieConfigurationAccess access{0x1234, PcieConfigurationType::kType1};
+  tlm::tlm_generic_payload here;
+  here.set_extension(&access);
+  const ProcessBridgeExtensions extensions = PcieLinkExtensions();
+  const std::vector<std::uint8_t> bytes = *extensions.BytesOf(here);
+  here.clear_extension(&access);
+
+  tlm::tlm_generic_payload there;
+  ASSERT_TRUE(extensions.PutOn(bytes, there));
+
+  ASSERT_NE(ConfigurationAccessOf(there), nullptr);
+  EXPECT_EQ(ConfigurationAccessOf(there)->type, PcieConfigurationType::kType1);
+}
+
 TEST(WhenTheFunctionWritesToHostMemoryAndIsNotABusMaster,
      TheWriteIsRefusedAndNothingLands) {
   constexpr std::uint64_t kSomewhere = HostWithAnEndpoint::kMemoryBase + 0x100;
@@ -1602,6 +1619,40 @@ TEST(WhenTheHostReadsABusThatIsBeneathNoRootPort, ItReadsAsEmpty) {
   fixture.platform.Run();
 
   EXPECT_EQ(read.value, 0xFFFF'FFFFU);
+}
+
+// 🎓 A bridge passes on an access to any bus the host has said is beneath
+// it, for a bridge further down to take. An endpoint has nothing beneath it,
+// so it does not take one for its own.
+TEST(WhenTheHostReadsABusPastTheEndpointBeneathARootPort, ItReadsAsEmpty) {
+  PciAccess read{};
+  HostWithTwoEndpoints fixture{{
+                                   .host =
+                                       [&](PcieHost& host) {
+                                         // Port 0 is told of a second bus
+                                         // beneath it, bus 2.
+                                         host.NumberBuses(kRootPort0, 0, 1, 2);
+                                         read = host.ReadConfig(
+                                             {.bus = 2, .device = 0}, kIds);
+                                       },
+                               },
+                               Topology::kRootPorts};
+
+  fixture.platform.Run();
+
+  EXPECT_EQ(read.response, tlm::TLM_OK_RESPONSE);
+  EXPECT_EQ(read.value, 0xFFFF'FFFFU);
+}
+
+TEST(WhenADebuggerLooksAtABusPastTheEndpointBeneathARootPort, ItReadsAsEmpty) {
+  constexpr std::uint64_t kBus2Ids =
+      HostWithAnEndpoint::kEcamBase + 0x20'0000 + kIds;
+  HostWithTwoEndpoints fixture{
+      {.host = [](PcieHost& host) { host.NumberBuses(kRootPort0, 0, 1, 2); }},
+      Topology::kRootPorts};
+  fixture.platform.Run();
+
+  EXPECT_EQ(fixture.HostLooksAt(kBus2Ids), 0xFFFF'FFFFU);
 }
 
 // A host may number the buses in any order it likes: what decides where a

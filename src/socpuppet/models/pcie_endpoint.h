@@ -63,23 +63,30 @@ class PcieEndpoint : public sc_core::sc_module {
   }
 
  private:
+  // Whether a configuration access is for a bus beneath whatever is here. An
+  // endpoint has none, so nobody answers for it.
+  static bool IsForFurtherDown(const PcieConfigurationAccess& access) {
+    return access.type == PcieConfigurationType::kType1;
+  }
+
   void FromHost(tlm::tlm_generic_payload& transaction,
                 sc_core::sc_time& delay) {
     const std::span data{transaction.get_data_ptr(),
                          transaction.get_data_length()};
     if (const PcieConfigurationAccess* access =
             ConfigurationAccessOf(transaction)) {
-      if (transaction.is_read()) {
-        registers_.ReadConfiguration(transaction.get_address(), data);
-      } else {
+      if (IsForFurtherDown(*access)) {
+        transaction.set_response_status(tlm::TLM_ADDRESS_ERROR_RESPONSE);
+        return;
+      }
+      AccessConfiguration(registers_, transaction.get_address(), transaction);
+      if (transaction.is_write()) {
         // A function learns its bus and device numbers from the
         // configuration writes addressed to it, as PCIe's do; this one is a
         // single function, so it takes its function number from them too.
         requester_id_ = access->to;
-        registers_.WriteConfiguration(transaction.get_address(), data);
         SendWhatCanNowBeSent();
       }
-      transaction.set_response_status(tlm::TLM_OK_RESPONSE);
       return;
     }
     // A memory access: the function's or the endpoint's own, if it is
@@ -115,12 +122,10 @@ class PcieEndpoint : public sc_core::sc_module {
   unsigned FromHostDebug(tlm::tlm_generic_payload& transaction) {
     const std::span data{transaction.get_data_ptr(),
                          transaction.get_data_length()};
-    if (IsConfigurationAccess(transaction)) {
-      if (transaction.is_read()) {
-        registers_.ReadConfiguration(transaction.get_address(), data);
-      } else {
-        registers_.WriteConfiguration(transaction.get_address(), data);
-      }
+    if (const PcieConfigurationAccess* access =
+            ConfigurationAccessOf(transaction)) {
+      if (IsForFurtherDown(*access)) return 0;
+      AccessConfiguration(registers_, transaction.get_address(), transaction);
       return transaction.get_data_length();
     }
     const PcieEndpointRegisters::Landing landing =

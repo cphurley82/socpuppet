@@ -190,6 +190,7 @@ target_sources(socpuppet_pcie_registers PUBLIC
     core/msix_table.h
     core/pcie_bridge_registers.h
     core/pcie_bus_of_bridges.h
+    core/pcie_configuration_access.h
     core/pcie_configuration_space.h
     core/pcie_endpoint_registers.h
     core/pcie_root_port_registers.h)

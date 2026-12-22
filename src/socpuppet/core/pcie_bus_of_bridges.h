@@ -8,22 +8,9 @@
 #include <vector>
 
 #include "socpuppet/core/pcie_bridge_registers.h"
+#include "socpuppet/core/pcie_configuration_access.h"
 
 namespace socpuppet {
-
-// Which function a configuration access is for: its bus, device and
-// function numbers, which a requester ID packs as bus << 8 | device << 3 |
-// function.
-struct PcieFunctionNumbers {
-  explicit PcieFunctionNumbers(std::uint16_t requester_id)
-      : bus(static_cast<std::uint8_t>(requester_id >> 8U)),
-        device(static_cast<std::uint8_t>((requester_id >> 3U) & 0x1FU)),
-        function(static_cast<std::uint8_t>(requester_id & 0x7U)) {}
-
-  std::uint8_t bus;
-  std::uint8_t device;
-  std::uint8_t function;
-};
 
 // Where a configuration access goes: nowhere, to a bridge's own registers,
 // or down a link.
@@ -33,14 +20,15 @@ struct PcieToABridge {
 };
 struct PcieDownALink {
   std::size_t link = 0;
+  PcieConfigurationType type = PcieConfigurationType::kType0;
 };
 using PcieConfigurationDestination =
     std::variant<PcieNobody, PcieToABridge, PcieDownALink>;
 
 // A bus with nothing on it but bridges, each with a link of its own beneath
 // it, and no simulator attached: a root complex's bus 0, with its root
-// ports. It decides, by what the host wrote into the bridges, which link an
-// access goes down.
+// ports, or the bus inside a switch, with its downstream ports. It decides, by
+// what the host wrote into the bridges, which link an access goes down.
 //
 //   the bus:  bridge 0 ── link 0 ──▶ the bus beneath bridge 0
 //             bridge 1 ── link 1 ──▶ the bus beneath bridge 1
@@ -68,11 +56,14 @@ class PcieBusOfBridges {
       if (to.device >= bridges_.size()) return PcieNobody{};
       return PcieToABridge{.bridge = to.device};
     }
-    if (to.device != 0) return PcieNobody{};
     for (std::size_t link = 0; link < bridges_.size(); ++link) {
-      if (bridges_[link].SecondaryBus() == to.bus) {
-        return PcieDownALink{.link = link};
+      if (!bridges_[link].ForwardsConfiguration(to.bus)) continue;
+      if (bridges_[link].SecondaryBus() != to.bus) {
+        return PcieDownALink{.link = link,
+                             .type = PcieConfigurationType::kType1};
       }
+      if (to.device != 0) return PcieNobody{};
+      return PcieDownALink{.link = link};
     }
     return PcieNobody{};
   }

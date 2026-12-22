@@ -57,6 +57,11 @@ class PcieBridgeRegisters {
   // The bus right beneath the bridge, as the host numbered it: 0 until it has.
   std::uint8_t SecondaryBus() const;
 
+  // Whether the bridge passes down a configuration access to bus `bus`:
+  // whether it is one of those the host has said are beneath the bridge.
+  // Until the host has, none is.
+  bool ForwardsConfiguration(std::uint8_t bus) const;
+
   // Whether the bridge passes down a memory access of `length` bytes at
   // `address`: whether the host has switched memory on, and the whole
   // access is inside the bridge's window.

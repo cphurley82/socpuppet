@@ -12,17 +12,21 @@ namespace socpuppet {
 
 // What a PCIe link's transactions carry beyond address and bytes, for a
 // process bridge standing in for the link (models/process_bridge_end.h):
-// down it, which function a configuration access is to, and up it, which
-// function sent a transaction. Each is a requester ID, two bytes.
+// down it, which function a configuration access is to, a requester ID of
+// two bytes, and of which type it is, in one; and up it, which function sent
+// a transaction, a requester ID.
 inline ProcessBridgeExtensions PcieLinkExtensions() {
   ProcessBridgeExtensions extensions;
   extensions.Carry<PcieConfigurationAccess>(
-      2,
+      3,
       [](const PcieConfigurationAccess& access, std::span<std::uint8_t> bytes) {
         StoreLittleEndian(access.to, bytes);
+        bytes[2] = static_cast<std::uint8_t>(access.type);
       },
       [](std::span<const std::uint8_t> bytes) {
-        return PcieConfigurationAccess(LoadLittleEndian<std::uint16_t>(bytes));
+        return PcieConfigurationAccess(
+            LoadLittleEndian<std::uint16_t>(bytes),
+            static_cast<PcieConfigurationType>(bytes[2]));
       });
   extensions.Carry<PcieRequesterId>(
       2,
