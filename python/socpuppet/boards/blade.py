@@ -92,18 +92,12 @@ from socpuppet.ops import Steps, write, write32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
 from socpuppet.regs import accelerator_rings
+from socpuppet.transformer import PROMPT, SPLITS, TOKENS, Split, programs
 
 #: How many cards the blade has.
 CARDS = 4
 #: The accelerator IDs the host's fabric manager gives the cards, by rank.
 IDS = (0x0A, 0x2B, 0x3C, 0x4D)
-#: What the host asks the cards, and how many tokens they answer with.
-PROMPT = "the puppet show begins"
-TOKENS = 8
-#: The two ways the model is split across the cards: layer by layer, or
-#: as a pipeline (`socpuppet.transformer`).
-type Split = Literal["tensor parallel", "pipeline parallel"]
-SPLITS: tuple[Split, ...] = ("tensor parallel", "pipeline parallel")
 #: Where the host has its console: where the host board has its UART.
 UART_BASE = IO_BASE + UART_OFFSET
 #: The device the switch's management function is on the host's bus:
@@ -192,24 +186,6 @@ def blade(
     pcie_link(board, "pcie_switch", "host", "switch", device=SWITCH_DEVICE)
 
 
-def programs(
-    split: Split, model: transformer.Transformer, ids: Sequence[int] = IDS
-) -> list[Program]:
-    """Each card's program, by rank, for the model split as `split` says.
-
-    `ids` are the cards' accelerator IDs as the programs have them.
-    """
-    if split == "tensor parallel":
-        return [
-            model.split_layer_by_layer(rank=rank, ids=ids)
-            for rank in range(len(ids))
-        ]
-    return [
-        model.split_as_a_pipeline(rank=rank, ids=ids)
-        for rank in range(len(ids))
-    ]
-
-
 def _card(number: int) -> str:
     """Card `number`'s SoC's name, which is its group's too."""
     return f"card{number or ''}"
@@ -247,7 +223,7 @@ def _answer(*, split: Split, held_down: int | None) -> Steps[None]:
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards)
-    split_up = programs(split, transformer.Transformer())
+    split_up = programs(split, transformer.Transformer(), IDS)
     try:
         yield from cards[0].load(split_up[0].image())
     except FabricNotReady as refusal:
@@ -364,7 +340,7 @@ class _Scenarios:
         self._faults = faults
         self._split = split
         self._say = say
-        self._programs = programs(split, transformer.Transformer())
+        self._programs = programs(split, transformer.Transformer(), IDS)
 
     def link_down(self) -> Steps[None]:
         """The switch takes a card's link down in the middle of a job.

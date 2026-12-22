@@ -41,16 +41,13 @@ from socpuppet.boards.blade import (
     CARDS,
     IDS,
     LATE,
-    PROMPT,
-    SPLITS,
-    TOKENS,
     UNLUCKY,
     Faults,
     play,
-    programs,
 )
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.fabric_manager import FabricManager
+from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
 from socpuppet.vfio_user import connect_to_the_blade
 
 pytestmark = pytest.mark.skipif(
@@ -243,7 +240,7 @@ def the_host_answers(sockets, split):
         tokens = blade.host.carry_out(
             transformer.answer(
                 blade.cards,
-                programs(split, transformer.Transformer()),
+                programs(split, transformer.Transformer(), IDS),
                 transformer.encode(PROMPT),
                 TOKENS,
             )

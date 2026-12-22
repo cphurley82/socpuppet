@@ -33,14 +33,11 @@ from socpuppet.boards.blade import (
     IDS,
     LATE,
     NOBODY,
-    PROMPT,
-    SPLITS,
-    TOKENS,
     UNLUCKY,
     blade,
-    programs,
 )
 from socpuppet.regs import accelerator_program, tensor_descriptor
+from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
 
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -312,7 +309,7 @@ def the_step_naming_nobody():
     model = transformer.Transformer()
     wrong = list(IDS)
     wrong[LATE] = NOBODY
-    right = programs("tensor parallel", model)[UNLUCKY].image()
+    right = programs("tensor parallel", model, IDS)[UNLUCKY].image()
     mistaken = programs("tensor parallel", model, wrong)[UNLUCKY].image()
     steps_at = int.from_bytes(
         right[accelerator_program.STEPS_OFFSET :][:4], "little"

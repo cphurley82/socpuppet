@@ -32,7 +32,7 @@ them a token at a time, each step on the whole context, greedily.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import Card
@@ -62,6 +62,13 @@ FEED_FORWARD = 64
 LAYERS = 4
 #: The seed its weights come from, unless it is given another.
 SEED = 1975
+#: What a host asks the cards, and how many tokens they answer with.
+PROMPT = "the puppet show begins"
+TOKENS = 8
+#: The two ways the model is split across the cards: layer by layer, or
+#: as a pipeline.
+type Split = Literal["tensor parallel", "pipeline parallel"]
+SPLITS: tuple[Split, ...] = ("tensor parallel", "pipeline parallel")
 
 #: A 32-bit float and a 32-bit integer, little-endian, as the card keeps
 #: them, and how many bytes each is.
@@ -292,6 +299,24 @@ class Transformer:
         else:
             program.output(_logits(program, self, x))
         return program
+
+
+def programs(
+    split: Split, model: Transformer, ids: Sequence[int]
+) -> list[Program]:
+    """🧵 Each card's program, by rank, for `model` split as `split` says.
+
+    `ids` are the cards' accelerator IDs as the programs have them.
+    """
+    if split == "tensor parallel":
+        return [
+            model.split_layer_by_layer(rank=rank, ids=ids)
+            for rank in range(len(ids))
+        ]
+    return [
+        model.split_as_a_pipeline(rank=rank, ids=ids)
+        for rank in range(len(ids))
+    ]
 
 
 def answer(
