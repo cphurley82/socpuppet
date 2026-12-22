@@ -10,6 +10,7 @@ with the program that starts it:
     the program                         the simulation's process
     ServingProcess.start(module, …) ─▶  builds, listens on its sockets
                       ◀── tell_where ─  "[sockets…]", on a pipe of its own
+    tell("reset 2") ─▶                  a line, for the board to act on
     stop(): its standard input ends ─▶  UntilToldToStop: the pump stops
 
 💡 The simulation stops when its standard input ends, and that input is a
@@ -24,7 +25,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import FrameType, TracebackType
 from typing import Self
@@ -91,6 +92,16 @@ class ServingProcess:
     ) -> None:
         self.stop()
 
+    def tell(self, line: str) -> None:
+        """Say `line` to the simulation, which acts on it if it knows it.
+
+        What it knows is its board's to say. This returns once the line is
+        said, which is before it is acted on.
+        """
+        assert self._process.stdin is not None
+        self._process.stdin.write(f"{line}\n".encode())
+        self._process.stdin.flush()
+
     def wait(self, timeout: float | None = None) -> int:
         """Wait for the process to end, and return its exit status."""
         return self._process.wait(timeout)
@@ -128,11 +139,13 @@ class UntilToldToStop:
 
     The simulation is to stop once `told`: once its input ends, as it does
     when the program that started it goes, or once it is sent SIGTERM or
-    SIGINT.
+    SIGINT. Each line that comes before then is handed to `hear`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, hear: Callable[[str], None] = lambda line: None) -> None:
         self.told = False
+        self._hear = hear
+        self._partial = b""
         for each in (signal.SIGTERM, signal.SIGINT):
             signal.signal(each, self._signalled)
 
@@ -145,9 +158,13 @@ class UntilToldToStop:
         return None
 
     def service(self) -> None:
-        """Read what came, which says nothing but whether input has ended."""
-        if not os.read(sys.stdin.fileno(), 4096):
+        """Read what came: lines to hear, or the input's end."""
+        came = os.read(sys.stdin.fileno(), 4096)
+        if not came:
             self.told = True
+        *lines, self._partial = (self._partial + came).split(b"\n")
+        for line in lines:
+            self._hear(line.decode(errors="replace").strip())
 
     def refresh(self) -> None:
         """Nothing: it has nothing to bring up to date."""

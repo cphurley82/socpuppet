@@ -41,7 +41,9 @@ by hand:
 It builds the board, serves each card (and the switch) at a socket in the
 directory, says where, as a JSON list, and is pumped until its standard
 input ends (Ctrl-D, or the program that started it going), or it is sent
-SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`).
+SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`). Until then a line `reset 2`
+on its standard input resets card 2, as a hand on the card would: whoever
+has the card open is not told.
 """
 
 from __future__ import annotations
@@ -82,7 +84,7 @@ from socpuppet.components import (
 from socpuppet.placed import Placed, PlacedVfioUserHost
 from socpuppet.platform import Platform
 from socpuppet.pump import pump
-from socpuppet.regs import scale_up_switch
+from socpuppet.regs import accelerator_rings, scale_up_switch
 from socpuppet.serving import ServingProcess, UntilToldToStop, tell_where
 from socpuppet.tensor_operations import OPERATIONS
 
@@ -271,6 +273,28 @@ def qemu_arguments(sockets: Sequence[Path], *, memory_mib: int) -> list[str]:
     ]
 
 
+def _hear(board: GuestAcceleratorBoard, line: str) -> None:
+    """Do what a line of the process's standard input says: `reset 2`.
+
+    💡 The write to the card's RESET register is a debugger's, which lands
+    at once, and the card's CPU and its link hear of it at the next real
+    access to the card's registers, from whoever has the card open.
+    """
+    asked, _, number = line.partition(" ")
+    if asked == "reset" and number in map(str, range(len(board.hosts))):
+        board.platform.poke32(
+            accelerator_rings.RESET,
+            accelerator_rings.RESET_CARD,
+            via=board.hosts[int(number)].bar0,
+        )
+        return
+    print(
+        f"The simulation was told {line!r}, and does nothing about it. It "
+        f"knows `reset N`, for a card from 0 to {len(board.hosts) - 1}.",
+        file=sys.stderr,
+    )
+
+
 def serve_in_a_process(
     directory: str | os.PathLike[str],
     *,
@@ -288,8 +312,9 @@ def serve_in_a_process(
     switch too (`guest_accelerator`). With `card_rom`, the boot ROM's ELF
     file, each card boots from its ROM, with `card_image` in its flash, as
     a card that is reset needs. It returns
-    once they are served. ⚠️ A socket's path is at most 107 bytes, so keep
-    `directory` short.
+    once they are served. Told `reset 2` (`ServingProcess.tell`), it resets
+    card 2 behind the back of whoever has it open. ⚠️ A socket's path is at
+    most 107 bytes, so keep `directory` short.
     """
     return ServingProcess.start(
         __name__,
@@ -367,7 +392,7 @@ def main(arguments: Sequence[str]) -> int:
     if image:
         for card in board.cards:
             load_firmware(board.platform, image, via=card.cpu.socket, rom=rom)
-    until = UntilToldToStop()
+    until = UntilToldToStop(lambda line: _hear(board, line))
     tell_where(listen(board, given.directory), given.tell)
     pump(
         board.platform,

@@ -21,6 +21,7 @@ import pytest
 
 from processes import start_python
 from socpuppet import _core
+from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
@@ -29,6 +30,8 @@ from socpuppet.boards.accelerator_card import (
 )
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
+from socpuppet.errors import StaleHandle
+from socpuppet.tensor_operations import COPY
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_blade
 
 pytestmark = pytest.mark.skipif(
@@ -76,6 +79,35 @@ class TestWhenACardIsServedWithMoreMemory:
             identity = blade.host.carry_out(blade.cards[0].identify())
 
         assert identity.memory_size > MEMORY_SIZE
+
+
+class TestWhenTheProcessIsToldToResetACard:
+    def test_the_program_that_has_the_card_finds_it_was_reset(self):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(directory, cards=2, scale_up=True) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            kept, reset = (
+                blade.host.carry_out(card.load(a_program().image()))
+                for card in blade.cards
+            )
+
+            served.tell("reset 1")
+
+            assert goes_stale_within(PATIENCE, blade, card=1, handle=reset)
+            assert not goes_stale_within(0, blade, card=0, handle=kept)
+
+    def test_a_line_it_does_not_know_ends_nothing(self):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(directory, cards=1) as served,
+        ):
+            served.tell("reset the parrot")
+
+            assert identity_at(served.sockets[0])[1] == DEVICE_ID
 
 
 class TestWhenTheProcessIsToldToStop:
@@ -132,6 +164,28 @@ def identity_at(socket):
     """Who the function at `socket` says it is."""
     with VfioUserClient(socket) as client:
         return client.identity()
+
+
+def a_program():
+    """The least program there is: it copies its input to its output."""
+    program = Program()
+    output = program.scratch(16)
+    program.step(COPY, [program.input(16)], output)
+    program.output(output)
+    return program
+
+
+def goes_stale_within(seconds: float, blade, *, card: int, handle) -> bool:
+    """Whether `handle` goes stale within `seconds`: its card was reset."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            blade.host.carry_out(blade.cards[card].check(handle))
+        except StaleHandle:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
 
 
 def ended_within(pid: int, seconds: float) -> bool:
