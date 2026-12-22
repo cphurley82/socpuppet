@@ -461,7 +461,7 @@ How to read it: the solid arrows are the software doing its work, and the dotted
 
 `tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
 
-vLLM in the guest comes through one of them so far, a link that goes down between two requests ([vLLM on Linux](vllm-in-the-guest.md#a-link-down-between-two-requests)).
+vLLM comes through three of them, in the guest and from this machine's Python: a link down in the middle of a request, a card reset between two, and a card reset in the middle of one ([how](vllm-plugin.md#when-a-card-or-a-link-fails)).
 
 ## Run it
 

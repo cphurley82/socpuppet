@@ -126,7 +126,7 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 
 | | vLLM's own | socpuppet's, standing in |
 |---|---|---|
-| The API, the engine and its scheduler | ✅ | |
+| The API, the engine and its scheduler | ✅ | one method of the scheduler's, which fails a request whose step failed |
 | The model's code and its tensor-parallel layers | ✅ vLLM's Llama | |
 | Loading and sharding the weights | ✅ vLLM's loader | |
 | Where the work runs | | the cards, through `CardBackend` |
@@ -139,10 +139,61 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 
 🎓 On a real blade the fabric manager is a daemon of the machine's: it brings the switch and the links up at boot, before any program runs, and a driver asks it whether the fabric is ready. vLLM never meets it. So here too:
 
-- **The operator**, before vLLM starts: `socpuppet_vllm.vfio_user.the_fabric_up` brings the fabric up with `sp.FabricManager`, giving the cards their accelerator IDs, writes the IDs down beside the sockets (`fabric.json`), lets the cards go and keeps the switch, for its counters and to mend with: `fabric.mend()` mends a link that went down between two requests ([on Linux](vllm-in-the-guest.md#a-link-down-between-two-requests)).
-- **The plugin**: each of vLLM's workers opens its own rank's card alone, with memory of its own for the card's DMA, reads the IDs, and takes the fabric as ready while the operator's record is there.
+- **The operator**, before vLLM starts: `socpuppet_vllm.vfio_user.the_fabric_up` brings the fabric up with `sp.FabricManager`, giving the cards their accelerator IDs, writes the IDs down beside the sockets (`fabric.json`), lets the cards go and keeps the switch, for its counters and to mend with: `with fabric.tended():` watches it for as long as vLLM runs, and mends what goes wrong ([when a card or a link fails](#when-a-card-or-a-link-fails)).
+- **The plugin**: each of vLLM's workers opens its own rank's card alone, with memory of its own for the card's DMA, reads the IDs, and takes the fabric as ready when the operator's record says it is.
 
 How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS`, and as this machine's Python reaches them, a vfio-user client, in `socpuppet_vllm.vfio_user` alone: the rest of the plugin knows only an opened card. 🐧 On Linux, where the card's driver has bound the cards, they are reached through it instead, `accel:<directory>`, in `socpuppet_vllm.accel`: its operator opens the switch's management function through sysfs and each card as `/dev/accel/accelN`, and each worker the card of its rank. The record in `socpuppet_vllm.fabric` is the two ways' own. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) is vLLM serving that way, in a QEMU guest.
+
+## When a card or a link fails
+
+A card is reset, or its scale-up link goes down, and vLLM is not told: between two requests, or in the middle of one, the fault is mended and the request is answered with the tokens it would have had. 🎓 It takes two programs to do it, as on a real blade, because neither has all of it in its hands:
+
+| | Has | Can see | Can mend |
+|---|---|---|---|
+| **The operator** (`socpuppet_vllm.fabric`) | the switch, and no card | a link that went down, and not whether its card was reset | the links and the switch's routes |
+| **A worker** (`socpuppet_vllm.rank`), one for each rank | its rank's card, and no switch | that its own card was reset, or its own run failed, and nothing of the other ranks' | its card: enable it, give it its accelerator ID again, load its program again |
+
+They tell each other through files in the directory of the operator's record, each file written by one side alone, and no socket is opened for it. Whoever may write in that directory is trusted, as with the record itself:
+
+- **`fabric.json`, the operator's**: the cards' IDs, the fabric's **generation**, and whether that generation is ready. The generation is a number that starts at 1 and goes up each time something goes wrong. It is all a worker needs to know: a new generation means whatever it was doing is over.
+- **`card2.json`, the word of card 2's worker**: a generation, and that its card is well in it (enabled, with its ID), or what went wrong.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 230, "actorMargin": 120}}}%%
+sequenceDiagram
+    participant sw as 🎭 the switch
+    participant op as the operator<br/>(TheFabric.tended)
+    participant w as card 2's worker<br/>(Rank)
+    participant c as card 2
+    participant p as the other<br/>three workers
+    Note over sw,p: the first request is answered · generation 1 is ready
+    Note over c: reset: its ID, program<br/>and link are gone
+    c-)sw: my link went down, and has trained again
+    w->>c: the next request: is my program still there?
+    c-->>w: not enabled: it was reset
+    w-)op: card2.json: generation 1, the card was reset
+    op->>sw: look: port 2 has changed
+    op-)w: fabric.json: generation 2, not ready
+    op-)p: the same file
+    op->>sw: mend: port 2 up, route ID 0x3C to it
+    w->>c: enable · IDENTIFY · ASSIGN_ID 0x3C
+    w-)op: card2.json: generation 2, well
+    p-)op: card0, card1, card3.json: generation 2, well
+    op-)w: fabric.json: generation 2, ready
+    op-)p: the same file
+    Note over w,p: every rank is in generation 2
+    w->>c: LOAD the program again
+    Note over w,p: every rank's program is loaded: all run
+    w->>c: EXECUTE: the second request's first token
+```
+
+How to read it: time runs down the page, and the open arrowheads into the operator and out of it are files, written by one side and looked at by the other. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
+
+**In the middle of a request**, there is a run on every card to end first. The ranks are separate processes, and a run that waits for a failed peer would wait for ever, so each worker looks at `fabric.json` every few milliseconds while its run is going, and aborts the run when the generation moves on. 🎓 The blade's one runtime, which has all four cards, aborts them itself ([the blade](blade.md#when-things-go-wrong)). Then the ranks agree, by gloo, on whether every one's run finished. If not, each joins the next generation, loads its program again, since a collective stopped halfway leaves its words half counted, and they run **the same token again**. 💡 That is sound because a step has no state: with no key-value cache, each reads the whole context afresh. A cache would have to be made again first.
+
+**When it cannot be mended**, the request fails and vLLM does not. A worker gives a token `SOCPUPPET_PATIENCE` seconds, 120 unless told, its mending with it, and three tries. After that every rank ends its run, and the request ends with the reason `error` and no engine lost: the next one starts by joining the newest generation, so it is answered if the operator has mended the fabric by then. ⚠️ vLLM has no way for a worker to say that: an exception in a worker ends the engine (`MultiprocExecutor.collective_rpc` raises, and `EngineCore` stops on it). So the worker hands back an output that names the failure, and `socpuppet_vllm.scheduler.CardScheduler`, vLLM's own scheduler with one method more, ends that request as vLLM's ends one whose cache could not be fetched. vLLM takes a scheduler by name in its configuration, and warns that the interface may change ([what we would propose](upstream.md#a-worker-cannot-fail-one-request-only-the-engine)).
+
+⚠️ The switch's own `READY` mark says that the links are up and the routes written, and once the operator has let the cards go it cannot say more: the workers go by the record, not by it.
 
 ## Where it lives
 
@@ -173,7 +224,8 @@ Starting includes compiling each rank's model for its card (Dynamo, AOT Autograd
 - **No KV cache**, as above, and so one shape: a prompt and its answer of 32 tokens at most.
 - **One request at a time**, and **greedy sampling alone**: a request for another temperature is refused, saying so.
 - **32-bit floats only.**
-- **A card that is reset, or a fault in the middle of a request**, ends vLLM ([what is missing](vllm-in-the-guest.md#what-it-leaves-out)).
+- **A fault as vLLM starts.** From when a worker has joined the fabric until its program is loaded, which is while the model is compiled, a reset or a link down still ends vLLM's start.
+- **A card that does not come back.** The tensor parallelism is of four, and nothing serves with three: every request waits out its patience and ends with `error` until the card is there again.
 - **Tensor parallelism alone**: no pipeline across the cards through vLLM.
 - **The OpenAI-compatible server** is vLLM's, and not tried here.
 - **Time**, as above.

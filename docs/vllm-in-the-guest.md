@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest four times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU:
+The test boots the guest ten times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([the other eight](#when-a-card-or-a-link-fails) have something go wrong):
 
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
@@ -87,26 +87,30 @@ Before any of it, the operator brings the fabric up, as a blade's fabric manager
 
 1. The init loads the driver, which binds each card as `/dev/accel/accel0` to `accel3`.
 2. The operator opens every card through its driver and the switch's management function through sysfs, and `sp.FabricManager` gives the cards their accelerator IDs (0x10 to 0x13) and the switch its routes.
-3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters at the end and to mend a link with.
+3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters and to tend the fabric with while vLLM serves.
 4. vLLM starts, told `SOCPUPPET_CARDS=accel:/run/socpuppet`. Each of its four workers opens the card of its rank through the driver, reads the IDs, compiles its share of the model into a program of 40 MB, and loads it into a buffer the driver set aside (`cma=512M` on the kernel's command line gives the driver room for four).
 
 From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the driver where M54 went over vfio-user from this machine's Python.
 
-## A link down, between two requests
+## When a card or a link fails
 
-The other two boots ask vLLM the prompt twice, and between the two take card 2's scale-up link down (`tools/vllm_guest/serve_a_prompt.py --link-down 2`), by a write to the switch's register that the operator did not make. The operator's fabric manager mends it while vLLM waits for its next request, and the second answer has the CPU's tokens as the first did, on both firmwares:
+The other boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
 
 ```text
-fault: the switch holds port 2 down, between two requests
-saw card 2's link go down, on port 2
+fault: card 2 is reset, in the middle of the second request
+did open generation 2
+saw card 2's link go down and come up again, on port 2
 did mark the fabric not ready
 did take card 2 out of the fabric
-did reset port 2, and its link trained again
 did route ID 0x12 to port 2
 did mark the fabric ready
+heard every card's worker say its card is well
+did mark generation 2 ready
 ```
 
-vLLM is never told. Its workers have the cards open, and one program at a time has a card, so the operator cannot ask a card who it is: it goes by the switch alone (`fabric.let_the_cards_go()`), and takes the card to have kept its ID and its program, as a card whose link alone went down has. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with `LINK_DOWN` from a card, and vLLM's engine with it.
+vLLM is never told, and one program at a time has a card, so the work is shared: the operator mends the link and the switch's routes, card 2's worker enables its card, gives it its ID and loads its program again, and they tell each other through files in `/run/socpuppet`. [vLLM on the cards](vllm-plugin.md#when-a-card-or-a-link-fails) follows one reset step by step, and it is the same code here: only the way to a card differs, the driver in place of vfio-user. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with the reason `error`, and vLLM stays up for the next.
+
+💡 A fault in the middle of a request lands where it lands: in a token's run, which is then run again, or between two tokens' runs. What each card sent says which. The second request sends 432 writes a card when no run was cut short, and more when one was.
 
 ## The vLLM guest
 
@@ -146,9 +150,6 @@ Under translation, starting is most of it: five processes each import PyTorch an
 
 ## What it leaves out
 
-- **A card that is reset.** Its worker's program is gone and so is its accelerator ID, and neither side can put both back. The operator cannot give the ID, since the worker has the card open. The worker could, but the compiled model keeps the handle the card gave its program, now stale, and nothing loads the program again. What is missing: the worker enabling its card, giving it the recorded ID and loading its program again; a way for it to tell the operator, which must then route to the card; and every rank waiting until that is done.
-- **A fault in the middle of a request.** A run that fails raises in its worker, and vLLM takes a worker's error as its engine's end. The ranks are separate processes, so none aborts the others' runs as the blade's one runtime does.
-- **The record of the fabric does not follow the mending**: `fabric.json` is there while the switch says the fabric is not ready. Workers read it only as they load, before any request.
 - **The image is not released.** It is built here, for x86-64 alone, as the small guest is.
 - **The simulated RISC-V host**, the other Linux host, where the driver, the runtime and the fabric manager have the four cards answer a smaller model's prompt in one kernel with their firmware, without vLLM, whose programs are bigger than a buffer there can be: see [the card's Linux driver](models/card-linux-driver.md#on-the-simulated-risc-v-host).
 - What [vLLM on the cards](vllm-plugin.md#what-it-leaves-out) leaves out: no KV cache, one request at a time, greedy sampling, a context of 32 tokens.

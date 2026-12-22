@@ -2028,6 +2028,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: bug.
 - **When it lands**: the stand-ins go.
 
+### A worker cannot fail one request, only the engine
+
+- **Where**: `vllm/v1/executor/multiproc_executor.py`, `MultiprocExecutor.collective_rpc`, whose `get_response` raises `RuntimeError("Worker failed with error ...")` for whatever a worker raised, and `vllm/v1/engine/core.py`, `run_engine_core`, which ends the engine on it.
+- **What is wrong**: a device that failed one step and is well again has no way to say so. An exception in `execute_model` ends the engine and every request with it, and `ModelRunnerOutput` has a field for a request whose cache could not be fetched (`kv_connector_output`) and none for one whose step could not be run. Besides, only the output rank's exception is passed on: another rank's is logged, and the engine waits for the output rank until `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS` runs out.
+- **How to see it**: raise in a worker's `execute_model` once, on any rank, with `distributed_executor_backend="mp"`.
+- **What we do**: the workers agree on the failure, the output rank returns a `ModelRunnerOutput` of our own that names it, and `socpuppet_vllm.scheduler.CardScheduler`, given as `scheduler_cls`, ends that request with `FinishReason.ERROR` (`plugins/vllm/socpuppet_vllm/scheduler.py`). vLLM warns that a scheduler's interface is not public.
+- **Upstream fix**: a field of `ModelRunnerOutput` for the requests whose step failed, which vLLM's own scheduler ends as it ends those of a failed cache load.
+- **Kind**: missing feature.
+- **When it lands**: the scheduler goes, and the worker fills in the field.
+
 ## CPython
 
 [python/cpython](https://github.com/python/cpython), Alpine's build of 3.14.11 for riscv64, on the share that `tools/build_host_driver.py` lays out for the simulated RISC-V host. The language's own interpreter, which runs the 🧵 runtime under Linux there. PSF-2.0.
