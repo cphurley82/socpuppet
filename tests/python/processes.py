@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 
 
 def environment(**extra):
@@ -120,3 +121,51 @@ def run_file(path, *, cwd=None, **extra_environment):
         capture_output=True,
         text=True,
     )
+
+
+def children_of_this_process():
+    """The ids of the processes this one started that have not ended."""
+    return sorted(
+        process
+        for process, parent, state in _every_process()
+        if parent == os.getpid() and not state.startswith("Z")
+    )
+
+
+def ends_within(process, seconds):
+    """Whether the process `process` has ended within `seconds` of the wall.
+
+    One that has ended and not yet been waited for, a zombie, has ended.
+    """
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if _has_ended(process):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _has_ended(process):
+    try:
+        os.kill(process, 0)
+    except ProcessLookupError:
+        return True
+    return any(
+        found == process and state.startswith("Z")
+        for found, _, state in _every_process()
+    )
+
+
+def _every_process():
+    """Each process's id, its parent's and its state, as `ps` says them.
+
+    Linux's `ps` and macOS's both take these options. Not `ps` itself.
+    """
+    ps = subprocess.Popen(
+        ["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True
+    )
+    listed, _ = ps.communicate()
+    for line in listed.splitlines():
+        process, parent, state = line.split()
+        if int(process) != ps.pid:
+            yield int(process), int(parent), state

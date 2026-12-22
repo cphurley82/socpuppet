@@ -12,8 +12,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
-from pathlib import Path
 
 import pytest
 
@@ -27,6 +25,7 @@ from boards_of_several_socs import (
 )
 from cast import DISK_TEST, SSD
 from disk_access import LIMIT, assert_it_read_and_wrote
+from processes import children_of_this_process, ends_within
 from socpuppet import _core, silkit, ztest
 
 needs_silkit = pytest.mark.skipif(
@@ -176,41 +175,6 @@ def run_the_script_and_the_ram(tmp_path, **arguments):
         ram_writes_its_process_to=str(tmp_path / "ram"),
         **arguments,
     )
-
-
-def children_of_this_process():
-    """The ids of the processes this one started that have not ended."""
-    children = []
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            state, parent = fields_of(stat.read_text())[:2]
-        except OSError:
-            continue
-        if int(parent) == os.getpid() and state != "Z":
-            children.append(int(stat.parent.name))
-    return sorted(children)
-
-
-def ends_within(process, seconds):
-    """Whether the process `process` has ended within `seconds` of the wall."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            state = fields_of(Path(f"/proc/{process}/stat").read_text())[0]
-        except OSError:
-            return True
-        if state == "Z":
-            return True
-        time.sleep(0.01)
-    return False
-
-
-def fields_of(stat):
-    """A process's /proc stat after its program's name: its state first.
-
-    The name is in brackets, and may hold spaces.
-    """
-    return stat.rpartition(")")[2].split()
 
 
 def the_host_has_given_its_verdict(transcript):
