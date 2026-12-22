@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from socpuppet.components.base import (
     Component,
@@ -331,13 +331,16 @@ class PcieSwitch(Component):
     """
 
     implementation = "pcie_switch"
+    #: The most downstream ports it has: the devices a bus has room for.
+    MOST_DEVICES: ClassVar[int] = 32
 
     devices: int
 
     def __post_init__(self) -> None:
-        if not 1 <= self.devices <= 32:
+        if not 1 <= self.devices <= self.MOST_DEVICES:
             raise ValueError(
-                "A PCIe switch has 1 to 32 downstream ports, which is what "
+                f"A PCIe switch has 1 to {self.MOST_DEVICES} downstream "
+                "ports, which is what "
                 f"the bus inside it has room for, and {self.devices} were "
                 "asked for. Put a switch beneath a switch for more."
             )

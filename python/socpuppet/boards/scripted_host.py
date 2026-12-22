@@ -131,6 +131,7 @@ def add_scripted_host(
     root_ports: bool = False,
     devices: int = 1,
     windows: PcieWindows | None = None,
+    ram_size: int = RAM_SIZE,
 ) -> ScriptedHost:
     """Describe a scripted host with a PCIe link and nothing on it yet.
 
@@ -150,12 +151,13 @@ def add_scripted_host(
 
     With `windows`, the root complex's windows are there instead:
     `WINDOWS_FOR_EVERY_BUS`, for a host with more beneath PCIe switches than
-    those have room for.
+    those have room for. `ram_size` is how many bytes of memory the host
+    has.
     """
     place = platform if group is None else group
     cpu = place.add("cpu", ScriptedBusMaster(script=script))
     bus = place.add("bus", Router())
-    ram = place.add("ram", Memory(size=RAM_SIZE))
+    ram = place.add("ram", Memory(size=ram_size))
     msi = place.add("msi", MsiReceiver())
     root_complex = place.add(
         "rc", PcieRootComplex(devices=devices, root_ports=root_ports)

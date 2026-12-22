@@ -1,0 +1,304 @@
+"""The grid: accelerator chips in rows and columns, and one head node.
+
+                          head node
+                 script ─ root port ══ PCIe switch
+                               ║ (a PCIe link to each chip)
+      ┌────────┬────────┬──────┴─┬────────┬────────┐
+    card ═══ card1 ═══ card2    card3 ═══ card4 ═══ card5
+    row 0: each joined to       row 1: the same, and each to
+    the other two               the chip above it, in row 0
+
+🎓 A grid is the other way to join accelerators, beside the blade's switch
+(`socpuppet.boards.blade`): every chip has a scale-up link to every other
+chip of its row and of its column, and none stands in the middle. A chip in
+another row and another column is two links away, through a chip that shares
+a row with one and a column with the other and forwards what is not for it,
+in hardware (docs/models/scale-up-forwarder.md). docs/grid.md has the whole
+picture.
+
+A chip of the grid is an accelerator card, `card` to `cardN` in the code:
+the blade's, with a forwarder. It is a board of a SoC for each chip and one
+for the head node (`sp.Board`), described once for any number of rows and
+columns, and placed onto any number of cores (`sp.run_on_cores`,
+docs/placement.md):
+
+- **head**: the head node, a 🎭 scripted host with the PCIe switches the
+  chips are beneath: one for every 32 chips, each on a root port of its
+  own. It is the grid's fabric manager.
+- **card** and on: the chips, row by row, with the Zephyr firmware
+  (`card_image`) or 🎭 the Python stand-in for it.
+
+The head node brings the fabric up, and has every chip read a word of every
+other's memory and write one there. It says how that went on its console,
+"head", a line each:
+
+- `reached ...`: how many of the pairs of chips read and wrote each
+  other's word right, and `wrong ...` for each that did not.
+- `sent ...`: what each chip sent each neighbour, as its forwarder counted
+  it, and how much of that it forwarded for another chip.
+- `done`, at the end.
+"""
+
+import functools
+from collections.abc import Sequence
+
+from socpuppet import tensor_operations
+from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_messages import WORD
+from socpuppet.accelerator_program import Program
+from socpuppet.boards.accelerator import bring_up_the_cards, card_registers
+from socpuppet.boards.accelerator_card import card_name
+from socpuppet.boards.drive import connect_the_link, pcie_link
+from socpuppet.boards.scale_up import add_card_soc, neighbours_link
+from socpuppet.boards.scripted_host import (
+    WINDOWS_FOR_EVERY_BUS,
+    add_console,
+    add_scripted_host,
+    say,
+)
+from socpuppet.components import PcieRootComplex, PcieSwitch, ScaleUpForwarder
+from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
+from socpuppet.ops import Steps
+from socpuppet.placed import Port
+from socpuppet.placement import Board, Soc
+from socpuppet.platform import Platform
+
+#: How many chips are beneath each PCIe switch: as many as it has ports for.
+CHIPS_A_SWITCH = PcieSwitch.MOST_DEVICES
+#: The most chips a grid has: a root complex has 256 buses, of which its own
+#: is one, each of the eight switches takes two, and each chip one.
+MOST_CHIPS = 239
+#: The first accelerator ID the head node gives: chip n's is this and n.
+FIRST_ID = 0x100
+#: How much of the head node's memory its driver for each chip has.
+MEMORY_A_CHIP = 256 * 1024
+
+
+def grid(
+    board: Board, *, rows: int, columns: int, card_image: str | None = None
+) -> None:
+    """Describe a grid of `rows` by `columns` chips and its head node.
+
+    Each chip runs `card_image`, the Zephyr firmware's ELF file, or 🎭 with
+    None the Python stand-in for it. A grid need not be square.
+    """
+    _refuse_a_grid_there_is_no_room_for(rows, columns)
+    chips = range(rows * columns)
+    board.soc("head", functools.partial(_the_head, rows=rows, columns=columns))
+    for chip in chips:
+        neighbours = neighbours_of(chip, rows=rows, columns=columns)
+        board.soc(
+            card_name(chip),
+            functools.partial(
+                add_card_soc,
+                number=chip,
+                image=card_image,
+                neighbours=len(neighbours),
+            ),
+        )
+        pcie_link(
+            board, f"pcie{chip or ''}", "head", card_name(chip), device=chip
+        )
+    for chip in chips:
+        neighbours = neighbours_of(chip, rows=rows, columns=columns)
+        for port, other in enumerate(neighbours, start=1):
+            if other < chip:
+                continue  # it was joined from the other end
+            back = neighbours_of(other, rows=rows, columns=columns)
+            neighbours_link(
+                board,
+                f"{card_name(chip)}_{card_name(other)}",
+                (card_name(chip), port),
+                (card_name(other), back.index(chip) + 1),
+            )
+
+
+def neighbours_of(chip: int, *, rows: int, columns: int) -> list[int]:
+    """The chips `chip` is joined to, in the order of its ports from 1.
+
+    The board's rule: the others of its row from left to right, then the
+    others of its column from top to bottom. 💡 The fabric manager does not
+    know it, and finds the wiring out.
+    """
+    row, column = divmod(chip, columns)
+    return [
+        *(row * columns + each for each in range(columns) if each != column),
+        *(each * columns + column for each in range(rows) if each != row),
+    ]
+
+
+def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
+    if rows < 1 or columns < 1 or rows * columns < 2:
+        raise ValueError(
+            f"A grid of {rows} by {columns} chips was asked for, and a grid "
+            "has at least two chips, in at least one row and one column. Try "
+            "rows=2, columns=2."
+        )
+    if rows * columns > MOST_CHIPS:
+        raise ValueError(
+            f"A grid of {rows} by {columns} is {rows * columns} chips, and "
+            f"the head node has room for up to {MOST_CHIPS}: each takes a "
+            "PCIe bus, each switch two, and there are 256."
+        )
+    if rows + columns - 2 > ScaleUpForwarder.MOST_NEIGHBOURS:
+        raise ValueError(
+            f"Each chip of a grid of {rows} by {columns} has "
+            f"{rows + columns - 2} neighbours, and its forwarder has ports "
+            f"for {ScaleUpForwarder.MOST_NEIGHBOURS}. Give the grid fewer "
+            "rows or columns: nearer square is fewer neighbours for as many "
+            "chips."
+        )
+
+
+def _the_head(platform: Platform, *, rows: int, columns: int) -> Soc:
+    """The head node: the scripted host, and the PCIe switches.
+
+    🎓 In a server of many accelerators the switches are chips of the main
+    board's, or of a board between. They are in the head node's SoC here,
+    so that a board placed onto many cores has one process bridge to a chip
+    and not two.
+    """
+    chips = rows * columns
+    group = platform.group("head")
+    first_chips = range(0, chips, CHIPS_A_SWITCH)
+    host = add_scripted_host(
+        platform,
+        functools.partial(_bring_up_and_try, chips=chips, columns=columns),
+        group=group,
+        root_ports=True,
+        devices=len(first_chips),
+        windows=WINDOWS_FOR_EVERY_BUS,
+        ram_size=chips * MEMORY_A_CHIP,
+    )
+    ports: dict[str, Port] = {}
+    for number, first in enumerate(first_chips):
+        beneath = min(CHIPS_A_SWITCH, chips - first)
+        switch = group.add(
+            f"pcie_switch{number or ''}", PcieSwitch(devices=beneath)
+        )
+        connect_the_link(platform, host.root_complex, switch, device=number)
+        for port in range(beneath):
+            # To the board's links the head node has a device for each chip,
+            # whichever switch it is beneath.
+            for named, own in zip(
+                PcieRootComplex.link_ports(first + port),
+                PcieSwitch.link_ports(port),
+                strict=True,
+            ):
+                ports[named] = getattr(switch, own)
+    return Soc(consoles={"head": add_console(host, group)}, ports=ports)
+
+
+def _bring_up_and_try(*, chips: int, columns: int) -> Steps[None]:
+    """The head node's script: the fabric brought up, and every pair tried."""
+    window = WINDOWS_FOR_EVERY_BUS.memory
+    cards = yield from bring_up_the_cards(
+        ecam=WINDOWS_FOR_EVERY_BUS.ecam,
+        window=window,
+        memory_size=chips * MEMORY_A_CHIP,
+    )
+    forwarders = []
+    for number in range(chips):
+        forwarders.append(
+            (yield from forwarder_of(card_registers(number, window=window)))
+        )
+    fabric = GridFabricManager(forwarders, cards, columns=columns)
+    ids = [FIRST_ID + number for number in range(chips)]
+    yield from fabric.bring_up(ids)
+    wrong = yield from _try_every_pair(cards, ids)
+    pairs = chips * (chips - 1)
+    yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
+    for one, other in wrong:
+        yield from say(f"wrong {card_name(one)} to {card_name(other)}")
+    for sent in (yield from fabric.traffic()):
+        yield from say(
+            f"sent {card_name(sent.card)} to {card_name(sent.neighbour)}: "
+            f"{sent.reads + sent.writes + sent.atomics} accesses, "
+            f"{sent.bytes} bytes, of which forwarded {sent.forwarded} "
+            f"accesses, {sent.forwarded_bytes} bytes"
+        )
+    yield from say("done")
+
+
+def _try_every_pair(
+    cards: Sequence[Card], ids: Sequence[int]
+) -> Steps[list[tuple[int, int]]]:
+    """Have every chip read a word of every other's memory, and write one.
+
+    Each chip lets the others into a word of its own, with its ID in it,
+    and a slot for each of them to write their ID to. Returns the pairs for
+    which either word came out wrong: the chip that read and wrote, and the
+    other.
+    """
+    letting_in = _letting_in(len(cards))
+    slots = letting_in.output_length
+    own = [id_.to_bytes(WORD.size, "little") for id_ in ids]
+    opened = []
+    for card, word in zip(cards, own, strict=True):
+        handle = yield from card.load(letting_in.image())
+        yield from card.run(handle, word, slots)
+        opened.append(handle)
+    read = []
+    for number, card in enumerate(cards):
+        reaching = _reaching(number, ids)
+        handle = yield from card.load(reaching.image())
+        seen = yield from card.run(handle, own[number], reaching.output_length)
+        read.append(_words(seen))
+    written = []
+    for card, handle, word in zip(cards, opened, own, strict=True):
+        written.append(_words((yield from card.run(handle, word, slots)))[1:])
+    return [
+        (one, other)
+        for one in range(len(cards))
+        for other in range(len(cards))
+        if one != other
+        and (read[one][other] != ids[other] or written[other][one] != ids[one])
+    ]
+
+
+def _words(data: bytes) -> list[int]:
+    """The 32-bit words in `data`."""
+    return [word for (word,) in WORD.iter_unpack(data)]
+
+
+def _letting_in(chips: int) -> Program:
+    """A program that opens a word of its chip's memory and a slot a chip.
+
+    It puts its input in the word. Its output is all of it, the word and
+    then the slots, as they are by then.
+    """
+    program = Program()
+    own = program.input(WORD.size)
+    opened = program.export(WORD.size * (1 + chips))
+    program.step(
+        tensor_operations.COPY, [own], program.part(opened, 0, WORD.size)
+    )
+    program.output(opened)
+    return program
+
+
+def _reaching(number: int, ids: Sequence[int]) -> Program:
+    """Chip `number`'s program that reaches every other of `ids`.
+
+    It reads each one's word, and writes its input to its own slot there.
+    Its output is the words it read, one for each chip, and nothing of its
+    own.
+    """
+    program = Program()
+    own = program.input(WORD.size)
+    read = program.scratch(WORD.size * len(ids))
+    for other, id_ in enumerate(ids):
+        if other == number:
+            continue
+        program.step(
+            tensor_operations.COPY,
+            [program.peer(id_, 0, WORD.size)],
+            program.part(read, WORD.size * other, WORD.size),
+        )
+        program.step(
+            tensor_operations.COPY,
+            [own],
+            program.peer(id_, WORD.size * (1 + number), WORD.size),
+        )
+    program.output(read)
+    return program
