@@ -19,8 +19,10 @@ from socpuppet.fabric_manager import (
     IdGiven,
     IdLost,
     LinkStayedDown,
+    PortReset,
     ResetNotHeard,
     Routed,
+    hold_port_down,
 )
 from socpuppet.regs import scale_up_switch
 
@@ -132,6 +134,22 @@ class TestMendingUntilTheFabricIsWhole:
             blade.play(blade.fabric.mend_until_whole(looks=3, timeout=A_LITTLE))
 
 
+class TestWhenTheManagerHasLetItsCardsGo:
+    def test_a_link_that_went_down_is_mended_with_no_card_asked_anything(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.fabric.let_the_cards_go()
+        for card in blade.cards:
+            card.is_anothers = True
+        blade.play(hold_port_down(blade.switch, PORT))
+
+        said = blade.play(blade.fabric.mend())
+
+        assert PortReset(PORT, trained_again=True) in said
+        assert Routed(id=B, port=PORT) in said
+        assert blade.play(blade.fabric.ready())
+
+
 class Blade:
     """🎭 Two fake cards on a fake switch, a clock, and their manager."""
 
@@ -163,7 +181,8 @@ class FakeCard:
     """🎭 A card, as far as the manager asks: its serial number and ID.
 
     `given_at` is the clock's time when it was given its ID, since it was
-    last reset.
+    last reset. Once it `is_anothers`, another program has it open, and it
+    answers the manager nothing.
     """
 
     def __init__(self, serial: int, blade: Blade) -> None:
@@ -171,10 +190,13 @@ class FakeCard:
         self.accelerator_id: int | None = None
         self.given_at: int | None = None
         self.fabric = None
+        self.is_anothers = False
         self._blade = blade
 
     def identify(self):
         yield from ()
+        if self.is_anothers:
+            raise OSError("Another program has the card open.")
         return SimpleNamespace(
             serial_number=self.serial, accelerator_id=self.accelerator_id
         )

@@ -291,6 +291,8 @@ class FabricManager:
         #: it has, so that a route made to it is not met by a link going
         #: down afterwards.
         self._unheard: dict[int, int] = {}
+        #: Whether other programs have the cards now (`let_the_cards_go`).
+        self._let_go = False
         # From now on each card asks the switch whether the fabric is
         # ready before it loads a program that uses the link.
         for card in self._cards:
@@ -346,6 +348,19 @@ class FabricManager:
             if serial not in port_of
         ]
 
+    def let_the_cards_go(self) -> None:
+        """Ask the cards nothing from now on: other programs have them.
+
+        One program at a time has a card open, so a manager that has made
+        the fabric lets the cards go for the programs that use them, and
+        keeps the switch. `mend` then goes by the switch alone: a card
+        whose link went down is taken to have kept its ID, and routed to
+        again once its link is back. ⚠️ A card that was reset has lost its
+        ID, which the manager can neither see nor give again: a program
+        that has it open must.
+        """
+        self._let_go = True
+
     def mend(self, *, timeout: int = ms(100)) -> Steps[list[FabricEvent]]:
         """Look at every link again, and mend the fabric where one changed.
 
@@ -382,8 +397,7 @@ class FabricManager:
         for number, port in sorted(self._ports.items()):
             if number in out:
                 continue
-            identity = yield from self._cards[number].identify()
-            if identity.accelerator_id != self._ids[number]:
+            if not (yield from self._has_its_id(number)):
                 events.append(IdLost(number, port))
                 out[number] = self._unheard[number] = port
         if out:
@@ -588,13 +602,20 @@ class FabricManager:
         """
         done: list[FabricEvent] = []
         id_ = self._ids[number]
-        if (yield from self._cards[number].identify()).accelerator_id != id_:
+        if not (yield from self._has_its_id(number)):
             yield from self._cards[number].assign_id(id_)
             done.append(IdGiven(number, id_))
         yield from self._route(id_, port)
         done.append(Routed(id_, port))
         self._ports[number] = self._last_port[number] = port
         return done
+
+    def _has_its_id(self, number: int) -> Steps[bool]:
+        """Whether card `number` has its ID, as far as the manager can tell."""
+        if self._let_go:
+            return True
+        identity = yield from self._cards[number].identify()
+        return identity.accelerator_id == self._ids[number]
 
     def _route(self, id_: int, port: int | None) -> Steps[None]:
         """Have the switch send what is for `id_` out of `port`.
