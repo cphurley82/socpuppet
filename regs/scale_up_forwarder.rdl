@@ -1,0 +1,120 @@
+// The forwarder of socpuppet's accelerator card, as the host reaches it
+// through the card's own PCIe function: docs/models/scale-up-forwarder.md.
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+enum scale_up_forwarder_reason_e {
+    NONE = 2'd0 { desc = "None has been refused."; };
+    OUTSIDE_WINDOW = 2'd1 { desc = "It reached outside the window of the card it was for."; };
+    NO_ROUTE = 2'd2 { desc = "No route leads to its ID, or the route leads back or round."; };
+    LINK_DOWN = 2'd3 { desc = "A link on its way is down."; };
+};
+
+addrmap scale_up_forwarder {
+    name = "Scale-up forwarder";
+    desc = "What the host reads and writes of a card's forwarder: how many ports it has, the table of which port each accelerator ID leaves by, how each port's link is and what said it was at the far end, what each port has sent and how much of it was forwarded, and the last access that was refused.";
+    // Three registers, then ten arrays of 32, one for each port it can have.
+    block_size = 0x800;
+    default regwidth = 32;
+
+    reg {
+        desc = "How many ports the forwarder has: port 0, which is this card's own scale-up port, and one for each neighbour. 2 to 32.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORTS @ 0x00;
+
+    reg {
+        desc = "Which accelerator ID `ROUTE` is about.";
+        field { sw = rw; desc = "The ID, ten bits."; } ID[9:0] = 0;
+    } ROUTE_ID @ 0x04;
+
+    reg {
+        desc = "The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it.";
+        field {
+            sw = rw;
+            desc = "Which port an access for the ID goes out of: 0 for this card's own ID, and a neighbour's port for any other.";
+        } PORT[7:0] = 0;
+        field {
+            sw = rw;
+            desc = "There is a route. An access for an ID with none is refused as having no route.";
+        } VALID[31:31] = 0;
+    } ROUTE @ 0x08;
+
+    reg {
+        desc = "How each port's link is.";
+        field {
+            sw = r;
+            desc = "The link is up: both ends have asked for it, and neither has taken it down since.";
+        } UP[0:0] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The link has come up or gone down since the host last cleared this.";
+        } CHANGED[1:1] = 0;
+    } PORT_STATUS[32] @ 0x080 += 0x4;
+
+    reg {
+        desc = "What the far end of each port said it was, as the link was trained: the serial number of the card there. Zero for a port whose link has never come up.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_FAR_END[32] @ 0x100 += 0x4;
+
+    reg {
+        desc = "What the host asks of each port.";
+        field {
+            sw = rw;
+            desc = "Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again.";
+        } DOWN[0:0] = 0;
+    } PORT_CONTROL[32] @ 0x180 += 0x4;
+
+    reg {
+        desc = "The last access that came in by each port and was refused, here or further on: port 0's is the last of this card's own. Zero if none was since the card's reset.";
+        field {
+            sw = r;
+            desc = "Which accelerator ID it was for.";
+        } ID[9:0] = 0;
+        field {
+            sw = r;
+            desc = "Which port its route here names, or zero if it has none. If the link it came in by is the one that is down, that port.";
+        } PORT[23:16] = 0;
+        field {
+            sw = r;
+            encode = scale_up_forwarder_reason_e;
+            desc = "Why.";
+        } REASON[25:24] = 0;
+        field {
+            sw = r;
+            desc = "It was refused further on: this forwarder sent it out of `PORT`, and the refusal came back. Clear if it was refused here.";
+        } BEYOND[31:31] = 0;
+    } PORT_REFUSED[32] @ 0x200 += 0x4;
+
+    reg {
+        desc = "How many reads each port has sent out, counted where they leave. Each count wraps at 32 bits.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_READS[32] @ 0x280 += 0x4;
+
+    reg {
+        desc = "How many writes each port has sent out.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_WRITES[32] @ 0x300 += 0x4;
+
+    reg {
+        desc = "How many atomics each port has sent out: adds, and compares and swaps.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_ATOMICS[32] @ 0x380 += 0x4;
+
+    reg {
+        desc = "How many bytes of data those reads, writes and atomics carried, either way: what a read brought back, what a write took, and an atomic's word.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_BYTES[32] @ 0x400 += 0x4;
+
+    reg {
+        desc = "How many of the accesses each port has sent out were forwarded: they came in from one neighbour and went out to another. The rest were this card's own. Zero for port 0, whose accesses have arrived.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_FORWARDED[32] @ 0x480 += 0x4;
+
+    reg {
+        desc = "How many of the bytes in `PORT_BYTES` were those accesses'.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } PORT_FORWARDED_BYTES[32] @ 0x500 += 0x4;
+};

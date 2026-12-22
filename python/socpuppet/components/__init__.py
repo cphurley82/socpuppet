@@ -73,7 +73,11 @@ from socpuppet.components.process_bridge import (
     BridgeExtensions,
     ProcessBridgeEnd,
 )
-from socpuppet.components.scale_up import ScaleUpPort, ScaleUpSwitch
+from socpuppet.components.scale_up import (
+    ScaleUpForwarder,
+    ScaleUpPort,
+    ScaleUpSwitch,
+)
 from socpuppet.components.storage import (
     BehavioralNvme,
     DmaEngine,
@@ -131,6 +135,7 @@ __all__ = [
     "Rom",
     "Router",
     "Rtc",
+    "ScaleUpForwarder",
     "ScaleUpPort",
     "ScaleUpSwitch",
     "Script",

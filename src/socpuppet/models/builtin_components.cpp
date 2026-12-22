@@ -46,6 +46,7 @@
 #endif
 #include "socpuppet/models/rom.h"
 #include "socpuppet/models/rtc.h"
+#include "socpuppet/models/scale_up_forwarder.h"
 #include "socpuppet/models/scale_up_port.h"
 #include "socpuppet/models/scale_up_switch.h"
 #include "socpuppet/models/scripted_bus_master.h"
@@ -284,6 +285,30 @@ Registry BuiltinComponents() {
                        /*required=*/false),
         WireSinkPort("reset", module->reset),
     };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("scale_up_forwarder", [](const char* name,
+                                        Parameters& parameters) {
+    auto module = std::make_unique<ScaleUpForwarder>(
+        name,
+        static_cast<std::uint32_t>(parameters.Required(
+            "neighbours",
+            {.least = 1, .most = ScaleUpForwarderLogic::kMostPorts - 1})),
+        Nanoseconds(parameters.Optional("training_ns", 1'000)));
+    std::vector<Port> ports{
+        // A forwarder no host reaches trains its links, and routes nothing.
+        TargetPort("host", module->host, /*required=*/false),
+        WireSinkPort("reset", module->reset),
+    };
+    // A port with nothing at its far end may be left unconnected: a chip at
+    // the edge of what is built.
+    for (std::size_t port = 0; port < module->from_port.size(); ++port) {
+      const std::string number = std::to_string(port);
+      ports.push_back(TargetPort("from_port" + number, module->from_port[port],
+                                 /*required=*/false));
+      ports.push_back(InitiatorPort("to_port" + number, module->to_port[port],
+                                    /*required=*/false));
+    }
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   registry.Add("scale_up_port", [](const char* name, Parameters& parameters) {

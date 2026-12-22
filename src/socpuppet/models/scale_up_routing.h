@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include <tlm>
 
@@ -52,30 +53,39 @@ inline ScaleUpAccess KindOf(const tlm::tlm_generic_payload& transaction) {
 }
 
 // The far end of `port` asks to bring the link up, and is answered with the
-// number of the port it is on.
+// number of the port it is on, and `serial_number`, which is this block's
+// card's.
 inline void AnswerTraining(ScaleUpRouting& routing, std::uint32_t port,
+                           std::uint32_t serial_number,
                            const ScaleUpLinkControl& control,
                            tlm::tlm_generic_payload& transaction) {
-  if (transaction.get_data_length() != 4 ||
+  if (transaction.get_data_length() != ScaleUpFarEnd::kBytes ||
       !routing.Train(port, control.serial_number)) {
     transaction.set_response_status(StatusOf(ScaleUpOutcome::kLinkDown));
     return;
   }
-  StoreLittleEndian(port, std::span{transaction.get_data_ptr(), 4});
+  const std::span said{transaction.get_data_ptr(), ScaleUpFarEnd::kBytes};
+  StoreLittleEndian(port, said.first(4));
+  StoreLittleEndian(serial_number, said.subspan(4));
   transaction.set_response_status(tlm::TLM_OK_RESPONSE);
 }
 
 // Tells the far end of each port the host has taken down, or let up again,
 // that it has. `to_port` are the sockets that lead to them. Telling one may
-// wait, so this is for a process of the block's own.
+// wait, so this is for a process of the block's own; and the host may take
+// another down meanwhile, so that process waits for the host's next write
+// only once this returns false: there was no one to tell.
 template <typename Sockets>
-void TellTheFarEnds(ScaleUpRouting& routing, Sockets& to_port) {
-  for (const std::uint32_t port : routing.TakeTakenDown()) {
+bool TellTheFarEnds(ScaleUpRouting& routing, Sockets& to_port) {
+  const std::vector<std::uint32_t> taken_down = routing.TakeTakenDown();
+  for (const std::uint32_t port : taken_down) {
     Tell(to_port[port], ScaleUpLinkMessage::kDown);
   }
-  for (const std::uint32_t port : routing.TakeLetUp()) {
+  const std::vector<std::uint32_t> let_up = routing.TakeLetUp();
+  for (const std::uint32_t port : let_up) {
     Tell(to_port[port], ScaleUpLinkMessage::kUp);
   }
+  return !taken_down.empty() || !let_up.empty();
 }
 
 }  // namespace socpuppet

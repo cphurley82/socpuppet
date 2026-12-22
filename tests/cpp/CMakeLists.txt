@@ -27,6 +27,7 @@ add_executable(unit_tests
   unit/qbox_fates_test.cpp
   unit/rtc_logic_test.cpp
   unit/scale_up_atomic_test.cpp
+  unit/scale_up_forwarder_logic_test.cpp
   unit/scale_up_port_logic_test.cpp
   unit/scale_up_switch_logic_test.cpp
   unit/script_test.cpp
@@ -77,6 +78,7 @@ add_executable(kernel_tests
   contracts/pcie_root_complex_test.cpp
   contracts/process_bridge_test.cpp
   contracts/rom_test.cpp
+  contracts/scale_up_forwarder_test.cpp
   contracts/scale_up_link_test.cpp
   contracts/spi_controller_test.cpp
   contracts/uart_test.cpp

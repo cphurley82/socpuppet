@@ -1,4 +1,4 @@
-"""The scale-up link's blocks: a card's port, and 🎭 the switch."""
+"""The scale-up link's blocks: a card's port, its forwarder, 🎭 the switch."""
 
 from __future__ import annotations
 
@@ -15,7 +15,11 @@ from socpuppet.components.base import (
     wire_in,
     wire_out,
 )
-from socpuppet.regs import scale_up_port, scale_up_switch
+from socpuppet.regs import (
+    scale_up_forwarder,
+    scale_up_port,
+    scale_up_switch,
+)
 
 if TYPE_CHECKING:
     from socpuppet.address_map import Reached
@@ -84,6 +88,78 @@ class ScaleUpPort(Component):
             ((reached["cpu"].address, self.mapped_size),),
             ('compatible = "socpuppet,scale-up-port";',),
         )
+
+
+class ScaleUpForwarder(Component):
+    """An accelerator card's forwarder: its scale-up links to its neighbours.
+
+    🎓 It stands for the small switch in a chip that is joined to others
+    with no switch between them: what arrives for another chip goes out
+    again by the port a table names, in hardware.
+
+    It has `neighbours` links beside the card's own port, which is its
+    port 0; the neighbours are on ports 1 and up. Each port `n` is two
+    sockets, `from_port<n>` and `to_port<n>`, as the switch's are. `host`
+    is its registers, which the host reaches through the card's PCIe
+    function: the table, each port's link, and what each has sent. The
+    card's firmware does not know of it: when the firmware has the card's
+    port train, the forwarder trains every neighbour's link. As `reset`
+    rises, it is as at power-on, and the links that were up go down.
+    """
+
+    implementation = "scale_up_forwarder"
+    #: The most neighbours its registers have room for, beside port 0.
+    MOST_NEIGHBOURS: ClassVar[int] = (
+        scale_up_forwarder.PORT_STATUS_SIZE // 4 - 1
+    )
+    #: What the forwarder's register map says its registers take.
+    mapped_size = scale_up_forwarder.SIZE
+
+    #: How many neighbours it has a link to, from 1 to `MOST_NEIGHBOURS`.
+    neighbours: int
+    #: How long training a link takes, from the firmware's asking.
+    training_ns: int = 1_000
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.neighbours <= self.MOST_NEIGHBOURS:
+            raise ValueError(
+                f"A scale-up forwarder with {self.neighbours} neighbours was "
+                "asked for, and its registers have room for 1 to "
+                f"{self.MOST_NEIGHBOURS}."
+            )
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """`host` and `reset`, then each port's two sockets."""
+        return (
+            # A forwarder no host reaches trains its links, and routes
+            # nothing.
+            target("host", required=False),
+            wire_in("reset"),
+            *(
+                spec
+                for port in range(self.neighbours + 1)
+                for spec in (
+                    target(f"from_port{port}", required=False),
+                    initiator(f"to_port{port}", required=False),
+                )
+            ),
+        )
+
+    @staticmethod
+    def link_ports(port: int) -> tuple[str, str]:
+        """The ports of port `port`'s link: out of this card, then into it.
+
+        They are `to_port<n>` and `from_port<n>`: `to_port` of one card's
+        forwarder goes to `from_port` of its neighbour's. 💡 With
+        `board.link` and `extensions="scale_up"`, a process bridge may
+        stand in the link's place.
+        """
+        return f"to_port{port}", f"from_port{port}"
+
+    @override
+    def size_at(self, port: str) -> int | None:
+        return self.mapped_size if port == "host" else None
 
 
 class ScaleUpSwitch(Component):

@@ -29,7 +29,8 @@ namespace socpuppet {
 //   cpu        its registers, as the card's CPU reaches them
 //   engine     accesses for peers, from the card's tensor engine, each with
 //              a ScaleUpRoute that says which accelerator ID it is for
-//   link       towards the switch
+//   link       towards the switch, or on a card with neighbours its
+//              forwarder, which answers as a switch does
 //   from_link  from the switch: peers' accesses, and the link going down
 //              or the switch's port being let up again
 //   local      into the card's memory, where a peer's access lands
@@ -99,7 +100,10 @@ class ScaleUpPort : public sc_core::sc_module {
       wait(training_);
       // A reset in the meantime ended it: the far end hears nothing.
       if (!logic_.Training()) continue;
-      logic_.TrainingEnded(AskToTrain(link, logic_.SerialNumber()));
+      const std::optional<ScaleUpFarEnd> far_end =
+          AskToTrain(link, logic_.SerialNumber());
+      logic_.TrainingEnded(far_end ? std::optional{far_end->port}
+                                   : std::nullopt);
       line_may_have_changed_.notify(sc_core::SC_ZERO_TIME);
     }
   }

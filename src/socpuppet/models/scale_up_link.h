@@ -2,6 +2,7 @@
 #define SOCPUPPET_MODELS_SCALE_UP_LINK_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -22,7 +23,8 @@ namespace socpuppet {
 
 // Who an access across the link is from and who it is for, by accelerator
 // ID. The card's tensor engine says who it is for; the card's port says
-// who it is from.
+// who it is from; and each forwarder that sends it on for another card adds
+// one to `forwards`, so that tables that go round cannot keep it for ever.
 struct ScaleUpRoute : tlm::tlm_extension<ScaleUpRoute> {
   ScaleUpRoute(std::uint16_t from, std::uint16_t to)
       : source(from), destination(to) {}
@@ -34,6 +36,7 @@ struct ScaleUpRoute : tlm::tlm_extension<ScaleUpRoute> {
   }
   std::uint16_t source;
   std::uint16_t destination;
+  std::uint8_t forwards = 0;
 };
 
 // An atomic: a read of one 32-bit word, which the far end answers with the
@@ -54,15 +57,17 @@ struct ScaleUpAtomic : tlm::tlm_extension<ScaleUpAtomic> {
   std::uint32_t compare;
 };
 
-// What a port and a switch's port say to each other about the link itself.
+// What the two ends of a link say to each other about the link itself: a
+// card's port and a switch's, or a forwarder's and another's.
 enum class ScaleUpLinkMessage : std::uint8_t {
-  // A card's port asks to bring the link up. It is a read of four bytes,
-  // which the switch answers with the number of its port.
+  // One end asks to bring the link up. It is a read of a ScaleUpFarEnd,
+  // which the other answers with who it is.
   kTrain = 1,
-  // The switch has taken the link down, or a card's port has, as its
+  // The sender has taken the link down: its host holds the port, or its
   // card was reset.
   kDown = 2,
-  // The switch has let its port up again: the far end may train the link.
+  // The sender's host has let its port up again: the far end may train the
+  // link.
   kUp = 3,
 };
 
@@ -105,25 +110,35 @@ void Tell(Socket& socket, ScaleUpLinkMessage message) {
               nothing);
 }
 
-// Asks the switch at the far end of `socket` to train the link, saying the
-// card's `serial_number`: a read, which the switch answers with the number
-// of its port. Nothing if it refused.
+// Who answered a training: the number of its port, and the serial number of
+// its card, which is zero for a switch. It crosses as its two words.
+struct ScaleUpFarEnd {
+  static constexpr std::size_t kBytes = 8;
+  std::uint32_t port;
+  std::uint32_t serial_number;
+};
+
+// Asks the far end of `socket` to train the link, saying the card's
+// `serial_number`. Gives who answered, or nothing if it refused.
 template <typename Socket>
-std::optional<std::uint32_t> AskToTrain(Socket& socket,
+std::optional<ScaleUpFarEnd> AskToTrain(Socket& socket,
                                         std::uint32_t serial_number) {
-  std::array<std::uint8_t, 4> port{};
+  std::array<std::uint8_t, ScaleUpFarEnd::kBytes> said{};
   if (!SendControl(
           socket, ScaleUpLinkControl(ScaleUpLinkMessage::kTrain, serial_number),
-          tlm::TLM_READ_COMMAND, port)) {
+          tlm::TLM_READ_COMMAND, said)) {
     return std::nullopt;
   }
-  return LoadLittleEndian<std::uint32_t>(port);
+  const std::span<const std::uint8_t> bytes{said};
+  return ScaleUpFarEnd{
+      .port = LoadLittleEndian<std::uint32_t>(bytes.first(4)),
+      .serial_number = LoadLittleEndian<std::uint32_t>(bytes.subspan(4))};
 }
 
 // How an access across the link went (ScaleUpOutcome) is its TLM response
 // status. A refusal crosses as a status of its own, since that is all a
 // process bridge carries back: a peer's window refuses as an address
-// error, a switch with no route as a command error, and a link that is
+// error, a block with no route as a command error, and a link that is
 // down as a generic error, which is also what a bridge whose far end has
 // gone answers.
 
@@ -158,14 +173,18 @@ inline ScaleUpOutcome OutcomeOf(tlm::tlm_response_status status) {
 inline ProcessBridgeExtensions ScaleUpLinkExtensions() {
   ProcessBridgeExtensions extensions;
   extensions.Carry<ScaleUpRoute>(
-      4,
+      5,
       [](const ScaleUpRoute& route, std::span<std::uint8_t> bytes) {
         StoreLittleEndian(route.source, bytes.first(2));
-        StoreLittleEndian(route.destination, bytes.subspan(2));
+        StoreLittleEndian(route.destination, bytes.subspan(2, 2));
+        bytes[4] = route.forwards;
       },
       [](std::span<const std::uint8_t> bytes) {
-        return ScaleUpRoute(LoadLittleEndian<std::uint16_t>(bytes.first(2)),
-                            LoadLittleEndian<std::uint16_t>(bytes.subspan(2)));
+        ScaleUpRoute route(
+            LoadLittleEndian<std::uint16_t>(bytes.first(2)),
+            LoadLittleEndian<std::uint16_t>(bytes.subspan(2, 2)));
+        route.forwards = bytes[4];
+        return route;
       });
   extensions.Carry<ScaleUpAtomic>(
       9,

@@ -42,7 +42,8 @@ enum class ScaleUpOutcome {
   kDone,
   // The peer's port: the access reached outside the window it opened.
   kOutsideWindow,
-  // The switch has no route to the peer, or this card has no ID yet.
+  // The switch, or a forwarder on the way, has no route to the peer, or one
+  // that leads back or round; or this card has no ID yet.
   kNoRoute,
   // A link on the way is down.
   kLinkDown,

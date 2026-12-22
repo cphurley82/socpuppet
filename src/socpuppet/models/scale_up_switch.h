@@ -61,8 +61,7 @@ class ScaleUpSwitch : public sc_core::sc_module {
   // the host's write should not wait on.
   void TellThem() {
     for (;;) {
-      wait(ports_taken_down_);
-      TellTheFarEnds(logic_, to_port);
+      while (!TellTheFarEnds(logic_, to_port)) wait(ports_taken_down_);
     }
   }
 
@@ -78,7 +77,8 @@ class ScaleUpSwitch : public sc_core::sc_module {
         transaction.set_response_status(tlm::TLM_OK_RESPONSE);
         return;
       }
-      AnswerTraining(logic_, port, *control, transaction);
+      // A switch is no card, and has no serial number.
+      AnswerTraining(logic_, port, /*serial_number=*/0, *control, transaction);
       return;
     }
     const auto* route = transaction.get_extension<ScaleUpRoute>();

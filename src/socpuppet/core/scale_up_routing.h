@@ -22,8 +22,9 @@ inline constexpr std::size_t kScaleUpAccessKinds = 3;
 // no simulator attached: how each port's link is, what said it was at the far
 // end of each, which port each accelerator ID leaves by, and what each port
 // has carried; and the registers the host reads and writes it all through.
-// 🎭 The switch is one such block (core/scale_up_switch_logic.h), and has its
-// registers where its own map says.
+// Two blocks do: 🎭 the switch (core/scale_up_switch_logic.h) and a card's
+// forwarder (core/scale_up_forwarder_logic.h). Each has its registers where
+// its own map says.
 class ScaleUpRouting {
  public:
   // The far end of `port`, which said it is `serial_number`, asks to bring

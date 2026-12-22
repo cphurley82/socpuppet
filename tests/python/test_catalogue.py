@@ -98,6 +98,7 @@ EXAMPLES = [
     sp.Rtc(),
     router_with_one_output(),
     router_with_two_inputs(),
+    sp.ScaleUpForwarder(neighbours=2),
     sp.ScaleUpPort(),
     sp.ScaleUpSwitch(port_count=3),
     sp.ScriptedBusMaster(),
@@ -249,6 +250,15 @@ class TestAScaleUpSwitchOfMorePortsThanItsRegistersHoldOrNone:
     def test_is_refused_and_the_error_says_how_many_it_can_have(self, ports):
         with pytest.raises(ValueError, match=r"room for 1 to 8"):
             sp.ScaleUpSwitch(port_count=ports)
+
+
+class TestAScaleUpForwarderOfMoreNeighboursThanItsRegistersHoldOrNone:
+    @pytest.mark.parametrize("neighbours", [0, 32])
+    def test_is_refused_and_the_error_says_how_many_it_can_have(
+        self, neighbours
+    ):
+        with pytest.raises(ValueError, match=r"room for 1 to 31"):
+            sp.ScaleUpForwarder(neighbours=neighbours)
 
 
 class TestASpiFlashOfASizeTheChipCannotBe:
