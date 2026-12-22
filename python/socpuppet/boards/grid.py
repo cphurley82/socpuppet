@@ -28,19 +28,19 @@ docs/placement.md):
 - **card** and on: the chips, row by row, with the Zephyr firmware
   (`card_image`) or 🎭 the Python stand-in for it.
 
-The head node brings the fabric up, and has every chip read a word of every
-other's memory and write one there. It says how that went on its console,
-"head", a line each:
+What the head node does with the chips is a script (`HeadNodeScript`): it
+brings the fabric up, and gives them work. Unless the board is given
+another it is `try_every_pair`, in which every chip reads a word of every
+other's memory and writes one there. After any script the head node says
+on its console, "head", a line each:
 
-- `reached ...`: how many of the pairs of chips read and wrote each
-  other's word right, and `wrong ...` for each that did not.
 - `sent ...`: what each chip sent each neighbour, as its forwarder counted
   it, and how much of that it forwarded for another chip.
 - `done`, at the end.
 """
 
 import functools
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import Card
@@ -73,18 +73,53 @@ FIRST_ID = 0x100
 #: How much of the head node's memory its driver for each chip has.
 MEMORY_A_CHIP = 256 * 1024
 
+#: What the head node does, once it has opened the chips: steps, given the
+#: chips row by row, the grid's fabric manager, which has not brought the
+#: fabric up yet, and the accelerator IDs for it to give the chips.
+type HeadNodeScript = Callable[
+    [Sequence[Card], GridFabricManager, Sequence[int]], Steps[None]
+]
+
+
+def try_every_pair(
+    cards: Sequence[Card], fabric: GridFabricManager, ids: Sequence[int]
+) -> Steps[None]:
+    """A `HeadNodeScript`: every chip reaches every other, once it can.
+
+    It says how many of the pairs of chips read and wrote each other's word
+    right, `reached ...`, and `wrong ...` for each that did not.
+    """
+    yield from fabric.bring_up(ids)
+    wrong = yield from _pairs_that_do_not_reach(cards, ids)
+    pairs = len(cards) * (len(cards) - 1)
+    yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
+    for one, other in wrong:
+        yield from say(f"wrong {card_name(one)} to {card_name(other)}")
+
 
 def grid(
-    board: Board, *, rows: int, columns: int, card_image: str | None = None
+    board: Board,
+    *,
+    rows: int,
+    columns: int,
+    card_image: str | None = None,
+    script: HeadNodeScript = try_every_pair,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips and its head node.
 
     Each chip runs `card_image`, the Zephyr firmware's ELF file, or 🎭 with
     None the Python stand-in for it. A grid need not be square.
+
+    The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
+    JSON can carry, which a script is not: a board of its own, which calls
+    this one with it, is how to run another.
     """
     _refuse_a_grid_there_is_no_room_for(rows, columns)
     chips = range(rows * columns)
-    board.soc("head", functools.partial(_the_head, rows=rows, columns=columns))
+    board.soc(
+        "head",
+        functools.partial(_the_head, rows=rows, columns=columns, script=script),
+    )
     for chip in chips:
         neighbours = neighbours_of(chip, rows=rows, columns=columns)
         board.soc(
@@ -150,7 +185,9 @@ def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
         )
 
 
-def _the_head(platform: Platform, *, rows: int, columns: int) -> Soc:
+def _the_head(
+    platform: Platform, *, rows: int, columns: int, script: HeadNodeScript
+) -> Soc:
     """The head node: the scripted host, and the PCIe switches.
 
     🎓 In a server of many accelerators the switches are chips of the main
@@ -163,7 +200,7 @@ def _the_head(platform: Platform, *, rows: int, columns: int) -> Soc:
     first_chips = range(0, chips, CHIPS_A_SWITCH)
     host = add_scripted_host(
         platform,
-        functools.partial(_bring_up_and_try, chips=chips, columns=columns),
+        functools.partial(_open_and_run, script, chips=chips, columns=columns),
         group=group,
         root_ports=True,
         devices=len(first_chips),
@@ -189,8 +226,10 @@ def _the_head(platform: Platform, *, rows: int, columns: int) -> Soc:
     return Soc(consoles={"head": add_console(host, group)}, ports=ports)
 
 
-def _bring_up_and_try(*, chips: int, columns: int) -> Steps[None]:
-    """The head node's script: the fabric brought up, and every pair tried."""
+def _open_and_run(
+    script: HeadNodeScript, *, chips: int, columns: int
+) -> Steps[None]:
+    """The chips opened, `script` run on them, and what crossed said."""
     window = WINDOWS_FOR_EVERY_BUS.memory
     cards = yield from bring_up_the_cards(
         ecam=WINDOWS_FOR_EVERY_BUS.ecam,
@@ -203,13 +242,7 @@ def _bring_up_and_try(*, chips: int, columns: int) -> Steps[None]:
             (yield from forwarder_of(card_registers(number, window=window)))
         )
     fabric = GridFabricManager(forwarders, cards, columns=columns)
-    ids = [FIRST_ID + number for number in range(chips)]
-    yield from fabric.bring_up(ids)
-    wrong = yield from _try_every_pair(cards, ids)
-    pairs = chips * (chips - 1)
-    yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
-    for one, other in wrong:
-        yield from say(f"wrong {card_name(one)} to {card_name(other)}")
+    yield from script(cards, fabric, [FIRST_ID + n for n in range(chips)])
     for sent in (yield from fabric.traffic()):
         yield from say(
             f"sent {card_name(sent.card)} to {card_name(sent.neighbour)}: "
@@ -220,7 +253,7 @@ def _bring_up_and_try(*, chips: int, columns: int) -> Steps[None]:
     yield from say("done")
 
 
-def _try_every_pair(
+def _pairs_that_do_not_reach(
     cards: Sequence[Card], ids: Sequence[int]
 ) -> Steps[list[tuple[int, int]]]:
     """Have every chip read a word of every other's memory, and write one.

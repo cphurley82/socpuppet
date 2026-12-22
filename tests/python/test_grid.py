@@ -30,15 +30,21 @@ Each run's wall time goes into the test report (`report`): no test asserts
 on one. All are free-running.
 """
 
-import re
 import time
-from typing import NamedTuple
 
 import pytest
 
 import socpuppet as sp
+from grid_talk import (
+    Sent,
+    the_head_node_is_done,
+    the_head_node_said,
+    what_was_sent,
+)
+from socpuppet import tensor_operations
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.grid import MOST_CHIPS, grid, neighbours_of
+from socpuppet.boards.scripted_host import say
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -50,20 +56,6 @@ BYTES_AN_ACCESS = 4
 #: these seconds here, since the head node's clock runs on while it waits
 #: for another process, and a slower machine lets it run on further.
 STUCK = sp.ms(60_000)
-SENT = re.compile(
-    r"sent (?P<chip>\w+) to (?P<neighbour>\w+): (?P<accesses>\d+) accesses, "
-    r"(?P<bytes>\d+) bytes, of which forwarded (?P<forwarded>\d+) accesses, "
-    r"(?P<forwarded_bytes>\d+) bytes"
-)
-
-
-class Sent(NamedTuple):
-    """What one chip sent one neighbour, as the head node says it."""
-
-    accesses: int
-    bytes: int
-    forwarded: int
-    forwarded_bytes: int
 
 
 @pytest.fixture
@@ -71,12 +63,12 @@ def the_grid(record_property):
     """Runs a grid on `cores` cores and reports what came of it, and its
     wall time. Returns what its head node said, line by line."""
 
-    def run(rows, columns, cores=1, card_image=None):
+    def run(rows, columns, cores=1, card_image=None, board=grid):
         started = time.perf_counter()
         board_run = sp.run_on_cores(
-            grid,
+            board,
             cores=cores,
-            until=lambda transcript: "done" in the_head_node_said(transcript),
+            until=the_head_node_is_done,
             timeout=STUCK,
             rows=rows,
             columns=columns,
@@ -151,6 +143,20 @@ class TestAGridWhoseChipsRunZephyr:
         assert what_was_sent(said) == by_the_rule(rows, columns)
 
 
+@pytest.mark.platform
+class TestAGridWhoseHeadNodeIsGivenAScript:
+    def test_the_script_has_the_chips_before_their_fabric_is_up(self, the_grid):
+        said = the_grid(2, 2, board=grid_loading_too_soon)
+
+        # A program that uses the links is refused until the script has
+        # had the manager bring them up; and no pair of chips was tried.
+        assert [line for line in said if not line.startswith("sent")] == [
+            "refused",
+            "loaded",
+            "done",
+        ]
+
+
 class TestWhichNeighbourIsOnEachOfAChipsPorts:
     def test_first_its_row_s_from_the_left_then_its_column_s_from_the_top(
         self,
@@ -174,6 +180,30 @@ class TestAGridOfASizeThereIsNoRoomFor:
     def test_is_refused_saying_how_much_there_is(self, rows, columns, says):
         with pytest.raises(ValueError, match=says):
             grid(sp.Board(), rows=rows, columns=columns)
+
+
+def grid_loading_too_soon(board, **arguments):
+    """A grid whose head node runs `loading_too_soon_and_then_in_time`."""
+    grid(board, script=loading_too_soon_and_then_in_time, **arguments)
+
+
+def loading_too_soon_and_then_in_time(cards, fabric, ids):
+    """A head node's script: the first chip is given a program that reaches
+    the second, before the fabric is up and after."""
+    program = sp.Program()
+    program.step(
+        tensor_operations.COPY,
+        [program.input(BYTES_AN_ACCESS)],
+        program.peer(ids[1], 0, BYTES_AN_ACCESS),
+    )
+    program.output(program.scratch(BYTES_AN_ACCESS))
+    try:
+        yield from cards[0].load(program.image())
+    except sp.FabricNotReady:
+        yield from say("refused")
+    yield from fabric.bring_up(ids)
+    yield from cards[0].load(program.image())
+    yield from say("loaded")
 
 
 def what_was_reached(said):
@@ -217,22 +247,6 @@ def by_the_rule(rows, columns):
             or one % columns == other % columns
         )
     }
-
-
-def what_was_sent(said):
-    """What each chip sent each neighbour, by the two's names."""
-    found = [SENT.fullmatch(line) for line in said if line.startswith("sent")]
-    return {
-        (each["chip"], each["neighbour"]): Sent(
-            *(int(each[field]) for field in Sent._fields)
-        )
-        for each in found
-    }
-
-
-def the_head_node_said(transcript):
-    """What the head node's console has said, line by line."""
-    return [line.text for line in transcript.lines if line.who == "head"]
 
 
 def the_report(said, rows, columns, cores, card_image, wall):
