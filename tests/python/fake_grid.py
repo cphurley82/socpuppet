@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import socpuppet as sp
 from scripts import play
+from socpuppet.grid_fabric_manager import cards_ready
 from socpuppet.regs import scale_up_forwarder
 
 
@@ -106,6 +107,12 @@ class Grid:
     def unreached(self) -> set[tuple[int, int]]:
         """The pairs of cards of which the first cannot reach the second."""
         return {pair for pair, way in self.ways().items() if way is None}
+
+    def marked(self) -> set[int]:
+        """The cards whose forwarders say the fabric is ready, as a program
+        that did not make it asks them."""
+        ready = self.play(cards_ready(self.forwarders))
+        return {card for card, is_ready in enumerate(ready) if is_ready}
 
     # ---- What goes wrong, and right again.
 
@@ -222,7 +229,8 @@ class FakeCard:
 class FakeForwarder:
     """🎭 A forwarder's registers: its links, and its table, by ID.
 
-    `written` counts the entries of its table the manager has written.
+    `written` counts the entries of its table the manager has written, and
+    `ready` is its mark that the fabric is.
     """
 
     def __init__(self, grid: Grid, card: int, far_ends: list[int]) -> None:
@@ -240,12 +248,15 @@ class FakeForwarder:
         self.changed = [False] * len(self.far_ends)
         self.held: set[int] = set()
         self.table: dict[int, int] = {}
+        self.ready = 0
         self._route_id = 0
 
     def read(self, register: int):
         yield from ()
         if register == scale_up_forwarder.PORTS:
             return len(self.far_ends)
+        if register == scale_up_forwarder.READY:
+            return self.ready
         if register == scale_up_forwarder.ROUTE:
             port = self.table.get(self._route_id)
             return 0 if port is None else port | scale_up_forwarder.ROUTE_VALID
@@ -278,6 +289,8 @@ class FakeForwarder:
                     value & scale_up_forwarder.ROUTE_PORT_MASK
                 )
             self._grid.when_written()
+        elif register == scale_up_forwarder.READY:
+            self.ready = value
         elif first == scale_up_forwarder.PORT_STATUS:
             if value & scale_up_forwarder.PORT_STATUS_CHANGED:
                 self.changed[port] = False

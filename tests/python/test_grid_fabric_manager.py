@@ -66,6 +66,38 @@ class TestWhenAGridsFabricIsReady:
         assert not before
         assert grid.play(grid.fabric.ready())
 
+    def test_every_cards_forwarder_says_so_and_none_did_before(self):
+        grid = Grid(2, 3)
+
+        before = grid.marked()
+        grid.play(grid.fabric.bring_up(grid.ids))
+
+        assert before == set()
+        assert grid.marked() == set(range(6))
+
+    def test_no_forwarder_says_so_before_the_last_card_has_its_table(self):
+        grid = Grid(2, 3)
+        marked_meanwhile = set()
+        grid.when_written = lambda: marked_meanwhile.update(grid.marked())
+
+        grid.play(grid.fabric.bring_up(grid.ids))
+
+        assert marked_meanwhile == set()
+
+    def test_no_forwarder_says_so_while_another_manager_brings_it_up_again(
+        self,
+    ):
+        grid = Grid(2, 3)
+        grid.play(grid.fabric.bring_up(grid.ids))
+        another = sp.GridFabricManager(grid.forwarders, grid.cards, columns=3)
+        marked_meanwhile = set()
+        grid.when_written = lambda: marked_meanwhile.update(grid.marked())
+
+        grid.play(another.bring_up([id_ + 0x100 for id_ in grid.ids]))
+
+        assert marked_meanwhile == set()
+        assert grid.marked() == set(range(6))
+
 
 class TestAGridThatCannotBeBroughtUp:
     def test_a_link_that_stays_down_is_named_by_the_cards_at_its_ends(self):

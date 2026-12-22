@@ -674,6 +674,92 @@ class TestBringingUpAGridWithoutACardWhoseLinksAreNotIn:
         assert grid.play(grid.fabric.bring_up(grid.ids, degraded=True)) == []
 
 
+class TestWhatTheForwardersSayToAProgramThatDidNotMakeTheFabric:
+    """Which cards are marked as in a fabric that is ready."""
+
+    def test_no_card_is_marked_while_one_is_away(self, three_by_three):
+        grid = three_by_three
+        grid.reset(4)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert grid.marked() == set()
+
+    def test_every_card_is_once_the_one_that_was_reset_is_back(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.reset(4)
+        grid.at(A_LITTLE, lambda: grid.start(4))
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.marked() == set(range(9))
+
+    def test_no_card_is_marked_while_a_detour_is_written(self, three_by_three):
+        grid = three_by_three
+        grid.unplug(3, 4)
+        marked_meanwhile = set()
+        grid.when_written = lambda: marked_meanwhile.update(grid.marked())
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert marked_meanwhile == set()
+        assert grid.marked() == set(range(9))
+
+    def test_a_late_card_is_not_and_the_others_are(self, without_card_4):
+        assert without_card_4.marked() == set(range(9)) - {4}
+
+    def test_a_late_card_is_once_it_is_in_and_has_its_table(
+        self, without_card_4
+    ):
+        grid = without_card_4
+        marked_meanwhile = set()
+        grid.when_written = lambda: marked_meanwhile.update(grid.marked())
+        for link in grid.links_of(4):
+            grid.plug_in(*link)
+
+        grid.play(grid.fabric.mend())
+
+        # The fabric is ready all the while, for the cards that are in it.
+        assert marked_meanwhile == set(range(9)) - {4}
+        assert grid.marked() == set(range(9))
+
+    def test_a_card_the_manager_holds_out_is_not_until_it_is_let_in(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        for link in LINKS_OF_4:
+            grid.play(grid.fabric.hold_down(*link))
+        grid.play(grid.fabric.mend())
+        held_out = grid.marked()
+
+        for link in LINKS_OF_4:
+            grid.play(grid.fabric.let_up(*link))
+        grid.play(grid.fabric.mend())
+
+        assert held_out == set(range(9)) - {4}
+        assert grid.marked() == set(range(9))
+
+    def test_a_card_reset_again_as_it_is_brought_in_is_not(
+        self, three_by_three
+    ):
+        grid = three_by_three
+
+        def reset_again(card):
+            grid.when_given = lambda card: None
+            grid.reset(card)
+            grid.start(card)
+
+        grid.when_given = reset_again
+        grid.reset(4)
+        grid.start(4)
+
+        grid.play(grid.fabric.mend())
+
+        assert 4 not in grid.marked()
+
+
 class TestWhenACardThatWasLeftOutIsPluggedIn:
     def test_a_watch_sees_it_and_a_mend_gives_it_its_id_and_its_ways(
         self, without_card_4

@@ -98,6 +98,7 @@ How to read it: from the top, `card` writes to the memory of `card5`, on the gri
 1. **Who is who.** It asks each chip for its serial number, over PCIe.
 2. **Which link goes where.** It waits for every link to come up, and reads from each forwarder the serial number of the chip at the far end of each port. ⚠️ It does not know the port rule: it finds the wiring out, and refuses links that are not a grid's, naming the two chips.
 3. **IDs and tables.** It gives each chip its ID and writes each forwarder's table, through that chip's own PCIe function, as there is no switch to hold the routes for everybody.
+4. **Ready.** Once every chip has its table, it marks every chip's forwarder, in its [`READY` register](models/scale-up-forwarder.md#the-registers). The manager itself remembers that it is done, and until then a chip refuses a program that uses its links (`sp.FabricNotReady`). The marks are for everybody else: any program on the head node can ask `cards_ready(forwarders)`.
 
 ```python
 fabric = sp.GridFabricManager(forwarders, cards, columns=3)   # the cards row by row
@@ -236,12 +237,12 @@ How to read it: the grid is 3 by 3, and the dotted line is the link between `car
 `fabric.mend()`, in order:
 
 1. **Look.** It reads each forwarder: is its table still there, and which of its links are up, or have changed? A link counts as up when both its ends say so. ⚠️ A chip whose table is empty was reset, and has lost its ID too. The forwarder says so at once, where the chip's firmware might not answer until it has started.
-2. **Say the fabric is not ready**, if a link went down or a chip was reset. A new program that uses the links is refused meanwhile; one the chips have already goes on.
+2. **Say the fabric is not ready**, if a link went down or a chip was reset, and take every chip's `READY` mark back. A new program that uses the links is refused meanwhile; one the chips have already goes on.
 3. **Write the detours**: only the entries that change, those nearest to where they lead first, so that no way that still works is broken while the tables are written.
 4. **Reset each link that is down**, at both ends, which trains it again. A reset chip's links train by themselves, once its firmware has started. One the manager holds down itself, with `fabric.hold_down(card, neighbour)`, is left so until `fabric.let_up(card, neighbour)`.
 5. **Wait** for those links, for no longer than `timeout` (100 ms of simulated time unless told).
 6. **Look again**, give a chip that is back its ID and its table, and have everything go the plain way again where it can.
-7. **Say the fabric is ready**, by a detour or not, once every chip can be reached.
+7. **Say the fabric is ready**, by a detour or not, once every chip can be reached, and mark every chip again. A chip that is late or held out has no mark until it is brought in, and the others keep theirs.
 
 | What happens | While it lasts | Afterwards |
 |---|---|---|
@@ -416,7 +417,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 - 🚧 **A job that comes through a chip's reset, or starts with a chip late.** A model split across the chips has come through a link that went down. After the other two, the chips reach each other's memory again, and no model has been run ([the roadmap](roadmap.md#the-grid-phase-11)).
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
-- 🚧 **Linux as the head node**, and vLLM. "The fabric is ready" is kept in the manager's own memory, where the blade's switch has a register for it, so a second program cannot ask.
+- 🚧 **Linux as the head node**, and vLLM.
 - **Both ways at once.** Two chips that share neither a row nor a column have two shortest ways between them. The second is only a detour here; a real grid may use both, to spread its traffic.
 - **Time.** An access crosses at once however many links it takes, so a grid here says whether the software is right, not how fast a real one would be.
 - **A third dimension.** Grids joined to each other would be *scale-out*, a network between servers, which is another fabric with other software.

@@ -242,6 +242,20 @@ def forwarder_of(registers: int) -> Steps[MappedFabricRegisters]:
     return MappedFabricRegisters(registers=registers + offset)
 
 
+def cards_ready(forwarders: Sequence[FabricRegisters]) -> Steps[list[bool]]:
+    """Whether each card's forwarder is marked as in a fabric that is ready.
+
+    💡 It asks the forwarders alone, so a program that neither brought the
+    fabric up nor has a card open can ask. Every card it means to use has to
+    say so: a card that is late, or was reset, does not.
+    """
+    marks = []
+    for forwarder in forwarders:
+        mark = yield from forwarder.read(scale_up_forwarder.READY)
+        marks.append(bool(mark & scale_up_forwarder.READY_READY))
+    return marks
+
+
 class GridFabricManager:
     """🧵 Makes the scale-up fabric of a grid of `cards`, and mends it.
 
@@ -308,6 +322,8 @@ class GridFabricManager:
         self._reached: frozenset[int] = frozenset()
         self._missing: frozenset[int] = frozenset()
         self._ready = False
+        #: The cards whose forwarders are marked as in a ready fabric.
+        self._marked: frozenset[int] = frozenset()
         for card in self._cards:
             card.fabric = self
 
@@ -326,7 +342,9 @@ class GridFabricManager:
         """Make the fabric: the cards' IDs are `ids`, in the cards' order.
 
         Waits for every link, finds out which port each neighbour is on,
-        gives each card its accelerator ID and writes each its table.
+        gives each card its accelerator ID and writes each its table. Then
+        it marks each card's forwarder: the fabric is ready (`cards_ready`).
+        A fabric that was ready before is not, while it is made again.
 
         ⚠️ Raises ValueError unless `ids` has one ID for each card and no
         ID twice, and if a link joins two cards that share neither a row
@@ -338,6 +356,9 @@ class GridFabricManager:
         that no way leads to.
         """
         refuse_unless_one_id_each(ids, self._cards)
+        # Whoever marked a card, this manager or another program's before it.
+        self._marked = frozenset(range(self._shape.cards))
+        yield from self._mark_ready(False)
         self._ids = tuple(ids)
         self._in.clear()
         self._expected.clear()
@@ -353,7 +374,7 @@ class GridFabricManager:
         # The links coming up is what made the fabric: from here on, a
         # change is news.
         yield from self._take_stock()
-        self._mark_ready(True)
+        yield from self._mark_ready(True)
         return [
             card for card in range(self._shape.cards) if card not in self._in
         ]
@@ -413,7 +434,7 @@ class GridFabricManager:
         )
         events.extend(CardCutOff(card) for card in sorted(self._missing))
         if self._ready == bool(self._missing):
-            events.append(self._mark_ready(not self._missing))
+            events.append((yield from self._mark_ready(not self._missing)))
         return events
 
     def mend_until_whole(
@@ -469,11 +490,11 @@ class GridFabricManager:
         """Whether every card can reach every other, as far as it is known.
 
         As `bring_up` or the last `mend` left it, but for a card that has
-        been reset since, which is seen at once: its table is empty. 💡 A
-        blade's switch has a register that says the fabric is ready, which
-        any program on the host can read. A grid has no one place for such
-        a mark, so the manager remembers it, for the cards of its own
-        program.
+        been reset since, which is seen at once: its table is empty.
+
+        💡 A program that did not make the fabric asks `cards_ready`. A
+        blade's switch has one mark for everybody, and a grid has no one
+        place for it, so the manager marks each card's forwarder.
         """
         if not self._ready:
             return False
@@ -482,10 +503,30 @@ class GridFabricManager:
                 return False
         return True
 
-    def _mark_ready(self, ready: bool) -> FabricMarked:
-        """Say the fabric is ready, or that it is not."""
+    def _mark_ready(self, ready: bool) -> Steps[FabricMarked]:
+        """Say the fabric is ready, or that it is not, on every card of it."""
         self._ready = ready
+        yield from self._write_the_marks()
         return FabricMarked(ready=ready)
+
+    def _write_the_marks(self) -> Steps[None]:
+        """Have each forwarder's mark say if its card is in a ready fabric.
+
+        A card that no way leads to is not, though the fabric be ready
+        without it: it is late, or the manager holds it out.
+        """
+        ready = self._reached if self._ready else frozenset()
+        for card in sorted(self._marked - ready):
+            yield from self._forwarders[card].write(scale_up_forwarder.READY, 0)
+        self._marked &= ready
+        for card in sorted(ready - self._marked):
+            # One reset since its table was written has lost it, and a mark
+            # would say it had not. The next `mend` brings it in.
+            if not (yield from self._was_reset(card)):
+                yield from self._forwarders[card].write(
+                    scale_up_forwarder.READY, scale_up_forwarder.READY_READY
+                )
+                self._marked |= {card}
 
     def traffic(self) -> Steps[list[NeighbourTraffic]]:
         """What each card has sent each of its neighbours, link by link.
@@ -533,10 +574,11 @@ class GridFabricManager:
         self._up = seen.up
         self._used |= seen.up
         if lost or seen.were_reset:
-            events.append(self._mark_ready(False))
+            events.append((yield from self._mark_ready(False)))
         for card in self._newcomers():
             events.append((yield from self._bring_in(card)))
         events.extend((yield from self._write_the_tables()))
+        yield from self._write_the_marks()
         return events
 
     def _what_became_of(
