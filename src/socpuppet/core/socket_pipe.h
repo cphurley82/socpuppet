@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_SOCKET_PIPE_H_
 #define SOCPUPPET_CORE_SOCKET_PIPE_H_
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -32,6 +34,18 @@ class SocketPipe final : public ProcessBridgePipe {
  public:
   // Takes `socket`, connected to the far end's, and closes it when done.
   explicit SocketPipe(int socket) : socket_(socket) {
+    // ⚠️ The socket itself is told never to wait, not each send and read:
+    // macOS waits for room in a send given MSG_DONTWAIT, where Linux does
+    // not, and two ends each waiting there for the other to read wait for
+    // ever.
+    const int flags = ::fcntl(socket_, F_GETFL);
+    if (flags < 0 || ::fcntl(socket_, F_SETFL, flags | O_NONBLOCK) < 0) {
+      throw std::runtime_error(std::format(
+          "The socket of a process bridge, descriptor {}, cannot be used: "
+          "{}. Give the bridge's end a connected local socket that is open "
+          "in this process.",
+          socket_, std::strerror(errno)));
+    }
 #ifdef SO_NOSIGPIPE
     // macOS has no MSG_NOSIGNAL: a send to a far end that has gone says so
     // with EPIPE, not a signal that ends this process.
@@ -52,8 +66,7 @@ class SocketPipe final : public ProcessBridgePipe {
     std::span<const std::uint8_t> left{frame};
     // A far end that has gone hears nothing more.
     while (!left.empty() && !gone_) {
-      const ssize_t sent =
-          ::send(socket_, left.data(), left.size(), MSG_DONTWAIT | kNoSignal);
+      const ssize_t sent = ::send(socket_, left.data(), left.size(), kNoSignal);
       if (sent >= 0) {
         left = left.subspan(static_cast<std::size_t>(sent));
       } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -85,11 +98,12 @@ class SocketPipe final : public ProcessBridgePipe {
   bool FarEndHasGone() const override { return gone_; }
 
  private:
-  // Reads what has come into the frame reader, without waiting.
+  // Reads what has come into the frame reader, without waiting: the
+  // socket never waits.
   void ReadWhatHasCome() {
     for (;;) {
       const ssize_t got =
-          ::recv(socket_, incoming_.data(), incoming_.size(), MSG_DONTWAIT);
+          ::recv(socket_, incoming_.data(), incoming_.size(), 0);
       if (got < 0 && errno == EINTR) continue;
       // The far end closed its end, or its process ended: ECONNRESET if it
       // left with what was sent to it unread.
