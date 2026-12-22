@@ -301,6 +301,25 @@ class AddDrive[Drive: PcieDrive](Protocol):
         """
 
 
+class AddCard(Protocol):
+    """A function that describes an accelerator card on a root complex's link.
+
+    `add_scripted_accelerator` is one and `add_accelerator` is another, both
+    in `socpuppet.boards.accelerator_card`. Which of them a host is given
+    is whether its cards have a CPU, and run their own firmware.
+    """
+
+    def __call__(
+        self,
+        platform: Platform,
+        root_complex: Placed,
+        *,
+        group: Group,
+        device: int,
+    ) -> AcceleratorCard:
+        """Describe a card in `group`: the root complex's device `device`."""
+
+
 class AddManager(Protocol):
     """A function that describes the IO die's manager.
 
@@ -400,6 +419,7 @@ def host(
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    card: AddCard | None = None,
     scale_up: bool = False,
     manager: AddManager | None = None,
     trace: bool = False,
@@ -423,6 +443,7 @@ def host[Drive: PcieDrive](
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    card: AddCard | None = None,
     scale_up: bool = False,
     drive: AddDrive[Drive],
     manager: AddManager | None = None,
@@ -446,6 +467,7 @@ def host(
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    card: AddCard | None = None,
     scale_up: bool = False,
     drive: AddDrive[Any] | None = None,
     manager: AddManager | None = None,
@@ -496,9 +518,15 @@ def host(
     With `cards` as well, the host has that many accelerator cards beneath
     root ports of their own, on the links after the SSDs', in the groups
     `card`, `card1` and on: `root_ports=True` and no more than six SSDs
-    and cards in all. 🎭 Each is a card with the stand-in for its
-    firmware (`socpuppet.boards.accelerator_card.add_scripted_accelerator`),
-    which needs no image.
+    and cards in all.
+
+    `card` is the function that describes each card. 🎭 With none it is a
+    card with the stand-in for its firmware, `add_scripted_accelerator`,
+    which needs no image. `card=add_accelerator`, from
+    `socpuppet.boards.accelerator_card`, is the card with a CPU of its own,
+    and its firmware is then an image to load into each:
+    `platform.load_elf(file, via=card.cpu.socket)` for each of
+    `board.cards`.
 
     With `scale_up` as well, the cards' scale-up ports meet at 🎭 a switch
     in the group `fabric`, card n on its port n, and the host manages the
@@ -583,6 +611,11 @@ def host(
             f"The host was given {cards} accelerator cards, and a card goes "
             "beneath a root port of its own, as in a server. Give it root "
             f"ports too: host(cards={cards}, root_ports=True)."
+        )
+    if card is not None and not cards:
+        raise ValueError(
+            "The host was given a kind of `card` and not told how many. Say "
+            "how many: host(cards=4, root_ports=True, card=...)."
         )
     if scale_up and not cards:
         raise ValueError(
@@ -722,8 +755,9 @@ def host(
             )
             host_drive = HostDrive(ssds, root_complex, placed_iommu)
         # The cards are on the links after the drives'.
+        add_card = card or add_scripted_accelerator
         host_cards = tuple(
-            add_scripted_accelerator(
+            add_card(
                 platform,
                 root_complex,
                 group=card_group(platform, number),

@@ -7,6 +7,7 @@ import re
 import pytest
 
 from devicetree_compiler import dtc_errors, needs_dtc
+from socpuppet.boards.accelerator_card import add_accelerator
 from socpuppet.boards.boot import ROM_BASE, from_rom
 from socpuppet.boards.cpu_kit import (
     BOOT_FLASH_BASE,
@@ -1186,6 +1187,17 @@ class TestTheHostWithAcceleratorCardsBeneathRootPorts:
             for card in board.cards
         ] == [1, 2]
         assert len(board.drive.ssds) == 1
+
+    def test_gives_each_a_cpu_when_they_are_to_run_their_own_firmware(self):
+        board = host(cards=2, root_ports=True, card=add_accelerator)
+
+        assert [card.cpu.component.implementation for card in board.cards] == [
+            "dbt_rise_cpu"
+        ] * 2
+
+    def test_is_refused_a_kind_of_card_and_no_cards(self):
+        with pytest.raises(ValueError, match="cards=4"):
+            host(card=add_accelerator)
 
     @pytest.mark.platform
     def test_shows_a_root_port_for_each_on_bus_0(self):
