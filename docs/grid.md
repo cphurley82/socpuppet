@@ -106,7 +106,7 @@ for sent in (yield from fabric.traffic()):                    # each way of each
     print(sent.card, sent.neighbour, sent.bytes, sent.forwarded_bytes)
 ```
 
-`forwarders` has each card's forwarder, found with `sp.forwarder_of(registers)`. A link that stays down is a `TimeoutError` that names it.
+`forwarders` has each card's forwarder, found with `forwarder_of(registers)` of `socpuppet.grid_fabric_manager`. A link that stays down is a `TimeoutError` that names it, unless the manager is told to [do without](#when-things-go-wrong).
 
 💡 The manager has to be told where each chip is, by the order of `cards` and by `columns`. The links cannot say: turn a grid on its side and every chip has the neighbours it had before. 🎓 On a real machine that is the slot a chip is in.
 
@@ -190,6 +190,97 @@ What crossed the links, both ways together, for the eight letters:
 | 8 by 8 | by rows and then columns | 114,688 | 235,110,400 | none |
 
 How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter of the traffic on the links.
+
+## When things go wrong
+
+A link goes down, a chip is reset, a chip is late: the fabric manager has everything go another way, brings back what went, and says what it saw and did. The verbs are [the blade's](models/scale-up-link.md#when-a-link-changes): `mend` looks at every link and mends what changed, `watch` waits for a change, and `mend_until_whole` does both in turn until no chip is missing.
+
+### The way round
+
+**The rule**: take the shortest way there is. Of ways as short as each other, go along the row before the column, and then by the chip that comes first. With every link up that is the way above, along the row and then down the column. With a link down, the same rule gives the **detour**, the way that is left:
+
+| The link that is down | What went by it | Goes instead |
+|---|---|---|
+| Along a row, `card` to `card1` | From `card` to `card1` | By the first other chip of the row: `card2`. Two links. |
+| | From `card` to a chip further down `card1`'s column | Down its own column first, and then along the row. Two links. |
+| Down a column, `card1` to `card4` | From `card1` to `card4` | By the first other chip of the column: `card7`. Two links. |
+| | From `card` or `card2` to `card4`, along the row to `card1` and then down | Down their own column first, and then along the row. Two links. |
+| In a row or a column of only two chips | From one of the two to the other | Round by the row or column beside it. Three links: at 2 by 2, by both the other chips. |
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+flowchart TB
+    c0["<b>card</b> · row 0, column 0<br/>its table now says<br/>for card1 → <b>card2</b>, was card1<br/>for card4 → <b>card3</b>, was card1<br/>for card7 → <b>card6</b>, was card1"]
+    c2["<b>card2</b> · row 0, column 2<br/>for card1 → card1, as before"]
+    c3["<b>card3</b> · row 1, column 0<br/>for card4 → card4, as before"]
+    c6["<b>card6</b> · row 2, column 0<br/>for card7 → card7, as before"]
+    c1["<b>card1</b> · row 0, column 1<br/>its table now says<br/>for card → <b>card2</b>, was card<br/>for card3 → <b>card4</b>, was card<br/>for card6 → <b>card7</b>, was card"]
+    c4["<b>card4</b> · row 1, column 1"]
+    c7["<b>card7</b> · row 2, column 1"]
+    c0 -. "✂️ the link that is down" .- c1
+    c0 == "along the row" ==> c2 == "along the row" ==> c1
+    c0 == "down the column" ==> c3 == "along the row" ==> c4
+    c0 == "down the column" ==> c6 == "along the row" ==> c7
+    classDef changed fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class c0,c1 changed
+    class c2,c3,c4,c6,c7 link
+```
+
+How to read it: the grid is 3 by 3, and the dotted line is the link between `card` and `card1`, which is down. From the top, the thick arrows are the three detours from `card`: to `card1` by the other chip of the row, and to the two chips beneath `card1` down `card`'s own column first. The two orange chips are the only ones whose tables change, by three entries each: the chips between send on as they always did. `card5` and `card8`, and `card1`'s own detours, are not drawn.
+
+🎓 **What the detour costs is the promise that nothing can deadlock.** Along the row first, for everybody, is what made a ring of waiting chips impossible, and a detour goes down a column first. A few detours need not make a ring, but the rule no longer rules one out. The model's links hold nothing, so nothing can wait here. A real grid needs something more: HyperX's own adaptive routing (DAL, in the paper above) lets a packet leave the plain way once in each dimension, and keeps a virtual channel, a separate queue on the same link, in which packets go in dimension order alone, as the last resort that prevents deadlock.
+
+### What a mend does
+
+`fabric.mend()`, in order:
+
+1. **Look.** It reads each forwarder: is its table still there, and which of its links are up, or have changed? A link counts as up when both its ends say so. ⚠️ A chip whose table is empty was reset, and has lost its ID too. The forwarder says so at once, where the chip's firmware might not answer until it has started.
+2. **Say the fabric is not ready**, if a link went down or a chip was reset. A new program that uses the links is refused meanwhile; one the chips have already goes on.
+3. **Write the detours**: only the entries that change, those nearest to where they lead first, so that no way that still works is broken while the tables are written.
+4. **Reset each link that is down**, at both ends, which trains it again. A reset chip's links train by themselves, once its firmware has started. One the manager holds down itself, with `fabric.hold_down(card, neighbour)`, is left so until `fabric.let_up(card, neighbour)`.
+5. **Wait** for those links, for no longer than `timeout` (100 ms of simulated time unless told).
+6. **Look again**, give a chip that is back its ID and its table, and have everything go the plain way again where it can.
+7. **Say the fabric is ready**, by a detour or not, once every chip can be reached.
+
+| What happens | While it lasts | Afterwards |
+|---|---|---|
+| A link is down | Every chip still reaches every other, by the detours. The fabric is ready with them in place. | The plain ways, once the link is up. If it does not come up, each `mend` tries it again. |
+| A chip is reset | The others go round it, and have no route to it. The fabric is not ready. | It has its ID and its table again, and the others' are as they were. Its programs are its host's to load again. |
+| A chip is late | `bring_up(ids, degraded=True)` makes the fabric without it and returns the chips it left out. The fabric is ready without them. | `mend` brings it in, once its links are up. The others' ways are never broken meanwhile. |
+| Two links or two chips at once | The same rule over what is left: every chip that a way still leads to is reached. | As each comes back. |
+| Every link of a chip is down | No way leads to it: the manager says `CardCutOff`, an access for it is refused with `NO_ROUTE`, and the fabric is not ready. | `mend_until_whole` waits for it, and gives up with a `TimeoutError` that names it. |
+
+What it says is a list of events, each a small record whose `str()` is a line for a person. Those the blade's manager has too are [on the link's page](models/scale-up-link.md#mending-fabricmend), and a link's says which neighbour it is to. The grid's own are in `socpuppet.grid_fabric_manager`:
+
+| Event | Its line |
+|---|---|
+| `TableLost(card)` | `saw card 4 with an empty table: it was reset, and has lost its ID too` |
+| `TableChanged(card, ways)` | `did write card 0's table: to card 1 through card 2, to card 4 through card 3, to card 7 through card 6` |
+| `LinkReset(card, neighbour, trained_again)` | `did reset the link between cards 0 and 1, and it trained again` |
+| `LinkKeptDown(card, neighbour)` | `did keep the link between cards 0 and 1 down, as the fabric manager holds it` |
+| `CardCutOff(card)` | `saw card 4 cut off: no way leads to it` |
+
+### Make something go wrong
+
+🧪 `GridFaults`, from `socpuppet.grid_scenarios`, does it behind the manager's back, as a person at the head node would. This is a head node's script, for `grid(board, ..., script=...)`:
+
+```python
+def script(cards, fabric, ids):
+    registers = [card_registers(n, window=WINDOWS_FOR_EVERY_BUS.memory) for n in range(len(cards))]
+    forwarders = []
+    for each in registers:
+        forwarders.append((yield from forwarder_of(each)))
+    faults = GridFaults(registers, forwarders)
+
+    yield from fabric.bring_up(ids)
+    yield from faults.hold_down(0, 1)             # card's port 1, which card1 is on
+    for event in (yield from fabric.mend(timeout=0)):
+        yield from say(str(event))                # the detours are in the tables now
+    yield from fabric.mend()                      # and now the plain ways again
+```
+
+💡 With `timeout=0` a mend writes the detours, resets the link and does not wait for it, so what the chips do next goes by the detours. `tests/python/test_grid_scenarios.py` does this, and has every import.
 
 ## Run it
 
@@ -301,7 +392,9 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
 | The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
-| The fabric manager alone: tables, wiring it was not told, a link down, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
+| A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4 | `uv run pytest tests/python/test_grid_scenarios.py` | the build; the Zephyr firmware for its Zephyr part |
+| The fabric manager alone: tables, wiring it was not told, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
+| Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
 
 🎓 The words arriving would not show which way they went. So the first test works out what each link should have carried if everything goes along the row and then down the column, and compares every forwarder's counters with it.
 
@@ -309,15 +402,17 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 
 - **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
 - **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
-- 🚧 **Things going wrong.** `bring_up` needs every link. There is no `mend` or `watch` as the blade's manager has, and no way round a link that is down. ⚠️ A chip that is reset forgets its ID and its table, and the manager's `ready()` does not notice.
+- 🚧 **A job that comes through a fault.** The fabric is mended under chips that reach each other's memory, and not yet under a model that is split across them; nor from Linux ([the roadmap](roadmap.md#the-grid-phase-11)).
+- **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
+- **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
 - 🚧 **Linux as the head node**, and vLLM. "The fabric is ready" is kept in the manager's own memory, where the blade's switch has a register for it, so a second program cannot ask.
-- **The second way.** Two chips that share neither a row nor a column have two shortest ways between them. A real grid may use both, to spread its traffic.
+- **Both ways at once.** Two chips that share neither a row nor a column have two shortest ways between them. The second is only a detour here; a real grid may use both, to spread its traffic.
 - **Time.** An access crosses at once however many links it takes, so a grid here says whether the software is right, not how fast a real one would be.
 - **A third dimension.** Grids joined to each other would be *scale-out*, a network between servers, which is another fabric with other software.
 
 ## Under the hood
 
 - `python/socpuppet/boards/grid.py` is the board, one SoC for each chip and one for the head node. The PCIe switches are in the head node's SoC: on a real machine they are chips of their own, and here that leaves one process to cross on the way to a chip and not two.
-- `python/socpuppet/grid_fabric_manager.py` is the fabric manager.
+- `python/socpuppet/grid_fabric_manager.py` is the fabric manager, and `python/socpuppet/grid_routing.py` the rule its tables are made by.
 - `python/socpuppet/boards/grid_model.py` is the grid with a model to answer with, `python/socpuppet/transformer.py` the model and its splits, and `python/socpuppet/collectives.py` the all-reduce.
 - The head node's PCIe windows are bigger than the other boards', with room for all 256 buses (`WINDOWS_FOR_EVERY_BUS`), at the addresses QEMU's `virt` machine has its own. Its [MSI receiver](models/msi-receiver.md), which takes the chips' interrupts, has 32 numbers, so on a big grid chips share them, and the driver of each looks at its own chip before it waits.

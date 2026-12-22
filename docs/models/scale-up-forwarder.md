@@ -83,7 +83,7 @@ The card's firmware needs no change, and does not know that the forwarder is the
 - **A link comes up once both cards' firmware has asked.** The first to ask is refused, and the second brings the link up at both ends.
 - **`PORT_FAR_END` says who is there**: the serial number of the card at the other end, which is how a host finds out how the cards are wired.
 - **The host may hold a link down** with `PORT_CONTROL`, and let it up again. The far end is told each time, and trains the link again by itself.
-- **After a card's reset** its links stay down until its firmware asks again, and its table is empty until the host writes it again.
+- **After a card's reset** its links stay down until its firmware asks again, and its table is empty until the host writes it again. 💡 An empty table is how a grid's fabric manager knows a reset card, and it [has everything go round it](../grid.md#when-things-go-wrong) until it is back.
 
 ⚠️ The card's identity has a `LINK` word and a `SWITCH_PORT` word, and its scale-up port has a `STATUS`. On a card with a forwarder these speak of the short link between the port and the forwarder, which is up whenever the firmware has asked. To know about a neighbour's link, read the forwarder's `PORT_STATUS`.
 
@@ -147,7 +147,7 @@ connect_neighbours(platform, (a, 1), (b, 1))   # the row
 connect_neighbours(platform, (b, 2), (c, 1))   # the column
 ```
 
-With each card a SoC of its own on a board placed onto cores ([placement.md](../placement.md)), `add_card_soc(..., neighbours=n)` describes the card and `neighbours_link(board, name, (card, port), (other, port))` joins two, both in `socpuppet.boards.scale_up`. [The grid](../grid.md) is a whole board of that kind, and `three_cards_in_an_l` in `tests/python/boards_of_several_socs.py` a small one. On the host, `sp.forwarder_of(registers)` finds a card's forwarder, and `tests/python/forwarding.py` writes tables by hand.
+With each card a SoC of its own on a board placed onto cores ([placement.md](../placement.md)), `add_card_soc(..., neighbours=n)` describes the card and `neighbours_link(board, name, (card, port), (other, port))` joins two, both in `socpuppet.boards.scale_up`. [The grid](../grid.md) is a whole board of that kind, and `three_cards_in_an_l` in `tests/python/boards_of_several_socs.py` a small one. On the host, `forwarder_of(registers)`, of `socpuppet.grid_fabric_manager`, finds a card's forwarder, and `tests/python/forwarding.py` writes tables by hand.
 
 ## Test it
 
@@ -160,7 +160,7 @@ With each card a SoC of its own on a board placed onto cores ([placement.md](../
 
 - **Time, buffers and arbitration.** An access passes straight through, however busy the links are. A real chip's forwarded traffic competes with its own.
 - **Deadlock.** 🎓 With finite buffers, accesses going round a ring of chips can each wait for the next for ever, and real fabrics choose their routes or add virtual channels to avoid it. With no buffers there is nothing to wait for, so tables that would deadlock real hardware work here.
-- **More than one way.** A table has one port for each ID. A grid has two shortest ways between chips that share neither a row nor a column, and a real one may spread its traffic over both.
+- **More than one way.** A table has one port for each ID. A grid has two shortest ways between chips that share neither a row nor a column, and a real one may spread its traffic over both. Nor does a forwarder choose another way when a link is down: it refuses the access, until [the fabric manager writes a detour](../grid.md#the-way-round) in its table.
 - **A run that only waits.** A run that is waiting for another card's data is not stopped when a neighbour's link goes down, as it is when the link to a switch does: the host's `abort` stops it.
 
 ## Under the hood
