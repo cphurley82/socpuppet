@@ -272,8 +272,9 @@ def bring_up_the_card(
 
     A piece of a host script, to hand over to with `yield from`. It scans
     the PCIe bus for the card by its vendor and device ID, opens the
-    window of the root port above it, places the card's registers there,
-    has its interrupts sent to the host's MSI receiver, gives the driver
+    window of each bridge above it (its root port, and a PCIe switch's
+    ports if it is beneath one), places the card's registers there, has its
+    interrupts sent to the host's MSI receiver, gives the driver
     `memory_size` bytes of the host's memory from `memory` for its rings
     and buffers, and enables the card. What comes back is the 🧵 runtime's
     `Card`, ready to load programs.
@@ -284,10 +285,10 @@ def bring_up_the_card(
     pci = PcieHost(ecam=ecam)
     found = yield from pci.scan()
     card = _cards_in(found)[0]
+    yield from _open_the_way_to(pci, found, {card: window})
     return (
         yield from _open(
             pci,
-            found,
             card,
             window=window,
             msi=MsiHost(receiver=MSI_BASE),
@@ -330,13 +331,20 @@ def bring_up_the_cards(
     found = yield from pci.scan()
     cards = _cards_in(found)
     share = memory_size // len(cards)
+    yield from _open_the_way_to(
+        pci,
+        found,
+        {
+            card: card_registers(number, window=window)
+            for number, card in enumerate(cards)
+        },
+    )
     opened = []
     for number, card in enumerate(cards):
         opened.append(
             (
                 yield from _open(
                     pci,
-                    found,
                     card,
                     window=card_registers(number, window=window),
                     msi=MsiHost(receiver=MSI_BASE, first=number * VECTORS),
@@ -379,11 +387,7 @@ def bring_up_the_switch(
     (switch,) = switches
     # The bus beneath root port n is n + 1.
     registers = window + (switch.bus - 1) * ROOT_PORT_WINDOW_SIZE
-    for port in found:
-        if port.secondary_bus == switch.bus:
-            yield from pci.open_window(
-                port, base=registers, size=ROOT_PORT_WINDOW_SIZE
-            )
+    yield from _open_the_way_to(pci, found, {switch: registers})
     yield from pci.place(switch, registers)
     return MappedFabricRegisters(registers=registers)
 
@@ -404,9 +408,37 @@ def _cards_in(found: Sequence[PcieFunction]) -> list[PcieFunction]:
     return cards
 
 
-def _open(
+def _open_the_way_to(
     pci: PcieHost,
     found: Sequence[PcieFunction],
+    functions: Mapping[PcieFunction, int],
+) -> Steps[None]:
+    """Open the window of every bridge above each of `functions`.
+
+    `functions` says where each one's registers are to go, a MiB for each,
+    and `found` is what the scan found. The bridges are the root port and, if
+    there is a PCIe switch, its ports. 🎓 A bridge passes on one range of
+    addresses, so one with several cards beneath gets a window from the first
+    card's to the end of the last's.
+    """
+    beneath: dict[PcieFunction, list[int]] = {}
+    for function, window in functions.items():
+        below = function
+        while below.bus != 0:
+            (below,) = (
+                each for each in found if each.secondary_bus == below.bus
+            )
+            beneath.setdefault(below, []).append(window)
+    for bridge, windows in beneath.items():
+        yield from pci.open_window(
+            bridge,
+            base=min(windows),
+            size=max(windows) - min(windows) + ROOT_PORT_WINDOW_SIZE,
+        )
+
+
+def _open(
+    pci: PcieHost,
     card: PcieFunction,
     *,
     window: int,
@@ -416,15 +448,10 @@ def _open(
 ) -> Steps[Card]:
     """Open `card`, and return its `Card`.
 
-    Its port's window is at `window`, its registers at the start of it,
-    its interrupts go to `msi`, and its driver has `memory_size` bytes of
-    the host's memory from `memory`.
+    Its registers go at `window`, its interrupts to `msi`, and its driver
+    has `memory_size` bytes of the host's memory from `memory`. The way to
+    it is open (`_open_the_way_to`).
     """
-    for port in found:
-        if port.secondary_bus == card.bus:
-            yield from pci.open_window(
-                port, base=window, size=ROOT_PORT_WINDOW_SIZE
-            )
     yield from pci.place(card, window)
     yield from pci.route_interrupts(card, to=msi)
     driver = PcieCardDriver(

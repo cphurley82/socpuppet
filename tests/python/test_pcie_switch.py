@@ -25,12 +25,7 @@ from socpuppet.boards.drive import (
     add_behavioral_drive,
     connect_the_link,
 )
-from socpuppet.boards.scripted_host import (
-    PCIE_WINDOW_BASE,
-    ROOT_PORTS_ECAM_BASE,
-    ROOT_PORTS_WINDOW_SIZE,
-    add_scripted_host,
-)
+from socpuppet.boards.scripted_host import add_scripted_host
 
 DRIVES = 8
 RAM_BASE = 0x8000_0000
@@ -219,7 +214,7 @@ class TestWhenTheHostHasTwoAcceleratorCardsBeneathASwitch:
         serial_numbers = []
 
         def script():
-            for card in (yield from bring_up_the_cards_beneath_a_switch()):
+            for card in (yield from bring_up_the_cards()):
                 identity = yield from card.identify()
                 serial_numbers.append(identity.serial_number)
 
@@ -247,15 +242,3 @@ def host_with_two_cards(script):
         )
     platform.build()
     return platform
-
-
-def bring_up_the_cards_beneath_a_switch():
-    """`bring_up_the_cards`, which opens the bridge right above each card,
-    once the two above that pass on the whole window. Returns the cards."""
-    pci = sp.PcieHost(ecam=ROOT_PORTS_ECAM_BASE)
-    found = yield from pci.scan()
-    for bridge in the_root_port_and_the_upstream_port(found):
-        yield from pci.open_window(
-            bridge, base=PCIE_WINDOW_BASE, size=ROOT_PORTS_WINDOW_SIZE
-        )
-    return (yield from bring_up_the_cards())
