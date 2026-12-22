@@ -21,6 +21,7 @@ through it:
 
 from __future__ import annotations
 
+import ctypes
 import mmap
 import os
 from pathlib import Path
@@ -28,9 +29,53 @@ from types import TracebackType
 from typing import Self
 
 from socpuppet.boards.accelerator_card import VENDOR_ID
+from socpuppet.ops import fits_32_bits
 
 #: Where Linux lists PCI functions.
 DEVICES = Path("/sys/bus/pci/devices")
+
+
+class _Member(ctypes.Structure):
+    """CPython's `PyMemberDef`: a field of a C struct, by type and place."""
+
+    _fields_ = (
+        ("name", ctypes.c_char_p),
+        ("type", ctypes.c_int),
+        ("offset", ctypes.c_ssize_t),
+        ("flags", ctypes.c_int),
+        ("doc", ctypes.c_char_p),
+    )
+
+
+#: A field that is an `unsigned int`, at the address it is read at.
+_REGISTER = _Member(name=b"register", type=11)  # Py_T_UINT
+
+_get_member = ctypes.pythonapi.PyMember_GetOne
+_get_member.argtypes = (ctypes.c_void_p, ctypes.POINTER(_Member))
+_get_member.restype = ctypes.py_object
+_set_member = ctypes.pythonapi.PyMember_SetOne
+_set_member.argtypes = (*_get_member.argtypes, ctypes.py_object)
+_set_member.restype = ctypes.c_int
+
+
+def _load32(address: int) -> int:
+    """Load the register at `address`: one 32-bit load.
+
+    ⚠️ Little in Python does that. `memoryview`, `struct` and `ctypes` copy
+    the bytes out with memcpy, which a compiler makes one load on x86, and
+    four loads of a byte on RISC-V, which it is told may be slow at a load
+    that is not aligned. A register block refuses those, and the program
+    ends with a segmentation fault. CPython's own way to a C struct's
+    field, `PyMember_GetOne`, loads an `unsigned int` as one, and
+    `PyMember_SetOne` stores it as one. Only Linux on the RISC-V host shows
+    the difference: tests/python/test_linux_card_driver.py.
+    """
+    return int(_get_member(address, _REGISTER))
+
+
+def _store32(address: int, value: int) -> None:
+    """Store `value` in the register at `address`: one 32-bit store."""
+    _set_member(address, _REGISTER, value)
 
 
 class SysfsFunction:
@@ -57,7 +102,8 @@ class SysfsFunction:
             self._bar0 = mmap.mmap(descriptor, os.fstat(descriptor).st_size)
         finally:
             os.close(descriptor)
-        self._registers = memoryview(self._bar0).cast("I")
+        self._size = len(self._bar0)
+        self._base = ctypes.addressof(ctypes.c_char.from_buffer(self._bar0))
 
     def __enter__(self) -> Self:
         return self
@@ -72,19 +118,32 @@ class SysfsFunction:
 
     def read32(self, offset: int) -> int:
         """Read the register at `offset` in BAR0: one 32-bit load."""
-        return int(self._registers[offset // 4])
+        return _load32(self._at(offset))
 
     def write32(self, offset: int, value: int) -> None:
         """Write the register at `offset` in BAR0: one 32-bit store."""
-        self._registers[offset // 4] = value
+        _store32(self._at(offset), fits_32_bits(value))
 
     def close(self) -> None:
         """Unmap BAR0, and turn off the function if this turned it on."""
-        self._registers.release()
+        self._size = 0
         self._bar0.close()
         if self._enabled_here:
             (self._device / "enable").write_text("0")
             self._enabled_here = False
+
+    def _at(self, offset: int) -> int:
+        """Where the program has the register at `offset` in BAR0.
+
+        Raises IndexError if it has none there, which nothing else would.
+        """
+        if offset not in range(0, self._size, 4):
+            raise IndexError(
+                f"There is no register at {offset:#x}: one is 32 bits, at a "
+                f"multiple of 4, and the function has {self._size:#x} bytes "
+                "of them mapped, none once it is closed."
+            )
+        return self._base + offset
 
     def _number(self, name: str) -> int:
         """The number in the function's sysfs file `name`."""

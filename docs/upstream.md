@@ -2027,3 +2027,17 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: ask `torch.accelerator.is_available()` rather than the platform.
 - **Kind**: bug.
 - **When it lands**: the stand-ins go.
+
+## CPython
+
+[python/cpython](https://github.com/python/cpython), Alpine's build of 3.14.11 for riscv64, on the share that `tools/build_host_driver.py` lays out for the simulated RISC-V host. The language's own interpreter, which runs the 🧵 runtime under Linux there. PSF-2.0.
+
+### `memoryview` reads a mapped register a byte at a time where a compiler thinks it must
+
+- **Where**: `Objects/memoryobject.c`, the macros that unpack and pack one item, which copy it with a `memcpy` of a fixed size; `ctypes`' integers and `struct` do the same.
+- **What is wrong**: `memoryview(mapping).cast("I")[n]` is how a program in Python reaches a device's 32-bit registers, and nothing says it is one access of 32 bits. The compiler makes that `memcpy` one load on x86-64, and four loads of a byte for a RISC-V CPU, since it may not assume the address is aligned. A register block that takes whole words alone refuses them, and the program gets a segmentation fault.
+- **How to see it**: `objdump -d` of Alpine's `libpython3.14.so.1.0` for riscv64 shows four `lbu` where the item is read. With `SysfsFunction.read32` reading through a `memoryview`, `tests/python/test_linux_card_driver.py` stops with `python3: unhandled signal 11`, cause 5 (a load access fault) at the switch's first register.
+- **What we do**: `python/socpuppet/sysfs.py` loads and stores each register with `PyMember_GetOne` and `PyMember_SetOne`, of CPython's stable C API, which reach an `unsigned int` through a pointer to one.
+- **Upstream fix**: an item of a native format at an aligned address read and written as its own type, or a sentence in `memoryview`'s and `mmap`'s documentation that an item is not one access.
+- **Kind**: portability.
+- **When it lands**: the two calls go, and a `memoryview` of the mapping takes their place.

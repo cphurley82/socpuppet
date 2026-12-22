@@ -36,7 +36,7 @@ def read32(address: int) -> Operation:
 
 def write32(address: int, value: int) -> Operation:
     """Write a 32-bit value."""
-    return Operation("write32", (address, _fits_32_bits(value)))
+    return Operation("write32", (address, fits_32_bits(value)))
 
 
 def read64(address: int) -> Steps[int]:
@@ -85,7 +85,7 @@ def expect32(address: int, value: int) -> Operation:
 
     The run stops with ExpectationFailed.
     """
-    return Operation("expect32", (address, _fits_32_bits(value)))
+    return Operation("expect32", (address, fits_32_bits(value)))
 
 
 def wait(duration: int) -> Operation:
@@ -119,7 +119,8 @@ def to_native(yielded: object) -> tuple[str | int | bytes, ...]:
     return (yielded.kind, *yielded.operands)
 
 
-def _fits_32_bits(value: int) -> int:
+def fits_32_bits(value: int) -> int:
+    """`value`, or a ValueError if a 32-bit register cannot hold it."""
     if not 0 <= value < 2**32:
         shown = f"{value:#x}" if value >= 0 else str(value)
         raise ValueError(f"{shown} does not fit in 32 bits (0 to 0xffffffff).")
