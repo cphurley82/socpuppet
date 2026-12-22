@@ -14,6 +14,7 @@ torch = pytest.importorskip(
     reason="🧵 PyTorch is not installed: `uv sync --group pytorch` brings it",
 )
 
+from socpuppet.errors import StaleHandle  # noqa: E402
 from socpuppet.lowering import LoweringError, receive, send  # noqa: E402
 from socpuppet.torch_backend import CardBackend, CardGroup  # noqa: E402
 
@@ -33,6 +34,37 @@ class TestACardBackend:
 
         with pytest.raises(Exception, match="one program"):
             model(torch.ones(4))
+
+    def test_when_its_card_was_reset_loads_the_program_again_and_runs_it(self):
+        card = Card()
+        backend = CardBackend(Host(), card)
+        model = torch.compile(
+            Function(lambda x: x * 2),
+            backend=backend,
+            dynamic=False,
+            fullgraph=True,
+        )
+        model(torch.ones(3))
+        card.reset()
+
+        backend.load_again()
+
+        assert model(torch.ones(3)).tolist() == [0, 0, 0]
+
+    def test_that_loads_again_leaves_the_card_one_program(self):
+        card = Card()
+        backend = CardBackend(Host(), card)
+        model = torch.compile(
+            Function(lambda x: x * 2),
+            backend=backend,
+            dynamic=False,
+            fullgraph=True,
+        )
+        model(torch.ones(3))
+
+        backend.load_again()
+
+        assert len(card.loaded) == 1
 
 
 class TestACardGroup:
@@ -73,9 +105,9 @@ class Function(torch.nn.Module):
 
 
 class Card:
-    """🎭 A card that keeps which programs it has, and runs none of them.
+    """🎭 A card that keeps which programs it has, and answers with zeros.
 
-    Each call is what the host is then asked to carry out.
+    It refuses the handle of a program it has not got. Each call is what the host is then asked to carry out.
     """
 
     def __init__(self):
@@ -87,11 +119,20 @@ class Card:
         self.loaded.add(handle)
         return handle
 
+    def reset(self):
+        self.loaded.clear()
+
     def unload(self, handle):
+        self._refuse_unless_loaded(handle)
         self.loaded.discard(handle)
 
     def run(self, handle, given, output_length):
+        self._refuse_unless_loaded(handle)
         return bytes(output_length)
+
+    def _refuse_unless_loaded(self, handle):
+        if handle not in self.loaded:
+            raise StaleHandle(f"The card has no program {handle}.")
 
 
 class Host:

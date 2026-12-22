@@ -44,11 +44,17 @@ from torch.fx import GraphModule
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.collectives import Communicator, run_together
+from socpuppet.errors import StaleHandle
 from socpuppet.lowering import Collectives, Lowered, LoweringError, lower
 from socpuppet.user_space import UserSpaceHost
 
 #: What a backend hands torch.compile: the compiled graph's function.
 type _Compiled = Callable[..., Any]
+
+_NOTHING_LOADED = (
+    "The backend has loaded nothing on its card yet: call the model "
+    "torch.compile made with it once first."
+)
 
 
 def capture(
@@ -148,17 +154,32 @@ class CardBackend:
     def loaded(self) -> tuple[int, Lowered]:
         """The card's handle for the program it loaded, and the program."""
         if self.lowered is None or self.handle is None:
-            raise RuntimeError(
-                "The backend has loaded nothing on its card yet: call the "
-                "model torch.compile made with it once first."
-            )
+            raise RuntimeError(_NOTHING_LOADED)
         return self.handle, self.lowered
 
     def unload(self) -> None:
-        """Have the card forget the program, and give its memory back."""
+        """Have the card forget the program, and give its memory back.
+
+        A card that was reset has forgotten it already.
+        """
         if self.handle is not None:
-            self._host.carry_out(self._card.unload(self.handle))
+            with contextlib.suppress(StaleHandle):
+                self._host.carry_out(self._card.unload(self.handle))
             self.handle = None
+
+    def load_again(self) -> None:
+        """Load the program on the card afresh, and run that one from now on.
+
+        For a card that was reset and has forgotten it, or a program that
+        was part of an aborted collective, whose words are left half
+        counted. A copy the card still has is unloaded first.
+        """
+        if self.lowered is None:
+            raise RuntimeError(_NOTHING_LOADED)
+        self.unload()
+        self.handle = self._host.carry_out(
+            self._card.load(self.lowered.program.image())
+        )
 
     def _load(self, lowered: Lowered) -> _Compiled:
         if self.lowered is not None:
@@ -169,7 +190,7 @@ class CardBackend:
                 "backend for each shape, or pad the inputs to one."
             )
         self.lowered = lowered
-        self.handle = handle = self._host.carry_out(
+        self.handle = self._host.carry_out(
             self._card.load(lowered.program.image())
         )
 
@@ -181,7 +202,9 @@ class CardBackend:
                 self.held = given
                 return (torch.zeros(lowered.output_shape),)
             output = self._host.carry_out(
-                self._card.run(handle, given, lowered.program.output_length)
+                self._card.run(
+                    self.loaded()[0], given, lowered.program.output_length
+                )
             )
             return (lowered.output_tensor(output),)
 
