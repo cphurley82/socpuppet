@@ -21,8 +21,10 @@ link. It must answer with plain vLLM's tokens on the CPU
 on their Zephyr firmware. Asked twice, with a card reset or its scale-up link
 taken down before the second or in the middle of it, it must answer the
 second as the first, the operator and the workers having mended the fabric
-between them. With KVM where /dev/kvm opens, and QEMU's own
-translation where it does not, where it takes minutes.
+between them. And with the cards and the switch each in a process of its own,
+on several cores, it must answer the same, and come through a card's reset.
+With KVM where /dev/kvm opens, and QEMU's own translation where it does
+not, where it takes minutes.
 
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
@@ -49,6 +51,7 @@ from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
     listen,
+    serve_in_a_process,
 )
 from test_qemu_guest import DRIVER_BUILT, run_the_guest
 from test_qemu_guest import what_is_missing as what_the_guest_is_missing
@@ -158,6 +161,26 @@ def fault(request) -> str:
 
 
 @pytest.fixture(scope="class")
+def served_from_cards_on_cores(cards_run, firmware, model) -> Served:
+    """What the guest said, with the switch and each card in a process of
+    its own."""
+    return served_from_cores(1 + CARDS, cards_run, firmware, model)
+
+
+@pytest.fixture(scope="class")
+def served_from_cores_with_a_card_reset(cards_run, firmware, model) -> Served:
+    """What the guest said, its cards so placed, and one of them reset in the
+    middle of its second request."""
+    return served_from_cores(
+        1 + CARDS,
+        cards_run,
+        firmware,
+        model,
+        f"--reset-card {UNLUCKY} --mid-request",
+    )
+
+
+@pytest.fixture(scope="class")
 def served_with_a_fault_between(cards_run, fault, firmware, model) -> Served:
     """What the guest said, its prompt asked twice, a fault between the two."""
     return served(
@@ -213,6 +236,47 @@ class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
 
         (sent,) = writes_across_the_link(run)
         assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
+
+
+class TestWhenVllmInTheGuestServesFromFourCardsEachOnACoreOfItsOwn:
+    def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
+        self, served_from_cards_on_cores, cards_run, record_property
+    ):
+        run = served_from_cards_on_cores
+
+        assert answer(run)["tokens"] == REFERENCE, run.tail()
+        record_property(
+            "report", report(f"{cards_run}, on {1 + CARDS} cores", run)
+        )
+
+    def test_every_card_sends_its_part_across_the_scale_up_link(
+        self, served_from_cards_on_cores
+    ):
+        run = served_from_cards_on_cores
+
+        (sent,) = writes_across_the_link(run)
+        assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
+
+
+class TestWhenACardOnACoreOfItsOwnIsResetInTheMiddleOfARequest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self, served_from_cores_with_a_card_reset, cards_run, record_property
+    ):
+        run = served_from_cores_with_a_card_reset
+
+        record_property(
+            "report",
+            mending_report(f"{cards_run}, on {1 + CARDS} cores", run),
+        )
+        assert_both_were_answered(run)
+        assert_it_was_mended(run)
+
+    def test_every_card_still_sends_its_part_afterwards(
+        self, served_from_cores_with_a_card_reset
+    ):
+        assert_every_card_sent_more_after_it(
+            served_from_cores_with_a_card_reset
+        )
 
 
 @pytest.mark.platform(scope="class")
@@ -322,22 +386,64 @@ def served(
     `arguments` are the program's, after those every run gives it.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
-        sockets = listen(board, directory)
-        program = Path(directory) / PROGRAM_TAG
-        lay_out_the_program(program)
-        said, wall = run_the_guest(
-            board,
-            sockets,
-            [
-                *("-smp", str(CPUS)),
-                *("-drive", f"file={DISK},format=raw,if=virtio,readonly=on"),
-                *shared(program, PROGRAM_TAG),
-                *shared(model, MODEL_TAG),
-                *("-append", f"{KERNEL_ARGUMENTS} {arguments}"),
-            ],
-            memory_mib=MEMORY_MIB,
-            patience=PATIENCE,
+        return run_the_vllm_guest(
+            board, listen(board, directory), directory, model, arguments
         )
+
+
+def served_from_cores(
+    cores: int, cards_run: str, firmware, model: Path, arguments: str = ""
+) -> Served:
+    """The vLLM guest's run, with the cards and switch placed onto cores.
+
+    The cards run what `cards_running` has them run, and `arguments` are as
+    `served` has them.
+    """
+    zephyr = cards_run == "Zephyr"
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory,
+            cards=CARDS,
+            card_image=firmware(IMAGE) if zephyr else None,
+            card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
+            scale_up=True,
+            memory_size=CARD_MEMORY,
+            cores=cores,
+        ) as simulation,
+    ):
+        return run_the_vllm_guest(
+            None, simulation.sockets, directory, model, arguments
+        )
+
+
+def run_the_vllm_guest(
+    board: GuestAcceleratorBoard | None,
+    sockets: list[Path],
+    directory: str,
+    model: Path,
+    arguments: str = "",
+) -> Served:
+    """The vLLM guest's run, its program laid out in `directory`.
+
+    `board` and `sockets` are `run_the_guest`'s, and `arguments` as
+    `served` has them.
+    """
+    program = Path(directory) / PROGRAM_TAG
+    lay_out_the_program(program)
+    said, wall = run_the_guest(
+        board,
+        sockets,
+        [
+            *("-smp", str(CPUS)),
+            *("-drive", f"file={DISK},format=raw,if=virtio,readonly=on"),
+            *shared(program, PROGRAM_TAG),
+            *shared(model, MODEL_TAG),
+            *("-append", f"{KERNEL_ARGUMENTS} {arguments}"),
+        ],
+        memory_mib=MEMORY_MIB,
+        patience=PATIENCE,
+    )
     return Served(said, wall)
 
 

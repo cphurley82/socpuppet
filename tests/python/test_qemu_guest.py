@@ -10,8 +10,10 @@ tools/guest/drive_the_cards.py with socpuppet's Python package as it is in
 the checkout: the program takes each card from the driver and drives it
 from user space through VFIO (socpuppet.vfio), loads a program into it,
 runs a job, and says whether the card's answer is the right one. Then the
-init powers the guest off. With KVM where /dev/kvm opens, and QEMU's own
-translation where it does not.
+init powers the guest off. Most tests simulate the cards in their own
+process; those that place them onto several cores have a process of its own
+do it, which starts the others (`serve_in_a_process`). With KVM where
+/dev/kvm opens, and QEMU's own translation where it does not.
 
 They run only where this machine has all of it: what 🩺 the doctor's
 `vfio-user` area asks for, QEMU 10.1 or later among it, a build of
@@ -21,6 +23,7 @@ them, saying how to get it.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import platform
@@ -62,7 +65,9 @@ from socpuppet.boards.guest_accelerator import (
     guest_grid,
     listen,
     qemu_arguments,
+    serve_in_a_process,
 )
+from socpuppet.components import ScaleUpSwitch
 from socpuppet.pump import pump
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
@@ -127,6 +132,8 @@ DRIVER = "socpuppet_accel"
 DRIVER_SOURCE = REPO / "drivers" / "accel" / "socpuppet"
 DRIVER_BUILT = GUEST / "build_linux" / DRIVER / f"{DRIVER}.ko"
 CARDS = 4
+#: As many cards as the scale-up switch has ports for.
+MOST_ON_A_SWITCH = ScaleUpSwitch.MOST_PORTS
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
 #: How long, on the wall, the guest is given to boot, look, drive the
@@ -318,6 +325,41 @@ def guest_of_zephyr_answering_the_prompt_said(firmware) -> list[str]:
     return booted(board, program=ANSWERS_THE_PROMPT)
 
 
+@pytest.fixture(
+    scope="class",
+    params=[
+        pytest.param((cards_run, cores), id=f"{cards_run}, cores={cores}")
+        for cards_run in ("the stand-in", "Zephyr")
+        # All in one process, some sharing one, and a process each.
+        for cores in (1, 3, 1 + CARDS)
+    ],
+)
+def guest_answering_the_prompt_from_cores_said(request, firmware) -> list[str]:
+    """What the guest said, its program having four cards answer M45's
+    prompt, with the cards and their switch placed onto cores."""
+    cards_run, cores = request.param
+    return booted_from_cores(
+        cores,
+        cards=CARDS,
+        card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+        program=ANSWERS_THE_PROMPT,
+    )
+
+
+@pytest.fixture(scope="class")
+def guest_bringing_up_a_full_switch_said() -> list[str]:
+    """What the guest said, its program bringing up as many cards as the
+    switch has ports for, each with a core of its own.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    return booted_from_cores(
+        1 + MOST_ON_A_SWITCH,
+        cards=MOST_ON_A_SWITCH,
+        program=BRINGS_UP_THE_BLADE,
+    )
+
+
 @pytest.fixture
 def played(firmware, record_property):
     """Plays a scenario of the blade's in a guest of its own, the cards on
@@ -460,23 +502,68 @@ def booted(
     `program`, and Linux is booted with `kernel_arguments`.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
-        sockets = listen(board, directory)
-        initramfs = Path(directory) / "initramfs.cpio"
-        initramfs.write_bytes(
-            (GUEST / "initramfs.cpio").read_bytes() + the_program(program)
-        )
-        said, _ = run_the_guest(
+        return run_the_small_guest(
             board,
-            sockets,
-            ["-initrd", str(initramfs), "-append", kernel_arguments],
-            memory_mib=512,
-            patience=PATIENCE,
+            listen(board, directory),
+            directory,
+            program=program,
+            kernel_arguments=kernel_arguments,
         )
+
+
+def booted_from_cores(
+    cores: int, *, cards: int, program: Path, card_image: Path | None = None
+) -> list[str]:
+    """What the guest says, booted with `cards` cards and their switch
+    placed onto `cores` cores, a line each.
+
+    The guest runs `program`, and each card `card_image`, or 🎭 with None
+    the stand-in for its firmware.
+    """
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory,
+            cards=cards,
+            card_image=card_image,
+            scale_up=True,
+            cores=cores,
+        ) as served,
+    ):
+        return run_the_small_guest(
+            None, served.sockets, directory, program=program
+        )
+
+
+def run_the_small_guest(
+    board: GuestAcceleratorBoard | None,
+    sockets: list[Path],
+    directory: str,
+    *,
+    program: Path,
+    kernel_arguments: str = KERNEL_ARGUMENTS,
+) -> list[str]:
+    """What the small guest says, a line each, running `program`.
+
+    It boots from an archive made in `directory`; `board` and `sockets`
+    are `run_the_guest`'s.
+    """
+    initramfs = Path(directory) / "initramfs.cpio"
+    initramfs.write_bytes(
+        (GUEST / "initramfs.cpio").read_bytes() + the_program(program)
+    )
+    said, _ = run_the_guest(
+        board,
+        sockets,
+        ["-initrd", str(initramfs), "-append", kernel_arguments],
+        memory_mib=512,
+        patience=PATIENCE,
+    )
     return said
 
 
 def run_the_guest(
-    board: GuestAcceleratorBoard,
+    board: GuestAcceleratorBoard | None,
     sockets: list[Path],
     arguments: list[str],
     *,
@@ -485,10 +572,11 @@ def run_the_guest(
 ) -> tuple[list[str], float]:
     """What the guest says, a line each, and how long it took on the wall.
 
-    QEMU boots the guest's kernel with `memory_mib` MiB, the cards
-    `board` serves at `sockets`, and `arguments` besides, and the board is
-    pumped until QEMU ends, or for `patience` seconds at most. Fails
-    unless the guest said it was done.
+    QEMU boots the guest's kernel with `memory_mib` MiB, the cards served
+    at `sockets`, and `arguments` besides. It is waited for until it ends,
+    or for `patience` seconds at most, and `board` pumped meanwhile, unless
+    it is None: then another process serves the cards. Fails unless the
+    guest said it was done.
     """
     qemu = subprocess.Popen(
         [
@@ -513,13 +601,18 @@ def run_the_guest(
     reader.start()
     started = time.monotonic()
     try:
-        pump(
-            board.platform,
-            far_ends=board.far_ends,
-            until=lambda: (
-                qemu.poll() is not None or time.monotonic() - started > patience
-            ),
-        )
+        if board is None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                qemu.wait(patience)
+        else:
+            pump(
+                board.platform,
+                far_ends=board.far_ends,
+                until=lambda: (
+                    qemu.poll() is not None
+                    or time.monotonic() - started > patience
+                ),
+            )
     finally:
         if qemu.poll() is None:
             qemu.kill()
@@ -773,6 +866,34 @@ class TestWhenAProgramInTheGuestHasCardsRunningZephyrAnswerThePrompt:
         said = guest_of_zephyr_answering_the_prompt_said
 
         assert answers(said)[how] == python_host_s_answer(), "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenAProgramInTheGuestAnswersThePromptFromCardsPlacedOntoCores:
+    @pytest.mark.parametrize("how", [*SPLITS, "one card"])
+    def test_they_answer_with_the_tokens_of_the_python_host(
+        self, guest_answering_the_prompt_from_cores_said, how
+    ):
+        said = guest_answering_the_prompt_from_cores_said
+
+        assert answers(said)[how] == python_host_s_answer(), "\n".join(said)
+
+
+@pytest.mark.long
+class TestWhenAProgramInTheGuestBringsUpAsManyCardsAsTheSwitchTakesOnACoreEach:
+    def test_the_cards_all_reduce_together_across_the_fabric(
+        self, guest_bringing_up_a_full_switch_said
+    ):
+        said = guest_bringing_up_a_full_switch_said
+
+        assert (
+            f"guest: all-reduce on {MOST_ON_A_SWITCH} cards by their driver: "
+            "right" in said
+        ), "\n".join(said)
 
 
 @pytest.mark.long
