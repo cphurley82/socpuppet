@@ -1,6 +1,6 @@
 # The grid 🧦
 
-This page is the grid: AI accelerator chips in rows and columns, each joined straight to every other chip of its row and of its column, and one computer that manages them all. It says how such a fabric is wired, how a chip reaches one it has no link to, how to run a grid of any size and how to test the software that brings one up.
+This page is the grid: AI accelerator chips in rows and columns, each joined straight to every other chip of its row and of its column, and one computer that manages them all. It says how such a fabric is wired, how a chip reaches one it has no link to, how the chips share a model between them, how to run a grid of any size and how to test the software that brings one up.
 
 🌱 New to this? [Scale-up, from the start](scale-up.md) says what accelerators send each other and why, and defines the words. The other way to join them, through a switch, is [the blade](blade.md).
 
@@ -110,14 +110,118 @@ for sent in (yield from fabric.traffic()):                    # each way of each
 
 💡 The manager has to be told where each chip is, by the order of `cards` and by `columns`. The links cannot say: turn a grid on its side and every chip has the neighbours it had before. 🎓 On a real machine that is the slot a chip is in.
 
+## How the chips add up
+
+A model split across chips has them add their parts of its work up many times for every token. That is an **all-reduce**: every chip has a tensor of its own, and every chip ends with the sum of them all. On the blade each card sends its part to every other, since through a switch every card is as near as the next ([the collectives](blade.md#the-collectives)). On a grid most chips are not neighbours, so the chips go another way about it: they add up along each row, and then down each column.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 150}}}%%
+sequenceDiagram
+    box rgb(254, 215, 170) row 0
+        participant c0 as card<br/>column 0
+        participant c1 as card1<br/>column 1
+        participant c2 as card2<br/>column 2
+    end
+    box rgb(233, 213, 255) row 1
+        participant c3 as card3<br/>column 0
+        participant c4 as card4<br/>column 1
+        participant c5 as card5<br/>column 2
+    end
+    Note over c0,c5: each chip has a part of its own: a, b, c, d, e and f
+    c1-)c0: b
+    c1-)c2: b
+    c4-)c3: e
+    c4-)c5: e
+    Note over c0,c2: card and card2 send theirs along the row too
+    Note over c3,c5: and so do card3 and card5
+    Note over c0,c2: each adds up a + b + c
+    Note over c3,c5: each adds up d + e + f
+    c0-)c3: a + b + c
+    c3-)c0: d + e + f
+    Note over c1,c5: card1 and card4 trade theirs down column 1,<br/>and card2 and card5 down column 2
+    Note over c0,c5: every chip adds up (a + b + c) + (d + e + f), in that order
+```
+
+How to read it: one all-reduce on the grid of 2 rows by 3 columns drawn above, time running down. The orange chips are row 0 and the purple ones row 1. Each arrow is one part sent across one link, straight into the other chip's memory. First each row adds up its own three parts, both rows at once. Then each chip trades its row's sum with the chip in the other row of its column, and has the sum of all six. No arrow joins two chips that are not neighbours.
+
+🎓 Count what each chip sends in one all-reduce:
+
+| Grid | By rows and then columns: `rows + columns - 2` parts | Every chip to every other: `rows * columns - 1` parts | Of those, through a third chip |
+|---|---|---|---|
+| 2 by 2 | 2 | 3 | 1 |
+| 4 by 4 | 6 | 15 | 9 |
+| 8 by 8 | 14 | 63 | 49 |
+
+A part that goes through a third chip crosses two links, and takes room on one that the chip between wanted for its own.
+
+🧵 `sp.Communicator` writes the all-reduce into a chip's program, and is told the grid's shape by one number, how many chips are in a row, which the fabric manager has. The chips' IDs are row by row, as the manager was given them:
+
+```python
+communicator = sp.Communicator(program, rank=rank, ids=ids, columns=fabric.columns)
+program.output(communicator.all_reduce(part))
+```
+
+- **Without `columns`** it does as on the blade, on a grid too: the forwarders pass on what they must, and the sum is there all the same.
+- **With it**, a chip has room in its memory for what its neighbours send and for nobody else's, and a `send` to any other chip is refused. 💡 That room is zeroed by the chip's firmware each time a program is loaded, and on an 8 by 8 grid it is 15 rooms and not 64.
+- ⚠️ **The last bits differ from the blade's sum.** Adding floats in another order rounds differently: `(a + b + c) + (d + e + f)` is not always `a + b + c + d + e + f` to the last bit. What a model split across chips needs is that every chip has the *same* bits, and they do: every row adds in one order, and so does every column. The tests check it.
+
+## A model on the grid
+
+The board `socpuppet.boards.grid_model` is the grid with the blade's work. Its chips share [the blade's small transformer](blade.md#the-model), and answer the same prompt with the same eight letters, `em?kkkkk`, that one card gives alone.
+
+**Split layer by layer** (tensor parallel), every chip has a share of every layer, and they all-reduce after each block, eight times a token. That is how the model goes across a whole grid:
+
+- **Up to 4 chips**, each has whole heads of the attention blocks and an even share of the feed-forward blocks' 64 units.
+- **From 8 chips to 64** there are more chips than the model's 4 heads, so several chips share one. Each works the whole head out, and keeps its own few columns of what the head adds, with zeros for the rest, so that the sum counts each column once. ⚠️ So the attention's work is repeated, not shared, and only the feed-forward blocks get smaller. 🎓 vLLM refuses more accelerators than heads, and real models have dozens of heads.
+- **8 by 8 is the largest grid that answers.** Its 64 chips have one feed-forward unit each, and there is no half of a unit to give a 65th. The number of chips has to be 2, 4, 8, 16, 32 or 64, so a 2 by 3 grid is refused, with an error that says why.
+
+**Split as a pipeline**, each chip has some of the 4 layers and hands its activations to the next chip, so it is for grids of 2 or 4 chips. 💡 On a 2 by 2 grid this is where forwarding earns its keep: `card1` ends row 0 and `card2` starts row 1, they are no neighbours, and what one hands the other goes through `card`.
+
+The logits, the scores a token is chosen by, are the same on every chip to the last bit. On a 4 by 4 grid they are within 9.5 × 10⁻⁷ of plain numpy's by rows and then columns, and within 1.1 × 10⁻⁶ when every chip sends to every other, for scores of up to 2.7. Neither way is the more exact: both are rounding.
+
+What crossed the links, both ways together, for the eight letters:
+
+| Grid | How | Accesses | Bytes | Of which forwarded |
+|---|---|---|---|---|
+| 2 by 2 | by rows and then columns | 1,024 | 2,099,200 | none |
+| 2 by 2 | as a pipeline | 64 | 131,200 | 16 accesses, 32,800 bytes |
+| 4 by 4 | by rows and then columns | 12,288 | 25,190,400 | none |
+| 4 by 4 | every chip to every other | 49,152 | 100,761,600 | 18,432 accesses, 37,785,600 bytes |
+| 8 by 8 | by rows and then columns | 114,688 | 235,110,400 | none |
+
+How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter of the traffic on the links.
+
 ## Run it
+
+```bash
+PYTHONPATH=python uv run python examples/grid_answers.py
+PYTHONPATH=python uv run python examples/grid_answers.py --rows 4 --columns 4
+PYTHONPATH=python uv run python examples/grid_answers.py --rows 4 --columns 4 --every-to-every
+```
+
+It needs the build and numpy (`uv sync` brings it). A grid of 2 by 4 chips answers the prompt:
+
+```text
+The prompt: the puppet show begins
+What the head node said, and of the links the first chip's alone:
+  tokens em?kkkkk
+  sent card to card1: 128 accesses, 262400 bytes, of which forwarded 0 accesses, 0 bytes
+  sent card to card2: 128 accesses, 262400 bytes, of which forwarded 0 accesses, 0 bytes
+  sent card to card3: 128 accesses, 262400 bytes, of which forwarded 0 accesses, 0 bytes
+  sent card to card4: 128 accesses, 262400 bytes, of which forwarded 0 accesses, 0 bytes
+  done
+```
+
+Every link carries the same. With `--every-to-every`, `card`'s link down its column to `card4` carries four times as much, three quarters of it for other chips.
+
+To see the routes with no model in the way, have every pair of chips try each other:
 
 ```bash
 PYTHONPATH=python uv run python examples/grid_show.py
 PYTHONPATH=python uv run python examples/grid_show.py --rows 4 --columns 4 --cores 4
 ```
 
-It needs the build and nothing else. Every chip reads a word of every other's memory and writes one there, and the head node says how it went:
+Every chip reads a word of every other's memory and writes one there, and the head node says how it went:
 
 ```text
 The chips, each joined to all of its row and all of its column:
@@ -147,6 +251,20 @@ for line in run.transcript.lines:
     print(line.text)
 ```
 
+**A script of your own for the head node.** `grid(..., script=...)` is what the head node does once it has found the chips: a function that is given the chips, the fabric manager, which has not brought the fabric up yet, and the IDs to give. 💡 `sp.run_on_cores` calls a board by its name in every process and hands it only what JSON can carry, so a script comes with a board of its own, at the top of a module:
+
+```python
+def my_grid(board, **arguments):
+    grid(board, script=my_script, **arguments)
+
+
+def my_script(cards, fabric, ids):
+    yield from fabric.bring_up(ids)
+    ...                                  # work for the chips
+```
+
+What crossed each link is said after it, and then `done`, whatever the script does. `socpuppet.boards.grid_model` is one of these.
+
 ## How long it takes
 
 Bringing a grid up and trying every pair, by the wall clock, on a desktop with 24 cores. Each is the middle one of five runs, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
@@ -161,20 +279,36 @@ Bringing a grid up and trying every pair, by the wall clock, on a desktop with 2
 | 4 by 4 | Zephyr | 0.30 s | 0.23 s | 0.24 s (17) |
 | 8 by 8 | Zephyr | 1.3 s | 1.6 s | 2.3 s (24) |
 
-⚠️ **More cores do not make this faster**, but for Zephyr at 4 by 4, a little. The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message. Cores pay when the chips compute at the same time. In one process an 8 by 8 grid takes 1.1 GB of this machine's memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in.
+⚠️ **More cores do not make this faster**, but for Zephyr at 4 by 4, a little. The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message. In one process an 8 by 8 grid takes 1.1 GB of this machine's memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in.
+
+Answering the prompt, the same way measured, is the middle one of five runs with the quickest in brackets. ⚠️ The machine was busy with other work at the time, 23 to 68 programs wanting its 24 cores, so read these for which is the larger and not for how large.
+
+| Grid | Firmware | 1 core | 2 cores | 8 cores | A core for each chip and the head node, or 17 |
+|---|---|---|---|---|---|
+| 2 by 2 | 🎭 stand-in | 0.13 s (0.09) | | | 0.31 s (0.30), on 5 |
+| 4 by 4 | 🎭 stand-in | 0.30 s (0.29) | 0.57 s (0.49) | 0.81 s (0.79) | 0.60 s (0.57) |
+| 8 by 8 | 🎭 stand-in | 1.6 s (1.6) | 5.8 s (5.2) | 7.0 s (2.6) | 6.7 s (2.8) |
+| 2 by 2 | Zephyr | 0.32 s (0.21) | | | 0.54 s (0.41), on 5 |
+| 4 by 4 | Zephyr | 1.5 s (1.2) | 2.0 s (1.4) | 2.8 s (1.4) | 2.2 s (1.4) |
+| 8 by 8 | Zephyr | 8.9 s (8.7) | | 13 s (11) | |
+
+⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. One run at 4 by 4 took 0.8 s of processor time on one core and 20 s spread over 17. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
 
 ## Test it
 
 | To see | Run | It needs |
 |---|---|---|
 | Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
+| The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
+| The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The fabric manager alone: tables, wiring it was not told, a link down, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 
 🎓 The words arriving would not show which way they went. So the first test works out what each link should have carried if everything goes along the row and then down the column, and compares every forwarder's counters with it.
 
 ## What it leaves out
 
-- 🚧 **Work for the chips.** They reach each other, and do not yet share a model: collectives that go by rows and then by columns, and the blade's transformer, come next ([the roadmap](roadmap.md#the-grid-phase-11)).
+- **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
+- **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
 - 🚧 **Things going wrong.** `bring_up` needs every link. There is no `mend` or `watch` as the blade's manager has, and no way round a link that is down. ⚠️ A chip that is reset forgets its ID and its table, and the manager's `ready()` does not notice.
 - 🚧 **Linux as the head node**, and vLLM. "The fabric is ready" is kept in the manager's own memory, where the blade's switch has a register for it, so a second program cannot ask.
 - **The second way.** Two chips that share neither a row nor a column have two shortest ways between them. A real grid may use both, to spread its traffic.
@@ -185,4 +319,5 @@ Bringing a grid up and trying every pair, by the wall clock, on a desktop with 2
 
 - `python/socpuppet/boards/grid.py` is the board, one SoC for each chip and one for the head node. The PCIe switches are in the head node's SoC: on a real machine they are chips of their own, and here that leaves one process to cross on the way to a chip and not two.
 - `python/socpuppet/grid_fabric_manager.py` is the fabric manager.
+- `python/socpuppet/boards/grid_model.py` is the grid with a model to answer with, `python/socpuppet/transformer.py` the model and its splits, and `python/socpuppet/collectives.py` the all-reduce.
 - The head node's PCIe windows are bigger than the other boards', with room for all 256 buses (`WINDOWS_FOR_EVERY_BUS`), at the addresses QEMU's `virt` machine has its own. Its [MSI receiver](models/msi-receiver.md), which takes the chips' interrupts, has 32 numbers, so on a big grid chips share them, and the driver of each looks at its own chip before it waits.

@@ -206,6 +206,8 @@ sequenceDiagram
 
 How to read it: one all-reduce on four cards, drawn from rank 0's side; the other three ranks send and receive in the same way at the same time.
 
+💡 On [the grid](grid.md#how-the-chips-add-up) there is no switch to make every card as near as the next, and the same `Communicator`, told how many cards are in a row, adds up along each row and then down each column.
+
 ## The fabric, and its refusals
 
 The host brings the fabric up before the cards trade anything: `sp.FabricManager` waits for every card's link, gives each card its accelerator ID, writes the switch's routes and marks the fabric ready ([how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up)). Two things are refused, and the run shows both:
