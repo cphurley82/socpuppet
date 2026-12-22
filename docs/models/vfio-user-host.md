@@ -45,6 +45,8 @@ uv run tools/build_guest.py           # the guest: Linux, busybox, Python and nu
 uv run python tools/doctor.py vfio-user
 ```
 
+🐧 The vLLM guest is the same kernel on a root disk of its own, with glibc, Python, PyTorch and vLLM: `uv run tools/build_vllm_guest.py` makes it, and [vLLM on Linux, driving the blade](../vllm-in-the-guest.md) says what it is for.
+
 [setup.md](../setup.md#8-vfio-user-optional) has the packages. A build without libvfio-user still knows the name `vfio_user_host`, and refuses it with how to build one.
 
 ## What it does

@@ -192,6 +192,7 @@ Each word is used with one meaning on every page. First the words of scale-up, t
 | 6 | [A board on a budget of cores](placement.md) | Running it on several of this machine's cores |
 | 7 | [A QEMU guest as the host](models/vfio-user-host.md) and [the card's Linux driver](models/card-linux-driver.md) | The same software driving the cards from a real Linux, through a real kernel driver |
 | 8 | [PyTorch on the cards](torch-backend.md) and [vLLM on the cards](vllm-plugin.md) | A real model, compiled for the cards and served by real serving software |
+| 9 | [vLLM on Linux, driving the blade](vllm-in-the-guest.md) | All of it at once: vLLM on Linux, through the plugin, the driver and the runtime, a request followed down to a register |
 
 ## What you can test
 
@@ -213,6 +214,7 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, and has the four cards answer the prompt both ways | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
 | A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch |
 | vLLM serving a model from four cards | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM |
+| 🐧 vLLM on Linux in a QEMU guest serving the same from four cards, through the card's driver, the fabric brought up through the switch first | `uv run pytest tests/python/test_vllm_in_the_guest.py -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
 
 What each need is, and how to get it:
 
@@ -221,6 +223,7 @@ What each need is, and how to get it:
 | Zephyr, the cards' firmware | `uv run firmware/build.py rom zephyr` (the first build fetches a toolchain and takes a while). The images land in `build/firmware`, where the tests look. 💡 A skipped test's message is written for someone with the installed package, so it speaks of cloning the repository and of `SOCPUPPET_FIRMWARE_DIR`: in a checkout, the build is all there is to do | [boot your firmware](boot-your-firmware.md) |
 | libvfio-user 🐧 | `uv run tools/build_vfio_user.py`, then `uv run cmake --preset vfio-user && uv run cmake --build --preset vfio-user` | [setup, step 8](setup.md#8-vfio-user-optional) |
 | The guest 🐧 | `uv run tools/build_guest.py` | [setup, step 8](setup.md#8-vfio-user-optional) |
+| The vLLM guest 🐧 | `uv run tools/build_vllm_guest.py`, after the guest | [setup, step 9](setup.md#9-pytorch-optional) |
 | PyTorch | `uv sync --group pytorch` | [setup, step 9](setup.md#9-pytorch-optional) |
 | vLLM 🐧 | `uv sync --group vllm`, which brings PyTorch too | [setup, step 9](setup.md#9-pytorch-optional) |
 

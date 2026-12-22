@@ -24,6 +24,7 @@ Start with [Your first show](first-show.md): a chip that answers when you type a
 - 🧦 [The blade](blade.md): a host and four accelerator cards on a scale-up link share a small transformer, split layer by layer or as a pipeline, with collectives of our own, in one kernel or placed onto cores.
 - 🧵 [PyTorch on the cards](torch-backend.md): a backend for `torch.compile` turns a PyTorch model into the cards' programs, and SmolLM2-135M answers on one card or four with PyTorch's tokens.
 - 🧵 [vLLM on the cards](vllm-plugin.md): a platform plugin of ours, and vLLM serves a model from four cards through its own Python API, with the tokens it gives on the CPU.
+- 🐧 [vLLM on Linux, driving the blade](vllm-in-the-guest.md): vLLM on Linux in a QEMU guest, through the plugin, the card's driver and the runtime, serves the same from the four cards, and one request is followed from vLLM down to a register and across the scale-up link.
 
 ## 🧵 Bringing your own firmware
 

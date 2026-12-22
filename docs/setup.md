@@ -321,6 +321,14 @@ vLLM publishes its builds for the CPU on GitHub rather than PyPI, so the group n
 
 ✅ The tests of the plugin run once it is there, and without it each is skipped, saying so. Those that serve stories42M fetch it from the Hub into `build/models/` the first time, 167 MB, with llama2.c's tokenizer from GitHub. ⚠️ stories42M is MIT, and its tokenizer is Llama 2's, Meta's, as llama2.c's repository carries it.
 
+🐧 For vLLM on Linux in the QEMU guest as well, with step 8's guest built, the vLLM guest has a root disk of its own, with glibc, Python, PyTorch and vLLM at the versions `uv.lock` pins:
+
+```sh
+uv run tools/build_vllm_guest.py   # the vLLM guest's root disk, into build/vllm-guest
+```
+
+It needs `dpkg-deb` and `mke2fs` (`sudo apt install dpkg e2fsprogs`, on Ubuntu already there) and no root. It downloads about 63 MB of Ubuntu's and Python's the first time, and takes the group's packages from uv's cache, which `uv sync --group vllm` has filled (or, if it has not, downloads them as that would): about 15 s on a 24-core machine once both are there. The disk is 4.4 GB. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) says what is on it and why.
+
 ## 10. Before your first push
 
 CI runs two checks that `ctest` does not, on Linux on every push and on a Mac every night. Run them once now to be sure the toolchain is complete:

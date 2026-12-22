@@ -7,9 +7,10 @@ Usage:
 
 🐧 The vLLM guest is the QEMU guest that tools/build_guest.py builds, its
 kernel booted with this root disk in place of its initramfs, so that vLLM
-runs in it as it is. The initramfs's Python is
-Alpine's, on musl, for which PyTorch has no wheels; this root is glibc's.
-It is made, with no root and no container, of:
+runs in it as it is (docs/vllm-in-the-guest.md, and
+tests/python/test_vllm_in_the_guest.py boots it). The initramfs's Python
+is Alpine's, on musl, for which PyTorch has no wheels; this root is
+glibc's. It is made, with no root and no container, of:
 
 - Ubuntu 24.04's base (its C library, glibc 2.39, which vLLM's wheel asks
   for, and what a Linux userland needs), from Ubuntu's own tarball of it;
