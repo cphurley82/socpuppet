@@ -54,6 +54,8 @@ class Grid:
             )
             for card in range(count)
         ]
+        #: What the test wants done after each write to any table.
+        self.when_written = lambda: None
         #: The links whose cable is out: nothing brings them up.
         self._unplugged: set[tuple[int, int]] = set()
         for link in self.links:
@@ -254,6 +256,7 @@ class FakeForwarder:
                 self.table[self._route_id] = (
                     value & scale_up_forwarder.ROUTE_PORT_MASK
                 )
+            self._grid.when_written()
         elif first == scale_up_forwarder.PORT_STATUS:
             if value & scale_up_forwarder.PORT_STATUS_CHANGED:
                 self.changed[port] = False

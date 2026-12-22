@@ -183,6 +183,28 @@ class TestWithOneLinkOutWhicheverItIs:
         assert max(longest) == most_links
 
 
+class TestWhenALinkIsBackAndTheTablesAreBeingWritten:
+    # The fabric stays ready meanwhile, and the cards may be at work.
+    @pytest.mark.parametrize(("rows", "columns"), [(2, 3), (3, 3)])
+    def test_every_card_reaches_every_other_after_each_entry_written(
+        self, rows, columns
+    ):
+        for link in Grid(rows, columns).links:
+            grid = brought_up(rows, columns)
+            grid.unplug(*link)
+            grid.play(grid.fabric.mend(timeout=0))
+            grid.plug_in(*link)
+            unreached = []
+            grid.when_written = lambda grid=grid, unreached=unreached: (
+                unreached.append(grid.unreached())
+            )
+
+            grid.play(grid.fabric.mend())
+
+            assert unreached, f"with {link} back, no entry was written"
+            assert not any(unreached), f"with {link} back"
+
+
 class TestWithTwoLinksOutThatLeaveTheGridInOnePiece:
     # A 3 by 3 grid's cards have four links each, so no two take one away.
     def test_every_card_still_reaches_every_other_whichever_they_are(self):

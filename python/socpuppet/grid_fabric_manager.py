@@ -50,6 +50,7 @@ from socpuppet.grid_routing import (
     Link,
     Table,
     link_between,
+    links_away,
     main_piece,
     tables,
 )
@@ -532,12 +533,15 @@ class GridFabricManager:
         return sorted(joined - self._in)
 
     def _bring_in(self, card: int) -> Steps[IdGiven]:
-        """Give `card` its accelerator ID. Its table is written with the rest.
+        """Give `card` its accelerator ID, and its table's entry for itself.
+
+        The rest of its table is written with the others'.
 
         A link of its that the manager holds down is held at its end again:
         a reset has let it go.
         """
         yield from self._cards[card].assign_id(self._ids[card])
+        yield from self._write_route(card, card, _OWN_PORT)
         for neighbour, port in self._ports[card].items():
             if link_between(card, neighbour) in self._held:
                 yield from hold_link_down(self._forwarders[card], port)
@@ -547,13 +551,33 @@ class GridFabricManager:
     def _write_the_tables(self) -> Steps[list[GridEvent]]:
         """Have every table be the rule's for the links that are up.
 
-        Only the entries that are not already are written.
+        Only the entries that are not already are written, those nearest to
+        where they lead first. 💡 So each new entry leads to a card whose
+        own is right by then, and while a way that worked is changed for a
+        better one, no access is refused or goes round in a ring: the cards
+        may be at work.
         """
-        events: list[GridEvent] = []
         usable = {link for link in self._up if self._in.issuperset(link)}
         made = tables(self._shape, usable)
-        for card, table in enumerate(made):
-            events.extend((yield from self._write_table(card, table)))
+        changed = [
+            (card, to)
+            for card, table in enumerate(made)
+            for to in range(self._shape.cards)
+            if table.get(to) != self._tables[card].get(to)
+        ]
+        for card, to in sorted(
+            changed, key=lambda entry: links_away(made, *entry)
+        ):
+            neighbour = made[card].get(to)
+            port = None if neighbour is None else self._ports[card][neighbour]
+            yield from self._write_route(card, to, port)
+        self._tables = made
+        ways: dict[int, list[tuple[int, int | None]]] = {}
+        for card, to in changed:
+            ways.setdefault(card, []).append((to, made[card].get(to)))
+        events: list[GridEvent] = [
+            TableChanged(card, tuple(new)) for card, new in ways.items()
+        ]
         reached = main_piece(made, self._in)
         events.extend(
             CardTakenOut(card) for card in sorted(self._reached - reached)
@@ -565,25 +589,6 @@ class GridFabricManager:
             if card not in reached and not self._is_held_out(card)
         )
         return events
-
-    def _write_table(self, card: int, table: Table) -> Steps[list[GridEvent]]:
-        """Have `card`'s table be `table`, and its own ID its own port's."""
-        written = self._tables[card]
-        if card in self._in and not written:
-            yield from self._write_route(card, card, _OWN_PORT)
-        changed = tuple(
-            (to, table.get(to))
-            for to in range(self._shape.cards)
-            if to != card and table.get(to) != written.get(to)
-        )
-        for to, neighbour in changed:
-            yield from self._write_route(
-                card,
-                to,
-                None if neighbour is None else self._ports[card][neighbour],
-            )
-        self._tables[card] = table
-        return [TableChanged(card, changed)] if changed else []
 
     def _write_route(self, card: int, to: int, port: int | None) -> Steps[None]:
         """Have what is for card `to` leave `card`'s forwarder by `port`.

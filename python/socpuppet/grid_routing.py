@@ -86,7 +86,7 @@ def tables(shape: GridShape, up: Collection[Link]) -> list[Table]:
     ]
     made: list[Table] = [{} for _ in range(shape.cards)]
     for to in range(shape.cards):
-        away = _links_away(to, linked)
+        away = _distances(to, linked)
         for card, links in away.items():
             if card != to:
                 made[card][to] = next(
@@ -113,7 +113,19 @@ def main_piece(made: Sequence[Table], cards: Collection[int]) -> frozenset[int]:
     )
 
 
-def _links_away(to: int, linked: list[list[int]]) -> dict[int, int]:
+def links_away(made: Sequence[Table], card: int, to: int) -> int:
+    """How many links `card` is from `to`, by every card's table.
+
+    Of a card no way leads to, 0: there is none to cross.
+    """
+    crossed = 0
+    while (neighbour := made[card].get(to)) is not None:
+        card = neighbour
+        crossed += 1
+    return crossed
+
+
+def _distances(to: int, linked: list[list[int]]) -> dict[int, int]:
     """How many links each card that can reach `to` is from it, at best."""
     away = {to: 0}
     reached = [to]
