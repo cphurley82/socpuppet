@@ -16,10 +16,12 @@ QEMU boots there, two files in the root:
   card's driver, and VFIO built in, with its no-IOMMU mode, for a program
   in the guest that drives a card from user space;
 - `initramfs.cpio`, its root filesystem in memory: Alpine's static
-  busybox and its Python, with the libraries Python needs (musl and
-  libffi), all of the release the firmware pins; tools/guest/register.c,
-  built static; the card's driver, drivers/accel/socpuppet, built as a
-  module for the guest's kernel; and tools/guest/init, which says what the
+  busybox and its Python, with the libraries Python needs (musl, libffi
+  and zlib), all of the release the firmware pins; numpy, from PyPI's own
+  wheel for musl, which carries its libraries (OpenBLAS among them) with
+  it; tools/guest/register.c, built static; the card's driver,
+  drivers/accel/socpuppet, built as a module for the guest's kernel; and
+  tools/guest/init, which says what the
   guest finds, loads the driver, runs a program of Python's if it was
   given one, and powers it off.
 
@@ -37,6 +39,7 @@ fetches nothing, and builds again only what changed.
 """
 
 import argparse
+import fnmatch
 import hashlib
 import os
 import platform
@@ -46,6 +49,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 from needs import Failed, Wanted, not_installed
@@ -69,8 +73,9 @@ LINUX = VERSIONS["linux"]
 ALPINE_RELEASE = ".".join(VERSIONS["alpine"]["version"].split(".")[:2])
 #: Alpine's packages the guest is made of, for x86_64, from the main
 #: repository of that release: its static busybox, and its Python with
-#: musl, the C library Python is built on, and libffi, which Python's
-#: ctypes needs and socpuppet's package imports.
+#: musl, the C library Python is built on, libffi, which Python's ctypes
+#: needs and socpuppet's package imports, and zlib, which Python's binascii
+#: needs and numpy's random module imports.
 #: Alpine publishes no SHA-256 of a package's file, so each is of the file
 #: as it was fetched when pinned. ⚠️ The repository keeps only the newest
 #: build of each package: when Alpine rebuilds one, pin that.
@@ -99,7 +104,38 @@ ALPINE = {
             "b20cb6ad84888133688e3b90e3bf10dcb11d2264e74465bcda9b728f2ffacbe4"
         ),
     },
+    "zlib": {
+        "version": "1.4-r0",
+        "sha256": (
+            "7b05bc778b8b25cd880835b40114182bd4d1581717504d0129c810c0a14291cb"
+        ),
+    },
 }
+#: What the guest has from PyPI, as a wheel (a zip of a package's files):
+#: numpy's own, built for musl, the C library Alpine's Python is on, and
+#: for the Python Alpine pins. 🐧 It carries its libraries, OpenBLAS and
+#: the C++ runtime, beside it, so it needs nothing of the root but musl and
+#: Python: where Alpine's py3-numpy would add half a dozen packages that
+#: Alpine rebuilds. PyPI never changes a file it has published, so one pin
+#: lasts, which an Alpine package's does not. The wheel's name says its
+#: Python (cp314: 3.14) and its C library (musllinux): ⚠️ when Alpine's
+#: python3 moves to another minor version, pin that Python's wheel.
+WHEELS = {
+    "numpy": {
+        "version": "2.5.5",
+        "url": (
+            "https://files.pythonhosted.org/packages/66/14/"
+            "60c3fc30e63876e44212392eacd4ea1bd201c29835c99f42daa04c2501e4/"
+            "numpy-2.5.5-cp314-cp314-musllinux_1_2_x86_64.whl"
+        ),
+        "sha256": (
+            "e10e81d1db6c8fa507f61bebfd1ea383971dbc40c2005ed4db88fac5538b1ef6"
+        ),
+    },
+}
+#: What a wheel carries that a program in the guest has no use for: any
+#: folder named tests, and the type stubs, a tenth of its size and more.
+UNUSED = ("tests", "*.pyi")
 #: The one architecture the guest is built for so far.
 ARCHITECTURE = "x86_64"
 
@@ -167,6 +203,12 @@ def build(root: Path) -> None:
         )
         for name, pin in ALPINE.items()
     }
+    wheels = {
+        name: unpacked(
+            root / f"pypi-{name}-{pin['version']}", pin["url"], pin["sha256"]
+        )
+        for name, pin in WHEELS.items()
+    }
     built = root / "build_linux"
     built.mkdir(exist_ok=True)
     configure(source, built)
@@ -182,6 +224,8 @@ def build(root: Path) -> None:
         register,
         module,
         [tree for name, tree in alpine.items() if name != "busybox-static"],
+        list(wheels.values()),
+        site_packages(alpine["python3"]),
         root,
     )
     print(f"✅ The guest is in {root}: bzImage and initramfs.cpio.")
@@ -237,7 +281,8 @@ def unpacked(tree: Path, url: str, sha256: str, *, inside: str = "") -> Path:
     that is the tree, if it has one.
 
     🐧 An Alpine package is a gzipped tar of its files, after its
-    signature and what it says of itself, which come along too.
+    signature and what it says of itself, which come along too. A wheel is
+    a zip of the files that go in Python's `site-packages`.
     """
     if tree.is_dir():
         return tree
@@ -255,8 +300,12 @@ def unpacked(tree: Path, url: str, sha256: str, *, inside: str = "") -> Path:
                 "for whoever looks after the guest to settle."
             )
         unpacking = Path(staging) / "unpacked"
-        with tarfile.open(fetched) as archive:
-            archive.extractall(unpacking, filter="tar")
+        if fetched.suffix == ".whl":
+            with zipfile.ZipFile(fetched) as wheel:
+                wheel.extractall(unpacking)
+        else:
+            with tarfile.open(fetched) as archive:
+                archive.extractall(unpacking, filter="tar")
         (unpacking / inside).rename(tree)
     return tree
 
@@ -326,13 +375,16 @@ def initramfs(
     register: Path,
     module: Path,
     packages: list[Path],
+    wheels: list[Path],
+    site_packages: str,
     root: Path,
 ) -> None:
     """The guest's root, as a cpio: busybox, `register`, the driver, Alpine.
 
     The driver is its `module`, which goes where a distribution keeps a
     module built apart from the kernel. Alpine's is the files of each of
-    its `packages`, each unpacked in its tree.
+    its `packages`, each unpacked in its tree, and a wheel's go in Python's
+    `site-packages`, less what a program has no use for (`UNUSED`).
     🐧 An initramfs is a small root filesystem the kernel unpacks into
     memory and runs `/init` from, before it has any disk. It is made by
     the kernel's own tool, `usr/gen_init_cpio`, from a list of what goes
@@ -358,6 +410,13 @@ def initramfs(
                 f"file {extra}/{module.name} {module} 0644 0 0",
                 f"file /init {INIT} 0755 0 0",
                 *(line for tree in packages for line in listed_tree(tree)),
+                *(
+                    line
+                    for tree in wheels
+                    for line in listed_tree(
+                        tree, at=site_packages, unused=UNUSED
+                    )
+                ),
             )
         )
         + "\n"
@@ -369,30 +428,58 @@ def initramfs(
     )
 
 
-def listed_tree(tree: Path) -> list[str]:
-    """`gen_init_cpio`'s lines for an unpacked package's files, at the root.
+def site_packages(python: Path) -> str:
+    """Where Alpine's python3, unpacked in `python`, has its packages go."""
+    found = list((python / "usr" / "lib").glob("python3.*"))
+    if len(found) != 1:
+        raise Failed(
+            f"Alpine's python3 has {len(found)} folders of Python's "
+            "libraries under /usr/lib, and the guest's packages go in the "
+            "one: tools/build_guest.py needs to say which."
+        )
+    (version,) = found
+    return f"/usr/lib/{version.name}/site-packages"
+
+
+def listed_tree(
+    tree: Path, *, at: str = "", unused: tuple[str, ...] = ()
+) -> list[str]:
+    """`gen_init_cpio`'s lines for an unpacked package's files, in `at`.
 
     Each folder comes before what is in it, and a link stays a link. What
     the package says of itself, its files named with a dot at its top, is
-    left out.
+    left out, and so is anything named like one of the `unused` patterns.
+    `at` is a folder of the root that is made already (Alpine's python3
+    makes `site-packages`), or the root itself.
     """
     lines = []
     for folder, folders, files in os.walk(tree):
-        folders.sort()
-        at = Path(folder)
+        folders[:] = sorted(
+            name for name in folders if not _is_unused(name, unused)
+        )
+        here = Path(folder)
         for name in [*folders, *sorted(files)]:
-            path = at / name
+            path = here / name
             inside = path.relative_to(tree)
-            if inside.parts[0].startswith("."):
+            if inside.parts[0].startswith(".") or (
+                name in files and _is_unused(name, unused)
+            ):
                 continue
             mode = f"{path.lstat().st_mode & 0o7777:04o}"
             if path.is_symlink():
-                lines.append(f"slink /{inside} {os.readlink(path)} 0777 0 0")
+                lines.append(
+                    f"slink {at}/{inside} {os.readlink(path)} 0777 0 0"
+                )
             elif path.is_dir():
-                lines.append(f"dir /{inside} {mode} 0 0")
+                lines.append(f"dir {at}/{inside} {mode} 0 0")
             else:
-                lines.append(f"file /{inside} {path} {mode} 0 0")
+                lines.append(f"file {at}/{inside} {path} {mode} 0 0")
     return lines
+
+
+def _is_unused(name: str, unused: tuple[str, ...]) -> bool:
+    """Whether a file or folder `name` is like one of the `unused`."""
+    return any(fnmatch.fnmatch(name, pattern) for pattern in unused)
 
 
 def command(*argv: str) -> None:

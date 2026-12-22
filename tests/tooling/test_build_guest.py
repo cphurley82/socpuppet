@@ -13,6 +13,7 @@ import shutil
 import sys
 import tarfile
 import tomllib
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,7 +97,30 @@ ALPINE = {
         "usr/lib/python3.14/os.py": b"",
     },
     "libffi": {".PKGINFO": b"", "usr/lib/libffi.so.8": b"libffi"},
+    "zlib": {".PKGINFO": b"", "usr/lib/libz.so.1": b"zlib"},
 }
+
+
+#: What numpy's wheel holds, stood in for: its package, its own libraries
+#: beside it, what a wheel says of itself, and what it carries that a
+#: program has no use for.
+NUMPY = {
+    "numpy/__init__.py": b"",
+    "numpy/_core/_multiarray_umath.so": b"numpy",
+    "numpy/_core/tests/test_numeric.py": b"",
+    "numpy/__init__.pyi": b"",
+    "numpy.libs/libscipy_openblas64_.so": b"openblas",
+    "numpy-1.0.dist-info/METADATA": b"",
+}
+
+
+def wheel(files: dict[str, bytes]) -> bytes:
+    """A wheel of `files`: a zip."""
+    made = io.BytesIO()
+    with zipfile.ZipFile(made, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return made.getvalue()
 
 
 @dataclass
@@ -196,7 +220,20 @@ def machine(tmp_path, monkeypatch):
             for name, data in packages.items()
         },
     )
+    numpy = wheel(NUMPY)
+    monkeypatch.setattr(
+        tool,
+        "WHEELS",
+        {
+            "numpy": {
+                "version": "1.0",
+                "url": "https://pypi.example/numpy-1.0.whl",
+                "sha256": hashlib.sha256(numpy).hexdigest(),
+            }
+        },
+    )
     stand_ins.served = {
+        "https://pypi.example/numpy-1.0.whl": numpy,
         tool.kernel_url("6.0.1"): kernel,
         **{
             tool.alpine_url(name, "1.0-r0"): data
@@ -264,6 +301,51 @@ def test_its_initramfs_leaves_out_what_alpines_packages_say_of_themselves(
 
 def test_each_alpine_package_is_pinned_by_its_sha256():
     assert all(len(pin["sha256"]) == 64 for pin in _tool().ALPINE.values())
+
+
+def test_each_wheel_is_pinned_by_its_sha256():
+    assert all(len(pin["sha256"]) == 64 for pin in _tool().WHEELS.values())
+
+
+def test_its_initramfs_has_numpy_and_its_libraries_where_pythons_packages_go(
+    machine,
+):
+    assert machine.run() is None
+
+    listed = (machine.root / "initramfs.cpio").read_text().splitlines()
+    packages = "/usr/lib/python3.14/site-packages"
+    for kept in (
+        "numpy/__init__.py",
+        "numpy/_core/_multiarray_umath.so",
+        "numpy.libs/libscipy_openblas64_.so",
+        "numpy-1.0.dist-info/METADATA",
+    ):
+        assert any(
+            line.startswith(f"file {packages}/{kept} ") for line in listed
+        ), kept
+
+
+def test_its_initramfs_leaves_out_numpys_tests_and_type_stubs(machine):
+    assert machine.run() is None
+
+    listed = (machine.root / "initramfs.cpio").read_text().splitlines()
+    packages = "/usr/lib/python3.14/site-packages"
+    for left_out in ("numpy/_core/tests", "numpy/__init__.pyi"):
+        assert not any(
+            line.startswith(
+                (f"file {packages}/{left_out}", f"dir {packages}/{left_out}")
+            )
+            for line in listed
+        ), left_out
+
+
+def test_a_wheel_that_is_not_what_was_pinned_is_refused(machine, monkeypatch):
+    monkeypatch.setitem(machine.tool.WHEELS["numpy"], "sha256", "0" * 64)
+
+    failure = machine.run()
+
+    assert "0" * 64 in str(failure)
+    assert not (machine.root / "initramfs.cpio").exists()
 
 
 def test_its_initramfs_has_the_register_tool_built_static(machine):
