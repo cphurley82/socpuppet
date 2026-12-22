@@ -345,7 +345,8 @@ def configure(source: Path, built: Path) -> None:
     """Configure the kernel: x86_64's defconfig, with the guest's options.
 
     Stops, naming them, if the kernel leaves out any of the options asked
-    for, as it does one whose dependencies are not met.
+    for, as it does one whose dependencies are not met, or has one that was
+    to be off.
     """
     command(*make(source, built), "x86_64_defconfig")
     command(
@@ -359,14 +360,16 @@ def configure(source: Path, built: Path) -> None:
     wanted = [
         line
         for line in OPTIONS.read_text().splitlines()
-        if line.startswith("CONFIG_")
+        # An option that is off is a comment to a person, and not to Linux.
+        if line.startswith("CONFIG_") or line.endswith(" is not set")
     ]
     if left_out := [line for line in wanted if line not in have]:
         raise Failed(
-            "Linux's configuration left out what the guest asks for: "
-            f"{', '.join(left_out)}. Its dependencies are not met in "
-            f"x86_64's defconfig; {OPTIONS.relative_to(REPOSITORY)} needs "
-            "them too."
+            "Linux's configuration is not what the guest asks for, in: "
+            f"{', '.join(left_out)}. One asked for has dependencies that "
+            "x86_64's defconfig does not meet, and one that was to be off is "
+            "selected by another: say those too, in "
+            f"{OPTIONS.relative_to(REPOSITORY)}."
         )
 
 

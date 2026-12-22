@@ -9,6 +9,7 @@ the tests say what it asks for without fetching or building Linux.
 import hashlib
 import importlib.util
 import io
+import re
 import shutil
 import sys
 import tarfile
@@ -43,6 +44,15 @@ WANTED = [
     .read_text()
     .splitlines()
     if line.startswith("CONFIG_")
+]
+#: Those it asks to be off.
+UNWANTED = [
+    found[1]
+    for found in re.finditer(
+        r"^# (CONFIG_\w+) is not set$",
+        (REPO / "tools" / "guest" / "linux.config").read_text(),
+        re.MULTILINE,
+    )
 ]
 
 
@@ -137,6 +147,8 @@ class Machine:
     ran: list[tuple[str, ...]] = field(default_factory=list)
     #: The kernel's options its configuration leaves out, whatever is asked.
     refused: frozenset[str] = frozenset()
+    #: Those it turns on, whatever is asked, as when another selects them.
+    selected: frozenset[str] = frozenset()
 
     def download(self, url: str, to: Path) -> None:
         self.fetched.append(url)
@@ -155,10 +167,13 @@ class Machine:
             fragment = Path(argv[-1]).read_text().splitlines()
             with (out / ".config").open("a") as config:
                 for line in fragment:
-                    if line.startswith("CONFIG_") and not any(
-                        line.startswith(f"{option}=") for option in self.refused
+                    option = re.match(r"(?:# )?(CONFIG_\w+)[= ]", line)
+                    if option and option[1] not in (
+                        self.refused | self.selected
                     ):
                         config.write(line + "\n")
+                for option in self.selected:
+                    config.write(f"{option}=y\n")
         elif "bzImage" in argv:
             (out / "arch/x86/boot").mkdir(parents=True, exist_ok=True)
             (out / "arch/x86/boot/bzImage").write_bytes(b"kernel")
@@ -422,6 +437,16 @@ def test_a_download_that_is_not_what_was_pinned_is_refused(
 
     assert "0" * 64 in str(failure)
     assert not (machine.root / "linux-6.0.1").exists()
+
+
+def test_a_kernel_with_an_option_it_was_to_be_without_is_refused(machine):
+    option = UNWANTED[0]
+    machine.selected = frozenset({option})
+
+    failure = machine.run()
+
+    assert f"{option} is not set" in str(failure)
+    assert not (machine.root / "bzImage").exists()
 
 
 def test_a_kernel_that_leaves_out_an_option_asked_for_is_refused(machine):
