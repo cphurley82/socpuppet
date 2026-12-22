@@ -60,7 +60,8 @@ from socpuppet.components import (
     Watchdog,
 )
 from socpuppet.interrupt_map import InterruptEntry
-from socpuppet.regs import virtio_mmio
+from socpuppet.regs import scale_up_switch, virtio_mmio
+from socpuppet.time import us
 from wiring import what_drives
 from zephyr_module import (
     ZEPHYR_MODULE,
@@ -70,6 +71,11 @@ from zephyr_module import (
 
 #: What a root port says it is: a bridge from one PCI bus to another.
 PCI_TO_PCI_BRIDGE = 0x06_04_00
+#: What a class reads as where there is no function: all ones.
+NOTHING_THERE = 0xFF_FF_FF
+#: Long enough for the cards' firmware to start and train their scale-up
+#: links, which takes a microsecond from its asking.
+LINKS_TRAINED = us(100)
 
 
 class TestTheZephyrBoardForTheHost:
@@ -1190,14 +1196,7 @@ class TestTheHostWithAcceleratorCardsBeneathRootPorts:
         # before it does, the ports are on bus 0 and show as bridges.
         # 💡 Each card's 🎭 firmware is a bus master too, so the view is
         # the host CPU's.
-        classes = [
-            board.platform.peek32(
-                IO_BASE + ROOT_PORTS_ECAM_OFFSET + (device << 15) + 0x08,
-                via=board.cpu.socket,
-            )
-            >> 8
-            for device in (0, 1)
-        ]
+        classes = [class_on_bus_0(board, device) for device in (0, 1)]
 
         assert classes == [PCI_TO_PCI_BRIDGE] * 2
 
@@ -1208,6 +1207,56 @@ class TestTheHostWithAcceleratorCardsBeneathRootPorts:
     def test_is_refused_more_drives_and_cards_than_there_are_ports(self):
         with pytest.raises(ValueError, match="6 drives and cards or fewer"):
             host(drive_blocks=64, drives=2, cards=5, root_ports=True)
+
+
+class TestTheHostWithAScaleUpSwitch:
+    @pytest.mark.platform
+    def test_joins_card_n_to_port_n_of_the_switch(self):
+        # A card's serial number is its device number, and the drive is
+        # device 0.
+        board = host(drive_blocks=64, cards=4, root_ports=True, scale_up=True)
+        board.platform.build()
+        board.platform.run(LINKS_TRAINED)
+
+        assert [far_end_of(board, port) for port in range(4)] == [1, 2, 3, 4]
+
+    @pytest.mark.platform
+    def test_shows_a_root_port_for_it_after_the_cards(self):
+        board = host(drive_blocks=64, cards=2, root_ports=True, scale_up=True)
+        board.platform.build()
+
+        assert [class_on_bus_0(board, device) for device in range(5)] == [
+            *[PCI_TO_PCI_BRIDGE] * 4,
+            NOTHING_THERE,
+        ]
+
+    def test_is_refused_without_cards_to_join(self):
+        with pytest.raises(ValueError, match="cards=4"):
+            host(scale_up=True)
+
+    def test_is_refused_with_as_many_cards_as_there_are_root_ports(self):
+        with pytest.raises(ValueError, match=r"scale-up switch.*Give it 5"):
+            host(cards=6, root_ports=True, scale_up=True)
+
+
+def far_end_of(board, port):
+    """The serial number of the card that trained the switch's `port`."""
+    return board.platform.peek32(
+        scale_up_switch.PORT_FAR_END + 4 * port,
+        via=board.fabric.endpoint.bar0,
+    )
+
+
+def class_on_bus_0(board, device):
+    """What device `device` of bus 0 says it is, as the host's CPU reads it:
+    the upper three bytes of its configuration space's third word."""
+    return (
+        board.platform.peek32(
+            IO_BASE + ROOT_PORTS_ECAM_OFFSET + (device << 15) + 0x08,
+            via=board.cpu.socket,
+        )
+        >> 8
+    )
 
 
 class TestTheHostAskedForADriveOfNoSize:

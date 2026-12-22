@@ -111,6 +111,7 @@ from socpuppet.boards.drive import (
     add_behavioral_drive,
 )
 from socpuppet.boards.manager import Manager
+from socpuppet.boards.scale_up import ScaleUpFabric, add_scale_up_switch
 from socpuppet.boards.virtio import Virtio, VirtioSlots, add_virtio
 from socpuppet.components import (
     Aplic,
@@ -208,7 +209,7 @@ ROOT_PORTS_WINDOW_SIZE = 0x60_0000
 ROOT_PORTS_ECAM_OFFSET = PCIE_WINDOW_OFFSET + ROOT_PORTS_WINDOW_SIZE
 ROOT_PORTS_ECAM_SIZE = 0x80_0000
 #: Each root port's window, and so how many ports there are room for: a
-#: drive or a card beneath each.
+#: drive, a card or the scale-up switch's management function beneath each.
 ROOT_PORT_WINDOW_SIZE = 0x10_0000
 ROOT_PORTS_MOST_LINKS = ROOT_PORTS_WINDOW_SIZE // ROOT_PORT_WINDOW_SIZE
 #: With an IOMMU: where its registers are, counted from the start of the IO
@@ -372,6 +373,9 @@ class Host[Drive: PcieDrive](NamedTuple):
     #: The accelerator cards, in the order of their links, if the host was
     #: described with them.
     cards: tuple[AcceleratorCard, ...] = ()
+    #: 🎭 The switch the cards' scale-up ports meet at, and its management
+    #: function, if the host was described with one (`scale_up`).
+    fabric: ScaleUpFabric | None = None
     #: The IO die's manager, if the host was described with one.
     manager: Manager | None = None
     #: The boot ROM the CPU starts in, if the host was described with one.
@@ -396,6 +400,7 @@ def host(
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    scale_up: bool = False,
     manager: AddManager | None = None,
     trace: bool = False,
     ram: int = RAM_SIZE,
@@ -418,6 +423,7 @@ def host[Drive: PcieDrive](
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    scale_up: bool = False,
     drive: AddDrive[Drive],
     manager: AddManager | None = None,
     trace: bool = False,
@@ -440,6 +446,7 @@ def host(
     drives: int = 1,
     root_ports: bool = False,
     cards: int = 0,
+    scale_up: bool = False,
     drive: AddDrive[Any] | None = None,
     manager: AddManager | None = None,
     trace: bool = False,
@@ -492,6 +499,11 @@ def host(
     and cards in all. 🎭 Each is a card with the stand-in for its
     firmware (`socpuppet.boards.accelerator_card.add_scripted_accelerator`),
     which needs no image.
+
+    With `scale_up` as well, the cards' scale-up ports meet at 🎭 a switch
+    in the group `fabric`, card n on its port n, and the host manages the
+    switch through a PCIe function of its own beneath the root port after
+    the cards' (`socpuppet.boards.scale_up`): it takes one of the six.
 
     `drive` is the function that describes each SSD. 🎭 With none it is
     the stand-in drive, `add_behavioral_drive`. `drive=add_ssd`, from
@@ -572,16 +584,31 @@ def host(
             "beneath a root port of its own, as in a server. Give it root "
             f"ports too: host(cards={cards}, root_ports=True)."
         )
-    # A drive or a card on each of the root complex's links.
-    ssds_on_links = 0 if drive_blocks is None else drives
-    links = ssds_on_links + cards
-    if root_ports and links > ROOT_PORTS_MOST_LINKS:
+    if scale_up and not cards:
         raise ValueError(
-            f"The host was given {links} drives and cards, each beneath a "
-            f"root port, and has room for {ROOT_PORTS_MOST_LINKS}: a root "
+            "The host was given a scale-up switch and no cards for it to "
+            "join. Give it cards too: "
+            "host(cards=4, root_ports=True, scale_up=True)."
+        )
+    # A drive or a card on each of the root complex's links, and the
+    # switch's management function on the last.
+    ssds_on_links = 0 if drive_blocks is None else drives
+    drives_and_cards = ssds_on_links + cards
+    links = drives_and_cards + 1 if scale_up else drives_and_cards
+    if root_ports and links > ROOT_PORTS_MOST_LINKS:
+        room = ROOT_PORTS_MOST_LINKS - 1 if scale_up else ROOT_PORTS_MOST_LINKS
+        beside = (
+            " beside a scale-up switch, whose management function takes a "
+            "root port of its own"
+            if scale_up
+            else ""
+        )
+        raise ValueError(
+            f"The host was given {drives_and_cards} drives and cards, each "
+            f"beneath a root port{beside}, and has room for {room}: a root "
             "port's memory window is a MiB at least, and the host's has "
-            f"{ROOT_PORTS_MOST_LINKS} MiB. Give it {ROOT_PORTS_MOST_LINKS} "
-            "drives and cards or fewer."
+            f"{ROOT_PORTS_MOST_LINKS} MiB. Give it {room} drives and cards "
+            "or fewer."
         )
     if iommu and drive_blocks is None:
         raise ValueError(
@@ -668,6 +695,7 @@ def host(
     platform.connect(d2d.a.initiator, compute.bus.add_input())
     host_drive: HostDrive[Any] | None = None
     host_cards: tuple[AcceleratorCard, ...] = ()
+    fabric: ScaleUpFabric | None = None
     if links:
         root_complex, placed_iommu = _root_complex(
             platform,
@@ -703,6 +731,15 @@ def host(
             )
             for number in range(cards)
         )
+        # And the switch's management function is on the link after theirs.
+        if scale_up:
+            fabric = add_scale_up_switch(
+                platform,
+                root_complex,
+                host_cards,
+                group=platform.group("fabric"),
+                device=drives_and_cards,
+            )
     return Host(
         platform,
         compute.cpu,
@@ -717,6 +754,7 @@ def host(
         io.rtc,
         drive=host_drive,
         cards=host_cards,
+        fabric=fabric,
         manager=placed_manager,
         rom=compute.rom,
         virtio=slots,
