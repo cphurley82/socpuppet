@@ -78,7 +78,7 @@ output = host.carry_out(card.run(handle, spam, program.output_length))
 host.carry_out(card.close())
 ```
 
-The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it, and `tools/guest/mend_the_blade.py` has [the blade go wrong](../blade.md#-with-linux-as-the-host) and mends it.
+The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it, and `tools/guest/mend_the_blade.py` has [the blade go wrong](../blade.md#-with-linux-as-the-host) and mends it. `tools/guest/bring_up_the_grid.py` brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other.
 
 ### 💡 Where the messages are laid out
 
@@ -155,6 +155,24 @@ with SysfsFunction(address) as switch:
     manager = sp.FabricManager(host.open_switch(switch), cards)
     host.carry_out(manager.bring_up([0x10, 0x11, 0x12, 0x13]))
 ```
+
+### The forwarder is left to user space too
+
+A chip of the [grid](../grid.md) has a [forwarder](scale-up-forwarder.md), and its registers are not a function of their own: they are in the card's BAR0, at the offset its `FORWARDER` register says, and the driver has that BAR. The grid's fabric manager reaches them through sysfs all the same, mapping `resource0` beside the driver, as root:
+
+```python
+from socpuppet.grid_fabric_manager import forwarder_of
+from socpuppet.sysfs import SysfsFunction
+
+# host is a UserSpaceHost, and accel0 the card at this address.
+with SysfsFunction("0000:00:01.0") as function:
+    forwarder = host.carry_out(forwarder_of(host.place(function)))
+```
+
+It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and nothing in a forwarder interrupts or does DMA. It is one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
+
+- ⚠️ **It needs root, and a kernel built without `CONFIG_IO_STRICT_DEVMEM`**, which keeps every program out of registers a driver has. It is off by default, a distribution's kernel may have it on, and `tools/guest/linux.config` holds the guest's kernel to having it off.
+- 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step and telling the manager when a link changes. That is worth having once the kernel has something to add, which is an interrupt from the forwarder or a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
 
 ### On the simulated RISC-V host
 
@@ -236,5 +254,5 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 
 - `drivers/accel/socpuppet/socpuppet_accel.c` is the module, `uapi/drm/socpuppet_accel.h` its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
-- `python/socpuppet/accel.py` is the runtime's driver over it, and `python/socpuppet/sysfs.py` the switch's function.
+- `python/socpuppet/accel.py` is the runtime's driver over it, and `python/socpuppet/sysfs.py` the switch's function and a card's forwarder.
 - `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.

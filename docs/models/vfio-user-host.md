@@ -65,6 +65,8 @@ pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None
 
 `socpuppet.boards.guest_accelerator` is the [accelerator card](accelerator-card.md)'s board for a guest: each card is a function with no PCIe around it, and in front of each is a `VfioUserHost` in the card's own group. With `scale_up=True` the cards are joined by the [scale-up switch](scale-up-switch.md), and its PCIe management function is served too, from a `VfioUserHost` of its own in the group `switch`, at the last socket.
 
+`guest_grid(rows=4, columns=4)` serves cards joined in rows and columns instead, with no switch, wired by the [grid](../grid.md)'s own rule. Each card's [forwarder](scale-up-forwarder.md) is in its BAR0, which is 8 KiB then where it is a page without. A guest has room for 16 cards ([why](../grid.md#-with-linux-as-the-head-node)).
+
 `tests/python/test_qemu_guest.py` is the whole of it, in this order:
 
 1. QEMU boots the guest with four cards, and Linux lists four of vendor 0x5350's device 0xACC0 on its bus.
@@ -74,6 +76,7 @@ pump(board.platform, far_ends=board.hosts, until=lambda: qemu.poll() is not None
 5. Others drive the cards through their driver instead, abort a run and reset a card, and, with the switch, bring the fabric up, its management function reached through sysfs ([card-linux-driver.md](card-linux-driver.md)).
 6. A program in the guest, `tools/guest/answer_the_prompt.py`, brings the fabric up as 5 does and has the four cards answer [M45's prompt](../blade.md#the-model) with M45's small transformer, split layer by layer and as a pipeline, and then one card alone: the three say the same letters as M45's Python host, numpy's own, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr application (`TestWhenAProgramInTheGuestAnswersThePromptByItsDriver`, `TestWhenAProgramInTheGuestHasCardsRunningZephyrAnswerThePrompt`). It is the same code that runs in the simulation and from this machine's Python: `socpuppet.transformer.answer` and `programs`, the fabric manager and the collectives, carried out by `UserSpaceHost` over the card's driver.
 7. Another, `tools/guest/mend_the_blade.py`, plays [the blade's five scenarios](../blade.md#-with-linux-as-the-host), a boot each, on both firmwares: something goes wrong, the host's software mends it, and the cards answer with the same letters.
+8. `tools/guest/bring_up_the_grid.py` brings up a 2 by 2 and a 4 by 4 [grid](../grid.md#-with-linux-as-the-head-node), on both firmwares, and every card reads and writes a word of every other's memory. A second program asks each card's forwarder whether the fabric is ready, before and after.
 
 ## A program in the guest drives a card
 

@@ -294,6 +294,63 @@ def script(cards, fabric, ids):
 
 💡 With `timeout=0` a mend writes the detours, resets the link and does not wait for it, so what the chips do next goes by the detours. `tests/python/test_grid_scenarios.py` does this, and has every import.
 
+## The hosts that bring a grid up
+
+The head node's software is the same steps on every host, a [script](#run-it) that `run_script` of `socpuppet.boards.grid` runs, and the manager is one class. What differs is how a read or a write reaches a chip's registers.
+
+| Host | The chips | The grid's board |
+|---|---|---|
+| 🎭 A script in the simulation | beneath the head node's PCIe switches | `grid`, up to 239 chips |
+| A Python program of this machine's, outside the simulation | each at a socket ([vfio-user](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)) | `guest_grid`, up to 16 |
+| 🐧 Linux in a QEMU guest | each in a slot of the guest's PCI bus, with the [card's driver](models/card-linux-driver.md) bound to it | `guest_grid`, up to 16: 4 by 4 |
+
+### 🐧 With Linux as the head node
+
+`tools/guest/bring_up_the_grid.py` is the program Linux runs. The same `sp.GridFabricManager` reaches a chip by two roads:
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+flowchart TB
+    subgraph guest["🐧 Linux in the QEMU guest: the head node"]
+        direction TB
+        fm["🧵 sp.GridFabricManager"]
+        other["another program<br/>cards_ready: is the fabric up?"]
+        drv["socpuppet_accel<br/>the card's driver"]
+        sys["Linux's PCI core<br/>resource0, for root to map"]
+        fm -- "the chip's ID, its programs<br/>/dev/accel/accelN" --> drv
+        fm -- "its table, its READY" --> sys
+        other -- "READY" --> sys
+    end
+    subgraph chip["each chip"]
+        direction TB
+        fe["0x0000 · the frontend<br/>rings and a doorbell"]
+        fw["0x1000 · the forwarder<br/>table, links, counters, READY"]
+    end
+    drv -- "BAR0" --> fe
+    sys -- "the same BAR0" --> fw
+    fw <== "row and column links<br/>to the other chips" ==> rest["the other chips"]
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class drv,sys,fe pcie
+    class fw,rest link
+```
+
+How to read it: from the top, two programs in Linux, the two parts of the kernel they go through, and the two halves of one chip's registers. What needs the chip's rings goes through its driver, on the left. What needs only a register of the forwarder goes through a file of Linux's own, on the right. [The card's Linux driver](models/card-linux-driver.md#the-forwarder-is-left-to-user-space-too) says why, and what a production driver would do.
+
+Linux is told how many chips are in a row (`GRID_COLUMNS=4` on its command line), as a real fabric manager's configuration says which slot is where. Then it finds the wiring out and brings the fabric up as [above](#how-the-fabric-comes-up), and every chip reads and writes a word of every other's memory:
+
+```text
+guest: grid: before, another program finds ready: 0 of 16 cards
+guest: grid: reached 240 of 240 pairs
+guest: grid: sent card to card1: 8 accesses, 32 bytes, of which forwarded 0 accesses, 0 bytes
+...
+guest: grid: sent card to card4: 8 accesses, 32 bytes, of which forwarded 6 accesses, 24 bytes
+...
+guest: grid: after, another program finds ready: 16 of 16 cards
+```
+
+**Why 16.** Each chip takes a slot of the guest's one PCI bus. The bus has 32, the machine QEMU plays (`q35`) takes two, and a guest wants some for its disks and shares, so `guest_grid` stops at 16. 💡 With nothing else in the guest, 30 were tried and worked (5 by 6), and QEMU refused the 31st: no slot. 🚧 More would need PCI bridges in the guest's machine, as the head node in the simulation has PCIe switches.
+
 ## Run it
 
 ```bash
@@ -405,7 +462,9 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 a link down in the middle of answering the prompt | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
-| The fabric manager alone: tables, wiring it was not told, links that are not a grid's | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
+| 🐧 Linux bringing up a 2 by 2 and a 4 by 4 grid through the card's driver, held to the same counts, and a second program asking whether the fabric is ready | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | libvfio-user, QEMU 10.1, the guest ([setup](setup.md#8-vfio-user-optional)); the Zephyr firmware for its Zephyr half |
+| The same grid from this machine's Python, with no guest | `uv run pytest tests/python/test_guest_accelerator.py` | libvfio-user |
+| The fabric manager alone: tables, wiring it was not told, links that are not a grid's, the ready marks | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 | Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
 
 🎓 The words arriving would not show which way they went. So the first test works out what each link should have carried if everything goes along the row and then down the column, and compares every forwarder's counters with it.
@@ -417,7 +476,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 - 🚧 **A job that comes through a chip's reset, or starts with a chip late.** A model split across the chips has come through a link that went down. After the other two, the chips reach each other's memory again, and no model has been run ([the roadmap](roadmap.md#the-grid-phase-11)).
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
-- 🚧 **Linux as the head node**, and vLLM.
+- 🚧 **vLLM on the grid.** Linux brings the fabric up, and nothing it serves uses it yet. Linux on the simulated RISC-V host has not brought a grid up either.
 - **Both ways at once.** Two chips that share neither a row nor a column have two shortest ways between them. The second is only a detour here; a real grid may use both, to spread its traffic.
 - **Time.** An access crosses at once however many links it takes, so a grid here says whether the software is right, not how fast a real one would be.
 - **A third dimension.** Grids joined to each other would be *scale-out*, a network between servers, which is another fabric with other software.
