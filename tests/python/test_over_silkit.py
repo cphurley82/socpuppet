@@ -98,6 +98,10 @@ class TestAScriptWritingToARamOverSilKit:
 
 @needs_silkit
 class TestARegistry:
+    def test_listens_at_the_address_it_is_asked_to(self):
+        with silkit.Registry("127.0.0.1") as registry:
+            assert registry.uri == f"silkit://127.0.0.1:{registry.port}"
+
     def test_ends_with_the_process_that_started_it_however_that_ends(self):
         # The process holding the registry is killed, and so has no chance
         # to stop it.

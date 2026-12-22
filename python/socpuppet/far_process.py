@@ -19,7 +19,7 @@ import queue
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TextIO
 
 from socpuppet.transcript import Line, Transcript
@@ -35,23 +35,27 @@ class FarProcess:
         self._listener.start()
 
     @classmethod
-    def launch(
-        cls, program: str, arguments: Sequence[str], keep: Sequence[int] = ()
+    def start(
+        cls,
+        command: Sequence[str],
+        *,
+        keep: Sequence[int] = (),
+        environment: Mapping[str, str] | None = None,
     ) -> FarProcess:
-        """Start this Python running `program`, with `arguments` after it.
+        """Start `command`, which runs a far process's program.
 
         The far process makes itself one (`as_a_far_process`), and writes
         its consoles' lines to what that gives it (`teller`). It is handed
-        the descriptors `keep` too, which this process may close once this
-        returns.
+        the descriptors `keep`, which this process may close once this
+        returns, and `environment`, or else this process's.
         """
         return cls(
             subprocess.Popen(
-                [sys.executable, "-c", program, *arguments],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 pass_fds=keep,
-                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                env=environment,
             )
         )
 

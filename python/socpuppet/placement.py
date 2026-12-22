@@ -33,6 +33,7 @@ import contextlib
 import json
 import os
 import socket as sockets
+import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
@@ -47,6 +48,7 @@ from socpuppet.far_process import (
     imported,
     teller,
 )
+from socpuppet.machines import AnotherMachine
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
 from socpuppet.time import ms
@@ -270,8 +272,9 @@ def run_on_cores(
     timeout: int | None = None,
     in_step: bool = False,
     step: int = ms(1),
-    pipe: Pipe = "socket",
+    pipe: Pipe | None = None,
     registry: str | None = None,
+    other_machines: Sequence[AnotherMachine] = (),
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -299,35 +302,69 @@ def run_on_cores(
     over, ends this one with a RuntimeError that names its SoCs.
 
     Each link between two processes is carried by `pipe`: a local socket,
-    or SIL Kit (`"silkit"`, docs/models/process-bridge.md), in a build with
-    it. Over SIL Kit the run starts a registry on this machine and stops it
-    at the end, or joins the one at `registry`, a URI such as
-    `silkit://localhost:8500`, and leaves it running.
+    the default on one machine, or SIL Kit (`"silkit"`,
+    docs/models/process-bridge.md), in a build with it. Over SIL Kit the
+    run starts a registry on this machine and stops it at the end, or joins
+    the one at `registry`, a URI such as `silkit://localhost:8500`, and
+    leaves it running.
+
+    With `other_machines`, the board is placed onto this machine's `cores`
+    and then each other machine's (`place_onto_machines`), and each far
+    process is started on its machine. Every link between two processes is
+    then carried by SIL Kit, and the registry the run starts listens on
+    every address of this machine, each process joining it at the one its
+    machine reaches this one by. ⚠️ A `registry` given is joined at its
+    URI by every machine: so not at `localhost`.
     """
     # Refused on any budget, so that a board that runs on one core runs on
     # more.
-    if pipe not in ("socket", "silkit"):
+    if pipe not in ("socket", "silkit", None):
         raise ValueError(
             f'A placed board\'s bridges are carried by "socket" or "silkit", '
             f"and {pipe!r} was asked for."
         )
+    if other_machines and pipe == "socket":
+        raise ValueError(
+            "A board across machines cannot be carried by a local socket, "
+            "which joins processes of one machine: SIL Kit carries it. Leave "
+            'pipe= out, or give "silkit".'
+        )
+    if pipe is None:
+        pipe = "silkit" if other_machines else "socket"
     if pipe == "silkit":
         silkit.refuse_without_silkit()
     where = import_path_of(describe)
     described = json.dumps(arguments)
     board = Board()
     describe(board, **arguments)
-    placement = place_onto_cores(list(board.socs), cores)
+    machines = place_onto_machines(
+        list(board.socs), [cores, *(other.cores for other in other_machines)]
+    )
+    placement = tuple(process for machine in machines for process in machine)
+    # The machine each process is started on, by its place: None for this
+    # one's.
+    started_on: list[AnotherMachine | None] = [None] * len(machines[0])
+    for other, processes in zip(other_machines, machines[1:], strict=True):
+        started_on += [other] * len(processes)
     nearer = _links_nearer_the_first(board, placement)
     pace = _Pace(in_step, step)
     far: list[FarProcess] = []
     with contextlib.ExitStack() as stack:
-        carriages = _carriages(pipe, registry, board, placement, stack)
+        carriages = _carriages(
+            pipe,
+            registry,
+            board,
+            placement,
+            stack,
+            reached_at=[
+                "localhost" if on is None else on.reaches_this_one_at()
+                for on in started_on
+            ],
+        )
         try:
             for process in range(1, len(placement)):
                 far.append(
-                    FarProcess.launch(
-                        _FAR_PROCESS,
+                    _start(
                         [
                             where,
                             described,
@@ -337,6 +374,7 @@ def run_on_cores(
                             json.dumps(pace._asdict()),
                         ],
                         keep=tuple(carriages[process].sockets.values()),
+                        on=started_on[process],
                     )
                 )
                 for each in carriages[process].sockets.values():
@@ -349,12 +387,16 @@ def run_on_cores(
                 _run(pace, platform, transcript, until, timeout)
             else:
                 transcript.run_until(lambda: until(transcript), timeout)
-            for socs, far_process in zip(placement[1:], far, strict=True):
+            for socs, on, far_process in zip(
+                placement[1:], started_on[1:], far, strict=True
+            ):
                 status = far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
                 if status != 0:
+                    there = "" if on is None else f", on {on.name},"
                     raise RuntimeError(
-                        f"The process holding {', '.join(socs)} ended with "
-                        f"status {status}. What it wrote last, above, says why."
+                        f"The process holding {', '.join(socs)}{there} ended "
+                        f"with status {status}. What it wrote last, above, "
+                        "says why."
                     )
             transcript.listen()
             if far and in_step:
@@ -364,6 +406,28 @@ def run_on_cores(
                 if far_process.returncode is None:
                     far_process.kill()
     return BoardRun(transcript, placement)
+
+
+def _start(
+    arguments: Sequence[str],
+    *,
+    keep: Sequence[int],
+    on: AnotherMachine | None,
+) -> FarProcess:
+    """Start a far process with `arguments`, here or `on` another machine.
+
+    Here it is handed the descriptors `keep`, and finds what this Python
+    finds; on another machine, its own Python is run there, and it is
+    handed nothing.
+    """
+    program = ["-c", _FAR_PROCESS, *arguments]
+    if on is not None:
+        return FarProcess.start(on.command(program))
+    return FarProcess.start(
+        [sys.executable, *program],
+        keep=keep,
+        environment={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
 
 
 def _run(
@@ -408,20 +472,33 @@ def _carriages(
     board: Board,
     placement: tuple[tuple[str, ...], ...],
     stack: contextlib.ExitStack,
+    *,
+    reached_at: Sequence[str],
 ) -> list[_Carriage]:
     """How each process's links to others are carried, over `pipe`.
 
     Over SIL Kit, with no `registry` given, one is started on this machine
-    and stopped when `stack` closes; with no link between processes, none
-    is, and nothing is joined.
+    and stopped when `stack` closes, and each process joins it at the
+    address its machine reaches this one by, in `reached_at` by its place;
+    with no link between processes, none is, and nothing is joined.
     """
     if pipe == "socket":
         return _over_sockets(board, placement)
     if not _links_between_processes(board, placement):
         return [_Carriage() for _ in placement]
-    if registry is None:
-        registry = stack.enter_context(silkit.Registry()).uri
-    return _over_silkit(board, placement, registry)
+    if registry is not None:
+        return _over_silkit(board, placement, [registry] * len(placement))
+    # 💡 Listening on every address, so that each machine reaches it by
+    # whichever it can.
+    anywhere = any(address != "localhost" for address in reached_at)
+    started = stack.enter_context(
+        silkit.Registry("0.0.0.0" if anywhere else "localhost")
+    )
+    return _over_silkit(
+        board,
+        placement,
+        [f"silkit://{address}:{started.port}" for address in reached_at],
+    )
 
 
 def _over_sockets(
@@ -437,9 +514,13 @@ def _over_sockets(
 
 
 def _over_silkit(
-    board: Board, placement: tuple[tuple[str, ...], ...], registry: str
+    board: Board,
+    placement: tuple[tuple[str, ...], ...],
+    registry: Sequence[str],
 ) -> list[_Carriage]:
-    """Each process's links over SIL Kit, through the registry `registry`.
+    """Each process's links over SIL Kit, through the registry.
+
+    Each process joins it at the URI `registry` has at its place.
 
     Each process is a participant named for this process and its place, so
     that two runs may share a registry.
@@ -452,7 +533,9 @@ def _over_silkit(
         far[a][name] = named[b]
         far[b][name] = named[a]
     return [
-        _Carriage(registry=registry, participant=named[place], far=far[place])
+        _Carriage(
+            registry=registry[place], participant=named[place], far=far[place]
+        )
         for place in range(len(placement))
     ]
 

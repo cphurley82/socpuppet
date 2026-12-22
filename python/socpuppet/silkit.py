@@ -3,8 +3,8 @@
 🎓 SIL Kit is Vector's open-source library for joining simulators: each
 process is a participant, and finds the others through a registry, a small
 program they all connect to first. Over it, a process bridge's messages go
-by SIL Kit's publish and subscribe, between processes on this machine or,
-one day, on two (docs/models/process-bridge.md). `sp.run_on_cores(...,
+by SIL Kit's publish and subscribe, between processes on this machine or on
+several (docs/models/process-bridge.md). `sp.run_on_cores(...,
 pipe="silkit")` does all of this for a placed board; this module is what it
 does it with.
 
@@ -59,14 +59,18 @@ def refuse_without_silkit() -> None:
 class Registry:
     """A SIL Kit registry this process runs, on this machine, while it is open.
 
-    It listens on a port the system picks, and says which in `uri`, for
-    participants to join (`Participant`). Use it in a `with`: it is stopped
-    at the end, and on Linux, if the thread that started it ends first, it
-    ends with it.
+    It listens at the address `listen_at`, on a port the system picks, and
+    says which in `uri`, for participants to join (`Participant`). Use it in
+    a `with`: it is stopped at the end, and on Linux, if the thread that
+    started it ends first, it ends with it.
+
+    ⚠️ SIL Kit asks nothing of whoever connects: listen at an address other
+    machines reach only on a network you trust.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, listen_at: str = "localhost") -> None:
         refuse_without_silkit()
+        self._listen_at = listen_at
         self._process: subprocess.Popen[bytes] | None = None
         self._uri = ""
 
@@ -83,7 +87,7 @@ class Registry:
                     str(os.getpid()),
                     _core.silkit_registry_program,
                     "--listen-uri",
-                    "silkit://localhost:0",
+                    f"silkit://{self._listen_at}:0",
                     "--generate-configuration",
                     str(said),
                     "--log",
@@ -110,8 +114,13 @@ class Registry:
 
     @property
     def uri(self) -> str:
-        """Where it listens, as `silkit://localhost:` and the port."""
+        """Where it listens, as `silkit://`, its address, `:` and its port."""
         return self._uri
+
+    @property
+    def port(self) -> int:
+        """The port it listens on."""
+        return int(self._uri.rpartition(":")[2])
 
     @property
     def pid(self) -> int:
