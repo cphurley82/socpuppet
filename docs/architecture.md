@@ -372,6 +372,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [Real-time clock](models/rtc.md)
 - [ROM](models/rom.md)
 - [Router](models/router.md)
+- [Scale-up forwarder](models/scale-up-forwarder.md), a card's links to its neighbours with no switch between
 - [Scale-up link](models/scale-up-link.md), between accelerator cards, and each card's [scale-up port](models/scale-up-port.md)
 - [SPI flash](models/spi-flash.md)
 - [System controller](models/system-controller.md)

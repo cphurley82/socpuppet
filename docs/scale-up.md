@@ -41,6 +41,8 @@ How to read it: thin arrows are PCIe, the thick one is the scale-up link, and th
 
 💡 The interesting part of scale-up is not the wire. It is the software around it: something has to give each accelerator an address, tell the switch the way to each, notice when a link goes down, and put things right while jobs are running. That software is what socpuppet's blade lets you run and test, with no hardware.
 
+🎓 A switch is one way to join accelerators. The other is to join the chips to each other directly, in rows and columns, and have each chip *forward* what is for another. socpuppet's blade has a switch; a card can also have a [forwarder](models/scale-up-forwarder.md), and a grid of such cards is what comes next ([the roadmap](roadmap.md#the-grid-phase-11)).
+
 ⚠️ socpuppet's link is of UALink's kind, written from the consortium's public overview alone. It claims no compliance with any standard, so the pages call it "the scale-up link", its "port" and its "switch" ([why](models/scale-up-link.md#what-it-stands-for)).
 
 ## The cast
@@ -97,6 +99,7 @@ How to read it: the top box is software on the host, the middle box is one card,
 | An accelerator card | A data-centre inference card: a PCIe device with a control CPU, memory of its own, a compute engine and a scale-up port | An SoC with its own RISC-V CPU and Zephyr firmware, or 🎭 a script for the firmware. 🎭 The engine does the arithmetic in one step, with no timing | [accelerator card](models/accelerator-card.md) |
 | The scale-up port | The part of an accelerator that speaks the scale-up link | Trains its link, holds the card's ID, and lets the other cards into one window of memory | [scale-up port](models/scale-up-port.md) |
 | The scale-up switch | An NVSwitch, or a UALink switch | 🎭 Routes each access by its ID at once: no lanes, no packets, no latency | [scale-up switch](models/scale-up-switch.md) |
+| The scale-up forwarder, on a card with neighbours and no switch; not on the blade | The small switch inside a chip that is joined to others directly | Sends each access out of the port its table names, its own card's and other cards' alike | [scale-up forwarder](models/scale-up-forwarder.md) |
 | The fabric manager | NVIDIA's Fabric Manager daemon, or a UALink switch's agent | `sp.FabricManager`, Python that runs on any of the hosts | [scale-up link](models/scale-up-link.md) |
 | The runtime | A vendor's library that loads models and starts runs | `sp.Card`, Python, over one of two drivers | [accelerator card](models/accelerator-card.md#-a-host-in-python) |
 | The collectives | NCCL, the library GPUs combine results with | `sp.Communicator`, which writes them into each card's program, and `run_together` from `socpuppet.collectives`, which runs the group | [the blade](blade.md#the-collectives) |
@@ -148,10 +151,12 @@ Each word is used with one meaning on every page. First the words of scale-up, t
 | **card** | An accelerator, as the host sees it: a PCIe device with its own CPU, firmware, memory and engine | [accelerator card](models/accelerator-card.md) |
 | **program** | What a card runs: a list of steps (multiply, add, copy…) with its weights. A model is compiled into one program for each card | [a program](models/accelerator-card.md#a-program) |
 | **scale-up link** | The connection from a card's port to a port of the switch, and by extension the whole network of them | [scale-up link](models/scale-up-link.md) |
-| **port** | Either end of one link: a card has one scale-up port, the switch has one for each card | [scale-up port](models/scale-up-port.md) |
+| **port** | Either end of one link: a card has one scale-up port, the switch has one for each card, and a forwarder has one for its own card and one for each neighbour | [scale-up port](models/scale-up-port.md) |
+| **neighbour** | A card at the other end of a link, with no switch between | [scale-up forwarder](models/scale-up-forwarder.md) |
+| **forward** | What a card's hardware does with an access that arrives from one neighbour and is for another card: it sends it out again, by the port its table names. The part that does it is the card's **forwarder** | [where an access goes](models/scale-up-forwarder.md#where-an-access-goes) |
 | **training** | What the two ends of a link do before it can carry anything. A link is *up* once it has trained, and *down* before, or after it fails | [bringing the link up](models/scale-up-port.md#bringing-the-link-up) |
 | **accelerator ID** | A card's address on the link, ten bits. A program names another card by its ID | [scale-up link](models/scale-up-link.md#what-it-stands-for) |
-| **route** | The switch's note that an ID is reached through one of its ports | [scale-up switch](models/scale-up-switch.md#what-it-does) |
+| **route** | The switch's note, or a forwarder's, that an ID is reached through one of its ports | [scale-up switch](models/scale-up-switch.md#what-it-does) |
 | **fabric** | The cards and the switch, once every card has an ID and the switch a route to each. A fabric is *ready* when its manager says so | [how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up) |
 | **fabric manager** | The software on the host that makes the fabric and keeps it: `sp.FabricManager` | [scale-up link](models/scale-up-link.md#how-a-fabric-comes-up) |
 | **mend** | What the fabric manager does after a link changes: take the card out, reset its port, give it its ID again if it lost it, and bring it back in | [mending](models/scale-up-link.md#mending-fabricmend) |
@@ -188,6 +193,7 @@ Each word is used with one meaning on every page. First the words of scale-up, t
 | 2 | [Accelerator card](models/accelerator-card.md) | What a card is, how the host talks to it, a run from request to response, and what a reset forgets |
 | 3 | [Scale-up link](models/scale-up-link.md) | The mechanism: bring-up, an access end to end, the refusals, and `mend` |
 | 4 | [Scale-up port](models/scale-up-port.md), then [scale-up switch](models/scale-up-switch.md) | The two ends, register by register |
+| | [Scale-up forwarder](models/scale-up-forwarder.md), if your chips are joined with no switch | Three cards in an L, and an access that crosses the one between |
 | 5 | [The blade](blade.md) | Four cards sharing a model both ways, the collectives, and five things going wrong |
 | 6 | [A board on a budget of cores](placement.md) | Running it on several of this machine's cores |
 | 7 | [A QEMU guest as the host](models/vfio-user-host.md) and [the card's Linux driver](models/card-linux-driver.md) | The same software driving the cards from a real Linux, through a real kernel driver |
@@ -205,6 +211,8 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | The link's contract, in C++: training, an access landing in a window, each refusal, atomics | `uv run ctest --preset fast -R ScaleUpLinkContract` | Nothing |
 | The fabric manager's decisions, with each piece of news arriving exactly when the test says | `uv run pytest tests/python/test_fabric_manager.py` | Nothing |
 | A fabric coming up, routing, the refusals, the switch's counters, a link down and mended, a card reset | `uv run pytest tests/python/test_scale_up_link.py` | Nothing; Zephyr for the tests on the real firmware |
+| A card forwarding, in C++: training, tables, counters, each refusal and where it was | `uv run ctest --preset fast -R ScaleUpForwarderContract` | Nothing |
+| Three cards in an L: one reaches another's memory through the idle card between, or is refused with a link down | `uv run pytest tests/python/test_scale_up_forwarder.py` | Nothing; Zephyr for the tests on the real firmware |
 | The collectives: send, receive and all-reduce on four cards, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr for the tests on the real firmware |
 | The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
 | The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr for the tests on the real firmware |
@@ -296,6 +304,6 @@ In a host script they are made with `faults = Faults([card_registers(n) for n in
 
 ## Where it stands
 
-- ✅ **Done**: the card, the link, the port and the switch; the fabric manager and the collectives; the blade at any placement, on one machine or with its cards on another ([across machines](placement.md#across-machines)); five failure scenarios, mended by a scripted host, by a plain Python program and by Linux in a guest; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards; and 🐧 vLLM on Linux in the guest, driving the four cards through the kernel driver end to end ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)); and 🐧 Linux on the simulated RISC-V host bringing the fabric up and running a split job, in one kernel with the cards' firmware ([how](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
-- 🚧 **Not yet**: vLLM coming through a card's reset, or a fault in the middle of a request. [The roadmap](roadmap.md#the-blade-phase-10) has each milestone.
+- ✅ **Done**: the card, the link, the port and the switch; a card that forwards for its neighbours, tried with three in an L; the fabric manager and the collectives; the blade at any placement, on one machine or with its cards on another ([across machines](placement.md#across-machines)); five failure scenarios, mended by a scripted host, by a plain Python program and by Linux in a guest; a plain Python program, a QEMU guest (which answers the prompt on four cards, both splits) and a real Linux driver as the host; PyTorch's compiler and vLLM serving from the cards; and 🐧 vLLM on Linux in the guest, driving the four cards through the kernel driver end to end ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)); and 🐧 Linux on the simulated RISC-V host bringing the fabric up and running a split job, in one kernel with the cards' firmware ([how](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
+- 🚧 **Not yet**: vLLM coming through a card's reset, or a fault in the middle of a request. And the grid: a board of chips in rows and columns, and a fabric manager that writes their tables. The roadmap has each milestone, of [the blade](roadmap.md#the-blade-phase-10) and of [the grid](roadmap.md#the-grid-phase-11).
 - **Left out on purpose**: timing. The link has no latency, no bandwidth and no flow control, and the engine no speed: the blade checks that the software is right, not how fast the hardware would be. Each page ends with what its model leaves out.

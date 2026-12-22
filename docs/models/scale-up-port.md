@@ -6,7 +6,7 @@
 
 The accelerator card's end of its [scale-up link](scale-up-link.md): the block that lets one card's tensor engine read, write and atomically update another card's memory, through a switch, by the other card's accelerator ID.
 
-🎓 In a real AI server the accelerators reach each other through a scale-up fabric: each has a port, the ports meet at switches, and each accelerator is known by an ID the fabric's manager gives it. UALink is the open standard of this kind, and NVLink NVIDIA's own. This port is of UALink's kind, written from the consortium's public white paper and overview alone. ⚠️ It claims no compliance with anything: no packet format, no flow control, no lanes and no timing of a real port are here.
+🎓 In a real AI server the accelerators reach each other through a scale-up fabric: each has a port, the ports meet at switches, and each accelerator is known by an ID the fabric's manager gives it. UALink is the open standard of this kind, and NVLink NVIDIA's own. This port is of UALink's kind, written from the consortium's public white paper and overview alone. A card has one such port. A card joined to its neighbours with no switch has a [forwarder](scale-up-forwarder.md) between this port and their links; the forwarder answers the port as a switch does, so everything here holds with "the switch" read as "the forwarder". ⚠️ It claims no compliance with anything: no packet format, no flow control, no lanes and no timing of a real port are here.
 
 ```mermaid
 flowchart LR

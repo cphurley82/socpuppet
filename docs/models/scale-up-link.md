@@ -51,7 +51,7 @@ How to read it: the thick lines are the scale-up link, which only the cards use.
 | The word | What it is |
 |---|---|
 | **accelerator ID** | The 10-bit number a card is known by on the link. The host gives it; nothing on the card chooses it. |
-| **port** | A card's end of its link, and each of the switch's ends. A card has one; the switch has one for each card. |
+| **port** | A card's end of its link, and each of the switch's ends. A card has one; the switch has one for each card. (A card joined to its neighbours with no switch has a [forwarder](scale-up-forwarder.md) behind its one port, with a port for each neighbour.) |
 | **route** | A row of the switch's table: accesses for this ID go out of that port. |
 | **window** | The one piece of a card's memory its peers may reach. The card's firmware opens it; a peer's address counts from its start. |
 | **fabric** | The cards and the switch, once they work together: each card in it has its link up, its ID and a route. It is *ready* when its manager says so, which it may with a card left out on purpose. |
@@ -258,9 +258,9 @@ An access is one TLM transaction (🎓 TLM, transaction-level modelling, is how 
 
 | Extension | What it says |
 |---|---|
-| `ScaleUpRoute` | Which accelerator ID it is from, and which it is for. The engine says the second, the sending port the first. |
+| `ScaleUpRoute` | Which accelerator ID it is from, and which it is for. The engine says the second, the sending port the first. And how many times it has been [forwarded](scale-up-forwarder.md#where-an-access-goes), which a switch leaves at 0. |
 | `ScaleUpAtomic` | That it is an atomic, done at the far end in one go: add to a 32-bit word, or compare and swap it. It is a read of the word, and its answer is the word's old value. |
-| `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, and a switch taking it down or letting its port up again. |
+| `ScaleUpLinkControl` | The link's own messages: a port asking to bring the link up, which is answered with the far end's port number and serial number (0 for a switch), and a switch or a forwarder taking the link down or letting its port up again. |
 
 `ScaleUpLinkExtensions()` lists them for a [process bridge](process-bridge.md), so that a bridge can stand where a link is when a card is a process of its own. 🧵 On a board of several SoCs ([placement.md](../placement.md)) a card's link is `board.link(name, card, switch, to_b=..., to_a=..., extensions="scale_up")`, with `switch` the name of the switch's SoC, its ports `sp.ScaleUpPort.link_ports()` and `sp.ScaleUpSwitch.link_ports(n)`.
 
@@ -314,7 +314,7 @@ A refusal crosses as a TLM response status of its own, since that is all a proce
 
 - **The physical and data-link layers.** No lanes, no flits, no credits, no retry, and no time: an access arrives or is refused, at once.
 - **Partitions and virtual pods.** Every card with a route reaches every other.
-- **More than one switch, and a switch's own processor.**
+- **More than one switch, and a switch's own processor.** A fabric with no switch is another matter: [the forwarder](scale-up-forwarder.md) has it.
 - **Errors on the link itself.** A link goes down only when the switch holds its port down, or its card is reset; let up again, it trains again by itself. No link here fails of its own accord, so a fault is played by holding a port down.
 
 ## Under the hood

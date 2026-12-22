@@ -19,7 +19,7 @@ Start with [Your first show](first-show.md): a chip that answers when you type a
 
 - 🌱 [Scale-up, from the start](scale-up.md): what a scale-up link is, the whole cast in one picture, every word defined, an order to read the pages in, and what you can test, with the command for each.
 - 🧪 [Lab: the blade and its scale-up link](labs/blade.md): bring four cards up on the link, add a tensor across it, break a link and watch it mended, and answer a prompt two ways on one core and on five.
-- [The scale-up link](models/scale-up-link.md), with its [switch](models/scale-up-switch.md) and its [port](models/scale-up-port.md): how a fabric comes up, one access end to end, the refusals, and what the fabric manager does when a link changes.
+- [The scale-up link](models/scale-up-link.md), with its [switch](models/scale-up-switch.md), its [port](models/scale-up-port.md), and the [forwarder](models/scale-up-forwarder.md) that joins cards with no switch: how a fabric comes up, one access end to end, the refusals, and what the fabric manager does when a link changes.
 - [The accelerator card](models/accelerator-card.md): what a card is, how a host loads and runs a program, and the hosts that can drive it, a script, a Python program on this machine, or 🐧 Linux with [its driver](models/card-linux-driver.md) in [a QEMU guest](models/vfio-user-host.md).
 - 🧦 [The blade](blade.md): a host and four accelerator cards on a scale-up link share a small transformer, split layer by layer or as a pipeline, with collectives of our own, in one kernel or placed onto cores.
 - 🧵 [PyTorch on the cards](torch-backend.md): a backend for `torch.compile` turns a PyTorch model into the cards' programs, and SmolLM2-135M answers on one card or four with PyTorch's tokens.

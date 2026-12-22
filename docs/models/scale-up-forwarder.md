@@ -1,5 +1,113 @@
 # Scale-up forwarder
 
+The part of an accelerator card that joins it to its neighbours with no switch between them, and sends on what arrives for another card: with it, cards in rows and columns reach each other across the card between.
+
+`sp.ScaleUpForwarder(neighbours=n)` · C++ `socpuppet::ScaleUpForwarder` · registry name `scale_up_forwarder`
+
+## What it stands for
+
+🎓 Some accelerators are joined to each other directly, and not through a switch chip as the [blade's](../blade.md) are. Such a chip has several scale-up links and a small switch of its own inside, so that an access for another chip, which this one only lies on the way to, goes straight through it, in hardware. This is that small switch. To **forward** an access is to take it in from one neighbour and send it out to another; the card's firmware and tensor engine never hear of it.
+
+The shape it is for is a grid: each chip has a link to every other chip of its row and of its column, so any two chips are two links apart at most. Public papers call it a flattened butterfly (Kim, Dally and Abts, *Flattened Butterfly: A Cost-Efficient Topology for High-Radix Networks*, 2007) and, in any number of dimensions, HyperX (Ahn and others, *HyperX: Topology, Routing, and Packaging of Efficient Large-Scale Networks*, 2009). The forwarder itself knows nothing of rows: it has `neighbours` links and a table. A chip of a 2 by 2 grid has 2 neighbours, of a 4 by 4 grid 6, and of an 8 by 8 grid 14. ⚠️ It is written from public material alone, and claims no compliance with UALink or anything else.
+
+Three cards in an L are the smallest case: A shares a row with B, B shares a column with C, and A reaches C through B.
+
+```mermaid
+flowchart TB
+    subgraph a["card A · ID 0x0A"]
+        direction TB
+        ea["🎭 tensor engine"]
+        pa["scale-up port"]
+        fa["forwarder<br/>0x3C → port 1"]
+        ea --> pa
+        pa == "port 0" ==> fa
+    end
+    subgraph b["card B · ID 0x2B"]
+        direction TB
+        fb["forwarder<br/>0x3C → port 2"]
+        pb["scale-up port"]
+        eb["firmware and engine:<br/>idle"]
+        fb ~~~ pb ~~~ eb
+    end
+    subgraph c["card C · ID 0x3C"]
+        direction TB
+        fc["forwarder<br/>0x3C → port 0"]
+        pc["scale-up port"]
+        mc["memory:<br/>the window C opened"]
+        fc == "port 0" ==> pc
+        pc --> mc
+    end
+    fa == "the row's link<br/>port 1 to port 1" ==> fb
+    fb == "the column's link<br/>port 2 to port 1" ==> fc
+    fa -. "refused here:<br/>A has no route for the ID,<br/>or the row's link is down" .-> ra(["A's PORT_REFUSED[0]:<br/>here"])
+    fb -. "refused here:<br/>B has no route, or it leads back,<br/>or the column's link is down" .-> rb(["A's PORT_REFUSED[0]: beyond<br/>B's PORT_REFUSED[1]: here"])
+    pc -. "refused here:<br/>outside C's window" .-> rc(["A's, B's and C's:<br/>beyond"])
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class ea standin
+    class pa,pb,pc,fa,fb,fc link
+    class mc memory
+```
+
+How to read it: follow the thick arrows from A's engine to C's memory. Each forwarder looks the ID `0x3C` up in its own table and sends the access out of the port it finds; at C that is port 0, C's own scale-up port. Each dotted arrow is a place the access can be refused, and leads to what the forwarders then say of it.
+
+## What it does
+
+⚠️ Two things are called a port on this page, as on the [switch's](scale-up-switch.md#what-it-does). A forwarder's port is the hardware, its end of one link: port 0 is the card's own scale-up port, and ports 1 and up are the neighbours'. The table below is the model's own ports: its sockets, the named places where a platform wires it ([ports](../architecture.md#ports)).
+
+| Port | What it is |
+|---|---|
+| `from_port0`, `to_port0` | The card's own [scale-up port](scale-up-port.md), which meets the forwarder as it would a switch. |
+| `from_port1`, `to_port1` ... | The link to each neighbour: what comes from its forwarder, and what goes to it. `sp.ScaleUpForwarder.link_ports(n)` names port `n`'s two. A port with no neighbour may be left unconnected. |
+| `host` | The registers, which the host reaches through the card's own PCIe function. |
+| `reset` | The card's reset. As it rises the forwarder is as at power-on, its table empty, and each neighbour whose link was up is told that it is down. |
+
+| Parameter | What it is |
+|---|---|
+| `neighbours` | How many links it has beside port 0, 1 to 31. |
+| `training_ns` | How long training a neighbour's link takes. Default 1000, a microsecond. |
+
+### Where an access goes
+
+- **The table decides.** An access goes out of the port its accelerator ID's route names. The card's own ID is in the table too, with port 0.
+- **The host writes the table**, through the card's PCIe function. 🚧 No fabric manager does it for a grid yet ([the roadmap](../roadmap.md#the-grid-phase-11)): a test's host writes it itself.
+- **No access goes back the way it came.** If the route of an access from a neighbour names that neighbour's port, the access is refused.
+- **No access goes round for ever.** Each forwarder adds one to a count the access carries, and one that has been forwarded 8 times is refused. A grid's shortest way is forwarded once; only a mistake in the tables reaches 8. 🎓 An internet packet's time to live is the same safeguard.
+- **A hop costs no simulated time**, as the rest of the scale-up link costs none.
+
+### Each neighbour's link
+
+The card's firmware needs no change, and does not know that the forwarder is there. It asks its scale-up port to train, as on every card, and the forwarder then trains every neighbour's link, telling each the card's serial number.
+
+- **A link comes up once both cards' firmware has asked.** The first to ask is refused, and the second brings the link up at both ends.
+- **`PORT_FAR_END` says who is there**: the serial number of the card at the other end, which is how a host finds out how the cards are wired.
+- **The host may hold a link down** with `PORT_CONTROL`, and let it up again. The far end is told each time, and trains the link again by itself.
+- **After a card's reset** its links stay down until its firmware asks again, and its table is empty until the host writes it again.
+
+⚠️ The card's identity has a `LINK` word and a `SWITCH_PORT` word, and its scale-up port has a `STATUS`. On a card with a forwarder these speak of the short link between the port and the forwarder, which is up whenever the firmware has asked. To know about a neighbour's link, read the forwarder's `PORT_STATUS`.
+
+### What is refused, and where
+
+The run that made the access ends as it would with a switch: with `LINK_DOWN`, `NO_ROUTE` or `OUTSIDE_WINDOW` ([how an access is refused](scale-up-link.md#how-an-access-is-refused)). That says why, and not where. `PORT_REFUSED` says where: for each port, the last access that came in by it and was refused, with the ID it was for, the port its route names, the reason, and `BEYOND`, which is set if this forwarder sent the access on and the refusal came back.
+
+To find the broken link, start at the card whose run failed and read `PORT_REFUSED[0]`, which only that card's own accesses write.
+
+| It says | So |
+|---|---|
+| `LINK_DOWN`, not `BEYOND`, port 1 | This card's link on port 1 is down. |
+| `LINK_DOWN`, `BEYOND`, port 1 | A link further on is down. Go to the card on port 1, and read its `PORT_REFUSED` for the port this card is on. |
+
+🎓 PCIe's advanced error reporting has a log of the same kind: the device that saw the error keeps the header of the packet it saw it in.
+
+### What is counted
+
+Each port counts what it sent out: reads, writes and atomics, and the bytes they carried. `PORT_FORWARDED` and `PORT_FORWARDED_BYTES` are how much of that was forwarded, for other cards; the rest was this card's own. An access refused here is not counted, and one refused further on is. ⚠️ The [switch](scale-up-switch.md#what-it-does) counts by the port an access came in on, and the forwarder by the port it leaves by, since its question is how busy each link is.
+
+### The registers
+
+They are in the card's BAR0 (the piece of the host's address map its PCIe function's registers sit in), after the [frontend's](accelerator-frontend.md#the-hosts-registers). The frontend's `FORWARDER` register says how far in, `0x1000` on this card, and reads zero on a card with no forwarder.
+
 <!-- regs:scale_up_forwarder start -->
 
 | Offset | Name | Access | What it is |
@@ -19,3 +127,44 @@
 | `0x500` | `PORT_FORWARDED_BYTES[32]` | read | How many of the bytes in `PORT_BYTES` were those accesses'. |
 
 <!-- regs:scale_up_forwarder end -->
+
+## 🧵 Use it
+
+A card is given neighbours as it is described, and a board joins two cards' forwarders by a port of each:
+
+```python
+from socpuppet.boards.accelerator import add_accelerator
+from socpuppet.boards.scale_up import connect_neighbours
+
+a, b, c = (
+    add_accelerator(
+        platform, root_complex, group=platform.group(name),
+        device=device, neighbours=2,
+    )
+    for device, name in enumerate("abc")
+)
+connect_neighbours(platform, (a, 1), (b, 1))   # the row
+connect_neighbours(platform, (b, 2), (c, 1))   # the column
+```
+
+With each card a SoC of its own on a board placed onto cores ([placement.md](../placement.md)), the link is `board.link(..., extensions="scale_up")` between the two forwarders' `link_ports`. `three_cards_in_an_l` in `tests/python/boards_of_several_socs.py` is a whole board of that kind, and `tests/python/forwarding.py` has the host's steps: finding the registers, and writing the tables.
+
+## Test it
+
+| To see | Run | It needs |
+|---|---|---|
+| The contract: each link's training, holding down and reset, what is forwarded, counted and refused, over direct links, slow ones and process bridges | `uv run ctest --preset fast -R ScaleUpForwarderContract` | the build |
+| Three cards in an L: the first reads, writes and adds to the third's memory, and is refused with either link down; and the same with a process for each card | `uv run pytest tests/python/test_scale_up_forwarder.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
+
+## What it leaves out
+
+- **Time, buffers and arbitration.** An access passes straight through, however busy the links are. A real chip's forwarded traffic competes with its own.
+- **Deadlock.** 🎓 With finite buffers, accesses going round a ring of chips can each wait for the next for ever, and real fabrics choose their routes or add virtual channels to avoid it. With no buffers there is nothing to wait for, so tables that would deadlock real hardware work here.
+- **More than one way.** A table has one port for each ID. A grid has two shortest ways between chips that share neither a row nor a column, and a real one may spread its traffic over both.
+- **A run that only waits.** A run that is waiting for another card's data is not stopped when a neighbour's link goes down, as it is when the link to a switch does: the host's `abort` stops it.
+
+## Under the hood
+
+- `src/socpuppet/core/scale_up_forwarder_logic.h` is the forwarder with no simulator, and `src/socpuppet/models/scale_up_forwarder.h` its SystemC shell. The ports, the table and the counters are `src/socpuppet/core/scale_up_routing.h`, which the switch has too.
+- `regs/scale_up_forwarder.rdl` says the registers once.
+- `tests/cpp/contracts/scale_up_forwarder_contract.h` is its contract.
