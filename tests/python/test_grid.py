@@ -11,20 +11,8 @@ has every chip read a word of every other's memory and write one there; it
 says how many pairs that reached, and then what each chip sent each of its
 neighbours, by the forwarders' counters.
 
-🎓 From those counters alone a test can tell which way everything went. An
-access from one chip to another crosses a link of its own row first, and
-then, if the other is in another row, a link of a column. So of a grid of
-R rows and C columns:
-
-- a **row's link** carries, one way, what its chip has for the far chip
-  and for the R - 1 others of the far chip's column: R pairs' accesses,
-  none of them forwarded, since a row's link is always the first;
-- a **column's link** carries what its chip has for the far chip, and what
-  the C - 1 others of its chip's row have for it, which its chip only
-  forwards: C pairs' accesses, C - 1 of them forwarded.
-
-Were any access to go another way, or by three links, some link would have
-carried more than that and another less.
+🎓 From those counters alone a test can tell which way everything went:
+`grid_talk` has the rule.
 
 Each run's wall time goes into the test report (`report`): no test asserts
 on one. All are free-running.
@@ -36,9 +24,12 @@ import pytest
 
 import socpuppet as sp
 from grid_talk import (
-    Sent,
+    BYTES_AN_ACCESS,
+    by_the_rule,
+    every_pair,
     the_head_node_is_done,
     the_head_node_said,
+    what_was_reached,
     what_was_sent,
 )
 from socpuppet import tensor_operations
@@ -48,9 +39,6 @@ from socpuppet.boards.scripted_host import say
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
-#: What a chip does to another: it reads a word of its memory, and writes one.
-ACCESSES_A_PAIR = 2
-BYTES_AN_ACCESS = 4
 #: How long a run may take, of the head node's simulated time, before it is
 #: called stuck. An 8 by 8 grid with a process for each SoC takes two of
 #: these seconds here, since the head node's clock runs on while it waits
@@ -204,49 +192,6 @@ def loading_too_soon_and_then_in_time(cards, fabric, ids):
     yield from fabric.bring_up(ids)
     yield from cards[0].load(program.image())
     yield from say("loaded")
-
-
-def what_was_reached(said):
-    """How many pairs were, and any that was not, as the head node says it."""
-    return [line for line in said if line.startswith(("reached", "wrong"))]
-
-
-def every_pair(rows, columns):
-    """What it says if each chip read and wrote every other's word right."""
-    chips = rows * columns
-    pairs = chips * (chips - 1)
-    return [f"reached {pairs} of {pairs} pairs"]
-
-
-def by_the_rule(rows, columns):
-    """What every chip sends each neighbour, once each has reached every
-    other, if everything goes along the row first and then the column."""
-
-    def sent(pairs, forwarded):
-        accesses, passed_on = (
-            each * ACCESSES_A_PAIR for each in (pairs, forwarded)
-        )
-        return Sent(
-            accesses,
-            accesses * BYTES_AN_ACCESS,
-            passed_on,
-            passed_on * BYTES_AN_ACCESS,
-        )
-
-    on_a_row, on_a_column = sent(rows, 0), sent(columns, columns - 1)
-    chips = range(rows * columns)
-    return {
-        (card_name(one), card_name(other)): on_a_row
-        if one // columns == other // columns
-        else on_a_column
-        for one in chips
-        for other in chips
-        if one != other
-        and (
-            one // columns == other // columns
-            or one % columns == other % columns
-        )
-    }
 
 
 def the_report(said, rows, columns, cores, card_image, wall):

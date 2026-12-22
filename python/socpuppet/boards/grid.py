@@ -40,7 +40,7 @@ on its console, "head", a line each:
 """
 
 import functools
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import NamedTuple
 
 from socpuppet import tensor_operations
@@ -58,6 +58,7 @@ from socpuppet.boards.scripted_host import (
     say,
 )
 from socpuppet.components import PcieRootComplex, PcieSwitch, ScaleUpForwarder
+from socpuppet.fabric_manager import FabricRegisters
 from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
 from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
@@ -81,10 +82,17 @@ MEMORY_A_CHIP = 256 * 1024
 type HeadNodeScript = Callable[
     [Sequence[Card], GridFabricManager, Sequence[int]], Steps[None]
 ]
+#: How a head node says a line: on the scripted host's console, or wherever
+#: a host outside the simulation keeps what it said.
+type Say = Callable[[str], Steps[None]]
 
 
 def try_every_pair(
-    cards: Sequence[Card], fabric: GridFabricManager, ids: Sequence[int]
+    cards: Sequence[Card],
+    fabric: GridFabricManager,
+    ids: Sequence[int],
+    *,
+    say: Say = say,
 ) -> Steps[None]:
     """A `HeadNodeScript`: every chip reaches every other, once it can.
 
@@ -138,18 +146,13 @@ def grid(
         pcie_link(
             board, f"pcie{chip or ''}", "head", card_name(chip), device=chip
         )
-    for chip in chips:
-        neighbours = neighbours_of(chip, rows=rows, columns=columns)
-        for port, other in enumerate(neighbours, start=1):
-            if other < chip:
-                continue  # it was joined from the other end
-            back = neighbours_of(other, rows=rows, columns=columns)
-            neighbours_link(
-                board,
-                f"{card_name(chip)}_{card_name(other)}",
-                (card_name(chip), port),
-                (card_name(other), back.index(chip) + 1),
-            )
+    for (chip, port), (other, far_port) in links_of(rows=rows, columns=columns):
+        neighbours_link(
+            board,
+            f"{card_name(chip)}_{card_name(other)}",
+            (card_name(chip), port),
+            (card_name(other), far_port),
+        )
 
 
 def neighbours_of(chip: int, *, rows: int, columns: int) -> list[int]:
@@ -162,13 +165,34 @@ def neighbours_of(chip: int, *, rows: int, columns: int) -> list[int]:
     return GridShape(rows * columns, columns).neighbours(chip)
 
 
-def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
+def links_of(
+    *, rows: int, columns: int
+) -> Iterator[tuple[tuple[int, int], tuple[int, int]]]:
+    """Every link of a grid, once each, as its two ends.
+
+    An end is a chip and which of its forwarder's ports the link is on, by
+    the board's rule (`neighbours_of`). Any board of a grid is wired by it,
+    whatever its chips are beneath.
+    """
+    shape = GridShape(rows * columns, columns)
+    for chip, other in shape.links():
+        port = shape.neighbours(chip).index(other) + 1
+        far_port = shape.neighbours(other).index(chip) + 1
+        yield (chip, port), (other, far_port)
+
+
+def refuse_unless_a_grid(rows: int, columns: int) -> None:
+    """Raise ValueError unless so many rows and columns make a grid."""
     if rows < 1 or columns < 1 or rows * columns < 2:
         raise ValueError(
             f"A grid of {rows} by {columns} chips was asked for, and a grid "
             "has at least two chips, in at least one row and one column. Try "
             "rows=2, columns=2."
         )
+
+
+def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
+    refuse_unless_a_grid(rows, columns)
     if rows * columns > MOST_CHIPS:
         raise ValueError(
             f"A grid of {rows} by {columns} is {rows * columns} chips, and "
@@ -229,7 +253,7 @@ def _the_head(
 def _open_and_run(
     script: HeadNodeScript, *, chips: int, columns: int
 ) -> Steps[None]:
-    """The chips opened, `script` run on them, and what crossed said."""
+    """The chips opened, and `script` run on them."""
     window = WINDOWS_FOR_EVERY_BUS.memory
     cards = yield from bring_up_the_cards(
         ecam=WINDOWS_FOR_EVERY_BUS.ecam,
@@ -241,8 +265,25 @@ def _open_and_run(
         forwarders.append(
             (yield from forwarder_of(card_registers(number, window=window)))
         )
+    yield from run_script(script, forwarders, cards, columns=columns)
+
+
+def run_script(
+    script: HeadNodeScript,
+    forwarders: Sequence[FabricRegisters],
+    cards: Sequence[Card],
+    *,
+    columns: int,
+    say: Say = say,
+) -> Steps[None]:
+    """🧵 Run a grid's `script`, on any host that is its head node.
+
+    The cards are enabled, and come row by row, `columns` to a row, with
+    each one's forwarder's registers in the same order. Then `say` says what
+    crossed each link, and `done`, as the module's docstring has them.
+    """
     fabric = GridFabricManager(forwarders, cards, columns=columns)
-    yield from script(cards, fabric, [FIRST_ID + n for n in range(chips)])
+    yield from script(cards, fabric, [FIRST_ID + n for n in range(len(cards))])
     for sent in (yield from fabric.traffic()):
         yield from say(
             f"sent {card_name(sent.card)} to {card_name(sent.neighbour)}: "
