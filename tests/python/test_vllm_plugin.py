@@ -57,19 +57,34 @@ class TestThePlatform:
 
 
 class TestFindingTheCards:
-    def test_refuses_a_way_of_reaching_them_there_is_not(self, monkeypatch):
+    def test_refuses_a_way_of_reaching_them_there_is_not_naming_those_there_are(
+        self, monkeypatch
+    ):
         monkeypatch.setenv(cards.WHERE, "pigeon:/loft")
 
         with (
-            pytest.raises(ValueError, match="vfio-user:<directory>"),
+            pytest.raises(ValueError, match="vfio-user:<directory>") as refused,
             cards.open_card(0),
         ):
             pass
+
+        assert "accel:<directory>" in str(refused.value)
 
     def test_over_vfio_user_asks_for_the_fabric_to_be_up_first(self, tmp_path):
         with (
             pytest.raises(FileNotFoundError, match="the_fabric_up"),
             vfio_user.open_card(tmp_path, 0, shared=1 << 20),
+        ):
+            pass
+
+    def test_through_the_driver_asks_for_the_fabric_to_be_up_first(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv(cards.WHERE, f"accel:{tmp_path}")
+
+        with (
+            pytest.raises(FileNotFoundError, match="the_fabric_up"),
+            cards.open_card(0),
         ):
             pass
 
