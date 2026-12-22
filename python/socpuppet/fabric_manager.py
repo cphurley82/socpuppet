@@ -171,7 +171,7 @@ class IdGiven:
     id: int
 
     def __str__(self) -> str:
-        return f"did give card {self.card} its ID {self.id:#x}"
+        return f"did give card {self.card} its ID {self.id:#04x}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -182,7 +182,7 @@ class Routed:
     port: int
 
     def __str__(self) -> str:
-        return f"did route ID {self.id:#x} to port {self.port}"
+        return f"did route ID {self.id:#04x} to port {self.port}"
 
 
 #: What `mend` says it saw and did.

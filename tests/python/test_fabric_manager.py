@@ -20,6 +20,7 @@ from socpuppet.fabric_manager import (
     IdLost,
     LinkStayedDown,
     ResetNotHeard,
+    Routed,
 )
 from socpuppet.regs import scale_up_switch
 
@@ -97,6 +98,14 @@ class TestWhenBringUpIsAskedForTheSameIdForTwoCards:
             blade.play(blade.fabric.bring_up([A, A]))
 
         assert [card.accelerator_id for card in blade.cards] == [None, None]
+
+
+class TestWhatTheManagerSaysOfAnIdBelowSixteen:
+    @pytest.mark.parametrize(
+        "event", [IdGiven(card=0, id=A), Routed(id=A, port=0)]
+    )
+    def test_it_writes_two_digits_as_its_refusals_do(self, event):
+        assert f"{A:#04x}" in str(event)
 
 
 class TestMendingUntilTheFabricIsWhole:
