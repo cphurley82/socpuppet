@@ -64,6 +64,7 @@ from socpuppet.errors import (
 from socpuppet.ethernet_cable import EthernetCable
 from socpuppet.fabric_manager import FabricManager, LinkTraffic
 from socpuppet.io_manager import IoManager
+from socpuppet.machines import AnotherMachine, Machine
 from socpuppet.msi_host import MsiHost
 from socpuppet.nvme_host import NvmeHost, NvmeNamespace
 from socpuppet.ops import (
@@ -110,6 +111,7 @@ __all__ = [
     "AcceleratorError",
     "AcceleratorFirmware",
     "AcceleratorFrontend",
+    "AnotherMachine",
     "Aplic",
     "BehavioralNvme",
     "Board",
@@ -136,6 +138,7 @@ __all__ = [
     "Iommu",
     "Job",
     "LinkTraffic",
+    "Machine",
     "MachineTimer",
     "Memory",
     "MsiHost",
