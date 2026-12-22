@@ -96,7 +96,9 @@ class Machine(NamedTuple):
             f"cd {shlex.quote(self.directory)} && "
             f"exec {self.python} {shlex.join(arguments)}"
         )
-        return ["ssh", "-o", "BatchMode=yes", self.address, there]
+        # 💡 `--` ends ssh's options, so that the address is an address
+        # even if it starts with a dash.
+        return ["ssh", "-o", "BatchMode=yes", "--", self.address, there]
 
     def reaches_this_one_at(self) -> str:
         """This machine's address on the network, as that one reaches it.
@@ -108,7 +110,7 @@ class Machine(NamedTuple):
         yet reached.
         """
         configured = subprocess.run(
-            ["ssh", "-G", self.address],
+            ["ssh", "-G", "--", self.address],
             capture_output=True,
             text=True,
             check=True,

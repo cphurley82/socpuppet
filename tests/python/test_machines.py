@@ -17,12 +17,18 @@ class TestAMachineReachedBySsh:
     def test_is_started_by_ssh_that_asks_for_no_password(self):
         command = sp.Machine("frankensteam.local", cores=4).command(["-V"])
 
-        assert command[:4] == [
+        assert command[:5] == [
             "ssh",
             "-o",
             "BatchMode=yes",
+            "--",
             "frankensteam.local",
         ]
+
+    def test_gives_ssh_its_address_as_an_address_whatever_it_looks_like(self):
+        command = sp.Machine("-oProxyCommand=spam", cores=1).command(["-V"])
+
+        assert command[command.index("--") + 1] == "-oProxyCommand=spam"
 
     def test_runs_its_python_in_its_directory_with_the_arguments_as_given(
         self, tmp_path
