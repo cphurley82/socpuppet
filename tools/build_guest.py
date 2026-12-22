@@ -119,7 +119,8 @@ ALPINE = {
 #: Alpine rebuilds. PyPI never changes a file it has published, so one pin
 #: lasts, which an Alpine package's does not. The wheel's name says its
 #: Python (cp314: 3.14) and its C library (musllinux): ⚠️ when Alpine's
-#: python3 moves to another minor version, pin that Python's wheel.
+#: python3 moves to another minor version, pin that Python's wheel, which
+#: the build asks for where the two differ.
 WHEELS = {
     "numpy": {
         "version": "2.5.5",
@@ -209,6 +210,9 @@ def build(root: Path) -> None:
         )
         for name, pin in WHEELS.items()
     }
+    packages = site_packages(alpine["python3"])
+    for name, wheel in wheels.items():
+        refuse_a_wheel_for_another_python(name, wheel, packages)
     built = root / "build_linux"
     built.mkdir(exist_ok=True)
     configure(source, built)
@@ -225,7 +229,7 @@ def build(root: Path) -> None:
         module,
         [tree for name, tree in alpine.items() if name != "busybox-static"],
         list(wheels.values()),
-        site_packages(alpine["python3"]),
+        packages,
         root,
     )
     print(f"✅ The guest is in {root}: bzImage and initramfs.cpio.")
@@ -439,6 +443,33 @@ def site_packages(python: Path) -> str:
         )
     (version,) = found
     return f"/usr/lib/{version.name}/site-packages"
+
+
+def refuse_a_wheel_for_another_python(
+    name: str, wheel: Path, site_packages: str
+) -> None:
+    """Stop unless unpacked `wheel` is built for `site_packages`'s Python.
+
+    🐧 A wheel says what it was built for in its `WHEEL` file, a tag a
+    line: `cp314-cp314-musllinux_1_2_x86_64` is CPython 3.14 on musl. A
+    wheel for another Python unpacks as well as the right one, and fails
+    only in the guest, at `import`.
+    """
+    python = Path(site_packages).parent.name.removeprefix("python")
+    wanted = f"cp{python.replace('.', '')}"
+    tags = [
+        line.removeprefix("Tag: ")
+        for said in wheel.glob("*.dist-info/WHEEL")
+        for line in said.read_text().splitlines()
+        if line.startswith("Tag: ")
+    ]
+    if not any(tag.split("-")[0] == wanted for tag in tags):
+        built_for = ", ".join(tags) or "nothing it says"
+        raise Failed(
+            f"{name}'s wheel is built for {built_for}, and Alpine's python3 "
+            f"is {python}, which needs {wanted}: pin {name}'s wheel for "
+            f"{wanted} in WHEELS, in tools/build_guest.py."
+        )
 
 
 def listed_tree(

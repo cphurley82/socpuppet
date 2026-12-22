@@ -111,6 +111,7 @@ NUMPY = {
     "numpy/__init__.pyi": b"",
     "numpy.libs/libscipy_openblas64_.so": b"openblas",
     "numpy-1.0.dist-info/METADATA": b"",
+    "numpy-1.0.dist-info/WHEEL": b"Tag: cp314-cp314-musllinux_1_2_x86_64\n",
 }
 
 
@@ -337,6 +338,31 @@ def test_its_initramfs_leaves_out_numpys_tests_and_type_stubs(machine):
             )
             for line in listed
         ), left_out
+
+
+def test_a_wheel_built_for_another_python_than_alpines_is_refused_saying_both(
+    machine, monkeypatch
+):
+    for_3_13 = wheel(
+        {
+            **NUMPY,
+            "numpy-1.0.dist-info/WHEEL": (
+                b"Tag: cp313-cp313-musllinux_1_2_x86_64\n"
+            ),
+        }
+    )
+    machine.served["https://pypi.example/numpy-1.0.whl"] = for_3_13
+    monkeypatch.setitem(
+        machine.tool.WHEELS["numpy"],
+        "sha256",
+        hashlib.sha256(for_3_13).hexdigest(),
+    )
+
+    failure = machine.run()
+
+    assert "cp313" in str(failure)
+    assert "cp314" in str(failure)
+    assert not (machine.root / "initramfs.cpio").exists()
 
 
 def test_a_wheel_that_is_not_what_was_pinned_is_refused(machine, monkeypatch):
