@@ -103,7 +103,7 @@ The firmware in `firmware/` and the drivers in socpuppet's Zephyr module (`pytho
 
 - **ruff format** lays the code out, at 80 columns to match the C++.
 - **ruff** lints it: unused imports, import order, likely bugs, naming, docstrings in Google's convention. The rule families are listed in `ruff.toml`. Tests need no docstrings, because a test's name already states the scenario and the outcome, and that makes for names longer than a line, which is fine.
-- **mypy** type-checks the `socpuppet` package in strict mode, so every function says what it takes and returns. The package ships `py.typed`, so your own scripts are checked against those types too. 💡 `python/socpuppet/_core.pyi` describes the C++ extension to the type checker, which cannot read a compiled module. If you change the bindings in `src/socpuppet/bindings/core.cpp`, change it to match.
+- **mypy** type-checks the `socpuppet` package in strict mode, so every function says what it takes and returns. It checks the code as Linux runs it, wherever lint runs (`platform = linux` in `mypy.ini`): the modules that drive VFIO use `os.eventfd` and `os.memfd_create`, which Python has on Linux alone, and a Mac's lint would otherwise call them missing. The package ships `py.typed`, so your own scripts are checked against those types too. 💡 `python/socpuppet/_core.pyi` describes the C++ extension to the type checker, which cannot read a compiled module. If you change the bindings in `src/socpuppet/bindings/core.cpp`, change it to match.
 
 ## Markdown
 
