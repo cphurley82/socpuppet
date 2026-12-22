@@ -54,6 +54,7 @@ from socpuppet.errors import (
     CollectiveError,
     StaleHandle,
 )
+from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
 
 #: How a card's run of a group ended: its output, the AcceleratorError it
@@ -99,9 +100,11 @@ class Communicator:
         self._program = program
         self.rank = rank
         self._ids = tuple(ids)
-        #: How many cards are in a row: without a grid, all of them are.
-        self._columns = self.size if columns is None else columns
-        if self.size % self._columns:
+        #: The grid the group is: without `columns`, one row of them all.
+        self._shape = GridShape(
+            self.size, self.size if columns is None else columns
+        )
+        if self.size % self._shape.columns:
             raise ValueError(
                 f"The communicator was given {self.size} cards in rows of "
                 f"{columns}, and the last row is not full. Give it the IDs "
@@ -171,14 +174,8 @@ class Communicator:
         around a ring, or up and down a tree, so each card sends about two
         parts in all, however many cards.
         """
-        row, column = divmod(self.rank, self._columns)
-        first_of_the_row = row * self._columns
-        row_sum = self._all_reduce_among(
-            range(first_of_the_row, first_of_the_row + self._columns), tensor
-        )
-        return self._all_reduce_among(
-            range(column, self.size, self._columns), row_sum
-        )
+        row_sum = self._all_reduce_among(self._shape.row_of(self.rank), tensor)
+        return self._all_reduce_among(self._shape.column_of(self.rank), row_sum)
 
     def _all_reduce_among(self, ranks: Sequence[int], tensor: Tensor) -> Tensor:
         """The sum of `tensor` over `ranks`, this card's among them.
@@ -218,12 +215,7 @@ class Communicator:
         without a grid is all of them. ⚠️ It has one for itself too, which
         nothing is sent to.
         """
-        row, column = divmod(rank, self._columns)
-        return [
-            other
-            for other in range(self.size)
-            if other // self._columns == row or other % self._columns == column
-        ]
+        return sorted([rank, *self._shape.neighbours(rank)])
 
     def _room(self, used: list[int], peer: int, length: int) -> int:
         """Where the next `length` bytes between this rank and `peer` go.
@@ -241,7 +233,7 @@ class Communicator:
             raise ValueError(
                 f"The communicator of rank {self.rank} was asked to pass "
                 f"{length} bytes between it and rank {peer}, which is no "
-                f"neighbour of its on a grid of {self._columns} columns. "
+                f"neighbour of its on a grid of {self._shape.columns} columns. "
                 "Pass it by way of a rank that shares a row with one and a "
                 "column with the other; or leave out columns=, and the "
                 "fabric forwards it."

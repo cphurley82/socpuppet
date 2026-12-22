@@ -55,13 +55,22 @@ class GridShape(NamedTuple):
         """Which column `card` is in."""
         return card % self.columns
 
+    def row_of(self, card: int) -> range:
+        """The cards of `card`'s row, itself among them, left to right."""
+        first = self.row(card) * self.columns
+        return range(first, first + self.columns)
+
+    def column_of(self, card: int) -> range:
+        """The cards of `card`'s column, itself among them, from the top."""
+        return range(self.column(card), self.cards, self.columns)
+
     def neighbours(self, card: int) -> list[int]:
         """The cards `card` is linked to: its row's, and then its column's."""
-        row = range(
-            self.row(card) * self.columns, (self.row(card) + 1) * self.columns
-        )
-        column = range(self.column(card), self.cards, self.columns)
-        return [other for other in (*row, *column) if other != card]
+        return [
+            other
+            for other in (*self.row_of(card), *self.column_of(card))
+            if other != card
+        ]
 
     def links(self) -> list[Link]:
         """Every link of the grid."""

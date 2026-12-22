@@ -59,6 +59,7 @@ from socpuppet.boards.scripted_host import (
 )
 from socpuppet.components import PcieRootComplex, PcieSwitch, ScaleUpForwarder
 from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
+from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
 from socpuppet.placed import Port
 from socpuppet.placement import Board, Soc
@@ -158,11 +159,7 @@ def neighbours_of(chip: int, *, rows: int, columns: int) -> list[int]:
     others of its column from top to bottom. 💡 The fabric manager does not
     know it, and finds the wiring out.
     """
-    row, column = divmod(chip, columns)
-    return [
-        *(row * columns + each for each in range(columns) if each != column),
-        *(each * columns + column for each in range(rows) if each != row),
-    ]
+    return GridShape(rows * columns, columns).neighbours(chip)
 
 
 def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
