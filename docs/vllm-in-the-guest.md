@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest ten times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([the other eight](#when-a-card-or-a-link-fails) have something go wrong):
+The test boots the guest fourteen times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([ten more](#when-a-card-or-a-link-fails) have something go wrong, and two of those and the last two have [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)):
 
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
@@ -31,6 +31,7 @@ Two programs run on this machine side by side: the simulation, which is the card
 | Where | What | Whose |
 |---|---|---|
 | This machine | the simulation's process: four cards, each with its CPU, firmware and tensor engine, 🎭 the switch, and an `sp.VfioUserHost` in front of each, serving it to QEMU | socpuppet's |
+| This machine | or, [placed onto five cores](placement.md#a-qemu-guests-cards-on-cores), a process for the switch and one for each card, each with its own `sp.VfioUserHost` | socpuppet's |
 | This machine | QEMU, its `vfio-user-pci` devices the client of each | QEMU's |
 | The guest's kernel | Linux 6.18, its PCI core, DRM's compute accelerator subsystem, and `socpuppet_accel`, the card's driver | Linux's, and socpuppet's driver |
 | The guest's user space | the init, a short Python program | socpuppet's |
@@ -94,7 +95,7 @@ From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the d
 
 ## When a card or a link fails
 
-The other boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
+Ten of the boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
 
 ```text
 fault: card 2 is reset, in the middle of the second request
@@ -111,6 +112,8 @@ did mark generation 2 ready
 vLLM is never told, and one program at a time has a card, so the work is shared: the operator mends the link and the switch's routes, card 2's worker enables its card, gives it its ID and loads its program again, and they tell each other through files in `/run/socpuppet`. [vLLM on the cards](vllm-plugin.md#when-a-card-or-a-link-fails) follows one reset step by step, and it is the same code here: only the way to a card differs, the driver in place of vfio-user. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with the reason `error`, and vLLM stays up for the next.
 
 💡 A fault in the middle of a request lands where it lands: in a token's run, which is then run again, or between two tokens' runs. What each card sent says which. The second request sends 432 writes a card when no run was cut short, and more when one was.
+
+Two of the ten reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
 
 ## The vLLM guest
 
@@ -145,6 +148,19 @@ On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens
 | Zephyr | translation | 162 to 192 | 7.1 to 34.8 | 228 to 292 |
 
 Under KVM each is one run on a quiet machine, and the two boots take about a minute. Under translation each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
+
+**With the cards on several cores**, under KVM, on the same machine while it was busy with other simulations (a load average of 11 to 74), and with numpy kept to one thread a process (`OPENBLAS_NUM_THREADS=1`): the median of six runs, with the lowest and the highest. The boots of the test that place the cards use five.
+
+| The cards' firmware | The cards | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
+|---|---|---|---|---|
+| 🎭 the stand-in | on one core | 17.2 (13.2 to 20.2) | 3.3 (2.4 to 4.1) | 35 (26 to 39) |
+| 🎭 the stand-in | on three | 19.5 (13.0 to 23.4) | 2.6 (1.8 to 5.7) | 34 (25 to 41) |
+| 🎭 the stand-in | on five | 18.2 (13.2 to 34.8) | 2.3 (1.6 to 5.6) | 35 (24 to 56) |
+| Zephyr | on one core | 17.0 (15.2 to 46.3) | 2.9 (2.7 to 7.8) | 32 (27 to 80) |
+| Zephyr | on three | 15.7 (14.1 to 31.4) | 3.2 (1.9 to 6.3) | 28 (26 to 60) |
+| Zephyr | on five | 17.1 (13.4 to 27.7) | 1.8 (1.5 to 6.1) | 31 (24 to 60) |
+
+Answering is about a third quicker on five cores by the medians, and the ranges overlap; the guest's whole run is not quicker, since most of it is the guest's own. 💡 One numpy thread is worth more than four more cores: on a quiet machine the 7 to 8 s of the first table, with numpy as it comes, are more than twice what one thread took on a busy one ([the comparison](placement.md#does-it-pay)).
 
 Under translation, starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crossed it in M54: each card 432 writes, 29.8 MB, for the eight tokens. 💡 Answering takes the same seven seconds either way: that part is the simulation's work, the cards' firmware and engines, which KVM does not touch. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
 

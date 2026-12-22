@@ -142,6 +142,91 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
 - **A crossing stops its whole process**, every SoC in that kernel included, while it waits for its reply: running free. In step only its caller waits.
 - **Nothing else**: the same board, the same firmware and the same verdict, whatever the budget.
 
+## A QEMU guest's cards on cores
+
+🐧 A board's host may be outside the simulation: Linux in a [QEMU guest](models/vfio-user-host.md), whose four accelerator cards are the board. Those cards can be placed too, and nothing in the guest knows: its driver, its fabric manager, its programs and vLLM are what they are with the cards in one process, and say the same tokens.
+
+```python
+from socpuppet.boards.guest_accelerator import serve_in_a_process
+
+with serve_in_a_process("/tmp/spam", cards=4, scale_up=True, cores=5) as served:
+    ...   # QEMU, or a program of this machine's, connects to served.sockets
+```
+
+By hand it is `python -m socpuppet.boards.guest_accelerator /tmp/spam --cards 4 --scale-up --cores 5`. The board is `guest_cards`, whose SoCs are the switch and then each card, so with five cores each has a process of its own.
+
+```mermaid
+flowchart TB
+    guest["🐧 QEMU: the guest<br/>its Linux, the cards' driver, its memory"]
+    subgraph p1["a far process"]
+        direction TB
+        h0["card's sp.VfioUserHost"] <--> c0["card"]
+    end
+    subgraph p2["a far process"]
+        direction TB
+        h1["card1's sp.VfioUserHost"] <--> c1["card1"]
+    end
+    subgraph p0["the first process"]
+        direction TB
+        hs["the switch's sp.VfioUserHost"] <--> sw["🎭 the scale-up switch"]
+    end
+    guest <== "card0.sock, and<br/>the guest's memory" ==> h0
+    guest <== "card1.sock, and<br/>the guest's memory" ==> h1
+    guest <== "switch.sock" ==> hs
+    c0 <-- "scale_up:<br/>a process bridge" --> sw
+    c1 <-- "scale_up1:<br/>a process bridge" --> sw
+    classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class h0,h1,hs pcie
+    class c0,c1 link
+    class sw standin
+```
+
+How to read it: two of the four cards, for room, and a box for each process. QEMU has a socket for each card and one for the switch, and each goes straight to the process that holds what it is for. The thick arrows are vfio-user, between QEMU and a card's own process: register accesses, interrupts, and the card's DMA, which is a copy into memory the guest shares. The thin arrows between processes are the scale-up links, and they are all that crosses a process bridge.
+
+- **Each card's vfio-user server is beside its card.** An `sp.VfioUserHost` is one function's server, so it goes where the function is. The other way, one process that serves every socket with the cards beyond a bridge, would send every register access and every byte of DMA across one ([the timings](#does-it-pay) have it).
+- 🧵 **A SoC names its far ends.** `sp.Soc(far_ends=[...])` lists what a SoC talks to outside the simulation, each what [the pump](models/vfio-user-host.md#a-program-in-the-guest-drives-a-card) takes, and the process the SoC is placed in keeps up with them as it runs: something that comes from one ends an idle wait, as something from a bridge does. `sp.run_on_cores(far_ends=[...])` takes the caller's own, which this process keeps up with: here, the standard input whose end stops the run.
+- 🧵 **`once_loaded=`** is called when every process has built and loaded its SoCs, before the run. Here it says where the sockets are, so that nobody connects to a card whose process is still starting.
+- 🧵 **A SoC can be told a line as it runs.** `sp.Soc(hear=...)` is what a SoC does about one, and `once_loaded` is handed `tell`, which tells any SoC of the board a line by its name: `tell("card2", "reset")`. It is how a line `reset 2` on the served simulation's standard input resets card 2, whichever process the card is in, for what a hand on the hardware would do. A far process hears it on its own standard input, a pipe only the process that started it holds the other end of, so nothing listens for whoever connects.
+- **It runs free.** `in_step=True` with far ends outside is refused, and so is telling a SoC a line in step: they keep to the wall, and what comes from them comes at no step's end.
+- **More than one core needs the scale-up links.** The goodbyes that end a run pass along the links, so a board whose SoCs have no link between them is refused on more than one core. Cards with no switch are served by a process each, run once for each.
+- ⚠️ **A card's process answers QEMU when it gives its kernel back**, and a long computation does not: with a language model on a busy machine, seconds. QEMU hangs up on a device that has not answered in 5 s, for good, so `qemu_arguments` has it wait a minute (`x-msg-timeout`). A guest started some other way should be given the same.
+- ⚠️ **Stop it when the cards are idle.** Told to stop in the middle of a job, a card's crossing may find the switch's process gone, and the run ends with an error. Nothing is left running either way.
+- **On this machine only.** `other_machines=` cannot place these cards on another machine: QEMU reaches a card by a UNIX socket and shares the guest's memory by a descriptor, and neither leaves the machine. It would take a layout whose servers stay beside QEMU and whose cards are beyond a bridge, or vfio-user over a network with its DMA sent by message, which `sp.VfioUserHost` does not do.
+
+### Does it pay?
+
+Yes, by about a third for vLLM's answer, once numpy is told to keep to its core; and it is nothing beside what telling numpy that saves. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. Set `OPENBLAS_NUM_THREADS=1` before you start the cards, placed or not.
+
+The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest.
+
+| The cards | 🎭 the stand-in, one numpy thread | Zephyr, one numpy thread | 🎭 the stand-in, numpy as it comes | Zephyr, numpy as it comes |
+|---|---|---|---|---|
+| on one core | 3.3 (2.4 to 4.1) | 2.9 (2.7 to 7.8) | 40.7 (31.5 to 49.0) | 31.2 (28.9 to 39.2) |
+| on three | 2.6 (1.8 to 5.7) | 3.2 (1.9 to 6.3) | 44.4 (33.9 to 55.9) | 46.7 (40.1 to 47.1) |
+| on five | 2.3 (1.6 to 5.6) | 1.8 (1.5 to 6.1) | 28.9 (28.7 to 35.0) | 32.4 (27.6 to 34.5) |
+| on five, one process serving every socket | 1.0 (0.9 to 1.1) | 1.5 (1.3 to 5.3) | | |
+
+And the small guest's first answer, M45's prompt split layer by layer, from the fabric up to the tokens, with one numpy thread:
+
+| The cards | 🎭 the stand-in | Zephyr |
+|---|---|---|
+| in one process, pumped | 0.82 (0.65 to 0.84) | 0.94 (0.79 to 1.12) |
+| on one core | 0.77 (0.67 to 0.80) | 0.72 (0.63 to 0.91) |
+| on two | 0.47 (0.45 to 0.85) | 0.65 (0.62 to 0.77) |
+| on three | 0.35 (0.32 to 0.82) | 0.52 (0.46 to 1.02) |
+| on five | 0.14 (0.06 to 1.06) | 0.24 (0.20 to 1.51) |
+
+⚠️ **How far to trust them.** The machine, 24 cores, was busy with other simulations throughout: its load average was 11 to 74 for the one-thread runs, and 37 to 89 for the runs with numpy as it comes, so those two halves of the first table are not one experiment, and numpy as it comes took 7 to 8 s on a quiet machine ([vllm-in-the-guest.md](vllm-in-the-guest.md#what-it-found)). Within a table the layouts took turns, so what else ran fell on each. The first table is six runs a layout with one thread, three with numpy as it comes, and four of the last row; the second is five. The ranges overlap: five cores against one is a trend in the medians, not a promise about a run. `spikes/guest-on-cores` measures them again.
+
+- **The slowest runs are on several cores.** Each process needs a core at the same moment, and on a busy machine one that does not get it holds up the others.
+- **Pipeline-parallel gains nothing**: 0.02 s on the stand-in and 0.13 to 0.23 s on Zephyr, whatever the cores. One card works at a time there, so there is nothing to do side by side.
+- **The guest's own start is most of a run**: vLLM's engine takes 15 to 20 s to start wherever the cards are, so the whole guest gained nothing that shows.
+- 💡 **The layout that was not chosen was no slower**, and on the stand-in it was faster: one process that serves every socket, with every register access and DMA across a bridge. Why has not been looked into. The board keeps each server beside its card for its shape and not its speed ([decisions](history/decisions.md)).
+
+**What would make it pay more** is more arithmetic between two crossings. For eight tokens each card makes 432 writes across the link, of 69 KB on average, and each stops two processes at least. Fewer and bigger writes, several requests in a batch, or a bigger model would each put more work between them.
+
 ## Over SIL Kit
 
 Between two processes a link's bridge is carried by a local socket unless told otherwise. `pipe="silkit"`, in a build with SIL Kit ([setup.md](setup.md#7-sil-kit-optional)), carries it over SIL Kit, Vector's open middleware for simulators that talk to each other, instead ([process-bridge.md](models/process-bridge.md#the-second-pipe-sil-kit)): the run starts a SIL Kit registry on this machine and stops it at the end, and each process joins it. `registry=` names one already running instead, which the run leaves running.

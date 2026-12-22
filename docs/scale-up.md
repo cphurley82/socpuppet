@@ -231,10 +231,11 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr for the tests on the real firmware |
 | The blade driven from a plain Python program outside the simulation, scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
 | 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, has the four cards answer the prompt both ways, and mends the five scenarios | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
+| 🐧 The guest's cards on one, three and five cores, each card's vfio-user server beside it, with the same answers; and eight cards on nine | `uv run pytest tests/python/test_qemu_guest.py -k "PlacedOntoCores or OnACoreEach"` | libvfio-user, QEMU 10.1, the guest; Zephyr for the tests on the real firmware |
 | 🐧 Linux on the simulated RISC-V host, in one kernel with the cards' firmware, does the same: binds the driver, brings the fabric up, and has the four cards answer the prompt both ways | `SOCPUPPET_CPU=qbox_cpu uv run pytest tests/python/test_linux_card_driver.py`, or without the variable on the interpreter | The firmware built from source, the host's driver; QBox for its hart |
 | A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch |
 | vLLM serving a model from four cards, a card reset or its link down on the way included | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM |
-| 🐧 vLLM on Linux in a QEMU guest serving the same from four cards, through the card's driver, the fabric brought up through the switch first, and a card's reset or a link down come through, between two requests and in the middle of one | `uv run pytest tests/python/test_vllm_in_the_guest.py -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
+| 🐧 vLLM on Linux in a QEMU guest serving the same from four cards, through the card's driver, the fabric brought up through the switch first, and a card's reset or a link down come through, between two requests and in the middle of one, and the same with the cards on five cores, a reset included | `uv run pytest tests/python/test_vllm_in_the_guest.py -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
 
 What each need is, and how to get it:
 
