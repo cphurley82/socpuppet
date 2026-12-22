@@ -1,20 +1,17 @@
 #ifndef SOCPUPPET_MODELS_SCALE_UP_SWITCH_H_
 #define SOCPUPPET_MODELS_SCALE_UP_SWITCH_H_
 
-#include <array>
 #include <cstdint>
 #include <optional>
-#include <span>
 
 #include <systemc>
 #include <tlm>
 #include <tlm_utils/simple_initiator_socket.h>
 #include <tlm_utils/simple_target_socket.h>
 
-#include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/scale_up_switch_logic.h"
 #include "socpuppet/models/scale_up_link.h"
-#include "socpuppet/platform/transport.h"
+#include "socpuppet/models/scale_up_routing.h"
 
 namespace socpuppet {
 
@@ -44,44 +41,28 @@ class ScaleUpSwitch : public sc_core::sc_module {
                                            static_cast<int>(port));
     }
     host.register_b_transport(this, &ScaleUpSwitch::Manage);
-    host.register_transport_dbg(this, &ScaleUpSwitch::LookAtRegisters);
-    SC_THREAD(TellTheFarEnds);
+    host.register_transport_dbg(this, &ScaleUpSwitch::Look);
+    SC_THREAD(TellThem);
   }
 
  private:
   void Manage(tlm::tlm_generic_payload& transaction,
               sc_core::sc_time& /*delay*/) {
-    const std::span data{transaction.get_data_ptr(),
-                         transaction.get_data_length()};
-    const bool ok = transaction.is_read()
-                        ? logic_.ReadRegister(transaction.get_address(), data)
-                        : logic_.WriteRegister(transaction.get_address(), data);
-    transaction.set_response_status(ok ? tlm::TLM_OK_RESPONSE
-                                       : tlm::TLM_ADDRESS_ERROR_RESPONSE);
+    AccessRegisters(logic_, transaction);
     if (transaction.is_write()) ports_taken_down_.notify(sc_core::SC_ZERO_TIME);
   }
 
-  unsigned LookAtRegisters(tlm::tlm_generic_payload& transaction) {
-    const std::span data{transaction.get_data_ptr(),
-                         transaction.get_data_length()};
-    return transaction.is_read() &&
-                   logic_.ReadRegister(transaction.get_address(), data)
-               ? transaction.get_data_length()
-               : 0;
+  unsigned Look(tlm::tlm_generic_payload& transaction) {
+    return LookAtRegisters(logic_, transaction);
   }
 
   // The far end of each port the host has taken down, or let up again, is
   // told, from a process of the switch's own: telling it is an access that
   // the host's write should not wait on.
-  void TellTheFarEnds() {
+  void TellThem() {
     for (;;) {
       wait(ports_taken_down_);
-      for (const std::uint32_t port : logic_.TakeTakenDown()) {
-        Tell(to_port[port], ScaleUpLinkMessage::kDown);
-      }
-      for (const std::uint32_t port : logic_.TakeLetUp()) {
-        Tell(to_port[port], ScaleUpLinkMessage::kUp);
-      }
+      TellTheFarEnds(logic_, to_port);
     }
   }
 
@@ -91,19 +72,16 @@ class ScaleUpSwitch : public sc_core::sc_module {
   void Pass(int from, tlm::tlm_generic_payload& transaction,
             sc_core::sc_time& delay) {
     const auto port = static_cast<std::uint32_t>(from);
-    ScaleUpLinkControl* control = nullptr;
-    transaction.get_extension(control);
-    if (control != nullptr) {
+    if (const auto* control = transaction.get_extension<ScaleUpLinkControl>()) {
       if (control->message == ScaleUpLinkMessage::kDown) {
         logic_.FarEndTookTheLinkDown(port);
         transaction.set_response_status(tlm::TLM_OK_RESPONSE);
         return;
       }
-      AnswerTraining(port, *control, transaction);
+      AnswerTraining(logic_, port, *control, transaction);
       return;
     }
-    ScaleUpRoute* route = nullptr;
-    transaction.get_extension(route);
+    const auto* route = transaction.get_extension<ScaleUpRoute>();
     if (route == nullptr) {
       transaction.set_response_status(StatusOf(ScaleUpOutcome::kNoRoute));
       return;
@@ -119,27 +97,6 @@ class ScaleUpSwitch : public sc_core::sc_module {
     }
     logic_.Count(port, KindOf(transaction), transaction.get_data_length());
     to_port[*to]->b_transport(transaction, delay);
-  }
-
-  // Which kind of access `transaction` is, as the switch counts them.
-  static ScaleUpAccess KindOf(tlm::tlm_generic_payload& transaction) {
-    ScaleUpAtomic* atomic = nullptr;
-    transaction.get_extension(atomic);
-    if (atomic != nullptr) return ScaleUpAccess::kAtomic;
-    return transaction.is_read() ? ScaleUpAccess::kRead : ScaleUpAccess::kWrite;
-  }
-
-  // A card's port asks to bring the link up, and is answered with the
-  // number of the port it is on.
-  void AnswerTraining(std::uint32_t port, const ScaleUpLinkControl& control,
-                      tlm::tlm_generic_payload& transaction) {
-    if (transaction.get_data_length() != 4 ||
-        !logic_.Train(port, control.serial_number)) {
-      transaction.set_response_status(StatusOf(ScaleUpOutcome::kLinkDown));
-      return;
-    }
-    StoreLittleEndian(port, std::span{transaction.get_data_ptr(), 4});
-    transaction.set_response_status(tlm::TLM_OK_RESPONSE);
   }
 
   ScaleUpSwitchLogic logic_;

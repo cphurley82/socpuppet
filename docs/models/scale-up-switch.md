@@ -122,5 +122,5 @@ How to read it: the two questions the switch asks of every access, in order, and
 
 ## Under the hood
 
-- `src/socpuppet/core/scale_up_switch_logic.h` is the switch's state and registers with no simulator, and `src/socpuppet/models/scale_up_switch.h` its SystemC shell.
+- `src/socpuppet/core/scale_up_switch_logic.h` is the switch's registers with no simulator, `src/socpuppet/core/scale_up_routing.h` the ports, routes and counters behind them, and `src/socpuppet/models/scale_up_switch.h` its SystemC shell.
 - `regs/scale_up_switch.rdl` says the registers once.
