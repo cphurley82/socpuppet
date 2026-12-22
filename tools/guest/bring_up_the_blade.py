@@ -15,7 +15,8 @@ how each went:
 """
 
 import struct
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 
 from drive_the_cards_by_their_driver import DEVICES, devices
 
@@ -44,9 +45,16 @@ def all_reducing(rank: int, ids: list[int]) -> Program:
     return program
 
 
-def main() -> None:
-    """Bring up the fabric, add up across it, and say how each went."""
-    host = UserSpaceHost()
+@contextmanager
+def the_blade_brought_up(
+    host: UserSpaceHost,
+) -> Iterator[tuple[list[Card], list[int]]]:
+    """The blade's cards, opened and in a fabric, and their IDs.
+
+    Opens each card through its driver and the switch through sysfs, has
+    the fabric manager make the fabric, says how that went, and closes
+    them all after.
+    """
     with ExitStack() as opened:
         cards: list[Card] = []
         for device in devices():
@@ -64,6 +72,13 @@ def main() -> None:
             f"{ready}; left out {left_out or 'none'}",
             flush=True,
         )
+        yield cards, ids
+
+
+def main() -> None:
+    """Bring up the fabric, add up across it, and say how each went."""
+    host = UserSpaceHost()
+    with the_blade_brought_up(host) as (cards, ids):
         programs = [all_reducing(rank, ids) for rank in range(len(cards))]
         handles = [
             host.carry_out(card.load(program.image()))

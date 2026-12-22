@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from initramfs import archive
-from socpuppet import _core
+from socpuppet import _core, transformer
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
@@ -48,6 +48,7 @@ from socpuppet.boards.guest_accelerator import (
     qemu_arguments,
 )
 from socpuppet.pump import pump
+from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
 REPO = Path(__file__).resolve().parents[2]
 DOCTOR = REPO / "tools" / "doctor.py"
@@ -73,6 +74,10 @@ BOUND = re.compile(
 #: The program that brings the blade up: its cards through their driver
 #: and its switch through sysfs.
 BRINGS_UP_THE_BLADE = REPO / "tools" / "guest" / "bring_up_the_blade.py"
+#: The program that brings the blade up and has the cards answer M45's
+#: prompt, split both ways, and what it says of each answer.
+ANSWERS_THE_PROMPT = REPO / "tools" / "guest" / "answer_the_prompt.py"
+TOKENS_SAID = re.compile(r"guest: tokens (?P<how>.+): (?P<tokens>.*)")
 #: The program that loads a program bigger than the kernel's pages come.
 LOADS_A_BIG_PROGRAM = REPO / "tools" / "guest" / "load_a_big_program.py"
 #: How much card memory that card has: room for the big program.
@@ -149,17 +154,28 @@ def built_from_the_drivers_source() -> bool:
     )
 
 
+def has_numpy() -> bool:
+    """Whether the guest has numpy: tools/build_guest.py unpacks it here."""
+    return any(GUEST.glob("pypi-numpy-*"))
+
+
 pytestmark = pytest.mark.skipif(
     (missing := what_is_missing()) is not None, reason=f"🐧 {missing}"
 )
 
 
 def accelerator() -> list[str]:
-    """KVM's, if /dev/kvm opens, or QEMU's own translation."""
+    """KVM's, if /dev/kvm opens, or QEMU's own translation.
+
+    🎓 Translation's default CPU, qemu64, has none of the instructions
+    numpy's build asks of an x86-64 CPU (SSE4.2 and after), and a program
+    that uses them stops with "Illegal instruction": `max` is the CPU
+    with all that translation can do.
+    """
     try:
         os.close(os.open("/dev/kvm", os.O_RDWR))
     except OSError:
-        return ["-accel", "tcg"]
+        return ["-accel", "tcg", "-cpu", "max"]
     return ["-accel", "kvm", "-cpu", "host"]
 
 
@@ -241,6 +257,22 @@ def guest_bringing_up_the_blade_said() -> list[str]:
     )
     board.platform.build()
     return booted(board, program=BRINGS_UP_THE_BLADE)
+
+
+@pytest.fixture(scope="class")
+def guest_answering_the_prompt_said() -> list[str]:
+    """What the guest said, its program bringing up the blade and having
+    the cards answer M45's prompt, split both ways and on one card.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    board = guest_accelerator(
+        cards=CARDS,
+        firmware=[scripted_firmware().script for _ in range(CARDS)],
+        scale_up=True,
+    )
+    board.platform.build()
+    return booted(board, program=ANSWERS_THE_PROMPT)
 
 
 @pytest.fixture(scope="class")
@@ -509,6 +541,31 @@ class TestWhenAProgramInTheGuestBringsUpTheBladeByItsDriverAndSysfs:
 
 @pytest.mark.long
 @pytest.mark.platform(scope="class")
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenAProgramInTheGuestAnswersThePromptByItsDriver:
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_the_cards_answer_with_the_tokens_of_the_python_host(
+        self, guest_answering_the_prompt_said, split
+    ):
+        said = guest_answering_the_prompt_said
+
+        assert answers(said)[split] == python_host_s_answer(), "\n".join(said)
+
+    def test_one_card_alone_answers_with_the_same_tokens(
+        self, guest_answering_the_prompt_said
+    ):
+        said = guest_answering_the_prompt_said
+
+        assert answers(said)["one card"] == python_host_s_answer(), "\n".join(
+            said
+        )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
 class TestWhenAProgramInTheGuestLoadsABigProgramByItsDriver:
     def test_a_program_bigger_than_the_kernels_largest_page_runs(
         self, guest_loading_a_big_program_said
@@ -518,6 +575,22 @@ class TestWhenAProgramInTheGuestLoadsABigProgramByItsDriver:
         assert (
             "guest: a program of 32 MiB on accel0 by its driver: right" in said
         ), "\n".join(said)
+
+
+def python_host_s_answer() -> str:
+    """The tokens M45's Python host answers the prompt with, as letters."""
+    return transformer.decode(
+        transformer.Transformer().generate(transformer.encode(PROMPT), TOKENS)
+    )
+
+
+def answers(said: list[str]) -> dict[str, str]:
+    """What the guest's program said each way of answering gave, by way."""
+    return {
+        found["how"]: found["tokens"]
+        for line in said
+        if (found := TOKENS_SAID.fullmatch(line)) is not None
+    }
 
 
 def drivers_jobs(said: list[str]) -> list[re.Match[str]]:
