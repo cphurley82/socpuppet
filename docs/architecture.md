@@ -368,6 +368,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [The accelerator card's Linux driver](models/card-linux-driver.md), 🐧 a kernel module that binds each card as a compute accelerator, `/dev/accel/accelN`, in the QEMU guest and on the simulated RISC-V host, with the runtime over it
 - [PCIe root complex](models/pcie-root-complex.md)
 - [PCIe root port](models/pcie-root-port.md)
+- [PCIe switch](models/pcie-switch.md), one link of the host's shared by many devices
 - [Process bridge](models/process-bridge.md), a connection whose two ends are in two processes, each with a kernel of its own
 - [Real-time clock](models/rtc.md)
 - [ROM](models/rom.md)

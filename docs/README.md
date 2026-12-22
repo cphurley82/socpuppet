@@ -10,7 +10,7 @@ Start with [Your first show](first-show.md): a chip that answers when you type a
 
 - 🧪 [The labs](labs/README.md): sessions at the keyboard, the first of them [Linux end to end](labs/linux-tour.md): boot it, `ssh` in, swap the CPU and the 🎭 stand-ins, and poke at the logs and a debugger.
 - [How socpuppet is put together](architecture.md): the parts, the words used for them (TLM, DMI, the quantum), and why they are shaped the way they are. Its list of models links to a page for each block, which says what real hardware it stands for and what it leaves out.
-- [A PCIe device and its hosts](pcie.md): how a device is modelled, how PCIe lands on SystemC and Python pulls its strings, with the host played in the simulation or by 🐧 this machine's own Linux through pciem, and a command to run each.
+- [A PCIe device and its hosts](pcie.md): how a device is modelled, how PCIe lands on SystemC and Python pulls its strings, with [root ports](models/pcie-root-port.md) and a [PCIe switch](models/pcie-switch.md) for more than one, and with the host played in the simulation or by 🐧 this machine's own Linux through pciem, and a command to run each.
 - [Why socpuppet exists](vision.md): who it is for, the aims, and how choices get made.
 - [The address map](address-map.md): what answers at which address, on each board, generated from the boards themselves.
 - [How it got here](history/README.md): the decisions and their reasons, the lessons, and the spike reports.

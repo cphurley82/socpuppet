@@ -26,7 +26,7 @@ flowchart LR
     class rc,rp0,rp1 pcie
 ```
 
-How to read it: an address like `01:00.0` is bus, device and function. Each root port is a device on bus 0, and whatever is plugged into it is device 0 of a bus of its own, so two cards never share a bus.
+How to read it: an address like `01:00.0` is bus, device and function. Each root port is a device on bus 0, and whatever is plugged into it is device 0 of a bus of its own, so two cards never share a bus. To put many devices beneath one root port, plug a [PCIe switch](pcie-switch.md) into it.
 
 ```python
 rc = io.add("rc", sp.PcieRootComplex(devices=2, root_ports=True))
@@ -35,7 +35,7 @@ bus.map(rc.mmio, base=0x4000_0000, size=0x20_0000)   # a MiB for each port
 ```
 
 - **Found on bus 0.** Port n is device n of bus 0, function 0. It says it is a bridge from one PCI bus to another (class `0x060400`, header type 1), made by socpuppet (vendor `0x5350`, device `0x5250`), and its one capability is PCI Express, saying root port.
-- **Bus numbers from the host.** The host writes three numbers into the port: the bus it is on (primary), the bus beneath it (secondary), and the last bus anywhere beneath it (subordinate). A configuration access to device 0 of the port's secondary bus goes down its link, marked with that bus, device and function, so the device beneath learns its requester ID from it. Any other device on that bus, or a bus no port has, reads as nobody: all ones.
+- **Bus numbers from the host.** The host writes three numbers into the port: the bus it is on (primary), the bus beneath it (secondary), and the last bus anywhere beneath it (subordinate). A configuration access to device 0 of the port's secondary bus goes down its link, marked with that bus, device and function, so the device beneath learns its requester ID from it. One to a later bus, up to the subordinate, goes down too, for a switch there to pass on. Any other device on the secondary bus, or a bus no port has, reads as nobody: all ones.
 - **A memory window from the host.** The host writes a base and a limit, each in whole MiBs, and switches memory decoding on in the port's command register. An access that falls wholly inside a port's window goes down that port's link and no other. One that falls in no port's window is answered by the root complex with an address error, and reaches no device. A debugger's look goes the same way.
 - **Bus mastering.** What a device sends up (its DMA, and its interrupts, which are writes) passes its port only once the host has switched bus mastering on in the port's command register; until then it is refused with an error. It goes out of `dma` marked with the device's requester ID, bus first: the device beneath port 1 is `0x0200`. Behind an [IOMMU](iommu.md) that is the ID the IOMMU knows it by, which `rc.requester_id(device)` gives.
 
@@ -60,7 +60,6 @@ bus-range = <0 7>;
 - **Hot-plug, link-down and reset.** A port's link is always up and its device always present: there is no slot, no presence detect, and no secondary bus reset. The link status and control registers read as zero.
 - **AER and power management.** No advanced error reporting, no PME, and no interrupts of the port's own: no MSI, MSI-X or interrupt pin. 🐧 Linux's port driver, `pcieport`, probes each port (`enabling device (0000 -> 0002)`) and does not stay bound, most likely because its PME service wants an interrupt the port cannot send. It says nothing more, and the drives beneath work, since Linux makes a port a bus master when it enables the device beneath.
 - **I/O and prefetchable windows.** Only the 32-bit memory window: the I/O and prefetchable base and limit read as zero, which a host takes to mean the port has neither. A device beneath a port therefore has its registers below 4 GiB.
-- **Switches.** A port has one device beneath it, device 0 of its bus, and that device is an endpoint: no bridge beneath a bridge.
 - **Zephyr.** socpuppet's Zephyr driver for the root complex knows the flat bus only, and the Zephyr shields describe that.
 
 ## Under the hood
