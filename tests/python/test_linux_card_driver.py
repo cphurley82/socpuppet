@@ -1,21 +1,28 @@
-"""Linux on the simulated RISC-V host drives a card through its driver.
+"""Linux on the simulated RISC-V host drives the blade's cards by their driver.
 
-    host ══ root port 0 ══ card 0      🎭 each card's firmware is the
-         ══ root port 1 ══ card 1         stand-in
-         ══ root port 2 ══ card 2
-         ══ root port 3 ══ card 3
+    host ══ root port 0 ══ card 0  ═══╗
+         ══ root port 1 ══ card 1  ═══╬══ 🎭 switch ◀─┐
+         ══ root port 2 ══ card 2  ═══╣               │
+         ══ root port 3 ══ card 3  ═══╝               │
+         ══ root port 4 ══ its management function ───┘
 
 The host's Linux is the firmware's, booted the quick way. Over a 9p share
 it is given the card's driver (drivers/accel/socpuppet), DRM's module
-with the compute accelerator subsystem in, and Python, which
+with the compute accelerator subsystem in, and Python with numpy, which
 tools/build_host_driver.py builds against the firmware's own build of the
-kernel; and a program, tools/guest/drive_the_cards_by_their_driver.py,
-with socpuppet's Python package as it is in the checkout. Linux loads the
-modules, the driver binds each card beneath its root port, and the program
-runs a job on one through the runtime, as it does in the QEMU guest.
+kernel; and the QEMU guest's own programs (tools/guest), with socpuppet's
+Python package as it is in the checkout. Linux loads the modules, the
+driver binds each card beneath its root port, and the programs run as they
+do in the QEMU guest: one runs a job on a card, and one has the fabric
+manager bring the fabric up and the cards answer M45's prompt.
 
-⚠️ Each instruction is interpreted, so this is the long tier's: a boot of
-about a minute and a job of about three, on this machine's wall clock.
+The cards' firmware is 🎭 the stand-in, and then Zephyr, on a CPU of each
+card's own: five CPUs in one SystemC kernel.
+
+⚠️ This is the long tier's: each class boots once, for all its tests, in
+about two minutes on QBox's hart (SOCPUPPET_CPU=qbox_cpu, in a build with
+it) and three to four on the interpreter. docs/models/card-linux-driver.md
+says how long each part takes.
 """
 
 import shutil
@@ -32,6 +39,9 @@ from linux_shell import (
     type_and_wait_for_the_prompt,
 )
 from socpuppet import linux
+from socpuppet.boards.accelerator_card import add_accelerator
+from socpuppet.transformer import SPLITS
+from test_qemu_guest import IMAGE, answers, python_host_s_answer
 
 pytestmark = [needs_dtc, pytest.mark.long]
 
@@ -39,7 +49,9 @@ REPO = Path(__file__).resolve().parents[2]
 #: What tools/build_host_driver.py lays out for the host to mount.
 SHARE = REPO / "build" / "host-driver" / "share"
 DRIVER_SOURCE = REPO / "drivers" / "accel" / "socpuppet"
-PROGRAM = REPO / "tools" / "guest" / "drive_the_cards_by_their_driver.py"
+PROGRAMS = REPO / "tools" / "guest"
+RUNS_A_JOB = "drive_the_cards_by_their_driver.py"
+ANSWERS_THE_PROMPT = "answer_the_prompt.py"
 PACKAGE = REPO / "python" / "socpuppet"
 CARDS = 4
 #: Where the root ports are: on the root complex's bus, 0.
@@ -48,9 +60,13 @@ ROOT_BUS = "0000:00:"
 RAM = 192 * 1024 * 1024
 #: Where Linux mounts the share, by the tag the host gives it.
 MOUNT = "mount -t 9p -o trans=virtio,version=9p2000.L socpuppet /mnt"
-#: How long, in simulated time, Python has to start and run the job: a job
-#: on each of four cards took 7 min 20 s, so a job on one has room.
-A_JOB_TAKES = sp.ms(1_200_000)
+#: How long, in simulated time, Python has to run a program: the longest
+#: here takes four and a half minutes on the interpreter, and six on
+#: QBox's hart, which counts more time for each instruction.
+A_PROGRAM_TAKES = sp.ms(1_200_000)
+#: The three ways the model is run: split each way across the cards, and
+#: whole.
+WAYS = (*SPLITS, "one card")
 
 
 def what_is_missing() -> str | None:
@@ -58,6 +74,8 @@ def what_is_missing() -> str | None:
     load = SHARE / "modules" / "load"
     if not load.is_file():
         return "🐧 no driver for the host: uv run tools/build_host_driver.py"
+    if not list(SHARE.glob("usr/lib/python3.*/site-packages/numpy")):
+        return "🐧 the host has no numpy: uv run tools/build_host_driver.py"
     built = (SHARE / "modules" / "socpuppet_accel.ko").stat().st_mtime
     if any(
         path.stat().st_mtime > built
@@ -73,19 +91,49 @@ def what_is_missing() -> str | None:
 
 @pytest.fixture(scope="class")
 def linux_with_the_driver(firmware, tmp_path_factory):
-    """A host with four cards beneath root ports, booted to Linux's prompt,
-    with the share mounted and the modules loaded."""
+    """A host with four cards, 🎭 the stand-in for the firmware of each, at
+    a switch, booted to Linux's prompt with the modules loaded."""
+    board = a_host_with_the_share(firmware, tmp_path_factory)
+    return booted_with_the_driver(board)
+
+
+@pytest.fixture(scope="class")
+def what_cards_of_zephyr_answered(firmware, tmp_path_factory):
+    """What the program said that has four cards, each running Zephyr on a
+    CPU of its own, answer M45's prompt."""
+    image = firmware(IMAGE)
+    board = a_host_with_the_share(
+        firmware, tmp_path_factory, card=add_accelerator
+    )
+    for card in board.cards:
+        board.platform.load_elf(image, via=card.cpu.socket)
+    return what_it_says(booted_with_the_driver(board), ANSWERS_THE_PROMPT)
+
+
+def a_host_with_the_share(firmware, tmp_path_factory, *, card=None):
+    """A host built with Linux in place, four cards and the switch, and the
+    share with the programs in it. `card` is as `host()` takes it."""
     if (missing := what_is_missing()) is not None:
         pytest.skip(missing)
     share = tmp_path_factory.mktemp("share")
     shutil.copytree(SHARE, share, dirs_exist_ok=True)
-    program = share / "program"
-    shutil.copytree(PROGRAM.parent, program, ignore=_not_python)
-    shutil.copy(PROGRAM, program / "__main__.py")
-    shutil.copytree(PACKAGE, program / "socpuppet", ignore=_not_python)
-    board = a_host_with_the_initramfs(
-        firmware, cards=CARDS, root_ports=True, ram=RAM, share=share
+    programs = share / "programs"
+    shutil.copytree(PROGRAMS, programs, ignore=_not_python)
+    shutil.copytree(PACKAGE, programs / "socpuppet", ignore=_not_python)
+    return a_host_with_the_initramfs(
+        firmware,
+        cards=CARDS,
+        card=card,
+        root_ports=True,
+        scale_up=True,
+        ram=RAM,
+        share=share,
     )
+
+
+def booted_with_the_driver(board):
+    """`board`, run to Linux's prompt, the share mounted and the modules
+    on it loaded."""
     assert run_to_the_prompt(board), (
         "Linux never prompted. The virtio console:\n"
         f"{plain(board.virtio.console.output)[-3000:]}"
@@ -128,16 +176,52 @@ class TestWhenLinuxOnTheHostLoadsTheCardsDriver:
     def test_a_program_runs_a_job_on_a_card_through_the_runtime(
         self, linux_with_the_driver
     ):
-        said = the_program_on(linux_with_the_driver, "accel0")
+        said = what_it_says(linux_with_the_driver, f"{RUNS_A_JOB} accel0")
 
         assert "job on accel0 by its driver: right" in said, said
 
+    @pytest.fixture(scope="class")
+    def what_the_cards_answered(self, linux_with_the_driver):
+        """What the program said that has the four cards answer the prompt."""
+        return what_it_says(linux_with_the_driver, ANSWERS_THE_PROMPT)
 
-def the_program_on(board, device):
-    """What the program says, run with the share's Python on `device`."""
+    def test_a_program_brings_the_fabric_up_through_the_switch(
+        self, what_the_cards_answered
+    ):
+        assert (
+            f"fabric of {CARDS} cards through the switch: ready; "
+            "left out none" in what_the_cards_answered
+        ), what_the_cards_answered
+
+    # 💡 The ways are one test, not a parameter: tests with different
+    # parameters share no process, and each would boot.
+    def test_the_cards_answer_each_way_with_the_tokens_of_the_python_host(
+        self, what_the_cards_answered
+    ):
+        said = what_the_cards_answered
+
+        assert answers(said.splitlines()) == dict.fromkeys(
+            WAYS, python_host_s_answer()
+        ), said
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenLinuxOnTheHostHasCardsRunningZephyrAnswerThePrompt:
+    def test_they_answer_each_way_with_the_tokens_of_the_python_host(
+        self, what_cards_of_zephyr_answered
+    ):
+        said = what_cards_of_zephyr_answered
+
+        assert answers(said.splitlines()) == dict.fromkeys(
+            WAYS, python_host_s_answer()
+        ), said
+
+
+def what_it_says(board, program):
+    """What `program`, and its arguments, says, run by the share's Python."""
     return linux.ask(
         board,
         "LD_LIBRARY_PATH=/mnt/usr/lib PYTHONHOME=/mnt/usr NO_COLOR=1 "
-        f"/mnt/usr/bin/python3 /mnt/program {device}",
-        within=A_JOB_TAKES,
+        f"/mnt/usr/bin/python3 /mnt/programs/{program}",
+        within=A_PROGRAM_TAKES,
     )
