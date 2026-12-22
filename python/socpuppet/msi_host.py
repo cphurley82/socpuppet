@@ -23,6 +23,10 @@ class MsiHost:
     `MsiHost(receiver=..., first=2)` for a device after one with two
     vectors. ⚠️ `wait` takes every number that is waiting, whichever
     device's it is, so a script waits on one device at a time.
+
+    💡 Two devices may share a number if each one's driver looks at its own
+    device before it waits, as the accelerator card's does. What `wait`
+    returns then does not say which of them it was.
     """
 
     def __init__(self, *, receiver: int, first: int = 0) -> None:

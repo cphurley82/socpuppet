@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from socpuppet.components.base import (
     Component,
@@ -142,6 +142,8 @@ class MsiReceiver(Component):
     port_specs = (target("socket"), wire_out("irq"))
     #: One 32-bit register.
     mapped_size = 4
+    #: How many vectors it has a number for, 0 to one less than this.
+    NUMBERS: ClassVar[int] = 32
 
 
 class Aplic(Component):

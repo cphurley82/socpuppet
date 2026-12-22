@@ -17,15 +17,20 @@ import pytest
 import socpuppet as sp
 from socpuppet.boards.accelerator import bring_up_the_cards
 from socpuppet.boards.accelerator_card import (
+    add_accelerator_behind_an_endpoint,
     add_scripted_accelerator,
     card_group,
+    scripted_firmware,
 )
 from socpuppet.boards.drive import (
     NVME_CLASS,
     add_behavioral_drive,
     connect_the_link,
 )
-from socpuppet.boards.scripted_host import add_scripted_host
+from socpuppet.boards.scripted_host import (
+    WINDOWS_FOR_EVERY_BUS,
+    add_scripted_host,
+)
 
 DRIVES = 8
 RAM_BASE = 0x8000_0000
@@ -240,5 +245,61 @@ def host_with_two_cards(script):
             group=card_group(platform, number),
             device=number,
         )
+    platform.build()
+    return platform
+
+
+@pytest.mark.platform
+class TestWhenTheHostHasMoreCardsThanItsMsiReceiverHasNumbers:
+    def test_every_one_still_answers(self):
+        # That is more than one switch has ports, too.
+        cards = sp.MsiReceiver.NUMBERS + 1
+        serial_numbers = []
+
+        def script():
+            for card in (
+                yield from bring_up_the_cards(
+                    ecam=WINDOWS_FOR_EVERY_BUS.ecam,
+                    window=WINDOWS_FOR_EVERY_BUS.memory,
+                )
+            ):
+                identity = yield from card.identify()
+                serial_numbers.append(identity.serial_number)
+
+        platform = host_with_two_switches_of_cards(script, cards)
+
+        platform.run_until(
+            lambda: len(serial_numbers) == cards, timeout=sp.ms(100)
+        )
+
+        assert serial_numbers == list(range(cards))
+
+
+def host_with_two_switches_of_cards(script, cards):
+    """The scripted host board with a full switch of accelerator cards
+    beneath its first root port and the rest of them beneath a second's,
+    their firmware 🎭 the stand-in. Card n's serial number is n. It is
+    built."""
+    platform = sp.Platform()
+    host = add_scripted_host(
+        platform,
+        script,
+        root_ports=True,
+        devices=2,
+        windows=WINDOWS_FOR_EVERY_BUS,
+    )
+    full = 32
+    for number, devices in enumerate((full, cards - full)):
+        switch = platform.add(f"switch{number}", sp.PcieSwitch(devices=devices))
+        connect_the_link(platform, host.root_complex, switch, device=number)
+        for device in range(devices):
+            serial_number = number * full + device
+            card = add_accelerator_behind_an_endpoint(
+                platform,
+                group=card_group(platform, serial_number),
+                firmware=scripted_firmware().script,
+                serial_number=serial_number,
+            )
+            connect_the_link(platform, switch, card.endpoint, device=device)
     platform.build()
     return platform

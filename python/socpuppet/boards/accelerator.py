@@ -89,7 +89,7 @@ from socpuppet.boards.scripted_host import (
     add_scripted_host,
     idle_host,
 )
-from socpuppet.components import Script, TensorOperation
+from socpuppet.components import MsiReceiver, Script, TensorOperation
 from socpuppet.errors import PcieError
 from socpuppet.fabric_manager import MappedFabricRegisters
 from socpuppet.msi_host import MsiHost
@@ -317,15 +317,17 @@ def bring_up_the_cards(
     """`bring_up_the_card` for every card on the host's bus.
 
     Each has a MiB of the host's window of its own, from `window`, for its
-    registers, and interrupt numbers of its own at the host's MSI
-    receiver. The host's memory from `memory` is shared out between their
-    drivers, `memory_size` bytes in all. The `Card`s come back in the
-    order the scan found them.
+    registers, and interrupt numbers at the host's MSI receiver: its own,
+    until the receiver's 32 have gone round, and then shared. The host's
+    memory from `memory` is shared out between their drivers, `memory_size`
+    bytes in all. The `Card`s come back in the order the scan found them.
 
     💡 A script can have jobs on every card at once. A card's interrupt
     may wake the host while it waits for another's, and is taken then;
     that does no harm, because a `Card` looks at its card's ring before it
-    waits, and a card interrupts only once its answer is in the ring.
+    waits, and a card interrupts only once its answer is in the ring. That
+    is why two cards may share a number. 🎓 A real host with more devices
+    than interrupt vectors has them share too.
     """
     pci = PcieHost(ecam=ecam)
     found = yield from pci.scan()
@@ -347,7 +349,10 @@ def bring_up_the_cards(
                     pci,
                     card,
                     window=card_registers(number, window=window),
-                    msi=MsiHost(receiver=MSI_BASE, first=number * VECTORS),
+                    msi=MsiHost(
+                        receiver=MSI_BASE,
+                        first=number * VECTORS % MsiReceiver.NUMBERS,
+                    ),
                     memory=memory + number * share,
                     memory_size=share,
                 )
