@@ -71,6 +71,40 @@ ROOT_PORT_WINDOW_SIZE = host_board.ROOT_PORT_WINDOW_SIZE
 ROOT_PORTS_MOST_LINKS = host_board.ROOT_PORTS_MOST_LINKS
 
 
+class PcieWindows(NamedTuple):
+    """Where a host has its root complex's two windows, and how big each is."""
+
+    #: The configuration window: a MiB for each bus.
+    ecam: int
+    ecam_size: int
+    #: The memory window, where the host places devices' registers.
+    memory: int
+    memory_size: int
+
+
+#: The windows this host has with no root port, and with root ports.
+_FLAT_WINDOWS = PcieWindows(
+    ECAM_BASE, ECAM_SIZE, PCIE_WINDOW_BASE, PCIE_WINDOW_SIZE
+)
+_ROOT_PORTS_WINDOWS = PcieWindows(
+    ROOT_PORTS_ECAM_BASE,
+    ROOT_PORTS_ECAM_SIZE,
+    PCIE_WINDOW_BASE,
+    ROOT_PORTS_WINDOW_SIZE,
+)
+#: Room for as much as one root complex can have beneath it, for a host with
+#: dozens of cards behind PCIe switches: a configuration window for all 256
+#: buses, and a GiB for their registers. They are where QEMU's RISC-V `virt`
+#: machine has its own two. The host board, whose devices are behind a
+#: window onto its IO die, has no room for them.
+WINDOWS_FOR_EVERY_BUS = PcieWindows(
+    ecam=0x3000_0000,
+    ecam_size=256 * 1024 * 1024,
+    memory=0x4000_0000,
+    memory_size=1024 * 1024 * 1024,
+)
+
+
 class ScriptedHost(NamedTuple):
     """The scripted host at its place in a platform, part by part."""
 
@@ -92,6 +126,7 @@ def add_scripted_host(
     trace: bool = False,
     root_ports: bool = False,
     devices: int = 1,
+    windows: PcieWindows | None = None,
 ) -> ScriptedHost:
     """Describe a scripted host with a PCIe link and nothing on it yet.
 
@@ -108,6 +143,10 @@ def add_scripted_host(
     `ROOT_PORTS_WINDOW_SIZE` long. `devices` is how many links the root
     complex has, each beneath a port of its own: as many as there are
     MiBs in the window, since a port's window is a MiB at least.
+
+    With `windows`, the root complex's windows are there instead:
+    `WINDOWS_FOR_EVERY_BUS`, for a host with more beneath PCIe switches than
+    those have room for.
     """
     place = platform if group is None else group
     cpu = place.add("cpu", ScriptedBusMaster(script=script))
@@ -121,13 +160,10 @@ def add_scripted_host(
     platform.connect(cpu.socket, bus.target)
     bus.map(ram.socket, base=RAM_BASE)
     bus.map(msi.socket, base=MSI_BASE)
-    ecam_base, ecam_size, window_size = (
-        (ROOT_PORTS_ECAM_BASE, ROOT_PORTS_ECAM_SIZE, ROOT_PORTS_WINDOW_SIZE)
-        if root_ports
-        else (ECAM_BASE, ECAM_SIZE, PCIE_WINDOW_SIZE)
-    )
-    bus.map(root_complex.ecam, base=ecam_base, size=ecam_size)
-    bus.map(root_complex.mmio, base=PCIE_WINDOW_BASE, size=window_size)
+    if windows is None:
+        windows = _ROOT_PORTS_WINDOWS if root_ports else _FLAT_WINDOWS
+    bus.map(root_complex.ecam, base=windows.ecam, size=windows.ecam_size)
+    bus.map(root_complex.mmio, base=windows.memory, size=windows.memory_size)
     platform.connect(msi.irq, cpu.irq)
     # What the drive sends up (DMA, and interrupts as messages) comes onto
     # the host's bus.
