@@ -86,6 +86,41 @@ class PumpedFarEnd(Protocol):
         ...
 
 
+class FarEnds:
+    """🧵 Several far ends, as a free run looks at them.
+
+    `Platform.run_free` wraps its far ends in one for the simulator's run:
+    the run says when to look and when to wait, and this looks, and says
+    what to wait on.
+    """
+
+    #: Seconds on the wall between two looks while the platform works.
+    look_every = LOOK_EVERY
+
+    def __init__(self, far_ends: Sequence[PumpedFarEnd]) -> None:
+        self._far_ends = far_ends
+
+    def look(self) -> bool:
+        """Service each that is readable, and then refresh every one.
+
+        Returns whether any was readable.
+        """
+        ready = _readable(self._far_ends, 0)
+        for far_end in ready:
+            far_end.service()
+        for far_end in self._far_ends:
+            far_end.refresh()
+        return bool(ready)
+
+    def descriptors(self) -> list[int]:
+        """Each one's descriptor, of those that have one now."""
+        return list(_waiting_on(self._far_ends))
+
+    def longest_wait(self) -> float:
+        """Seconds a wait may last: until one is due, or `LONGEST_WAIT`."""
+        return min([LONGEST_WAIT, *_due(self._far_ends)])
+
+
 def pump(
     platform: Platform,
     *,
@@ -141,7 +176,7 @@ def _wait_out(
     waits = [LONGEST_WAIT]
     if ahead is not None:
         waits.append(ahead / s(1))
-    waits += [due for each in far_ends if (due := each.due_in()) is not None]
+    waits += _due(far_ends)
     wait = min(waits)
     waited_from = time.monotonic()
     ready = _readable(far_ends, wait)
@@ -153,6 +188,16 @@ def _wait_out(
     return ready
 
 
+def _due(far_ends: Sequence[PumpedFarEnd]) -> list[float]:
+    """Seconds until each far end that has something due has it due."""
+    return [due for each in far_ends if (due := each.due_in()) is not None]
+
+
+def _waiting_on(far_ends: Sequence[PumpedFarEnd]) -> dict[int, PumpedFarEnd]:
+    """The far ends that have a descriptor to wait on, by it."""
+    return {fd: each for each in far_ends if (fd := each.fileno()) is not None}
+
+
 def _readable(
     far_ends: Sequence[PumpedFarEnd], seconds: float
 ) -> list[PumpedFarEnd]:
@@ -160,9 +205,7 @@ def _readable(
 
     With no descriptor to wait on, it is a plain wait.
     """
-    waiting = {
-        fd: each for each in far_ends if (fd := each.fileno()) is not None
-    }
+    waiting = _waiting_on(far_ends)
     if not waiting:
         time.sleep(seconds)
         return []

@@ -1,4 +1,8 @@
-"""🧵 `pump`: a run that keeps up with what is outside the simulation.
+"""🧵 A run that keeps up with what is outside the simulation.
+
+There are two: `pump`, for a platform on its own, and `Platform.run_free`
+given far ends, for one of several processes joined by process bridges. What
+a far end is owed is the same in both, so the tests that say it run on each.
 
 A far end outside, such as this machine's /dev/pciem or a socket, says
 when it has something by its file descriptor becoming readable. The pump
@@ -13,7 +17,7 @@ timer of its own, and the pump looks at it by then.
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import pytest
 
@@ -157,6 +161,20 @@ class Alarm:
             self.rang_at = now
 
 
+def run_free(
+    platform: sp.Platform, *, far_ends: Sequence[PumpedFarEnd], until: Callable
+) -> None:
+    """`Platform.run_free` with far ends, called as `pump` is."""
+    platform.run_free(until, far_ends=far_ends)
+
+
+#: For a test of what a far end is owed by either run.
+in_either_run = pytest.mark.parametrize(
+    "run",
+    [pytest.param(pump, id="pump"), pytest.param(run_free, id="run_free")],
+)
+
+
 @pytest.fixture
 def pipe():
     it = Pipe()
@@ -165,12 +183,23 @@ def pipe():
 
 
 class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuSleeps:
-    def test_it_is_serviced_and_the_clock_has_kept_to_the_wall(self, pipe):
+    @in_either_run
+    def test_it_is_serviced_before_the_longest_wait_is_up(self, run, pipe):
+        platform = a_platform_whose_cpu(sleeps)
+        pipe.write_after(WRITTEN_AFTER)
+
+        assert ran_until(
+            platform, pipe, lambda: "service" in pipe.events, run=run
+        )
+        written, _ = pipe.write_times()
+        assert pipe.serviced_at - written < HEEDED_WITHIN
+
+    def test_the_pumped_clock_has_kept_to_the_wall(self, pipe):
         platform = a_platform_whose_cpu(sleeps)
         started = time.monotonic()
         pipe.write_after(WRITTEN_AFTER)
 
-        assert pumped_until(platform, pipe, lambda: "service" in pipe.events)
+        assert ran_until(platform, pipe, lambda: "service" in pipe.events)
         assert platform.time <= s(time.monotonic() - started)
         # 💡 The clock moves on only during a wait, and a busy machine can take
         # a while between two, or to reach the first, even from the look just
@@ -185,11 +214,14 @@ class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuSleeps:
 
 
 class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuWorks:
-    def test_it_is_serviced_at_the_first_look_that_finds_it(self, pipe):
+    @in_either_run
+    def test_it_is_serviced_at_the_first_look_that_finds_it(self, run, pipe):
         platform = a_platform_whose_cpu(works)
         pipe.write_after(WRITTEN_AFTER)
 
-        assert pumped_until(platform, pipe, lambda: "service" in pipe.events)
+        assert ran_until(
+            platform, pipe, lambda: "service" in pipe.events, run=run
+        )
         assert pipe.looks_between_the_write_and_its_service() <= 1
         # 💡 The looks come every LOOK_EVERY, but a busy Mac of CI's has
         # taken far longer from the write to the service: HEEDED_WITHIN is
@@ -199,22 +231,51 @@ class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuWorks:
 
 
 class TestWhenAFarEndHasBeenServiced:
-    def test_it_is_refreshed_before_the_until_condition_is_asked(self, pipe):
+    @in_either_run
+    def test_it_is_refreshed_before_the_until_condition_is_asked(
+        self, run, pipe
+    ):
         platform = a_platform_whose_cpu(sleeps)
         pipe.write_after(WRITTEN_AFTER)
 
-        assert pumped_until(
-            platform, pipe, pipe.was_refreshed_after_its_service
+        assert ran_until(
+            platform, pipe, pipe.was_refreshed_after_its_service, run=run
         )
 
 
+class TestWhenTheCpuWorksForAMomentAndThenSleeps:
+    @in_either_run
+    def test_what_it_did_is_put_out_before_the_longest_wait_is_up(
+        self, run, pipe
+    ):
+        worked_at = []
+
+        def works_for_a_moment():
+            yield wait(ns(10))
+            worked_at.append(time.monotonic())
+            yield wait(s(10))
+
+        platform = a_platform_whose_cpu(works_for_a_moment)
+
+        assert ran_until(
+            platform,
+            pipe,
+            lambda: bool(worked_at) and pipe.looked_at[-1] > worked_at[0],
+            run=run,
+        )
+        assert pipe.looked_at[-1] - worked_at[0] < HEEDED_WITHIN
+
+
 class TestWhenAFarEndIsDueWhileTheCpuSleeps:
-    def test_it_is_refreshed_before_the_longest_wait_is_up(self):
+    @in_either_run
+    def test_it_is_refreshed_before_the_longest_wait_is_up(self, run):
         platform = a_platform_whose_cpu(sleeps)
         alarm = Alarm(DUE_IN)
 
-        assert pumped_until(platform, alarm, lambda: alarm.rang_at is not None)
-        # 💡 A pump that took no notice of it would look again only once
+        assert ran_until(
+            platform, alarm, lambda: alarm.rang_at is not None, run=run
+        )
+        # 💡 A run that took no notice of it would look again only once
         # the longest wait was up, the CPU sleeping for longer.
         assert alarm.rang_at - alarm.set_at < HEEDED_WITHIN
 
@@ -281,15 +342,15 @@ def steps_just_past(quantum: int) -> Callable:
     return script
 
 
-def pumped_until(
-    platform: sp.Platform, far_end: PumpedFarEnd, condition
+def ran_until(
+    platform: sp.Platform, far_end: PumpedFarEnd, condition, *, run=pump
 ) -> bool:
-    """Pump `platform` with `far_end` until `condition`, or PATIENCE runs out.
+    """Run `platform` with `far_end` until `condition`, or PATIENCE runs out.
 
-    Returns whether `condition` came true.
+    `run` is `pump`, or `run_free`. Returns whether `condition` came true.
     """
     started = time.monotonic()
-    pump(
+    run(
         platform,
         far_ends=[far_end],
         until=lambda: condition() or time.monotonic() - started > PATIENCE,

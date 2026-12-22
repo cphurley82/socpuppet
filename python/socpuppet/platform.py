@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from socpuppet import address_map, devicetree, elf, interrupt_map
@@ -18,6 +18,7 @@ from socpuppet.trace import TraceRecord
 
 if TYPE_CHECKING:
     from socpuppet import _core
+    from socpuppet.pump import PumpedFarEnd
 
 
 class Placeable[P: Placed](Protocol):
@@ -217,7 +218,12 @@ class Platform:
         else:
             self.native().run_for(duration)
 
-    def run_free(self, until: Callable[[], bool]) -> None:
+    def run_free(
+        self,
+        until: Callable[[], bool],
+        *,
+        far_ends: Sequence[PumpedFarEnd] = (),
+    ) -> None:
         """Run free until `until()` is true, then until every far end is done.
 
         🧵 This is how one of several processes joined by process bridges runs.
@@ -231,8 +237,16 @@ class Platform:
         has said goodbye too. `until()` promises that nothing here will cross a
         bridge again. A far end that goes away mid-run ends it with a
         RuntimeError that names the bridge's end.
+
+        🐧 It keeps up with `far_ends` outside the simulation too, a QEMU
+        guest say, as `socpuppet.pump.pump` does: each that is readable is
+        serviced and each is refreshed, whenever the process has been idle
+        and every so often while it works. With any, `until()` is asked at
+        least every `socpuppet.pump.LONGEST_WAIT` seconds of the wall.
         """
-        self.native().run_free(until)
+        from socpuppet.pump import FarEnds  # which imports this module
+
+        self.native().run_free(until, FarEnds(far_ends) if far_ends else None)
 
     def run_in_step(
         self,

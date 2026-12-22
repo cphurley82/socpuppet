@@ -1,9 +1,11 @@
 #ifndef SOCPUPPET_MODELS_RUN_FREE_H_
 #define SOCPUPPET_MODELS_RUN_FREE_H_
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include <systemc>
 #include <tlm>
@@ -12,6 +14,27 @@
 #include "socpuppet/platform/platform.h"
 
 namespace socpuppet {
+
+// Far ends outside the simulation that a run keeps up with beside its
+// bridges: a QEMU guest's sockets, say. They are Python's to look after
+// (`PumpedFarEnd`, python/socpuppet/pump.py), and this is what a run needs
+// of them.
+struct FarEndsOutside {
+  // What an idle run waits on.
+  struct Wait {
+    // Descriptors, any of which ends the wait by becoming readable.
+    std::vector<int> descriptors;
+    // The longest the wait may be, even if none does.
+    std::chrono::steady_clock::duration at_most;
+  };
+
+  // Takes what has come from them into the platform, and brings them up to
+  // date with it, without waiting. Whether anything had come.
+  std::function<bool()> look;
+  std::function<Wait()> what_to_wait_on;
+  // How long on the wall a run that works goes between two looks.
+  std::chrono::steady_clock::duration look_every;
+};
 
 // Runs `platform` free: as fast as it can while it works, with no regard
 // for the clocks of the processes its process bridges join it to, reading
@@ -47,8 +70,45 @@ namespace socpuppet {
 // kernel's first run its processes are ready to start, which is something
 // due: a process that took that for idle would wait to be asked, and two
 // such would wait for each other for ever (the blade spike's hang).
+//
+// 🐧 With far ends `outside` the simulation, it looks at them before each time
+// it asks `done()` when it has been idle, and every `look_every` while it
+// works, and what comes from one ends an idle wait as what comes through a pipe
+// does. `done()` is then asked at least as often as the longest wait they
+// allow.
 inline void RunFree(Platform& platform, ProcessBridges& bridges,
-                    const std::function<bool()>& done) {
+                    const std::function<bool()>& done,
+                    const std::optional<FarEndsOutside>& outside = {}) {
+  using Clock = std::chrono::steady_clock;
+  // When the far ends outside are next looked at: now, to begin with.
+  Clock::time_point look_again{};
+  bool looked = false;
+  const auto look_outside = [&] {
+    looked = outside && Clock::now() >= look_again;
+    if (!looked) return false;
+    const bool something_came = outside->look();
+    // What came is not all: the platform's answer to it is to be put out.
+    look_again = something_came ? Clock::time_point{}
+                                : Clock::now() + outside->look_every;
+    return something_came;
+  };
+  // Waits for what comes, from a bridge or from outside, until `until` at the
+  // latest if given. ⚠️ What the platform did since the last look is put out
+  // before a wait: if this time round had no look, the next has, and waits.
+  const auto wait_for_what_comes =
+      [&](std::optional<Clock::time_point> until = {}) {
+        if (!outside) {
+          bridges.WaitForWhatComes(until);
+          return;
+        }
+        if (looked) {
+          const auto [descriptors, at_most] = outside->what_to_wait_on();
+          const Clock::time_point latest = Clock::now() + at_most;
+          bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
+                                   descriptors);
+        }
+        look_again = {};
+      };
   // ⚠️ One loop, so that the goodbyes are said and what has come is taken
   // before it can wait: a far end in this process, whose goodbye comes
   // through an in-process pipe, gives nothing to wait on.
@@ -60,11 +120,12 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
   };
   std::optional<IdleWait> idle;
   for (;;) {
+    const bool came_from_outside = look_outside();
     if (!said_goodbye && done()) {
       bridges.SayGoodbye();
       said_goodbye = true;
     }
-    const bool something_came = bridges.TakeWhatHasCome();
+    const bool something_came = bridges.TakeWhatHasCome() || came_from_outside;
     bridges.ThrowWhatWentWrong();
     if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
     // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
@@ -87,13 +148,13 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
                          std::chrono::duration<double>(gap->to_seconds()))};
         }
         if (std::chrono::steady_clock::now() < idle->due) {
-          if (!something_came) bridges.WaitForWhatComes(idle->due);
+          if (!something_came) wait_for_what_comes(idle->due);
           continue;
         }
       }
       platform.Step();
     } else if (!something_came) {
-      bridges.WaitForWhatComes();
+      wait_for_what_comes();
     }
   }
 }

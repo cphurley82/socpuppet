@@ -94,11 +94,13 @@ class ProcessBridges {
   // Waits, without spinning, until something may have come through a pipe
   // that another process sends on, from a far end that has not gone; or,
   // given `until`, until then at the latest, which is what a run whose clock
-  // is ahead of the wall waits for (models/run_free.h). ⚠️ Without `until`,
-  // throws if every far end is in this process or has gone, as nothing can
-  // come; with it, it waits out the time.
+  // is ahead of the wall waits for (models/run_free.h). One of `others`, the
+  // descriptors of far ends that are not bridges', becoming readable ends the
+  // wait too. ⚠️ Without `until`, throws if every far end is in this process or
+  // has gone, as nothing can come; with it, it waits out the time.
   void WaitForWhatComes(
-      std::optional<std::chrono::steady_clock::time_point> until = {}) const;
+      std::optional<std::chrono::steady_clock::time_point> until = {},
+      std::span<const int> others = {}) const;
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
@@ -669,8 +671,12 @@ inline void ProcessBridges::SayGoodbye() {
 }
 
 inline void ProcessBridges::WaitForWhatComes(
-    std::optional<std::chrono::steady_clock::time_point> until) const {
+    std::optional<std::chrono::steady_clock::time_point> until,
+    std::span<const int> others) const {
   std::vector<pollfd> pipes;
+  for (const int descriptor : others) {
+    pipes.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
+  }
   for (const ProcessBridgeEnd* end : ends_) {
     // A closed socket is always readable: waiting on it would spin.
     if (end->FarEndHasGone()) continue;

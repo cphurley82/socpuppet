@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -95,6 +96,34 @@ class KernelClaim {
     return state;
   }
 };
+
+// `far_ends`, a `socpuppet.pump.FarEnds`, as a free run keeps up with them, or
+// nothing if it is None. It has to outlive what is returned, which is called
+// without Python's lock and takes it.
+std::optional<socpuppet::FarEndsOutside> FarEndsOutsideFrom(
+    const py::object& far_ends) {
+  if (far_ends.is_none()) return std::nullopt;
+  using Seconds = std::chrono::duration<double>;
+  using Duration = std::chrono::steady_clock::duration;
+  return socpuppet::FarEndsOutside{
+      .look =
+          [&far_ends] {
+            py::gil_scoped_acquire acquire;
+            return far_ends.attr("look")().cast<bool>();
+          },
+      .what_to_wait_on =
+          [&far_ends] {
+            py::gil_scoped_acquire acquire;
+            return socpuppet::FarEndsOutside::Wait{
+                .descriptors =
+                    far_ends.attr("descriptors")().cast<std::vector<int>>(),
+                .at_most = std::chrono::ceil<Duration>(
+                    Seconds(far_ends.attr("longest_wait")().cast<double>()))};
+          },
+      .look_every = std::chrono::ceil<Duration>(
+          Seconds(far_ends.attr("look_every").cast<double>())),
+  };
+}
 
 // What Python's Platform.build() drives: the C++ platform, plus the claim
 // on this process's one kernel.
@@ -501,16 +530,20 @@ PYBIND11_MODULE(_core, m) {
              self.WithoutGil([&] { self.platform.Run(); });
            })
       // Runs free until `until()`, then until every far end of this
-      // process's bridges has said goodbye (models/run_free.h).
+      // process's bridges has said goodbye (models/run_free.h). Unless it is
+      // None, `outside` is a `socpuppet.pump.FarEnds`, which it keeps up with.
       .def("run_free",
-           [](NativePlatform& self, py::object until) {
+           [](NativePlatform& self, py::object until, py::object outside) {
+             const std::optional<socpuppet::FarEndsOutside> far_ends =
+                 FarEndsOutsideFrom(outside);
              self.WithoutGil([&] {
-               socpuppet::RunFree(self.platform,
-                                  socpuppet::ProcessBridgesOfThisProcess(),
-                                  [&] {
-                                    py::gil_scoped_acquire acquire;
-                                    return until().cast<bool>();
-                                  });
+               socpuppet::RunFree(
+                   self.platform, socpuppet::ProcessBridgesOfThisProcess(),
+                   [&] {
+                     py::gil_scoped_acquire acquire;
+                     return until().cast<bool>();
+                   },
+                   far_ends);
              });
            })
       // Runs in step, `step` picoseconds at a time, until `until()`, then
