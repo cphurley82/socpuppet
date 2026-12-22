@@ -18,7 +18,9 @@ import pytest
 import socpuppet as sp
 from fake_grid import Grid
 from socpuppet.fabric_manager import (
+    CardTakenOut,
     FabricMarked,
+    IdGiven,
     LinkCameUp,
     LinkStayedDown,
     LinkWentDown,
@@ -28,6 +30,7 @@ from socpuppet.grid_fabric_manager import (
     LinkKeptDown,
     LinkReset,
     TableChanged,
+    TableLost,
     hold_link_down,
 )
 
@@ -308,9 +311,7 @@ class TestACardWithAllItsLinksOut:
 
         grid.play(grid.fabric.mend(timeout=A_LITTLE))
 
-        assert {
-            pair for pair, way in grid.ways().items() if way is None
-        } == pairs_with(4, 9)
+        assert grid.unreached() == pairs_with(4, 9)
         assert all(
             grid.ids[4] not in forwarder.table
             for card, forwarder in enumerate(grid.forwarders)
@@ -350,6 +351,162 @@ class TestACardWithAllItsLinksOut:
 
         assert CardCutOff(4) not in said
         assert grid.play(grid.fabric.ready())
+
+
+class TestWhileACardThatWasResetIsAway:
+    def test_everything_between_the_others_goes_round_it(self, three_by_three):
+        grid = three_by_three
+        grid.reset(4)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        # Along the row first it is card 4 between them.
+        assert grid.way(3, 1) == [0, 1]
+        assert grid.unreached() == pairs_with(4, 9)
+
+    def test_no_table_has_a_route_to_it(self, three_by_three):
+        grid = three_by_three
+        grid.reset(4)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert not [
+            card
+            for card, forwarder in enumerate(grid.forwarders)
+            if grid.ids[4] in forwarder.table
+        ]
+
+    def test_it_is_said_to_have_been_reset_and_to_be_missing(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.reset(4)
+
+        said = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert {TableLost(4), CardTakenOut(4), CardCutOff(4)} <= set(said)
+        assert not grid.play(grid.fabric.ready())
+
+    def test_the_fabric_is_not_ready_even_before_a_mend_has_looked(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.reset(4)
+
+        assert not grid.play(grid.fabric.ready())
+
+    @pytest.mark.parametrize(("rows", "columns"), [(2, 2), (2, 3), (4, 4)])
+    def test_the_others_still_reach_each_other_whichever_it_is(
+        self, rows, columns
+    ):
+        for card in range(rows * columns):
+            grid = brought_up(rows, columns)
+            grid.reset(card)
+
+            grid.play(grid.fabric.mend(timeout=0))
+
+            assert grid.unreached() == pairs_with(card, rows * columns)
+
+    def test_and_a_second_with_it_the_others_still_reach_each_other(self):
+        for one, other in itertools.combinations(range(9), 2):
+            grid = brought_up(3, 3)
+            grid.reset(one)
+            grid.reset(other)
+
+            grid.play(grid.fabric.mend(timeout=0))
+
+            away = pairs_with(one, 9) | pairs_with(other, 9)
+            assert grid.unreached() == away
+
+    def test_and_a_link_is_out_too_the_others_still_reach_each_other(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.reset(4)
+        grid.unplug(0, 1)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert grid.unreached() == pairs_with(4, 9)
+
+
+class TestWhenACardThatWasResetIsBack:
+    def test_it_has_its_id_and_everything_goes_the_plain_way_again(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.reset(4)
+        grid.at(A_LITTLE, lambda: grid.start(4))
+
+        said = grid.play(grid.fabric.mend())
+
+        assert IdGiven(4, grid.ids[4]) in said
+        assert grid.cards[4].accelerator_id == grid.ids[4]
+        assert grid.ways() == plain
+        assert grid.play(grid.fabric.ready())
+
+    def test_after_one_mend_gave_up_on_it_the_next_brings_it_in(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.reset(4)
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        grid.start(4)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == plain
+        assert grid.play(grid.fabric.ready())
+
+    def test_before_a_mend_has_looked_no_other_cards_table_is_written(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        written = [forwarder.written for forwarder in grid.forwarders]
+        grid.reset(4)
+        grid.start(4)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == plain
+        assert [
+            card
+            for card, forwarder in enumerate(grid.forwarders)
+            if forwarder.written != written[card]
+        ] == [4]
+
+    def test_a_link_the_manager_holds_down_is_still_down_after_both_its_ends(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        grid.play(grid.fabric.hold_down(0, 1))
+        for card in (0, 1):
+            grid.reset(card)
+            grid.start(card)
+            grid.play(grid.fabric.mend())
+
+        assert grid.way(0, 1) == [2, 1]
+
+
+class TestAResetTheNeighboursHaveNotHeardOf:
+    def test_the_card_is_left_out_until_its_links_are_up_at_both_ends(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.reset_unheard(4)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        before = grid.cards[4].accelerator_id, grid.way(0, 4)
+        grid.reset(4)
+        grid.start(4)
+        grid.play(grid.fabric.mend())
+
+        assert before == (None, None)
+        assert grid.ways() == plain
 
 
 class TestAGridInTwoPieces:
@@ -412,6 +569,11 @@ class TestWhatTheGridsFabricManagerSaysItSawAndDid:
                 "straight, to card 3 straight, to card 4 straight, to card 5 "
                 "straight, to card 6 straight, to card 7 straight, to card 8 "
                 "straight, and 3 more",
+            ),
+            (
+                TableLost(4),
+                "saw card 4 with an empty table: it was reset, and has lost "
+                "its ID too",
             ),
             (CardCutOff(4), "saw card 4 cut off: no way leads to it"),
         ],

@@ -97,16 +97,20 @@ def tables(shape: GridShape, up: Collection[Link]) -> list[Table]:
     return made
 
 
-def main_piece(made: Sequence[Table]) -> frozenset[int]:
-    """The cards of the grid's biggest piece, by every card's table.
+def main_piece(made: Sequence[Table], cards: Collection[int]) -> frozenset[int]:
+    """The biggest piece the grid is in, of the pieces `cards` are in.
 
-    A grid is in one piece until so many links are down that some card
-    cannot reach another. Of pieces as big, it is the one with the first
-    card.
+    `made` is every card's table. A grid is in one piece until so many links
+    are down that some card cannot reach another. Of pieces as big, it is
+    the one with the first card.
     """
     # A card's table has every card it can reach but itself.
-    pieces = [frozenset({card, *table}) for card, table in enumerate(made)]
-    return max(pieces, key=lambda piece: (len(piece), -min(piece)))
+    pieces = [frozenset({card, *made[card]}) for card in cards]
+    return max(
+        pieces,
+        key=lambda piece: (len(piece), -min(piece)),
+        default=frozenset(),
+    )
 
 
 def _links_away(to: int, linked: list[list[int]]) -> dict[int, int]:

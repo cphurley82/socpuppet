@@ -89,6 +89,10 @@ class Grid:
             if start != end
         }
 
+    def unreached(self) -> set[tuple[int, int]]:
+        """The pairs of cards of which the first cannot reach the second."""
+        return {pair for pair, way in self.ways().items() if way is None}
+
     # ---- What goes wrong, and right again.
 
     def unplug(self, one: int, other: int) -> None:
@@ -107,10 +111,15 @@ class Grid:
 
     def reset(self, card: int) -> None:
         """A card is reset, and its firmware has not started again yet."""
-        self.cards[card].reset()
-        self.forwarders[card].reset()
+        self.reset_unheard(card)
         for link in self.links_of(card):
             self.settle(link)
+
+    def reset_unheard(self, card: int) -> None:
+        """A card is reset, and its neighbours have not heard yet: each still
+        says its link to it is up."""
+        self.cards[card].reset()
+        self.forwarders[card].reset()
 
     def start(self, card: int) -> None:
         """A reset card's firmware has started, and trains its links."""
