@@ -493,6 +493,16 @@ _A_MOMENT = us(1)
 _READY_TIMEOUT = ms(1000)
 
 
+def reset_through_its_register(registers: int) -> Steps[None]:
+    """Reset the card whose registers are at `registers`, and do no more.
+
+    What anyone who reaches the card can do, behind its runtime's back.
+    """
+    yield write32(
+        registers + accelerator_rings.RESET, accelerator_rings.RESET_CARD
+    )
+
+
 class PcieCardDriver:
     """🎭 The scripted host's driver for the card, through its registers.
 

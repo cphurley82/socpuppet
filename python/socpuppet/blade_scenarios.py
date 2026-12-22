@@ -21,7 +21,11 @@ from collections.abc import Callable, Sequence
 from typing import Literal
 
 from socpuppet import transformer
-from socpuppet.accelerator_host import Card, Handle
+from socpuppet.accelerator_host import (
+    Card,
+    Handle,
+    reset_through_its_register,
+)
 from socpuppet.accelerator_program import Program
 from socpuppet.collectives import (
     Communicator,
@@ -37,8 +41,7 @@ from socpuppet.fabric_manager import (
     hold_port_down,
     let_port_up,
 )
-from socpuppet.ops import Steps, write32
-from socpuppet.regs import accelerator_rings
+from socpuppet.ops import Steps
 from socpuppet.transformer import PROMPT, TOKENS, Split, programs
 
 #: What can go wrong on the blade, each a scenario of its own
@@ -85,10 +88,7 @@ class Faults:
 
     def reset_card(self, number: int) -> Steps[None]:
         """Reset card `number` through its register."""
-        yield write32(
-            self._cards[number] + accelerator_rings.RESET,
-            accelerator_rings.RESET_CARD,
-        )
+        yield from reset_through_its_register(self._cards[number])
 
     def hold_down(self, port: int) -> Steps[None]:
         """Have the switch hold `port`'s link down."""

@@ -41,9 +41,10 @@ on its console, "head", a line each:
 
 import functools
 from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Card, Handle
 from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import bring_up_the_cards, card_registers
@@ -90,7 +91,9 @@ def try_every_pair(
     right, `reached ...`, and `wrong ...` for each that did not.
     """
     yield from fabric.bring_up(ids)
-    wrong = yield from _pairs_that_do_not_reach(cards, ids)
+    wrong = yield from pairs_that_do_not_reach(
+        cards, ids, (yield from load_every_pair(cards, ids))
+    )
     pairs = len(cards) * (len(cards) - 1)
     yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
     for one, other in wrong:
@@ -253,33 +256,54 @@ def _open_and_run(
     yield from say("done")
 
 
-def _pairs_that_do_not_reach(
+class EveryPair(NamedTuple):
+    """The programs with which every chip reaches every other, once loaded.
+
+    A handle for each chip, in their order: of the program that lets the
+    others in, and of the one that reaches them.
+    """
+
+    letting_in: list[Handle]
+    reaching: list[Handle]
+
+
+def load_every_pair(
     cards: Sequence[Card], ids: Sequence[int]
+) -> Steps[EveryPair]:
+    """Load what `pairs_that_do_not_reach` runs, and let every chip in.
+
+    Each chip lets the others into a word of its own, with its ID in it,
+    and a slot for each of them to write their ID to.
+    """
+    letting_in = _letting_in(len(cards))
+    loaded = EveryPair([], [])
+    for number, (card, id_) in enumerate(zip(cards, ids, strict=True)):
+        opened = yield from card.load(letting_in.image())
+        yield from card.run(opened, _word(id_), letting_in.output_length)
+        loaded.letting_in.append(opened)
+        loaded.reaching.append(
+            (yield from card.load(_reaching(number, ids).image()))
+        )
+    return loaded
+
+
+def pairs_that_do_not_reach(
+    cards: Sequence[Card], ids: Sequence[int], loaded: EveryPair
 ) -> Steps[list[tuple[int, int]]]:
     """Have every chip read a word of every other's memory, and write one.
 
-    Each chip lets the others into a word of its own, with its ID in it,
-    and a slot for each of them to write their ID to. Returns the pairs for
-    which either word came out wrong: the chip that read and wrote, and the
-    other.
+    Returns the pairs for which either word came out wrong: the chip that
+    read and wrote, and the other. It can be asked as often as you like.
     """
-    letting_in = _letting_in(len(cards))
-    slots = letting_in.output_length
-    own = [id_.to_bytes(WORD.size, "little") for id_ in ids]
-    opened = []
-    for card, word in zip(cards, own, strict=True):
-        handle = yield from card.load(letting_in.image())
-        yield from card.run(handle, word, slots)
-        opened.append(handle)
     read = []
-    for number, card in enumerate(cards):
-        reaching = _reaching(number, ids)
-        handle = yield from card.load(reaching.image())
-        seen = yield from card.run(handle, own[number], reaching.output_length)
+    for card, handle, id_ in zip(cards, loaded.reaching, ids, strict=True):
+        seen = yield from card.run(handle, _word(id_), WORD.size * len(ids))
         read.append(_words(seen))
     written = []
-    for card, handle, word in zip(cards, opened, own, strict=True):
-        written.append(_words((yield from card.run(handle, word, slots)))[1:])
+    slots = _letting_in(len(cards)).output_length
+    for card, handle, id_ in zip(cards, loaded.letting_in, ids, strict=True):
+        seen = yield from card.run(handle, _word(id_), slots)
+        written.append(_words(seen)[1:])
     return [
         (one, other)
         for one in range(len(cards))
@@ -287,6 +311,11 @@ def _pairs_that_do_not_reach(
         if one != other
         and (read[one][other] != ids[other] or written[other][one] != ids[one])
     ]
+
+
+def _word(id_: int) -> bytes:
+    """`id_` as the 32-bit word a chip has it in."""
+    return id_.to_bytes(WORD.size, "little")
 
 
 def _words(data: bytes) -> list[int]:
