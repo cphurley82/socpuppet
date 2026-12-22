@@ -25,6 +25,7 @@ from socpuppet.components import (
     ScaleUpSwitch,
 )
 from socpuppet.placed import Placed, Port
+from socpuppet.placement import Board
 from socpuppet.platform import Group, Platform
 from socpuppet.regs import scale_up_switch
 
@@ -119,6 +120,43 @@ def connect_neighbours(
         out, _ = _forwarders_ports(*near)
         _, into = _forwarders_ports(*far)
         platform.connect(out, into)
+
+
+def forwarder_ports(forwarder: Placed) -> dict[str, Port]:
+    """🧵 A forwarder's ports for its neighbours' links, by their own names.
+
+    They are what a SoC with the forwarder offers a board's links
+    (`sp.Soc.ports`): `ScaleUpForwarder.link_ports` names each link's two.
+    """
+    neighbours = forwarder.component.parameters["neighbours"]
+    return {
+        name: getattr(forwarder, name)
+        for port in range(1, neighbours + 1)
+        for name in ScaleUpForwarder.link_ports(port)
+    }
+
+
+def neighbours_link(
+    board: Board, name: str, one: tuple[str, int], other: tuple[str, int]
+) -> None:
+    """🧵 Describe the scale-up link `name` between two SoCs of `board`.
+
+    It is `connect_neighbours` for cards that are SoCs of their own: each
+    end is the SoC's name and which of its forwarder's ports
+    (`forwarder_ports`) the link is on. Across processes it is a process
+    bridge that carries what the link's accesses carry.
+    """
+    (near, near_port), (far, far_port) = one, other
+    near_out, near_in = ScaleUpForwarder.link_ports(near_port)
+    far_out, far_in = ScaleUpForwarder.link_ports(far_port)
+    board.link(
+        name,
+        near,
+        far,
+        to_b=(near_out, far_in),
+        to_a=(far_out, near_in),
+        extensions="scale_up",
+    )
 
 
 def _forwarders_ports(card: AcceleratorCard, port: int) -> tuple[Port, Port]:

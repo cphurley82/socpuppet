@@ -30,6 +30,7 @@ from socpuppet.boards.drive import (
     root_complex_ports,
 )
 from socpuppet.boards.host import host
+from socpuppet.boards.scale_up import forwarder_ports, neighbours_link
 from socpuppet.boards.scripted_host import (
     ROOT_PORTS_ECAM_BASE,
     add_scripted_host,
@@ -364,20 +365,8 @@ def three_cards_in_an_l(board):
     for number, name in enumerate(forwarding.CARDS):
         board.soc(name, functools.partial(_a_card_in_the_l, number=number))
         pcie_link(board, f"pcie{number or ''}", "host", name, device=number)
-    for name, (one, port), (other, far_port) in (
-        ("row", *forwarding.ROW),
-        ("column", *forwarding.COLUMN),
-    ):
-        out, into = sp.ScaleUpForwarder.link_ports(port)
-        far_out, far_into = sp.ScaleUpForwarder.link_ports(far_port)
-        board.link(
-            name,
-            one,
-            other,
-            to_b=(out, far_into),
-            to_a=(far_out, into),
-            extensions="scale_up",
-        )
+    neighbours_link(board, "row", *forwarding.ROW)
+    neighbours_link(board, "column", *forwarding.COLUMN)
 
 
 def _the_l_s_host(platform):
@@ -420,10 +409,6 @@ def _a_card_in_the_l(platform, *, number):
     return sp.Soc(
         ports={
             **endpoint_ports(card.endpoint),
-            **{
-                name: getattr(card.forwarder, name)
-                for port in range(1, forwarding.NEIGHBOURS + 1)
-                for name in sp.ScaleUpForwarder.link_ports(port)
-            },
+            **forwarder_ports(card.forwarder),
         }
     )
