@@ -14,7 +14,9 @@ import pytest
 import socpuppet as sp
 from another_machine import AStandInMachine
 from boards_of_several_socs import WRITTEN, a_script_and_a_ram
-from socpuppet import _core
+from socpuppet import _core, transformer
+from socpuppet.boards.blade import blade
+from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
 needs_silkit = pytest.mark.skipif(
     not _core.has_silkit,
@@ -66,6 +68,35 @@ class TestAScriptWritingToARamOnAnotherMachine:
             )
 
 
+@needs_silkit
+@pytest.mark.platform
+class TestTheBladeWithItsCardsOnAnotherMachine:
+    # 🎓 The host and the switch on two cores here, a card on each of four
+    # cores there: every PCIe link and every scale-up link crosses.
+    @paces
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_answers_the_prompt_with_numpy_s_tokens(
+        self, tmp_path, firmware, split, cards_run, in_step
+    ):
+        card_image = (
+            str(firmware(CARD_IMAGE)) if cards_run == "Zephyr" else None
+        )
+
+        run = sp.run_on_cores(
+            blade,
+            cores=2,
+            other_machines=[AStandInMachine(cores=4, directory=tmp_path)],
+            until=lambda transcript: bool(the_host_said(transcript, "done")),
+            timeout=STUCK,
+            in_step=in_step,
+            split=split,
+            card_image=card_image,
+        )
+
+        assert the_host_said(run.transcript, "tokens") == [numpy_s_answer()]
+
+
 class TestALocalSocketAcrossMachines:
     def test_is_refused_saying_that_sil_kit_carries_a_board_across(
         self, tmp_path
@@ -79,6 +110,30 @@ class TestALocalSocketAcrossMachines:
                 until=lambda transcript: True,
                 ram_writes_its_process_to="ram",
             )
+
+
+#: The cards' firmware, built for their board, and how long a blade's run
+#: may take of the host's simulated time before it is called stuck: as in
+#: test_blade.py.
+CARD_IMAGE = "accelerator_socpuppet_accelerator.elf"
+STUCK = sp.ms(5000)
+
+
+def numpy_s_answer():
+    """The tokens plain numpy answers the blade's prompt with, as letters."""
+    model = transformer.Transformer()
+    return transformer.decode(
+        model.generate(transformer.encode(PROMPT), TOKENS)
+    )
+
+
+def the_host_said(transcript, about):
+    """What the host's console said after `about`, on each line that has it."""
+    return [
+        line.text.removeprefix(about).strip()
+        for line in transcript.lines
+        if line.who == "host" and line.text.startswith(about)
+    ]
 
 
 def what(who, transcript):
