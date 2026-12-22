@@ -48,7 +48,7 @@ from socpuppet.far_process import (
     imported,
     teller,
 )
-from socpuppet.machines import AnotherMachine
+from socpuppet.machines import AnotherMachine, refuse_what_cannot_hold
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
 from socpuppet.time import ms
@@ -345,6 +345,7 @@ def run_on_cores(
     # one's.
     started_on: list[AnotherMachine | None] = [None] * len(machines[0])
     for other, processes in zip(other_machines, machines[1:], strict=True):
+        refuse_what_cannot_hold(other, where, arguments)
         started_on += [other] * len(processes)
     nearer = _links_nearer_the_first(board, placement)
     pace = _Pace(in_step, step)

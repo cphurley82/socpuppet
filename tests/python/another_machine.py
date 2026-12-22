@@ -19,11 +19,20 @@ from pathlib import Path
 class AStandInMachine:
     """Another machine, played by processes of this one."""
 
-    def __init__(self, *, cores: int, directory: Path) -> None:
+    def __init__(
+        self,
+        *,
+        cores: int,
+        directory: Path,
+        python_path: Sequence[str] | None = None,
+    ) -> None:
         #: How many cores the board may use on it.
         self.cores = cores
         #: Where its processes run, as a machine's home directory.
         self.directory = directory
+        #: Where its Python looks for modules: where this one does, unless
+        #: told.
+        self.python_path = python_path
 
     @property
     def name(self) -> str:
@@ -40,7 +49,10 @@ class AStandInMachine:
             str(self.directory),
             "env",
             "-i",
-            f"PYTHONPATH={os.pathsep.join(sys.path)}",
+            "PYTHONPATH="
+            + os.pathsep.join(
+                sys.path if self.python_path is None else self.python_path
+            ),
             sys.executable,
             *arguments,
         ]

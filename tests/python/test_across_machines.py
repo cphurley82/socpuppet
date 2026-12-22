@@ -9,11 +9,15 @@ stand-in, processes of this one that share nothing with the run's but the
 network (`another_machine.py`).
 """
 
+import os
+from pathlib import Path
+
 import pytest
 
 import socpuppet as sp
 from another_machine import AStandInMachine
 from boards_of_several_socs import WRITTEN, a_script_and_a_ram
+from processes import children_of_this_process
 from socpuppet import _core, transformer
 from socpuppet.boards.blade import blade
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS
@@ -97,6 +101,90 @@ class TestTheBladeWithItsCardsOnAnotherMachine:
         assert the_host_said(run.transcript, "tokens") == [numpy_s_answer()]
 
 
+@needs_silkit
+@pytest.mark.platform
+class TestAMachineThatCannotHoldItsPart:
+    """Each other machine is asked first whether it can hold its part of the
+    board, and one that cannot is refused before anything starts, saying
+    what it lacks and how to give it."""
+
+    def test_whose_python_cannot_import_socpuppet_is_refused(self, tmp_path):
+        # 💡 This Python finds socpuppet by its path alone: the checkout's
+        # is not installed into it.
+        there = AStandInMachine(cores=1, directory=tmp_path, python_path=[])
+        before = children_of_this_process()
+
+        with pytest.raises(
+            RuntimeError, match=r"the stand-in machine.*cannot import socpuppet"
+        ):
+            run_the_script_and_the_ram_on(there)
+
+        assert children_of_this_process() == before
+
+    def test_whose_python_cannot_import_the_board_is_refused(self, tmp_path):
+        python_only = [str(Path(sp.__file__).parents[1])]
+        there = AStandInMachine(
+            cores=1, directory=tmp_path, python_path=python_only
+        )
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"cannot import the board's function "
+            r"boards_of_several_socs:a_script_and_a_ram",
+        ):
+            run_the_script_and_the_ram_on(there)
+
+    def test_without_a_file_the_board_is_given_is_refused_naming_it(
+        self, tmp_path, firmware, monkeypatch
+    ):
+        image = firmware(CARD_IMAGE)
+        # A path from the directory each machine runs in: the image's,
+        # here, and one without it there.
+        monkeypatch.chdir(image.parent)
+
+        with pytest.raises(RuntimeError, match=rf"no file {CARD_IMAGE}"):
+            sp.run_on_cores(
+                blade,
+                cores=2,
+                other_machines=[AStandInMachine(cores=1, directory=tmp_path)],
+                until=lambda transcript: True,
+                split=SPLITS[0],
+                card_image=image.name,
+            )
+
+    def test_given_more_cores_than_it_has_is_refused(self, tmp_path):
+        cores = os.cpu_count() + 1
+        there = AStandInMachine(cores=cores, directory=tmp_path)
+
+        with pytest.raises(
+            RuntimeError,
+            match=rf"has {os.cpu_count()} cores, and was given {cores}",
+        ):
+            run_the_script_and_the_ram_on(there)
+
+    def test_that_cannot_be_asked_is_refused_saying_what_it_said(
+        self, tmp_path
+    ):
+        there = AnUnreachableMachine(cores=1, directory=tmp_path)
+
+        with pytest.raises(
+            RuntimeError, match=r"status 255, saying 'ssh: .* refused'"
+        ):
+            run_the_script_and_the_ram_on(there)
+
+
+class AnUnreachableMachine(AStandInMachine):
+    """A machine whose command fails as ssh does when it cannot reach it."""
+
+    def command(self, arguments):
+        return [
+            "sh",
+            "-c",
+            "echo 'ssh: connect to host spam port 22: Connection refused' >&2;"
+            " exit 255",
+        ]
+
+
 class TestALocalSocketAcrossMachines:
     def test_is_refused_saying_that_sil_kit_carries_a_board_across(
         self, tmp_path
@@ -134,6 +222,17 @@ def the_host_said(transcript, about):
         for line in transcript.lines
         if line.who == "host" and line.text.startswith(about)
     ]
+
+
+def run_the_script_and_the_ram_on(there):
+    """Runs the script here and the RAM on the machine `there`."""
+    return sp.run_on_cores(
+        a_script_and_a_ram,
+        cores=1,
+        other_machines=[there],
+        until=lambda transcript: bool(what("script", transcript)),
+        ram_writes_its_process_to="ram",
+    )
 
 
 def what(who, transcript):
