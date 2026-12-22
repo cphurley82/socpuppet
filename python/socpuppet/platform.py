@@ -90,6 +90,8 @@ class Platform:
     def __init__(self) -> None:
         self._placed: dict[str, Placed] = {}
         self._connections: list[Connection] = []
+        # The connection each port that takes only one has, by its path.
+        self._taken: dict[str, Connection] = {}
         # The groups by path, and each link as (name, endpoint a, endpoint
         # b), both in the order they were described.
         self._groups: list[str] = []
@@ -176,8 +178,12 @@ class Platform:
         """
         self.refuse_if_built("connect ports")
         _refuse_a_mismatch(source, sink, trace)
-        _refuse_a_second_connection(self._connections, source, sink)
-        self._connections.append(Connection(source, sink, trace))
+        _refuse_a_second_connection(self._taken, source, sink)
+        connection = Connection(source, sink, trace)
+        self._connections.append(connection)
+        self._taken[sink.path] = connection
+        if source.spec.kind == "bus":
+            self._taken[source.path] = connection
 
     def build(self) -> None:
         """Create the simulation from the description."""
@@ -704,31 +710,30 @@ def _refuse_a_mismatch(source: Port, sink: Port, trace: bool) -> None:
 
 
 def _refuse_a_second_connection(
-    connections: list[Connection], source: Port, sink: Port
+    taken: Mapping[str, Connection], source: Port, sink: Port
 ) -> None:
-    """Raise if either port has the one connection it can take.
+    """Raise if either port has the one connection it can take, in `taken`.
 
     The exception is the port that drives a wire, which any number of
     inputs may read.
     """
-    for each in connections:
-        if each.sink.path == sink.path:
-            raise ValueError(
-                f"{sink.path} is already connected to {each.source.path}. "
-                + (
-                    "A socket takes accesses from one place: give each "
-                    "further source an input of a router, with add_input()."
-                    if sink.spec.kind == "bus"
-                    else "A wire input has one driver."
-                )
+    if (first := taken.get(sink.path)) is not None:
+        raise ValueError(
+            f"{sink.path} is already connected to {first.source.path}. "
+            + (
+                "A socket takes accesses from one place: give each "
+                "further source an input of a router, with add_input()."
+                if sink.spec.kind == "bus"
+                else "A wire input has one driver."
             )
-        if source.spec.kind == "bus" and each.source.path == source.path:
-            raise ValueError(
-                f"{source.path} is already connected to {each.sink.path}. "
-                "A socket's accesses go to one place: to reach several "
-                "targets, connect it to a router (sp.Router) and map each "
-                "target onto that."
-            )
+        )
+    if source.spec.kind == "bus" and (first := taken.get(source.path)):
+        raise ValueError(
+            f"{source.path} is already connected to {first.sink.path}. "
+            "A socket's accesses go to one place: to reach several "
+            "targets, connect it to a router (sp.Router) and map each "
+            "target onto that."
+        )
 
 
 def _refuse_a_shared_gdb_port(placed: Mapping[str, Placed]) -> None:
