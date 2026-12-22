@@ -107,3 +107,34 @@ def by_the_rule(rows, columns):
             or one % columns == other % columns
         )
     }
+
+
+# ---- What it says in the scenario of a link that goes down.
+
+#: What the manager says it wrote in the first chip's table, of a grid of 2
+#: rows of 3, once the link of the first two chips is down.
+THE_DETOUR_OF_2_BY_3 = (
+    "did write card 0's table: to card 1 through card 2, "
+    "to card 4 through card 3"
+)
+
+
+def how_the_pairs_did(said):
+    """What it says of every pair, each time the chips tried them."""
+    return [line for line in said if " pairs, and card sent card1 " in line]
+
+
+def how_they_do_with_a_link_down(rows, columns):
+    """What that is, if every pair was reached every time, and the link was
+    used as the rule has it but for when the manager held it down."""
+    [reached] = every_pair(rows, columns)
+    plain = by_the_rule(rows, columns)[card_name(0), card_name(1)].accesses
+    return [
+        f"{when}: {reached}, and card sent card1 {accesses} accesses"
+        for when, accesses in (
+            ("brought up", plain),
+            ("mended", plain),
+            ("held down", 0),
+            ("let up", plain),
+        )
+    ]

@@ -35,8 +35,11 @@ import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
 from grid_talk import (
+    THE_DETOUR_OF_2_BY_3,
     by_the_rule,
     every_pair,
+    how_the_pairs_did,
+    how_they_do_with_a_link_down,
     what_was_reached,
     what_was_sent,
 )
@@ -104,6 +107,8 @@ PLAYED = "guest: blade: "
 #: line of it.
 BRINGS_UP_THE_GRID = REPO / "tools" / "guest" / "bring_up_the_grid.py"
 OF_THE_GRID = "guest: grid: "
+#: And the program that has a link of a grid go down, and mends it.
+MENDS_THE_GRID = REPO / "tools" / "guest" / "mend_the_grid.py"
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
@@ -365,12 +370,17 @@ def played(firmware, record_property):
 @pytest.fixture
 def the_grid(firmware, record_property):
     """Boots a guest with a grid of cards on the firmware named, whose
-    program brings the grid up and tries every pair. Returns what it said of
-    the grid, a line each, and puts it in the test's report. Fails if the
-    program did not get through every pair.
+    program brings the grid up and tries every pair, or does what another
+    `program` does. Returns what it said of the grid, a line each, and puts
+    it in the test's report. Fails if the program did not get to its end.
     """
 
-    def run(rows: int, columns: int, cards_run: str) -> list[str]:
+    def run(
+        rows: int,
+        columns: int,
+        cards_run: str,
+        program: Path = BRINGS_UP_THE_GRID,
+    ) -> list[str]:
         cards = rows * columns
         zephyr = cards_run == "Zephyr"
         board = guest_grid(
@@ -387,7 +397,7 @@ def the_grid(firmware, record_property):
                 board.platform.load_elf(image, via=card.cpu.socket)
         said = booted(
             board,
-            program=BRINGS_UP_THE_GRID,
+            program=program,
             kernel_arguments=f"{KERNEL_ARGUMENTS} GRID_COLUMNS={columns}",
         )
         lines = [
@@ -407,7 +417,7 @@ def the_grid(firmware, record_property):
         )
         if "done" not in lines:
             pytest.fail(
-                "The grid's program did not try every pair. The guest said:\n"
+                "The grid's program did not end. The guest said:\n"
                 + "\n".join(said)
             )
         return lines
@@ -865,6 +875,18 @@ class TestWhenAProgramInTheGuestBringsAGridUp:
             "before, another program finds ready: 0 of 4 cards",
             "after, another program finds ready: 4 of 4 cards",
         ]
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenALinkOfTheGuestsGridGoesDown:
+    def test_every_card_reaches_every_other_by_the_detour_and_after_it(
+        self, the_grid
+    ):
+        said = the_grid(2, 3, "the stand-in", program=MENDS_THE_GRID)
+
+        assert how_the_pairs_did(said) == how_they_do_with_a_link_down(2, 3)
+        assert THE_DETOUR_OF_2_BY_3 in said
 
 
 @pytest.mark.long

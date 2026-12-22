@@ -28,6 +28,11 @@ import pytest
 
 import socpuppet as sp
 from forwarding import last_refusal
+from grid_talk import (
+    THE_DETOUR_OF_2_BY_3,
+    how_the_pairs_did,
+    how_they_do_with_a_link_down,
+)
 from socpuppet import tensor_operations, transformer
 from socpuppet.boards.accelerator import card_registers
 from socpuppet.boards.grid import (
@@ -45,7 +50,7 @@ from socpuppet.grid_fabric_manager import (
     TableLost,
     forwarder_of,
 )
-from socpuppet.grid_scenarios import GridFaults
+from socpuppet.grid_scenarios import GridFaults, link_down
 from socpuppet.regs import accelerator_response, scale_up_forwarder
 from socpuppet.transformer import PROMPT, TOKENS
 
@@ -135,6 +140,17 @@ class TestALinkHeldDown:
             scale_up_forwarder.PORT_REFUSED_REASON_LINK_DOWN,
             False,
         )
+
+
+@pytest.mark.platform
+class TestTheScenarioOfALinkThatGoesDownForAnyHeadNode:
+    def test_every_pair_is_reached_at_each_step_and_the_detour_spares_the_link(
+        self, the_head_node_does
+    ):
+        said = the_head_node_does(the_scenario_of_a_link_down, 2, 3)
+
+        assert how_the_pairs_did(said) == how_they_do_with_a_link_down(2, 3)
+        assert THE_DETOUR_OF_2_BY_3 in said
 
 
 @pytest.mark.platform
@@ -299,6 +315,19 @@ def the_link_of_the_first_two_goes_down(show):
     while_down = yield from everyone_tries(show)
     yield from show.fabric.mend()
     return LinkDown(while_down, (yield from everyone_tries(show)))
+
+
+def the_scenario_of_a_link_down(show):
+    said = []
+
+    def say(line):
+        yield from ()
+        said.append(line)
+
+    yield from link_down(
+        show.cards, show.fabric, show.ids, faults=show.faults, say=say
+    )
+    return said
 
 
 def the_first_chip_tries_a_link_that_is_down(show):

@@ -349,6 +349,19 @@ guest: grid: sent card to card4: 8 accesses, 32 bytes, of which forwarded 6 acce
 guest: grid: after, another program finds ready: 16 of 16 cards
 ```
 
+**A link goes down under Linux.** `tools/guest/mend_the_grid.py` has one chip's forwarder hold a link down, behind the manager's back, and has the manager mend it: `link_down` of `socpuppet.grid_scenarios`, the same steps as in the simulation. A mend resets the link too, so the detour may be gone before a chip has used it. So the manager then holds the link down itself, and the chips go round it until it is let up:
+
+```text
+guest: grid: fault: card's forwarder holds its link to card1 down
+guest: grid: saw card 0's link to card 1 go down, on port 1
+guest: grid: did mark the fabric not ready
+guest: grid: did write card 0's table: to card 1 through card 2, to card 4 through card 3
+...
+guest: grid: held down: reached 30 of 30 pairs, and card sent card1 0 accesses
+...
+guest: grid: let up: reached 30 of 30 pairs, and card sent card1 4 accesses
+```
+
 **Why 16.** Each chip takes a slot of the guest's one PCI bus. The bus has 32, the machine QEMU plays (`q35`) takes two, and a guest wants some for its disks and shares, so `guest_grid` stops at 16. 💡 With nothing else in the guest, 30 were tried and worked (5 by 6), and QEMU refused the 31st: no slot. 🚧 More would need PCI bridges in the guest's machine, as the head node in the simulation has PCIe switches.
 
 ## Run it
@@ -463,6 +476,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 a link down in the middle of answering the prompt | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | 🐧 Linux bringing up a 2 by 2 and a 4 by 4 grid through the card's driver, held to the same counts, and a second program asking whether the fabric is ready | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | libvfio-user, QEMU 10.1, the guest ([setup](setup.md#8-vfio-user-optional)); the Zephyr firmware for its Zephyr half |
+| 🐧 Linux mending a link of a 2 by 3 grid, every chip reaching every other by the detour and after it | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | libvfio-user, QEMU 10.1, the guest |
 | The same grid from this machine's Python, with no guest | `uv run pytest tests/python/test_guest_accelerator.py` | libvfio-user |
 | The fabric manager alone: tables, wiring it was not told, links that are not a grid's, the ready marks | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 | Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
