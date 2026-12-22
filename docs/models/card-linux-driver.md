@@ -158,9 +158,71 @@ with SysfsFunction(address) as switch:
 
 ### On the simulated RISC-V host
 
-The firmware's Linux for the host board leaves the accelerator subsystem out, and builds DRM as a module. `uv run tools/build_host_driver.py` builds that module again with the subsystem in, and this driver beside it, against the firmware's own build of Linux and with its LLVM, so both load into the released kernel unchanged. With them on a 9p share, Linux on the host loads them and binds each card beneath its root port, and a program of Python's runs a job on one (`tests/python/test_linux_card_driver.py`). ⚠️ Every instruction is interpreted, so that test is in the long tier: about a minute and a quarter to Linux's prompt and three and a half more for Python to start and run the job, on this machine's wall clock, with the host given 192 MiB of RAM for Python.
+The simulated RISC-V host is the one that verifies: Linux, the driver, the 🧵 runtime, the fabric manager and the cards' firmware are in one SystemC kernel there, with one clock and no socket between them. The [blade](../blade.md)'s work runs on it as in the QEMU guest: the driver binds the four cards, the fabric manager brings the fabric up through the switch's management function, and the cards answer the small transformer's prompt, split both ways and on one card, with the tokens numpy gives.
 
-🚧 **The fabric, on that host, is not built.** In the QEMU guest the fabric manager brings the switch up through sysfs and vLLM serves from the four cards across it ([vLLM on Linux, driving the blade](../vllm-in-the-guest.md)); on the simulated RISC-V host, three things are missing. The host board has no scale-up switch: `host(cards=4, root_ports=True)` puts the cards beneath root ports, their scale-up ports joined to nothing, and the switch, with its management function beneath a fifth root port, is not an option of the board's yet. No test boots Linux there to bring the fabric up and run a job split across the cards: the guest's program for that, `tools/guest/answer_the_prompt.py` with `the_blade_brought_up`, uses the same driver and sysfs, and wants numpy, which the host's share does not carry yet. And a BO there is 4 MiB at most (below), which M45's programs fit and stories42M's quarters, 40 MB each, do not. With every instruction interpreted, a split job is likely minutes more per token than the single job above.
+```mermaid
+flowchart TB
+    subgraph kernel["one SystemC kernel"]
+        direction TB
+        subgraph hostg["the host: host(cards=4, root_ports=True, scale_up=True)"]
+            direction TB
+            hart["RISC-V hart: QBox's, or the interpreter<br/>🐧 Linux · socpuppet_accel · Python · 🧵 the runtime"]
+            rp["root ports 0 to 3"]
+            rp4["root port 4"]
+            hart --> rp
+            hart --> rp4
+        end
+        cards["the four cards<br/>🎭 the stand-in for their firmware,<br/>or Zephyr on a CPU of each card's own"]
+        fn["the switch's management function"]
+        sw["🎭 the scale-up switch"]
+        rp -- "PCIe" --> cards
+        rp4 -- "PCIe" --> fn
+        fn --> sw
+        cards <== "scale-up links" ==> sw
+    end
+    share["a directory of this machine<br/>the modules, Python and numpy,<br/>the guest's own programs"]
+    share -. "9p" .-> hart
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class sw standin
+```
+
+How to read it: the large box is one simulation, in one process. Linux reaches the cards and the switch beneath root ports, by PCIe (thin lines), and the cards reach each other across the switch (the thick line), with the host on no part of that road. The dotted line is the one thing from outside: the share, a directory Linux mounts by 9p.
+
+**Building it.** The firmware's Linux for the host board leaves the accelerator subsystem out, and builds DRM as a module. `uv run tools/build_host_driver.py` builds that module again with the subsystem in, and this driver beside it, against the firmware's own build of Linux and with its LLVM, so both load into the released kernel unchanged. It lays them out in the share with Alpine's Python and numpy for riscv64. 🎓 PyPI has no riscv64 wheel of numpy for musl, the C library Alpine is built on, as it has for x86-64, so numpy comes from Alpine with the three libraries it links to: OpenBLAS, `libstdc++` and `libgcc`. The tool compiles all of it to bytecode on this machine, which saves the host about three minutes of doing so on the interpreter.
+
+**Running it.** On QBox's hart (QEMU's CPU inside SystemC, [its page](qbox-cpu.md)), in a build with it, or on the interpreter in any build, where the test takes over half as long again:
+
+```sh
+uv run tools/build_host_driver.py
+SOCPUPPET_CPU=qbox_cpu uv run pytest tests/python/test_linux_card_driver.py    # QBox's hart
+uv run pytest tests/python/test_linux_card_driver.py                           # the interpreter
+```
+
+The programs are the QEMU guest's own, unchanged: `tools/guest/answer_the_prompt.py` brings the fabric up and has the cards answer. By hand, at Linux's prompt with the share mounted at `/mnt` and the modules loaded, as the test does it:
+
+```text
+# LD_LIBRARY_PATH=/mnt/usr/lib PYTHONHOME=/mnt/usr /mnt/usr/bin/python3 /mnt/programs/answer_the_prompt.py
+guest: fabric of 4 cards through the switch: ready; left out none
+guest: tokens tensor parallel: em?kkkkk
+guest: tokens pipeline parallel: em?kkkkk
+guest: tokens one card: em?kkkkk
+```
+
+**How long it takes**, in seconds on the wall of a 24-core desktop, with other work running (the simulation itself is one thread):
+
+| Part | QBox's hart, 🎭 the stand-in | QBox's hart, Zephyr | The interpreter, Zephyr |
+|---|---|---|---|
+| Linux to its prompt, and the modules loaded | 17 | 17 | 69 |
+| Python started, socpuppet and numpy imported, the fabric up | 84 | 82 | 116 |
+| Eight tokens, tensor parallel | 3.3 | 3.7 | 4.1 |
+| Eight tokens, pipeline parallel | 0.3 | 0.4 | 1.2 |
+| Eight tokens, one card | 0.1 | 0.1 | 0.5 |
+
+💡 Nearly all of it is Python importing modules; the job itself is seconds, and the four Zephyr CPUs add under a second to it, since each sleeps until its card has work. ⚠️ These are this machine's times, and say nothing of a real card's.
+
+⚠️ **A register has to be read whole.** Python's `memoryview` reads a 32-bit item a byte at a time on RISC-V, which the switch's registers refuse and x86-64 hides, so `SysfsFunction` makes each access with a call of CPython's that is one load or one store ([upstream.md](../upstream.md#cpython)).
+
+A BO there is 4 MiB at most (below). The transformer's programs fit with room to spare, the largest 148 KB; stories42M's quarters, 40 MB each, do not, so vLLM's model stays with the QEMU guest.
 
 ## What it leaves out
 
@@ -175,4 +237,4 @@ The firmware's Linux for the host board leaves the accelerator subsystem out, an
 - `drivers/accel/socpuppet/socpuppet_accel.c` is the module, `uapi/drm/socpuppet_accel.h` its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, and `python/socpuppet/sysfs.py` the switch's function.
-- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.

@@ -150,5 +150,5 @@ Under translation, starting is most of it: five processes each import PyTorch an
 - **A fault in the middle of a request.** A run that fails raises in its worker, and vLLM takes a worker's error as its engine's end. The ranks are separate processes, so none aborts the others' runs as the blade's one runtime does.
 - **The record of the fabric does not follow the mending**: `fabric.json` is there while the switch says the fabric is not ready. Workers read it only as they load, before any request.
 - **The image is not released.** It is built here, for x86-64 alone, as the small guest is.
-- **The simulated RISC-V host**, the roadmap's other Linux host, where the driver, the runtime and the fabric manager run in one kernel with the cards: see [the card's Linux driver](models/card-linux-driver.md#on-the-simulated-risc-v-host).
+- **The simulated RISC-V host**, the other Linux host, where the driver, the runtime and the fabric manager have the four cards answer a smaller model's prompt in one kernel with their firmware, without vLLM, whose programs are bigger than a buffer there can be: see [the card's Linux driver](models/card-linux-driver.md#on-the-simulated-risc-v-host).
 - What [vLLM on the cards](vllm-plugin.md#what-it-leaves-out) leaves out: no KV cache, one request at a time, greedy sampling, a context of 32 tokens.

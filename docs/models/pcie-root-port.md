@@ -53,7 +53,7 @@ bus-range = <0 7>;
 
 ## On the host board
 
-`host(drive_blocks=4096, drives=2, root_ports=True)` puts each drive beneath a root port. The configuration window then has room for eight buses, at `0x1180_0000`, and the memory window is 6 MiB at `0x1120_0000`, a MiB for each of up to six ports ([address-map.md](../address-map.md)). Without `root_ports` the host keeps the flat bus and the windows it has always had, so every image built for it is unchanged.
+`host(drive_blocks=4096, drives=2, root_ports=True)` puts each drive beneath a root port. The configuration window then has room for eight buses, at `0x1180_0000`, and the memory window is 6 MiB at `0x1120_0000`, a MiB for each of up to six ports ([address-map.md](../address-map.md)). Accelerator cards go beneath ports after the drives', and the scale-up switch's management function beneath the one after theirs: `host(cards=4, root_ports=True, scale_up=True)` ([boards.md](../boards.md#the-accelerator-card)). Without `root_ports` the host keeps the flat bus and the windows it has always had, so every image built for it is unchanged.
 
 ## What it leaves out
 

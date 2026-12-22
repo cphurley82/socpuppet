@@ -455,7 +455,25 @@ print(board.card.cpu_kit.uart.output)
 
 `accelerator(host=..., cards=4)` has four cards, each beneath a root port of its own, and an image loaded into each: `for card in board.cards: board.platform.load_elf(image, via=card.cpu.socket)`. 🐧 And the host board carries cards in its PCIe slots, beside its drives or instead of them, with 🎭 the stand-in for their firmware: `host(cards=4, root_ports=True)`. With `card=add_accelerator` as well, from `socpuppet.boards.accelerator_card`, each has its own CPU, and an image is loaded into each as above. Linux finds them, and once [the card's driver](models/card-linux-driver.md#on-the-simulated-risc-v-host) is loaded, drives them. [The card's page](models/accelerator-card.md#four-cards) has both.
 
-`accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. `bring_up_the_switch()` opens that function, and 🧵 `sp.FabricManager` makes the fabric ([the link's page](models/scale-up-link.md#how-a-fabric-comes-up)). `host(cards=4, root_ports=True, scale_up=True)` joins the host board's cards the same way, by the same function, and takes one of its six root ports for the switch: `board.fabric` is the switch and its management function.
+`accelerator(host=..., cards=2, scale_up=True)` joins the cards' [scale-up ports](models/scale-up-port.md) at 🎭 a [switch](models/scale-up-switch.md), card n on its port n, so that one card's tensor engine reaches another's memory; the host manages the switch through a PCIe function of its own beneath the root port after the cards', so a board has room for five cards on the link. `bring_up_the_switch()` opens that function, and 🧵 `sp.FabricManager` makes the fabric ([the link's page](models/scale-up-link.md#how-a-fabric-comes-up)). `host(cards=4, root_ports=True, scale_up=True)` joins the host board's cards the same way, by the same function, and takes one of its six root ports for the switch: `board.fabric` is the switch and its management function. 🐧 Linux on that board [brings the fabric up and has the cards answer a prompt](models/card-linux-driver.md#on-the-simulated-risc-v-host).
+
+```mermaid
+flowchart LR
+    subgraph hostg["host(cards=4, root_ports=True, scale_up=True)"]
+        direction TB
+        cpu["host CPU"] --> rc["root complex"]
+        rc --> rp["root ports<br/>00:00.0 to 00:03.0"]
+        rc --> rp4["root port<br/>00:04.0"]
+    end
+    rp == "PCIe" ==> cards["card, card1, card2, card3<br/>01:00.0 to 04:00.0"]
+    rp4 == "PCIe" ==> fn["fabric: the switch's<br/>management function<br/>05:00.0"]
+    fn --> sw["🎭 fabric: the scale-up switch"]
+    cards == "scale-up links" ==> sw
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    class sw standin
+```
+
+How to read it: the host is on the left, and what is plugged into it on the right, each with its PCI address (bus, device and function) as Linux numbers it. Each card has a root port of its own, and the switch's management function the one after. The cards reach each other through the switch, and the host reaches the switch only to manage it.
 
 🧦 [The blade](blade.md) is four cards and the switch beneath a scripted host, as a board of six SoCs placed onto any number of cores: the cards answer a prompt with a small transformer split across them, and their collectives cross the link.
 
