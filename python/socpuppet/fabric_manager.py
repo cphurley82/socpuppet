@@ -12,7 +12,7 @@ management function.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_host import Card
@@ -273,6 +273,49 @@ def refuse_unless_one_id_each(
             )
 
 
+def look_until(seen: Callable[[], Steps[bool]], *, timeout: int) -> Steps[bool]:
+    """Look every so often until `seen` says yes: whether it did in time.
+
+    It looks once at least, and for no longer than `timeout` of simulated
+    time.
+    """
+    waited = 0
+    while not (yield from seen()):
+        if waited >= timeout:
+            return False
+        yield wait(_A_MOMENT)
+        waited += _A_MOMENT
+    return True
+
+
+def mend_until_none_is_missing[Event](
+    mend: Callable[[], Steps[list[Event]]],
+    watch: Callable[[], Steps[bool]],
+    missing: Callable[[], Collection[int]],
+    *,
+    looks: int,
+) -> Steps[list[Event]]:
+    """Mend, and watch and mend again, until no card is `missing`.
+
+    Every fabric manager's `mend_until_whole`, whatever its fabric is made
+    of. Returns what every `mend` said. ⚠️ Raises TimeoutError, naming the
+    cards still missing, after `looks` of them.
+    """
+    events: list[Event] = []
+    for _ in range(looks):
+        events.extend((yield from mend()))
+        if not missing():
+            return events
+        yield from watch()
+    raise TimeoutError(
+        f"The fabric manager looked {looks} times, and cards "
+        f"{sorted(missing())} are still not back in the fabric. Is each "
+        "card's firmware running, and its port let up? What it saw and did: "
+        + "; ".join(str(event) for event in events)
+        + "."
+    )
+
+
 class FabricManager:
     """🧵 Makes the scale-up fabric of `cards`, through `switch`, and mends it.
 
@@ -475,17 +518,13 @@ class FabricManager:
         `mend` saw and did. ⚠️ Raises TimeoutError, naming the cards still
         missing and what was seen and done, after `looks` of them.
         """
-        events: list[FabricEvent] = []
-        for _ in range(looks):
-            events.extend((yield from self.mend(timeout=timeout)))
-            if not self._missing:
-                return events
-            yield from self.watch(timeout=timeout)
-        raise TimeoutError(
-            f"The fabric manager looked {looks} times, and cards "
-            f"{sorted(self._missing)} are still not back in the fabric. Is "
-            "each card's firmware running, and its port let up? What it saw "
-            "and did: " + "; ".join(str(event) for event in events) + "."
+        return (
+            yield from mend_until_none_is_missing(
+                lambda: self.mend(timeout=timeout),
+                lambda: self.watch(timeout=timeout),
+                lambda: self._missing,
+                looks=looks,
+            )
         )
 
     def watch(self, *, timeout: int = ms(100)) -> Steps[bool]:
@@ -495,19 +534,7 @@ class FabricManager:
         `mend` looked, which is what to call next. 🎓 A real switch would
         interrupt its manager; this one is looked at every so often.
         """
-        ports = yield from self._switch.read(scale_up_switch.PORTS)
-        waited = 0
-        while True:
-            for port in range(ports):
-                status = yield from self._switch.read(
-                    scale_up_switch.PORT_STATUS + port * WORD.size
-                )
-                if status & scale_up_switch.PORT_STATUS_CHANGED:
-                    return True
-            if waited >= timeout:
-                return False
-            yield wait(_A_MOMENT)
-            waited += _A_MOMENT
+        return (yield from look_until(self._any_has_changed, timeout=timeout))
 
     def hold_down(self, port: int) -> Steps[None]:
         """Have the switch hold one of its ports' links down, on purpose.
@@ -562,6 +589,17 @@ class FabricManager:
             )
             up.append(bool(status & scale_up_switch.PORT_STATUS_UP))
         return up
+
+    def _any_has_changed(self) -> Steps[bool]:
+        """Whether the switch says any port's link has changed."""
+        ports = yield from self._switch.read(scale_up_switch.PORTS)
+        for port in range(ports):
+            status = yield from self._switch.read(
+                scale_up_switch.PORT_STATUS + port * WORD.size
+            )
+            if status & scale_up_switch.PORT_STATUS_CHANGED:
+                return True
+        return False
 
     def _look(self) -> Steps[dict[int, tuple[bool, bool]]]:
         """Each port's link, by port: whether it is up, and has changed.
