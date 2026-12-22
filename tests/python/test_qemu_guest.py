@@ -34,6 +34,12 @@ from pathlib import Path
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
+from grid_talk import (
+    by_the_rule,
+    every_pair,
+    what_was_reached,
+    what_was_sent,
+)
 from initramfs import archive
 from socpuppet import _core, transformer
 from socpuppet.blade_scenarios import LATE, UNLUCKY
@@ -48,6 +54,7 @@ from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
+    guest_grid,
     listen,
     qemu_arguments,
 )
@@ -92,6 +99,11 @@ STOPS_AND_RESETS = REPO / "tools" / "guest" / "stop_and_reset_a_card.py"
 #: goes wrong and is mended, and what it says before each line of it.
 MENDS_THE_BLADE = REPO / "tools" / "guest" / "mend_the_blade.py"
 PLAYED = "guest: blade: "
+#: The program that brings a grid up, its cards in rows and columns with no
+#: switch, and has every card reach every other; and what it says before each
+#: line of it.
+BRINGS_UP_THE_GRID = REPO / "tools" / "guest" / "bring_up_the_grid.py"
+OF_THE_GRID = "guest: grid: "
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
@@ -344,6 +356,59 @@ def played(firmware, record_property):
         if "done" not in lines:
             pytest.fail(
                 "The scenario did not end. The guest said:\n" + "\n".join(said)
+            )
+        return lines
+
+    return run
+
+
+@pytest.fixture
+def the_grid(firmware, record_property):
+    """Boots a guest with a grid of cards on the firmware named, whose
+    program brings the grid up and tries every pair. Returns what it said of
+    the grid, a line each, and puts it in the test's report. Fails if the
+    program did not get through every pair.
+    """
+
+    def run(rows: int, columns: int, cards_run: str) -> list[str]:
+        cards = rows * columns
+        zephyr = cards_run == "Zephyr"
+        board = guest_grid(
+            rows=rows,
+            columns=columns,
+            firmware=None
+            if zephyr
+            else [scripted_firmware().script for _ in range(cards)],
+        )
+        board.platform.build()
+        if zephyr:
+            image = firmware(IMAGE)
+            for card in board.cards:
+                board.platform.load_elf(image, via=card.cpu.socket)
+        said = booted(
+            board,
+            program=BRINGS_UP_THE_GRID,
+            kernel_arguments=f"{KERNEL_ARGUMENTS} GRID_COLUMNS={columns}",
+        )
+        lines = [
+            line.removeprefix(OF_THE_GRID)
+            for line in said
+            if line.startswith(OF_THE_GRID)
+        ]
+        record_property(
+            "report",
+            "\n".join(
+                [
+                    f"🐧 a grid of {rows} by {columns} from Linux in the "
+                    f"guest, cards on {cards_run}:",
+                    *(f"   {line}" for line in lines),
+                ]
+            ),
+        )
+        if "done" not in lines:
+            pytest.fail(
+                "The grid's program did not try every pair. The guest said:\n"
+                + "\n".join(said)
             )
         return lines
 
@@ -770,6 +835,36 @@ class TestWhenTheBladeGoesWrongUnderAProgramInTheGuest:
             == 2
         )
         assert tokens_in(lines) == [python_host_s_answer()]
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenAProgramInTheGuestBringsAGridUp:
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize(
+        ("rows", "columns"),
+        [
+            pytest.param(2, 2, id="2 by 2"),
+            pytest.param(4, 4, id="4 by 4"),
+        ],
+    )
+    def test_every_card_reaches_every_other_along_its_row_and_then_a_column(
+        self, the_grid, rows, columns, cards_run
+    ):
+        said = the_grid(rows, columns, cards_run)
+
+        assert what_was_reached(said) == every_pair(rows, columns)
+        assert what_was_sent(said) == by_the_rule(rows, columns)
+
+    def test_another_program_finds_each_card_ready_only_once_it_is_up(
+        self, the_grid
+    ):
+        said = the_grid(2, 2, "the stand-in")
+
+        assert [line for line in said if "another program" in line] == [
+            "before, another program finds ready: 0 of 4 cards",
+            "after, another program finds ready: 4 of 4 cards",
+        ]
 
 
 @pytest.mark.long

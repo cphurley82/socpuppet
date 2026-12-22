@@ -91,8 +91,10 @@ from socpuppet.regs import accelerator_rings, scale_up_switch
 from socpuppet.serving import ServingProcess, UntilToldToStop, tell_where
 from socpuppet.tensor_operations import OPERATIONS
 
-#: How many cards a guest can be given: as many as a PCI bus of QEMU's has
-#: slots for, less the few its machine takes.
+#: How many cards a guest can be given. Each takes a slot of QEMU's one PCI
+#: bus, which has 32: its q35 machine takes 2, and a guest wants some for its
+#: disks and shares. 🎓 More would go beneath PCIe root ports or a switch, as
+#: they do on a real machine (docs/models/vfio-user-host.md).
 MOST_CARDS = 16
 
 

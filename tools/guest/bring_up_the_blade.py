@@ -16,11 +16,10 @@ how each went:
 
 import struct
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 
-from drive_the_cards_by_their_driver import DEVICES, devices
+from drive_the_cards_by_their_driver import the_cards_opened
 
-from socpuppet.accel import open_card
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
@@ -54,14 +53,8 @@ def the_blade_opened(
     Opens each card through its driver and the switch through sysfs, and
     closes them all after. The fabric is not made.
     """
-    with ExitStack() as opened:
-        cards: list[Card] = []
-        for device in devices():
-            card = open_card(DEVICES / device)
-            cards.append(card)
-            opened.callback(host.carry_out, card.close())
-        (address,) = functions(device=SWITCH_DEVICE_ID)
-        switch = opened.enter_context(SysfsFunction(address))
+    (address,) = functions(device=SWITCH_DEVICE_ID)
+    with the_cards_opened(host) as cards, SysfsFunction(address) as switch:
         ids = [FIRST_ID + rank for rank in range(len(cards))]
         yield cards, host.open_switch(switch), ids
 

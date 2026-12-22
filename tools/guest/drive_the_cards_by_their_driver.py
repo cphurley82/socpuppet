@@ -18,11 +18,15 @@ out by hand.
 
 import struct
 import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from drive_the_cards import X, Y, matrices
 
 from socpuppet.accel import open_card
+from socpuppet.accelerator_host import Card
+from socpuppet.sysfs import SysfsFunction
 from socpuppet.user_space import UserSpaceHost
 
 #: Where Linux puts a compute accelerator's device, and says which PCI
@@ -47,6 +51,36 @@ def devices() -> list[str]:
 def function_of(device: str) -> str:
     """The PCI function the card whose device is `device` is: its address."""
     return (CLASS / device / "device").resolve().name
+
+
+@contextmanager
+def the_cards_opened(host: UserSpaceHost) -> Iterator[list[Card]]:
+    """Every card, opened through its driver, in the order of `devices`.
+
+    `host` closes them all after.
+    """
+    with ExitStack() as opened:
+        cards = []
+        for device in devices():
+            card = open_card(DEVICES / device)
+            cards.append(card)
+            opened.callback(host.carry_out, card.close())
+        yield cards
+
+
+@contextmanager
+def the_cards_registers(host: UserSpaceHost) -> Iterator[list[int]]:
+    """Where `host` has every card's registers, in the order of `devices`.
+
+    They are mapped through sysfs, beside the driver that has the card, and
+    whichever program has it open. ⚠️ Linux lets root do so only if it was
+    built without CONFIG_IO_STRICT_DEVMEM, as this one was.
+    """
+    with ExitStack() as opened:
+        yield [
+            host.place(opened.enter_context(SysfsFunction(function_of(device))))
+            for device in devices()
+        ]
 
 
 def interrupts(device: str) -> int:

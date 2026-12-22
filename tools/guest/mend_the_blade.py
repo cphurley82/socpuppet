@@ -25,15 +25,13 @@ only if it was built without CONFIG_IO_STRICT_DEVMEM, as this one was.
 """
 
 import os
-from contextlib import ExitStack
 
 from bring_up_the_blade import the_blade_opened
-from drive_the_cards_by_their_driver import devices, function_of
+from drive_the_cards_by_their_driver import the_cards_registers
 
 from socpuppet.blade_scenarios import SCENARIOS, Faults, play
 from socpuppet.fabric_manager import FabricManager
 from socpuppet.ops import Steps
-from socpuppet.sysfs import SysfsFunction
 from socpuppet.user_space import UserSpaceHost
 
 
@@ -49,14 +47,8 @@ def main() -> None:
     host = UserSpaceHost()
     with (
         the_blade_opened(host) as (cards, switch, ids),
-        ExitStack() as opened,
+        the_cards_registers(host) as registers,
     ):
-        # The registers of each card, in the cards' order: `devices` is
-        # the order they were opened in.
-        registers = [
-            host.place(opened.enter_context(SysfsFunction(function_of(device))))
-            for device in devices()
-        ]
         host.carry_out(
             play(
                 scenario,
