@@ -130,6 +130,7 @@ class TestAPcieSwitchWithMorePortsThanItsBusHasRoomFor:
             sp.PcieSwitch(devices=devices)
 
 
+@pytest.mark.platform
 class TestWhenTheHostScansARootPortWithASwitchOfEightDrivesBeneath:
     def test_it_finds_each_drive_on_a_bus_of_its_own_beneath_its_port(self):
         # 🎓 Beneath each bridge before along the bus: the root port's bus is
