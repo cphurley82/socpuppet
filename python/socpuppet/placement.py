@@ -46,11 +46,13 @@ from socpuppet.far_process import (
     as_a_far_process,
     import_path_of,
     imported,
+    say_it_is_loaded,
     teller,
 )
 from socpuppet.machines import AnotherMachine, refuse_what_cannot_hold
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
+from socpuppet.pump import PumpedFarEnd
 from socpuppet.time import ms
 from socpuppet.transcript import Transcript
 
@@ -73,12 +75,31 @@ class _Pace(NamedTuple):
     in_step: bool
     step: int
 
-    def run(self, platform: Platform, done: Callable[[], bool]) -> None:
-        """Run `platform` until `done()`, then until every far end is done."""
+    def run(
+        self,
+        platform: Platform,
+        done: Callable[[], bool],
+        far_ends: Sequence[PumpedFarEnd],
+    ) -> None:
+        """Run `platform` until `done()`, then until every far end is done.
+
+        A free run keeps up with `far_ends` outside the simulation
+        meanwhile. In step there are none (`refuse_in_step`).
+        """
         if self.in_step:
             platform.run_in_step(done, step=self.step)
         else:
-            platform.run_free(until=done)
+            platform.run_free(until=done, far_ends=far_ends)
+
+    def refuse_in_step(self, far_ends: Sequence[PumpedFarEnd]) -> None:
+        """Raise a ValueError if in step with any `far_ends` outside."""
+        if self.in_step and far_ends:
+            raise ValueError(
+                "A board with far ends outside the simulation, a QEMU guest "
+                "say, cannot run in step: they keep to the wall, and what "
+                "comes from them comes at no step's end. Leave in_step out, "
+                "so that it runs free."
+            )
 
 
 #: What carries a placed board's process bridges: a local socket, or SIL Kit
@@ -133,6 +154,9 @@ class Soc(NamedTuple):
     ports: Mapping[str, Port] = MappingProxyType({})
     #: What to do once the platform is built, such as loading firmware.
     load: Callable[[], None] | None = None
+    #: Its far ends outside the simulation, 🐧 a QEMU guest say: the process
+    #: the SoC is placed in keeps up with them as it runs free.
+    far_ends: Sequence[PumpedFarEnd] = ()
 
 
 #: A SoC of a board: a function that adds its parts to a platform, which
@@ -275,6 +299,8 @@ def run_on_cores(
     pipe: Pipe | None = None,
     registry: str | None = None,
     other_machines: Sequence[AnotherMachine] = (),
+    far_ends: Sequence[PumpedFarEnd] = (),
+    once_loaded: Callable[[], None] | None = None,
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -297,6 +323,12 @@ def run_on_cores(
     names (`Transcript.put_in_order`). ⚠️ So `until` decides on this
     process's own consoles: the far processes' lines come as they are
     heard, and may not have been yet.
+
+    🐧 This process keeps up with `far_ends` outside the simulation too, as
+    each process does with those of its SoCs (`Soc.far_ends`). With any, a
+    board runs free, whatever its budget: `in_step` is refused.
+    `once_loaded`, if given, is called before the run, once every process
+    has loaded its SoCs.
 
     ⚠️ A far process that ends with a status other than 0, once its run is
     over, ends this one with a RuntimeError that names its SoCs.
@@ -329,6 +361,8 @@ def run_on_cores(
             "which joins processes of one machine: SIL Kit carries it. Leave "
             'pipe= out, or give "silkit".'
         )
+    pace = _Pace(in_step, step)
+    pace.refuse_in_step(far_ends)
     if pipe is None:
         pipe = "silkit" if other_machines else "socket"
     if pipe == "silkit":
@@ -347,8 +381,12 @@ def run_on_cores(
     for other, processes in zip(other_machines, machines[1:], strict=True):
         refuse_what_cannot_hold(other, where, arguments)
         started_on += [other] * len(processes)
+    # What each far process holds, for an error to say.
+    held = [
+        ", ".join(socs) + ("" if on is None else f", on {on.name},")
+        for socs, on in zip(placement[1:], started_on[1:], strict=True)
+    ]
     nearer = _links_nearer_the_first(board, placement)
-    pace = _Pace(in_step, step)
     far: list[FarProcess] = []
     with contextlib.ExitStack() as stack:
         carriages = _carriages(
@@ -380,25 +418,23 @@ def run_on_cores(
                 )
                 for each in carriages[process].sockets.values():
                     os.close(each)
-            platform, consoles, _ = _build(
-                board, placement[0], _pipes(carriages[0])
-            )
-            transcript = Transcript(platform, consoles, far_processes=far)
-            if far:
-                _run(pace, platform, transcript, until, timeout)
+            built = _build(board, placement[0], _pipes(carriages[0]), pace)
+            outside = [*far_ends, *built.far_ends]
+            platform = built.platform
+            transcript = Transcript(platform, built.consoles, far_processes=far)
+            if once_loaded is not None:
+                for far_process, holds in zip(far, held, strict=True):
+                    if not far_process.wait_until_loaded():
+                        raise _ended_badly(holds, far_process.wait())
+                once_loaded()
+            if far or outside:
+                _run(pace, platform, outside, transcript, until, timeout)
             else:
                 transcript.run_until(lambda: until(transcript), timeout)
-            for socs, on, far_process in zip(
-                placement[1:], started_on[1:], far, strict=True
-            ):
+            for far_process, holds in zip(far, held, strict=True):
                 status = far_process.wait(timeout=_FAR_PROCESSES_END_WITHIN)
                 if status != 0:
-                    there = "" if on is None else f", on {on.name},"
-                    raise RuntimeError(
-                        f"The process holding {', '.join(socs)}{there} ended "
-                        f"with status {status}. What it wrote last, above, "
-                        "says why."
-                    )
+                    raise _ended_badly(holds, status)
             transcript.listen()
             if far and in_step:
                 transcript.put_in_order()
@@ -407,6 +443,17 @@ def run_on_cores(
                 if far_process.returncode is None:
                     far_process.kill()
     return BoardRun(transcript, placement)
+
+
+def _ended_badly(holds: str, status: int) -> RuntimeError:
+    """The error for a far process that ended with `status`.
+
+    `holds` says which SoCs it held, and where.
+    """
+    return RuntimeError(
+        f"The process holding {holds} ended with status {status}. What it "
+        "wrote last, above, says why."
+    )
 
 
 def _start(
@@ -434,6 +481,7 @@ def _start(
 def _run(
     pace: _Pace,
     platform: Platform,
+    far_ends: Sequence[PumpedFarEnd],
     transcript: Transcript,
     until: Callable[[Transcript], bool],
     timeout: int | None,
@@ -450,7 +498,7 @@ def _run(
             deadline is not None and platform.time >= deadline
         )
 
-    pace.run(platform, done)
+    pace.run(platform, done, far_ends)
 
 
 def _links_between_processes(
@@ -572,6 +620,9 @@ def _links_nearer_the_first(
     towards the first once it has said goodbye. A board whose far SoCs ask
     things of nearer ones after that, a drive's DMA through a switch on
     another SoC say, may find a nearer process gone.
+
+    A process that no link reaches from the first, by way of any others, would
+    hear no goodbye: so it is refused with a ValueError.
     """
     neighbours: dict[int, list[tuple[str, int]]] = defaultdict(list)
     for name, a, b in _links_between_processes(board, placement):
@@ -587,19 +638,42 @@ def _links_nearer_the_first(
                 reached.append(there)
             if distance[there] == distance[process] + 1:
                 nearer[there].append(name)
+    for process, socs in enumerate(placement):
+        if process not in distance:
+            raise ValueError(
+                f"No link joins {', '.join(socs)} to {', '.join(placement[0])}"
+                ", by way of any others, and in a process of its own it would "
+                "not hear when the run is over. Describe a link between them "
+                "(Board.link), or give the board fewer cores."
+            )
     return nearer
 
 
+class _Built(NamedTuple):
+    """A process's SoCs, built and loaded."""
+
+    platform: Platform
+    consoles: Mapping[str, PlacedUart]
+    #: The process bridges' ends here, by the name of the link each is in.
+    ends: Mapping[str, PlacedProcessBridgeEnd]
+    #: The SoCs' far ends outside the simulation.
+    far_ends: Sequence[PumpedFarEnd]
+
+
 def _build(
-    board: Board, socs: Sequence[str], pipes: Mapping[str, _Pipe]
-) -> tuple[Platform, dict[str, PlacedUart], dict[str, PlacedProcessBridgeEnd]]:
+    board: Board,
+    socs: Sequence[str],
+    pipes: Mapping[str, _Pipe],
+    pace: _Pace,
+) -> _Built:
     """Build a platform of `socs`, with a bridge for each link that leaves.
 
-    Returns it, loaded, the SoCs' consoles, and the bridges' ends by the
-    name of the link each is in.
+    It is to run at `pace`, which is refused if the SoCs cannot.
     """
     platform = Platform()
     added = {name: board.socs[name](platform) for name in socs}
+    far_ends = [each for soc in added.values() for each in soc.far_ends]
+    pace.refuse_in_step(far_ends)
     ends = {}
     for link in board.links:
         if link.a in added and link.b in added:
@@ -612,7 +686,12 @@ def _build(
         if soc.load is not None:
             soc.load()
         consoles |= soc.consoles
-    return platform, consoles, ends
+    return _Built(
+        platform,
+        consoles,
+        ends,
+        far_ends,
+    )
 
 
 def _connect_directly(platform: Platform, link: Link, a: Soc, b: Soc) -> None:
@@ -670,16 +749,23 @@ def _run_far(
     with as_a_far_process() as said:
         board = Board()
         imported(describe)(board, **json.loads(arguments))
-        platform, consoles, ends = _build(
-            board, json.loads(socs), _pipes(_Carriage.from_json(carriage))
+        at_pace = _Pace(**json.loads(pace))
+        built = _build(
+            board,
+            json.loads(socs),
+            _pipes(_Carriage.from_json(carriage)),
+            at_pace,
         )
-        tell = teller(Transcript(platform, consoles), said)
+        say_it_is_loaded(said)
+        tell = teller(Transcript(built.platform, built.consoles), said)
 
-        waited_on = [ends[link] for link in json.loads(nearer)]
+        waited_on = [built.ends[link] for link in json.loads(nearer)]
 
         def the_nearer_far_ends_are_done() -> bool:
             tell()
             return all(end.far_end_has_said_goodbye for end in waited_on)
 
-        _Pace(**json.loads(pace)).run(platform, the_nearer_far_ends_are_done)
+        at_pace.run(
+            built.platform, the_nearer_far_ends_are_done, built.far_ends
+        )
         tell()

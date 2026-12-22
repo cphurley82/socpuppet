@@ -6,6 +6,7 @@ fewer, neighbours share a process and its kernel, joined there directly,
 and only a link that leaves a process is a process bridge.
 """
 
+import contextlib
 import os
 import time
 
@@ -15,9 +16,12 @@ import socpuppet as sp
 from boards_of_several_socs import (
     SWITCH_PORT,
     WRITTEN,
+    Ear,
     a_scale_up_port_and_a_switch,
     a_script_a_relay_and_a_ram,
     a_script_and_a_ram,
+    two_scripts_with_no_link,
+    two_socs_each_with_an_ear,
 )
 from processes import (
     ended_or_killed,
@@ -161,6 +165,44 @@ class TestAScriptWritingToARamOnAnotherSoc:
 
 
 @pytest.mark.platform
+class TestABoardWhoseCallerAsksWhenItIsLoaded:
+    # 🐧 A guest is started once the cards it will find are being served.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_is_told_once_every_soc_is_and_before_it_runs(
+        self, cores, tmp_path
+    ):
+        loaded = tmp_path / "loaded"
+        happened = []
+
+        def asked(transcript):
+            happened.append("ran")
+            return bool(the_script_said(transcript))
+
+        sp.run_on_cores(
+            a_script_and_a_ram,
+            cores=cores,
+            until=asked,
+            once_loaded=lambda: happened.append(
+                "told, loaded" if loaded.exists() else "told, not loaded"
+            ),
+            ram_says_it_is_loaded_in=str(loaded),
+        )
+
+        assert happened.index("told, loaded") < happened.index("ran")
+
+    def test_is_not_told_of_a_board_that_cannot_be_and_the_run_names_the_soc(
+        self, tmp_path
+    ):
+        with pytest.raises(RuntimeError, match="holding ram ended with status"):
+            run_the_script_and_the_ram(
+                2,
+                tmp_path,
+                once_loaded=lambda: pytest.fail("it was not loaded"),
+                ram_cannot_be_loaded=True,
+            )
+
+
+@pytest.mark.platform
 class TestAScriptWritingToARamTwoLinksAway:
     # 🎓 The goodbyes pass outward along the chain from this process.
     @pytest.mark.parametrize("cores", [1, 2, 3])
@@ -168,6 +210,72 @@ class TestAScriptWritingToARamTwoLinksAway:
         run = run_until_the_script_has_spoken(a_script_a_relay_and_a_ram, cores)
 
         assert the_script_said(run.transcript) == [f"read {WRITTEN:#x}"]
+
+
+@pytest.mark.platform
+class TestARunWithAFarEndOfItsCallersOutsideTheSimulation:
+    # 🧵 What tells the program that runs the board to stop is one.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_hears_it_whatever_the_budget(self, cores, tmp_path):
+        with told({"caller": b"spam"}, tmp_path):
+            sp.run_on_cores(
+                a_script_and_a_ram,
+                cores=cores,
+                until=lambda transcript: (
+                    bool(heard(tmp_path)) and bool(the_script_said(transcript))
+                ),
+                far_ends=[Ear(tmp_path / "caller")],
+            )
+
+        assert heard(tmp_path) == {"caller": b"spam"}
+
+
+@pytest.mark.platform
+class TestSocsWithFarEndsOutsideTheSimulation:
+    # 🐧 A QEMU guest's socket is one: what comes on it comes from no SoC.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_each_hears_its_own_whatever_the_budget(self, cores, tmp_path):
+        with told({"script": b"spam", "ram": b"eggs"}, tmp_path):
+            sp.run_on_cores(
+                two_socs_each_with_an_ear,
+                cores=cores,
+                until=lambda _: len(heard(tmp_path)) == 2,
+                directory=str(tmp_path),
+            )
+
+        assert heard(tmp_path) == {"script": b"spam", "ram": b"eggs"}
+
+    # 🎓 They keep to the wall, and a step's end is a simulated moment.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_in_step_are_refused_before_anyone_is_told_they_are_loaded(
+        self, cores, tmp_path
+    ):
+        with (
+            told({"script": b"spam", "ram": b"eggs"}, tmp_path),
+            pytest.raises(ValueError, match="cannot run in step"),
+        ):
+            sp.run_on_cores(
+                two_socs_each_with_an_ear,
+                cores=cores,
+                until=lambda _: True,
+                in_step=True,
+                once_loaded=lambda: pytest.fail("they were not refused"),
+                directory=str(tmp_path),
+            )
+
+
+@pytest.mark.platform
+class TestSocsWithNoLinkBetweenThem:
+    # 🎓 The goodbyes go along the links, so a process that no link reaches
+    # would not know when the run is over.
+    def test_run_in_one_process(self):
+        run = run_until_the_script_has_spoken(two_scripts_with_no_link, 1)
+
+        assert "alone" in the_script_said(run.transcript)
+
+    def test_are_refused_in_two_naming_the_one_that_is_not_reached(self):
+        with pytest.raises(ValueError, match="No link joins other to script"):
+            run_until_the_script_has_spoken(two_scripts_with_no_link, 2)
 
 
 @pytest.mark.platform
@@ -203,6 +311,23 @@ def run_until_the_script_has_spoken(describe, cores, **arguments):
         until=lambda transcript: bool(the_script_said(transcript)),
         **arguments,
     )
+
+
+@contextlib.contextmanager
+def told(words, directory):
+    """Named pipes in `directory`, each with its word waiting in it."""
+    with contextlib.ExitStack() as opened:
+        for name, word in words.items():
+            os.mkfifo(directory / name)
+            pipe = os.open(directory / name, os.O_RDWR)
+            opened.callback(os.close, pipe)
+            os.write(pipe, word)
+        yield
+
+
+def heard(directory):
+    """What each ear in `directory` has heard, by its pipe's name."""
+    return {file.stem: file.read_bytes() for file in directory.glob("*.heard")}
 
 
 def the_process_written_to(file, within_seconds):

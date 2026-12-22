@@ -60,9 +60,11 @@ RELU_OUTPUT = np.array([0.0, 0.0, 0.5, 2.0], dtype=np.float32).tobytes()
 def a_script_and_a_ram(
     board,
     *,
-    ram_writes_its_process_to,
+    ram_writes_its_process_to=None,
     ram_s_process_ends_with=0,
     ram_s_process_sticks=False,
+    ram_cannot_be_loaded=False,
+    ram_says_it_is_loaded_in=None,
 ):
     """A script that writes a number into a RAM on another SoC, and reads it.
 
@@ -71,10 +73,11 @@ def a_script_and_a_ram(
 
     The script prints what it read back on its console, "script". The RAM's
     SoC writes the id of the process it is built in to the file
-    `ram_writes_its_process_to`, and with `ram_s_process_ends_with` has
+    `ram_writes_its_process_to`, if given, and with `ram_s_process_ends_with` has
     that process end with that status, however its run went. With
     `ram_s_process_sticks` that process sticks once it has written it, and
-    builds nothing.
+    builds nothing. With `ram_cannot_be_loaded` its load raises, and with
+    `ram_says_it_is_loaded_in` its load makes that file.
     """
     board.soc("script", _the_script)
     board.soc(
@@ -84,6 +87,8 @@ def a_script_and_a_ram(
             write_to=ram_writes_its_process_to,
             ends_with=ram_s_process_ends_with,
             sticks=ram_s_process_sticks,
+            cannot_be_loaded=ram_cannot_be_loaded,
+            says_it_is_loaded_in=ram_says_it_is_loaded_in,
         ),
     )
     board.link("link", "script", "ram", to_b=("window", "memory"))
@@ -133,7 +138,15 @@ def _the_script(platform):
     )
 
 
-def _the_ram(platform, *, write_to=None, ends_with=0, sticks=False):
+def _the_ram(
+    platform,
+    *,
+    write_to=None,
+    ends_with=0,
+    sticks=False,
+    cannot_be_loaded=False,
+    says_it_is_loaded_in=None,
+):
     if write_to is not None:
         pathlib.Path(write_to).write_text(str(os.getpid()))
     if sticks:
@@ -141,7 +154,73 @@ def _the_ram(platform, *, write_to=None, ends_with=0, sticks=False):
     if ends_with:
         atexit.register(os._exit, ends_with)
     ram = platform.group("ram").add("ram", sp.Memory(size=WINDOW_SIZE))
-    return sp.Soc(ports={"memory": ram.socket})
+
+    def load():
+        if cannot_be_loaded:
+            raise RuntimeError("this RAM is not to be loaded")
+        if says_it_is_loaded_in is not None:
+            pathlib.Path(says_it_is_loaded_in).touch()
+
+    return sp.Soc(ports={"memory": ram.socket}, load=load)
+
+
+def two_scripts_with_no_link(board):
+    """Two SoCs with nothing between them, each a script that says "alone"."""
+    for name in ("script", "other"):
+        board.soc(name, functools.partial(_a_script_alone, name=name))
+
+
+def _a_script_alone(platform, *, name):
+    def script():
+        for byte in b"alone\n":
+            yield sp.write(UART_BASE, bytes([byte]))
+
+    place = platform.group(name)
+    cpu = place.add("cpu", sp.ScriptedBusMaster(script))
+    bus = place.add("bus", sp.Router())
+    uart = place.add("uart", sp.Ns16550())
+    platform.connect(cpu.socket, bus.target)
+    bus.map(uart.socket, base=UART_BASE)
+    return sp.Soc(consoles={name: uart})
+
+
+def two_socs_each_with_an_ear(board, *, directory):
+    """The script and the RAM, each with a far end outside the simulation.
+
+    Each SoC's is an `Ear`, on a named pipe in `directory` that is there
+    already: "script" and "ram", for the SoC whose it is.
+    """
+    for name, add in (("script", _the_script), ("ram", _the_ram)):
+        pipe = pathlib.Path(directory) / name
+        board.soc(name, functools.partial(_with_an_ear, add, pipe))
+    board.link("link", "script", "ram", to_b=("window", "memory"))
+
+
+def _with_an_ear(add, pipe, platform):
+    return add(platform)._replace(far_ends=[Ear(pipe)])
+
+
+class Ear:
+    """A far end that is a named pipe: what it hears goes into a file.
+
+    The file is the pipe's name with `.heard` after it.
+    """
+
+    def __init__(self, pipe):
+        self._pipe = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+        self._heard = pipe.with_suffix(".heard")
+
+    def fileno(self):
+        return self._pipe
+
+    def due_in(self):
+        return None
+
+    def service(self):
+        self._heard.write_bytes(os.read(self._pipe, 4096))
+
+    def refresh(self):
+        pass
 
 
 def a_scale_up_port_and_a_switch(board):

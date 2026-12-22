@@ -24,6 +24,9 @@ from typing import TextIO
 
 from socpuppet.transcript import Line, Transcript
 
+#: What a far process says in place of a line, once its SoCs are loaded.
+_LOADED = b"loaded\n"
+
 
 class FarProcess:
     """A process this one started, whose consoles' lines come back to it."""
@@ -31,6 +34,7 @@ class FarProcess:
     def __init__(self, process: subprocess.Popen[bytes]) -> None:
         self._process = process
         self._heard: queue.SimpleQueue[Line] = queue.SimpleQueue()
+        self._loaded: queue.SimpleQueue[bool] = queue.SimpleQueue()
         self._listener = threading.Thread(target=self._listen, daemon=True)
         self._listener.start()
 
@@ -56,6 +60,10 @@ class FarProcess:
                 stdout=subprocess.PIPE,
                 pass_fds=keep,
                 env=environment,
+                # 🎓 A terminal sends Ctrl-C to the group of the command it
+                # runs. It is this process's to answer, and the far one, in
+                # a group of its own, ends as this one does.
+                process_group=0,
             )
         )
 
@@ -68,6 +76,13 @@ class FarProcess:
         while not self._heard.empty():
             lines.append(self._heard.get())
         return lines
+
+    def wait_until_loaded(self) -> bool:
+        """Wait until its SoCs are loaded (`say_it_is_loaded`).
+
+        Returns False if it ended first.
+        """
+        return self._loaded.get()
 
     def wait(self, timeout: float | None = None) -> int:
         """Wait for the far process to end, and return its exit status.
@@ -96,7 +111,11 @@ class FarProcess:
     def _listen(self) -> None:
         assert self._process.stdout is not None
         for each in self._process.stdout:
-            self._heard.put(Line(**json.loads(each)))
+            if each == _LOADED:
+                self._loaded.put(True)
+            else:
+                self._heard.put(Line(**json.loads(each)))
+        self._loaded.put(False)
 
 
 def as_a_far_process() -> TextIO:
@@ -149,6 +168,16 @@ def imported(where: str) -> Callable[..., object]:
         importlib.import_module(module), function
     )
     return found
+
+
+def say_it_is_loaded(said: TextIO) -> None:
+    """Tell the process that started this one that its SoCs are loaded.
+
+    `said` is where its lines go (`as_a_far_process`), and a `FarProcess`
+    hears it (`wait_until_loaded`).
+    """
+    said.write(_LOADED.decode())
+    said.flush()
 
 
 def teller(transcript: Transcript, said: TextIO) -> Callable[[], None]:
