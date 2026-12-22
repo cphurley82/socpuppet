@@ -104,13 +104,13 @@ Five scenarios, each a fault and the host's software recovering from it, with th
 
 | Scenario | Look at |
 |---|---|
-| `link down` | Every run ends rather than hangs: three with `LINK_DOWN`, one `ABORTED` by the host because the group had failed. Then a `mend`, as in step 3, and `did load every card's program again` |
+| `link down` | Every run ends rather than hangs: with `LINK_DOWN`, or `ABORTED` by the host because the group had failed. Then a `mend`, as in step 3, and `did load every card's program again` |
 | `card reset` | `did give card 2 its ID 0x3c`: this time the card was reset, so it forgot its ID and its program. Only card 2's program is loaded again; the other three kept theirs |
 | `card reset mid-job` | `saw card 2's run was lost to a reset of its card`: the card cannot answer for a run it has forgotten, so the host's runtime says so itself |
 | `route to nobody` | `NO_ROUTE at step 12`, and not one `saw` or `did` line about a link: the fabric manager looked and found nothing to mend. The fabric was fine, and the program was wrong; the fix is the right program |
 | `late card` | The fabric comes up with three cards, which add up without the fourth; the fourth's link comes up, the manager brings it in, and the three's programs are not disturbed |
 
-⚠️ The two mid-job scenarios do their fault straight after starting the runs, so which step each run had reached depends on the moment. On one core the moment is always the same; on more, the step numbers vary from run to run, and the story does not.
+💡 The two mid-job scenarios do their fault once three of the four runs have started, waiting for the fourth's part, so no run is over when it comes. Which step each had reached, and whether it says `LINK_DOWN` or `ABORTED`, depends on the moment. On one core the moment is always the same; on more, those vary from run to run, and the story does not.
 
 ## 7. The tests behind all this, and the real firmware
 

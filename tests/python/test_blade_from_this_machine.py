@@ -93,11 +93,14 @@ class TestTheBladeFromThisMachinesPython:
 
 class TestTheBladeFromThisMachinesPythonWhenThingsGoWrong:
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
-    def test_a_link_down_mid_job_is_mended_and_it_answers_again(
+    def test_a_link_down_mid_job_ends_every_cards_run_and_it_answers_again(
         self, play_from_here, numpy_s_answer, cards_run
     ):
         said = play_from_here("link down", cards_run)
 
+        ended = [line for line in said if "'s run ended" in line]
+        assert len(ended) == CARDS
+        assert any("LINK_DOWN" in line for line in ended)
         assert any(
             line.startswith(f"did reset port {UNLUCKY}") for line in said
         )
@@ -120,11 +123,15 @@ class TestTheBladeFromThisMachinesPythonWhenThingsGoWrong:
         assert tokens_in(said) == [numpy_s_answer] * 2
 
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
-    def test_a_card_reset_mid_job_is_given_its_id_again_and_it_answers(
+    def test_a_card_reset_mid_job_ends_every_cards_run_and_it_answers_again(
         self, play_from_here, numpy_s_answer, cards_run
     ):
         said = play_from_here("card reset mid-job", cards_run)
 
+        assert f"saw card {UNLUCKY}'s run was lost to a reset of its card" in (
+            said
+        )
+        assert sum("'s run ended" in line for line in said) == CARDS - 1
         assert f"did give card {UNLUCKY} its ID {IDS[UNLUCKY]:#x}" in said
         assert tokens_in(said) == [numpy_s_answer]
 

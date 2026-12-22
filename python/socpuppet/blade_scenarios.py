@@ -151,15 +151,13 @@ class _Scenarios:
     def link_down(self) -> Steps[None]:
         """The switch takes a card's link down in the middle of a job.
 
-        💡 The host holds the port down straight after it has started the
-        cards' runs, so where each run is then depends on the moment: run
-        it in one kernel. Every run ends, saying why, whatever the moment;
-        and if they had all finished first, the fabric is mended all the
-        same, as the link is down.
+        💡 Every run ends, saying why. Which step each was at, and whether
+        its own card saw the link go down or it was aborted, depends on
+        the moment, which in one kernel is the same every time.
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load(self._programs)
-        yield from self._start_and(handles, self._hold_down(UNLUCKY))
+        yield from self._break_mid_job(handles, self._hold_down(UNLUCKY))
         handles = yield from self._mend_and_load_again(handles)
         yield from self._answer_with(handles)
 
@@ -183,15 +181,16 @@ class _Scenarios:
     def card_reset_mid_job(self) -> Steps[None]:
         """A card is reset while the four are in the middle of a collective.
 
-        Its run is lost, for the card has forgotten it, and the others,
-        which wait for its part, are aborted. The fabric manager gives the
-        card its ID again, every program is loaded again, and the four
-        answer. 💡 Where the others' runs are depends on the moment, as in
+        Its run is lost, for the card has forgotten it. The others wait for
+        its part and are aborted, or fail first if they send to it. The
+        fabric manager gives the card its ID again, every program is loaded
+        again, and the four answer. 💡 Where the others' runs are depends on
+        the moment, as in
         `link_down`.
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load(self._programs)
-        yield from self._start_and(handles, self._reset(UNLUCKY, "mid-job"))
+        yield from self._break_mid_job(handles, self._reset(UNLUCKY, "mid-job"))
         handles = yield from self._mend_and_load_again(handles)
         yield from self._answer_with(handles)
 
@@ -248,18 +247,31 @@ class _Scenarios:
             yield from card.unload(handle)
         yield from self._answer_with((yield from self._load(self._programs)))
 
-    def _start_and(
+    def _break_mid_job(
         self, handles: Sequence[int], fault: Steps[None]
     ) -> Steps[None]:
-        """Start the group's runs, do `fault`, and see how each ended."""
+        """Do `fault` in the middle of the group's runs, and see how each ends.
+
+        💡 The last card's run is started after the fault: the others' wait
+        for its part, so none is over when the fault comes, on a host
+        whose cards' clocks run free of its own too.
+        """
+        context = transformer.context(transformer.encode(PROMPT))
+        lengths = [program.output_length for program in self._programs]
         jobs = yield from start_together(
-            self._cards,
-            handles,
-            [transformer.context(transformer.encode(PROMPT))]
-            * len(self._cards),
-            [program.output_length for program in self._programs],
+            self._cards[:-1],
+            handles[:-1],
+            [context] * len(handles[:-1]),
+            lengths[:-1],
         )
         yield from fault
+        jobs.append(
+            (
+                yield from self._cards[-1].execute(
+                    handles[-1], context, lengths[-1]
+                )
+            )
+        )
         try:
             yield from finish_together(self._cards, jobs)
         except CollectiveError as failure:

@@ -219,9 +219,9 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 
 | Scenario | What goes wrong | How the host's software finds out | What is loaded again |
 |---|---|---|---|
-| [`"link down"`](#link-down-mid-job) | The switch holds card 2's port down, straight after the cards' runs have started. | Every card's run ends, `LINK_DOWN` or `ABORTED`. | Every card's program. |
+| [`"link down"`](#link-down-mid-job) | The switch holds card 2's port down, once the runs of cards 0, 1 and 2 have started. | Every card's run ends, `LINK_DOWN` or `ABORTED`. | Every card's program. |
 | [`"card reset"`](#a-card-reset-between-jobs) | Card 2 is reset through its own register, between two jobs. | The runtime refuses to start the next run: card 2's handle is stale. | Card 2's program alone. |
-| [`"card reset mid-job"`](#a-card-reset-mid-job) | Card 2 is reset through its own register, in the middle of a collective. | Card 2's run is lost (`sp.CardWasReset`), and the others are aborted. | Every card's program. |
+| [`"card reset mid-job"`](#a-card-reset-mid-job) | Card 2 is reset through its own register, once the runs of cards 0, 1 and 2 have started. | Card 2's run is lost (`sp.CardWasReset`), and the others fail or are aborted. | Every card's program. |
 | [`"route to nobody"`](#a-route-to-nobody) | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE`, and the others are aborted. | Every card's program, the right ones. |
 | [`"late card"`](#a-late-card) | Card 3's link is not in as the fabric comes up. | The fabric manager leaves card 3 out, and later sees its link change. | Nothing: the three keep their programs. |
 
@@ -239,7 +239,7 @@ How to read it: three pieces of the host's software take a turn each. The **runt
 
 ### Link down, mid-job
 
-The switch holds card 2's port down, straight after the cards' runs have started: a write to the switch's register, not the fabric manager's own hold, which `mend` would leave down ([why](models/scale-up-link.md#what-else-the-manager-does-about-change)).
+The switch holds card 2's port down in the middle of the job: the runs of cards 0, 1 and 2 have started and wait for card 3's part, and card 3's is started after. The fault is a write to the switch's register, not the fabric manager's own hold, which `mend` would leave down ([why](models/scale-up-link.md#what-else-the-manager-does-about-change)).
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 190}}}%%
@@ -251,10 +251,11 @@ sequenceDiagram
     participant c2 as card 2
     participant co as cards 0, 1 and 3
     rt->>c2: EXECUTE
-    rt->>co: EXECUTE
+    rt->>co: EXECUTE on cards 0 and 1
     f->>sw: PORT_CONTROL[2] = DOWN
     sw-)c2: your link is down
     Note over c2: its firmware stops its engine
+    rt->>co: EXECUTE on card 3
     c2-->>rt: LINK_DOWN
     Note over co: a step that sends to card 2 is refused: LINK_DOWN
     rt->>co: ABORT, for those still waiting
@@ -301,7 +302,7 @@ How to read it: nothing was running, so nothing is aborted, and only the card th
 
 ### A card reset, mid-job
 
-Card 2 is reset through its own register while the four are in the middle of a collective.
+Card 2 is reset through its own register while the four are in the middle of a collective: as in the link's scenario, card 3's run, which the others wait for, starts after the fault.
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 190}}}%%
@@ -313,9 +314,10 @@ sequenceDiagram
     participant c2 as card 2
     participant co as cards 0, 1 and 3
     rt->>c2: EXECUTE
-    rt->>co: EXECUTE
+    rt->>co: EXECUTE on cards 0 and 1
     f->>c2: RESET, a write to its register
     Note over c2: it has forgotten its run, and will never answer
+    rt->>co: EXECUTE on card 3
     Note over co: each waits for card 2's part
     loop every 10 ms of simulated time, while it waits
         rt->>c2: is the card still enabled?
@@ -331,7 +333,7 @@ sequenceDiagram
     Note over rt,co: the four answer the prompt
 ```
 
-How to read it: a reset card says nothing, and nor do the cards waiting for it, so no interrupt ever comes. The runtime finds out because it never waits for an interrupt longer than 10 ms of simulated time before it looks at the cards again ([a reset](models/accelerator-card.md#a-reset)).
+How to read it: a reset card says nothing, and nor do the cards waiting for it, so no interrupt need ever come. The runtime finds out because it never waits for an interrupt longer than 10 ms of simulated time before it looks at the cards again ([a reset](models/accelerator-card.md#a-reset)). 💡 A card that sends to card 2 at that moment hears sooner: its run ends `LINK_DOWN` while card 2's link is down, or `OUTSIDE_WINDOW` once the link is back, since the card has no program loaded for the write to land in.
 
 ### A route to nobody
 
@@ -411,7 +413,7 @@ What the host said goes into the test report, so a reader sees the mending line 
    tokens em?kkkkk
 ```
 
-- 💡 **Where each run is when the link goes down depends on the moment**, so `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere, and every card says one or the other. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
+- 💡 **No run is over when a mid-job fault comes**, on any host: the last card's run, which the other three wait for, is started after it. Where each run is by then does depend on the moment, so in the simulation `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
 - ⚠️ **A Zephyr card that is reset boots from its ROM**, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
 
 ## Run it
@@ -551,15 +553,15 @@ Its report says the same tokens, and the same traffic on the link, as the blade'
 
 The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, fabric, faults, ids=..., split=..., say=...)` from `socpuppet.blade_scenarios`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs.
 
-💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment: a link held down "mid-job" usually finds every run already finished, and the fabric manager mends it all the same. The tests assert only what is so whatever the moment (the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
+💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment. The tests assert only what is so whatever the moment (every run ended, the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
 
 ```text
-🧦 the blade from this machine's Python, card reset mid-job, cards on Zephyr: 1.10 s by the wall clock
+🧦 the blade from this machine's Python, card reset mid-job, cards on Zephyr: 1.54 s by the wall clock
    fault: card 2 is reset through its register, mid-job
-   saw card 0's run finished
-   saw card 1's run finished
+   saw card 0's run ended ABORTED at step 16
+   saw card 1's run ended ABORTED at step 16
    saw card 2's run was lost to a reset of its card
-   saw card 3's run finished
+   saw card 3's run ended LINK_DOWN at step 12
    saw card 2's link go down and come up again, on port 2
    …
 ```
