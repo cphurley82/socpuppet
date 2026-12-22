@@ -10,7 +10,7 @@
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
-    // Fourteen registers, and the rest of a page spare.
+    // Fifteen registers, and the rest of a page spare.
     block_size = 0x1000;
     default regwidth = 32;
 
@@ -90,4 +90,8 @@ addrmap accelerator_rings {
         desc = "Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it, and that the card has not yet answered, ends with the status `ABORTED`, whether it has started or not. The firmware reads it as the card's CPU's `ABORT`. Enabling the card sets it to zero, which stops nothing.";
         field { sw = rw; } ID[31:0] = 0;
     } ABORT @ 0x34;
+    reg {
+        desc = "Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } FORWARDER @ 0x38;
 };

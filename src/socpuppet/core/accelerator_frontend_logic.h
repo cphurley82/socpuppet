@@ -29,8 +29,8 @@ namespace socpuppet {
 // response written while the head lagged behind raises nothing.
 //
 // It also holds the card's straps: what the board says of this card, for
-// its firmware to read. 🎓 A real card's firmware learns them from fuses
-// and pins set when the card is made.
+// its firmware, and in one case its host, to read. 🎓 A real card's firmware
+// learns them from fuses and pins set when the card is made.
 class AcceleratorFrontendLogic : private InterruptRequests {
  public:
   // What the board says of the card.
@@ -39,6 +39,9 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     std::uint32_t serial_number = 0;
     // How many bytes of memory the card has.
     std::uint32_t memory_size = 0;
+    // Where the host finds the registers of the card's scale-up forwarder,
+    // from the start of its first BAR: 0 for a card with none.
+    std::uint32_t forwarder_offset = 0;
   };
 
   AcceleratorFrontendLogic() = default;

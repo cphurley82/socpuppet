@@ -27,13 +27,14 @@ from socpuppet.components import (
     Memory,
     PcieEndpoint,
     Router,
+    ScaleUpForwarder,
     ScaleUpPort,
     Script,
     ScriptedBusMaster,
     TensorEngine,
     TensorOperation,
 )
-from socpuppet.placed import Placed, PlacedRouter
+from socpuppet.placed import Placed, PlacedRouter, Port
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
 
@@ -46,6 +47,10 @@ DEVICE_ID = 0xACC0
 #: interface. It is the class Qualcomm's Cloud AI 100 says it is.
 ACCELERATOR_CLASS = 0x12_00_00
 VECTORS = 1
+
+#: Where the host finds a forwarder's registers in the card's BAR0, on a
+#: card that has one: after the frontend's.
+FORWARDER_OFFSET = AcceleratorFrontend.BAR0_SIZE
 
 # ---- The card's own address map: what its CPU sees.
 #: Which of the interrupt controller's sources each device's line goes to.
@@ -80,8 +85,13 @@ class AcceleratorCard(NamedTuple):
     engine: Placed
     memory: Placed
     #: Its end of the scale-up link to other cards, which a board joins to
-    #: a switch (`socpuppet.boards.scale_up`), or leaves alone.
+    #: a switch (`socpuppet.boards.scale_up`), or leaves alone. On a card
+    #: with a forwarder it is joined to that.
     port: Placed
+    #: Where the host's accesses to its BAR0 go in, and how many bytes of
+    #: registers are there: the frontend's, and then its forwarder's.
+    bar0: Port
+    bar0_size: int
     #: What a real CPU has around it. None when a script is in its place.
     cpu_kit: CpuKit | None = None
     #: The flash the card's CPU boots from, which is its own. None when a
@@ -90,6 +100,9 @@ class AcceleratorCard(NamedTuple):
     #: Its PCIe endpoint, if it has one (see
     #: `add_accelerator_behind_an_endpoint`).
     endpoint: Placed | None = None
+    #: Its forwarder, whose ports 1 and up a board joins to its neighbours'
+    #: (`socpuppet.boards.scale_up`). None for a card with no neighbours.
+    forwarder: Placed | None = None
 
 
 def scripted_firmware() -> AcceleratorFirmware:
@@ -117,12 +130,13 @@ def add_accelerator_function(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     serial_number: int = 0,
+    neighbours: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
     What is left to connect is what an endpoint would be connected to:
-    `frontend.bar0` (the card's registers), `dma.host` (its way to the
-    host's memory), and `frontend.irq0`.
+    `bar0` (the card's registers, which take `bar0_size`), `dma.host` (its
+    way to the host's memory), and `frontend.irq0`.
 
     The card's parts go in `group`, or at the top of the platform if there
     is none. `operations` is its tensor engine's table: numpy's standard
@@ -141,6 +155,10 @@ def add_accelerator_function(
     `memory_size` is how many bytes of memory the card has, up to
     `MOST_MEMORY`, and `serial_number` what it says its serial number is.
     Its firmware reads both from the frontend's straps.
+
+    With `neighbours`, the card has a `ScaleUpForwarder` with a link to
+    each of so many neighbours, between its scale-up port and them. Its
+    registers are at `FORWARDER_OFFSET` of BAR0, and the frontend's say so.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(
@@ -167,7 +185,9 @@ def add_accelerator_function(
     frontend = place.add(
         "frontend",
         AcceleratorFrontend(
-            serial_number=serial_number, memory_size=memory_size
+            serial_number=serial_number,
+            memory_size=memory_size,
+            forwarder_offset=FORWARDER_OFFSET if neighbours else 0,
         ),
     )
     dma = place.add("dma", DmaEngine())
@@ -222,6 +242,21 @@ def add_accelerator_function(
     platform.connect(port.local, bus.add_input())
     # The engine reaches other cards through the port.
     platform.connect(engine.remote, port.engine)
+    forwarder = None
+    bar0, bar0_size = frontend.bar0, AcceleratorFrontend.BAR0_SIZE
+    if neighbours:
+        # The port meets the forwarder's port 0 as it would a switch's.
+        forwarder = place.add(
+            "forwarder", ScaleUpForwarder(neighbours=neighbours)
+        )
+        platform.connect(port.link, forwarder.from_port0)
+        platform.connect(forwarder.to_port0, port.from_link)
+        platform.connect(frontend.card_reset, forwarder.reset)
+        registers = place.add("bar0", Router())
+        registers.map(frontend.bar0, base=0)
+        registers.map(forwarder.host, base=FORWARDER_OFFSET)
+        bar0 = registers.target
+        bar0_size = FORWARDER_OFFSET + ScaleUpForwarder.mapped_size
     return AcceleratorCard(
         cpu=cpu,
         bus=bus,
@@ -230,8 +265,11 @@ def add_accelerator_function(
         engine=engine,
         memory=memory,
         port=port,
+        bar0=bar0,
+        bar0_size=bar0_size,
         cpu_kit=cpu_kit,
         boot_flash=boot_flash,
+        forwarder=forwarder,
     )
 
 
@@ -245,6 +283,7 @@ def add_accelerator_behind_an_endpoint(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     serial_number: int = 0,
+    neighbours: int = 0,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
 
@@ -262,6 +301,7 @@ def add_accelerator_behind_an_endpoint(
         boot=boot,
         memory_size=memory_size,
         serial_number=serial_number,
+        neighbours=neighbours,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -270,11 +310,11 @@ def add_accelerator_behind_an_endpoint(
             vendor_id=VENDOR_ID,
             device_id=DEVICE_ID,
             class_code=ACCELERATOR_CLASS,
-            function_size=AcceleratorFrontend.BAR0_SIZE,
+            function_size=card.bar0_size,
             vectors=VECTORS,
         ),
     )
-    platform.connect(endpoint.bar0, card.frontend.bar0)
+    platform.connect(endpoint.bar0, card.bar0)
     platform.connect(card.dma.host, endpoint.dma)
     platform.connect(card.frontend.irq0, endpoint.irq0)
     return card._replace(endpoint=endpoint)
@@ -291,6 +331,7 @@ def add_accelerator(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     device: int = 0,
+    neighbours: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
@@ -309,6 +350,7 @@ def add_accelerator(
         boot=boot,
         memory_size=memory_size,
         serial_number=device,
+        neighbours=neighbours,
     )
     assert card.endpoint is not None
     connect_the_link(platform, root_complex, card.endpoint, device=device)

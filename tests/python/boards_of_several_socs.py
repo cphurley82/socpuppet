@@ -13,12 +13,14 @@ import threading
 
 import numpy as np
 
+import forwarding
 import socpuppet as sp
 from socpuppet import tensor_operations
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import (
     add_accelerator_behind_an_endpoint,
     bring_up_the_card,
+    bring_up_the_cards,
     scripted_firmware,
 )
 from socpuppet.boards.drive import (
@@ -343,3 +345,85 @@ def _the_card(platform, *, processes_to):
         firmware=scripted_firmware().script,
     )
     return sp.Soc(ports=endpoint_ports(card.endpoint))
+
+
+def three_cards_in_an_l(board):
+    """A scripted host and three cards in an L, with no switch between them.
+
+        host ══ pcie  ══ a ─ port 1 ══ row ══ port 1 ─ b
+             ══ pcie1 ══ b ─ port 2 ══ column ══ port 1 ─ c
+             ══ pcie2 ══ c
+
+    Each card has 🎭 the Python stand-in for its firmware. The host's
+    script has a's program read, write and add to c's memory, forwarded by
+    b (`forwarding.py`), and says on its console, "host", what came of it:
+    "sum" and a's output, "landed" and the floats a wrote, "counter" and
+    the word a added to, a line each, and then "done".
+    """
+    board.soc("host", _the_l_s_host)
+    for number, name in enumerate(forwarding.CARDS):
+        board.soc(name, functools.partial(_a_card_in_the_l, number=number))
+        pcie_link(board, f"pcie{number or ''}", "host", name, device=number)
+    for name, (one, port), (other, far_port) in (
+        ("row", *forwarding.ROW),
+        ("column", *forwarding.COLUMN),
+    ):
+        out, into = sp.ScaleUpForwarder.link_ports(port)
+        far_out, far_into = sp.ScaleUpForwarder.link_ports(far_port)
+        board.link(
+            name,
+            one,
+            other,
+            to_b=(out, far_into),
+            to_a=(far_out, into),
+            extensions="scale_up",
+        )
+
+
+def _the_l_s_host(platform):
+    def say(line):
+        for byte in f"{line}\n".encode():
+            yield sp.write(UART_BASE, bytes([byte]))
+
+    def script():
+        cards = yield from bring_up_the_cards()
+        yield from forwarding.bring_up_the_l(cards)
+        came_of_it = yield from forwarding.a_reaches_c(cards)
+        yield from say(f"sum {came_of_it.total}")
+        yield from say(f"landed {came_of_it.landed}")
+        yield from say(f"counter {came_of_it.counter}")
+        yield from say("done")
+
+    group = platform.group("host")
+    scripted = add_scripted_host(
+        platform,
+        script,
+        group=group,
+        root_ports=True,
+        devices=len(forwarding.CARDS),
+    )
+    uart = group.add("uart", sp.Ns16550())
+    scripted.bus.map(uart.socket, base=UART_BASE)
+    return sp.Soc(
+        consoles={"host": uart}, ports=root_complex_ports(scripted.root_complex)
+    )
+
+
+def _a_card_in_the_l(platform, *, number):
+    card = add_accelerator_behind_an_endpoint(
+        platform,
+        group=platform.group(forwarding.CARDS[number]),
+        firmware=scripted_firmware().script,
+        serial_number=number,
+        neighbours=forwarding.NEIGHBOURS,
+    )
+    return sp.Soc(
+        ports={
+            **endpoint_ports(card.endpoint),
+            **{
+                name: getattr(card.forwarder, name)
+                for port in range(1, forwarding.NEIGHBOURS + 1)
+                for name in sp.ScaleUpForwarder.link_ports(port)
+            },
+        }
+    )

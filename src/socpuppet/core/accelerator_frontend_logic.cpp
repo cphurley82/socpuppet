@@ -80,6 +80,9 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
     case ACCELERATOR_RINGS_ABORT:
       value = abort_;
       break;
+    case ACCELERATOR_RINGS_FORWARDER:
+      value = straps_.forwarder_offset;
+      break;
     default:
       return false;
   }

@@ -77,6 +77,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x02C` | `RESPONSE_TAIL` | read | The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on its vector 0. |
 | `0x030` | `RESET` | write | Resets the whole card. Each bit is an action. Bit 0 `CARD`: Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first. |
 | `0x034` | `ABORT` | read, write | Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it, and that the card has not yet answered, ends with the status `ABORTED`, whether it has started or not. The firmware reads it as the card's CPU's `ABORT`. Enabling the card sets it to zero, which stops nothing. |
+| `0x038` | `FORWARDER` | read | Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link. |
 
 <!-- regs:accelerator_rings end -->
 

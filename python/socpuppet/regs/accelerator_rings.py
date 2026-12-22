@@ -78,3 +78,8 @@ RESET_CARD = 1 << 0
 #: whether it has started or not. The firmware reads it as the card's CPU's
 #: `ABORT`. Enabling the card sets it to zero, which stops nothing.
 ABORT = 0x034
+
+#: Where the registers of the card's scale-up forwarder are, in bytes from the
+#: start of this BAR. Zero for a card that has none: one whose scale-up port
+#: is its only link.
+FORWARDER = 0x038

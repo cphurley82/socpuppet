@@ -85,6 +85,15 @@ struct Rig {
 
 }  // namespace
 
+TEST(WhenTheCardWasMadeWithAForwarder, TheHostReadsWhereItsRegistersAre) {
+  const AcceleratorFrontendLogic frontend({.forwarder_offset = 0x1000});
+  std::array<std::uint8_t, 4> offset{};
+
+  ASSERT_TRUE(frontend.ReadHostRegister(ACCELERATOR_RINGS_FORWARDER, offset));
+
+  EXPECT_EQ(LoadLittleEndian<std::uint32_t>(offset), 0x1000U);
+}
+
 TEST(WhenTheCardWasMadeWithItsStraps, TheCpuReadsTheCardsSerialAndMemory) {
   const AcceleratorFrontendLogic frontend(
       {.serial_number = 3, .memory_size = 0x4000'0000});

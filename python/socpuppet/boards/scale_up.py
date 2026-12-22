@@ -18,8 +18,13 @@ from typing import NamedTuple
 
 from socpuppet.boards.accelerator_card import VENDOR_ID, AcceleratorCard
 from socpuppet.boards.drive import connect_the_link
-from socpuppet.components import PcieEndpoint, ScaleUpPort, ScaleUpSwitch
-from socpuppet.placed import Placed
+from socpuppet.components import (
+    PcieEndpoint,
+    ScaleUpForwarder,
+    ScaleUpPort,
+    ScaleUpSwitch,
+)
+from socpuppet.placed import Placed, Port
 from socpuppet.platform import Group, Platform
 from socpuppet.regs import scale_up_switch
 
@@ -97,3 +102,32 @@ def connect_the_ports(
         down, up = ScaleUpSwitch.link_ports(number)
         platform.connect(getattr(card.port, to_switch), getattr(switch, up))
         platform.connect(getattr(switch, down), getattr(card.port, from_switch))
+
+
+def connect_neighbours(
+    platform: Platform,
+    one: tuple[AcceleratorCard, int],
+    other: tuple[AcceleratorCard, int],
+) -> None:
+    """Join two cards' forwarders by a scale-up link, both ways.
+
+    Each end is a card with neighbours (`add_accelerator(neighbours=...)`)
+    and which of its forwarder's ports the link is on, 1 and up. No switch
+    stands between them (docs/models/scale-up-forwarder.md).
+    """
+    for near, far in ((one, other), (other, one)):
+        out, _ = _forwarders_ports(*near)
+        _, into = _forwarders_ports(*far)
+        platform.connect(out, into)
+
+
+def _forwarders_ports(card: AcceleratorCard, port: int) -> tuple[Port, Port]:
+    """Port `port`'s two sockets on `card`'s forwarder: out, then in."""
+    if card.forwarder is None:
+        raise ValueError(
+            f"{card.port.path}'s card was to be joined to a neighbour, and "
+            "has no forwarder to join by. Describe it with the number of "
+            "neighbours it is to have: add_accelerator(..., neighbours=2)."
+        )
+    out, into = ScaleUpForwarder.link_ports(port)
+    return getattr(card.forwarder, out), getattr(card.forwarder, into)

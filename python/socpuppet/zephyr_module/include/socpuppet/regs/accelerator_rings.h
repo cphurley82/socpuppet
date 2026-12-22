@@ -107,4 +107,11 @@
  */
 #define ACCELERATOR_RINGS_ABORT 0x034U
 
+/*
+ * Where the registers of the card's scale-up forwarder are, in bytes from the
+ * start of this BAR. Zero for a card that has none: one whose scale-up port
+ * is its only link.
+ */
+#define ACCELERATOR_RINGS_FORWARDER 0x038U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */
