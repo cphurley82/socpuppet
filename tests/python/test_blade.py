@@ -28,14 +28,8 @@ import pytest
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
-from socpuppet.boards.blade import (
-    CARDS,
-    IDS,
-    LATE,
-    NOBODY,
-    UNLUCKY,
-    blade,
-)
+from socpuppet.blade_scenarios import LATE, NOBODY, UNLUCKY
+from socpuppet.boards.blade import CARDS, IDS, blade
 from socpuppet.regs import accelerator_program, tensor_descriptor
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
 

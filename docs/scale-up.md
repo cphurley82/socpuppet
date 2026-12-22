@@ -277,7 +277,7 @@ assert found["ready"]
 
 ⚠️ One simulation to a process: SystemC's kernel cannot be started twice, so each test that builds a board runs in a process of its own. Mark such a test `@pytest.mark.platform`, and socpuppet's pytest plugin, which comes with the package, runs it in one: that is how `tests/python/test_scale_up_link.py` runs many.
 
-**A fault.** Something goes wrong when the script makes it: the manager's own `fabric.hold_down(port)` and `fabric.let_up(port)`, or, behind the manager's back, the helpers in `socpuppet.boards.blade`:
+**A fault.** Something goes wrong when the script makes it: the manager's own `fabric.hold_down(port)` and `fabric.let_up(port)`, or, behind the manager's back, the helpers in `socpuppet.blade_scenarios`:
 
 | Fault | Does | Stands for |
 |---|---|---|
@@ -287,7 +287,7 @@ assert found["ready"]
 
 In a host script they are made with `faults = Faults([card_registers(n) for n in range(4)], switch)`, with `card_registers` from `socpuppet.boards.accelerator`: where the host placed each card's registers. Then ask the fabric manager what it makes of it: `events = yield from fabric.mend()` returns what it saw and did, an event each, and a test asserts on the events it cares about (`IdGiven(card=2, id=0x3C) in events`, with `IdGiven` from `socpuppet.fabric_manager`). `examples/blade_mend.py` does both, and [the events](models/scale-up-link.md#mending-fabricmend) are listed with `mend`.
 
-**A scenario on the whole blade.** `play(scenario, cards, switch, faults, split=..., say=...)` is the host's part of each of the five scenarios, and it runs on any host: the scripted one, a Python program outside the simulation, or Linux in a guest. `sp.run_on_cores(blade, cores=5, split="tensor parallel", scenario="card reset", until=...)` runs one placed onto cores, as `examples/blade_show.py` does.
+**A scenario on the whole blade.** `play(scenario, cards, fabric, faults, ids=..., split=..., say=...)`, from the same module, is the host's part of each of the five scenarios, and it runs on any host: the scripted one, a Python program outside the simulation, or Linux in a guest. `sp.run_on_cores(blade, cores=5, split="tensor parallel", scenario="card reset", until=...)` runs one placed onto cores, as `examples/blade_show.py` does.
 
 💡 A fault "mid-job" lands at a moment, and on more than one core the moment varies: `link down` and `card reset mid-job` are best run on one core, where it does not. Assert what is true whatever the moment (every run ended, the port was reset, the answer afterwards is right), and put the rest in the report, as the blade's own tests do.
 

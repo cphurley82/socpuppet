@@ -20,7 +20,7 @@ time and what crossed the scale-up link go into the test report; no test
 asserts on a wall time. They need a build with libvfio-user.
 
 The blade's scenarios run from here too, each with the same host's steps
-as in the simulation (`socpuppet.boards.blade.play`): the faults are
+as in the simulation (`socpuppet.blade_scenarios.play`): the faults are
 writes to the cards' and the switch's registers, and a wait for an
 interrupt is a wait for any card's. 💡 Here the cards' clocks run free of
 the host's, so where each run is when a fault comes depends on the moment
@@ -37,14 +37,8 @@ import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import _core, transformer
-from socpuppet.boards.blade import (
-    CARDS,
-    IDS,
-    LATE,
-    UNLUCKY,
-    Faults,
-    play,
-)
+from socpuppet.blade_scenarios import LATE, UNLUCKY, Faults, play
+from socpuppet.boards.blade import CARDS, IDS
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.fabric_manager import FabricManager
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
@@ -196,8 +190,9 @@ def play_from_here(firmware, record_property):
                 play(
                     scenario,
                     blade.cards,
-                    blade.switch,
+                    FabricManager(blade.switch, blade.cards),
                     Faults(blade.registers, blade.switch),
+                    ids=IDS,
                     split="tensor parallel",
                     say=say,
                 )

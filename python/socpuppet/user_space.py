@@ -200,7 +200,7 @@ class UserSpaceHost:
         """Where the host placed `function`'s registers, once it is opened.
 
         For steps that reach them behind its driver's back, as a scenario's
-        faults do (`socpuppet.boards.blade.Faults`).
+        faults do (`socpuppet.blade_scenarios.Faults`).
         """
         return _window(self._functions.index(function))
 

@@ -32,7 +32,8 @@ Run it:                    python examples/blade_show.py
 import argparse
 
 import socpuppet as sp
-from socpuppet.boards.blade import SCENARIOS, SPLITS, blade
+from socpuppet.blade_scenarios import SCENARIOS
+from socpuppet.boards.blade import SPLITS, blade
 
 
 def the_host_is_done(transcript):

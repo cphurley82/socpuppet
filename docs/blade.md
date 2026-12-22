@@ -549,7 +549,7 @@ Its report says the same tokens, and the same traffic on the link, as the blade'
    card: 192 writes, 192 atomics, 0 reads, 787200 bytes
 ```
 
-The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, switch, faults, split=..., say=...)` from `socpuppet.boards.blade`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs.
+The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, fabric, faults, ids=..., split=..., say=...)` from `socpuppet.blade_scenarios`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs.
 
 💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment: a link held down "mid-job" usually finds every run already finished, and the fabric manager mends it all the same. The tests assert only what is so whatever the moment (the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
 
