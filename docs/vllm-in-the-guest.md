@@ -115,20 +115,21 @@ What is not on it comes from the checkout at boot, on two 9p shares, so it is ne
 
 ## What it found
 
-On this machine, a 24-core x86-64, under QEMU's translation (`/dev/kvm` was not open to the test's user), with other work running, for "The puppet show begins" and eight tokens:
+On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens. The test takes KVM where `/dev/kvm` opens to its user (🎓 KVM is Linux's way of running a guest's instructions on the machine's own CPU), and QEMU's translation of every instruction where it does not:
 
-| The cards' firmware | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
-|---|---|---|---|
-| 🎭 the stand-in | 157 to 177 | 7.2 to 7.8 | 218 to 239 |
-| Zephyr | 162 to 192 | 7.1 to 34.8 | 228 to 292 |
+| The cards' firmware | How the guest runs | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
+|---|---|---|---|---|
+| 🎭 the stand-in | KVM | 12.9 | 7.3 | 29 |
+| Zephyr | KVM | 15.0 | 8.2 | 32 |
+| 🎭 the stand-in | translation | 157 to 177 | 7.2 to 7.8 | 218 to 239 |
+| Zephyr | translation | 162 to 192 | 7.1 to 34.8 | 228 to 292 |
 
-Each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
+Under KVM each is one run on a quiet machine, and the whole test, both boots, takes about a minute. Under translation each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
 
-Starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crossed it in M54: each card 432 writes, 29.8 MB, for the eight tokens. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
+Under translation, starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crossed it in M54: each card 432 writes, 29.8 MB, for the eight tokens. 💡 Answering takes the same seven seconds either way: that part is the simulation's work, the cards' firmware and engines, which KVM does not touch. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
 
 ## What it leaves out
 
-- **KVM.** The test takes KVM where `/dev/kvm` opens, and has run only under QEMU's translation so far.
 - **The image is not released.** It is built here, for x86-64 alone, as the small guest is.
 - **The simulated RISC-V host**, the roadmap's other Linux host, where the driver, the runtime and the fabric manager run in one kernel with the cards: see [the card's Linux driver](models/card-linux-driver.md#on-the-simulated-risc-v-host).
 - What [vLLM on the cards](vllm-plugin.md#what-it-leaves-out) leaves out: no KV cache, one request at a time, greedy sampling, a context of 32 tokens.
