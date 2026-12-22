@@ -663,6 +663,12 @@ class FabricManager:
         what was done.
         """
         done: list[FabricEvent] = []
+        # The link coming up is why it is brought in: from here on, a
+        # change is news.
+        yield from self._switch.write(
+            scale_up_switch.PORT_STATUS + port * WORD.size,
+            scale_up_switch.PORT_STATUS_CHANGED,
+        )
         id_ = self._ids[number]
         if not (yield from self._has_its_id(number)):
             yield from self._cards[number].assign_id(id_)

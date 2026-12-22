@@ -134,6 +134,16 @@ class TestMendingUntilTheFabricIsWhole:
             blade.play(blade.fabric.mend_until_whole(looks=3, timeout=A_LITTLE))
 
 
+class TestWhenAMendHasBroughtACardBack:
+    def test_its_link_coming_up_is_not_a_change_to_mend(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.play(hold_port_down(blade.switch, PORT))
+        blade.play(blade.fabric.mend())
+
+        assert not blade.play(blade.fabric.watch(timeout=0))
+
+
 class TestWhenTheManagerHasLetItsCardsGo:
     def test_a_link_that_went_down_is_mended_with_no_card_asked_anything(self):
         blade = Blade()
