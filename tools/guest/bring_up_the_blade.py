@@ -25,7 +25,7 @@ from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.collectives import Communicator, run_together
-from socpuppet.fabric_manager import FabricManager
+from socpuppet.fabric_manager import FabricManager, SwitchDriver
 from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 
@@ -46,14 +46,13 @@ def all_reducing(rank: int, ids: list[int]) -> Program:
 
 
 @contextmanager
-def the_blade_brought_up(
+def the_blade_opened(
     host: UserSpaceHost,
-) -> Iterator[tuple[list[Card], list[int]]]:
-    """The blade's cards, opened and in a fabric, and their IDs.
+) -> Iterator[tuple[list[Card], SwitchDriver, list[int]]]:
+    """The blade's cards and its switch, opened, and an ID for each card.
 
-    Opens each card through its driver and the switch through sysfs, has
-    the fabric manager make the fabric, says how that went, and closes
-    them all after.
+    Opens each card through its driver and the switch through sysfs, and
+    closes them all after. The fabric is not made.
     """
     with ExitStack() as opened:
         cards: list[Card] = []
@@ -64,7 +63,20 @@ def the_blade_brought_up(
         (address,) = functions(device=SWITCH_DEVICE_ID)
         switch = opened.enter_context(SysfsFunction(address))
         ids = [FIRST_ID + rank for rank in range(len(cards))]
-        manager = FabricManager(host.open_switch(switch), cards)
+        yield cards, host.open_switch(switch), ids
+
+
+@contextmanager
+def the_blade_brought_up(
+    host: UserSpaceHost,
+) -> Iterator[tuple[list[Card], list[int]]]:
+    """The blade's cards, opened and in a fabric, and their IDs.
+
+    Has the fabric manager make the fabric of the blade opened, and says
+    how that went.
+    """
+    with the_blade_opened(host) as (cards, switch, ids):
+        manager = FabricManager(switch, cards)
         left_out = host.carry_out(manager.bring_up(ids))
         ready = "ready" if host.carry_out(manager.ready()) else "not ready"
         print(

@@ -44,12 +44,17 @@ def devices() -> list[str]:
     )
 
 
+def function_of(device: str) -> str:
+    """The PCI function the card whose device is `device` is: its address."""
+    return (CLASS / device / "device").resolve().name
+
+
 def interrupts(device: str) -> int:
     """How many times the card's interrupt has come, on every CPU.
 
     The driver names it for the card's PCI function, in /proc/interrupts.
     """
-    function = (CLASS / device / "device").resolve().name
+    function = function_of(device)
     for line in Path("/proc/interrupts").read_text().splitlines():
         words = line.split()
         if words and words[-1] == function:

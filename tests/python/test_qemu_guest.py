@@ -33,14 +33,18 @@ from pathlib import Path
 
 import pytest
 
+from cast import ROM_FOR_A_32_BIT_CPU
 from initramfs import archive
 from socpuppet import _core, transformer
+from socpuppet.blade_scenarios import LATE, UNLUCKY
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
     VENDOR_ID,
     scripted_firmware,
 )
+from socpuppet.boards.boot import from_rom
+from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
@@ -84,6 +88,10 @@ LOADS_A_BIG_PROGRAM = REPO / "tools" / "guest" / "load_a_big_program.py"
 BIG_CARD_MEMORY = 64 * 1024 * 1024
 #: The program that stops and resets a card through its driver.
 STOPS_AND_RESETS = REPO / "tools" / "guest" / "stop_and_reset_a_card.py"
+#: The program that plays one of the blade's scenarios, in which something
+#: goes wrong and is mended, and what it says before each line of it.
+MENDS_THE_BLADE = REPO / "tools" / "guest" / "mend_the_blade.py"
+PLAYED = "guest: blade: "
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
@@ -287,6 +295,61 @@ def guest_of_zephyr_answering_the_prompt_said(firmware) -> list[str]:
     return booted(board, program=ANSWERS_THE_PROMPT)
 
 
+@pytest.fixture
+def played(firmware, record_property):
+    """Plays a scenario of the blade's in a guest of its own, the cards on
+    the firmware named: returns what the host said, a line each, and puts
+    it in the test's report. Fails if the scenario did not end.
+
+    ⚠️ Zephyr's cards boot from their ROMs, as a card that is reset needs.
+    """
+
+    def run(scenario: str, cards_run: str) -> list[str]:
+        zephyr = cards_run == "Zephyr"
+        board = guest_accelerator(
+            cards=CARDS,
+            firmware=None
+            if zephyr
+            else [scripted_firmware().script for _ in range(CARDS)],
+            boot=from_rom if zephyr else None,
+            scale_up=True,
+        )
+        board.platform.build()
+        if zephyr:
+            image, rom = firmware(IMAGE), firmware(ROM_FOR_A_32_BIT_CPU)
+            for card in board.cards:
+                load_firmware(
+                    board.platform, image, via=card.cpu.socket, rom=rom
+                )
+        said = booted(
+            board,
+            program=MENDS_THE_BLADE,
+            kernel_arguments=f'{KERNEL_ARGUMENTS} SCENARIO="{scenario}"',
+        )
+        lines = [
+            line.removeprefix(PLAYED)
+            for line in said
+            if line.startswith(PLAYED)
+        ]
+        record_property(
+            "report",
+            "\n".join(
+                [
+                    f"🐧 the blade from Linux in the guest, {scenario}, "
+                    f"cards on {cards_run}:",
+                    *(f"   {line}" for line in lines),
+                ]
+            ),
+        )
+        if "done" not in lines:
+            pytest.fail(
+                "The scenario did not end. The guest said:\n" + "\n".join(said)
+            )
+        return lines
+
+    return run
+
+
 @pytest.fixture(scope="class")
 def guest_loading_a_big_program_said() -> list[str]:
     """What the guest said, its program loading a big program into a card
@@ -302,12 +365,15 @@ def guest_loading_a_big_program_said() -> list[str]:
 
 
 def booted(
-    board: GuestAcceleratorBoard, *, program: Path = PROGRAM
+    board: GuestAcceleratorBoard,
+    *,
+    program: Path = PROGRAM,
+    kernel_arguments: str = KERNEL_ARGUMENTS,
 ) -> list[str]:
     """What the guest says, booted with `board`'s cards, a line each.
 
     The board is built, and its cards' firmware loaded. The guest runs
-    `program`.
+    `program`, and Linux is booted with `kernel_arguments`.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         sockets = listen(board, directory)
@@ -318,7 +384,7 @@ def booted(
         said, _ = run_the_guest(
             board,
             sockets,
-            ["-initrd", str(initramfs), "-append", KERNEL_ARGUMENTS],
+            ["-initrd", str(initramfs), "-append", kernel_arguments],
             memory_mib=512,
             patience=PATIENCE,
         )
@@ -616,6 +682,87 @@ class TestWhenAProgramInTheGuestHasCardsRunningZephyrAnswerThePrompt:
 
 
 @pytest.mark.long
+@pytest.mark.platform
+@pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenTheBladeGoesWrongUnderAProgramInTheGuest:
+    """Each of the blade's scenarios, Linux the host: what the host's
+    software saw and did about it, and the cards' answer after. 💡 The
+    cards' clocks run free of the guest's, so where each run is when a
+    fault comes depends on the moment, and these hold whatever it is."""
+
+    def test_a_link_down_mid_job_ends_every_cards_run_and_they_answer_after(
+        self, played, cards_run
+    ):
+        lines = played("link down", cards_run)
+
+        ended = [line for line in lines if "'s run ended" in line]
+        assert len(ended) == CARDS
+        assert any("LINK_DOWN" in line for line in ended)
+        assert any(
+            line.startswith(f"did reset port {UNLUCKY}") for line in lines
+        )
+        assert tokens_in(lines) == [python_host_s_answer()]
+
+    def test_a_card_reset_between_jobs_is_given_its_id_and_its_program_again(
+        self, played, cards_run
+    ):
+        lines = played("card reset", cards_run)
+
+        assert given_its_id(UNLUCKY, lines)
+        assert [line for line in lines if line.startswith("did load")] == [
+            f"did load card {UNLUCKY}'s program again"
+        ]
+        # They answer once before the reset, and once after.
+        assert tokens_in(lines) == [python_host_s_answer()] * 2
+
+    def test_a_card_reset_mid_job_ends_every_cards_run_and_they_answer_after(
+        self, played, cards_run
+    ):
+        lines = played("card reset mid-job", cards_run)
+
+        assert (
+            f"saw card {UNLUCKY}'s run was lost to a reset of its card" in lines
+        )
+        assert sum("'s run ended" in line for line in lines) == CARDS - 1
+        assert tokens_in(lines) == [python_host_s_answer()]
+
+    def test_a_route_to_nobody_ends_the_job_and_the_cards_answer_after(
+        self, played, cards_run
+    ):
+        lines = played("route to nobody", cards_run)
+
+        assert [
+            line.split(" at step ")[0]
+            for line in lines
+            if "'s run ended" in line
+        ] == [
+            f"saw card {number}'s run ended "
+            f"{'NO_ROUTE' if number == UNLUCKY else 'ABORTED'}"
+            for number in range(CARDS)
+        ]
+        assert tokens_in(lines) == [python_host_s_answer()]
+
+    def test_a_late_card_is_brought_in_without_disturbing_the_others(
+        self, played, cards_run
+    ):
+        lines = played("late card", cards_run)
+
+        assert f"saw card {LATE} left out of the fabric" in lines
+        assert given_its_id(LATE, lines)
+        # The three all-reduce before it comes and after, with the
+        # programs they kept.
+        assert (
+            lines.count("did all-reduce on cards 0, 1 and 2, as numpy adds")
+            == 2
+        )
+        assert tokens_in(lines) == [python_host_s_answer()]
+
+
+@pytest.mark.long
 @pytest.mark.platform(scope="class")
 class TestWhenAProgramInTheGuestLoadsABigProgramByItsDriver:
     def test_a_program_bigger_than_the_kernels_largest_page_runs(
@@ -632,6 +779,22 @@ def python_host_s_answer() -> str:
     """The tokens M45's Python host answers the prompt with, as letters."""
     return transformer.decode(
         transformer.Transformer().generate(transformer.encode(PROMPT), TOKENS)
+    )
+
+
+def tokens_in(lines: list[str]) -> list[str]:
+    """The tokens the cards answered with in a scenario, each time."""
+    return [
+        line.removeprefix("tokens ")
+        for line in lines
+        if line.startswith("tokens ")
+    ]
+
+
+def given_its_id(card: int, lines: list[str]) -> bool:
+    """Whether the fabric manager gave `card` its ID as it mended."""
+    return any(
+        line.startswith(f"did give card {card} its ID") for line in lines
     )
 
 

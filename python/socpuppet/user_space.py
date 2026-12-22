@@ -173,7 +173,7 @@ class UserSpaceHost:
 
         self._cards.append(function)
         driver = PcieCardDriver(
-            registers=self._place(function),
+            registers=self.place(function),
             memory=share,
             memory_size=memory_size,
             interrupt=interrupt,
@@ -183,7 +183,7 @@ class UserSpaceHost:
 
     def open_switch(self, function: PciFunction) -> PcieSwitchDriver:
         """The driver the fabric manager reaches the switch at `function` by."""
-        return PcieSwitchDriver(registers=self._place(function))
+        return PcieSwitchDriver(registers=self.place(function))
 
     def carry_out[Result](self, steps: Steps[Result]) -> Result:
         """Carry out `steps`, each operation in turn: what they return."""
@@ -204,8 +204,13 @@ class UserSpaceHost:
         """
         return _window(self._functions.index(function))
 
-    def _place(self, function: PciFunction) -> int:
-        """Give `function`'s registers a window: where it starts."""
+    def place(self, function: PciFunction) -> int:
+        """Give `function`'s registers a window: where it starts.
+
+        For a function not opened here, such as a card that the kernel's
+        driver has: a scenario's faults write its registers all the same.
+        One opened here has its place already (`registers_of`).
+        """
         self._functions.append(function)
         return _window(len(self._functions) - 1)
 

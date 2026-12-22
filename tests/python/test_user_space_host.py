@@ -225,6 +225,17 @@ class TestWhenTheHostOpensTheSwitch:
         assert function.registers[scale_up_switch.ROUTE_ID] == 0x2B
 
 
+class TestWhenTheHostPlacesAFunctionItHasNoDriverFor:
+    def test_a_write_where_it_was_placed_reaches_its_registers(
+        self, host, function
+    ):
+        registers = host.place(function)
+
+        host.carry_out(steps_of(sp.write32(registers + 0x10, 0x5EA)))
+
+        assert function.registers == {0x10: 0x5EA}
+
+
 class TestWhenTheBladesFunctionsAreOpened:
     def test_each_card_is_enabled_and_the_switch_is_the_fabric_managers(
         self, host
