@@ -177,17 +177,19 @@ target_link_libraries(socpuppet_ucie_link PRIVATE socpuppet_regs)
 socpuppet_dev_checks(socpuppet_ucie_link)
 target_link_libraries(socpuppet_core INTERFACE socpuppet_ucie_link)
 
-# What a PCIe endpoint's and a root port's registers do. Ours, and long enough to be worth
-# compiling once.
+# What a PCIe endpoint's and a bridge's registers do. Ours, and long enough
+# to be worth compiling once.
 add_library(socpuppet_pcie_registers STATIC
   core/msix_table.cpp
+  core/pcie_bridge_registers.cpp
   core/pcie_configuration_space.cpp
-  core/pcie_endpoint_registers.cpp
-  core/pcie_root_port_registers.cpp)
+  core/pcie_endpoint_registers.cpp)
 target_sources(socpuppet_pcie_registers PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
     core/little_endian.h
     core/msix_table.h
+    core/pcie_bridge_registers.h
+    core/pcie_bus_of_bridges.h
     core/pcie_configuration_space.h
     core/pcie_endpoint_registers.h
     core/pcie_root_port_registers.h)

@@ -65,6 +65,6 @@ bus-range = <0 7>;
 
 ## Under the hood
 
-`src/socpuppet/core/pcie_root_port_registers.h` has the port's registers, with no simulator, sharing `PcieConfigurationSpace` (`src/socpuppet/core/pcie_configuration_space.h`) with the endpoint's. `src/socpuppet/models/pcie_root_complex.h` routes by them. `tests/cpp/contracts/pcie_root_complex_contract.h` is what a host and a device rely on, held by the flat bus and by root ports alike.
+`src/socpuppet/core/pcie_root_port_registers.h` is the port: a bridge (`PcieBridgeRegisters`, in `pcie_bridge_registers.h` beside it) that says it is a root port, with no simulator, sharing `PcieConfigurationSpace` (`pcie_configuration_space.h`) with the endpoint's. `PcieBusOfBridges` (`pcie_bus_of_bridges.h`) is a bus of them, and decides which link an access goes down. `src/socpuppet/models/pcie_root_complex.h` sends it there. `tests/cpp/contracts/pcie_root_complex_contract.h` is what a host and a device rely on, held by the flat bus and by root ports alike.
 
 ⚠️ This is modelled from public sources, Linux's `include/uapi/linux/pci_regs.h` and Zephyr's `include/zephyr/drivers/pcie/pcie.h` for the type 1 header, and makes no claim to conform to the PCI specifications. socpuppet looked for an open bridge model to borrow first: VCML has a PCI host and endpoint but no bridge, and QEMU's `pcie-root-port`, which QBox wraps, is GPL and needs QEMU's object model, so it cannot be in the wheel.

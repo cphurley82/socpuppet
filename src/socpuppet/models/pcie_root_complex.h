@@ -7,13 +7,13 @@
 #include <optional>
 #include <span>
 #include <variant>
-#include <vector>
 
 #include <systemc>
 #include <tlm>
 #include <tlm_utils/simple_initiator_socket.h>
 #include <tlm_utils/simple_target_socket.h>
 
+#include "socpuppet/core/pcie_bus_of_bridges.h"
 #include "socpuppet/core/pcie_root_port_registers.h"
 #include "socpuppet/models/pcie_link.h"
 
@@ -44,7 +44,7 @@ namespace socpuppet {
 class PcieRootComplex : public sc_core::sc_module {
  public:
   // How many devices a bus has room for.
-  static constexpr std::size_t kMostDevices = 32;
+  static constexpr std::size_t kMostDevices = PcieBusOfBridges::kMostDevices;
   // How the devices are arranged: all on the root complex's own bus, or
   // each beneath a root port of its own.
   enum class Topology { kFlat, kRootPorts };
@@ -94,72 +94,31 @@ class PcieRootComplex : public sc_core::sc_module {
   }
 
  private:
-  // The configuration window gives each function 4 KiB, and each device
-  // room for eight functions.
+  // The configuration window gives each function 4 KiB. It is laid out by
+  // bus, device and function number in the order a requester ID packs them,
+  // so a function's place in it, counted in 4 KiB, is its requester ID.
   static constexpr std::uint64_t kFunctionConfigurationSize = 0x1000;
-  static constexpr std::uint64_t kFunctionsPerDevice = 8;
-
-  // Who a configuration access is for: a function's bus, device and
-  // function numbers. The window is laid out by them in the order a
-  // requester ID packs them (bus << 8 | device << 3 | function), so a
-  // function's place in it, counted in 4 KiB, is who it is: its requester
-  // ID.
-  struct Function {
-    std::uint16_t requester_id = 0;
-    std::uint64_t bus = 0;
-    std::uint64_t device = 0;
-    std::uint64_t function = 0;
-  };
-  static Function FunctionAt(const tlm::tlm_generic_payload& transaction) {
-    const std::uint64_t place =
-        transaction.get_address() / kFunctionConfigurationSize;
-    return {
-        .requester_id = static_cast<std::uint16_t>(place),
-        .bus = place >> 8U,
-        .device = (place / kFunctionsPerDevice) % kMostDevices,
-        .function = place % kFunctionsPerDevice,
-    };
+  static std::uint16_t RequesterIdAt(
+      const tlm::tlm_generic_payload& transaction) {
+    return static_cast<std::uint16_t>(transaction.get_address() /
+                                      kFunctionConfigurationSize);
   }
 
-  // Where a configuration access goes: nowhere, to a root port's own
-  // registers, or down a link to the function with that requester ID.
-  struct Nobody {};
-  struct ToARootPort {
-    std::size_t port = 0;
-  };
-  struct DownALink {
-    std::size_t link = 0;
-    std::uint16_t requester_id = 0;
-  };
-  using ConfigurationDestination = std::variant<Nobody, ToARootPort, DownALink>;
-
-  // Only function 0 of a device is ever there, since each device is one
-  // function. On the flat bus, the devices are on bus 0, a link each. With
-  // root ports, the ports are on bus 0, and the one device on a port's link
-  // is device 0 of the bus beneath it, which the host numbered.
-  ConfigurationDestination RouteConfiguration(
+  // Where a configuration access goes. With root ports, the ports are on
+  // bus 0 and say. On the flat bus, the devices are on bus 0, a link each,
+  // and only function 0 of a device is ever there.
+  PcieConfigurationDestination RouteConfiguration(
       const tlm::tlm_generic_payload& transaction) const {
-    const Function to = FunctionAt(transaction);
-    if (to.function != 0) return Nobody{};
-    if (IsFlat()) {
-      if (to.bus != 0 || to.device >= to_device.size()) return Nobody{};
-      return DownALink{.link = to.device, .requester_id = to.requester_id};
+    const PcieFunctionNumbers to{RequesterIdAt(transaction)};
+    if (!IsFlat()) return root_ports_.RouteConfiguration(0, to);
+    if (to.bus != 0 || to.function != 0 || to.device >= to_device.size()) {
+      return PcieNobody{};
     }
-    if (to.bus == 0) {
-      if (to.device >= root_ports_.size()) return Nobody{};
-      return ToARootPort{.port = to.device};
-    }
-    if (to.device != 0) return Nobody{};
-    for (std::size_t port = 0; port < root_ports_.size(); ++port) {
-      if (root_ports_[port].SecondaryBus() == to.bus) {
-        return DownALink{.link = port, .requester_id = to.requester_id};
-      }
-    }
-    return Nobody{};
+    return PcieDownALink{.link = to.device};
   }
 
   // Whether the devices are all on bus 0, with no root ports.
-  bool IsFlat() const { return root_ports_.empty(); }
+  bool IsFlat() const { return root_ports_.IsEmpty(); }
 
   // 🎓 A root complex ends the host's access and makes a transaction of its
   // own on the link, as a real one makes a TLP: the access's command,
@@ -189,15 +148,17 @@ class PcieRootComplex : public sc_core::sc_module {
   // real bus answers a read of an empty slot with all ones and lets a
   // write fall on the floor, and that is how a host finds out which slots
   // are taken.
-  void AnswerHere(const ConfigurationDestination& destination,
+  void AnswerHere(const PcieConfigurationDestination& destination,
                   tlm::tlm_generic_payload& transaction) {
     const std::span data{transaction.get_data_ptr(),
                          transaction.get_data_length()};
-    if (const auto* port = std::get_if<ToARootPort>(&destination)) {
+    if (const auto* port = std::get_if<PcieToABridge>(&destination)) {
       if (transaction.is_read()) {
-        root_ports_[port->port].ReadConfiguration(OffsetOf(transaction), data);
+        root_ports_[port->bridge].ReadConfiguration(OffsetOf(transaction),
+                                                    data);
       } else {
-        root_ports_[port->port].WriteConfiguration(OffsetOf(transaction), data);
+        root_ports_[port->bridge].WriteConfiguration(OffsetOf(transaction),
+                                                     data);
       }
     } else if (transaction.is_read()) {
       std::ranges::fill(data, std::uint8_t{0xFF});
@@ -207,14 +168,14 @@ class PcieRootComplex : public sc_core::sc_module {
 
   void Configure(tlm::tlm_generic_payload& transaction,
                  sc_core::sc_time& delay) {
-    const ConfigurationDestination destination =
+    const PcieConfigurationDestination destination =
         RouteConfiguration(transaction);
-    if (const auto* down = std::get_if<DownALink>(&destination)) {
+    if (const auto* down = std::get_if<PcieDownALink>(&destination)) {
       tlm::tlm_generic_payload on_the_link;
       MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
                                   on_the_link);
       AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
-                                   down->requester_id};
+                                   RequesterIdAt(transaction)};
       to_device[down->link]->b_transport(on_the_link, delay);
       transaction.set_response_status(on_the_link.get_response_status());
       return;
@@ -225,31 +186,25 @@ class PcieRootComplex : public sc_core::sc_module {
   // Debug transport: the same, in no simulated time and with no side
   // effects, the way a debugger looks. Returns the bytes transferred.
   unsigned ConfigureDebug(tlm::tlm_generic_payload& transaction) {
-    const ConfigurationDestination destination =
+    const PcieConfigurationDestination destination =
         RouteConfiguration(transaction);
-    if (const auto* down = std::get_if<DownALink>(&destination)) {
+    if (const auto* down = std::get_if<PcieDownALink>(&destination)) {
       tlm::tlm_generic_payload on_the_link;
       MakeTheTransactionOnTheLink(transaction, transaction.get_address(),
                                   on_the_link);
       AsConfigurationAccess access{on_the_link, OffsetOf(transaction),
-                                   down->requester_id};
+                                   RequesterIdAt(transaction)};
       return to_device[down->link]->transport_dbg(on_the_link);
     }
     AnswerHere(destination, transaction);
     return transaction.get_data_length();
   }
 
-  // Which link a memory access goes down, with root ports: the one whose
-  // port's window holds the whole of it, if any does.
+  // Which link a memory access goes down, with root ports.
   std::optional<std::size_t> LinkWhoseWindowHolds(
       const tlm::tlm_generic_payload& transaction) const {
-    for (std::size_t port = 0; port < root_ports_.size(); ++port) {
-      if (root_ports_[port].ForwardsMemory(transaction.get_address(),
-                                           transaction.get_data_length())) {
-        return port;
-      }
-    }
-    return std::nullopt;
+    return root_ports_.LinkWhoseWindowHolds(transaction.get_address(),
+                                            transaction.get_data_length());
   }
 
   // A memory access from the host, which goes down a link as the root
@@ -347,7 +302,7 @@ class PcieRootComplex : public sc_core::sc_module {
 
   // The root ports, one for each link, by their device number on bus 0;
   // none on the flat bus.
-  std::vector<PcieRootPortRegisters> root_ports_;
+  PcieBusOfBridges root_ports_;
   std::uint64_t mmio_base_;
 };
 

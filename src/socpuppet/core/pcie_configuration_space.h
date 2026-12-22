@@ -16,7 +16,7 @@ namespace socpuppet {
 //
 // 🎓 Two kinds of function share it. An endpoint, such as a drive, has a
 // type 0 header (PcieEndpointRegisters); a bridge, such as a root port,
-// has a type 1 header (PcieRootPortRegisters). The two headers lay out
+// has a type 1 header (PcieBridgeRegisters). The two headers lay out
 // the first 64 bytes differently, and agree on the rest: who made the
 // function and what it is at the start, the command and status registers,
 // and where the list of capabilities begins.

@@ -1,4 +1,4 @@
-#include "socpuppet/core/pcie_root_port_registers.h"
+#include "socpuppet/core/pcie_bridge_registers.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +8,7 @@ namespace socpuppet {
 
 namespace {
 
-// What a root port says it is: a bridge from one PCI bus to another
+// What a bridge says it is: a bridge from one PCI bus to another
 // (class 06, subclass 04, and no programming interface), whose first 64
 // bytes are laid out as a bridge's are (type 1).
 constexpr std::uint32_t kPciToPciBridge = 0x06'04'00;
@@ -16,12 +16,12 @@ constexpr std::uint8_t kType1 = 0x01;
 
 // Offsets in a bridge's configuration space, and what is there.
 //
-// The command register, and its bits that have the port decode memory
-// accesses and pass them down, and pass up what its device sends.
+// The command register, and its bits that have the bridge decode memory
+// accesses and pass them down, and pass up what comes from beneath.
 constexpr std::size_t kCommand = 0x04;
 constexpr std::uint16_t kMemoryDecoding = 1U << 1U;
 constexpr std::uint16_t kBusMastering = 1U << 2U;
-// The three bus numbers, a byte each: the bus the port is on (primary),
+// The three bus numbers, a byte each: the bus the bridge is on (primary),
 // the one beneath it (secondary), and the last one anywhere beneath it
 // (subordinate).
 constexpr std::size_t kBusNumbers = 0x18;
@@ -30,7 +30,7 @@ constexpr std::uint32_t kEveryBusNumber = 0xFF'FF'FF;
 // The memory window: the first and the last MiB of it, as bits 31 to 20 of
 // an address in the top twelve bits of each register. The other kinds of
 // window, for I/O and for prefetchable memory, read as zeros whatever the
-// host writes, which tells the host this port has neither.
+// host writes, which tells the host this bridge has neither.
 constexpr std::size_t kMemoryBase = 0x20;
 constexpr std::size_t kMemoryLimit = 0x22;
 constexpr std::uint16_t kWholeMiBs = 0xFFF0;
@@ -39,7 +39,8 @@ constexpr std::uint64_t kRestOfTheMiB = 0xF'FFFF;
 
 }  // namespace
 
-PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity)
+PcieBridgeRegisters::PcieBridgeRegisters(
+    const Identity& identity, PcieConfigurationSpace::PciExpressType type)
     : configuration_({
           .vendor_id = identity.vendor_id,
           .device_id = identity.device_id,
@@ -51,26 +52,25 @@ PcieRootPortRegisters::PcieRootPortRegisters(const Identity& identity)
   configuration_.LetTheHostWrite(kBusNumbers, kEveryBusNumber);
   configuration_.LetTheHostWrite(kMemoryBase, kWholeMiBs);
   configuration_.LetTheHostWrite(kMemoryLimit, kWholeMiBs);
-  configuration_.AddPciExpressCapability(
-      PcieConfigurationSpace::PciExpressType::kRootPort);
+  configuration_.AddPciExpressCapability(type);
 }
 
-void PcieRootPortRegisters::ReadConfiguration(
-    std::uint64_t offset, std::span<std::uint8_t> out) const {
+void PcieBridgeRegisters::ReadConfiguration(std::uint64_t offset,
+                                            std::span<std::uint8_t> out) const {
   configuration_.Read(offset, out);
 }
 
-void PcieRootPortRegisters::WriteConfiguration(
-    std::uint64_t offset, std::span<const std::uint8_t> in) {
+void PcieBridgeRegisters::WriteConfiguration(std::uint64_t offset,
+                                             std::span<const std::uint8_t> in) {
   configuration_.Write(offset, in);
 }
 
-std::uint8_t PcieRootPortRegisters::SecondaryBus() const {
+std::uint8_t PcieBridgeRegisters::SecondaryBus() const {
   return configuration_.Load<std::uint8_t>(kSecondaryBus);
 }
 
-bool PcieRootPortRegisters::ForwardsMemory(std::uint64_t address,
-                                           std::size_t length) const {
+bool PcieBridgeRegisters::ForwardsMemory(std::uint64_t address,
+                                         std::size_t length) const {
   if ((configuration_.Load<std::uint16_t>(kCommand) & kMemoryDecoding) == 0) {
     return false;
   }
@@ -82,7 +82,7 @@ bool PcieRootPortRegisters::ForwardsMemory(std::uint64_t address,
   return address >= base && address <= limit && length <= limit - address + 1;
 }
 
-bool PcieRootPortRegisters::IsBusMaster() const {
+bool PcieBridgeRegisters::IsBusMaster() const {
   return (configuration_.Load<std::uint16_t>(kCommand) & kBusMastering) != 0;
 }
 
