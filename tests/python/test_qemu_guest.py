@@ -315,49 +315,72 @@ def booted(
         initramfs.write_bytes(
             (GUEST / "initramfs.cpio").read_bytes() + the_program(program)
         )
-        qemu = subprocess.Popen(
-            [
-                QEMU,
-                *("-machine", "q35"),
-                *accelerator(),
-                *qemu_arguments(sockets, memory_mib=512),
-                *("-nodefaults", "-display", "none", "-no-reboot"),
-                *("-serial", "stdio", "-monitor", "none"),
-                *("-kernel", str(GUEST / "bzImage")),
-                *("-initrd", str(initramfs)),
-                *("-append", KERNEL_ARGUMENTS),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        said: list[str] = []
-        reader = threading.Thread(
-            target=lambda: said.extend(line.rstrip() for line in qemu.stdout),
-            daemon=True,
-        )
-        reader.start()
-        started = time.monotonic()
-        try:
-            pump(
-                board.platform,
-                far_ends=board.far_ends,
-                until=lambda: (
-                    qemu.poll() is not None
-                    or time.monotonic() - started > PATIENCE
-                ),
-            )
-        finally:
-            if qemu.poll() is None:
-                qemu.kill()
-            qemu.wait()
-            reader.join()  # QEMU has gone, so its output has ended
-    if "guest: done" not in said:
-        pytest.fail(
-            f"The guest did not finish in {PATIENCE} s. It said:\n"
-            + "\n".join(said)
+        said, _ = run_the_guest(
+            board,
+            sockets,
+            ["-initrd", str(initramfs), "-append", KERNEL_ARGUMENTS],
+            memory_mib=512,
+            patience=PATIENCE,
         )
     return said
+
+
+def run_the_guest(
+    board: GuestAcceleratorBoard,
+    sockets: list[Path],
+    arguments: list[str],
+    *,
+    memory_mib: int,
+    patience: float,
+) -> tuple[list[str], float]:
+    """What the guest says, a line each, and how long it took on the wall.
+
+    QEMU boots the guest's kernel with `memory_mib` MiB, the cards
+    `board` serves at `sockets`, and `arguments` besides, and the board is
+    pumped until QEMU ends, or for `patience` seconds at most. Fails
+    unless the guest said it was done.
+    """
+    qemu = subprocess.Popen(
+        [
+            QEMU,
+            *("-machine", "q35"),
+            *accelerator(),
+            *qemu_arguments(sockets, memory_mib=memory_mib),
+            *("-nodefaults", "-display", "none", "-no-reboot"),
+            *("-serial", "stdio", "-monitor", "none"),
+            *("-kernel", str(GUEST / "bzImage")),
+            *arguments,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    said: list[str] = []
+    reader = threading.Thread(
+        target=lambda: said.extend(line.rstrip() for line in qemu.stdout),
+        daemon=True,
+    )
+    reader.start()
+    started = time.monotonic()
+    try:
+        pump(
+            board.platform,
+            far_ends=board.far_ends,
+            until=lambda: (
+                qemu.poll() is not None or time.monotonic() - started > patience
+            ),
+        )
+    finally:
+        if qemu.poll() is None:
+            qemu.kill()
+        qemu.wait()
+        reader.join()  # QEMU has gone, so its output has ended
+    if "guest: done" not in said:
+        pytest.fail(
+            f"The guest did not finish in {patience} s. It said:\n"
+            + "\n".join(said[-300:])
+        )
+    return said, time.monotonic() - started
 
 
 def the_program(program: Path) -> bytes:
