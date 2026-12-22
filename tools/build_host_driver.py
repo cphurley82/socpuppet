@@ -17,7 +17,7 @@ a copy of the firmware's own build of that kernel and with the same LLVM:
 - the card's driver, as a module, with every warning an error;
 - Alpine's Python for riscv64, with libffi, and its numpy, with the
   libraries that needs, of the release the firmware pins, whose C library
-  (musl) is in the host's root already.
+  (musl) is in the host's root already, all compiled to bytecode.
 
 It lays them out in `share`, the directory a test hands the host to mount
 by 9p: `modules/`, each module, and `load`, the order to load them in;
@@ -214,6 +214,7 @@ def build(root: Path, firmware: Path) -> None:
             pin["sha256"],
         )
         shutil.copytree(package / "usr", share / "usr", dirs_exist_ok=True)
+    compile_bytecode(share / "usr" / "lib")
     print(f"✅ The share is in {share}: modules/ and usr/.")
 
 
@@ -234,6 +235,26 @@ def configure(source: Path, built: Path, make: tuple[str, ...]) -> None:
             "Linux's configuration left out what the driver needs: "
             f"{', '.join(left_out)}."
         )
+
+
+def compile_bytecode(libraries: Path) -> None:
+    """Compile Python's library and numpy, as the host would importing them.
+
+    💡 On the host each instruction is interpreted, and compiling what
+    numpy and socpuppet import takes it minutes, more than running it. This
+    machine does it in a second, with the Python uv finds or fetches: any
+    of the same minor version writes the bytecode Alpine's reads. ⚠️ Python
+    trusts bytecode only while its source has the time it was compiled
+    with, so a copy of the share must keep its files' times, as
+    `shutil.copytree` does.
+    """
+    minor = ".".join(ALPINE["python3"]["version"].split(".")[:2])
+    print(f"🧦 Compiling the share's Python with Python {minor}")
+    command(
+        *("uv", "run", "--no-project", "--python", minor),
+        *("python", "-m", "compileall", "-q", "-j", "0"),
+        str(libraries / f"python{minor}"),
+    )
 
 
 if __name__ == "__main__":

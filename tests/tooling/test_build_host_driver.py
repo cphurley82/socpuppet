@@ -47,6 +47,9 @@ class Machine:
         self.keeps_accel = keeps_accel
         self.ran: list[tuple[str, ...]] = []
         self.fetched: list[str] = []
+        #: Each folder compiled to bytecode, and the version of Python that
+        #: compiled it.
+        self.compiled: dict[Path, str] = {}
 
     def command(self, *argv: str) -> None:
         self.ran.append(argv)
@@ -56,6 +59,8 @@ class Machine:
         if argv[0].endswith("merge_config.sh") and self.keeps_accel:
             config = Path(argv[-2])
             config.write_text(config.read_text() + Path(argv[-1]).read_text())
+        elif "compileall" in argv:
+            self.compiled[Path(argv[-1])] = argv[argv.index("--python") + 1]
         elif mo := next((a for a in argv if a.startswith("MO=")), None):
             (Path(mo[3:]) / "socpuppet_accel.ko").write_bytes(b"driver")
         else:
@@ -140,6 +145,19 @@ class TestWhenTheToolBuildsAgainstTheFirmwaresLinux:
         libraries = machine.root / "share" / "usr" / "lib"
         for name in ("py3-numpy", "openblas", "libstdc++", "libgcc"):
             assert (libraries / f"{name}.so").is_file(), name
+
+    def test_the_shares_python_is_compiled_by_a_python_of_its_version(
+        self, machine
+    ):
+        # ⚠️ One minor version of Python cannot read another's bytecode.
+        version = machine.tool.ALPINE["python3"]["version"]
+        minor = ".".join(version.split(".")[:2])
+
+        machine.run()
+
+        assert machine.compiled == {
+            machine.root / "share/usr/lib" / f"python{minor}": minor
+        }
 
 
 class TestWhenTheFirmwaresLinuxIsBuiltAgain:
