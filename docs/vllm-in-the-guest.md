@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest twice, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU:
+The test boots the guest four times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU:
 
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
@@ -87,10 +87,26 @@ Before any of it, the operator brings the fabric up, as a blade's fabric manager
 
 1. The init loads the driver, which binds each card as `/dev/accel/accel0` to `accel3`.
 2. The operator opens every card through its driver and the switch's management function through sysfs, and `sp.FabricManager` gives the cards their accelerator IDs (0x10 to 0x13) and the switch its routes.
-3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters at the end.
+3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters at the end and to mend a link with.
 4. vLLM starts, told `SOCPUPPET_CARDS=accel:/run/socpuppet`. Each of its four workers opens the card of its rank through the driver, reads the IDs, compiles its share of the model into a program of 40 MB, and loads it into a buffer the driver set aside (`cma=512M` on the kernel's command line gives the driver room for four).
 
 From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the driver where M54 went over vfio-user from this machine's Python.
+
+## A link down, between two requests
+
+The other two boots ask vLLM the prompt twice, and between the two take card 2's scale-up link down (`tools/vllm_guest/serve_a_prompt.py --link-down 2`), by a write to the switch's register that the operator did not make. The operator's fabric manager mends it while vLLM waits for its next request, and the second answer has the CPU's tokens as the first did, on both firmwares:
+
+```text
+fault: the switch holds port 2 down, between two requests
+saw card 2's link go down, on port 2
+did mark the fabric not ready
+did take card 2 out of the fabric
+did reset port 2, and its link trained again
+did route ID 0x12 to port 2
+did mark the fabric ready
+```
+
+vLLM is never told. Its workers have the cards open, and one program at a time has a card, so the operator cannot ask a card who it is: it goes by the switch alone (`fabric.let_the_cards_go()`), and takes the card to have kept its ID and its program, as a card whose link alone went down has. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with `LINK_DOWN` from a card, and vLLM's engine with it.
 
 ## The vLLM guest
 
@@ -124,12 +140,15 @@ On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens
 | 🎭 the stand-in | translation | 157 to 177 | 7.2 to 7.8 | 218 to 239 |
 | Zephyr | translation | 162 to 192 | 7.1 to 34.8 | 228 to 292 |
 
-Under KVM each is one run on a quiet machine, and the whole test, both boots, takes about a minute. Under translation each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
+Under KVM each is one run on a quiet machine, and the two boots take about a minute. Under translation each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
 
 Under translation, starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crossed it in M54: each card 432 writes, 29.8 MB, for the eight tokens. 💡 Answering takes the same seven seconds either way: that part is the simulation's work, the cards' firmware and engines, which KVM does not touch. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
 
 ## What it leaves out
 
+- **A card that is reset.** Its worker's program is gone and so is its accelerator ID, and neither side can put both back. The operator cannot give the ID, since the worker has the card open. The worker could, but the compiled model keeps the handle the card gave its program, now stale, and nothing loads the program again. What is missing: the worker enabling its card, giving it the recorded ID and loading its program again; a way for it to tell the operator, which must then route to the card; and every rank waiting until that is done.
+- **A fault in the middle of a request.** A run that fails raises in its worker, and vLLM takes a worker's error as its engine's end. The ranks are separate processes, so none aborts the others' runs as the blade's one runtime does.
+- **The record of the fabric does not follow the mending**: `fabric.json` is there while the switch says the fabric is not ready. Workers read it only as they load, before any request.
 - **The image is not released.** It is built here, for x86-64 alone, as the small guest is.
 - **The simulated RISC-V host**, the roadmap's other Linux host, where the driver, the runtime and the fabric manager run in one kernel with the cards: see [the card's Linux driver](models/card-linux-driver.md#on-the-simulated-risc-v-host).
 - What [vLLM on the cards](vllm-plugin.md#what-it-leaves-out) leaves out: no KV cache, one request at a time, greedy sampling, a context of 32 tokens.

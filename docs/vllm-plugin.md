@@ -139,7 +139,7 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 
 🎓 On a real blade the fabric manager is a daemon of the machine's: it brings the switch and the links up at boot, before any program runs, and a driver asks it whether the fabric is ready. vLLM never meets it. So here too:
 
-- **The operator**, before vLLM starts: `socpuppet_vllm.vfio_user.the_fabric_up` brings the fabric up with `sp.FabricManager`, giving the cards their accelerator IDs, writes the IDs down beside the sockets (`fabric.json`), lets the cards go and keeps the switch, for its counters.
+- **The operator**, before vLLM starts: `socpuppet_vllm.vfio_user.the_fabric_up` brings the fabric up with `sp.FabricManager`, giving the cards their accelerator IDs, writes the IDs down beside the sockets (`fabric.json`), lets the cards go and keeps the switch, for its counters and to mend with: `fabric.mend()` mends a link that went down between two requests ([on Linux](vllm-in-the-guest.md#a-link-down-between-two-requests)).
 - **The plugin**: each of vLLM's workers opens its own rank's card alone, with memory of its own for the card's DMA, reads the IDs, and takes the fabric as ready while the operator's record is there.
 
 How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS`, and as this machine's Python reaches them, a vfio-user client, in `socpuppet_vllm.vfio_user` alone: the rest of the plugin knows only an opened card. 🐧 On Linux, where the card's driver has bound the cards, they are reached through it instead, `accel:<directory>`, in `socpuppet_vllm.accel`: its operator opens the switch's management function through sysfs and each card as `/dev/accel/accelN`, and each worker the card of its rank. The record in `socpuppet_vllm.fabric` is the two ways' own. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) is vLLM serving that way, in a QEMU guest.
@@ -173,6 +173,7 @@ Starting includes compiling each rank's model for its card (Dynamo, AOT Autograd
 - **No KV cache**, as above, and so one shape: a prompt and its answer of 32 tokens at most.
 - **One request at a time**, and **greedy sampling alone**: a request for another temperature is refused, saying so.
 - **32-bit floats only.**
+- **A card that is reset, or a fault in the middle of a request**, ends vLLM ([what is missing](vllm-in-the-guest.md#what-it-leaves-out)).
 - **Tensor parallelism alone**: no pipeline across the cards through vLLM.
 - **The OpenAI-compatible server** is vLLM's, and not tried here.
 - **Time**, as above.

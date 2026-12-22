@@ -44,7 +44,8 @@ def the_fabric_up(
     The cards' IDs are `ids`, in the cards' order, and are recorded beside
     the sockets for the workers. The cards are let go of, so that each
     worker can connect to its own; the switch is kept until the end, for
-    its counters. Raises RuntimeError if a card's link did not come up.
+    its counters and to mend links with. Raises RuntimeError if a card's
+    link did not come up.
     """
     with contextlib.ExitStack() as stack:
         functions = [

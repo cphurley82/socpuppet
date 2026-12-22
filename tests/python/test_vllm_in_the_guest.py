@@ -18,7 +18,9 @@ split four ways, each of its workers a rank whose card it drives through
 the driver, the all-reduces carried by the cards across the scale-up
 link. It must answer with plain vLLM's tokens on the CPU
 (`vllm_serving.REFERENCE`), on 🎭 the stand-in for the cards' firmware and
-on their Zephyr firmware. With KVM where /dev/kvm opens, and QEMU's own
+on their Zephyr firmware. Asked twice, with a card's scale-up link taken down
+between the two, it must answer the second as the first, the operator's
+fabric manager having mended the link. With KVM where /dev/kvm opens, and QEMU's own
 translation where it does not, where it takes minutes.
 
 They run only where this machine has all of it: what test_qemu_guest.py
@@ -37,6 +39,7 @@ from typing import NamedTuple
 
 import pytest
 
+from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.accelerator_card import scripted_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
@@ -127,29 +130,30 @@ def model() -> Path:
 
 
 @pytest.fixture(scope="class")
-def served_on_the_stand_in(model) -> Served:
+def served_on_the_stand_in(firmware, model) -> Served:
     """What the guest said, with 🎭 the stand-in for each card's firmware."""
-    board = guest_accelerator(
-        cards=CARDS,
-        firmware=[scripted_firmware().script for _ in range(CARDS)],
-        scale_up=True,
-        memory_size=CARD_MEMORY,
-    )
-    board.platform.build()
-    return served(board, model)
+    return served(cards_running("the stand-in", firmware), model)
 
 
 @pytest.fixture(scope="class")
 def served_on_zephyr(firmware, model) -> Served:
     """What the guest said, with four cards each running Zephyr."""
-    image = firmware(IMAGE)
-    board = guest_accelerator(
-        cards=CARDS, scale_up=True, memory_size=CARD_MEMORY
+    return served(cards_running("Zephyr", firmware), model)
+
+
+@pytest.fixture(scope="class", params=["the stand-in", "Zephyr"])
+def cards_run(request) -> str:
+    """What the cards' firmware is, each in turn."""
+    return request.param
+
+
+@pytest.fixture(scope="class")
+def served_across_a_link_down(cards_run, firmware, model) -> Served:
+    """What the guest said, its prompt asked twice and a card's link taken
+    down between the two."""
+    return served(
+        cards_running(cards_run, firmware), model, f"--link-down {UNLUCKY}"
     )
-    board.platform.build()
-    for card in board.cards:
-        board.platform.load_elf(image, via=card.cpu.socket)
-    return served(board, model)
 
 
 @pytest.mark.platform(scope="class")
@@ -190,6 +194,24 @@ class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
         assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
 
 
+@pytest.mark.platform(scope="class")
+class TestWhenALinkGoesDownBetweenTwoRequestsToVllmInTheGuest:
+    def test_the_operator_mends_it_and_the_second_has_the_cpus_tokens_too(
+        self, served_across_a_link_down, cards_run, record_property
+    ):
+        run = served_across_a_link_down
+
+        record_property("report", mending_report(cards_run, run))
+        assert [each["tokens"] for each in answers(run)] == [
+            REFERENCE,
+            REFERENCE,
+        ], run.tail()
+        assert (
+            f"guest: did reset port {UNLUCKY}, and its link trained again"
+            in run.said
+        ), run.tail()
+
+
 class Served(NamedTuple):
     """A run of the vLLM guest: what it said, and how long it took."""
 
@@ -203,8 +225,35 @@ class Served(NamedTuple):
         return "\n".join(self.said[-200:])
 
 
-def served(board: GuestAcceleratorBoard, model: Path) -> Served:
-    """The vLLM guest's run, booted with `board`'s cards."""
+def cards_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
+    """The board, built: four cards with room for the model, and the switch.
+
+    The cards run their Zephyr firmware, or 🎭 the stand-in for it.
+    """
+    zephyr = cards_run == "Zephyr"
+    image = firmware(IMAGE) if zephyr else None
+    board = guest_accelerator(
+        cards=CARDS,
+        firmware=None
+        if zephyr
+        else [scripted_firmware().script for _ in range(CARDS)],
+        scale_up=True,
+        memory_size=CARD_MEMORY,
+    )
+    board.platform.build()
+    if image:
+        for card in board.cards:
+            board.platform.load_elf(image, via=card.cpu.socket)
+    return board
+
+
+def served(
+    board: GuestAcceleratorBoard, model: Path, arguments: str = ""
+) -> Served:
+    """The vLLM guest's run, booted with `board`'s cards.
+
+    `arguments` are the program's, after those every run gives it.
+    """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         sockets = listen(board, directory)
         program = Path(directory) / PROGRAM_TAG
@@ -217,7 +266,7 @@ def served(board: GuestAcceleratorBoard, model: Path) -> Served:
                 *("-drive", f"file={DISK},format=raw,if=virtio,readonly=on"),
                 *shared(program, PROGRAM_TAG),
                 *shared(model, MODEL_TAG),
-                *("-append", KERNEL_ARGUMENTS),
+                *("-append", f"{KERNEL_ARGUMENTS} {arguments}"),
             ],
             memory_mib=MEMORY_MIB,
             patience=PATIENCE,
@@ -271,13 +320,20 @@ def lay_out_the_program(program: Path) -> None:
 
 def answer(run: Served) -> dict:
     """vLLM's answer, the line of JSON it printed: fails unless it is one."""
-    answers = [line for line in run.said if line.startswith("{")]
-    if len(answers) != 1:
+    answered = answers(run)
+    if len(answered) != 1:
         pytest.fail(
-            f"vLLM gave {len(answers)} answers. The guest said:\n" + run.tail()
+            f"vLLM gave {len(answered)} answers. The guest said:\n" + run.tail()
         )
-    (answered,) = answers
-    return json.loads(answered)
+    return answered[0]
+
+
+def answers(run: Served) -> list[dict]:
+    """Each of vLLM's answers, a line of JSON each."""
+    try:
+        return [json.loads(line) for line in run.said if line.startswith("{")]
+    except json.JSONDecodeError:
+        pytest.fail("An answer was no JSON. The guest said:\n" + run.tail())
 
 
 def writes_across_the_link(run: Served) -> list[int]:
@@ -292,6 +348,23 @@ def writes_across_the_link(run: Served) -> list[int]:
         if "across the link" in line
         for sent in SENT.finditer(line)
     ]
+
+
+def mending_report(cards_run: str, run: Served) -> str:
+    """What the operator saw and did between vLLM's two answers."""
+    return "\n".join(
+        [
+            "🐧 vLLM in the guest, a link down between two requests, "
+            f"{cards_run}:",
+            *(
+                f"   {line.removeprefix('guest: ')}"
+                for line in run.said
+                if line.startswith(
+                    ("{", "guest: fault", "guest: saw", "guest: did")
+                )
+            ),
+        ]
+    )
 
 
 def report(cards_run: str, run: Served) -> str:

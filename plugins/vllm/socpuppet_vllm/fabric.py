@@ -7,7 +7,8 @@ does the same with `sp.FabricManager`, giving the cards their accelerator
 IDs and the switch its routes, then writes the IDs down in a record,
 `fabric.json`, in a directory the workers are told of, lets the cards go
 so that each worker can open its own, and keeps the switch, for its
-counters. A worker takes the fabric as ready while the record is there.
+counters and to mend a link that goes down between two requests. A worker
+takes the fabric as ready while the record is there.
 
 How the operator opens the cards and the switch, and lets them go, is
 the way's (`socpuppet_vllm.vfio_user`, `socpuppet_vllm.accel`); bringing
@@ -22,7 +23,7 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from socpuppet.fabric_manager import FabricManager, LinkTraffic
+from socpuppet.fabric_manager import FabricEvent, FabricManager, LinkTraffic
 from socpuppet.ops import Steps
 from socpuppet.user_space import UserSpaceHost
 
@@ -31,15 +32,28 @@ FABRIC = "fabric.json"
 
 
 class TheFabric:
-    """🧵 The fabric, up, as its operator keeps it: the switch, to read."""
+    """🧵 The fabric, up, as its operator keeps it: by the switch alone.
+
+    The cards are the workers' by now.
+    """
 
     def __init__(self, host: UserSpaceHost, manager: FabricManager) -> None:
+        manager.let_the_cards_go()
         self._host = host
         self._manager = manager
 
     def traffic(self) -> list[LinkTraffic]:
         """What each card has sent across the link, by rank."""
         return self._host.carry_out(self._manager.traffic())
+
+    def mend(self) -> list[FabricEvent]:
+        """Mend each link that went down: what was seen and done.
+
+        ⚠️ Between requests: a run that was crossing the link has failed,
+        and vLLM with it. And for a link alone: a card that was reset has
+        lost its ID and its worker's program too, which this cannot see.
+        """
+        return self._host.carry_out(self._manager.mend_until_whole())
 
 
 def bring_up(

@@ -61,8 +61,8 @@ def the_fabric_up(
     The cards' IDs are `ids`, in the cards' order, and are recorded in
     `directory` for the workers. The cards are let go of, so that each
     worker can open its own; the switch is kept until the end, for its
-    counters. Raises RuntimeError if Linux has not found the switch, or if
-    a card's link did not come up.
+    counters and to mend links with. Raises RuntimeError if Linux has not
+    found the switch, or if a card's link did not come up.
     """
     host = UserSpaceHost()
     switches = functions(device=SWITCH_DEVICE_ID)
