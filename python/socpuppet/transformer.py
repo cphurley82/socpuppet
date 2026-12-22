@@ -217,42 +217,55 @@ class Transformer:
         program.output(_logits(program, self, x))
         return program
 
-    def split_layer_by_layer(self, *, rank: int, ids: Sequence[int]) -> Program:
+    def split_layer_by_layer(
+        self, *, rank: int, ids: Sequence[int], columns: int | None = None
+    ) -> Program:
         """The program of card `rank` of `ids`, with a share of each layer.
 
         🎓 Tensor parallelism: each card has HEADS / len(ids) of each
-        attention block's heads and as big a share of each feed-forward
-        block's units, works out its part of each block, and the cards add
-        their parts up across the link (`Communicator.all_reduce`) before
-        the next block. `ids` are the cards' accelerator IDs, by rank. Every
-        card works out the whole of the rest, and answers with the logits.
+        attention block's heads, up to a card for each, and as big a share
+        of each feed-forward block's units, works out its part of each
+        block, and the cards add their parts up across the link
+        (`Communicator.all_reduce`) before the next block. `ids` are the
+        cards' accelerator IDs, by rank, and `columns` how many are in a row
+        of their grid, if they are on one. Every card works out the whole of
+        the rest, and answers with the logits.
+
+        With more cards than heads, several share one: each works the whole
+        head out, and its part has 0s for all but its share of the columns
+        of what the head adds to the activations, so that the sum counts
+        each once. ⚠️ That saves a card none of the head's work, and it
+        sends as much. 🎓 vLLM refuses more cards than heads, and a
+        deployment with more splits the model as a pipeline too.
         """
         cards = len(ids)
-        if HEADS % cards or FEED_FORWARD % cards:
+        if (HEADS % cards and cards % HEADS) or FEED_FORWARD % cards:
             raise ValueError(
                 f"The model was asked to be split across {cards} cards, and "
                 f"its {HEADS} heads and {FEED_FORWARD} units of each block "
-                "are shared out evenly: split it across 2 or 4 cards."
+                "are shared out evenly: split it across 2, 4, 8, 16, 32 or "
+                "64 cards."
             )
         program = Program()
-        communicator = Communicator(program, rank=rank, ids=ids)
+        communicator = Communicator(
+            program, rank=rank, ids=ids, columns=columns
+        )
         x = _embedded(program, self)
-        heads = HEADS // cards
-        units = FEED_FORWARD // cards
+        sharing = max(1, cards // HEADS)
+        heads = _share(HEADS * HEAD_SIZE, rank // sharing, cards // sharing)
+        outputs = _share(WIDTH, rank % sharing, sharing)
+        units = _share(FEED_FORWARD, rank, cards)
         for layer in self.layers:
             _attention_block(
                 program,
                 layer,
                 x,
-                slice(rank * heads * HEAD_SIZE, (rank + 1) * heads * HEAD_SIZE),
+                heads,
+                outputs=outputs,
                 combine=communicator.all_reduce,
             )
             _feed_forward_block(
-                program,
-                layer,
-                x,
-                slice(rank * units, (rank + 1) * units),
-                combine=communicator.all_reduce,
+                program, layer, x, units, combine=communicator.all_reduce
             )
         program.output(_logits(program, self, x))
         return program
@@ -302,15 +315,27 @@ class Transformer:
 
 
 def programs(
-    split: Split, model: Transformer, ids: Sequence[int]
+    split: Split,
+    model: Transformer,
+    ids: Sequence[int],
+    *,
+    columns: int | None = None,
 ) -> list[Program]:
     """🧵 Each card's program, by rank, for `model` split as `split` says.
 
-    `ids` are the cards' accelerator IDs as the programs have them.
+    `ids` are the cards' accelerator IDs as the programs have them. On a
+    grid, `columns` is how many cards are in a row, which shapes the
+    tensor parallel split's all-reduces (`sp.Communicator`). A pipeline
+    has none.
     """
+    if split not in SPLITS:
+        raise ValueError(
+            f"The model was asked to be split {split!r}, and is split "
+            f"{' or '.join(repr(each) for each in SPLITS)}."
+        )
     if split == "tensor parallel":
         return [
-            model.split_layer_by_layer(rank=rank, ids=ids)
+            model.split_layer_by_layer(rank=rank, ids=ids, columns=columns)
             for rank in range(len(ids))
         ]
     return [
@@ -378,6 +403,12 @@ def answer_with(
 type _Combine = Callable[[Tensor], Tensor] | None
 
 
+def _share(whole: int, number: int, of: int) -> slice:
+    """The share `number` of `whole` things shared out evenly among `of`."""
+    each = whole // of
+    return slice(number * each, (number + 1) * each)
+
+
 def _embedded(program: Program, model: Transformer) -> Tensor:
     """Steps that look the input's tokens up: the activations they make."""
     tokens = program.input(CONTEXT * _BYTES)
@@ -402,12 +433,15 @@ def _attention_block(
     layer: Layer,
     x: Tensor,
     heads: slice,
+    outputs: slice = slice(None),
     combine: _Combine = None,
 ) -> None:
     """Steps that add the attention block's answer to `x`.
 
     `heads` is which columns of the queries', keys' and values' weights
-    this card has, and which rows of the output's: whole heads.
+    this card has, and which rows of the output's: whole heads. `outputs`
+    is which columns of the answer its part has; it has 0s in the others,
+    which are for the cards it shares its heads with.
     """
     h = _normalized(program, x, layer.attention_norm)
     width = layer.query[:, heads].shape[1]
@@ -428,10 +462,12 @@ def _attention_block(
         mixed,
         parameters=(CONTEXT, width // HEAD_SIZE, HEAD_SIZE),
     )
+    out = _numpy().zeros_like(layer.out[heads])
+    out[:, outputs] = layer.out[heads, outputs]
     part = program.scratch(CONTEXT * WIDTH * _BYTES)
     program.step(
         tensor_operations.MATMUL,
-        [mixed, program.constant(layer.out[heads].copy())],
+        [mixed, program.constant(out)],
         part,
         parameters=(CONTEXT, width, WIDTH),
     )

@@ -1,0 +1,344 @@
+"""🧵 A model on the grid: the chips share a transformer, and answer a prompt.
+
+    card  ══ card1       each chip has a part of every layer, and they add
+     ║        ║          their parts up along each row, and then down each
+    card2 ══ card3       column, so that no chip forwards for another
+
+The board is `socpuppet.boards.grid_model`'s (docs/grid.md): the grid, and
+a head node that has its chips answer a prompt with the small transformer
+of `socpuppet.transformer`. The answer must be numpy's, which is one
+card's too (tests/python/test_transformer.py), whatever the grid's size and
+wherever it is placed.
+
+🎓 What crossed the links says how the chips shared the work. An all-reduce
+has a chip send its part and an atomic that says it is there:
+
+- by rows and then columns, to each of its neighbours, `rows + columns - 2`
+  of them, and nothing is forwarded;
+- every to every, to each of the other `rows * columns - 1`, most of which
+  are neither in its row nor in its column, and a chip between forwards
+  what is for them.
+
+Each run's wall time, and what crossed the links, go into the test report
+(`report`): no test asserts on a wall time. All are free-running.
+"""
+
+import functools
+import time
+
+import numpy as np
+import pytest
+
+import socpuppet as sp
+from grid_talk import (
+    Sent,
+    the_head_node_is_done,
+    the_head_node_said,
+    what_was_sent,
+)
+from socpuppet import transformer
+from socpuppet.accelerator_messages import WORD
+from socpuppet.boards.accelerator_card import card_name
+from socpuppet.boards.grid import grid
+from socpuppet.boards.grid_model import grid_model
+from socpuppet.boards.scripted_host import say
+from socpuppet.collectives import run_together
+from socpuppet.transformer import PROMPT, TOKENS
+
+#: The chips' firmware, built for their board.
+IMAGE = "accelerator_socpuppet_accelerator.elf"
+#: How long a run may take, of the head node's simulated time, before it is
+#: called stuck: as in test_grid.py, its clock runs on while it waits for
+#: another process.
+STUCK = sp.ms(60_000)
+#: Every block of every layer ends in an all-reduce, for each token.
+ALL_REDUCES = TOKENS * transformer.LAYERS * 2
+#: What a chip sends another in one: its part, and an atomic on a word.
+PART = transformer.CONTEXT * transformer.WIDTH * 4 + WORD.size
+ACCESSES_A_PART = 2
+
+
+@pytest.fixture(scope="module")
+def numpy_s_answer():
+    """The tokens plain numpy answers the prompt with, as letters."""
+    model = transformer.Transformer()
+    tokens = model.generate(transformer.encode(PROMPT), TOKENS)
+    return transformer.decode(tokens)
+
+
+@pytest.fixture(scope="module")
+def numpy_s_logits():
+    """The logits plain numpy works out for the prompt, one after another."""
+    return transformer.Transformer().logits(transformer.encode(PROMPT)).ravel()
+
+
+@pytest.fixture
+def the_grid(record_property):
+    """Runs the model on a grid on `cores` cores, and reports what came of
+    it and its wall time. Returns what its head node said."""
+
+    def run(rows, columns, cores=1, card_image=None, **arguments):
+        started = time.perf_counter()
+        board_run = sp.run_on_cores(
+            grid_model,
+            cores=cores,
+            until=the_head_node_is_done,
+            timeout=STUCK,
+            rows=rows,
+            columns=columns,
+            card_image=card_image,
+            **arguments,
+        )
+        wall = time.perf_counter() - started
+        said = the_head_node_said(board_run.transcript)
+        how = ", ".join(f"{name}={value}" for name, value in arguments.items())
+        record_property(
+            "report",
+            f"🧦 a model on a grid of {rows} by {columns}, on {cores} "
+            f"core{'s' if cores > 1 else ''}, chips on "
+            f"{'Zephyr' if card_image else 'the stand-in'}"
+            f"{f', {how}' if how else ''}: {wall:.2f} s by the wall clock\n"
+            + what_crossed(said),
+        )
+        return said
+
+    return run
+
+
+@pytest.fixture
+def the_logits(record_property, numpy_s_logits):
+    """Runs one step of the model on the prompt, on a 4 by 4 grid. Returns
+    each chip's logits, and reports how far they are from numpy's."""
+
+    def run(every_to_every):
+        board_run = sp.run_on_cores(
+            grid_saying_its_logits,
+            cores=1,
+            until=the_head_node_is_done,
+            timeout=STUCK,
+            rows=4,
+            columns=4,
+            every_to_every=every_to_every,
+        )
+        logits = [
+            np.frombuffer(
+                bytes.fromhex(line.removeprefix("logits ")), dtype="<f4"
+            )
+            for line in the_head_node_said(board_run.transcript)
+            if line.startswith("logits ")
+        ]
+        furthest = max(
+            (abs(each - numpy_s_logits).max() for each in logits), default=0
+        )
+        record_property(
+            "report",
+            "🧦 the logits of a 4 by 4 grid, added up "
+            f"{'every to every' if every_to_every else 'by rows and columns'}: "
+            f"at most {furthest:.1e} from numpy's, of up to "
+            f"{abs(numpy_s_logits).max():.1f}",
+        )
+        return logits
+
+    return run
+
+
+@pytest.mark.platform
+class TestAModelSplitAcrossEveryChipOfAGrid:
+    @pytest.mark.parametrize(
+        ("rows", "columns", "cores"),
+        [
+            pytest.param(2, 2, 1, id="2 by 2, in one kernel"),
+            pytest.param(2, 2, 5, id="2 by 2, a core for each"),
+            pytest.param(2, 4, 1, id="2 by 4, in one kernel"),
+            pytest.param(4, 4, 1, id="4 by 4, in one kernel"),
+            pytest.param(4, 4, 8, id="4 by 4, on eight"),
+            pytest.param(8, 8, 1, id="8 by 8, in one kernel"),
+            pytest.param(8, 8, 8, id="8 by 8, on eight"),
+        ],
+    )
+    def test_answers_the_prompt_with_numpy_s_tokens(
+        self, the_grid, numpy_s_answer, rows, columns, cores
+    ):
+        said = the_grid(rows, columns, cores=cores)
+
+        assert the_answer(said) == [numpy_s_answer]
+
+    @pytest.mark.parametrize(
+        ("rows", "columns", "cores"),
+        [
+            pytest.param(2, 2, 1, id="2 by 2, in one kernel"),
+            pytest.param(4, 4, 1, id="4 by 4, in one kernel"),
+            pytest.param(4, 4, 8, id="4 by 4, on eight"),
+            # 64 CPUs, their memories and their firmware are 2 GiB.
+            pytest.param(
+                8, 8, 1, marks=pytest.mark.long, id="8 by 8, in one kernel"
+            ),
+        ],
+    )
+    def test_answers_it_with_the_same_tokens_on_zephyr(
+        self, the_grid, firmware, numpy_s_answer, rows, columns, cores
+    ):
+        said = the_grid(
+            rows, columns, cores=cores, card_image=str(firmware(IMAGE))
+        )
+
+        assert the_answer(said) == [numpy_s_answer]
+
+
+@pytest.mark.platform
+@pytest.mark.parametrize(
+    "every_to_every",
+    [
+        pytest.param(False, id="by rows and columns"),
+        pytest.param(True, id="every to every"),
+    ],
+)
+class TestTheLogitsOfAFourByFourGrid:
+    def test_are_the_same_on_every_chip_to_the_last_bit(
+        self, the_logits, every_to_every
+    ):
+        logits = the_logits(every_to_every)
+
+        assert len(logits) == 16
+        assert len({each.tobytes() for each in logits}) == 1
+
+    def test_are_numpy_s_within_a_tolerance(
+        self, the_logits, numpy_s_logits, every_to_every
+    ):
+        # 🎓 The chips add their parts in another order than one card's
+        # multiply does, so the last bits differ. The tolerance is the
+        # blade's (test_transformer.py); the report has how far they are.
+        first, *_ = the_logits(every_to_every)
+
+        assert first == pytest.approx(numpy_s_logits, rel=1e-4, abs=1e-4)
+
+
+@pytest.mark.platform
+class TestWhatCrossesTheLinksOfAFourByFourGrid:
+    def test_by_rows_and_then_columns_each_neighbour_is_sent_each_part_and_none_is_forwarded(
+        self, the_grid
+    ):
+        sent = what_was_sent(the_grid(4, 4))
+
+        each_way = Sent(
+            accesses=ALL_REDUCES * ACCESSES_A_PART,
+            bytes=ALL_REDUCES * PART,
+            forwarded=0,
+            forwarded_bytes=0,
+        )
+        # Sixteen chips with three neighbours along the row and three
+        # along the column.
+        assert list(sent.values()) == [each_way] * (16 * 6)
+
+    def test_every_to_every_a_column_s_links_carry_mostly_what_is_forwarded(
+        self, the_grid
+    ):
+        sent = what_was_sent(the_grid(4, 4, every_to_every=True))
+
+        # Along the row first: a row's link carries a chip's parts for the
+        # four chips of the far one's column, and a column's link carries
+        # its row's four chips' parts for one, three of them forwarded.
+        one_pair = ALL_REDUCES * ACCESSES_A_PART
+        along_a_row = sent[card_name(0), card_name(1)]
+        down_a_column = sent[card_name(0), card_name(4)]
+        assert (along_a_row.accesses, along_a_row.forwarded) == (
+            4 * one_pair,
+            0,
+        )
+        assert (down_a_column.accesses, down_a_column.forwarded) == (
+            4 * one_pair,
+            3 * one_pair,
+        )
+
+
+@pytest.mark.platform
+class TestAModelSplitAsAPipelineAcrossATwoByTwoGrid:
+    def test_answers_the_prompt_with_numpy_s_tokens(
+        self, the_grid, numpy_s_answer
+    ):
+        said = the_grid(2, 2, split="pipeline parallel")
+
+        assert the_answer(said) == [numpy_s_answer]
+
+    def test_the_chip_between_forwards_what_goes_from_one_row_s_end_to_the_next(
+        self, the_grid
+    ):
+        said = the_grid(2, 2, split="pipeline parallel")
+
+        # card1, at the end of row 0, hands its activations to card2, at
+        # the start of row 1: along the row to card, and down to card2.
+        forwarded = {
+            link: (sent.forwarded, sent.forwarded_bytes)
+            for link, sent in what_was_sent(said).items()
+            if sent.forwarded
+        }
+        assert forwarded == {
+            (card_name(0), card_name(2)): (
+                TOKENS * ACCESSES_A_PART,
+                TOKENS * PART,
+            )
+        }
+
+
+def grid_saying_its_logits(board, *, every_to_every, **arguments):
+    """A grid whose head node runs `saying_its_logits`."""
+    grid(
+        board,
+        script=functools.partial(
+            saying_its_logits, every_to_every=every_to_every
+        ),
+        **arguments,
+    )
+
+
+def saying_its_logits(cards, fabric, ids, *, every_to_every):
+    """A head node's script: one step of the model on the prompt, and each
+    chip's logits, as hexadecimal digits."""
+    yield from fabric.bring_up(ids)
+    programs = transformer.programs(
+        "tensor parallel",
+        transformer.Transformer(),
+        ids,
+        columns=None if every_to_every else fabric.columns,
+    )
+    handles = []
+    for card, program in zip(cards, programs, strict=True):
+        handles.append((yield from card.load(program.image())))
+    outputs = yield from run_together(
+        cards,
+        handles,
+        [transformer.context(transformer.encode(PROMPT))] * len(cards),
+        [program.output_length for program in programs],
+    )
+    for output in outputs:
+        yield from say(f"logits {output.hex()}")
+
+
+def the_answer(said):
+    """The letters the chips answered with, as the head node says them."""
+    return [
+        line.removeprefix("tokens ")
+        for line in said
+        if line.startswith("tokens ")
+    ]
+
+
+def what_crossed(said):
+    """What crossed every link in all, and the first chip's, for a reader."""
+    sent = what_was_sent(said).values()
+    accesses, bytes_, forwarded, forwarded_bytes = (
+        sum(each) for each in zip(*sent, strict=True)
+    )
+    return "\n".join(
+        [
+            f"   tokens {', '.join(the_answer(said))}",
+            f"   over {len(sent) // 2} links, both ways: {accesses} "
+            f"accesses, {bytes_} bytes, of which forwarded {forwarded} "
+            f"accesses, {forwarded_bytes} bytes",
+            *(
+                f"   {line}"
+                for line in said
+                if line.startswith(f"sent {card_name(0)} to ")
+            ),
+        ]
+    )

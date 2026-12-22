@@ -52,6 +52,16 @@ class TestTheSmallTransformer:
         with pytest.raises(ValueError, match=r"3 cards.*4 heads"):
             model.split_layer_by_layer(rank=0, ids=IDS[:3])
 
+    def test_split_layer_by_layer_across_more_cards_than_a_block_has_units_is_refused(
+        self, model
+    ):
+        with pytest.raises(ValueError, match=r"128 cards.*64 units"):
+            model.split_layer_by_layer(rank=0, ids=range(128))
+
+    def test_split_a_way_there_is_not_is_refused(self, model):
+        with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
+            transformer.programs("spam", model, IDS)
+
     def test_split_as_a_pipeline_across_a_number_of_cards_that_does_not_share_its_layers_is_refused(
         self, model
     ):
