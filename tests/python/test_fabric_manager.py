@@ -89,6 +89,16 @@ class TestWhenACardHasLostItsIdBeforeTheSwitchHasHeardItsLinkWentDown:
         assert FabricMarked(ready=True) in said
 
 
+class TestWhenBringUpIsAskedForTheSameIdForTwoCards:
+    def test_it_is_refused_before_any_card_is_given_an_id_saying_which(self):
+        blade = Blade()
+
+        with pytest.raises(ValueError, match=rf"{A:#04x}.*cards 0 and 1"):
+            blade.play(blade.fabric.bring_up([A, A]))
+
+        assert [card.accelerator_id for card in blade.cards] == [None, None]
+
+
 class TestMendingUntilTheFabricIsWhole:
     def test_a_card_that_comes_back_while_it_watches_is_brought_in(self):
         blade = Blade()

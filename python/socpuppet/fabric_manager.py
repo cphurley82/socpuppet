@@ -305,18 +305,28 @@ class FabricManager:
     ) -> Steps[list[int]]:
         """Make the fabric: the cards' IDs are `ids`, in the cards' order.
 
-        ⚠️ Raises TimeoutError, naming the cards by serial number, if a
-        link is not up within `timeout` of simulated time. 🎓 Or, with
-        `degraded`, makes the fabric of the cards whose links are up, as
-        NVIDIA's Fabric Manager can run degraded, and `mend` brings the
-        others in once their links come up. Returns the cards left out,
-        by their place in `cards`.
+        ⚠️ Raises ValueError unless `ids` has one ID for each card and no
+        ID twice, since the switch routes an ID to one port only. Raises
+        TimeoutError, naming the cards by serial number, if a link is not
+        up within `timeout` of simulated time. 🎓 Or, with `degraded`,
+        makes the fabric of the cards whose links are up, as NVIDIA's
+        Fabric Manager can run degraded, and `mend` brings the others in
+        once their links come up. Returns the cards left out, by their
+        place in `cards`.
         """
         if len(ids) != len(self._cards):
             raise ValueError(
                 f"The fabric manager was given {len(ids)} IDs for "
                 f"{len(self._cards)} cards. Give it one for each card."
             )
+        for number, id_ in enumerate(ids):
+            first = ids.index(id_)
+            if first != number:
+                raise ValueError(
+                    f"The fabric manager was given the ID {id_:#04x} for "
+                    f"cards {first} and {number}. Give each card an ID of "
+                    "its own."
+                )
         self._ids = tuple(ids)
         serials = []
         for card in self._cards:

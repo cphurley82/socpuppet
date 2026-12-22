@@ -29,7 +29,7 @@ A *fabric* is the cards and the switch that joins them, once each card has an ad
 
 Things to try, in the file:
 
-- Change an ID in `IDS` to another number below 1024 (an ID is ten bits), and run it again: the sum is the same, since a program names its peers by whatever IDs it was written with. ⚠️ Keep the four different: nothing checks, and two cards with one ID leave the switch with one route for both, so their runs wait for parts that never come.
+- Change an ID in `IDS` to another number below 1024 (an ID is ten bits), and run it again: the sum is the same, since a program names its peers by whatever IDs it was written with. Give two cards one ID and the fabric manager refuses before it touches a card, saying which two: the switch routes an ID to one port only.
 - Make each part eight floats instead of four, and work out the bytes before you run it.
 
 ## 3. Break a link, and watch the host mend it
