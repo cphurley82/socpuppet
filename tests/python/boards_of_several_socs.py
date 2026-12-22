@@ -9,6 +9,7 @@ import atexit
 import functools
 import os
 import pathlib
+import threading
 
 import numpy as np
 
@@ -54,7 +55,11 @@ RELU_OUTPUT = np.array([0.0, 0.0, 0.5, 2.0], dtype=np.float32).tobytes()
 
 
 def a_script_and_a_ram(
-    board, *, ram_writes_its_process_to, ram_s_process_ends_with=0
+    board,
+    *,
+    ram_writes_its_process_to,
+    ram_s_process_ends_with=0,
+    ram_s_process_sticks=False,
 ):
     """A script that writes a number into a RAM on another SoC, and reads it.
 
@@ -64,7 +69,9 @@ def a_script_and_a_ram(
     The script prints what it read back on its console, "script". The RAM's
     SoC writes the id of the process it is built in to the file
     `ram_writes_its_process_to`, and with `ram_s_process_ends_with` has
-    that process end with that status, however its run went.
+    that process end with that status, however its run went. With
+    `ram_s_process_sticks` that process sticks once it has written it, and
+    builds nothing.
     """
     board.soc("script", _the_script)
     board.soc(
@@ -73,6 +80,7 @@ def a_script_and_a_ram(
             _the_ram,
             write_to=ram_writes_its_process_to,
             ends_with=ram_s_process_ends_with,
+            sticks=ram_s_process_sticks,
         ),
     )
     board.link("link", "script", "ram", to_b=("window", "memory"))
@@ -122,9 +130,11 @@ def _the_script(platform):
     )
 
 
-def _the_ram(platform, *, write_to=None, ends_with=0):
+def _the_ram(platform, *, write_to=None, ends_with=0, sticks=False):
     if write_to is not None:
         pathlib.Path(write_to).write_text(str(os.getpid()))
+    if sticks:
+        threading.Event().wait()
     if ends_with:
         atexit.register(os._exit, ends_with)
     ram = platform.group("ram").add("ram", sp.Memory(size=WINDOW_SIZE))

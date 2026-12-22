@@ -7,6 +7,7 @@ and only a link that leaves a process is a process bridge.
 """
 
 import os
+import time
 
 import pytest
 
@@ -17,6 +18,12 @@ from boards_of_several_socs import (
     a_scale_up_port_and_a_switch,
     a_script_a_relay_and_a_ram,
     a_script_and_a_ram,
+)
+from processes import (
+    ended_or_killed,
+    ends_within,
+    killed_at_the_end,
+    start_python,
 )
 
 
@@ -122,6 +129,28 @@ class TestAScriptWritingToARamOnAnotherSoc:
         assert the_ram_s_process(tmp_path) != os.getpid()
         assert run.placement == (("script",), ("ram",))
 
+    def test_a_far_process_ends_when_the_process_that_started_it_goes_even_stuck(
+        self, tmp_path
+    ):
+        ram = tmp_path / "ram"
+        starter = start_python(
+            f"""
+            import socpuppet as sp
+            from boards_of_several_socs import a_script_and_a_ram
+            sp.run_on_cores(a_script_and_a_ram, cores=2, until=lambda _: False,
+                            ram_writes_its_process_to={str(ram)!r},
+                            ram_s_process_sticks=True)
+            """
+        )
+        with ended_or_killed(starter):
+            # Time to start Python and import socpuppet, on a busy machine.
+            far = the_process_written_to(ram, within_seconds=30)
+        assert far != starter.pid
+
+        with killed_at_the_end(far):
+            # Far more than the end of its standard input takes to come.
+            assert ends_within(far, seconds=10)
+
     def test_a_far_process_that_ends_badly_fails_the_run_naming_its_socs(
         self, tmp_path
     ):
@@ -174,6 +203,15 @@ def run_until_the_script_has_spoken(describe, cores, **arguments):
         until=lambda transcript: bool(the_script_said(transcript)),
         **arguments,
     )
+
+
+def the_process_written_to(file, within_seconds):
+    """The id of the process written to `file`, once it has been."""
+    deadline = time.monotonic() + within_seconds
+    while not file.exists() or not file.read_text():
+        assert time.monotonic() < deadline, f"nothing was written to {file}"
+        time.sleep(0.01)
+    return int(file.read_text())
 
 
 def the_ram_s_process(tmp_path):

@@ -4,8 +4,10 @@ A process has one SystemC kernel, so a SoC that is to run beside this
 one's, on a core of its own, is built in another process
 (`sp.run_on_cores`). That process builds its SoCs by calling a function
 this one names (`import_path_of`, `imported`), and sends back each line
-their consoles print (`teller`), which a `sp.Transcript` here hears with
-its own (`FarProcess`).
+their consoles print (`teller`) over its standard output, which a
+`sp.Transcript` here hears with its own (`FarProcess`). It makes itself a
+far process first (`as_a_far_process`), which also ends it once the process
+that started it goes.
 """
 
 from __future__ import annotations
@@ -26,12 +28,10 @@ from socpuppet.transcript import Line, Transcript
 class FarProcess:
     """A process this one started, whose consoles' lines come back to it."""
 
-    def __init__(self, process: subprocess.Popen[bytes], lines: int) -> None:
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
         self._process = process
         self._heard: queue.SimpleQueue[Line] = queue.SimpleQueue()
-        self._listener = threading.Thread(
-            target=self._listen, args=(lines,), daemon=True
-        )
+        self._listener = threading.Thread(target=self._listen, daemon=True)
         self._listener.start()
 
     @classmethod
@@ -40,21 +40,20 @@ class FarProcess:
     ) -> FarProcess:
         """Start this Python running `program`, with `arguments` after it.
 
-        The far process's first argument is the descriptor it writes its
-        consoles' lines to, one JSON object to a line (`teller`), and
-        `arguments` come after it. It is handed the descriptors `keep` too,
-        which this process may close once this returns.
+        The far process makes itself one (`as_a_far_process`), and writes
+        its consoles' lines to what that gives it (`teller`). It is handed
+        the descriptors `keep` too, which this process may close once this
+        returns.
         """
-        heard, said = os.pipe()
-        try:
-            process = subprocess.Popen(
-                [sys.executable, "-c", program, str(said), *arguments],
-                pass_fds=(*keep, said),
+        return cls(
+            subprocess.Popen(
+                [sys.executable, "-c", program, *arguments],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                pass_fds=keep,
                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
             )
-        finally:
-            os.close(said)
-        return cls(process, heard)
+        )
 
     def hear(self) -> list[Line]:
         """The lines the far side's consoles have printed since last asked.
@@ -73,6 +72,11 @@ class FarProcess:
         """
         status = self._process.wait(timeout)
         self._listener.join()
+        # It has ended, so closing its standard input ends nothing.
+        assert self._process.stdin is not None
+        assert self._process.stdout is not None
+        self._process.stdin.close()
+        self._process.stdout.close()
         return status
 
     def kill(self) -> None:
@@ -85,10 +89,35 @@ class FarProcess:
         """The far process's exit status, or None if it has not ended."""
         return self._process.returncode
 
-    def _listen(self, lines: int) -> None:
-        with os.fdopen(lines) as said:
-            for each in said:
-                self._heard.put(Line(**json.loads(each)))
+    def _listen(self) -> None:
+        assert self._process.stdout is not None
+        for each in self._process.stdout:
+            self._heard.put(Line(**json.loads(each)))
+
+
+def as_a_far_process() -> TextIO:
+    """Make this process a far one, and give where its lines go.
+
+    Its lines go to its standard output, which the process that started
+    it reads (`FarProcess`); what else it prints goes to its standard error
+    instead. And it ends once its standard input closes, which happens when
+    the process that started it goes, however that ends: so a far process
+    outlives no run, even one stuck where it looks at nothing else.
+    """
+    said = os.fdopen(os.dup(sys.stdout.fileno()), "w")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    threading.Thread(target=_end_once_the_starter_goes, daemon=True).start()
+    return said
+
+
+def _end_once_the_starter_goes() -> None:
+    """End this process once its standard input closes."""
+    # ⚠️ From the descriptor, not sys.stdin: a daemon thread holding the
+    # buffer's lock as Python shuts down stops Python with a fatal error.
+    while os.read(sys.stdin.fileno(), 4096):
+        pass
+    # 💡 At once, from this thread: the kernel's thread may be stuck.
+    os._exit(1)
 
 
 def import_path_of(function: Callable[..., object]) -> str:

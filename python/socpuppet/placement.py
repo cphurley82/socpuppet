@@ -40,7 +40,13 @@ from typing import Literal, NamedTuple
 
 from socpuppet import silkit
 from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
-from socpuppet.far_process import FarProcess, import_path_of, imported, teller
+from socpuppet.far_process import (
+    FarProcess,
+    as_a_far_process,
+    import_path_of,
+    imported,
+    teller,
+)
 from socpuppet.placed import PlacedProcessBridgeEnd, PlacedUart, Port
 from socpuppet.platform import Platform
 from socpuppet.time import ms
@@ -55,7 +61,7 @@ _FAR_PROCESSES_END_WITHIN = 60
 _FAR_PROCESS = (
     "import sys\n"
     "from socpuppet.placement import _run_far\n"
-    "_run_far(int(sys.argv[1]), *sys.argv[2:])\n"
+    "_run_far(*sys.argv[1:])\n"
 )
 
 
@@ -563,7 +569,6 @@ def _bridge(
 
 
 def _run_far(
-    lines: int,
     describe: str,
     arguments: str,
     socs: str,
@@ -575,14 +580,15 @@ def _run_far(
 
     It holds the SoCs `socs`, and runs at `pace` until the far ends of the
     links `nearer` the first process have said goodbye, then until every
-    far end has, writing each line its consoles print to `lines`.
+    far end has, telling the process that started it each line its
+    consoles print.
     """
-    board = Board()
-    imported(describe)(board, **json.loads(arguments))
-    platform, consoles, ends = _build(
-        board, json.loads(socs), _pipes(_Carriage.from_json(carriage))
-    )
-    with os.fdopen(lines, "w") as said:
+    with as_a_far_process() as said:
+        board = Board()
+        imported(describe)(board, **json.loads(arguments))
+        platform, consoles, ends = _build(
+            board, json.loads(socs), _pipes(_Carriage.from_json(carriage))
+        )
         tell = teller(Transcript(platform, consoles), said)
 
         waited_on = [ends[link] for link in json.loads(nearer)]

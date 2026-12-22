@@ -6,6 +6,7 @@ imported, how a signal is taken, what a command prints.
 
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -106,6 +107,20 @@ def ended_or_killed(process):
     finally:
         process.kill()
         process.wait()
+
+
+@contextlib.contextmanager
+def killed_at_the_end(process):
+    """Kill the process `process`, by its id, when the `with` ends.
+
+    For one a test expects to end, which must not outlive the test if it
+    does not.
+    """
+    try:
+        yield
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process, signal.SIGKILL)
 
 
 def run_file(path, *, cwd=None, **extra_environment):
