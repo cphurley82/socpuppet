@@ -15,12 +15,14 @@ a copy of the firmware's own build of that kernel and with the same LLVM:
   needs, which load into the released kernel as they are: the subsystem
   is DRM's alone, and nothing else in the kernel changes;
 - the card's driver, as a module, with every warning an error;
-- Alpine's Python for riscv64, with libffi, of the release the firmware
-  pins, whose C library (musl) is in the host's root already.
+- Alpine's Python for riscv64, with libffi, and its numpy, with the
+  libraries that needs, of the release the firmware pins, whose C library
+  (musl) is in the host's root already.
 
 It lays them out in `share`, the directory a test hands the host to mount
 by 9p: `modules/`, each module, and `load`, the order to load them in;
-and `usr/`, Python. tests/python/test_linux_card_driver.py adds a program.
+and `usr/`, Python and numpy. tests/python/test_linux_card_driver.py adds a
+program.
 
 🚧 Building these into the firmware itself would change the released
 kernel's modules and the root filesystem, which is the firmware's to
@@ -43,6 +45,7 @@ from build_guest import (
     DRIVER_MODULE,
     REPOSITORY,
     VERSIONS,
+    alpine_url,
     command,
     unpacked,
 )
@@ -64,20 +67,60 @@ DRM_MODULES = (
     "drivers/gpu/drm/drm_panel_orientation_quirks.ko",
     "drivers/gpu/drm/drm.ko",
 )
-#: Alpine's packages that Python is, at the versions the guest's are
-#: (build_guest.ALPINE), and the SHA-256 of each one's file for riscv64.
+#: Alpine's packages the share is made of, for riscv64: each one's version,
+#: the repository it is in, and the SHA-256 of its file. Python and libffi
+#: are at the versions the guest's are (build_guest.ALPINE).
+#:
+#: 🐧 numpy is Alpine's too, where the guest's is PyPI's wheel: PyPI has no
+#: wheel of numpy's for riscv64. So the libraries a wheel carries come as
+#: packages of their own: OpenBLAS, which multiplies numpy's matrices, and
+#: the C++ and GCC runtimes. The zlib and libcrypto that Python's modules
+#: load as numpy starts are in the host's root already. ⚠️ The repository
+#: keeps only the newest build of each package: when Alpine rebuilds one,
+#: pin that.
 ALPINE = {
-    name: {"version": build_guest.ALPINE[name]["version"], "sha256": sha256}
-    for name, sha256 in (
-        (
-            "python3",
-            "7f281c66dd18844124076a4b030f7fba6ed693cc60aabb5abfc148d899ceaa7f",
+    "python3": {
+        "version": build_guest.ALPINE["python3"]["version"],
+        "repository": "main",
+        "sha256": (
+            "7f281c66dd18844124076a4b030f7fba6ed693cc60aabb5abfc148d899ceaa7f"
         ),
-        (
-            "libffi",
-            "160fb337ef77ac5d0dbedc9d5475a6564f4a596235b7c327bc0d136b9f1fb648",
+    },
+    "libffi": {
+        "version": build_guest.ALPINE["libffi"]["version"],
+        "repository": "main",
+        "sha256": (
+            "160fb337ef77ac5d0dbedc9d5475a6564f4a596235b7c327bc0d136b9f1fb648"
         ),
-    )
+    },
+    "py3-numpy": {
+        "version": "2.4.6-r0",
+        "repository": "community",
+        "sha256": (
+            "c2c8bd22468aef3bfa7381674bd6c02ea550380582f4e7cf917d0a47c5c2f912"
+        ),
+    },
+    "openblas": {
+        "version": "0.3.30-r2",
+        "repository": "community",
+        "sha256": (
+            "b001795f3ffab401589fa5baa4e0facff0cdb876e1242fe04c6c03c1cb35b011"
+        ),
+    },
+    "libstdc++": {
+        "version": "15.2.0-r5",
+        "repository": "main",
+        "sha256": (
+            "dd2fe67cc1a9dd0e69bc1b6f7e51f699419c1073f105f740fa71f3ee502c2daf"
+        ),
+    },
+    "libgcc": {
+        "version": "15.2.0-r5",
+        "repository": "main",
+        "sha256": (
+            "cff2a42ccdec635c115ccafb5efabf2b7c836df6a8eff133b63b98cd7c295cfa"
+        ),
+    },
 }
 
 
@@ -162,7 +205,12 @@ def build(root: Path, firmware: Path) -> None:
     for name, pin in ALPINE.items():
         package = unpacked(
             root / f"alpine-{name}-{pin['version']}-riscv64",
-            alpine_url(name, pin["version"]),
+            alpine_url(
+                name,
+                pin["version"],
+                repository=pin["repository"],
+                architecture="riscv64",
+            ),
             pin["sha256"],
         )
         shutil.copytree(package / "usr", share / "usr", dirs_exist_ok=True)
@@ -186,17 +234,6 @@ def configure(source: Path, built: Path, make: tuple[str, ...]) -> None:
             "Linux's configuration left out what the driver needs: "
             f"{', '.join(left_out)}."
         )
-
-
-def alpine_url(name: str, version: str) -> str:
-    """Where Alpine has its package `name` at `version`, for riscv64.
-
-    💡 build_guest.alpine_url's, for the host's architecture: that tool
-    builds for x86_64 alone, and is left as it is.
-    """
-    return build_guest.alpine_url(name, version).replace(
-        "/x86_64/", "/riscv64/"
-    )
 
 
 if __name__ == "__main__":

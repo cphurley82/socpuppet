@@ -65,7 +65,9 @@ class Machine:
 
     def unpacked(self, tree: Path, url: str, sha256: str) -> Path:
         self.fetched.append(url)
-        name = url.rsplit("/", 1)[-1].split("-")[0]
+        # A package's file is its name, its version and its build:
+        # `python3-3.14.11-r0.apk`.
+        name = url.rsplit("/", 1)[-1].rsplit("-", 2)[0]
         (tree / "usr" / "lib").mkdir(parents=True, exist_ok=True)
         (tree / "usr" / "lib" / f"{name}.so").write_bytes(b"library")
         return tree
@@ -130,6 +132,14 @@ class TestWhenTheToolBuildsAgainstTheFirmwaresLinux:
         assert machine.fetched
         assert all("/riscv64/" in url for url in machine.fetched)
         assert (machine.root / "share" / "usr" / "lib" / "python3.so").is_file()
+
+    def test_the_share_has_numpy_and_each_library_it_needs(self, machine):
+        # 🐧 What Alpine's numpy says it needs beside Python and musl.
+        machine.run()
+
+        libraries = machine.root / "share" / "usr" / "lib"
+        for name in ("py3-numpy", "openblas", "libstdc++", "libgcc"):
+            assert (libraries / f"{name}.so").is_file(), name
 
 
 class TestWhenTheFirmwaresLinuxIsBuiltAgain:

@@ -268,11 +268,20 @@ def kernel_url(version: str) -> str:
     )
 
 
-def alpine_url(name: str, version: str) -> str:
-    """Where Alpine has its package `name` at `version`, for x86_64."""
+def alpine_url(
+    name: str,
+    version: str,
+    *,
+    repository: str = "main",
+    architecture: str = "x86_64",
+) -> str:
+    """Where Alpine has its package `name` at `version`, for x86_64.
+
+    Or for the `architecture` asked for, from the `repository` it is in.
+    """
     return (
-        f"https://dl-cdn.alpinelinux.org/alpine/v{ALPINE_RELEASE}/main/"
-        f"x86_64/{name}-{version}.apk"
+        f"https://dl-cdn.alpinelinux.org/alpine/v{ALPINE_RELEASE}/"
+        f"{repository}/{architecture}/{name}-{version}.apk"
     )
 
 
