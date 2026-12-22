@@ -123,17 +123,18 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
 - **A hello first.** ⚠️ SIL Kit drops what is published before the far end's subscriber is known, so each end says hello, and the first send waits, for up to a minute, until the far end's hello says it has heard this one's.
 - **A goodbye is heard before its process ends.** SIL Kit sends from a thread of its own, and what it has yet to send when its process ends is lost, where a socket's kernel would still deliver it. So a goodbye waits until the far end's SIL Kit says it came.
 - **A far end that goes** is told of by SIL Kit's system monitor, and is gone once what it sent first has been taken, as with a closed socket.
-- **In step it carries the bridge's own marks**, as a socket does: a mark is a message like any other, and SIL Kit delivers a topic's messages in order.
+- **In step it carries the bridge's own marks**, as a socket does: a mark is a message like any other, and SIL Kit delivers a topic's messages in order. Between machines too, and not SIL Kit's own time synchronization: a crossing is answered in the step it was made, so a run says the same lines at the same simulated times over SIL Kit across two machines as over sockets on one. SIL Kit's own steps are quicker on the wall, an empty one 71 µs against the marks' 190 µs on a direct cable, but a crossing takes two of them ([decisions](../history/decisions.md)).
 
 | | a local socket | SIL Kit |
 |---|---|---|
 | needs | nothing | a build with SIL Kit, and a registry running |
 | a process's threads | one | one, and SIL Kit's own |
-| between machines | 🚧 no | 🚧 not yet: what it is for |
+| between machines | no | ✅ what it is for ([placement.md](../placement.md#across-machines)) |
 | other simulators | no | any that speaks SIL Kit |
 | a crossing | the kernel's socket, with no copy of ours | a copy into SIL Kit's message, and its thread's hop |
+| a round trip, measured | 21 µs, on a Mac Pro | 58 µs on the same Mac; 0.15 ms from it to a machine on a direct 2.5 GbE cable; 1.5 ms across a slower local network |
 
-💡 Use the socket on one machine: it needs nothing and is the default. Use SIL Kit to rehearse a board that will span machines, or to meet another simulator that speaks it. ⚠️ A process joined to SIL Kit has SIL Kit's threads in it, so the bridge's own promise to add no thread holds only over a socket.
+💡 Use the socket on one machine: it needs nothing and is the default. SIL Kit carries a board across machines, and every bridge of it, those within one machine too ([placement.md](../placement.md#across-machines)); use it on one machine to rehearse that, or to meet another simulator that speaks it. ⚠️ SIL Kit's traffic is neither authenticated nor encrypted: between machines, keep it on a network you trust. ⚠️ A process joined to SIL Kit has SIL Kit's threads in it, so the bridge's own promise to add no thread holds only over a socket.
 
 🧵 From Python, `sp.run_on_cores(..., pipe="silkit")` does all of it for a placed board ([placement.md](../placement.md#over-sil-kit)). By hand, `socpuppet.silkit.Registry` runs a registry while it is open, `socpuppet.silkit.Participant(name, registry)` joins one, and its `hand_over_pipe_to(far, link)` makes a pipe and returns the number a `sp.ProcessBridgeEnd`'s `handed_pipe=` takes it by (in C++, `PipesHandedOverInThisProcess()`): a platform built by name takes only numbers, which name a socket but not a SIL Kit pipe.
 
@@ -176,7 +177,6 @@ The far end is another process, built from the same socpuppet, and is trusted to
 🚧 Still to come, and not designed out:
 
 - **DMI**, and a debugger's look at a far RAM without its kernel: RAM shared between processes is to be POSIX shared memory.
-- **Two machines**: a SIL Kit registry at a network address, and far processes started on another machine. The pipe is ready for it; the placement is not.
 
 ## The contract
 

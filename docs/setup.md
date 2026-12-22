@@ -260,7 +260,7 @@ lsblk                                                  # a new 64 MiB NVMe drive
 
 ## 7. SIL Kit (optional)
 
-🎓 A **process bridge** joins two SoCs that run in two processes, each with a SystemC kernel of its own ([models/process-bridge.md](models/process-bridge.md)), and a **pipe** carries its messages. The everyday pipe is a local socket, and needs nothing. [SIL Kit](https://github.com/vectorgrp/sil-kit) is Vector's open middleware for simulators that talk to each other, and the bridge's second pipe: a **registry**, a small program, introduces the processes to each other, and they then talk directly, on one machine or across a network. It is what will join processes on two machines.
+🎓 A **process bridge** joins two SoCs that run in two processes, each with a SystemC kernel of its own ([models/process-bridge.md](models/process-bridge.md)), and a **pipe** carries its messages. The everyday pipe is a local socket, and needs nothing. [SIL Kit](https://github.com/vectorgrp/sil-kit) is Vector's open middleware for simulators that talk to each other, and the bridge's second pipe: a **registry**, a small program, introduces the processes to each other, and they then talk directly, on one machine or across a network. It is what joins processes on two machines.
 
 ⚠️ SIL Kit is MIT-licensed, a shared library of its own, and not part of the wheel: it is built from source beside socpuppet, with no root and nothing to install but the compiler from step 1. It is pinned to release 5.0.8.
 
@@ -271,7 +271,9 @@ uv run cmake --build --preset silkit
 SOCPUPPET_REQUIRE_FIRMWARE=1 uv run ctest --preset silkit
 ```
 
-🧵 With it, `sp.run_on_cores(..., pipe="silkit")` carries a placed board's bridges over SIL Kit, starting a registry for the run and stopping it at the end ([placement.md](placement.md#over-sil-kit)).
+🧵 With it, `sp.run_on_cores(..., pipe="silkit")` carries a placed board's bridges over SIL Kit, starting a registry for the run and stopping it at the end ([placement.md](placement.md#over-sil-kit)), and `other_machines=` places a board across machines ([placement.md](placement.md#across-machines)). A machine that holds part of a board needs this step too, with the same socpuppet: its setup is this page's, steps 1 to 3 and this one.
+
+It builds and runs on macOS too: SIL Kit's build and the process bridge's tests over it pass on an Intel Mac Pro (macOS 26), and a Mac has held either half of the blade.
 
 💡 Its build takes about 230 MB under `build/silkit`, and the install 14 MB, of which the library is 7 MB stripped. The doctor checks what its build needs (`uv run python tools/doctor.py silkit`). A build without it skips the process bridge's tests over SIL Kit, saying so, and refuses `pipe="silkit"` with an error that says how to build it.
 

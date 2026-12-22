@@ -2,6 +2,17 @@
 
 Every decision that settled how socpuppet is built, dated, with its reason and where the reasoning lives. Newest first. A decision that reversed an earlier one says so (↔), and the earlier one stays on the page, because the reason it was wrong is the useful part. The decisions still open are in [roadmap.md](../roadmap.md#open-decisions), and the rules that a decision is judged by are in [vision.md](../vision.md).
 
+## 2026-12-22
+
+- **Across machines, in step is kept by the bridge's own marks over SIL Kit, not by SIL Kit's time synchronization** (M47, settling what the 2026-12-17 gate left open). *Reason*: a crossing is answered in the step it was made with the marks, and two steps later with SIL Kit's ([blade-spike.md](blade-spike.md#in-step-kept-by-sil-kits-time-synchronization)), so with the marks a run in step says the same lines at the same simulated times whether its processes are on one machine over sockets or on two over SIL Kit: the blade's host did, line for line and nanosecond for nanosecond, both splits, twice each way. The marks already pass the bridge's contract over SIL Kit, so nothing new was built, and SIL Kit's own synchronization needs its system controller, which is in SIL Kit's experimental API. *The cost*, measured with a program that crosses as fast as it can, one run each (2,000 steps of 1 ms, or 2,000 crossings):
+
+  | Between | `ping`, average | A crossing, free-running | A step of the marks, empty | A crossing in step, the marks | A step of SIL Kit's, empty |
+  |---|---|---|---|---|---|
+  | a Mac Pro and a Linux machine on a 2.5 GbE cable, both all but idle | 0.45 ms | 0.15 ms | 0.19 ms | 0.28 ms | 71 µs |
+  | a Linux workstation, with other work running, and the same Linux machine, across the local network | 1.9 ms | 1.5 ms | 1.6 ms | 1.5 ms | 0.71 ms |
+
+  An empty step of SIL Kit's is two to three times cheaper on the wall than one of the marks, and a crossing, at two of its steps, a little cheaper too; so for a run that idles across machines in step SIL Kit's would be quicker. The lever for that is a step that grows while nothing crosses, which would serve both, and SIL Kit's synchronization is the thing to measure again if it is wanted. On one machine nothing changes: the socket and its marks, as before.
+
 ## 2026-12-18
 
 - **vLLM's host is a QEMU guest of the machine's own architecture, joined to the cards by vfio-user, and the simulated RISC-V host stays as the one that verifies** (M49's gate, [blade-software-spike.md](blade-software-spike.md#decisions)). The maintainer accepted the spike's recommendation whole. *Real over toy* asks for vLLM as it is, and measurement says where: its first token on the CPU alone takes 54 minutes on the simulated host, on QBox's hart and with four small changes, 14 seconds on this machine's own x86, and 98 and 503 seconds on x86 and Arm under QEMU's translation. So the guest is x86-64 on an x86 machine, though the maintainer would have had Arm had it been close: the host's CPU is not what a blade is about. *Borrow before building*: QEMU is vfio-user's client and libvfio-user its server, with no root and no kernel module, and what socpuppet writes is a component in `sp.PciemHost`'s place (M51, before M50). Only the simulated host puts Linux, the driver, the runtime and the fabric manager in one kernel with the cards' firmware, so that software is verified there, and vLLM there is a nightly test at most.

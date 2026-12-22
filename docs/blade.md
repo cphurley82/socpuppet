@@ -475,6 +475,8 @@ flowchart TB
 
 How to read it: the same six SoCs three times, grouped by the process each runs in. A link between two SoCs in one box is a direct connection; a link between two boxes is carried by a [process bridge](models/process-bridge.md). The tokens and the traffic on the link are the same in all three.
 
+- **`other_machines=[sp.Machine(...)]`** puts the cards on another machine: with `cores=2` here and `cores=4` there, the host and the switch are here and a card is on each core there, every link crossing the network over SIL Kit ([across machines](placement.md#across-machines)). The tokens are the same again.
+
 The host says:
 
 ```text
@@ -566,7 +568,7 @@ The cards take a PyTorch model too: `torch.compile` with socpuppet's backend tur
 
 ## Free, or in step
 
-Every run here is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step would be for a run that must repeat line for line, a trace of the link compared with the last run's say, and nothing here asks that.
+Every run in `test_blade.py` is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step is for a run that must repeat line for line, a trace of the link compared with the last run's say. Across machines the blade runs both ways (`test_across_machines.py`, `test_on_two_machines.py`), and in step its host says the same lines at the same simulated times on two machines as on six processes of one.
 
 ## Floating point
 

@@ -114,7 +114,7 @@ flowchart LR
 
 How to read it: the SoCs stay in the order the board lists them, and are cut into runs, never shuffled. That is why the order a board lists its SoCs in is the one lever a board's author has.
 
-🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. A list the user gives, and a placement chosen from the crossings counted in a one-kernel run, are for later.
+🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. Across machines it is the same rule, machine by machine ([below](#across-machines)).
 
 ## Free, or in step
 
@@ -151,6 +151,74 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
 
 The board, the firmware and the verdict are the same as over a socket, free or in step. `tests/python/test_over_silkit.py` runs the disk test and the scripted host and its accelerator card so.
 
+## Across machines
+
+A board may span machines: each machine's SoCs are placed onto that machine's own cores, the same way, and the links between machines are carried over the network. 🧵 `other_machines=` names the others, each an `sp.Machine`; `cores` stays this machine's budget.
+
+```python
+run = sp.run_on_cores(
+    blade, cores=2, split="tensor parallel", until=the_host_is_done,
+    other_machines=[sp.Machine("other.local", cores=4,
+                               python=".venv/bin/python",
+                               directory="code/socpuppet")],
+)
+```
+
+**The rule across machines** (`sp.place_onto_machines`): the SoCs are placed onto every machine's cores at once, by [the rule](#the-rule), and the processes then fill the machines in order, this one first, as many on each as it has cores. So neighbours in the board's list share a machine as they share a kernel. The blade lists its host and its switch first: on two cores here and four there, the host and the switch are here and a card is on each core there.
+
+```mermaid
+flowchart LR
+    subgraph here["this machine · cores=2"]
+        direction TB
+        reg["SIL Kit's registry<br/>listening on every address"]
+        subgraph p0["this process"]
+            host["host"]
+        end
+        subgraph p1["a far process"]
+            switch["switch"]
+        end
+    end
+    subgraph far["the other machine · sp.Machine(..., cores=4) · started by ssh"]
+        direction TB
+        subgraph p2["a far process"]
+            card["card"]
+        end
+        subgraph p3["a far process"]
+            card1["card1"]
+        end
+        subgraph p4["a far process"]
+            card2["card2"]
+        end
+        subgraph p5["a far process"]
+            card3["card3"]
+        end
+    end
+    host == "pcie, pcie1… over SIL Kit:<br/>registers, DMA, interrupts" ==> card
+    switch == "scale_up, scale_up1… over SIL Kit:<br/>each card's writes, atomics, training" ==> card
+    host -- "pcie_switch: a SIL Kit pipe,<br/>within this machine" --> switch
+    p2 -. "its consoles' lines, over ssh" .-> p0
+    classDef net fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class reg net
+```
+
+How to read it: the blade's six SoCs on two machines, a box for each process. Every thick arrow stands for one link a card has, and there are four of each kind, one to each card: each crosses the network between this machine and the other. The registry is on this machine, where each process, here and there, first finds the others; after that, the processes talk to each other directly. The dotted arrow is what ssh carries back: each far process's console lines, and nothing of the board's.
+
+- **Every link between two processes is SIL Kit's**, those within one machine too: a local socket joins processes of one machine only ([process-bridge.md](models/process-bridge.md#the-second-pipe-sil-kit)). `pipe=` may be left out; `pipe="socket"` with other machines is refused, saying so.
+- **The registry** is started on this machine for the run and stopped at the end. It listens on every address, and each process joins it at the address its machine reaches this one by (`reaches_this_one_at`, the address a packet to that machine leaves this one from).
+- **Nothing is shared between machines but the network.** There is no shared memory between processes yet ([process-bridge.md](models/process-bridge.md#what-it-leaves-out)), so a link whose ends are on two machines carries everything as it does between two processes of one: each transaction and its reply, its data, each wire. With the blade's cards on another machine, that machine's network card counted about 4.4 MB in and 4.1 MB out during a tensor-parallel run, and about 0.6 MB and 0.5 MB during a pipeline-parallel one, ssh's own traffic included.
+- **A far process is started by ssh**, the user's own, with a key and no password (`BatchMode=yes`): `cd` to the machine's `directory`, from its user's home, then its `python`, read by its shell, with the program's arguments quoted for it. ⚠️ Nothing listens on the far machine for whoever asks: a far process is a command of yours, run as you.
+- **What the far machine lacks is said first.** Before anything starts, each other machine is asked, by its own command, whether its Python imports socpuppet, built with SIL Kit, whether it imports the board's function, whether it has each file the board's arguments name that this machine has, at the same path from its directory, and how many cores it has. What it lacks is one error, with the fix for each.
+- **Nothing outlives the run.** A far process ends once its standard input closes, which ssh does when the run's process goes, however it goes; and the registry ends with the run's process too. `tests/python/test_on_two_machines.py` kills a run's process mid-run, and finds nothing left on the far machine.
+- **In step** works across machines as on one, by the bridge's own marks over SIL Kit, and a run says the same lines at the same simulated times as on six processes of one machine ([decisions](history/decisions.md)).
+- ⚠️ **SIL Kit asks nothing of whoever connects**: its registry and its participants take any connection, and their traffic is neither authenticated nor encrypted. Put machines that share a board on a network you trust, as you would a lab's cable.
+
+### Setting up the other machine
+
+The other machine needs the same socpuppet as this one, built with SIL Kit, as [setup.md](setup.md) builds it (steps 1 to 3 and 7); the board's function, importable by its Python as here; and any file the board is given, at the same path from its `directory`. The firmware's images can be copied there (`rsync build/firmware/*.elf other:code/socpuppet/build/firmware/`) and found there as here. On a machine whose socpuppet is built in a container, `python` starts it in the container: `distrobox enter socpuppet-dev -- .venv/bin/python`, say.
+
+`tests/python/test_on_two_machines.py` runs the blade with its cards on the machine the environment names, both splits, on 🎭 the stand-in for the cards' firmware and on Zephyr, free-running and in step, and checks numpy's tokens and that nothing is left running there; it is skipped unless `SOCPUPPET_OTHER_MACHINE` names one, and its first lines say the rest. `tests/python/test_across_machines.py` runs the same placements in every build with SIL Kit, with the other machine a 🎭 stand-in: processes of this one, in a directory of their own, with nothing of this process's environment but where Python finds socpuppet and no descriptor handed over, which share nothing with the run's but the network.
+
 ## Not yet
 
-- 🚧 More than one machine: placed the same way, machine by machine, a later milestone.
+- 🚧 A placement from a list the user gives, or from the crossings counted in a one-kernel run.
+- 🚧 A machine reached by IPv6 alone.

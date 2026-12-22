@@ -209,6 +209,7 @@ Every row is a thing the blade's software must get right, the tests that hold it
 | The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
 | The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr for the tests on the real firmware |
 | A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
+| The blade with its cards on another machine: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr for the tests on the real firmware |
 | The blade driven from a plain Python program outside the simulation, scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
 | 🐧 Linux in a QEMU guest finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, and has the four cards answer the prompt both ways | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
@@ -223,6 +224,7 @@ What each need is, and how to get it:
 | Zephyr, the cards' firmware | `uv run firmware/build.py rom zephyr` (the first build fetches a toolchain and takes a while). The images land in `build/firmware`, where the tests look. 💡 A skipped test's message is written for someone with the installed package, so it speaks of cloning the repository and of `SOCPUPPET_FIRMWARE_DIR`: in a checkout, the build is all there is to do | [boot your firmware](boot-your-firmware.md) |
 | libvfio-user 🐧 | `uv run tools/build_vfio_user.py`, then `uv run cmake --preset vfio-user && uv run cmake --build --preset vfio-user` | [setup, step 8](setup.md#8-vfio-user-optional) |
 | The guest 🐧 | `uv run tools/build_guest.py` | [setup, step 8](setup.md#8-vfio-user-optional) |
+| SIL Kit | `uv run tools/build_silkit.py`, then `uv run cmake --preset silkit && uv run cmake --build --preset silkit` | [setup, step 7](setup.md#7-sil-kit-optional) |
 | The vLLM guest 🐧 | `uv run tools/build_vllm_guest.py`, after the guest | [setup, step 9](setup.md#9-pytorch-optional) |
 | PyTorch | `uv sync --group pytorch` | [setup, step 9](setup.md#9-pytorch-optional) |
 | vLLM 🐧 | `uv sync --group vllm`, which brings PyTorch too | [setup, step 9](setup.md#9-pytorch-optional) |
