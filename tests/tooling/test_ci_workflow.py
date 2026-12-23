@@ -1,13 +1,18 @@
 """.github/workflows, held to the jobs tools/ci.py runs.
 
-Each workflow is written by hand, and each of its jobs but the quick
-tier's CI passed check is a thin wrapper: GitHub's plumbing (a checkout,
-then .github/actions/setup's packages, caches and artifacts) around a step
-that runs `uv run python tools/ci.py run JOB`. A tier's workflow has its
-own jobs and calls the workflows both tiers share. These tests keep the two
-to the same jobs, so that what a developer runs here is what CI runs.
+Each workflow is written by hand, and each of its jobs but the gate and the
+verdicts is a thin wrapper: GitHub's plumbing (a checkout, then
+.github/actions/setup's packages, caches and artifacts) around a step that
+runs `uv run python tools/ci.py run JOB`. A tier's workflow has its own jobs
+and calls the workflows that several tiers, or several of its chains, share.
+These tests keep the two to the same jobs, so that what a developer runs
+here is what CI runs.
+
+A chain is a tier's jobs on one kind of machine: Linux, the Arm Mac or the
+Intel Mac. These tests keep a job on Linux from waiting for a Mac.
 """
 
+import collections
 import fnmatch
 import importlib.util
 import itertools
@@ -76,7 +81,7 @@ WORKFLOW_FILES = {
     file: definition["jobs"]
     for file, definition in WORKFLOW_DEFINITIONS.items()
 }
-# How a job calls a workflow both tiers share, and what it hands it: the
+# How a job calls a workflow others call too, and what it hands it: the
 # machines, which the called workflow's matrices are made of.
 CALLED = "./.github/workflows/"
 MACHINES = "${{ fromJSON(inputs.os) }}"
@@ -118,8 +123,15 @@ CI_PASSED = "CI passed"
 # The nightly tier's gate, which runs nothing of the runner's either: it
 # says whether a scheduled run has anything to do, and the rest wait for it.
 GATE = "Anything to do tonight?"
+# The nightly tier's verdicts, by the kind of machine each is on: a check
+# that waits for that chain's jobs and says whether they passed.
+VERDICTS = {
+    "Linux": "Linux passed",
+    "Arm Mac": "Arm Mac passed",
+    "Intel Mac": "Intel Mac passed",
+}
 # The jobs that run nothing of the runner's, by their names.
-PLUMBING = {CI_PASSED, GATE}
+PLUMBING = {CI_PASSED, GATE, *VERDICTS.values()}
 # Each workflow's jobs, by its file's name, less the plumbing: those that
 # run the runner's, and those that call a workflow.
 WRAPPING_JOBS = {
@@ -203,7 +215,7 @@ NIGHTLY_COUNTERPART = {
 }
 
 
-def test_each_workflow_is_a_tiers_or_one_the_tiers_of_its_jobs_call():
+def test_each_workflow_is_a_tiers_or_one_called_more_than_once_by_its_jobs_tiers():
     assert sorted(path.name for path in WORKFLOWS.iterdir()) == sorted(
         WORKFLOW_DEFINITIONS
     )
@@ -211,8 +223,8 @@ def test_each_workflow_is_a_tiers_or_one_the_tiers_of_its_jobs_call():
     for file in set(WORKFLOW_DEFINITIONS) - TIER_FILES:
         assert set(triggers_in(file)) == {"workflow_call"}, file
         callers = {tier for tier in TIER if file in called_by(tier)}
-        assert len(callers) >= 2, file
-        for name in WORKFLOW_FILES[file]:
+        assert len(calls_of(file)) >= 2, file
+        for name in DEFINED[file]:
             assert set(JOBS[name].tiers) == callers, f"{file}: {name}"
 
 
@@ -223,14 +235,13 @@ def test_each_workflow_has_a_job_for_each_job_of_its_tier_and_no_other():
         }, tier.value
 
 
-def test_each_job_is_written_once_and_one_of_several_tiers_in_a_workflow_they_call():
-    # So that the tiers' copies of a job cannot drift apart: there is one.
-    for name, job in JOBS.items():
-        (file,) = [file for file, jobs in DEFINED.items() if name in jobs]
-        if len(job.tiers) > 1:
-            assert file not in TIER_FILES, name
-        else:
-            assert file in TIER_FILES, name
+def test_each_job_is_written_once():
+    # So that the copies of a job of several tiers, or of several chains,
+    # cannot drift apart: there is one, in a workflow each of them calls.
+    for name in JOBS:
+        assert (
+            len([file for file, jobs in DEFINED.items() if name in jobs]) == 1
+        ), name
 
 
 def test_each_machine_the_quick_tier_runs_a_job_on_the_nightly_runs_it_on_too():
@@ -312,6 +323,77 @@ def test_the_ci_passed_check_fails_when_a_job_it_needs_failed_or_was_cancelled()
     assert ci_passed_fails(["success", "cancelled"])
 
 
+def test_no_job_waits_for_a_job_on_another_kind_of_machine_but_the_firmware():
+    # GitHub has few Macs, and some nights starts none: one Mac without a
+    # runner once skipped most of the nightly's jobs on Linux. The firmware
+    # is built on Linux alone, for every machine. A release is the
+    # exception: it waits for every machine, on purpose.
+    for tier in (TIER.QUICK, TIER.NIGHTLY):
+        jobs = WRAPPING_JOBS[tier.value]
+        for name in jobs:
+            for other in waits_for(name, jobs) - {"firmware"}:
+                assert chain_of(tier, other) == chain_of(tier, name), (
+                    f"{tier.value}: {name} waits for {other}"
+                )
+
+
+def test_the_firmware_every_kind_of_machine_waits_for_is_built_on_linux():
+    for tier in BUILD_THE_FIRMWARE:
+        assert chain_of(tier, "firmware") == "Linux"
+
+
+def test_the_nightly_tier_has_a_verdict_for_each_kind_of_machine_on_all_its_jobs():
+    jobs = WORKFLOW_FILES[TIER.NIGHTLY.value]
+    for chain in VERDICTS:
+        in_the_chain = {
+            name
+            for name in WRAPPING_JOBS[TIER.NIGHTLY.value]
+            if chain_of(TIER.NIGHTLY, name) == chain
+        }
+        assert in_the_chain, chain
+        assert set(needs_of(verdict_on(chain))) == {
+            *in_the_chain,
+            gate_of(TIER.NIGHTLY),
+        }, chain
+    for name, job in jobs.items():
+        waited = {jobs[need].get("name") for need in needs_of(job)}
+        assert not waited & set(VERDICTS.values()), name
+
+
+def test_a_verdict_is_given_whatever_its_jobs_did_and_from_linux():
+    for chain in VERDICTS:
+        verdict = verdict_on(chain)
+        assert runs(verdict, gate_says="true", results=["success", "failure"])
+        assert not runs(verdict, gate_says="false"), chain
+        assert verdict["runs-on"] == DEFAULT_UBUNTU, chain
+
+
+def test_a_verdict_passes_only_when_every_job_of_its_chain_passed():
+    # A job skipped is one whose needs did not pass, the firmware among
+    # them, which is Linux's: a Mac that tested nothing has not passed.
+    for chain in VERDICTS:
+        verdict = verdict_on(chain)
+        assert not check_fails(verdict, ["success", "success"]), chain
+        for result in ("failure", "cancelled", "skipped"):
+            assert check_fails(verdict, ["success", result]), chain
+
+
+def test_a_release_publishes_nothing_until_every_kind_of_machine_has_passed():
+    # A Mac without a runner stops a release: a job whose needs did not all
+    # pass is skipped, unless a condition of its own says otherwise.
+    release = WRAPPING_JOBS[TIER.RELEASE.value]
+    (wheel,) = callers_of("wheel", release)
+    built_on = {
+        kind_of(machine) for machine in runners(jobs_of(TIER.RELEASE)["wheel"])
+    }
+
+    assert built_on == set(VERDICTS)
+    for name, job in release.items():
+        assert not condition_of(job), name
+    for name in {"pypi", "github-release", "tap-push"}:
+        assert wheel in waits_for(name, release), name
+
+
 def test_the_nightly_tier_has_a_gate_that_waits_for_nothing():
     # A scheduled run comes hours late, often to a commit a run by hand has
     # taken already (tools/nightly_gate.py).
@@ -367,8 +449,9 @@ def test_no_other_tier_has_a_gate():
 
 
 def test_each_job_of_a_workflow_waits_for_the_jobs_it_needs_and_no_more():
-    # A job that needs any job of a workflow both tiers call waits for the
-    # whole of it, and for nothing it does not need.
+    # A job that needs any job of a called workflow waits for the whole of
+    # it, and for nothing it does not need. What a job of a called workflow
+    # needs of its caller's, the call waits for (below).
     for where, file, name, job in DEFINED_JOBS:
         waits = {
             need: called_jobs(WORKFLOW_FILES[file][need])
@@ -377,14 +460,18 @@ def test_each_job_of_a_workflow_waits_for_the_jobs_it_needs_and_no_more():
             for need in needs_of(job)
             if need in WRAPPING_JOBS[file]
         }
-        assert set(JOBS[name].needs) <= set().union(*waits.values()), where
+        missing = set(JOBS[name].needs) - set().union(*waits.values())
+        if file in TIER_FILES:
+            assert not missing, where
+        else:
+            assert not missing & workflows_jobs(file), where
         for need, jobs in waits.items():
             assert jobs & RUNNER.needed_by(JOBS[name]), f"{where}: {need}"
 
 
 def test_each_call_of_a_workflow_waits_for_what_its_jobs_need_of_the_tiers():
-    # A job of a workflow both tiers call cannot wait for a job of the
-    # caller's, so the call waits for it: tidy.yml's for QBox's build.
+    # A job of a called workflow cannot wait for a job of the caller's, so
+    # the call waits for it: tidy.yml's for QBox's build.
     for tier in TIER:
         jobs = WORKFLOW_FILES[tier.value]
         in_the_tier = set(jobs_of(tier))
@@ -398,13 +485,26 @@ def test_each_call_of_a_workflow_waits_for_what_its_jobs_need_of_the_tiers():
                 for other in (*JOBS[each].needs, *JOBS[each].after)
                 if other in in_the_tier and other not in called
             }
-            waited = set().union(
-                *(
-                    called_jobs(jobs[need]) if "uses" in jobs[need] else {need}
-                    for need in needs_of(call)
-                )
+            waits = {
+                need: called_jobs(jobs[need])
+                if "uses" in jobs[need]
+                else {need}
+                for need in needs_of(call)
+                if need in WRAPPING_JOBS[tier.value]
+            }
+            assert wanted <= set().union(*waits.values()), (
+                f"{tier.value}: {name}"
             )
-            assert wanted <= waited, f"{tier.value}: {name}"
+            # And for no more: a release's wheels alone wait for a verdict.
+            useful = set().union(
+                {CHECKS_THE_RELEASE},
+                *(
+                    RUNNER.needed_by(JOBS[each]) | set(JOBS[each].after)
+                    for each in called
+                ),
+            )
+            for need, made in waits.items():
+                assert made & useful, f"{tier.value}: {name}: {need}"
 
 
 def test_each_job_of_a_workflow_ends_by_running_itself_with_the_runner():
@@ -569,10 +669,9 @@ def test_the_wheel_job_takes_no_firmware_from_the_jobs_that_build_it():
     # nothing about a wheel alone.
     for tier in (TIER.NIGHTLY, TIER.RELEASE):
         jobs = WRAPPING_JOBS[tier.value]
-        caller = written_or_called_as("wheel", jobs)
-
         # A release's check builds nothing; no other job comes first.
-        assert waits_for(caller, jobs) <= {CHECKS_THE_RELEASE}, tier.value
+        for caller in callers_of("wheel", jobs):
+            assert waits_for(caller, jobs) <= {CHECKS_THE_RELEASE}, caller
         assert all(
             "firmware" not in setup
             for setup in setups_in(jobs_of(tier)["wheel"])
@@ -592,8 +691,8 @@ def test_every_job_of_the_release_tier_but_the_check_waits_for_it():
     release = WRAPPING_JOBS[TIER.RELEASE.value]
     for name in jobs_of(TIER.RELEASE):
         if name != CHECKS_THE_RELEASE:
-            caller = written_or_called_as(name, release)
-            assert CHECKS_THE_RELEASE in waits_for(caller, release), name
+            for caller in callers_of(name, release):
+                assert CHECKS_THE_RELEASE in waits_for(caller, release), name
 
 
 def test_when_the_dependencies_key_changes_the_wheels_compiler_cache_starts_from_its_machines_last_one():
@@ -651,9 +750,11 @@ def test_the_wheel_job_goes_without_the_linters():
 def test_qbox_in_one_command_starts_from_a_bare_checkout():
     # Its packages, and nothing another job built or a cache kept: what a
     # newcomer's machine has.
-    job = WORKFLOW_FILES[TIER.NIGHTLY.value]["qbox-one-command"]
+    nightly = WRAPPING_JOBS[TIER.NIGHTLY.value]
+    job = jobs_of(TIER.NIGHTLY)["qbox-one-command"]
 
-    assert not set(needs_of(job)) & set(WRAPPING_JOBS[TIER.NIGHTLY.value])
+    for caller in callers_of("qbox-one-command", nightly):
+        assert not waits_for(caller, nightly), caller
     assert all(
         set(setup) <= {"packages", "machine"} for setup in setups_in(job)
     )
@@ -832,27 +933,40 @@ def test_the_jobs_with_qbox_and_only_those_have_a_time_limit():
         ), tier.value
 
 
-def test_a_job_that_takes_qbox_runs_only_where_qbox_build_built_it():
+def test_a_job_that_takes_qbox_waits_for_its_build_on_each_machine_it_runs_on():
     # It takes the artifact of its own machine's build.
     for tier in (tier for tier in TIER if QBOX_BUILD in called_by(tier)):
-        jobs = jobs_of(tier)
-        built = set(runners(jobs["qbox-build"]))
-        for name, job in jobs.items():
-            if any(
-                setup.get("qbox", "").lower() == "true"
-                for setup in setups_in(job)
-            ):
-                assert set(runners(job)) <= built, f"{tier.value}: {name}"
+        takers = takers_of("qbox", tier)
+        assert takers, tier.value
+        for caller, machine in takers:
+            assert machine in made_before(caller, "qbox-build", tier), (
+                f"{tier.value}: {caller}: {machine}"
+            )
+
+
+def test_a_job_that_takes_zephyr_waits_for_it_to_be_fetched_for_its_system():
+    # From a cache of its own system and processor, which every Ubuntu
+    # shares, and every Mac of a kind.
+    takers = takers_of("zephyr", TIER.NIGHTLY)
+    assert {kind_of(machine) for _, machine in takers} == {"Linux", "Arm Mac"}
+    for caller, machine in takers:
+        for fetch in ("fetch-sdk", "fetch-zephyr"):
+            fetched = made_before(caller, fetch, TIER.NIGHTLY)
+            assert kind_of(machine) in map(kind_of, fetched), (
+                f"{caller}: {machine}"
+            )
 
 
 def test_clang_tidy_runs_at_night_whatever_qboxs_build_did_on_another_machine():
-    # The nightly tier builds QBox on more machines than clang-tidy runs on,
-    # and a call waits for every machine of the workflow it needs: one Mac's
-    # failed build would skip clang-tidy on them all. A machine whose own
-    # QBox failed fails taking it, at the setup action's download.
+    # A chain builds QBox on more machines than clang-tidy runs on, and a
+    # call waits for every machine of the workflow it needs: one failed
+    # build would skip clang-tidy on them all. A machine whose own QBox
+    # failed fails taking it, at the setup action's download.
     jobs = WORKFLOW_FILES[TIER.NIGHTLY.value]
-    tidy = jobs[written_or_called_as("tidy", jobs)]
-    assert runs(tidy, gate_says="true", results=["success", "failure"])
+    for caller in callers_of("tidy", jobs):
+        assert runs(
+            jobs[caller], gate_says="true", results=["success", "failure"]
+        ), caller
 
 
 def test_qboxs_cache_is_keyed_on_the_systems_version_beside_the_runners_name(
@@ -1110,10 +1224,24 @@ def ci_passed():
 
 
 def ci_passed_fails(results):
-    """Whether the CI passed check fails when the jobs it needs end with
-    these results: a step of it whose condition holds exits non-zero.
-    GitHub runs no step after one that fails, nor does any()."""
-    check = WORKFLOW_FILES[TIER.QUICK.value][ci_passed()]
+    """Whether the CI passed check fails when the jobs it needs end so."""
+    return check_fails(WORKFLOW_FILES[TIER.QUICK.value][ci_passed()], results)
+
+
+def verdict_on(chain):
+    """The nightly tier's verdict on its jobs on one kind of machine."""
+    (verdict,) = [
+        job
+        for job in WORKFLOW_FILES[TIER.NIGHTLY.value].values()
+        if job.get("name") == VERDICTS[chain]
+    ]
+    return verdict
+
+
+def check_fails(check, results):
+    """Whether a check fails when the jobs it needs end with these results:
+    a step of it whose condition holds exits non-zero. GitHub runs no step
+    after one that fails, nor does any()."""
     return any(
         holds(condition_of(step), results)
         and subprocess.run(["bash", "-c", step["run"]]).returncode != 0
@@ -1121,10 +1249,29 @@ def ci_passed_fails(results):
     )
 
 
+def kind_of(machine):
+    """The kind of machine a runner is, by its label: a chain's name."""
+    if UBUNTU.fullmatch(machine):
+        return "Linux"
+    return "Intel Mac" if INTEL_MAC.fullmatch(machine) else "Arm Mac"
+
+
+def chain_of(tier, name):
+    """The chain a job of a tier's workflow is in, a call's by the machines
+    of every job it makes. A job on two kinds is in none: what waits for it
+    would wait for both."""
+    (kind,) = {
+        kind_of(machine)
+        for job in made_by(WRAPPING_JOBS[tier.value][name], name).values()
+        for machine in runners(job)
+    }
+    return kind
+
+
 def holds(condition, results):
     """Whether a condition on the results of a job's needs holds: the two
-    of GitHub's expressions the CI passed check is written in, contains()
-    and ||, made Python. Anything else raises."""
+    of GitHub's expressions the checks are written in, contains() and ||,
+    made Python. Anything else raises."""
     python = re.sub(
         r"contains\(needs\.\*\.result, '(\w+)'\)",
         r"('\1' in results)",
@@ -1144,6 +1291,7 @@ def runs(job, gate_says, results=("success",)):
     python = re.sub(r"needs\.\w+\.outputs\.run", "gate_says", condition)
     python = (
         python.replace("!cancelled()", "(not cancelled)")
+        .replace("always()", "True")
         .replace("success()", "succeeded")
         .replace("&&", " and ")
     )
@@ -1200,16 +1348,51 @@ def wheels_compiler_caches():
     ]
 
 
-def written_or_called_as(name, jobs):
-    """The job of a workflow's that is the job named, or calls it."""
-    if name in jobs:
-        return name
-    (caller,) = [
+def callers_of(name, jobs):
+    """The jobs of a workflow's that are the job named, or call it: one for
+    each chain it is in."""
+    callers = [
         each
         for each, job in jobs.items()
-        if "uses" in job and name in called_jobs(job)
+        if each == name or ("uses" in job and name in called_jobs(job))
     ]
-    return caller
+    assert callers, name
+    return callers
+
+
+def takers_of(what, tier):
+    """Each job of a tier's workflow that has the setup action take what an
+    input of it names, or calls one that does, with each machine it is on."""
+    return [
+        (caller, machine)
+        for caller, written in WRAPPING_JOBS[tier.value].items()
+        for job in made_by(written, caller).values()
+        for machine in runners(job)
+        if any(takes(setup, what, machine) for setup in setups_in(job))
+    ]
+
+
+def takes(setup, what, machine):
+    """Whether a use of the setup action takes what an input names, there."""
+    given = setup.get(what, "false").lower()
+    if given == "${{ !endswith(matrix.os, '-intel') }}":
+        return not machine.endswith("-intel")
+    assert given in ("true", "false"), given
+    return given == "true"
+
+
+def made_before(caller, name, tier):
+    """The machines the job named has run on before a job of a tier's
+    workflow starts: those of each call of it that one waits for, or that
+    is in the same call."""
+    jobs = WRAPPING_JOBS[tier.value]
+    return {
+        machine
+        for waited in {caller, *waits_for(caller, jobs)}
+        for each, job in made_by(jobs[waited], waited).items()
+        if each == name
+        for machine in runners(job)
+    }
 
 
 def waits_for(name, jobs):
@@ -1227,25 +1410,46 @@ def waits_for(name, jobs):
 
 def jobs_of(tier):
     """Every job a tier's workflow runs, by its name: its own, and those of
-    each workflow it calls, made with the machines it hands that one."""
-    jobs = {}
+    each workflow it calls, on every machine any of its calls hands that."""
+    made = collections.defaultdict(list)
     for name, job in WRAPPING_JOBS[tier.value].items():
-        if "uses" in job:
-            # A workflow whose jobs all run on Linux is handed none.
-            machines = json.loads(job.get("with", {}).get("os", "[]"))
-            called = WORKFLOW_FILES[job["uses"].removeprefix(CALLED)]
-            jobs |= {
-                each: given_machines(called[each], machines) for each in called
-            }
-        else:
-            jobs[name] = job
-    return jobs
+        for each, one in made_by(job, name).items():
+            made[each].append(one)
+    return {
+        name: on_machines(
+            jobs[0], [machine for job in jobs for machine in runners(job)]
+        )
+        if len(jobs) > 1
+        else jobs[0]
+        for name, jobs in made.items()
+    }
+
+
+def made_by(job, name):
+    """The jobs a job of a workflow is, by their names: itself, or those of
+    the workflow it calls, and of any that calls, with the machines each is
+    handed."""
+    if "uses" not in job:
+        return {name: job}
+    # A workflow whose jobs all run on Linux is handed none.
+    machines = json.loads(job.get("with", {}).get("os", "[]"))
+    called = WORKFLOW_FILES[job["uses"].removeprefix(CALLED)]
+    return {
+        each: given_machines(one, machines)
+        for inner, call in called.items()
+        for each, one in made_by(call, inner).items()
+    }
 
 
 def given_machines(job, machines):
     """A job of a called workflow, its matrix made of the machines given."""
     if job.get("strategy", {}).get("matrix", {}).get("os") != MACHINES:
         return job
+    return on_machines(job, machines)
+
+
+def on_machines(job, machines):
+    """A job with a matrix of machines, on these instead."""
     return {
         **job,
         "strategy": {
@@ -1268,17 +1472,42 @@ def this_systems_version():
 
 
 def called_by(tier):
-    """The workflows a tier's workflow calls, by their files' names."""
-    return {
-        job["uses"].removeprefix(CALLED)
-        for job in WORKFLOW_FILES[tier.value].values()
-        if "uses" in job
-    }
+    """The workflows a tier's workflow calls, and those they call, by their
+    files' names."""
+    called = set()
+    calling = [tier.value]
+    while calling:
+        for job in WORKFLOW_FILES[calling.pop()].values():
+            if "uses" in job:
+                file = job["uses"].removeprefix(CALLED)
+                if file not in called:
+                    called.add(file)
+                    calling.append(file)
+    return called
+
+
+def calls_of(file):
+    """Each job that calls a workflow, as its file and its name."""
+    return [
+        (caller, name)
+        for caller, jobs in WORKFLOW_FILES.items()
+        for name, job in jobs.items()
+        if job.get("uses") == CALLED + file
+    ]
 
 
 def called_jobs(job):
     """The names of the jobs of the workflow a job calls."""
-    return set(WORKFLOW_FILES[job["uses"].removeprefix(CALLED)])
+    return workflows_jobs(job["uses"].removeprefix(CALLED))
+
+
+def workflows_jobs(file):
+    """The names of a workflow's jobs, with those of any it calls."""
+    return {
+        each
+        for name, job in WORKFLOW_FILES[file].items()
+        for each in made_by(job, name)
+    }
 
 
 def triggers_in(file):

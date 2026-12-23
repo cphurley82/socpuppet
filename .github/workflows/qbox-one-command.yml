@@ -1,0 +1,36 @@
+name: QBox in one command
+
+# QBox's hart from a bare checkout in one command. nightly.yml calls this for
+# each of its chains.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          The machines the command runs on, as a JSON list.
+        type: string
+        required: true
+
+jobs:
+  qbox-one-command:
+    # 🧦 M33's exit test: QBox's hart from a bare checkout in one command,
+    # as a newcomer runs it (docs/setup.md), to Linux's prompt, where it
+    # types `uname -a` and `poweroff`. Nothing is taken from another job or
+    # a cache: the system's packages, then tools/qbox.py builds QBox and
+    # socpuppet from nothing, and the images are fetched from the release
+    # main published. On Linux, an Apple silicon Mac and an Intel Mac.
+    name: QBox in one command (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          packages: build qbox
+          machine: ${{ matrix.os }}
+      - run: uv run python tools/ci.py run qbox-one-command

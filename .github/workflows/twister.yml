@@ -1,0 +1,58 @@
+name: Twister
+
+# Zephyr's tests on the boards. nightly.yml calls this for Linux and for the
+# Arm Mac.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          The machines twister runs on, as a JSON list: Zephyr and its SDK are
+          fetched for each (zephyr.yml).
+        type: string
+        required: true
+
+jobs:
+  twister:
+    # Zephyr's own test suites, and ours, run on every board by twister,
+    # Zephyr's test runner, with socpuppet as the emulator: the
+    # board-compliance run (docs/twister.md). Twister builds an image and
+    # runs it in one breath, so this one job has both what builds firmware
+    # and what runs it: Zephyr, its SDK and its venv, from their caches.
+    #
+    # On Linux and on a Mac. The Mac's runner is Apple silicon, the one Mac
+    # the Zephyr SDK has a toolchain for, and so the one place twister runs
+    # on macOS itself: an Intel Mac runs it in the devcontainer's image,
+    # and so not here.
+    name: Twister (Zephyr's tests on the boards, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    steps:
+      - uses: actions/checkout@v7
+      # The boot ROMs, which every run starts in.
+      - uses: ./.github/actions/setup
+        with:
+          packages: build
+          machine: ${{ matrix.os }}
+          tree: dev
+          firmware: firmware-rom
+          zephyr: true
+      - run: uv run python tools/ci.py run twister
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: twister-${{ matrix.os }}
+          # The verdicts, twister's own account of each run, and each
+          # scenario's build log, its console, and what the emulator said
+          # of how the run ended.
+          path: |
+            build/twister/out/*/twister.json
+            build/twister/out/*/twister*.xml
+            build/twister/out/*/twister.log
+            build/twister/out/**/build.log
+            build/twister/out/**/handler.log
+            build/twister/out/**/handler_stderr.log

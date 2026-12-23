@@ -37,7 +37,9 @@ jobs:
   wheel:
     name: Wheels
     # Every wheel the nightly tier builds, built and tested the same way
-    # (wheel.yml), once the release is known to be one.
+    # (wheel.yml), once the release is known to be one. ⚠️ One call for
+    # every machine, where nightly.yml has one for each kind: what follows
+    # waits for them all, so a Mac without a runner stops the release.
     needs: release-check
     uses: ./.github/workflows/wheel.yml
     with:

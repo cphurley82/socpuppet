@@ -13,9 +13,9 @@ name: CI
 # then the setup every job takes from .github/actions/setup (the packages,
 # the caches and the artifacts). A job's log opens with the command that
 # runs the same job on a developer's machine. The jobs this tier shares
-# with nightly.yml are in the workflows both call, firmware.yml, checks.yml,
-# qbox-build.yml and tidy.yml, each given the machines this tier runs it on
-# but checks.yml, whose jobs run on Linux alone.
+# with nightly.yml are in the workflows both call: firmware.yml and
+# checks.yml, whose jobs run on Linux alone, and qbox-build.yml and tidy.yml,
+# each given the machines this tier runs it on.
 # tests/tooling/test_ci_workflow.py keeps the workflows to the jobs
 # tools/ci.py runs. The last job, CI passed, waits for all the others and
 # fails if one of them did: it is the one check main's ruleset requires.
@@ -48,8 +48,6 @@ jobs:
   firmware:
     name: Firmware
     uses: ./.github/workflows/firmware.yml
-    with:
-      os: '["ubuntu-26.04"]'
 
   test-quick:
     # The dev tree's build and its quick tests: all but the long ones, and

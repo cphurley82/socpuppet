@@ -1,0 +1,56 @@
+name: Tests on QBox
+
+# The whole suite on QBox's CPU, after QBox's build (qbox-build.yml).
+# nightly.yml calls this for each of its chains.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          The machines the tests run on, as a JSON list: each is one QBox is
+          built for.
+        type: string
+        required: true
+
+jobs:
+  qbox:
+    # The qbox_cpu, QEMU's RISC-V CPU inside SystemC, as a second hart
+    # beside DBT-RISE's (docs/models/qbox-cpu.md): the bus-master contract,
+    # the hart's suite with QBox's fates skipped, the Python boots of the
+    # host, and twister's suites on the host board.
+    #
+    # On Linux, and on a Mac natively, with Homebrew's packages
+    # (docs/setup.md): nothing but this leg would say that the patches
+    # QBox needs on a Mac (docs/upstream.md) had stopped working there.
+    # An Intel Mac stops before twister, which it runs in the
+    # devcontainer's image, and so needs neither Zephyr nor its SDK.
+    name: Build and test with QBox's CPU (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          packages: build cable edk2 qbox
+          machine: ${{ matrix.os }}
+          tree: qbox-dev
+          firmware: firmware-*
+          qbox: true
+          zephyr: ${{ !endsWith(matrix.os, '-intel') }}
+      - run: uv run python tools/ci.py run qbox
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && !endsWith(matrix.os, '-intel') }}
+        with:
+          name: twister-qbox-${{ matrix.os }}
+          path: |
+            build/twister/out/*/twister.json
+            build/twister/out/*/twister*.xml
+            build/twister/out/*/twister.log
+            build/twister/out/**/build.log
+            build/twister/out/**/handler.log
+            build/twister/out/**/handler_stderr.log

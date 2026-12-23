@@ -1,0 +1,87 @@
+name: Zephyr
+
+# The Zephyr SDK and Zephyr, fetched and kept in caches, for the machines the
+# caller hands this: firmware.yml, whose images are built with them on Linux,
+# and nightly.yml, for the Mac twister runs on.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          The machines the Zephyr SDK and Zephyr are fetched for, as a JSON
+          list.
+        type: string
+        required: true
+
+jobs:
+  fetch-sdk:
+    # The Zephyr SDK's RISC-V toolchain, for the machine it runs on, kept
+    # in a cache keyed on its version, and fetched only when that changes.
+    # The jobs that build with it restore it from there. Its tools are
+    # prebuilt to run on any Linux, so the key names the runner's system
+    # and processor and not its Ubuntu: one copy serves 24.04 and 26.04.
+    name: Zephyr SDK (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for it in the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/firmware/*/zephyr-sdk-*
+          key: sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/versions.toml') }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: uv run python tools/ci.py run fetch-sdk
+      - name: Keep it
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/firmware/*/zephyr-sdk-*
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  fetch-zephyr:
+    # Zephyr itself, at its tag, and a venv with what its build scripts and
+    # twister import, whose Python is a program for the runner's system and
+    # processor: uv's own, which runs on any Ubuntu, with packages that are
+    # manylinux wheels, which do too. Cached as the SDK is.
+    name: Zephyr (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for it in the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/firmware/.west
+            build/firmware/*/python
+            build/firmware/*/venv
+            build/firmware/zephyr
+          key: zephyr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/versions.toml', 'firmware/twister-requirements.txt', 'cmake/patches/zephyr-*.patch') }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: uv run python tools/ci.py run fetch-zephyr
+      - name: Keep it
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/firmware/.west
+            build/firmware/*/python
+            build/firmware/*/venv
+            build/firmware/zephyr
+          key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -3,17 +3,25 @@ name: Nightly
 # Every night, every job of the nightly tier, on every machine CI has: the
 # whole suite, every boot of firmware, which the quick tier (ci.yml) runs
 # one of for each area to answer a push in half an hour. Each job but the
-# gate is a thin wrapper around tools/ci.py, which holds its steps, and its
-# log opens with the command that runs it on a developer's machine;
-# `uv run python tools/ci.py` runs every job of this tier that can run
-# there. The jobs this tier shares with ci.yml are in the workflows both
-# call, firmware.yml, checks.yml, qbox-build.yml and tidy.yml, each given
-# the machines this tier runs it on but checks.yml, whose jobs run on
-# Linux alone. Every job takes its setup from .github/actions/setup.
-# tests/tooling/test_ci_workflow.py keeps the workflows to the jobs
-# tools/ci.py runs.
+# gate and the verdicts is a thin wrapper around tools/ci.py, which holds
+# its steps, and its log opens with the command that runs it on a
+# developer's machine; `uv run python tools/ci.py` runs every job of this
+# tier that can run there. Every job takes its setup from
+# .github/actions/setup. tests/tooling/test_ci_workflow.py keeps the
+# workflows to the jobs tools/ci.py runs.
 #
-# Nothing waits for lint: a job waits only for a job whose output it reads.
+# The jobs are in three chains, Linux, the Arm Mac and the Intel Mac, each
+# ending in a verdict of its own: Linux passed, Arm Mac passed, Intel Mac
+# passed. GitHub has few Macs, and some nights never starts one. ⚠️ So no
+# job on Linux waits for a job on a Mac, and neither Mac's for the other's.
+# A Mac's do wait for the firmware, whose images are built once, on Linux.
+#
+# A job of several chains, or of ci.yml's too, is in a workflow that each
+# chain calls with its own machines. 💡 One call with every machine in its
+# matrix would undo that: what needs a call waits for all of its machines.
+#
+# Nothing waits for lint: a job waits only for a job whose output it reads,
+# and a verdict for its chain.
 #
 # The Macs are Apple silicon (macos-15, the oldest, and macos-latest,
 # whichever is the newest, so a new macOS arrives here with no edit) and
@@ -78,49 +86,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # 🐧 Linux.
+
   checks:
-    name: Checks
+    name: "Linux: checks"
     needs: gate
     if: needs.gate.outputs.run == 'true'
     uses: ./.github/workflows/checks.yml
 
   firmware:
-    name: Firmware
+    # The images every chain boots, built once, on Linux: a Mac takes them
+    # from here, and nothing here waits for a Mac.
+    name: "Linux: firmware"
     needs: gate
     if: needs.gate.outputs.run == 'true'
     uses: ./.github/workflows/firmware.yml
-    with:
-      # And the Apple silicon Mac twister runs on.
-      os: '["ubuntu-26.04", "macos-15"]'
 
-  test:
-    name: Build and test (${{ matrix.os }}, Python ${{ matrix.python }})
+  test-linux:
+    # Ubuntu 24.04 too, the oldest we support, with its older GCC (13) and
+    # system libraries.
+    name: "Linux: tests"
     needs: firmware
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Ubuntu 24.04 too, the oldest we support, with its older GCC (13)
-        # and system libraries; and macos-latest, whichever macOS GitHub
-        # moves it to, so that a new one is met here before a user does.
-        os: [ubuntu-26.04, ubuntu-24.04, macos-15, macos-latest, macos-26-intel, macos-15-intel]
-        # The Python the tools are pinned to (.python-version). The oldest
-        # and the newest we support are tested by the wheel job, which
-        # builds a wheel for each and runs the Python tests against it.
-        # That matters for 3.14, which changed how CPython guards against
-        # stack overflow: the PythonExecutor exists to stay clear of that.
-        python: ["3.13"]
-    env:
-      UV_PYTHON: ${{ matrix.python }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          packages: build cable
-          machine: ${{ matrix.os }}
-          tree: dev
-          firmware: firmware-*
-      - run: uv run python tools/ci.py run test
+    uses: ./.github/workflows/test.yml
+    with:
+      os: '["ubuntu-26.04", "ubuntu-24.04"]'
 
   coverage:
     # Which lines of our own C++ and Python the whole suite runs, every
@@ -128,7 +117,7 @@ jobs:
     # (CMakePresets.json).
     # In a build with libvfio-user and SIL Kit, with PyTorch installed, as
     # ci.yml's coverage of the quick tests is.
-    name: Test coverage
+    name: "Linux: test coverage"
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-26.04
@@ -146,148 +135,57 @@ jobs:
         with:
           name: coverage-report
 
-  twister:
-    # Zephyr's own test suites, and ours, run on every board by twister,
-    # Zephyr's test runner, with socpuppet as the emulator: the
-    # board-compliance run (docs/twister.md). Twister builds an image and
-    # runs it in one breath, so this one job has both what builds firmware
-    # and what runs it: Zephyr, its SDK and its venv, from their caches.
-    #
-    # On Linux and on a Mac. The Mac's runner is Apple silicon, the one Mac
-    # the Zephyr SDK has a toolchain for, and so the one place twister runs
-    # on macOS itself: an Intel Mac runs it in the devcontainer's image,
-    # and so not here.
-    name: Twister (Zephyr's tests on the boards, ${{ matrix.os }})
+  twister-linux:
+    name: "Linux: twister"
     needs: firmware
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-15]
-    steps:
-      - uses: actions/checkout@v7
-      # The boot ROMs, which every run starts in.
-      - uses: ./.github/actions/setup
-        with:
-          packages: build
-          machine: ${{ matrix.os }}
-          tree: dev
-          firmware: firmware-rom
-          zephyr: true
-      - run: uv run python tools/ci.py run twister
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: twister-${{ matrix.os }}
-          # The verdicts, twister's own account of each run, and each
-          # scenario's build log, its console, and what the emulator said
-          # of how the run ended.
-          path: |
-            build/twister/out/*/twister.json
-            build/twister/out/*/twister*.xml
-            build/twister/out/*/twister.log
-            build/twister/out/**/build.log
-            build/twister/out/**/handler.log
-            build/twister/out/**/handler_stderr.log
+    uses: ./.github/workflows/twister.yml
+    with:
+      os: '["ubuntu-26.04"]'
 
-  qbox-build:
-    name: QBox
+  qbox-build-linux:
+    # Ubuntu 24.04 too: QBox links more of the system's libraries than
+    # anything else, and they differ most there.
+    name: "Linux: QBox"
     needs: gate
     if: needs.gate.outputs.run == 'true'
     uses: ./.github/workflows/qbox-build.yml
     with:
-      # Ubuntu 24.04 too, the oldest we support: QBox links more of the
-      # system's libraries than anything else, and they differ most there.
-      # And macos-latest, which builds it for clang-tidy.
-      os: '["ubuntu-26.04", "ubuntu-24.04", "macos-15", "macos-latest", "macos-26-intel"]'
+      os: '["ubuntu-26.04", "ubuntu-24.04"]'
 
-  tidy:
-    # After QBox's build, whose tree it checks; nothing waits for it. It
-    # runs whatever that did: the call waits for QBox's build on every
-    # machine, more than clang-tidy runs on, and one Mac's failed build
-    # would skip it on them all. A machine whose own build failed fails at
-    # taking QBox (.github/actions/setup). It names the gate itself, as
-    # !cancelled() would run it past one that said no.
-    name: Tidy
-    needs: [gate, qbox-build]
+  tidy-linux:
+    # After QBox's build, whose tree it checks. It runs whatever that did: the
+    # call waits for QBox's build on every machine of the chain, more than
+    # clang-tidy runs on, and one failed build would skip it. A machine whose
+    # own build failed fails at taking QBox (.github/actions/setup). It names
+    # the gate itself, as !cancelled() would run it past one that said no.
+    name: "Linux: tidy"
+    needs: [gate, qbox-build-linux]
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     uses: ./.github/workflows/tidy.yml
     with:
-      os: '["ubuntu-26.04", "macos-latest"]'
+      os: '["ubuntu-26.04"]'
 
-  qbox:
-    # The qbox_cpu, QEMU's RISC-V CPU inside SystemC, as a second hart
-    # beside DBT-RISE's (docs/models/qbox-cpu.md): the bus-master contract,
-    # the hart's suite with QBox's fates skipped, the Python boots of the
-    # host, and twister's suites on the host board.
-    #
-    # On Linux, and on a Mac natively, with Homebrew's packages
-    # (docs/setup.md): nothing but this leg would say that the patches
-    # QBox needs on a Mac (docs/upstream.md) had stopped working there.
-    # An Intel Mac stops before twister, which it runs in the
-    # devcontainer's image, and so needs neither Zephyr nor its SDK.
-    name: Build and test with QBox's CPU (${{ matrix.os }})
-    needs: [firmware, qbox-build]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        # Ubuntu 24.04 too, as qbox-build is.
-        os: [ubuntu-26.04, ubuntu-24.04, macos-15, macos-26-intel]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          packages: build cable edk2 qbox
-          machine: ${{ matrix.os }}
-          tree: qbox-dev
-          firmware: firmware-*
-          qbox: true
-          zephyr: ${{ !endsWith(matrix.os, '-intel') }}
-      - run: uv run python tools/ci.py run qbox
-      - uses: actions/upload-artifact@v7
-        if: ${{ always() && !endsWith(matrix.os, '-intel') }}
-        with:
-          name: twister-qbox-${{ matrix.os }}
-          path: |
-            build/twister/out/*/twister.json
-            build/twister/out/*/twister*.xml
-            build/twister/out/*/twister.log
-            build/twister/out/**/build.log
-            build/twister/out/**/handler.log
-            build/twister/out/**/handler_stderr.log
+  qbox-linux:
+    name: "Linux: tests on QBox"
+    needs: [firmware, qbox-build-linux]
+    uses: ./.github/workflows/qbox.yml
+    with:
+      os: '["ubuntu-26.04", "ubuntu-24.04"]'
 
-  qbox-one-command:
-    # 🧦 M33's exit test: QBox's hart from a bare checkout in one command,
-    # as a newcomer runs it (docs/setup.md), to Linux's prompt, where it
-    # types `uname -a` and `poweroff`. Nothing is taken from another job or
-    # a cache: the system's packages, then tools/qbox.py builds QBox and
-    # socpuppet from nothing, and the images are fetched from the release
-    # main published. On Linux, an Apple silicon Mac and an Intel Mac.
-    name: QBox in one command (${{ matrix.os }})
+  qbox-one-command-linux:
+    name: "Linux: QBox in one command"
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-latest, macos-26-intel]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          packages: build qbox
-          machine: ${{ matrix.os }}
-      - run: uv run python tools/ci.py run qbox-one-command
+    uses: ./.github/workflows/qbox-one-command.yml
+    with:
+      os: '["ubuntu-26.04"]'
 
   pciem-guest:
     # 🐧 A real host's tests. The runner's Linux cannot load pciem, which
     # needs memory set aside at boot, so the tests run as root in a QEMU
     # guest of the runner's own kernel, with the runner's root as its own
     # (tools/pciem_guest.py), on KVM.
-    name: A real host, in a QEMU guest
+    name: "Linux: a real host, in a QEMU guest"
     needs: firmware
     runs-on: ubuntu-26.04
     steps:
@@ -308,20 +206,20 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: uv run python tools/ci.py run pciem-guest
 
-  wheel:
-    name: Wheels
+  wheel-linux:
+    # The wheels a user will install, for Intel and for Arm.
+    name: "Linux: wheels"
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    # The wheels a user will install, on every machine (wheel.yml).
     uses: ./.github/workflows/wheel.yml
     with:
-      os: '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-latest", "macos-26-intel"]'
+      os: '["ubuntu-26.04", "ubuntu-26.04-arm"]'
 
   devcontainer-26-04:
     # The tests, built in the devcontainer's image on Ubuntu 26.04: Linux with
     # its own GCC, as a contributor's editor or tools/devcontainer.py
     # --ubuntu 26.04 builds it, from the Dockerfile as it is tonight.
-    name: Build and test (devcontainer, Ubuntu 26.04)
+    name: "Linux: build and test (devcontainer, Ubuntu 26.04)"
     needs: firmware
     runs-on: ubuntu-26.04
     steps:
@@ -335,7 +233,7 @@ jobs:
     # The tests, built in the devcontainer's image on Ubuntu 24.04: Linux with
     # its own GCC, as a contributor's editor or tools/devcontainer.py
     # --ubuntu 24.04 builds it, from the Dockerfile as it is tonight.
-    name: Build and test (devcontainer, Ubuntu 24.04)
+    name: "Linux: build and test (devcontainer, Ubuntu 24.04)"
     needs: firmware
     runs-on: ubuntu-26.04
     steps:
@@ -344,3 +242,186 @@ jobs:
         with:
           firmware: firmware-*
       - run: uv run python tools/ci.py run devcontainer-24-04
+
+  linux-passed:
+    # The verdict on Linux: green when every job above passed, whatever became
+    # of the Macs. It runs whatever they did, and fails on one that was
+    # skipped too: when the gate says to run, a job is skipped only because
+    # one it waits for did not pass.
+    name: Linux passed
+    if: ${{ always() && needs.gate.outputs.run == 'true' }}
+    needs:
+      - gate
+      - checks
+      - firmware
+      - test-linux
+      - coverage
+      - twister-linux
+      - qbox-build-linux
+      - tidy-linux
+      - qbox-linux
+      - qbox-one-command-linux
+      - pciem-guest
+      - wheel-linux
+      - devcontainer-26-04
+      - devcontainer-24-04
+    runs-on: ubuntu-26.04
+    steps:
+      - name: A job of this chain did not pass (see the run's summary)
+        if: >-
+          contains(needs.*.result, 'failure')
+          || contains(needs.*.result, 'cancelled')
+          || contains(needs.*.result, 'skipped')
+        run: exit 1
+
+  # The Arm Mac, Apple silicon.
+
+  zephyr-arm-mac:
+    # The Zephyr SDK and Zephyr for the Mac twister runs on.
+    name: "Arm Mac: Zephyr"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/zephyr.yml
+    with:
+      os: '["macos-15"]'
+
+  test-arm-mac:
+    # And macos-latest, whichever macOS GitHub moves it to, so that a new one
+    # is met here before a user does.
+    name: "Arm Mac: tests"
+    needs: firmware
+    uses: ./.github/workflows/test.yml
+    with:
+      os: '["macos-15", "macos-latest"]'
+
+  twister-arm-mac:
+    name: "Arm Mac: twister"
+    needs: [firmware, zephyr-arm-mac]
+    uses: ./.github/workflows/twister.yml
+    with:
+      os: '["macos-15"]'
+
+  qbox-build-arm-mac:
+    # On macos-latest for clang-tidy.
+    name: "Arm Mac: QBox"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/qbox-build.yml
+    with:
+      os: '["macos-15", "macos-latest"]'
+
+  tidy-arm-mac:
+    # Whatever QBox's build did, as tidy-linux.
+    name: "Arm Mac: tidy"
+    needs: [gate, qbox-build-arm-mac]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    uses: ./.github/workflows/tidy.yml
+    with:
+      os: '["macos-latest"]'
+
+  qbox-arm-mac:
+    name: "Arm Mac: tests on QBox"
+    needs: [firmware, zephyr-arm-mac, qbox-build-arm-mac]
+    uses: ./.github/workflows/qbox.yml
+    with:
+      os: '["macos-15"]'
+
+  qbox-one-command-arm-mac:
+    name: "Arm Mac: QBox in one command"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/qbox-one-command.yml
+    with:
+      os: '["macos-latest"]'
+
+  wheel-arm-mac:
+    name: "Arm Mac: wheels"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/wheel.yml
+    with:
+      os: '["macos-latest"]'
+
+  arm-mac-passed:
+    # The verdict on the Arm Mac. A Mac GitHub had no runner for is cancelled,
+    # and fails this alone.
+    name: Arm Mac passed
+    if: ${{ always() && needs.gate.outputs.run == 'true' }}
+    needs:
+      - gate
+      - zephyr-arm-mac
+      - test-arm-mac
+      - twister-arm-mac
+      - qbox-build-arm-mac
+      - tidy-arm-mac
+      - qbox-arm-mac
+      - qbox-one-command-arm-mac
+      - wheel-arm-mac
+    runs-on: ubuntu-26.04
+    steps:
+      - name: A job of this chain did not pass (see the run's summary)
+        if: >-
+          contains(needs.*.result, 'failure')
+          || contains(needs.*.result, 'cancelled')
+          || contains(needs.*.result, 'skipped')
+        run: exit 1
+
+  # The Intel Mac.
+
+  test-intel-mac:
+    name: "Intel Mac: tests"
+    needs: firmware
+    uses: ./.github/workflows/test.yml
+    with:
+      os: '["macos-26-intel", "macos-15-intel"]'
+
+  qbox-build-intel-mac:
+    name: "Intel Mac: QBox"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/qbox-build.yml
+    with:
+      os: '["macos-26-intel"]'
+
+  qbox-intel-mac:
+    name: "Intel Mac: tests on QBox"
+    needs: [firmware, qbox-build-intel-mac]
+    uses: ./.github/workflows/qbox.yml
+    with:
+      os: '["macos-26-intel"]'
+
+  qbox-one-command-intel-mac:
+    name: "Intel Mac: QBox in one command"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/qbox-one-command.yml
+    with:
+      os: '["macos-26-intel"]'
+
+  wheel-intel-mac:
+    name: "Intel Mac: wheels"
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/wheel.yml
+    with:
+      os: '["macos-26-intel"]'
+
+  intel-mac-passed:
+    # The verdict on the Intel Mac, as the Arm Mac's.
+    name: Intel Mac passed
+    if: ${{ always() && needs.gate.outputs.run == 'true' }}
+    needs:
+      - gate
+      - test-intel-mac
+      - qbox-build-intel-mac
+      - qbox-intel-mac
+      - qbox-one-command-intel-mac
+      - wheel-intel-mac
+    runs-on: ubuntu-26.04
+    steps:
+      - name: A job of this chain did not pass (see the run's summary)
+        if: >-
+          contains(needs.*.result, 'failure')
+          || contains(needs.*.result, 'cancelled')
+          || contains(needs.*.result, 'skipped')
+        run: exit 1

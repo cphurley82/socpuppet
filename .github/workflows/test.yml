@@ -1,0 +1,40 @@
+name: Test
+
+# The dev tree's build and its whole suite, every boot included. nightly.yml
+# calls this for each of its chains, Linux, the Arm Mac and the Intel Mac, so
+# the job is written once and each chain waits for its own machines alone.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: >-
+          The machines the tests run on, as a JSON list.
+        type: string
+        required: true
+
+jobs:
+  test:
+    name: Build and test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        # The Python the tools are pinned to (.python-version). The oldest
+        # and the newest we support are tested by the wheel job, which
+        # builds a wheel for each and runs the Python tests against it.
+        # That matters for 3.14, which changed how CPython guards against
+        # stack overflow: the PythonExecutor exists to stay clear of that.
+        python: ["3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          packages: build cable
+          machine: ${{ matrix.os }}
+          tree: dev
+          firmware: firmware-*
+      - run: uv run python tools/ci.py run test
