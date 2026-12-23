@@ -39,9 +39,13 @@ split sixteen ways, with plain vLLM's tokens for it
 its six neighbours its part and none passing anything on for another, on
 both firmwares; and the same with each row of the cards in a process of
 its own, on four cores. Asked twice, with a link between two of the
-cards going down before the second, it must answer the second as the
-first, the operator having seen it and had the cards go round the link:
-cards pass on for others what went by it.
+cards going down or a card reset, before the second or in the middle of
+it, it must answer the second as the first, as on the blade: the operator
+tends the grid's fabric by the forwarders all the while. A link that went
+down it keeps down, and cards pass on for others what went by it; a card
+that was reset gets its table from the operator and its ID from its
+worker. And one of those, a card reset in the middle of a request, with
+each row of the cards in a process of its own.
 
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
@@ -143,9 +147,9 @@ BLADE = Guest(
 #: smol_llama-220M-GQA, a program of 56 MB, whole.
 ROWS, COLUMNS = 4, 4
 GRID_CARD_MEMORY = 128 * MiB
-#: The card of the grid whose link to the next of its row goes down: card
-#: 2's to card 3, in row 0.
-ITS_LINK_GOES_DOWN = 2
+#: The card of the grid that the faults come to: it is reset, or its link
+#: to the next of its row goes down, card 2's to card 3, in row 0.
+UNLUCKY_ON_THE_GRID = 2
 #: The grid's guest, as vLLM is to serve in it, its program the plugin's
 #: operator and each worker's part without vLLM. vLLM's engine and its
 #: sixteen workers hold about 12 GB between them, and sixteen programs of
@@ -266,8 +270,70 @@ def served_from_a_grid_with_a_link_down(
     return served(
         a_grid_running(cards_run, firmware),
         model_for_sixteen,
-        f"--link-down {ITS_LINK_GOES_DOWN}",
+        f"--link-down {UNLUCKY_ON_THE_GRID}",
         guest=GRID,
+    )
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_with_a_link_down_mid_request(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM asked twice on a 4 by 4 grid, the link
+    going down in the middle of the second request."""
+    return served(
+        a_grid_running(cards_run, firmware),
+        model_for_sixteen,
+        f"--link-down {UNLUCKY_ON_THE_GRID} --mid-request",
+        guest=GRID,
+    )
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_with_a_card_reset(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM asked twice on a 4 by 4 grid, card
+    `UNLUCKY_ON_THE_GRID` reset between the two. The cards are in a process
+    of the simulation's, where Zephyr's boot from their ROMs, as a card
+    that is reset needs."""
+    return served_from_a_grid_on_cores_of(
+        1,
+        cards_run,
+        firmware,
+        model_for_sixteen,
+        f"--reset-card {UNLUCKY_ON_THE_GRID}",
+    )
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_with_a_card_reset_mid_request(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM asked twice on a 4 by 4 grid, the card
+    reset in the middle of the second request, the cards in a process of
+    the simulation's too."""
+    return served_from_a_grid_on_cores_of(
+        1,
+        cards_run,
+        firmware,
+        model_for_sixteen,
+        f"--reset-card {UNLUCKY_ON_THE_GRID} --mid-request",
+    )
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_on_cores_with_a_card_reset_mid_request(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, the same with each row of the grid's cards in
+    a process of its own."""
+    return served_from_a_grid_on_cores_of(
+        ROWS,
+        cards_run,
+        firmware,
+        model_for_sixteen,
+        f"--reset-card {UNLUCKY_ON_THE_GRID} --mid-request",
     )
 
 
@@ -446,6 +512,108 @@ class TestWhenALinkOfAGridGoesDownBetweenTwoRequestsToVllmInTheGuest:
 
 
 @pytest.mark.platform(scope="class")
+class TestWhenALinkOfAGridGoesDownInTheMiddleOfARequestToVllmInTheGuest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self,
+        served_from_a_grid_with_a_link_down_mid_request,
+        cards_run,
+        record_property,
+    ):
+        run = served_from_a_grid_with_a_link_down_mid_request
+
+        record_property("report", mending_report(f"a grid, {cards_run}", run))
+        assert_both_were_answered_on_the_grid(run)
+        assert_a_generation_was_mended(run)
+
+    def test_cards_pass_on_what_went_by_the_link_from_then_on(
+        self, served_from_a_grid_with_a_link_down_mid_request
+    ):
+        run = served_from_a_grid_with_a_link_down_mid_request
+
+        sent = sent_on_the_grid_by_each_answer(run)
+        assert [each["passed_on"] > 0 for each in sent] == [False, True], (
+            run.tail()
+        )
+
+
+class TestWhenACardOfAGridIsResetBetweenTwoRequestsToVllmInTheGuest:
+    def test_it_is_mended_and_the_second_has_the_cpus_tokens_too(
+        self, served_from_a_grid_with_a_card_reset, cards_run, record_property
+    ):
+        run = served_from_a_grid_with_a_card_reset
+
+        record_property("report", mending_report(f"a grid, {cards_run}", run))
+        assert_both_were_answered_on_the_grid(run)
+        assert_a_generation_was_mended(run)
+
+    def test_the_operator_gives_it_its_table_and_leaves_its_id_to_its_worker(
+        self, served_from_a_grid_with_a_card_reset
+    ):
+        assert_the_reset_card_was_brought_back(
+            served_from_a_grid_with_a_card_reset
+        )
+
+    def test_every_way_is_written_to_afterwards(
+        self, served_from_a_grid_with_a_card_reset
+    ):
+        assert_every_way_was_written_to_by_each_answer(
+            served_from_a_grid_with_a_card_reset
+        )
+
+
+class TestWhenACardOfAGridIsResetInTheMiddleOfARequestToVllmInTheGuest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self,
+        served_from_a_grid_with_a_card_reset_mid_request,
+        cards_run,
+        record_property,
+    ):
+        run = served_from_a_grid_with_a_card_reset_mid_request
+
+        record_property("report", mending_report(f"a grid, {cards_run}", run))
+        assert_both_were_answered_on_the_grid(run)
+        assert_a_generation_was_mended(run)
+
+    def test_the_operator_gives_it_its_table_and_leaves_its_id_to_its_worker(
+        self, served_from_a_grid_with_a_card_reset_mid_request
+    ):
+        assert_the_reset_card_was_brought_back(
+            served_from_a_grid_with_a_card_reset_mid_request
+        )
+
+    def test_every_way_is_written_to_afterwards(
+        self, served_from_a_grid_with_a_card_reset_mid_request
+    ):
+        assert_every_way_was_written_to_by_each_answer(
+            served_from_a_grid_with_a_card_reset_mid_request
+        )
+
+
+class TestWhenACardOfAGridOnFourCoresIsResetInTheMiddleOfARequest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self,
+        served_from_a_grid_on_cores_with_a_card_reset_mid_request,
+        cards_run,
+        record_property,
+    ):
+        run = served_from_a_grid_on_cores_with_a_card_reset_mid_request
+
+        record_property(
+            "report",
+            mending_report(f"a grid, {cards_run}, on {ROWS} cores", run),
+        )
+        assert_both_were_answered_on_the_grid(run)
+        assert_a_generation_was_mended(run)
+
+    def test_the_operator_gives_it_its_table_and_leaves_its_id_to_its_worker(
+        self, served_from_a_grid_on_cores_with_a_card_reset_mid_request
+    ):
+        assert_the_reset_card_was_brought_back(
+            served_from_a_grid_on_cores_with_a_card_reset_mid_request
+        )
+
+
+@pytest.mark.platform(scope="class")
 class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
     def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
         self, served_on_the_stand_in, record_property
@@ -573,10 +741,47 @@ def assert_it_was_mended(run: Served) -> None:
         line.startswith(f"guest: saw card {UNLUCKY}'s link go down")
         for line in run.said
     ), run.tail()
+    assert_a_generation_was_mended(run)
+
+
+def assert_a_generation_was_mended(run: Served) -> None:
+    """The operator marked a generation of the fabric ready, after the
+    first."""
     assert any(
         re.fullmatch(r"guest: did mark generation \d+ ready", line)
         for line in run.said
     ), run.tail()
+
+
+def assert_both_were_answered_on_the_grid(run: Served) -> None:
+    """Both of vLLM's answers have the tokens it gives on the CPU."""
+    assert [each["tokens"] for each in answers(run)] == [
+        SMOL_LLAMA_220M_REFERENCE,
+        SMOL_LLAMA_220M_REFERENCE,
+    ], run.tail()
+
+
+def assert_the_reset_card_was_brought_back(run: Served) -> None:
+    """The operator wrote the card's table again, and left its ID to the
+    worker that has the card."""
+    card = UNLUCKY_ON_THE_GRID
+    assert any(
+        line.startswith(f"guest: did write card {card}'s table: ")
+        for line in run.said
+    ), run.tail()
+    assert any(
+        line.startswith(f"guest: did leave card {card}'s ID")
+        for line in run.said
+    ), run.tail()
+
+
+def assert_every_way_was_written_to_by_each_answer(run: Served) -> None:
+    """Every card had sent each of its neighbours its part by each answer:
+    the card that was reset among them, by the second."""
+    ways = ROWS * COLUMNS * (ROWS + COLUMNS - 2)
+    assert [
+        each["written_to"] for each in sent_on_the_grid_by_each_answer(run)
+    ] == [ways, ways], run.tail()
 
 
 def assert_every_card_sent_more_after_it(run: Served) -> None:
@@ -696,25 +901,29 @@ def served_from_cores(
 
 
 def served_from_a_grid_on_cores_of(
-    cores: int, cards_run: str, firmware, model: Path
+    cores: int, cards_run: str, firmware, model: Path, arguments: str = ""
 ) -> Served:
     """The vLLM guest's run, with the grid's cards placed onto `cores` cores.
 
-    The cards run what `a_grid_running` has them run.
+    The cards run what `a_grid_running` has them run, Zephyr's from their
+    ROMs, as a card that is reset needs, and `arguments` are as `served`
+    has them.
     """
+    zephyr = cards_run == "Zephyr"
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
         serve_in_a_process(
             directory,
             rows=ROWS,
             columns=COLUMNS,
-            card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+            card_image=firmware(IMAGE) if zephyr else None,
+            card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
             memory_size=GRID_CARD_MEMORY,
             cores=cores,
         ) as simulation,
     ):
         return run_the_vllm_guest(
-            None, simulation.sockets, directory, model, guest=GRID
+            None, simulation.sockets, directory, model, arguments, guest=GRID
         )
 
 
