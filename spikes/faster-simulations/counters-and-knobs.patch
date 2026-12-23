@@ -1,0 +1,300 @@
+diff --git a/python/socpuppet/platform.py b/python/socpuppet/platform.py
+index a49ff644..195c34c5 100644
+--- a/python/socpuppet/platform.py
++++ b/python/socpuppet/platform.py
+@@ -199,7 +199,13 @@ class Platform:
+         from socpuppet import _core  # the simulator loads here, not on import
+ 
+         native = _core.Platform(color_log=stdout_wants_color())
+-        native.set_quantum(self._quantum)
++        # SPIKE: $SOCPUPPET_QUANTUM_NS, if set.
++        import os
++
++        quantum_ns = os.environ.get("SOCPUPPET_QUANTUM_NS")
++        native.set_quantum(
++            self._quantum if quantum_ns is None else int(quantum_ns) * 1000
++        )
+         for path, placed in self._placed.items():
+             native.add(path, placed.component.implementation, parameters[path])
+             placed.component.configure(native, path)
+diff --git a/src/socpuppet/core/tensor_engine_logic.cpp b/src/socpuppet/core/tensor_engine_logic.cpp
+index 8b6f728d..8d0fc9af 100644
+--- a/src/socpuppet/core/tensor_engine_logic.cpp
++++ b/src/socpuppet/core/tensor_engine_logic.cpp
+@@ -171,6 +171,7 @@ bool TensorEngineLogic::Run(const Job& job) {
+     return false;
+   }
+   for (std::uint32_t step = 0; step < job.list_length; ++step) {
++    if (step != 0) pause_.BetweenSteps();
+     fault_ = Step(job.list_address + (step * TENSOR_DESCRIPTOR_SIZE));
+     if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
+       failed_at_ = step;
+diff --git a/src/socpuppet/core/tensor_engine_logic.h b/src/socpuppet/core/tensor_engine_logic.h
+index 4109ea95..c0eb4bd7 100644
+--- a/src/socpuppet/core/tensor_engine_logic.h
++++ b/src/socpuppet/core/tensor_engine_logic.h
+@@ -20,6 +20,8 @@ class Pause {
+  public:
+   virtual ~Pause() = default;
+   virtual void Awhile() = 0;
++  // SPIKE: between two steps of a list.
++  virtual void BetweenSteps() {}
+ };
+ 
+ // What the accelerator card's tensor engine does, with no simulator
+diff --git a/src/socpuppet/models/process_bridge_end.h b/src/socpuppet/models/process_bridge_end.h
+index 4b6529fd..e3da73a1 100644
+--- a/src/socpuppet/models/process_bridge_end.h
++++ b/src/socpuppet/models/process_bridge_end.h
+@@ -2,12 +2,16 @@
+ #define SOCPUPPET_MODELS_PROCESS_BRIDGE_END_H_
+ 
+ #include <poll.h>
++#include <sched.h>
++#include <unistd.h>
+ 
+ #include <algorithm>
+ #include <cerrno>
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <format>
+@@ -36,6 +40,59 @@
+ 
+ namespace socpuppet {
+ 
++// SPIKE: what a process's bridges did, written to
++// $SOCPUPPET_BRIDGE_COUNTS.<pid> as the process ends.
++struct BridgeCounts {
++  std::uint64_t crossings = 0, cross_wait_ns = 0, cross_sleeps = 0;
++  std::uint64_t cross_bytes = 0;
++  std::uint64_t waited[6] = {};  // <10us <50us <200us <1ms <10ms more
++  std::uint64_t looks = 0, looks_that_found = 0, look_ns = 0;
++  std::uint64_t answered_on_the_stack = 0, answered_by_the_thread = 0;
++  std::uint64_t answer_ns = 0;
++  std::uint64_t steps = 0, idle_waits = 0, idle_wait_ns = 0, step_ns = 0;
++  std::uint64_t waits_for_what_comes = 0, wait_for_what_comes_ns = 0;
++  static std::uint64_t Now() {
++    return static_cast<std::uint64_t>(
++        std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch())
++            .count());
++  }
++  ~BridgeCounts() {
++    const char* to = std::getenv("SOCPUPPET_BRIDGE_COUNTS");
++    if (to == nullptr) return;
++    const std::string path = std::string(to) + "." + std::to_string(::getpid());
++    if (FILE* file = std::fopen(path.c_str(), "w")) {
++      const auto n = [](std::uint64_t v) {
++        return static_cast<unsigned long long>(v);
++      };
++      const auto ms = [](std::uint64_t v) {
++        return static_cast<double>(v) / 1e6;
++      };
++      std::fprintf(
++          file,
++          "{\"crossings\": %llu, \"cross_wait_ms\": %.3f, \"cross_sleeps\": "
++          "%llu, \"cross_bytes\": %llu, \"waited\": [%llu, %llu, %llu, %llu, "
++          "%llu, %llu], \"looks\": %llu, \"looks_that_found\": %llu, "
++          "\"look_ms\": %.3f, \"answered_on_the_stack\": %llu, "
++          "\"answered_by_the_thread\": %llu, \"answer_ms\": %.3f, \"steps\": "
++          "%llu, \"step_ms\": %.3f, \"idle_waits\": %llu, \"idle_wait_ms\": "
++          "%.3f, \"waits_for_what_comes\": %llu, \"wait_for_what_comes_ms\": "
++          "%.3f}\n",
++          n(crossings), ms(cross_wait_ns), n(cross_sleeps), n(cross_bytes),
++          n(waited[0]), n(waited[1]), n(waited[2]), n(waited[3]), n(waited[4]),
++          n(waited[5]), n(looks), n(looks_that_found), ms(look_ns),
++          n(answered_on_the_stack), n(answered_by_the_thread), ms(answer_ns),
++          n(steps), ms(step_ns), n(idle_waits), ms(idle_wait_ns),
++          n(waits_for_what_comes), ms(wait_for_what_comes_ns));
++      std::fclose(file);
++    }
++  }
++};
++inline BridgeCounts& Counts() {
++  static BridgeCounts counts;
++  return counts;
++}
++
+ class ProcessBridgeEnd;
+ 
+ // Every process bridge end in this process. 💡 A process is one thread,
+@@ -389,8 +446,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+         .extensions = std::move(*extensions),
+     });
+     if (bridges_.InStep() && !debug) return ReplyInStep(id);
++    const std::uint64_t crossed_at = BridgeCounts::Now();
++    ++Counts().crossings;
++    Counts().cross_bytes += length;
++    std::uint64_t answering_ns = 0;
+     const auto stop_spinning =
+-        std::chrono::steady_clock::now() + kSpinBeforeSleeping;
++        std::chrono::steady_clock::now() + SpinBeforeSleeping();
+     for (;;) {
+       const bool something_came = bridges_.TakeWhatHasCome();
+       // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
+@@ -399,17 +460,39 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       // ⚠️ Debug transport may not wait in simulated time, and an ordinary
+       // transaction may: a debug access answers only the far ends' debug
+       // accesses, and theirs wait for the kernel.
++      const std::uint64_t before_answering = BridgeCounts::Now();
+       const bool answered =
+           bridges_.AnswerWhatWasAsked(/*debuggers_only=*/debug);
+-      if (std::optional<Message> reply = TakeReply(id)) return reply;
++      if (answered) {
++        answering_ns += BridgeCounts::Now() - before_answering;
++        ++Counts().answered_on_the_stack;
++      }
++      if (std::optional<Message> reply = TakeReply(id)) {
++        // The wait for the reply, less what was spent answering others.
++        const std::uint64_t waited =
++            BridgeCounts::Now() - crossed_at - answering_ns;
++        Counts().cross_wait_ns += waited;
++        const int bucket = waited < 10'000       ? 0
++                           : waited < 50'000     ? 1
++                           : waited < 200'000    ? 2
++                           : waited < 1'000'000  ? 3
++                           : waited < 10'000'000 ? 4
++                                                 : 5;
++        ++Counts().waited[bucket];
++        return reply;
++      }
+       if (pipe_.FarEndHasGone()) {
+         // Nothing more will come: the run ends with the error, by name
+         // (ProcessBridges::ThrowWhatWentWrong).
+         a_crossing_found_it_gone_ = true;
+         return std::nullopt;
+       }
++      // SPIKE: $SOCPUPPET_SPIN_YIELD has a spinning call offer its core.
++      static const bool yields = std::getenv("SOCPUPPET_SPIN_YIELD") != nullptr;
++      if (yields && !something_came && !answered) ::sched_yield();
+       if (!something_came && !answered &&
+           std::chrono::steady_clock::now() >= stop_spinning) {
++        ++Counts().cross_sleeps;
+         bridges_.WaitForWhatComes();
+       }
+     }
+@@ -489,6 +572,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+         wire_out[message.address].write(message.data[0] != 0);
+         wait(sc_core::SC_ZERO_TIME);
+       } else {
++        ++Counts().answered_by_the_thread;
+         Answer(message);
+       }
+     }
+@@ -564,7 +648,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       return;
+     }
+     sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
++    const std::uint64_t answering_from = BridgeCounts::Now();
+     initiator->b_transport(transaction, delay);
++    Counts().answer_ns += BridgeCounts::Now() - answering_from;
+     Reply(request, transaction.get_response_status(),
+           read ? std::move(data) : std::vector<std::uint8_t>{});
+   }
+@@ -586,6 +672,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+   // How long a call waiting for its reply spins before it sleeps: the blade
+   // spike's figure, at which one thread a process was as fast as three.
+   static constexpr std::chrono::microseconds kSpinBeforeSleeping{50};
++  // SPIKE: $SOCPUPPET_SPIN_US, if set.
++  static std::chrono::microseconds SpinBeforeSleeping() {
++    static const std::chrono::microseconds spin = [] {
++      const char* us = std::getenv("SOCPUPPET_SPIN_US");
++      return us != nullptr ? std::chrono::microseconds{std::atol(us)}
++                           : kSpinBeforeSleeping;
++    }();
++    return spin;
++  }
+ 
+   ProcessBridgePipe& pipe_;
+   ProcessBridges& bridges_;
+@@ -623,6 +718,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+   // hundred pipes: the ones that can say by a descriptor whether anything
+   // has come are asked all at once, by one call to the system, and only
+   // those that say so are read.
++  ++Counts().looks;
++  const std::uint64_t looked_at = BridgeCounts::Now();
+   const std::span<const int> readable = watched_.Readable();
+   bool something_came = false;
+   for (std::size_t index = 0; index < ends_.size(); ++index) {
+@@ -638,6 +735,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+     }
+     if (end.TakeWhatHasCome()) something_came = true;
+   }
++  if (something_came) ++Counts().looks_that_found;
++  Counts().look_ns += BridgeCounts::Now() - looked_at;
+   return something_came;
+ }
+ 
+@@ -751,6 +850,11 @@ inline void ProcessBridges::WaitForWhatComes(
+   };
+   // ⚠️ nfds_t is narrower than a size on macOS.
+   const auto count = static_cast<nfds_t>(pipes.size());
++  ++Counts().waits_for_what_comes;
++  struct Waited {
++    std::uint64_t from = BridgeCounts::Now();
++    ~Waited() { Counts().wait_for_what_comes_ns += BridgeCounts::Now() - from; }
++  } const waited;
+   while (::poll(pipes.data(), count, timeout()) < 0) {
+     if (errno == EINTR) continue;
+     throw std::runtime_error(
+diff --git a/src/socpuppet/models/run_free.h b/src/socpuppet/models/run_free.h
+index 0f9b917b..c073dc22 100644
+--- a/src/socpuppet/models/run_free.h
++++ b/src/socpuppet/models/run_free.h
+@@ -200,10 +200,18 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+       continue;
+     }
+     if (const auto due = idle.DueOnTheWall(platform)) {
+-      if (!something_came) far_ends_outside.WaitForWhatComes(bridges, due);
++      if (!something_came) {
++        ++Counts().idle_waits;
++        const std::uint64_t from = BridgeCounts::Now();
++        far_ends_outside.WaitForWhatComes(bridges, due);
++        Counts().idle_wait_ns += BridgeCounts::Now() - from;
++      }
+       continue;
+     }
++    ++Counts().steps;
++    const std::uint64_t from = BridgeCounts::Now();
+     platform.Step();
++    Counts().step_ns += BridgeCounts::Now() - from;
+   }
+ }
+ 
+diff --git a/src/socpuppet/models/tensor_engine.h b/src/socpuppet/models/tensor_engine.h
+index 74d45026..b2cc347d 100644
+--- a/src/socpuppet/models/tensor_engine.h
++++ b/src/socpuppet/models/tensor_engine.h
+@@ -2,6 +2,7 @@
+ #define SOCPUPPET_MODELS_TENSOR_ENGINE_H_
+ 
+ #include <cstdint>
++#include <cstdlib>
+ #include <optional>
+ #include <span>
+ #include <vector>
+@@ -80,7 +81,18 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
+   // A wait between two looks at a word: the engine's process is the
+   // command device's own thread, which may wait.
+   void Awhile() override {
+-    wait(sc_core::sc_time(kLookAgainNs, sc_core::SC_NS));
++    // SPIKE: $SOCPUPPET_ENGINE_LOOK_NS, if set.
++    static const double look_ns = [] {
++      const char* ns = std::getenv("SOCPUPPET_ENGINE_LOOK_NS");
++      return ns != nullptr ? std::atof(ns) : kLookAgainNs;
++    }();
++    wait(sc_core::sc_time(look_ns, sc_core::SC_NS));
++  }
++  // SPIKE: $SOCPUPPET_ENGINE_YIELDS gives the kernel back between steps.
++  void BetweenSteps() override {
++    static const bool yields =
++        std::getenv("SOCPUPPET_ENGINE_YIELDS") != nullptr;
++    if (yields) wait(sc_core::SC_ZERO_TIME);
+   }
+ 
+   // The card's memory, as the logic reaches it.

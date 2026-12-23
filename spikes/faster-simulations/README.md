@@ -1,0 +1,160 @@
+# The faster-simulations spike 🚧
+
+This spike asks where a simulation's time on the wall clock goes, and what would make it shorter. It measures one workload, the small transformer of [the blade](../../docs/blade.md) and [the grid](../../docs/grid.md) answering a prompt, in one simulator and shared out among processes ([placement](../../docs/placement.md)), and it keeps the scripts that measured, the experiments that did not pay, and two patches that are not landed.
+
+🎓 Three clocks appear on this page. **Wall time** is what a stopwatch beside the machine says. **Processor time** is how long the machine's cores were busy, summed, so it is more than the wall time when several work at once, or when one spins while it waits. **Simulated time** is the time inside the simulation, the one the chips' own clocks tell.
+
+⚠️ Nothing here is part of socpuppet. It is exploratory code, not written test-first, and nothing under `src/`, `python/` or `tests/` may depend on it. The two `.patch` files change socpuppet's sources and are for measuring with: apply one to a checkout you will throw away.
+
+## What is here
+
+| Path | What |
+|---|---|
+| `measure.py` | A layout's wall time, processor time and voluntary switches: the middle one of several runs, each a process of its own, the layouts taking turns. `--trees before=PATH after=PATH` runs each layout in two checkouts in turn, which is how a change is measured against what it changed. |
+| `phases.py`, `phases_board.py` | A grid's run part by part: built, fabric up, programs loaded, each token, unloaded, by the wall and by the simulated clock. |
+| `when.py` | Every line a run said, with when it was said on both clocks. |
+| `crossings.py`, `crossings_board.py` | What one access costs by its size, in one kernel and from one process to another. |
+| `counts.py` | Sums what each process's bridges counted (it needs `counters-and-knobs.patch` built). |
+| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`, and knobs in the environment: `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
+| `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn. |
+
+## Running it
+
+```sh
+export SOCPUPPET_FIRMWARE_DIR=$PWD/build/firmware     # for the Zephyr layouts
+uv run python spikes/faster-simulations/measure.py --runs 5 \
+    blade:1 blade:6 grid:4x4:1 grid:4x4:4 grid:8x8:1 grid:8x8:8 zephyr-grid:4x4:1
+uv run python spikes/faster-simulations/phases.py 8x8 1 zephyr
+uv run python spikes/faster-simulations/crossings.py
+```
+
+A layout is `board:size:cores`: `grid:8x8:8` is the 8 by 8 grid answering the prompt on eight cores, `zephyr-` in front has the chips run their Zephyr firmware in place of 🎭 the stand-in (a script in Python that answers as the firmware does), and `up:` brings the grid up and tries every pair without the model.
+
+## Where it was measured
+
+Every figure on this page is from one machine unless it says otherwise: a 6-core, 12-thread Ryzen 5 7600X3D, in an Ubuntu 24.04 container (GCC 13.3, Python 3.13), with nothing else of note running (a load average of 1 to 3, most of it these runs). Each is the middle one of five runs, three for the 8 by 8 grid on Zephyr.
+
+⚠️ **Two builds of the same work differ by up to 5%.** The 8 by 8 grid in one kernel ran in 1.66 s at one commit and 1.75 s at the next, which changed nothing that one kernel runs: `perf stat` counted the same 19.6 billion instructions in both, and 6% more cycles in the second. Where the compiler happens to put the code moves the figure that much, so a difference under a twentieth between two builds is not a finding.
+
+⚠️ None of it was measured with a QEMU guest, with vLLM, or on QBox. Those need a machine with QEMU and a vfio-user build, which this one has not got, and the desktop that has them was busy.
+
+## Where the time goes
+
+**In one kernel, on the stand-in**, the 8 by 8 grid takes 1.6 to 1.8 s: about 0.65 s to build the platform, bring the fabric up and load 64 programs, and 0.12 s for each of eight tokens. `perf`, with numpy held to one thread, found no one place: the Python interpreter running the scripts 15%, a memory's copy 17% (a loop of one byte a turn, [fixed](#what-landed)), handing a tensor operation to numpy and back 6%, and the rest thinly spread over SystemC, the routers and the links. With numpy's threads as they come, a quarter of the samples (two thirds, for the 4 by 4) were OpenBLAS's idle threads spinning: 0.7 s of processor time a run, and up to 14% of the wall time of the smallest ([below](#numpys-threads-in-the-process-you-run)).
+
+**In one kernel, on Zephyr**, the same grid takes 11.7 s, and 81% of the samples are in the interpreter that runs the RISC-V instructions. `phases.py` says which instructions: loading the 64 programs is 9.95 s of it and 26.6 s of simulated time, and the tokens cost what they cost the stand-in. A chip's firmware zeroes a megabyte of window for each program with the C library's `memset`, which here is four instructions a byte ([below](#the-firmware-clears-a-megabyte-a-byte-at-a-time)).
+
+**On cores**, the time was in asking. A process looked at every one of its bridges' pipes each time round its loop and each turn of a crossing's spin: for the 8 by 8 grid on two cores, `strace -c` counted 23.2 million `recvfrom` calls, 23.1 million of them finding nothing, for 107 thousand messages sent. That is what made two cores take 8.3 s where one took 1.9 s, and it is [fixed](#what-landed). What is left is the crossings themselves: on eight cores the grid makes 53 thousand, each waiting 20 to 30 µs for its reply, and the head node tries and loads the chips one at a time, so there is little to do at once.
+
+## What landed
+
+Five changes came out of the spike, each a commit of its own outside it. Before is `main` as it was when the spike ended, after is all five on top of it, the two checkouts taking turns:
+
+| Layout | Firmware | Before | After |
+|---|---|---|---|
+| Blade, 1 core | 🎭 stand-in | 0.106 s | 0.091 s |
+| Blade, 6 cores | 🎭 stand-in | 0.209 s | 0.203 s |
+| 4 by 4, 1 core | 🎭 stand-in | 0.351 s | 0.271 s |
+| 4 by 4, 2 cores | 🎭 stand-in | 0.561 s | 0.384 s |
+| 4 by 4, 4 cores | 🎭 stand-in | 0.560 s | 0.411 s |
+| 4 by 4, 8 cores | 🎭 stand-in | 0.669 s | 0.541 s |
+| 4 by 4, 17 cores | 🎭 stand-in | 0.808 s | 0.748 s |
+| 8 by 8, 1 core | 🎭 stand-in | 2.23 s | 1.61 s |
+| 8 by 8, 2 cores | 🎭 stand-in | 8.62 s | 2.11 s |
+| 8 by 8, 8 cores | 🎭 stand-in | 6.27 s | 1.95 s |
+| 8 by 8, 12 cores | 🎭 stand-in | 6.83 s | 2.07 s |
+| Blade, 1 core | Zephyr | 0.296 s | 0.279 s |
+| 4 by 4, 1 core | Zephyr | 1.60 s | 1.48 s |
+| 4 by 4, 2 cores | Zephyr | 2.09 s | 1.60 s |
+| 4 by 4, 8 cores | Zephyr | 1.92 s | 1.57 s |
+| 4 by 4, 17 cores | Zephyr | 1.99 s | 1.84 s |
+| 8 by 8, 1 core | Zephyr | 12.5 s | 11.7 s |
+| 8 by 8, 8 cores | Zephyr | 23.9 s | 12.1 s |
+| 8 by 8, 12 cores | Zephyr | 24.2 s | 12.3 s |
+| 8 by 8 brought up, 1 core | 🎭 stand-in | 0.478 s | 0.474 s |
+| 8 by 8 brought up, 8 cores | 🎭 stand-in | 4.45 s | 1.05 s |
+| 8 by 8 brought up, 8 cores | Zephyr | 4.80 s | 1.23 s |
+
+The figures beside each change below are from the sitting that made it, against `main` as it was that day, which was a little quicker in one kernel than the `main` of the table (1.94 s for the 8 by 8 grid, where the table's took 2.23 s: the memory's loop of bytes had grown from 17% of the samples to 29%).
+
+- ✅ **A process asks all its pipes at once whether anything has come**, with one call to the operating system, and reads only those that say so. The 8 by 8 grid on 2, 8 and 12 cores: 8.35 s to 4.08, 6.14 to 2.98, 6.71 to 3.28.
+- ✅ **A bridge's end with nothing asked of it says so without sorting its queue**, which had allocated three queues an end a turn. The same three: to 3.01, 2.47 and 2.61 s.
+- ✅ **A memory copies its bytes by one `memmove`.** GCC 13 copies a `const` range a byte at a time ([upstream.md](../../docs/upstream.md#gcc-13s-stdrangescopy-moves-the-bytes-of-a-const-range-one-at-a-time)). The 8 by 8 grid in one kernel: 1.94 s to 1.66.
+- ✅ **On Linux the asking is by epoll**, which costs by what has come and not by how many pipes there are: a look at 160 pipes went from 11.7 µs to 1.6. The same three layouts again: to 2.05, 1.93 and 2.04 s.
+- ✅ **A bridge's reply and a script's write copy by `memmove` too.** A megabyte written by a script in one kernel: 550 µs to 345. Across two processes, 64 KiB read: 39 µs to 26.
+
+## What was tried and not landed
+
+### The firmware clears a megabyte a byte at a time
+
+`firmware-clears-by-words.patch` has the accelerator's firmware zero a program's window eight words a turn in place of `memset`. Zephyr's C library is built small, and its `memset` is a loop of four instructions for each byte; a window is half a megabyte at 4 by 4 and a megabyte at 8 by 8, for every chip, on a CPU that is itself interpreted.
+
+| Layout, on Zephyr | As released | Clearing by words |
+|---|---|---|
+| Blade, 1 core | 0.282 s | 0.140 s |
+| 4 by 4, 1 core | 1.49 s | 0.514 s |
+| 4 by 4, 4 cores | 1.62 s | 0.629 s |
+| 8 by 8, 1 core | 11.7 s | 3.31 s |
+| 8 by 8, 8 cores | 12.1 s | 3.57 s |
+
+Loading the 64 programs goes from 9.95 s to 1.57 s, and from 26.6 s of simulated time to 3.5 s.
+
+✅ **It pays, three times over, and it is the largest finding here.** It is not landed because the firmware's images are a release of their own: a change to the firmware's sources is a new release to build and publish, which is the maintainer's to do. 💡 Building the C library for speed (`CONFIG_SPEED_OPTIMIZATIONS`, or picolibc's own switch) may give the same without a line of ours, and would quicken `memcpy` with it: untried.
+
+### How long a crossing spins before it sleeps
+
+A crossing spins for 50 µs, reading the pipes, before it sleeps until something comes. `SOCPUPPET_SPIN_US` sets it:
+
+| Layout | 0 µs | 50 µs | 200 µs | 1 ms | 5 ms |
+|---|---|---|---|---|---|
+| 8 by 8, 8 cores | 2.44 s | 1.93 s | 1.92 s | 1.92 s | 1.92 s |
+| 4 by 4, 4 cores | 0.441 s | 0.417 s | 0.408 s | 0.407 s | 0.412 s |
+| Blade, 6 cores | 0.209 s | 0.202 s | 0.208 s | 0.216 s | 0.220 s |
+| 4 by 4, 17 processes on 12 threads | 0.597 s | 0.777 s | 0.868 s | 1.14 s | 1.53 s |
+
+✅ **50 µs is right while each process has a core**, and ❌ wrong when they have not: with 17 processes on 12 threads, not spinning at all is a quarter quicker, since a process that spins holds the core its answer needs. That is the likely reason a guest's cards were slower on 8 and 16 cores than on 4 on the 24-core desktop, where QEMU and vLLM's workers want cores too; it was not measured there. Not landed: whether to spin is a policy (count the machine's cores, or stop spinning after a spin that did not pay), and a decision.
+
+- ❌ `SOCPUPPET_SPIN_YIELD=1`, giving the core up between looks while spinning: nothing gained where each has a core, and 0.75 s to 1.27 s where they have not.
+
+### The tensor engine
+
+- ❌ `SOCPUPPET_ENGINE_YIELDS=1`, the engine giving the kernel back between a job's steps: 1.93 s to 1.97 s for the 8 by 8 grid on eight cores. No difference to this workload; what it is for, a guest's registers answered sooner, was not measured.
+- ❌ `SOCPUPPET_ENGINE_LOOK_NS`, how often a waiting engine looks again, 1 µs of simulated time as built: 100 ns and 10 ns change nothing, 10 µs makes the 8 by 8 grid 4% slower in one kernel and 100 µs 40%, as the scripts that wait for the engine then poll for longer.
+
+### The quantum
+
+🎓 The quantum is how far one CPU may run ahead of the rest before it lets them catch up, 100 µs of simulated time as built. `SOCPUPPET_QUANTUM_NS` sets it.
+
+| Layout, on Zephyr | 10 µs | 100 µs | 1 ms |
+|---|---|---|---|
+| 4 by 4, 1 core | 1.96 s | 1.49 s | 1.50 s |
+| 4 by 4, 8 cores | 2.08 s | 1.60 s | 1.75 s |
+| 8 by 8, 1 core | 15.8 s | 11.7 s | 11.7 s |
+
+❌ **100 µs stays.** A shorter one costs a quarter more, and a longer one gains nothing in one kernel and loses a tenth on cores. On the stand-in, which has no CPU to run ahead, it changes nothing (1.63 s at all three).
+
+### Waiting out idle time more exactly
+
+❌ An idle process waits on the wall for what its clock says is next, by `poll`, which counts in milliseconds. With `ppoll`, which counts in nanoseconds, the 4 by 4 grid on Zephyr on four cores took 1.608 s against 1.615 s. The idle waits are real idleness: the chips waiting for the head node.
+
+### numpy's threads in the process you run
+
+The processes a simulation starts keep numpy to one thread, and the one you run yourself has numpy as it comes, which was decided: that process is yours. With `OPENBLAS_NUM_THREADS=1` set for it, in one kernel: the blade 0.098 s to 0.084 s, the 4 by 4 grid 0.312 s to 0.300 s, the 8 by 8 the same, and 0.7 s less processor time for each. Small on a quiet machine, and it grows with what else wants the cores. Not landed, as it would undo a decision.
+
+### What a crossing costs
+
+By `crossings.py`, a script on one SoC writing to and reading from a RAM on another, in microseconds an access, as landed:
+
+| Bytes | One kernel: write | read | Two processes: write | read |
+|---|---|---|---|---|
+| 4 | 1.0 | 0.9 | 12.3 | 7.6 |
+| 256 | 1.1 | 0.9 | 13.0 | 8.6 |
+| 4096 | 1.4 | 1.1 | 14.0 | 11.1 |
+| 65,536 | 5.1 | 3.7 | 30.9 | 26.5 |
+| 1,048,576 | 345 | 321 | 936 | 979 |
+
+A crossing is about ten times an access in one kernel however small it is: two messages through the operating system and a process woken at each end. After the copies were made `memmove`s, `perf` finds a megabyte's time in the C library's `memmove` and the operating system and nowhere in socpuppet: the bytes are copied six to eight times on their way. 🚧 Fewer copies, or memory that two processes share so that a RAM is not crossed to at all, is the next lever, and a design of its own ([process-bridge.md](../../docs/models/process-bridge.md#what-it-leaves-out)).
+
+### Loading the chips one at a time
+
+The head node loads each chip's program and waits for it before the next. On eight cores the 8 by 8 grid on Zephyr spends 10.5 s loading, as it does on one, where sixty-four chips could each clear and relocate their own program at once. 🚧 Not tried: it wants the head node's software to start every load and then wait for all, which is a change to what the model's host does.
