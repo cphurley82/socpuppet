@@ -1,6 +1,6 @@
 # Scale-up link
 
-The link that joins accelerator cards to each other, so that one card's tensor engine reads, writes and atomically updates another card's memory: each card's [scale-up port](scale-up-port.md), 🎭 the [switch](scale-up-switch.md) they meet at, and what crosses between them. 🌱 New to scale-up? [Scale-up, from the start](../scale-up.md) has the words and the reading order, and this page is the second stop.
+The link that joins accelerator cards to each other, so that one card's tensor engine reads, writes and atomically updates another card's memory: each card's [scale-up port](scale-up-port.md), 🎭 the [switch](scale-up-switch.md) they meet at, and what crosses between them. 🌱 New to scale-up? [Scale-up, from the start](../scale-up.md) has the words and the reading order, and this page is the third stop, after the lab and the card's page.
 
 ## What it stands for
 
@@ -141,8 +141,8 @@ How to read it: a link is in one of three states, and each arrow is something th
 4. **Take each such card out**: its route is removed, so the switch refuses accesses for its ID.
 5. **Reset its port if its link is still down**: held down and let up, which trains the link again. A port the manager holds down on purpose is left down instead.
 6. **Wait**, for no longer than `timeout` (100 ms of simulated time unless told), for two things in turn. First, for the switch to hear of each reset it has not heard of yet: a card that had lost its ID while its port still looked untouched (step 2) is left alone until that port says `CHANGED`. Then, for the links of the cards that are out to come up.
-7. **Bring in each card whose link is up**: it is given its ID again if a reset took it, and routed to again. That goes for a card this look took out, and equally for one left out before, by a `bring_up` that went ahead without it or by a port held down and since let up: its link has come up, so it is brought in, and `READY` is left as it was.
-8. **Say the fabric is ready** (`READY` = 1), once no card it was taken out for is still missing.
+7. **Bring in each card whose link is up**: it is given its ID again if a reset took it, and routed to again. That goes for a card this look took out, and equally for one left out before, by a `bring_up` that went ahead without it or by a port held down and since let up: its link has come up, so it is brought in, and bringing it in does not by itself change `READY`.
+8. **Say the fabric is ready again** (`READY` = 1), if this `mend` or one before it took a card out and every such card is back. A card still missing leaves `READY` at 0 for the next `mend`, and a `mend` that took nobody out and found nobody missing does not write `READY` at all.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -215,7 +215,7 @@ sequenceDiagram
     participant card as card 2
     participant sw as 🎭 the switch
     participant fm as 🧵 sp.FabricManager
-    Note over card: reset: its ID is gone, and its link goes down
+    Note over card: reset: its ID is gone, its link goes down,<br/>and its firmware starts again
     fm->>sw: mend: read PORT_STATUS[2]
     sw-->>fm: UP, not CHANGED
     Note over sw: the switch has not heard yet
@@ -224,7 +224,7 @@ sequenceDiagram
     Note over fm: IdLost: take card 2 out, and give it<br/>nothing until port 2 says CHANGED
     card-)sw: my link went down
     Note over sw: PORT_STATUS[2]: CHANGED, and not UP
-    card->>sw: the firmware has started again: bring the link up
+    card->>sw: the firmware trains the link again
     Note over sw: PORT_STATUS[2]: CHANGED, UP
     fm->>sw: read PORT_STATUS[2]
     sw-->>fm: UP, CHANGED: now the reset is heard

@@ -161,11 +161,11 @@ A run whose program waits for another card (a `WAIT` step) waits as long as that
 - **The host asks.** `card.abort(job)` writes the job's request ID to the frontend's `ABORT`: that run, and every run sent before it that the card has not yet answered, ends with the status `ABORTED`, whether it had started or not. 🎓 It is NCCL's `ncclCommAbort`: a run that waits for a peer that will never come waits for ever otherwise, and only the host, which sees every card, knows the peer is gone.
 - **The card's link goes down.** The firmware watches its scale-up port while its engine works, and stops the engine if the link goes down: the run ends with `LINK_DOWN`.
 
-Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the step it stopped at. A run that was done first is answered as it went. ⚠️ An aborted collective leaves its flags half counted, so a program that has been part of one is loaded again before the group runs again; what a program exports starts as zeros at each `LOAD`.
+Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the step it stopped at. A run that had already finished when the abort came is answered as it went, and not as aborted. ⚠️ An aborted collective leaves its flags half counted, so a program that has been part of one is loaded again before the group runs again; what a program exports starts as zeros at each `LOAD`.
 
 ### A reset
 
-`card.reset()` resets the whole card, as at power-on, through the frontend's `RESET` register: its CPU starts its firmware again, and its frontend, tensor engine, scale-up port and the CPU's interrupt controller forget everything, so its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The runtime then enables the card again, as `bring_up_the_card()` did, and waits for the firmware to say it is ready. A handle from before is refused with `sp.StaleHandle`, before anything is sent, because the card gives handles from 1 again and the same number may now be another program's; a plain number, which says nothing of when it was given, is sent as it is. 🎓 It stands for a card's own reset in its first register block, as MHI's SoC reset is for Qualcomm's AI 100, the least a host can do that a real card has: it needs nothing of PCIe's (no secondary bus reset at the root port, no function-level reset), and the PCIe link stays up.
+`card.reset()` resets the whole card, as at power-on, through the frontend's `RESET` register: its CPU starts its firmware again, and its frontend, tensor engine, scale-up port and the CPU's interrupt controller forget everything, so its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The runtime then enables the card again, as `bring_up_the_card()` did, and waits for the firmware to say it is ready. A handle from before is refused with `sp.StaleHandle`, before anything is sent, because the card gives handles from 1 again and the same number may now be another program's; a plain number, which says nothing of when it was given, is sent as it is. 🎓 It stands for a card's own reset, a register in its first register block, which is the smallest reset a real card gives its host (Qualcomm's AI 100 has one, the SoC reset of its MHI interface): it needs nothing of PCIe's (no secondary bus reset at the root port, no function-level reset), and the PCIe link stays up.
 
 A card reset by someone other than its runtime, with a write to `RESET` of its own, is not enabled any more, and the runtime sees that at its next look: `card.check(handle)` then refuses every handle from before as stale and leaves the card as it is, and `card.recover()` enables it again. Sending a request recovers it first, so that it can answer. A run the card was in the middle of is lost: the card has forgotten it and will never answer, so `card.wait(job)` raises `sp.CardWasReset`. 💡 The runtime sees that because it never waits for an interrupt longer than `LOOK_AGAIN`, 10 ms of simulated time: a reset card says nothing, and nor do the cards waiting for its part of a collective.
 
@@ -197,7 +197,7 @@ How to read it: one write, and what each part of the card forgets. What stays is
 
 ### A program
 
-🎓 A program is what a compiler for a real NPU makes of a network: the steps, and the weights they use. Here it is "shape B" of the [blade's spike](../history/blade-software-spike.md): the tensor engine's own descriptors, and the constants after them, in one image. `sp.Program` makes one from tensors and steps, and works out where each tensor goes.
+🎓 A program is what a compiler for a real NPU makes of a network: the steps, and the weights they use. Here it is the tensor engine's own descriptors, and the constants after them, in one image (the second of the shapes that [an early experiment](../history/blade-software-spike.md) tried, its "shape B"). `sp.Program` makes one from tensors and steps, and works out where each tensor goes.
 
 ```mermaid
 flowchart LR
@@ -258,6 +258,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `LOAD` | Load the program whose image is `FROM_HOST`. | Its handle, which is never 0. |
 | `UNLOAD` | Forget the program `HANDLE`. | Nothing. |
 | `EXECUTE` | Run the program `HANDLE` on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
+| `ASSIGN_ID` | Be known on the scale-up link by the accelerator ID the request carries. The host's [fabric manager](scale-up-link.md#how-a-fabric-comes-up) sends it. | Nothing. |
 
 ⚠️ A request the card does not understand still gets a response: an opcode it does not know is `UNKNOWN_OPCODE`, a handle it does not hold `BAD_HANDLE`, and so on through the statuses below. The card never stays silent and never stops. The one exception is a request it cannot read at all, from a ring where nothing answers, which has no ID to answer with: it is passed over.
 

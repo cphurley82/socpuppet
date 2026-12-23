@@ -50,7 +50,7 @@ flowchart TB
     class mc memory
 ```
 
-How to read it: follow the thick arrows from A's engine to C's memory. Each forwarder looks the ID `0x3C` up in its own table and sends the access out of the port it finds; at C that is port 0, C's own scale-up port. Each dotted arrow is a place the access can be refused, and leads to what the forwarders then say of it.
+How to read it: follow the thick arrows from A's engine to C's memory. Each forwarder looks the ID `0x3C` up in its own table and sends the access out of the port it finds; at C that is port 0, C's own scale-up port. Each dotted arrow is a place the access can be refused, and leads to a rounded box: what each forwarder on the way then has in its `PORT_REFUSED` register for the port the access came in by, which is "refused here" at the forwarder that refused it and "refused beyond" at each one before ([what is refused, and where](#what-is-refused-and-where) has the register).
 
 ## What it does
 

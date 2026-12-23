@@ -41,7 +41,7 @@ flowchart TB
     class bufs,bos,rings memory
 ```
 
-How to read it: three layers, left to right. The program lays each request out itself and hands it to the kernel with an ioctl; the kernel checks it, puts it in the ring and rings the card's doorbell; the card fetches the request and the buffers it names by DMA, and interrupts when it has answered. Green boxes are memory, and the two on the left are the same memory seen from two sides.
+How to read it: three layers, top to bottom. The program lays each request out itself and hands it to the kernel with an ioctl; the kernel checks it, puts it in the ring and rings the card's doorbell; the card fetches the request and the buffers it names by DMA, and interrupts when it has answered. Green boxes are memory, and the two the dotted `mmap` arrow joins are the same memory seen from two sides.
 
 ## Getting it
 
@@ -78,7 +78,20 @@ output = host.carry_out(card.run(handle, spam, program.output_length))
 host.carry_out(card.close())
 ```
 
-The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any. `tools/guest/drive_the_cards_by_their_driver.py` runs a job on each of four cards, `tools/guest/stop_and_reset_a_card.py` aborts a run and resets a card, `tools/guest/bring_up_the_blade.py` brings the fabric up and has four cards add up a tensor across it, and `tools/guest/mend_the_blade.py` has [the blade go wrong](../blade.md#-with-linux-as-the-host) and mends it. `tools/guest/bring_up_the_grid.py` brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other.
+The seam is the `CardDriver` protocol in `socpuppet.accelerator_host`: `Card` asks its driver to send a request, to receive a response, to make a buffer, fill it and read it, to enable, abort and reset the card. `PcieCardDriver` does each with the card's registers and memory of its own; `AccelCardDriver` does each with an ioctl or an `mmap`. Above the seam nothing changes: `sp.FabricManager`, `run_together` (`socpuppet.collectives`) and the transformer's `answer` take these cards as they take any.
+
+The programs the guest runs through the driver are in `tools/guest/`, each a page of Python to copy from:
+
+| Program | What it does |
+|---|---|
+| `drive_the_cards_by_their_driver.py` | Runs a job on each of four cards |
+| `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
+| `bring_up_the_blade.py` | Brings the fabric up, and has four cards add up a tensor across it |
+| `answer_the_prompt.py` | Has the four cards answer [the blade's prompt](../blade.md#the-model), split both ways and on one card alone |
+| `mend_the_blade.py` | Has [the blade go wrong](../blade.md#-with-linux-as-the-host), and mends it |
+| `bring_up_the_grid.py` | Brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other |
+| `mend_the_grid.py` | Has [a grid go wrong](../grid.md#-with-linux-as-the-head-node), and mends it |
+| `load_a_big_program.py` | Loads a program of 32 MiB, bigger than the kernel hands out in one piece without help ([what it leaves out](#what-it-leaves-out)) |
 
 ### 💡 Where the messages are laid out
 
@@ -176,7 +189,7 @@ It is safe because the two never meet. The driver touches the frontend's registe
 
 ### On the simulated RISC-V host
 
-The simulated RISC-V host is the one that verifies: Linux, the driver, the 🧵 runtime, the fabric manager and the cards' firmware are in one SystemC kernel there, with one clock and no socket between them. The [blade](../blade.md)'s work runs on it as in the QEMU guest: the driver binds the four cards, the fabric manager brings the fabric up through the switch's management function, and the cards answer the small transformer's prompt, split both ways and on one card, with the tokens numpy gives.
+The simulated RISC-V host is the one that verifies: Linux, the driver, the 🧵 runtime, the fabric manager and the cards' firmware are in one simulation there (one SystemC kernel, which is the simulator's scheduler and nothing to do with Linux's kernel), with one clock and no socket between them. The [blade](../blade.md)'s work runs on it as in the QEMU guest: the driver binds the four cards, the fabric manager brings the fabric up through the switch's management function, and the cards answer the small transformer's prompt, split both ways and on one card, with the tokens numpy gives.
 
 ```mermaid
 flowchart TB
@@ -240,11 +253,14 @@ guest: tokens one card: em?kkkkk
 
 ⚠️ **A register has to be read whole.** Python's `memoryview` reads a 32-bit item a byte at a time on RISC-V, which the switch's registers refuse and x86-64 hides, so `SysfsFunction` makes each access with a call of CPython's that is one load or one store ([upstream.md](../upstream.md#cpython)).
 
-A BO there is 4 MiB at most (below). The transformer's programs fit with room to spare, the largest 148 KB; stories42M's quarters, 40 MB each, do not, so vLLM's model stays with the QEMU guest.
+A BO there is 4 MiB at most (below). The transformer's programs fit with room to spare, the largest 148 KB; the quarters of stories42M, the language model [vLLM serves](../vllm-plugin.md#the-model), are 40 MB each and do not, so vLLM's model stays with the QEMU guest.
 
 ## What it leaves out
 
-- **Big programs, past 4 MiB, without CMA.** A BO is one stretch of memory the card reaches in one DMA, since a request names one buffer and the card has no scatter list. Without an IOMMU, that is memory physically in one piece, which the page allocator hands out at most 4 MiB of. The guest's kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA. ⚠️ On the simulated RISC-V host the kernel is the firmware's own, which has no CMA, and only DRM's module is built again, so a BO there is 4 MiB at most. 🚧 With an IOMMU, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's; that, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
+- **Big programs, past 4 MiB, without CMA.** A BO is one stretch of memory the card reaches in one DMA, since a request names one buffer and the card has no scatter list. 🎓 An IOMMU is the part of a computer that gives a device addresses of its own for the host's memory; without one, a BO is memory physically in one piece, which the kernel's page allocator hands out at most 4 MiB of.
+  - **In the QEMU guest** the kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA.
+  - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module is built again, so a BO there is 4 MiB at most.
+  - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
 - **Channels.** One program at a time, as the card has one pair of rings.
 - **A link change, reaching user space.** The switch's mark that a link changed is read by the fabric manager when it looks; no interrupt or event tells a program.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
