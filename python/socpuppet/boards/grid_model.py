@@ -42,13 +42,15 @@ def grid_model(
     split: Split = "tensor parallel",
     every_to_every: bool = False,
     card_image: str | None = None,
+    cache: bool = False,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips that answers a prompt.
 
     `split` is how the model is shared out among them, and
     `every_to_every` has the chips of the tensor parallel split add their
     parts up with no regard for the grid. Each chip runs `card_image`, as
-    `grid` has it.
+    `grid` has it. With `cache`, the chips keep a key-value cache
+    (`socpuppet.transformer`): a run is one token's.
     """
     grid(
         board,
@@ -56,7 +58,7 @@ def grid_model(
         columns=columns,
         card_image=card_image,
         script=functools.partial(
-            _answer, split=split, every_to_every=every_to_every
+            _answer, split=split, every_to_every=every_to_every, cache=cache
         ),
     )
 
@@ -68,6 +70,7 @@ def _answer(
     *,
     split: Split,
     every_to_every: bool,
+    cache: bool,
 ) -> Steps[None]:
     """The head node's script: the prompt answered, and the answer said."""
     yield from fabric.bring_up(ids)
@@ -78,8 +81,10 @@ def _answer(
             transformer.Transformer(),
             ids,
             columns=None if every_to_every else fabric.columns,
+            cache=cache,
         ),
         transformer.encode(PROMPT),
         TOKENS,
+        cache=cache,
     )
     yield from say(f"tokens {transformer.decode(answer)}")

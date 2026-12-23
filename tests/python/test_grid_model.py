@@ -36,12 +36,14 @@ from grid_talk import (
     ALL_REDUCES,
     EACH_WAY,
     PART,
+    Sent,
     the_answer,
     the_head_node_is_done,
     the_head_node_said,
     what_was_sent,
 )
 from socpuppet import transformer
+from socpuppet.accelerator_messages import WORD
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.grid import grid
 from socpuppet.boards.grid_model import grid_model
@@ -51,6 +53,11 @@ from socpuppet.transformer import PROMPT, TOKENS
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
+#: With a key-value cache on the chips, a run is one token's, and there is
+#: one for each token of the prompt and for each of the answer's but the
+#: last; a part is one position's.
+ALL_REDUCES_WITH_A_CACHE = (len(PROMPT) + TOKENS - 1) * transformer.LAYERS * 2
+PART_WITH_A_CACHE = transformer.WIDTH * 4 + WORD.size
 
 
 @pytest.fixture(scope="module")
@@ -261,6 +268,49 @@ class TestAnEightByEightGridWithARowOnEachOfEightCores:
         # Sixty-four chips with seven neighbours along the row and seven
         # along the column.
         assert list(what_was_sent(said).values()) == [EACH_WAY] * (64 * 14)
+
+
+@pytest.mark.platform
+class TestAModelWithACacheOnTheChipsOfAGrid:
+    @pytest.mark.parametrize(
+        ("rows", "columns", "cores", "split"),
+        [
+            pytest.param(4, 4, 1, "tensor parallel", id="4 by 4"),
+            pytest.param(4, 4, 8, "tensor parallel", id="4 by 4, on eight"),
+            pytest.param(8, 8, 1, "tensor parallel", id="8 by 8"),
+            pytest.param(2, 2, 1, "pipeline parallel", id="2 by 2, a pipeline"),
+        ],
+    )
+    def test_answers_the_prompt_with_numpy_s_tokens(
+        self, the_grid, numpy_s_answer, rows, columns, cores, split
+    ):
+        said = the_grid(rows, columns, cores=cores, split=split, cache=True)
+
+        assert the_answer(said) == [numpy_s_answer]
+
+    def test_answers_it_with_the_same_tokens_on_zephyr(
+        self, the_grid, firmware, numpy_s_answer
+    ):
+        said = the_grid(4, 4, card_image=str(firmware(IMAGE)), cache=True)
+
+        assert the_answer(said) == [numpy_s_answer]
+
+    def test_each_neighbour_is_sent_one_position_s_part_where_it_was_sent_the_context_s(
+        self, the_grid
+    ):
+        sent = what_was_sent(the_grid(4, 4, cache=True))
+
+        each_way = Sent(
+            accesses=ALL_REDUCES_WITH_A_CACHE * ACCESSES_A_PART,
+            bytes=ALL_REDUCES_WITH_A_CACHE * PART_WITH_A_CACHE,
+            forwarded=0,
+            forwarded_bytes=0,
+        )
+        # Sixteen chips with three neighbours along the row and three
+        # along the column. More parts than without a cache, for the
+        # prompt's tokens are a run each now, and each a thirty-second the
+        # size.
+        assert list(sent.values()) == [each_way] * (16 * 6)
 
 
 @pytest.mark.platform

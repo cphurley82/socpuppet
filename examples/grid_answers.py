@@ -9,13 +9,17 @@ another. This show splits a small transformer (a toy language model)
 across every chip, has them answer a prompt with eight letters, and says
 what crossed the links.
 
-Three things to turn:
+Four things to turn:
 
 - `--rows` and `--columns`: how big the grid is: 2, 4, 8, 16, 32 or 64
   chips in all, so that they can share the model out evenly.
 - `--every-to-every`: every chip sends its part straight to every other,
   as on a blade with a switch. The answer is the same, and the links carry
   more, much of it only passing through a chip on the way.
+- `--cache`: the chips keep a key-value cache, the keys and values of the
+  tokens they have seen, so a run is one token's and not the whole
+  context's. The answer is the same, and each part sent is a
+  thirty-second the size.
 - `--cores`: how many of this machine's cores the chips and their head
   node are shared out among. It never changes the answer.
 
@@ -37,7 +41,7 @@ def the_head_node_is_done(transcript):
     return any(line.text == "done" for line in transcript.lines)
 
 
-def show(rows, columns, cores, every_to_every):
+def show(rows, columns, cores, every_to_every, cache=False):
     """Run the grid, and return what its head node said, a line each."""
     run = sp.run_on_cores(
         grid_model,
@@ -46,6 +50,7 @@ def show(rows, columns, cores, every_to_every):
         rows=rows,
         columns=columns,
         every_to_every=every_to_every,
+        cache=cache,
     )
     return [line.text for line in run.transcript.lines]
 
@@ -55,6 +60,7 @@ if __name__ == "__main__":
     parser.add_argument("--rows", type=int, default=2)
     parser.add_argument("--columns", type=int, default=4)
     parser.add_argument("--every-to-every", action="store_true")
+    parser.add_argument("--cache", action="store_true")
     parser.add_argument("--cores", type=int, default=1)
     arguments = parser.parse_args()
 
@@ -63,6 +69,7 @@ if __name__ == "__main__":
         arguments.columns,
         arguments.cores,
         arguments.every_to_every,
+        arguments.cache,
     )
     print(f"The prompt: {transformer.PROMPT}")
     print("What the head node said, and of the links the first chip's alone:")
