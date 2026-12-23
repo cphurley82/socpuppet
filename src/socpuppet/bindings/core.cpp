@@ -20,6 +20,7 @@
 #include <systemc>
 #include <tlm>
 
+#include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
 #include "socpuppet/bindings/python_i2c_device.h"
 #include "socpuppet/bindings/python_script.h"
@@ -153,8 +154,7 @@ struct NativePlatform {
       python_executor.Run([&] {
         const py::bytes got = kept(py::bytes(
             reinterpret_cast<const char*>(request.data()), request.size()));
-        const std::string_view bytes{got};
-        answered.assign(bytes.begin(), bytes.end());
+        answered = socpuppet::BytesOf(std::string_view{got});
       });
       return answered;
     };
@@ -462,9 +462,8 @@ PYBIND11_MODULE(_core, m) {
       .def("net_send",
            [](NativePlatform& self, const std::string& path,
               const py::bytes& frame) {
-             const std::string_view bytes{frame};
              self.platform.ModuleAt<socpuppet::VirtioNet>(path).Send(
-                 {bytes.begin(), bytes.end()});
+                 socpuppet::BytesOf(std::string_view{frame}));
            })
       // The frames the driver of the network device at `path` has sent
       // after its first `since` frames, in order. Only those are copied, so

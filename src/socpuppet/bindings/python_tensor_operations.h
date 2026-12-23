@@ -11,6 +11,7 @@
 
 #include <pybind11/pybind11.h>
 
+#include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
 #include "socpuppet/core/tensor_operations.h"
 
@@ -60,8 +61,7 @@ class PythonTensorOperations : public TensorOperations {
       // Through a memoryview, which lays out any buffer's bytes in order,
       // a numpy array's that is not contiguous among them.
       const py::bytes bytes = py::memoryview(answered).attr("tobytes")();
-      const std::string_view laid_out{bytes};
-      result.emplace(laid_out.begin(), laid_out.end());
+      result = BytesOf(std::string_view{bytes});
     });
     return result;
   }

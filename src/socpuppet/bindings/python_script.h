@@ -11,6 +11,7 @@
 
 #include <pybind11/pybind11.h>
 
+#include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
 #include "socpuppet/core/script.h"
 
@@ -89,11 +90,10 @@ class PythonScript {
       return Read{.address = number(1), .length = number(2)};
     }
     if (kind == "write") {
-      // 💡 By pointers to bytes, which is one memmove: from a string's
-      // chars GCC 13 fills the vector a byte at a time (docs/upstream.md).
-      const auto data = native[2].cast<std::string>();
-      const auto* bytes = reinterpret_cast<const std::uint8_t*>(data.data());
-      return Write{.address = number(1), .data = {bytes, bytes + data.size()}};
+      return Write{
+          .address = number(1),
+          .data = BytesOf(native[2].cast<std::string>()),
+      };
     }
     if (kind == "expect32") {
       return Expect32{

@@ -491,6 +491,7 @@ endif()
 add_library(socpuppet_bindings INTERFACE)
 target_sources(socpuppet_bindings INTERFACE
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    bindings/python_bytes.h
     bindings/python_executor.h
     bindings/python_i2c_device.h
     bindings/python_script.h
