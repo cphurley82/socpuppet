@@ -48,11 +48,12 @@ struct BridgedRig {
     // Each end owns its end of the pipe, which the registry holds until
     // the end is made.
     using Held = std::shared_ptr<std::unique_ptr<socpuppet::ProcessBridgePipe>>;
-    for (auto [name, pipe] :
-         {std::pair{"bridge_end_near",
-                    std::make_shared<Held::element_type>(std::move(near))},
-          std::pair{"bridge_end_far",
-                    std::make_shared<Held::element_type>(std::move(far))}}) {
+    for (const auto& [name, pipe] : {
+             std::pair{"bridge_end_near",
+                       std::make_shared<Held::element_type>(std::move(near))},
+             std::pair{"bridge_end_far",
+                       std::make_shared<Held::element_type>(std::move(far))},
+         }) {
       registry.Add(name, [&bridges, pipe](const char* end,
                                           socpuppet::Parameters&) {
         auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
@@ -61,8 +62,10 @@ struct BridgedRig {
             socpuppet::TargetPort("target", module->target),
             socpuppet::InitiatorPort("initiator", module->initiator),
         };
-        return socpuppet::Instance{.module = std::move(module),
-                                   .ports = std::move(ports)};
+        return socpuppet::Instance{
+            .module = std::move(module),
+            .ports = std::move(ports),
+        };
       });
     }
   }

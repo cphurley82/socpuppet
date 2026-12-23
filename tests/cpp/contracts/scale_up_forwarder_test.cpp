@@ -78,8 +78,10 @@ struct SlowRig {
           socpuppet::TargetPort("target", module->target),
           socpuppet::InitiatorPort("initiator", module->initiator),
       };
-      return socpuppet::Instance{.module = std::move(module),
-                                 .ports = std::move(ports)};
+      return socpuppet::Instance{
+          .module = std::move(module),
+          .ports = std::move(ports),
+      };
     });
   }
 
@@ -155,8 +157,10 @@ struct BridgedRig {
           socpuppet::TargetPort("target", module->target),
           socpuppet::InitiatorPort("initiator", module->initiator),
       };
-      return socpuppet::Instance{.module = std::move(module),
-                                 .ports = std::move(ports)};
+      return socpuppet::Instance{
+          .module = std::move(module),
+          .ports = std::move(ports),
+      };
     });
   }
 };

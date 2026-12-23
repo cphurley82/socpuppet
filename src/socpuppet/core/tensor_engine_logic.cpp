@@ -171,7 +171,7 @@ bool TensorEngineLogic::Run(const Job& job) {
     return false;
   }
   for (std::uint32_t step = 0; step < job.list_length; ++step) {
-    fault_ = Step(job.list_address + step * TENSOR_DESCRIPTOR_SIZE);
+    fault_ = Step(job.list_address + (step * TENSOR_DESCRIPTOR_SIZE));
     if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
       failed_at_ = step;
       return false;
@@ -208,7 +208,8 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
   const auto place = [&](std::uint32_t bit, std::uint32_t address) {
     return Place{
         .peer = (remote & bit) != 0 ? std::optional{peer} : std::nullopt,
-        .address = address};
+        .address = address,
+    };
   };
   const Place result = place(TENSOR_DESCRIPTOR_REMOTE_RESULT,
                              WordAt(words, TENSOR_DESCRIPTOR_RESULT_ADDRESS));
@@ -225,12 +226,13 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
   std::vector<std::vector<std::uint8_t>> read(operands);
   for (std::uint32_t index = 0; index < operands; ++index) {
     const std::uint32_t length =
-        WordAt(words, TENSOR_DESCRIPTOR_OPERAND_LENGTH + index * kWordBytes);
+        WordAt(words, TENSOR_DESCRIPTOR_OPERAND_LENGTH + (index * kWordBytes));
     if (length > kLargestTensor) return TENSOR_ENGINE_FAULT_STEP;
     read[index].resize(length);
-    const Place operand = place(
-        (1U << index) << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
-        WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS + index * kWordBytes));
+    const Place operand =
+        place((1U << index) << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
+              WordAt(words,
+                     TENSOR_DESCRIPTOR_OPERAND_ADDRESS + (index * kWordBytes)));
     if (const std::uint32_t fault = Read(operand, read[index]);
         fault != TENSOR_ENGINE_FAULT_NONE) {
       return fault;
@@ -240,7 +242,7 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
       parameters{};
   for (std::size_t index = 0; index < parameters.size(); ++index) {
     parameters[index] =
-        WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + index * kWordBytes);
+        WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + (index * kWordBytes));
   }
   const auto answer = operations_.Perform(
       WordAt(words, TENSOR_DESCRIPTOR_OPERATION), read, parameters);

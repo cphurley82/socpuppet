@@ -17,21 +17,25 @@ using socpuppet::ProcessBridgeFrame;
 using Message = socpuppet::ProcessBridgeMessage;
 
 Message ReadRequest(std::uint32_t length) {
-  return {.kind = Message::Kind::kRequest,
-          .command = Message::Command::kRead,
-          .address = 0x8000'0040,
-          .length = length,
-          .id = 7,
-          .data = {}};
+  return {
+      .kind = Message::Kind::kRequest,
+      .command = Message::Command::kRead,
+      .address = 0x8000'0040,
+      .length = length,
+      .id = 7,
+      .data = {},
+  };
 }
 
 Message WriteRequest(std::vector<std::uint8_t> data) {
-  return {.kind = Message::Kind::kRequest,
-          .command = Message::Command::kWrite,
-          .address = 0x1'0000'0010,
-          .length = static_cast<std::uint32_t>(data.size()),
-          .id = 1,
-          .data = data};
+  return {
+      .kind = Message::Kind::kRequest,
+      .command = Message::Command::kWrite,
+      .address = 0x1'0000'0010,
+      .length = static_cast<std::uint32_t>(data.size()),
+      .id = 1,
+      .data = data,
+  };
 }
 
 Message Reply(std::vector<std::uint8_t> data) {
@@ -79,29 +83,35 @@ TEST(AProcessBridgeFrameReaderGivenTheBytesOneAtATime,
       Reply({1, 2, 3, 4, 5, 6, 7, 8}),
       // A debugger's read, and its reply: how many bytes the far target
       // gave, and they.
-      {.kind = Message::Kind::kRequest,
-       .command = Message::Command::kRead,
-       .address = 0x40,
-       .length = 4,
-       .id = 2,
-       .debug = true,
-       .data = {}},
-      {.kind = Message::Kind::kReply,
-       .length = 2,
-       .id = 2,
-       .debug = true,
-       .data = {9, 8, 0, 0}},
+      {
+          .kind = Message::Kind::kRequest,
+          .command = Message::Command::kRead,
+          .address = 0x40,
+          .length = 4,
+          .id = 2,
+          .debug = true,
+          .data = {},
+      },
+      {
+          .kind = Message::Kind::kReply,
+          .length = 2,
+          .id = 2,
+          .debug = true,
+          .data = {9, 8, 0, 0},
+      },
       // The far end's wire 3 raised: its level, one byte.
       {.kind = Message::Kind::kWire, .address = 3, .data = {1}},
       // A request whose link has its own say: bytes the frame carries
       // whole and does not read.
-      {.kind = Message::Kind::kRequest,
-       .command = Message::Command::kRead,
-       .address = 0x40,
-       .length = 4,
-       .id = 3,
-       .data = {},
-       .extensions = {7, 0, 2, 0xBE, 0xEF}},
+      {
+          .kind = Message::Kind::kRequest,
+          .command = Message::Command::kRead,
+          .address = 0x40,
+          .length = 4,
+          .id = 3,
+          .data = {},
+          .extensions = {7, 0, 2, 0xBE, 0xEF},
+      },
       // In step, the far end's fifth mark.
       {.kind = Message::Kind::kMark, .id = 5, .data = {}},
       {.kind = Message::Kind::kGoodbye, .data = {}},

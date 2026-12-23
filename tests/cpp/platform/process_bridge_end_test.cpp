@@ -61,7 +61,8 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
             .status = static_cast<std::int8_t>(tlm::TLM_OK_RESPONSE),
             .id = request.id,
             .data = std::vector<std::uint8_t>(
-                request.command == Command::kRead ? request.length : 0)};
+                request.command == Command::kRead ? request.length : 0),
+        };
       };
   std::vector<ProcessBridgeMessage> ask;
   // The replies this end has sent to the far end's requests.
@@ -164,8 +165,10 @@ class AnEndAndAStandInFarEnd {
                          "wire_out" + number, module->wire_out[wire],
                          /*required=*/false));
                    }
-                   return socpuppet::Instance{.module = std::move(module),
-                                              .ports = std::move(ports)};
+                   return socpuppet::Instance{
+                       .module = std::move(module),
+                       .ports = std::move(ports),
+                   };
                  });
     socpuppet::Platform platform{std::move(registry)};
     platform.Add("driver", "bus_driver");
@@ -194,31 +197,37 @@ class AnEndAndAStandInFarEnd {
 ProcessBridgeMessage ReplyWithBytes(
     const ProcessBridgeMessage& request, std::size_t bytes,
     tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE) {
-  return {.kind = Kind::kReply,
-          .status = static_cast<std::int8_t>(status),
-          .id = request.id,
-          .data = std::vector<std::uint8_t>(bytes, 0x5A)};
+  return {
+      .kind = Kind::kReply,
+      .status = static_cast<std::int8_t>(status),
+      .id = request.id,
+      .data = std::vector<std::uint8_t>(bytes, 0x5A),
+  };
 }
 
 // A far end's request to read `length` bytes.
 ProcessBridgeMessage FarEndRead(std::uint32_t length) {
-  return {.kind = Kind::kRequest,
-          .command = Command::kRead,
-          .address = 0x40,
-          .length = length,
-          .id = 1,
-          .data = {}};
+  return {
+      .kind = Kind::kRequest,
+      .command = Command::kRead,
+      .address = 0x40,
+      .length = length,
+      .id = 1,
+      .data = {},
+  };
 }
 
 // A far end's request to write `data`, saying it is `length` bytes.
 ProcessBridgeMessage FarEndWrite(std::uint32_t length,
                                  std::vector<std::uint8_t> data) {
-  return {.kind = Kind::kRequest,
-          .command = Command::kWrite,
-          .address = 0x40,
-          .length = length,
-          .id = 1,
-          .data = std::move(data)};
+  return {
+      .kind = Kind::kRequest,
+      .command = Command::kWrite,
+      .address = 0x40,
+      .length = length,
+      .id = 1,
+      .data = std::move(data),
+  };
 }
 
 constexpr std::uint8_t kUntouched = 0xAA;

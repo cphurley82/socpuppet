@@ -59,8 +59,10 @@ class PcieBusOfBridges {
     for (std::size_t link = 0; link < bridges_.size(); ++link) {
       if (!bridges_[link].ForwardsConfiguration(to.bus)) continue;
       if (bridges_[link].SecondaryBus() != to.bus) {
-        return PcieDownALink{.link = link,
-                             .type = PcieConfigurationType::kType1};
+        return PcieDownALink{
+            .link = link,
+            .type = PcieConfigurationType::kType1,
+        };
       }
       if (to.device != 0) return PcieNobody{};
       return PcieDownALink{.link = link};

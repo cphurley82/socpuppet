@@ -357,18 +357,19 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     const bool read = transaction.is_read();
     const std::uint32_t length = transaction.get_data_length();
     const std::uint64_t id = ++last_id_;
-    pipe_.Send(
-        {.kind = Message::Kind::kRequest,
-         .command = read ? Message::Command::kRead : Message::Command::kWrite,
-         .address = transaction.get_address(),
-         .length = length,
-         .id = id,
-         .debug = debug,
-         .data = read ? std::vector<std::uint8_t>{}
-                      : std::vector<std::uint8_t>(
-                            transaction.get_data_ptr(),
-                            transaction.get_data_ptr() + length),
-         .extensions = std::move(*extensions)});
+    pipe_.Send({
+        .kind = Message::Kind::kRequest,
+        .command = read ? Message::Command::kRead : Message::Command::kWrite,
+        .address = transaction.get_address(),
+        .length = length,
+        .id = id,
+        .debug = debug,
+        .data = read ? std::vector<std::uint8_t>{}
+                     : std::vector<std::uint8_t>(
+                           transaction.get_data_ptr(),
+                           transaction.get_data_ptr() + length),
+        .extensions = std::move(*extensions),
+    });
     if (bridges_.InStep() && !debug) return ReplyInStep(id);
     const auto stop_spinning =
         std::chrono::steady_clock::now() + kSpinBeforeSleeping;
@@ -482,9 +483,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       const bool level = wire_in[wire].read();
       if (level == sent_levels_[wire]) continue;
       sent_levels_[wire] = level;
-      pipe_.Send({.kind = Message::Kind::kWire,
-                  .address = wire,
-                  .data = {static_cast<std::uint8_t>(level ? 1 : 0)}});
+      pipe_.Send({
+          .kind = Message::Kind::kWire,
+          .address = wire,
+          .data = {static_cast<std::uint8_t>(level ? 1 : 0)},
+      });
     }
   }
 
@@ -552,12 +555,14 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // debugger's with how many bytes the target gave, `given`.
   void Reply(const Message& request, tlm::tlm_response_status status,
              std::vector<std::uint8_t> data, unsigned given = 0) {
-    pipe_.Send({.kind = Message::Kind::kReply,
-                .length = given,
-                .status = static_cast<std::int8_t>(status),
-                .id = request.id,
-                .debug = request.debug,
-                .data = std::move(data)});
+    pipe_.Send({
+        .kind = Message::Kind::kReply,
+        .length = given,
+        .status = static_cast<std::int8_t>(status),
+        .id = request.id,
+        .debug = request.debug,
+        .data = std::move(data),
+    });
   }
 
   // How long a call waiting for its reply spins before it sleeps: the blade

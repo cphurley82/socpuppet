@@ -156,7 +156,8 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
               .moment = moment,
               .due = std::chrono::steady_clock::now() +
                      std::chrono::ceil<std::chrono::steady_clock::duration>(
-                         std::chrono::duration<double>(gap->to_seconds()))};
+                         std::chrono::duration<double>(gap->to_seconds())),
+          };
         }
         if (std::chrono::steady_clock::now() < idle->due) {
           if (!something_came) wait_for_what_comes(idle->due);

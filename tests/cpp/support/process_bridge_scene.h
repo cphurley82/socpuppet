@@ -197,8 +197,9 @@ template <std::size_t kLength>
 std::array<std::uint8_t, kLength> MemoryAt(const std::string& side,
                                            std::uint64_t offset) {
   std::array<std::uint8_t, kLength> bytes{};
-  for (std::size_t i = 0; i < kLength; ++i)
+  for (std::size_t i = 0; i < kLength; ++i) {
     bytes[i] = PatternAt(side, offset + i);
+  }
   return bytes;
 }
 
@@ -246,31 +247,42 @@ void RunTheScene(const std::vector<Script>& scripts) {
             socpuppet::WireSourcePort("wire_out0", module->wire_out[0],
                                       /*required=*/false),
         };
-        return socpuppet::Instance{.module = std::move(module),
-                                   .ports = std::move(ports)};
+        return socpuppet::Instance{
+            .module = std::move(module),
+            .ports = std::move(ports),
+        };
       });
   registry.Add("wire_setter", [](const char* name, socpuppet::Parameters&) {
     auto module = std::make_unique<WireSetter>(name);
     std::vector<socpuppet::Port> ports{
         socpuppet::TargetPort("socket", module->socket),
-        socpuppet::WireSourcePort("line", module->line)};
-    return socpuppet::Instance{.module = std::move(module),
-                               .ports = std::move(ports)};
+        socpuppet::WireSourcePort("line", module->line),
+    };
+    return socpuppet::Instance{
+        .module = std::move(module),
+        .ports = std::move(ports),
+    };
   });
   registry.Add("wire_reader", [](const char* name, socpuppet::Parameters&) {
     auto module = std::make_unique<WireReader>(name);
     std::vector<socpuppet::Port> ports{
         socpuppet::TargetPort("socket", module->socket),
-        socpuppet::WireSinkPort("line", module->line)};
-    return socpuppet::Instance{.module = std::move(module),
-                               .ports = std::move(ports)};
+        socpuppet::WireSinkPort("line", module->line),
+    };
+    return socpuppet::Instance{
+        .module = std::move(module),
+        .ports = std::move(ports),
+    };
   });
   registry.Add("spam_echo", [](const char* name, socpuppet::Parameters&) {
     auto module = std::make_unique<SpamEcho>(name);
     std::vector<socpuppet::Port> ports{
-        socpuppet::TargetPort("socket", module->socket)};
-    return socpuppet::Instance{.module = std::move(module),
-                               .ports = std::move(ports)};
+        socpuppet::TargetPort("socket", module->socket),
+    };
+    return socpuppet::Instance{
+        .module = std::move(module),
+        .ports = std::move(ports),
+    };
   });
   std::size_t scripts_here = 0;
   std::size_t scripts_done = 0;
@@ -309,18 +321,20 @@ void RunTheScene(const std::vector<Script>& scripts) {
       }
     }
     platform.Add(side + ".bus", "router",
-                 {{"inputs", inputs.size()},
-                  {"outputs", 5},
-                  {"out0.base", kMemoryBase},
-                  {"out0.size", kMemorySize},
-                  {"out1.base", kNextSide},
-                  {"out1.size", kWindowSize},
-                  {"out2.base", kSpamEcho},
-                  {"out2.size", 4},
-                  {"out3.base", kWireSetter},
-                  {"out3.size", 4},
-                  {"out4.base", kWireReader},
-                  {"out4.size", 8}});
+                 {
+                     {"inputs", inputs.size()},
+                     {"outputs", 5},
+                     {"out0.base", kMemoryBase},
+                     {"out0.size", kMemorySize},
+                     {"out1.base", kNextSide},
+                     {"out1.size", kWindowSize},
+                     {"out2.base", kSpamEcho},
+                     {"out2.size", 4},
+                     {"out3.base", kWireSetter},
+                     {"out3.size", 4},
+                     {"out4.base", kWireReader},
+                     {"out4.size", 8},
+                 });
     platform.Add(side + ".memory", "memory", {{"size", kMemorySize}});
     platform.Bind(side + ".bus.out0", side + ".memory.socket");
     platform.Bind(side + ".bus.out1", towards_the_next + ".target");

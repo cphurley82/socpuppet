@@ -121,17 +121,26 @@ inline const Card kA{
     .name = "a",
     .id = kIdOfA,
     .serial = 0x5E1A,
-    .table = {{kIdOfA, kOwnPort}, {kIdOfB, kAsPortToB}, {kIdOfC, kAsPortToB}}};
+    .table = {{.id = kIdOfA, .port = kOwnPort},
+              {.id = kIdOfB, .port = kAsPortToB},
+              {.id = kIdOfC, .port = kAsPortToB}},
+};
 inline const Card kB{
     .name = "b",
     .id = kIdOfB,
     .serial = 0x5E1B,
-    .table = {{kIdOfA, kBsPortToA}, {kIdOfB, kOwnPort}, {kIdOfC, kBsPortToC}}};
+    .table = {{.id = kIdOfA, .port = kBsPortToA},
+              {.id = kIdOfB, .port = kOwnPort},
+              {.id = kIdOfC, .port = kBsPortToC}},
+};
 inline const Card kC{
     .name = "c",
     .id = kIdOfC,
     .serial = 0x5E1C,
-    .table = {{kIdOfA, kCsPortToB}, {kIdOfB, kCsPortToB}, {kIdOfC, kOwnPort}}};
+    .table = {{.id = kIdOfA, .port = kCsPortToB},
+              {.id = kIdOfB, .port = kCsPortToB},
+              {.id = kIdOfC, .port = kOwnPort}},
+};
 
 using CardScript = std::function<void(BusDriver&)>;
 inline const CardScript kIdle = [](BusDriver&) {};
@@ -141,11 +150,11 @@ inline const CardScript kIdle = [](BusDriver&) {};
 // The register of `port` in the per-port array that starts at `array`.
 inline std::uint32_t ReadOfPort(BusDriver& bus, std::uint64_t array,
                                 std::uint32_t port) {
-  return bus.Read32(kForwarderBase + array + port * sizeof(std::uint32_t));
+  return bus.Read32(kForwarderBase + array + (port * sizeof(std::uint32_t)));
 }
 inline void WriteOfPort(BusDriver& bus, std::uint64_t array, std::uint32_t port,
                         std::uint32_t value) {
-  bus.Write32(kForwarderBase + array + port * sizeof(std::uint32_t), value);
+  bus.Write32(kForwarderBase + array + (port * sizeof(std::uint32_t)), value);
 }
 
 inline bool PortIsUp(BusDriver& bus, std::uint32_t port) {
@@ -219,12 +228,14 @@ inline void PrintTo(const Refusal& refusal, std::ostream* out) {
 inline Refusal LastRefusal(BusDriver& bus, std::uint32_t port) {
   const std::uint32_t said =
       ReadOfPort(bus, SCALE_UP_FORWARDER_PORT_REFUSED, port);
-  return {.reason = (said & SCALE_UP_FORWARDER_PORT_REFUSED_REASON_MASK) >>
-                    SCALE_UP_FORWARDER_PORT_REFUSED_REASON_SHIFT,
-          .id = said & SCALE_UP_FORWARDER_PORT_REFUSED_ID_MASK,
-          .port = (said & SCALE_UP_FORWARDER_PORT_REFUSED_PORT_MASK) >>
-                  SCALE_UP_FORWARDER_PORT_REFUSED_PORT_SHIFT,
-          .beyond = (said & SCALE_UP_FORWARDER_PORT_REFUSED_BEYOND) != 0};
+  return {
+      .reason = (said & SCALE_UP_FORWARDER_PORT_REFUSED_REASON_MASK) >>
+                SCALE_UP_FORWARDER_PORT_REFUSED_REASON_SHIFT,
+      .id = said & SCALE_UP_FORWARDER_PORT_REFUSED_ID_MASK,
+      .port = (said & SCALE_UP_FORWARDER_PORT_REFUSED_PORT_MASK) >>
+              SCALE_UP_FORWARDER_PORT_REFUSED_PORT_SHIFT,
+      .beyond = (said & SCALE_UP_FORWARDER_PORT_REFUSED_BEYOND) != 0,
+  };
 }
 
 // What a forwarder's port has sent.
@@ -241,12 +252,14 @@ inline Sent SentBy(BusDriver& bus, std::uint32_t port) {
   const auto count = [&](std::uint64_t array) {
     return ReadOfPort(bus, array, port);
   };
-  return {.reads = count(SCALE_UP_FORWARDER_PORT_READS),
-          .writes = count(SCALE_UP_FORWARDER_PORT_WRITES),
-          .atomics = count(SCALE_UP_FORWARDER_PORT_ATOMICS),
-          .bytes = count(SCALE_UP_FORWARDER_PORT_BYTES),
-          .forwarded = count(SCALE_UP_FORWARDER_PORT_FORWARDED),
-          .forwarded_bytes = count(SCALE_UP_FORWARDER_PORT_FORWARDED_BYTES)};
+  return {
+      .reads = count(SCALE_UP_FORWARDER_PORT_READS),
+      .writes = count(SCALE_UP_FORWARDER_PORT_WRITES),
+      .atomics = count(SCALE_UP_FORWARDER_PORT_ATOMICS),
+      .bytes = count(SCALE_UP_FORWARDER_PORT_BYTES),
+      .forwarded = count(SCALE_UP_FORWARDER_PORT_FORWARDED),
+      .forwarded_bytes = count(SCALE_UP_FORWARDER_PORT_FORWARDED_BYTES),
+  };
 }
 
 // A read by a of c's window that is refused: how it went, and what a's
@@ -371,16 +384,18 @@ class ScaleUpForwarderContract : public ::testing::Test {
     platform_->Add(card + ".driver", "driver_on_" + card);
     platform_->Add(card + ".resetter", "resetter_on_" + card);
     platform_->Add(card + ".bus", "router",
-                   {{"inputs", 2},
-                    {"outputs", 4},
-                    {"out0.base", kMemoryBase},
-                    {"out0.size", kMemorySize},
-                    {"out1.base", kPortBase},
-                    {"out1.size", SCALE_UP_PORT_SIZE},
-                    {"out2.base", kPeers},
-                    {"out2.size", kPeersSize},
-                    {"out3.base", kForwarderBase},
-                    {"out3.size", SCALE_UP_FORWARDER_SIZE}});
+                   {
+                       {"inputs", 2},
+                       {"outputs", 4},
+                       {"out0.base", kMemoryBase},
+                       {"out0.size", kMemorySize},
+                       {"out1.base", kPortBase},
+                       {"out1.size", SCALE_UP_PORT_SIZE},
+                       {"out2.base", kPeers},
+                       {"out2.size", kPeersSize},
+                       {"out3.base", kForwarderBase},
+                       {"out3.size", SCALE_UP_FORWARDER_SIZE},
+                   });
     platform_->Add(card + ".memory", "memory", {{"size", kMemorySize}});
     platform_->Add(card + ".port", "scale_up_port",
                    {{"training_ns", kTrainingNs}});

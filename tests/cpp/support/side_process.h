@@ -99,8 +99,11 @@ class SideProcess {
     for (const auto& [name, value] : extra) {
       environment.push_back(std::string(name).append("=").append(value));
     }
-    std::vector<char*> arguments{const_cast<char*>(program.c_str()),
-                                 const_cast<char*>(filter.c_str()), nullptr};
+    std::vector<char*> arguments{
+        const_cast<char*>(program.c_str()),
+        const_cast<char*>(filter.c_str()),
+        nullptr,
+    };
     std::vector<char*> variables;
     for (std::string& each : environment) variables.push_back(each.data());
     variables.push_back(nullptr);

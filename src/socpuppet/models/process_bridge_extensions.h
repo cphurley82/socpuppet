@@ -70,20 +70,21 @@ class ProcessBridgeExtensions {
           kLargestProcessBridgeExtensions));
     }
     most_bytes_ += kRecordHeaderSize + size;
-    carried_.push_back({.id = Extension::ID,
-                        .size = size,
-                        .to_bytes =
-                            [to_bytes = std::move(to_bytes)](
-                                const tlm::tlm_extension_base& extension,
-                                std::span<std::uint8_t> bytes) {
-                              to_bytes(static_cast<const Extension&>(extension),
-                                       bytes);
-                            },
-                        .from_bytes = [from_bytes = std::move(from_bytes)](
-                                          std::span<const std::uint8_t> bytes)
-                            -> tlm::tlm_extension_base* {
-                          return new Extension(from_bytes(bytes));
-                        }});
+    carried_.push_back({
+        .id = Extension::ID,
+        .size = size,
+        .to_bytes =
+            [to_bytes = std::move(to_bytes)](
+                const tlm::tlm_extension_base& extension,
+                std::span<std::uint8_t> bytes) {
+              to_bytes(static_cast<const Extension&>(extension), bytes);
+            },
+        .from_bytes = [from_bytes = std::move(from_bytes)](
+                          std::span<const std::uint8_t> bytes)
+            -> tlm::tlm_extension_base* {
+          return new Extension(from_bytes(bytes));
+        },
+    });
     return *this;
   }
 

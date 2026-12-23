@@ -74,9 +74,9 @@ class ProcessBridgeFrame {
     std::optional<ProcessBridgeMessage> Next() {
       if (unread_.size() < kHeaderSize) return std::nullopt;
       const std::span<const std::uint8_t> header{unread_.data(), kHeaderSize};
-      const std::uint32_t data_length =
+      const auto data_length =
           LoadLittleEndian<std::uint32_t>(header.subspan(kDataLengthAt));
-      const std::uint32_t extensions_length =
+      const auto extensions_length =
           LoadLittleEndian<std::uint32_t>(header.subspan(kExtensionsLengthAt));
       RefuseMoreThan(kLargestProcessBridgeTransaction, data_length, "of data");
       RefuseMoreThan(kLargestProcessBridgeExtensions, extensions_length,
@@ -84,6 +84,11 @@ class ProcessBridgeFrame {
       const std::size_t data_end = kHeaderSize + data_length;
       const std::size_t size = data_end + extensions_length;
       if (unread_.size() < size) return std::nullopt;
+      const auto data_at = unread_.begin() + kHeaderSize;
+      const auto extensions_at =
+          unread_.begin() + static_cast<std::ptrdiff_t>(data_end);
+      const auto frame_end =
+          unread_.begin() + static_cast<std::ptrdiff_t>(size);
       ProcessBridgeMessage message{
           .kind = KindNumbered(header[kKindAt]),
           .command = header[kCommandAt] == kWrite
@@ -95,13 +100,10 @@ class ProcessBridgeFrame {
           .status = static_cast<std::int8_t>(header[kStatusAt]),
           .id = LoadLittleEndian<std::uint64_t>(header.subspan(kIdAt)),
           .debug = (header[kFlagsAt] & kDebug) != 0,
-          .data = {unread_.begin() + kHeaderSize,
-                   unread_.begin() + static_cast<std::ptrdiff_t>(data_end)},
-          .extensions = {
-              unread_.begin() + static_cast<std::ptrdiff_t>(data_end),
-              unread_.begin() + static_cast<std::ptrdiff_t>(size)}};
-      unread_.erase(unread_.begin(),
-                    unread_.begin() + static_cast<std::ptrdiff_t>(size));
+          .data = {data_at, extensions_at},
+          .extensions = {extensions_at, frame_end},
+      };
+      unread_.erase(unread_.begin(), frame_end);
       return message;
     }
 

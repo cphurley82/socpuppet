@@ -350,7 +350,8 @@ Registry BuiltinComponents() {
                   {.least = 1, .most = ScaleUpSwitchLogic::kMostPorts})));
     // A switch nobody manages trains its links, and routes nothing.
     std::vector<Port> ports{
-        TargetPort("host", module->host, /*required=*/false)};
+        TargetPort("host", module->host, /*required=*/false),
+    };
     // A port with nothing at its far end may be left unconnected.
     for (std::size_t port = 0; port < module->from_port.size(); ++port) {
       const std::string number = std::to_string(port);

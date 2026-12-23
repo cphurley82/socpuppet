@@ -226,7 +226,7 @@ struct Rig {
   // is, and has it carried out.
   void Run(const std::vector<Step>& steps) {
     for (std::size_t index = 0; index < steps.size(); ++index) {
-      PutDescriptor(kList + index * TENSOR_DESCRIPTOR_SIZE, steps[index]);
+      PutDescriptor(kList + (index * TENSOR_DESCRIPTOR_SIZE), steps[index]);
     }
     Write32(TENSOR_ENGINE_LIST_ADDRESS, kList);
     Write32(TENSOR_ENGINE_LIST_LENGTH,
@@ -248,13 +248,13 @@ struct Rig {
     PutWord(at + TENSOR_DESCRIPTOR_RESULT_LENGTH,
             step.result_length.value_or(step.length));
     for (std::size_t index = 0; index < step.operands.size(); ++index) {
-      PutWord(at + TENSOR_DESCRIPTOR_OPERAND_ADDRESS + kWordBytes * index,
+      PutWord(at + TENSOR_DESCRIPTOR_OPERAND_ADDRESS + (kWordBytes * index),
               step.operands[index]);
-      PutWord(at + TENSOR_DESCRIPTOR_OPERAND_LENGTH + kWordBytes * index,
+      PutWord(at + TENSOR_DESCRIPTOR_OPERAND_LENGTH + (kWordBytes * index),
               step.length);
     }
     for (std::size_t index = 0; index < step.parameters.size(); ++index) {
-      PutWord(at + TENSOR_DESCRIPTOR_PARAMETER + kWordBytes * index,
+      PutWord(at + TENSOR_DESCRIPTOR_PARAMETER + (kWordBytes * index),
               step.parameters[index]);
     }
     PutWord(at + TENSOR_DESCRIPTOR_REMOTE, step.remote);

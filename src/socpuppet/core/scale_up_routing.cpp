@@ -30,7 +30,7 @@ static_assert(kIdMask + 1 == kScaleUpIds);
 std::optional<std::uint32_t> ScaleUpRouting::PortAt(std::uint64_t offset,
                                                     std::uint64_t first) const {
   if (offset < first ||
-      offset >= first + layout_->most_ports * kRegisterBytes ||
+      offset >= first + (layout_->most_ports * kRegisterBytes) ||
       (offset - first) % kRegisterBytes != 0) {
     return std::nullopt;
   }

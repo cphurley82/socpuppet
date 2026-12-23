@@ -82,7 +82,7 @@ using CardScript = std::function<void(BusDriver&)>;
 // The manager's: the register of the switch's `port` in the per-port
 // array that starts at `array`, a word each.
 inline std::uint64_t OfPort(std::uint64_t array, std::uint32_t port) {
-  return array + port * sizeof(std::uint32_t);
+  return array + (port * sizeof(std::uint32_t));
 }
 
 inline bool SwitchPortIsUp(BusDriver& manager, std::uint32_t port) {
@@ -179,14 +179,16 @@ class ScaleUpLinkContract : public ::testing::Test {
   void AddCard(const std::string& card, const std::string& driver) {
     platform_->Add(card + ".driver", driver);
     platform_->Add(card + ".bus", "router",
-                   {{"inputs", 2},
-                    {"outputs", 3},
-                    {"out0.base", kMemoryBase},
-                    {"out0.size", kMemorySize},
-                    {"out1.base", kPortBase},
-                    {"out1.size", SCALE_UP_PORT_SIZE},
-                    {"out2.base", kPeers},
-                    {"out2.size", kPeersSize}});
+                   {
+                       {"inputs", 2},
+                       {"outputs", 3},
+                       {"out0.base", kMemoryBase},
+                       {"out0.size", kMemorySize},
+                       {"out1.base", kPortBase},
+                       {"out1.size", SCALE_UP_PORT_SIZE},
+                       {"out2.base", kPeers},
+                       {"out2.size", kPeersSize},
+                   });
     platform_->Add(card + ".memory", "memory", {{"size", kMemorySize}});
     platform_->Add(card + ".port", "scale_up_port");
     platform_->Bind(card + ".driver.socket", card + ".bus.target");

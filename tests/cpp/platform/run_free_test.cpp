@@ -50,11 +50,13 @@ class Doorbell : public sc_core::sc_module {
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& delay) {
     rung_at_ = sc_core::sc_time_stamp() + delay;
-    pipe_.Send({.kind = ProcessBridgeMessage::Kind::kRequest,
-                .command = ProcessBridgeMessage::Command::kWrite,
-                .length = 4,
-                .id = 1,
-                .data = {1, 2, 3, 4}});
+    pipe_.Send({
+        .kind = ProcessBridgeMessage::Kind::kRequest,
+        .command = ProcessBridgeMessage::Command::kWrite,
+        .length = 4,
+        .id = 1,
+        .data = {1, 2, 3, 4},
+    });
     pipe_.Send({.kind = ProcessBridgeMessage::Kind::kGoodbye, .data = {}});
     transaction.set_response_status(tlm::TLM_OK_RESPONSE);
   }
@@ -75,11 +77,13 @@ struct ABusyHartAndABridge {
     platform.SetQuantum(kQuantum);
     AddTheCpu(platform, "cpu", {{"xlen", 64}, {"reset_vector", kResetVector}});
     platform.Add("bus", "router",
-                 {{"outputs", 2},
-                  {"out0.base", kResetVector},
-                  {"out0.size", 0x1000},
-                  {"out1.base", kDoorbell},
-                  {"out1.size", 4}});
+                 {
+                     {"outputs", 2},
+                     {"out0.base", kResetVector},
+                     {"out0.size", 0x1000},
+                     {"out1.base", kDoorbell},
+                     {"out1.size", 4},
+                 });
     platform.Add("ram", "memory", {{"size", 0x1000}});
     platform.Add("doorbell", "doorbell");
     platform.Add("end", "process_bridge_end_on_a_test_pipe");
@@ -96,9 +100,12 @@ struct ABusyHartAndABridge {
     registry.Add("doorbell", [this](const char* name, socpuppet::Parameters&) {
       auto module = std::make_unique<Doorbell>(name, *far_process, rung_at);
       std::vector<socpuppet::Port> ports{
-          socpuppet::TargetPort("socket", module->socket)};
-      return socpuppet::Instance{.module = std::move(module),
-                                 .ports = std::move(ports)};
+          socpuppet::TargetPort("socket", module->socket),
+      };
+      return socpuppet::Instance{
+          .module = std::move(module),
+          .ports = std::move(ports),
+      };
     });
     registry.Add("process_bridge_end_on_a_test_pipe",
                  [this](const char* name, socpuppet::Parameters&) {
@@ -109,8 +116,10 @@ struct ABusyHartAndABridge {
                                              /*required=*/false),
                        socpuppet::InitiatorPort("initiator", module->initiator),
                    };
-                   return socpuppet::Instance{.module = std::move(module),
-                                              .ports = std::move(ports)};
+                   return socpuppet::Instance{
+                       .module = std::move(module),
+                       .ports = std::move(ports),
+                   };
                  });
     AddRecordingTarget(registry, "recording_target", answered);
     return registry;
@@ -188,8 +197,10 @@ struct AnIdleSideAndABridge {
                        socpuppet::InitiatorPort("initiator", module->initiator,
                                                 /*required=*/false),
                    };
-                   return socpuppet::Instance{.module = std::move(module),
-                                              .ports = std::move(ports)};
+                   return socpuppet::Instance{
+                       .module = std::move(module),
+                       .ports = std::move(ports),
+                   };
                  });
     return registry;
   }

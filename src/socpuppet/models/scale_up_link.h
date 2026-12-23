@@ -132,7 +132,8 @@ std::optional<ScaleUpFarEnd> AskToTrain(Socket& socket,
   const std::span<const std::uint8_t> bytes{said};
   return ScaleUpFarEnd{
       .port = LoadLittleEndian<std::uint32_t>(bytes.first(4)),
-      .serial_number = LoadLittleEndian<std::uint32_t>(bytes.subspan(4))};
+      .serial_number = LoadLittleEndian<std::uint32_t>(bytes.subspan(4)),
+  };
 }
 
 // How an access across the link went (ScaleUpOutcome) is its TLM response

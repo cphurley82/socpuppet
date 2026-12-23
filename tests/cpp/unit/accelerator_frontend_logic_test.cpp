@@ -112,9 +112,10 @@ TEST(WhenTheCardWasMadeWithItsStraps, TheCpuReadsTheCardsSerialAndMemory) {
 TEST(WhenTheCpuWritesAStrap, TheWriteIsRefusedAndTheStrapKeepsItsValue) {
   AcceleratorFrontendLogic frontend({.serial_number = 3, .memory_size = 64});
 
-  for (const auto& [offset, made_with] :
-       {std::pair{ACCELERATOR_FRONTEND_SERIAL_NUMBER, 3U},
-        std::pair{ACCELERATOR_FRONTEND_MEMORY_SIZE, 64U}}) {
+  for (const auto& [offset, made_with] : {
+           std::pair{ACCELERATOR_FRONTEND_SERIAL_NUMBER, 3U},
+           std::pair{ACCELERATOR_FRONTEND_MEMORY_SIZE, 64U},
+       }) {
     std::array<std::uint8_t, 4> value{};
 
     EXPECT_FALSE(
@@ -375,10 +376,12 @@ TEST(WhenTheHostEnablesTheCardAgain, BothRingsAreEmptyFromTheirFirstSlot) {
 
   rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
 
-  for (const auto index :
-       {ACCELERATOR_FRONTEND_REQUEST_HEAD, ACCELERATOR_FRONTEND_REQUEST_TAIL,
-        ACCELERATOR_FRONTEND_RESPONSE_HEAD,
-        ACCELERATOR_FRONTEND_RESPONSE_TAIL}) {
+  for (const auto index : {
+           ACCELERATOR_FRONTEND_REQUEST_HEAD,
+           ACCELERATOR_FRONTEND_REQUEST_TAIL,
+           ACCELERATOR_FRONTEND_RESPONSE_HEAD,
+           ACCELERATOR_FRONTEND_RESPONSE_TAIL,
+       }) {
     EXPECT_EQ(rig.CpuRead(index), 0U) << "at " << index;
   }
 }
@@ -386,9 +389,11 @@ TEST(WhenTheHostEnablesTheCardAgain, BothRingsAreEmptyFromTheirFirstSlot) {
 TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
   Rig rig;
 
-  for (const auto offset :
-       {ACCELERATOR_RINGS_STATUS, ACCELERATOR_RINGS_REQUEST_HEAD,
-        ACCELERATOR_RINGS_RESPONSE_TAIL}) {
+  for (const auto offset : {
+           ACCELERATOR_RINGS_STATUS,
+           ACCELERATOR_RINGS_REQUEST_HEAD,
+           ACCELERATOR_RINGS_RESPONSE_TAIL,
+       }) {
     EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
   }
 }
@@ -396,9 +401,11 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
 TEST(WhenTheCpuWritesARegisterOnlyTheHostWrites, TheWriteIsRefused) {
   Rig rig;
 
-  for (const auto offset : {ACCELERATOR_FRONTEND_REQUEST_BASE_LOW,
-                            ACCELERATOR_FRONTEND_REQUEST_TAIL,
-                            ACCELERATOR_FRONTEND_RESPONSE_HEAD}) {
+  for (const auto offset : {
+           ACCELERATOR_FRONTEND_REQUEST_BASE_LOW,
+           ACCELERATOR_FRONTEND_REQUEST_TAIL,
+           ACCELERATOR_FRONTEND_RESPONSE_HEAD,
+       }) {
     EXPECT_FALSE(rig.CpuWrite(offset, 1)) << "at " << offset;
   }
 }

@@ -68,11 +68,13 @@ class PcieSwitchContract : public ::testing::Test {
   static constexpr std::uint32_t kWindowBase = 0x4000'0000;
   static constexpr std::uint32_t kFirstPortsMiB = kWindowBase;
   static constexpr std::uint32_t kSecondPortsMiB = kWindowBase + kMiB;
-  static constexpr std::uint32_t kEmptyPortsMiB = kWindowBase + 2 * kMiB;
+  static constexpr std::uint32_t kEmptyPortsMiB = kWindowBase + (2 * kMiB);
   // Inside the upstream port's window, and no downstream port's.
-  static constexpr std::uint32_t kNoDownstreamPortsMiB = kWindowBase + 3 * kMiB;
+  static constexpr std::uint32_t kNoDownstreamPortsMiB =
+      kWindowBase + (3 * kMiB);
   // Inside the root port's window, and not the upstream port's.
-  static constexpr std::uint32_t kPastTheUpstreamPort = kWindowBase + 4 * kMiB;
+  static constexpr std::uint32_t kPastTheUpstreamPort =
+      kWindowBase + (4 * kMiB);
   static constexpr std::uint64_t kWindowSize = std::uint64_t{5} * kMiB;
 
   // Where the host finds everything, once it has numbered the buses: the
@@ -86,8 +88,10 @@ class PcieSwitchContract : public ::testing::Test {
   static constexpr PciAddress kPastTheLastPort{.bus = kInside, .device = 3};
   static constexpr PciAddress kFirst{.bus = kInside + 1, .device = 0};
   static constexpr PciAddress kSecond{.bus = kInside + 2, .device = 0};
-  static constexpr PciAddress kBeneathEmptyPort{.bus = kInside + 3,
-                                                .device = 0};
+  static constexpr PciAddress kBeneathEmptyPort{
+      .bus = kInside + 3,
+      .device = 0,
+  };
   static constexpr std::uint8_t kLastBus = kInside + 3;
 
   // What the two endpoints say they are.
@@ -152,17 +156,19 @@ class PcieSwitchContract : public ::testing::Test {
     host.OpenMemoryWindow(kUpstreamPort, kWindowBase,
                           kNoDownstreamPortsMiB + kMiB - 1);
     host.Command(kUpstreamPort, kBoth);
-    for (const auto& [port, beneath, window] :
-         {std::tuple{kFirstPort, kFirst, kFirstPortsMiB},
-          std::tuple{kSecondPort, kSecond, kSecondPortsMiB},
-          std::tuple{kEmptyPort, kBeneathEmptyPort, kEmptyPortsMiB}}) {
+    for (const auto& [port, beneath, window] : {
+             std::tuple{kFirstPort, kFirst, kFirstPortsMiB},
+             std::tuple{kSecondPort, kSecond, kSecondPortsMiB},
+             std::tuple{kEmptyPort, kBeneathEmptyPort, kEmptyPortsMiB},
+         }) {
       host.NumberBuses(port, kInside, beneath.bus, beneath.bus);
       host.OpenMemoryWindow(port, window, window + kMiB - 1);
       host.Command(port, kBoth);
     }
-    for (const auto& [endpoint, registers] :
-         {std::tuple{kFirst, kFirstPortsMiB},
-          std::tuple{kSecond, kSecondPortsMiB}}) {
+    for (const auto& [endpoint, registers] : {
+             std::tuple{kFirst, kFirstPortsMiB},
+             std::tuple{kSecond, kSecondPortsMiB},
+         }) {
       host.PlaceBar0(endpoint, registers);
       host.Command(endpoint, kBoth);
     }
@@ -250,8 +256,12 @@ TYPED_TEST_P(PcieSwitchContract, TheHostFindsAnUpstreamPortWithBridgesBeneath) {
   std::vector<std::uint32_t> port_types;
 
   this->Run([&](PcieHost& host) {
-    for (const PciAddress port : {this->kUpstreamPort, this->kFirstPort,
-                                  this->kSecondPort, this->kEmptyPort}) {
+    for (const PciAddress port : {
+             this->kUpstreamPort,
+             this->kFirstPort,
+             this->kSecondPort,
+             this->kEmptyPort,
+         }) {
       classes.push_back(host.ClassCodeOf(port));
       port_types.push_back(host.PciExpressPortTypeOf(port));
     }
@@ -443,9 +453,12 @@ TYPED_TEST_P(PcieSwitchContract,
              ADebuggerSeesWhoIsOnEachBusAndThatAnEmptyOneIsEmpty) {
   std::vector<std::uint64_t> places;
   this->Run([&](PcieHost& host) {
-    for (const PciAddress place :
-         {this->kFirst, this->kSecond, this->kBeneathEmptyPort,
-          this->kPastTheLastPort}) {
+    for (const PciAddress place : {
+             this->kFirst,
+             this->kSecond,
+             this->kBeneathEmptyPort,
+             this->kPastTheLastPort,
+         }) {
       places.push_back(host.ConfigAddressOf(place, 0x00));
     }
   });

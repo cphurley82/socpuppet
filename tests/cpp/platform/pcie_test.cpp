@@ -168,8 +168,10 @@ struct HostWithAnEndpoint {
               name,
               parameters.Required("pipe") == 0 ? *pipes.first : *pipes.second,
               bridges, PcieLinkExtensions());
-          std::vector<Port> ports{TargetPort("target", end->target),
-                                  InitiatorPort("initiator", end->initiator)};
+          std::vector<Port> ports{
+              TargetPort("target", end->target),
+              InitiatorPort("initiator", end->initiator),
+          };
           return Instance{.module = std::move(end), .ports = std::move(ports)};
         });
     AddBusDriver(registry, "host_driver", [host = actors.host](BusDriver& bus) {
@@ -556,20 +558,22 @@ class StandInDevice : public sc_core::sc_module {
  private:
   void FromHost(tlm::tlm_generic_payload& transaction,
                 sc_core::sc_time& delay) {
-    handed_.push_back(
-        {.status = transaction.get_response_status(),
-         .delay = delay,
-         .carried_the_hosts_own = CarriesTheHostsOwn(transaction)});
+    handed_.push_back({
+        .status = transaction.get_response_status(),
+        .delay = delay,
+        .carried_the_hosts_own = CarriesTheHostsOwn(transaction),
+    });
     transaction.set_response_status(answer_);
   }
 
   // A debugger's access, which it writes down too, and answers whole,
   // unless it refuses accesses: then it transfers nothing.
   unsigned FromHostDebug(tlm::tlm_generic_payload& transaction) {
-    handed_.push_back(
-        {.status = transaction.get_response_status(),
-         .delay = sc_core::SC_ZERO_TIME,
-         .carried_the_hosts_own = CarriesTheHostsOwn(transaction)});
+    handed_.push_back({
+        .status = transaction.get_response_status(),
+        .delay = sc_core::SC_ZERO_TIME,
+        .carried_the_hosts_own = CarriesTheHostsOwn(transaction),
+    });
     return answer_ == tlm::TLM_ADDRESS_ERROR_RESPONSE
                ? 0
                : transaction.get_data_length();
@@ -901,13 +905,15 @@ TEST(WhenTheLinkIsAProcessBridge,
   std::array<std::uint8_t, 4> ids{};
   HartsOwn harts_own;
   HostWithAnEndpoint fixture{
-      {.host =
-           [&](PcieHost& host) {
-             host.Bus().ReadShaped(HostWithAnEndpoint::kEcamBase + kIds, ids,
-                                   [&](tlm::tlm_generic_payload& access) {
-                                     access.set_extension(&harts_own);
-                                   });
-           }},
+      {
+          .host =
+              [&](PcieHost& host) {
+                host.Bus().ReadShaped(HostWithAnEndpoint::kEcamBase + kIds, ids,
+                                      [&](tlm::tlm_generic_payload& access) {
+                                        access.set_extension(&harts_own);
+                                      });
+              },
+      },
       Link::kAcrossAProcessBridge};
 
   fixture.platform.Run();
@@ -919,7 +925,10 @@ TEST(WhenTheLinkIsAProcessBridge,
 
 TEST(WhenTheLinkIsAProcessBridge,
      TheHostLooksAtConfigurationSpaceByDebugAccessAcrossIt) {
-  HostWithAnEndpoint fixture{{}, Link::kAcrossAProcessBridge};
+  // The actors are Actors() and not {}: clang-tidy 23 takes the comma after
+  // an empty {} for a trailing one (docs/upstream.md).
+  HostWithAnEndpoint fixture{HostWithAnEndpoint::Actors(),
+                             Link::kAcrossAProcessBridge};
   fixture.platform.Run();
 
   EXPECT_EQ(fixture.HostLooksAt(HostWithAnEndpoint::kEcamBase + kIds),
@@ -1555,7 +1564,9 @@ TEST(WhenTheHostLooksAtARootPortsIdsByDebugAccess, ItSeesSocpuppetsRootPort) {
   // functions of device 0 before it.
   constexpr std::uint64_t kRootPort1Ids =
       HostWithAnEndpoint::kEcamBase + 0x8000 + kIds;
-  HostWithTwoEndpoints fixture{{}, Topology::kRootPorts};
+  // Actors() and not {}, as above (docs/upstream.md).
+  HostWithTwoEndpoints fixture{HostWithTwoEndpoints::Actors(),
+                               Topology::kRootPorts};
 
   const std::uint32_t ids = fixture.HostLooksAt(kRootPort1Ids);
 
@@ -1778,9 +1789,10 @@ void BringUpBothBeneathRootPorts(PcieHost& host) {
   constexpr std::uint32_t kBoth =
       PcieHost::kMemoryDecoding | PcieHost::kBusMastering;
   NumberTheBusBeneathEachPort(host);
-  for (const auto& [port, endpoint, window] :
-       {std::tuple{kRootPort0, kBeneathPort0, kPort0Window},
-        std::tuple{kRootPort1, kBeneathPort1, kPort1Window}}) {
+  for (const auto& [port, endpoint, window] : {
+           std::tuple{kRootPort0, kBeneathPort0, kPort0Window},
+           std::tuple{kRootPort1, kBeneathPort1, kPort1Window},
+       }) {
     GiveAWindow(host, port, window);
     host.Command(port, kBoth);
     host.PlaceBar0(endpoint, window);

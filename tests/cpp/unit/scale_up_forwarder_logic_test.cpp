@@ -34,7 +34,7 @@ void Write(ScaleUpForwarderLogic& forwarder, std::uint64_t offset,
 }
 
 void HoldDown(ScaleUpForwarderLogic& forwarder, std::uint32_t port) {
-  Write(forwarder, SCALE_UP_FORWARDER_PORT_CONTROL + port * 4,
+  Write(forwarder, SCALE_UP_FORWARDER_PORT_CONTROL + (port * 4),
         SCALE_UP_FORWARDER_PORT_CONTROL_DOWN);
 }
 

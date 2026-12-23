@@ -134,8 +134,9 @@ void PcieEndpointRegisters::WriteConfiguration(
 
 PcieEndpointRegisters::Landing PcieEndpointRegisters::Decode(
     std::uint64_t address, std::size_t length) const {
-  if ((configuration_.Load<std::uint16_t>(kCommand) & kMemoryDecoding) == 0)
+  if ((configuration_.Load<std::uint16_t>(kCommand) & kMemoryDecoding) == 0) {
     return {};
+  }
   const std::uint64_t base =
       configuration_.Load<std::uint64_t>(kBar0) & ~kBarKindBits;
   if (address < base) return {};

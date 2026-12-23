@@ -63,14 +63,15 @@ TEST(OverSilKit, TheBridgesContractIsHeldOverSilKitInABuildWithIt) {
 TEST(OverALocalSocket, ABridgeAddsNoThreadToTheProcessItCrossesFrom) {
   const std::size_t before = ThreadsOfThisProcess();
 
-  RunTheScene<ProcessEach>({[&](BusDriver& a) {
-                              EXPECT_EQ(
-                                  a.Read32(kNextSide + 0x20),
-                                  socpuppet::LoadLittleEndian<std::uint32_t>(
-                                      MemoryAt<4>("b", 0x20)));
-                              EXPECT_EQ(ThreadsOfThisProcess(), before);
-                            },
-                            kNoScript});
+  RunTheScene<ProcessEach>({
+      [&](BusDriver& a) {
+        EXPECT_EQ(
+            a.Read32(kNextSide + 0x20),
+            socpuppet::LoadLittleEndian<std::uint32_t>(MemoryAt<4>("b", 0x20)));
+        EXPECT_EQ(ThreadsOfThisProcess(), before);
+      },
+      kNoScript,
+  });
 }
 
 }  // namespace

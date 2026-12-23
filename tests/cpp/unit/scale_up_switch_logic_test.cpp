@@ -46,10 +46,10 @@ TEST(WhenAFarEndTrainsAPort, ItIsUpAndTheHostSeesWhatTheFarEndSaid) {
 
   EXPECT_TRUE(rig.the_switch.Train(2, 0x5EED));
 
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord) &
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord)) &
                 SCALE_UP_SWITCH_PORT_STATUS_UP,
             SCALE_UP_SWITCH_PORT_STATUS_UP);
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_FAR_END + 2 * kWord), 0x5EEDU);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_FAR_END + (2 * kWord)), 0x5EEDU);
   EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS), 0U);
 }
 
@@ -99,36 +99,36 @@ TEST(WhenAPortsLinkComesUp, ItsStatusSaysChangedUntilTheHostClearsIt) {
   rig.the_switch.Train(2, 7);
 
   EXPECT_EQ(
-      rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+      rig.Read(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord)),
       SCALE_UP_SWITCH_PORT_STATUS_UP | SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
-  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord),
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord)),
             SCALE_UP_SWITCH_PORT_STATUS_UP);
 }
 
 TEST(WhenAPortsLinkGoesDown, ItsStatusSaysChanged) {
   Rig rig;
   rig.the_switch.Train(2, 7);
-  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord),
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 
-  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + 2 * kWord,
+  rig.Write(SCALE_UP_SWITCH_PORT_CONTROL + (2 * kWord),
             SCALE_UP_SWITCH_PORT_CONTROL_DOWN);
 
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord)),
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 }
 
 TEST(WhenAPortsFarEndTakesTheLinkDown, ThePortIsDownAndChanged) {
   Rig rig;
   rig.the_switch.Train(2, 7);
-  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord,
+  rig.Write(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord),
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 
   rig.the_switch.FarEndTookTheLinkDown(2);
 
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + 2 * kWord),
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_STATUS + (2 * kWord)),
             SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
 }
 
@@ -176,7 +176,7 @@ TEST(WhenTheHostReadsAPortsRegisterTheSwitchHasNot, ItIsRefused) {
   std::array<std::uint8_t, 4> value{};
 
   EXPECT_FALSE(rig.the_switch.ReadRegister(
-      SCALE_UP_SWITCH_PORT_STATUS + rig.the_switch.Ports() * kWord, value));
+      SCALE_UP_SWITCH_PORT_STATUS + (rig.the_switch.Ports() * kWord), value));
 }
 
 }  // namespace
@@ -190,10 +190,10 @@ TEST(WhenTheSwitchHasPassedAccessesOnFromAPort,
   rig.the_switch.Count(2, ScaleUpAccess::kWrite, 8);
   rig.the_switch.Count(2, ScaleUpAccess::kAtomic, 4);
 
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_READS + 2 * kWord), 1U);
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_WRITES + 2 * kWord), 2U);
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_ATOMICS + 2 * kWord), 1U);
-  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_BYTES + 2 * kWord), 36U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_READS + (2 * kWord)), 1U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_WRITES + (2 * kWord)), 2U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_ATOMICS + (2 * kWord)), 1U);
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_PORT_BYTES + (2 * kWord)), 36U);
 }
 
 TEST(WhenTheSwitchHasPassedAccessesOnFromAPort, NoOtherPortsCountersMove) {

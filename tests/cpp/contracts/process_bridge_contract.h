@@ -103,32 +103,38 @@ TYPED_TEST_P(ProcessBridgeContract,
   // in the middle: so it reached the far side's memory, at its offset.
   std::array<std::uint8_t, 12> expected = MemoryAt<12>("b", kOffset - 4);
   std::ranges::copy(kWritten, expected.begin() + 4);
-  this->Run({[&](BusDriver& a) {
-               a.Write(kNextSide + kOffset, kWritten);
-               std::array<std::uint8_t, 12> around{};
-               a.Read(kNextSide + kOffset - 4, around);
-               EXPECT_EQ(around, expected);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        a.Write(kNextSide + kOffset, kWritten);
+        std::array<std::uint8_t, 12> around{};
+        a.Read(kNextSide + kOffset - 4, around);
+        EXPECT_EQ(around, expected);
+      },
+      kNoScript,
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeContract, AReadComesBackWithTheFarEndsBytes) {
   constexpr std::uint64_t kOffset = 0x30;
-  this->Run({[&](BusDriver& a) {
-               std::array<std::uint8_t, 8> bytes{};
-               a.Read(kNextSide + kOffset, bytes);
-               EXPECT_EQ(bytes, (MemoryAt<8>("b", kOffset)));
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        std::array<std::uint8_t, 8> bytes{};
+        a.Read(kNextSide + kOffset, bytes);
+        EXPECT_EQ(bytes, (MemoryAt<8>("b", kOffset)));
+      },
+      kNoScript,
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeContract, TheFarEndsResponseStatusComesBackAsItWas) {
-  this->Run({[&](BusDriver& a) {
-               std::array<std::uint8_t, 4> bytes{};
-               EXPECT_EQ(a.Read(kNextSide + kNothingOnTheFarBus, bytes),
-                         tlm::TLM_ADDRESS_ERROR_RESPONSE);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        std::array<std::uint8_t, 4> bytes{};
+        EXPECT_EQ(a.Read(kNextSide + kNothingOnTheFarBus, bytes),
+                  tlm::TLM_ADDRESS_ERROR_RESPONSE);
+      },
+      kNoScript,
+  });
 }
 
 // 🎓 While one side waits for its reply, the far side's own request comes
@@ -137,15 +143,19 @@ TYPED_TEST_P(ProcessBridgeContract, TheFarEndsResponseStatusComesBackAsItWas) {
 // And each side's replies are its own: every number it writes comes back.
 TYPED_TEST_P(ProcessBridgeContract,
              TwoSidesCrossingToEachOtherAtOnceBothFinish) {
-  this->Run({this->CrossToTheNext(this->kCrossings),
-             this->CrossToTheNext(this->kCrossings)});
+  this->Run({
+      this->CrossToTheNext(this->kCrossings),
+      this->CrossToTheNext(this->kCrossings),
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeContract,
              ThreeSidesInARingEachCrossingToTheNextAllFinish) {
-  this->Run({this->CrossToTheNext(this->kCrossings),
-             this->CrossToTheNext(this->kCrossings),
-             this->CrossToTheNext(this->kCrossings)});
+  this->Run({
+      this->CrossToTheNext(this->kCrossings),
+      this->CrossToTheNext(this->kCrossings),
+      this->CrossToTheNext(this->kCrossings),
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeContract,
@@ -158,12 +168,14 @@ TYPED_TEST_P(ProcessBridgeContract,
 // between processes, a crossing neither offers DMI nor grants it.
 TYPED_TEST_P(ProcessBridgeContract,
              ACrossingNeitherOffersNorGrantsDirectMemory) {
-  this->Run({[&](BusDriver& a) {
-               a.Read32(kNextSide + 0x10);
-               EXPECT_FALSE(a.DirectMemoryWasOffered());
-               EXPECT_FALSE(a.RequestDirectMemory(kNextSide + 0x10).Granted());
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        a.Read32(kNextSide + 0x10);
+        EXPECT_FALSE(a.DirectMemoryWasOffered());
+        EXPECT_FALSE(a.RequestDirectMemory(kNextSide + 0x10).Granted());
+      },
+      kNoScript,
+  });
 }
 
 // 🎓 A link's transactions may say more than an address and bytes: a PCIe
@@ -171,19 +183,20 @@ TYPED_TEST_P(ProcessBridgeContract,
 // for the link carries what the link says it may, as bytes.
 TYPED_TEST_P(ProcessBridgeContract,
              AnExtensionTheLinkCarriesCrossesWithItsValue) {
-  this->Run({[&](BusDriver& a) {
-               Spam spam{0xC0FF'EE42};
-               std::array<std::uint8_t, 4> echoed{};
+  this->Run({
+      [&](BusDriver& a) {
+        Spam spam{0xC0FF'EE42};
+        std::array<std::uint8_t, 4> echoed{};
 
-               a.ReadShaped(kNextSide + kSpamEcho, echoed,
-                            [&](tlm::tlm_generic_payload& read) {
-                              read.set_extension(&spam);
-                            });
+        a.ReadShaped(
+            kNextSide + kSpamEcho, echoed,
+            [&](tlm::tlm_generic_payload& read) { read.set_extension(&spam); });
 
-               EXPECT_EQ(socpuppet::LoadLittleEndian<std::uint32_t>(echoed),
-                         spam.value);
-             },
-             kNoScript});
+        EXPECT_EQ(socpuppet::LoadLittleEndian<std::uint32_t>(echoed),
+                  spam.value);
+      },
+      kNoScript,
+  });
 }
 
 // ⚠️ A pipe holds only so much: a socket's buffer is a few hundred KiB.
@@ -198,7 +211,7 @@ TYPED_TEST_P(ProcessBridgeContract,
     std::vector<std::uint8_t> bytes(kMemorySize);
     for (std::size_t time = 0; time < kTimes; ++time) {
       for (std::size_t i = 0; i < bytes.size(); ++i) {
-        bytes[i] = static_cast<std::uint8_t>(i * 13 + time);
+        bytes[i] = static_cast<std::uint8_t>((i * 13) + time);
       }
       ASSERT_EQ(side.Write(kNextSide, bytes), tlm::TLM_OK_RESPONSE);
     }
@@ -213,37 +226,41 @@ TYPED_TEST_P(ProcessBridgeContract,
 // no side effects. It crosses too, so a debugger here sees the far side.
 TYPED_TEST_P(ProcessBridgeContract, ADebugReadComesBackWithTheFarEndsBytes) {
   constexpr std::uint64_t kOffset = 0x30;
-  this->Run({[&](BusDriver& a) {
-               std::array<std::uint8_t, 8> bytes{};
-               EXPECT_EQ(a.DebugRead(kNextSide + kOffset, bytes), bytes.size());
-               EXPECT_EQ(bytes, (MemoryAt<8>("b", kOffset)));
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        std::array<std::uint8_t, 8> bytes{};
+        EXPECT_EQ(a.DebugRead(kNextSide + kOffset, bytes), bytes.size());
+        EXPECT_EQ(bytes, (MemoryAt<8>("b", kOffset)));
+      },
+      kNoScript,
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeContract, ADebugWriteIsMadeOnTheFarEnd) {
   constexpr std::uint64_t kOffset = 0x30;
   const std::array<std::uint8_t, 4> written{0xDE, 0xAD, 0xBE, 0xEF};
-  this->Run({[&](BusDriver& a) {
-               EXPECT_EQ(a.DebugWrite(kNextSide + kOffset, written),
-                         written.size());
-               std::array<std::uint8_t, 4> bytes{};
-               a.Read(kNextSide + kOffset, bytes);
-               EXPECT_EQ(bytes, written);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        EXPECT_EQ(a.DebugWrite(kNextSide + kOffset, written), written.size());
+        std::array<std::uint8_t, 4> bytes{};
+        a.Read(kNextSide + kOffset, bytes);
+        EXPECT_EQ(bytes, written);
+      },
+      kNoScript,
+  });
 }
 
 // A debug access says how many bytes the target gave: none, where the far
 // bus has nothing.
 TYPED_TEST_P(ProcessBridgeContract,
              ADebugReadOfNothingOnTheFarBusTransfersNoBytes) {
-  this->Run({[&](BusDriver& a) {
-               std::array<std::uint8_t, 4> bytes{};
-               EXPECT_EQ(a.DebugRead(kNextSide + kNothingOnTheFarBus, bytes),
-                         0U);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        std::array<std::uint8_t, 4> bytes{};
+        EXPECT_EQ(a.DebugRead(kNextSide + kNothingOnTheFarBus, bytes), 0U);
+      },
+      kNoScript,
+  });
 }
 
 REGISTER_TYPED_TEST_SUITE_P(
@@ -269,28 +286,32 @@ TYPED_TEST_SUITE_P(ProcessBridgeRunningFreeContract);
 // and answered between one moment of the side that made it and the next.
 TYPED_TEST_P(ProcessBridgeRunningFreeContract,
              ACrossingTakesNoSimulatedTimeOnTheSideThatMadeIt) {
-  this->Run({[&](BusDriver& a) {
-               const sc_core::sc_time before = sc_core::sc_time_stamp();
-               a.Read32(kNextSide + 0x10);
-               EXPECT_EQ(sc_core::sc_time_stamp(), before);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        const sc_core::sc_time before = sc_core::sc_time_stamp();
+        a.Read32(kNextSide + 0x10);
+        EXPECT_EQ(sc_core::sc_time_stamp(), before);
+      },
+      kNoScript,
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeRunningFreeContract,
              NothingElseOnTheSideThatMadeACrossingRunsWhileItWaits) {
-  this->Run({[&](BusDriver& a) {
-               SecondHart second_hart;
-               second_hart.MakeReady();
-               a.Read32(kNextSide + 0x10);
-               EXPECT_FALSE(second_hart.Ran());
-               // Once this side lets time go on, it does run. A delta would
-               // not do: within one, which of the two runs first is not
-               // fixed.
-               sc_core::wait(sc_core::sc_time(1, sc_core::SC_NS));
-               EXPECT_TRUE(second_hart.Ran());
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        SecondHart second_hart;
+        second_hart.MakeReady();
+        a.Read32(kNextSide + 0x10);
+        EXPECT_FALSE(second_hart.Ran());
+        // Once this side lets time go on, it does run. A delta would
+        // not do: within one, which of the two runs first is not
+        // fixed.
+        sc_core::wait(sc_core::sc_time(1, sc_core::SC_NS));
+        EXPECT_TRUE(second_hart.Ran());
+      },
+      kNoScript,
+  });
 }
 
 REGISTER_TYPED_TEST_SUITE_P(
@@ -309,23 +330,27 @@ TYPED_TEST_SUITE_P(ProcessBridgeInStepContract);
 
 TYPED_TEST_P(ProcessBridgeInStepContract,
              ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn) {
-  this->Run({[&](BusDriver& a) {
-               a.WaitFor(kSceneStep / 4);
-               a.Read32(kNextSide + 0x10);
-               EXPECT_EQ(sc_core::sc_time_stamp(), kSceneStep);
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        a.WaitFor(kSceneStep / 4);
+        a.Read32(kNextSide + 0x10);
+        EXPECT_EQ(sc_core::sc_time_stamp(), kSceneStep);
+      },
+      kNoScript,
+  });
 }
 
 TYPED_TEST_P(ProcessBridgeInStepContract,
              TheRestOfTheSideThatMadeACrossingRunsWhileItWaits) {
-  this->Run({[&](BusDriver& a) {
-               SecondHart second_hart;
-               second_hart.MakeReady();
-               a.Read32(kNextSide + 0x10);
-               EXPECT_TRUE(second_hart.Ran());
-             },
-             kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        SecondHart second_hart;
+        second_hart.MakeReady();
+        a.Read32(kNextSide + 0x10);
+        EXPECT_TRUE(second_hart.Ran());
+      },
+      kNoScript,
+  });
 }
 
 // 🎓 A wire crosses in step as a request does, held to the step's end and
@@ -336,16 +361,17 @@ TYPED_TEST_P(ProcessBridgeInStepContract,
 TYPED_TEST_P(ProcessBridgeInStepContract,
              AWireRaisedOrLoweredInAStepIsSoOnTheFarSideBeforeALaterCrossing) {
   const sc_core::sc_time a_moment{1, sc_core::SC_NS};
-  this->Run(
-      {[&](BusDriver& a) {
-         a.Write32(kWireSetter, 1);
-         a.WaitFor(a_moment);
-         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
-         a.Write32(kWireSetter, 0);
-         a.WaitFor(a_moment);
-         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
-       },
-       kNoScript});
+  this->Run({
+      [&](BusDriver& a) {
+        a.Write32(kWireSetter, 1);
+        a.WaitFor(a_moment);
+        EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
+        a.Write32(kWireSetter, 0);
+        a.WaitFor(a_moment);
+        EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
+      },
+      kNoScript,
+  });
 }
 
 REGISTER_TYPED_TEST_SUITE_P(
@@ -374,13 +400,15 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   constexpr std::chrono::milliseconds kTheFarSideIsSlowToAskFor{1000};
   const std::chrono::nanoseconds before = ProcessorTimeOfThisProcess();
 
-  RunTheScene<TypeParam>(
-      {kNoScript, [&](BusDriver& b) {
-         std::this_thread::sleep_for(kTheFarSideIsSlowToAskFor);
-         EXPECT_EQ(b.Read32(kNextSide + 0x20),
-                   socpuppet::LoadLittleEndian<std::uint32_t>(
-                       MemoryAt<4>("a", 0x20)));
-       }});
+  RunTheScene<TypeParam>({
+      kNoScript,
+      [&](BusDriver& b) {
+        std::this_thread::sleep_for(kTheFarSideIsSlowToAskFor);
+        EXPECT_EQ(
+            b.Read32(kNextSide + 0x20),
+            socpuppet::LoadLittleEndian<std::uint32_t>(MemoryAt<4>("a", 0x20)));
+      },
+  });
 
   // A side that spun would take about the whole wait; one that waited,
   // almost none.
@@ -398,15 +426,16 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   constexpr std::chrono::milliseconds kTheFarSideIsSlowToAnswerFor{1000};
   const std::chrono::nanoseconds before = ProcessorTimeOfThisProcess();
 
-  RunTheScene<TypeParam>(
-      {[&](BusDriver& a) {
-         EXPECT_EQ(a.Read32(kNextSide + 0x20),
-                   socpuppet::LoadLittleEndian<std::uint32_t>(
-                       MemoryAt<4>("b", 0x20)));
-       },
-       [&](BusDriver& /*b*/) {
-         std::this_thread::sleep_for(kTheFarSideIsSlowToAnswerFor);
-       }});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& a) {
+        EXPECT_EQ(
+            a.Read32(kNextSide + 0x20),
+            socpuppet::LoadLittleEndian<std::uint32_t>(MemoryAt<4>("b", 0x20)));
+      },
+      [&](BusDriver& /*b*/) {
+        std::this_thread::sleep_for(kTheFarSideIsSlowToAnswerFor);
+      },
+  });
 
   // A side that spun would take about the whole wait; one that slept,
   // almost none.
@@ -439,16 +468,18 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
 
   const std::string error = ErrorEndingTheRun([&] {
-    RunTheScene<TypeParam>({[&](BusDriver& a) {
-                              a.Write32(kNextSide + kLeaveAt, kLeave);
-                              status = CrossUntilACrossingFails(a);
-                            },
-                            [&](BusDriver& b) {
-                              while (b.Read32(kLeaveAt) != kLeave) {
-                                b.WaitFor(sc_core::sc_time(1, sc_core::SC_NS));
-                              }
-                              std::_Exit(0);
-                            }});
+    RunTheScene<TypeParam>({
+        [&](BusDriver& a) {
+          a.Write32(kNextSide + kLeaveAt, kLeave);
+          status = CrossUntilACrossingFails(a);
+        },
+        [&](BusDriver& b) {
+          while (b.Read32(kLeaveAt) != kLeave) {
+            b.WaitFor(sc_core::sc_time(1, sc_core::SC_NS));
+          }
+          std::_Exit(0);
+        },
+    });
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
@@ -488,9 +519,10 @@ TYPED_TEST_P(
   tlm::tlm_response_status status = tlm::TLM_OK_RESPONSE;
 
   const std::string error = ErrorEndingTheRun([&] {
-    RunTheScene<TypeParam>(
-        {[&](BusDriver& a) { status = CrossUntilACrossingFails(a); },
-         SayGoodbyeThenLeave});
+    RunTheScene<TypeParam>({
+        [&](BusDriver& a) { status = CrossUntilACrossingFails(a); },
+        SayGoodbyeThenLeave,
+    });
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
@@ -517,9 +549,10 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
     // SystemC never unwinds a process's stack, so an event there would never
     // be destroyed.
     const sc_core::sc_event never;
-    RunTheScene<TypeParam>(
-        {[&never](BusDriver& /*a*/) { sc_core::wait(never); },
-         SayGoodbyeThenLeave});
+    RunTheScene<TypeParam>({
+        [&never](BusDriver& /*a*/) { sc_core::wait(never); },
+        SayGoodbyeThenLeave,
+    });
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
@@ -538,18 +571,19 @@ TYPED_TEST_P(
   const sc_core::sc_time kAnHour{3600, sc_core::SC_SEC};
   constexpr std::chrono::milliseconds kAMoment{100};
 
-  RunTheScene<TypeParam>(
-      {[&](BusDriver& /*a*/) {
-         sc_core::sc_spawn([&] {
-           sc_core::wait(kAnHour);
-           ADD_FAILURE() << "a's clock reached its hour before b had asked "
-                            "and said goodbye";
-         });
-       },
-       [&](BusDriver& b) {
-         std::this_thread::sleep_for(kAMoment);
-         EXPECT_EQ(b.Write32(kNextSide + 0x20, 1), tlm::TLM_OK_RESPONSE);
-       }});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& /*a*/) {
+        sc_core::sc_spawn([&] {
+          sc_core::wait(kAnHour);
+          ADD_FAILURE() << "a's clock reached its hour before b had asked "
+                           "and said goodbye";
+        });
+      },
+      [&](BusDriver& b) {
+        std::this_thread::sleep_for(kAMoment);
+        EXPECT_EQ(b.Write32(kNextSide + 0x20, 1), tlm::TLM_OK_RESPONSE);
+      },
+  });
 }
 
 // 🎓 Only idle time is held to the wall: a side whose next thing is due
@@ -569,24 +603,25 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   // one that is not is far past it.
   constexpr std::uint32_t kFarAheadInMs = 1000;
 
-  RunTheScene<TypeParam>(
-      {[&](BusDriver& a) {
-         tlm::tlm_global_quantum::instance().set(kQuantum);
-         sc_core::sc_spawn([bus = &a, kATicks] {
-           for (;;) {
-             sc_core::wait(kATicks);
-             bus->Write32(kAsClock,
-                          static_cast<std::uint32_t>(
-                              sc_core::sc_time_stamp().to_seconds() * 1000));
-           }
-         });
-       },
-       [&](BusDriver& b) {
-         tlm::tlm_global_quantum::instance().set(kQuantum);
-         sc_core::wait(kBIsIdleFor);
-         EXPECT_GE(b.Read32(kNextSide + kAsClock), kFarAheadInMs)
-             << "a's clock, in ms, when b's idle 100 ms were over";
-       }});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& a) {
+        tlm::tlm_global_quantum::instance().set(kQuantum);
+        sc_core::sc_spawn([bus = &a, kATicks] {
+          for (;;) {
+            sc_core::wait(kATicks);
+            bus->Write32(kAsClock,
+                         static_cast<std::uint32_t>(
+                             sc_core::sc_time_stamp().to_seconds() * 1000));
+          }
+        });
+      },
+      [&](BusDriver& b) {
+        tlm::tlm_global_quantum::instance().set(kQuantum);
+        sc_core::wait(kBIsIdleFor);
+        EXPECT_GE(b.Read32(kNextSide + kAsClock), kFarAheadInMs)
+            << "a's clock, in ms, when b's idle 100 ms were over";
+      },
+  });
 }
 
 // 🎓 Idle time is waited out on the wall from when the wait for that
@@ -601,21 +636,22 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
   constexpr std::uint64_t kMark = 0x40;
   constexpr std::uint32_t kMarked = 0x5EED'5EED;
 
-  RunTheScene<TypeParam>({[&](BusDriver& a) {
-                            sc_core::sc_spawn([bus = &a, kATimer] {
-                              sc_core::wait(kATimer);
-                              bus->Write32(kMark, kMarked);
-                            });
-                          },
-                          [&](BusDriver& b) {
-                            bool marked = false;
-                            for (int ask = 0; ask < kAsks && !marked; ++ask) {
-                              std::this_thread::sleep_for(kBetweenAsks);
-                              marked = b.Read32(kNextSide + kMark) == kMarked;
-                            }
-                            EXPECT_TRUE(marked)
-                                << "a's timer had not fired after b's asks";
-                          }});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& a) {
+        sc_core::sc_spawn([bus = &a, kATimer] {
+          sc_core::wait(kATimer);
+          bus->Write32(kMark, kMarked);
+        });
+      },
+      [&](BusDriver& b) {
+        bool marked = false;
+        for (int ask = 0; ask < kAsks && !marked; ++ask) {
+          std::this_thread::sleep_for(kBetweenAsks);
+          marked = b.Read32(kNextSide + kMark) == kMarked;
+        }
+        EXPECT_TRUE(marked) << "a's timer had not fired after b's asks";
+      },
+  });
 }
 
 // 🎓 A one-bit wire, an interrupt line say, crosses too: free-running, one
@@ -630,16 +666,17 @@ TYPED_TEST_P(
     ProcessBridgeBetweenProcessesContract,
     AWireRaisedOrLoweredInOneProcessIsSoInTheOtherBeforeTheNextCrossing) {
   const sc_core::sc_time a_moment{1, sc_core::SC_NS};
-  RunTheScene<TypeParam>(
-      {[&](BusDriver& a) {
-         a.Write32(kWireSetter, 1);
-         a.WaitFor(a_moment);
-         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
-         a.Write32(kWireSetter, 0);
-         a.WaitFor(a_moment);
-         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
-       },
-       kNoScript});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& a) {
+        a.Write32(kWireSetter, 1);
+        a.WaitFor(a_moment);
+        EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 1U);
+        a.Write32(kWireSetter, 0);
+        a.WaitFor(a_moment);
+        EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kLevel), 0U);
+      },
+      kNoScript,
+  });
 }
 
 // A far process busy for a while takes a wire's rise and fall together:
@@ -650,17 +687,18 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
              AWirePulsedWhileTheFarProcessIsBusyIsSeenToRiseThere) {
   constexpr std::chrono::milliseconds kTheFarSideIsBusyFor{200};
   const sc_core::sc_time a_moment{1, sc_core::SC_NS};
-  RunTheScene<TypeParam>(
-      {[&](BusDriver& a) {
-         a.Write32(kWireSetter, 1);
-         a.WaitFor(a_moment);
-         a.Write32(kWireSetter, 0);
-         a.WaitFor(a_moment);
-         EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kRises), 1U);
-       },
-       [&](BusDriver& /*b*/) {
-         std::this_thread::sleep_for(kTheFarSideIsBusyFor);
-       }});
+  RunTheScene<TypeParam>({
+      [&](BusDriver& a) {
+        a.Write32(kWireSetter, 1);
+        a.WaitFor(a_moment);
+        a.Write32(kWireSetter, 0);
+        a.WaitFor(a_moment);
+        EXPECT_EQ(a.Read32(kNextSide + kWireReader + WireReader::kRises), 1U);
+      },
+      [&](BusDriver& /*b*/) {
+        std::this_thread::sleep_for(kTheFarSideIsBusyFor);
+      },
+  });
 }
 
 // ⚠️ In step, a side waits at each step's end for its far sides to reach
@@ -686,11 +724,13 @@ TYPED_TEST_P(
     InStepASideWhoseFarSideDoesNotReachTheStepsEndEndsItsRunSayingWhich) {
   constexpr std::chrono::milliseconds kTheFarSideIsStuckFor{1000};
   const std::string error = ErrorEndingTheRun([&] {
-    RunTheScene<InStep<TypeParam, /*kFarEndTimeoutMs=*/200>>(
-        {kNoScript, [&](BusDriver& /*b*/) {
-           std::this_thread::sleep_for(kTheFarSideIsStuckFor);
-           std::_Exit(0);
-         }});
+    RunTheScene<InStep<TypeParam, /*kFarEndTimeoutMs=*/200>>({
+        kNoScript,
+        [&](BusDriver& /*b*/) {
+          std::this_thread::sleep_for(kTheFarSideIsStuckFor);
+          std::_Exit(0);
+        },
+    });
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));

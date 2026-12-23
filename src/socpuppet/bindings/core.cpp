@@ -118,7 +118,8 @@ std::optional<socpuppet::FarEndsOutside> FarEndsOutsideFrom(
                 .descriptors =
                     far_ends.attr("descriptors")().cast<std::vector<int>>(),
                 .at_most = std::chrono::ceil<Duration>(
-                    Seconds(far_ends.attr("longest_wait")().cast<double>()))};
+                    Seconds(far_ends.attr("longest_wait")().cast<double>())),
+            };
           },
       .look_every = std::chrono::ceil<Duration>(
           Seconds(far_ends.attr("look_every").cast<double>())),
