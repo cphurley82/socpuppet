@@ -549,34 +549,34 @@ What crossed each link is said after it, and then `done`, whatever the script do
 
 ## How long it takes
 
-⚠️ **The first two tables here are older than a change that may have made the placed runs quicker**, and have not been measured again (the table under [on two machines](#on-two-machines), further down, is a later one): each process the simulation starts now keeps numpy to one thread, where these runs had numpy start a thread for every core of the machine in every process ([why that matters](placement.md#does-it-pay)). So read the columns for more than one core as how it was, and expect them to be better now.
+**Bringing a grid up and trying every pair**, by the wall clock, on a quiet PC with 6 cores, each two threads (a Ryzen 5 7600X3D, with GCC 13). Each is the middle one of five runs, three for 15 by 15, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
 
-**Bringing a grid up and trying every pair**, by the wall clock, on a desktop with 24 cores. Each is the middle one of five runs, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
-
-| Grid | Firmware | 1 core | 8 cores | A core for each chip and the head node, or 24 |
+| Grid | Firmware | 1 core | 8 cores | A core for each chip and the head node, or 12 |
 |---|---|---|---|---|
-| 2 by 2 | 🎭 stand-in | 0.04 s | | 0.10 s (5) |
-| 4 by 4 | 🎭 stand-in | 0.15 s | 0.17 s | 0.25 s (17) |
-| 8 by 8 | 🎭 stand-in | 0.68 s | 1.4 s | 2.0 s (24) |
+| 2 by 2 | 🎭 stand-in | 0.02 s | | 0.10 s (5) |
+| 4 by 4 | 🎭 stand-in | 0.08 s | 0.19 s | 0.28 s (17) |
+| 8 by 8 | 🎭 stand-in | 0.47 s | 1.1 s | 1.2 s (12) |
 | 15 by 15 | 🎭 stand-in | 3.5 s | | |
-| 2 by 2 | Zephyr | 0.08 s | | 0.11 s (5) |
-| 4 by 4 | Zephyr | 0.30 s | 0.23 s | 0.24 s (17) |
-| 8 by 8 | Zephyr | 1.3 s | 1.6 s | 2.3 s (24) |
+| 2 by 2 | Zephyr | 0.04 s | | 0.10 s (5) |
+| 4 by 4 | Zephyr | 0.16 s | 0.23 s | 0.30 s (17) |
+| 8 by 8 | Zephyr | 0.86 s | 1.2 s | 1.4 s (12) |
 
-⚠️ **More cores do not make this faster**, but for Zephyr at 4 by 4, a little. The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message. In one process an 8 by 8 grid takes 1.1 GB of this machine's memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in.
+⚠️ **More cores do not make this faster.** The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message: about 10 µs for a word, where an access within one kernel costs 1 µs ([what a crossing costs](../spikes/faster-simulations/README.md#what-a-crossing-costs)). In one process an 8 by 8 grid takes 1.1 GB of memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in, as measured on another machine.
 
-**Answering the prompt**, measured the same way: the middle one of five runs, with the quickest in brackets. ⚠️ The machine was busy with other work at the time, 23 to 68 programs wanting its 24 cores, so read these for which is the larger and not for how large.
+**Answering the prompt**, measured the same way, three runs for the 8 by 8 grid on Zephyr:
 
-| Grid | Firmware | 1 core | 2 cores | 8 cores | A core for each chip and the head node, or 17 |
+| Grid | Firmware | 1 core | 2 cores | 8 cores | A core for each chip and the head node, or 12 |
 |---|---|---|---|---|---|
-| 2 by 2 | 🎭 stand-in | 0.13 s (0.09) | | | 0.31 s (0.30), on 5 |
-| 4 by 4 | 🎭 stand-in | 0.30 s (0.29) | 0.57 s (0.49) | 0.81 s (0.79) | 0.60 s (0.57) |
-| 8 by 8 | 🎭 stand-in | 1.6 s (1.6) | 5.8 s (5.2) | 7.0 s (2.6) | 6.7 s (2.8) |
-| 2 by 2 | Zephyr | 0.32 s (0.21) | | | 0.54 s (0.41), on 5 |
-| 4 by 4 | Zephyr | 1.5 s (1.2) | 2.0 s (1.4) | 2.8 s (1.4) | 2.2 s (1.4) |
-| 8 by 8 | Zephyr | 8.9 s (8.7) | | 13 s (11) | |
+| 2 by 2 | 🎭 stand-in | 0.09 s | | | 0.20 s (5) |
+| 4 by 4 | 🎭 stand-in | 0.27 s | 0.38 s | 0.54 s | 0.75 s (17) |
+| 8 by 8 | 🎭 stand-in | 1.6 s | 2.1 s | 1.9 s | 2.1 s (12) |
+| 2 by 2 | Zephyr | 0.24 s | | | 0.32 s (5) |
+| 4 by 4 | Zephyr | 1.5 s | 1.6 s | 1.6 s | 1.8 s (17) |
+| 8 by 8 | Zephyr | 11.7 s | | 12.1 s | 12.3 s (12) |
 
-⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. One run at 4 by 4 took 0.8 s of processor time on one core and 20 s spread over 17, with numpy's threads as they came. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
+⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. The 8 by 8 grid on the stand-in took 2.4 s of processor time on one core and 7.1 s spread over eight. With 17 processes on 12 threads it is worse again: a process waiting for a reply spins for a moment on a core that the one answering needs. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
+
+⚠️ **On Zephyr, most of the time is loading the programs**, not answering: 10 s of the 8 by 8 grid's 11.7 s, where each token takes the 0.12 s it takes on the stand-in. A chip's firmware clears a megabyte for each program it loads, a byte at a time, on a CPU that is itself simulated; [the spike](../spikes/faster-simulations/README.md#the-firmware-clears-a-megabyte-a-byte-at-a-time) has what clearing it by words would give, which is a third of the time.
 
 ### On two machines
 

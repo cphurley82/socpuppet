@@ -229,6 +229,15 @@ What the real-host spike (M30) taught, putting the puppet's drive on this machin
 - **A version PyPI lists is not yet a version every request finds**: its listing is cached at the edge, and one request can see the upload while the next, a moment later from the same runner, does not. Waiting for the listing narrows the window; only an install that tries again closes it.
 - **git on CI's runners has no identity**, and a test that commits or tags fails there and nowhere else; the tooling tests give theirs one.
 
+## Where a simulation's time goes
+
+- [spikes/faster-simulations](../../spikes/faster-simulations/README.md) has the measurements, and the scripts to take them again.
+- **Time the parts before reading a profile of the whole.** A grid of 64 Zephyr chips answering a prompt took 12 s, and `perf` said only that four fifths of it was the CPU's interpreter. A line printed after each part of the run said which part: loading the programs was 10 s of it, in a `memset` of a megabyte a chip that the firmware's C library, built small, does in four instructions a byte. On an interpreted CPU the firmware's instructions are the cost, and a library built for size is a slow one.
+- **A look that costs by how many things there are to look at is fine until there are many.** A process read each of its bridges' pipes to see whether anything had come, which was nothing to notice with 4 and was 23 million system calls with 160: the 8 by 8 grid took four times as long on two cores as on one. Asking the operating system once which have anything (`epoll`) made a look cost the same however many pipes there are.
+- ⚠️ **A copy is not always a `memmove`.** GCC 13's `std::ranges::copy` moves a `const` range of bytes one at a time ([upstream.md](../upstream.md#gcc-13s-stdrangescopy-moves-the-bytes-of-a-const-range-one-at-a-time)), and a memory's read was 17% of a run for it. When a function that only copies shows up in a profile, `perf annotate` it: a loop around one `mov` of a byte is this.
+- **Spinning pays only while every process has a core.** A crossing that spins 50 µs for its reply is a fifth quicker than one that sleeps at once with 8 processes on 12 threads, and 30% slower with 17: the core it spins on is the one its answer needs.
+- ⚠️ **Two builds of the same work differ by a twentieth.** A commit that changed nothing one kernel runs made one kernel 5% slower: the same instructions, counted, and more cycles, for where the compiler put them. Measure a change against what it changed in one sitting, the two taking turns (`measure.py --trees`), and take no difference under 5% for a finding.
+
 ## The platform and its description
 
 - **A fidelity tier is two description functions**, and the registry has no mechanism for one ([vision.md](../vision.md)). A master that needs a different view of memory needs a router of its own; the router takes several masters with one map.
