@@ -23,7 +23,21 @@ tokens:
   the next. The collectives are `sp.Communicator`'s.
 
 `answer` is the host's side: it loads a program on each card, and runs
-them a token at a time, each step on the whole context, greedily.
+them a token at a time, greedily.
+
+🎓 Each program is written two ways, as a real model is run two ways.
+Without a key-value cache, every run reads the whole context and works
+every position out afresh, which is simple and wasteful: the tokens
+before the new one have not changed. With one (`cache=True`), a run reads
+one token and its position; each attention block keeps the keys and
+values it worked out for the token, a row of its cache, and attends to
+the rows so far. So a card holds something between runs, the cache, and
+what crosses the link each run is one position's numbers, not the
+context's. Every real inference stack does this.
+
+⚠️ The cache is a card's program's memory: a card that is reset, or whose
+program is loaded again, has lost it, and the host puts it back by
+running the tokens so far through the cards again (`answer_with`).
 
 ⚠️ numpy is not one of socpuppet's own dependencies:
 `pip install "socpuppet[numpy]"`.
@@ -116,6 +130,18 @@ def context(tokens: Sequence[int]) -> bytes:
     )
 
 
+def token_at(token: int, position: int) -> bytes:
+    """A token and its position, as the input of a program with a cache.
+
+    Two 32-bit integers. The run works the token out at `position`, keeps
+    its keys and values in the cache's row for that position, and attends
+    to the rows up to it.
+    """
+    return token.to_bytes(_BYTES, "little") + position.to_bytes(
+        _BYTES, "little"
+    )
+
+
 class Transformer:
     """🧵 The small transformer, its weights made from `seed`."""
 
@@ -197,19 +223,22 @@ class Transformer:
         """
         tokens = list(prompt)
         for _ in range(count):
-            tokens.append(_likeliest(self.logits(tokens), len(tokens)))
+            tokens.append(_likeliest(self.logits(tokens)[len(tokens) - 1]))
         return tokens[len(prompt) :]
 
     # ---- Programs for the cards.
 
-    def one_card(self) -> Program:
+    def one_card(self, *, cache: bool = False) -> Program:
         """The model as one card's program: all of it.
 
         Its input is a `context`, and its output the logits, a row for each
-        position.
+        position. With `cache`, its input is a token and its position
+        (`token_at`), and its output that position's logits: the keys and
+        values of the positions before it are in the program's memory,
+        from the runs before.
         """
         program = Program()
-        x = _embedded(program, self)
+        x = _embedded(program, self, cache)
         everything = slice(None)
         for layer in self.layers:
             _attention_block(program, layer, x, everything)
@@ -218,7 +247,12 @@ class Transformer:
         return program
 
     def split_layer_by_layer(
-        self, *, rank: int, ids: Sequence[int], columns: int | None = None
+        self,
+        *,
+        rank: int,
+        ids: Sequence[int],
+        columns: int | None = None,
+        cache: bool = False,
     ) -> Program:
         """The program of card `rank` of `ids`, with a share of each layer.
 
@@ -229,7 +263,10 @@ class Transformer:
         (`Communicator.all_reduce`) before the next block. `ids` are the
         cards' accelerator IDs, by rank, and `columns` how many are in a row
         of their grid, if they are on one. Every card works out the whole of
-        the rest, and answers with the logits.
+        the rest, and answers with the logits. With `cache`, each card
+        keeps the keys and values of its own heads, and a run is one
+        position's (`one_card`), so the parts the cards add up are one
+        position's too.
 
         With more cards than heads, several share one: each works the whole
         head out, and its part has 0s for all but its share of the columns
@@ -250,7 +287,7 @@ class Transformer:
         communicator = Communicator(
             program, rank=rank, ids=ids, columns=columns
         )
-        x = _embedded(program, self)
+        x = _embedded(program, self, cache)
         sharing = max(1, cards // HEADS)
         heads = _share(HEADS * HEAD_SIZE, rank // sharing, cards // sharing)
         outputs = _share(WIDTH, rank % sharing, sharing)
@@ -270,7 +307,9 @@ class Transformer:
         program.output(_logits(program, self, x))
         return program
 
-    def split_as_a_pipeline(self, *, rank: int, ids: Sequence[int]) -> Program:
+    def split_as_a_pipeline(
+        self, *, rank: int, ids: Sequence[int], cache: bool = False
+    ) -> Program:
         """The program of card `rank` of `ids`, with some of the layers.
 
         🎓 A pipeline: the layers are shared out among the cards in order,
@@ -278,7 +317,9 @@ class Transformer:
         (`Communicator.receive`), runs its layers, and sends them on to the
         next. The first card also looks the tokens up, and the last works
         out the logits, which it answers with; the others answer with the
-        activations they sent.
+        activations they sent. With `cache`, each card keeps the keys
+        and values of its own layers, and a run is one position's
+        (`one_card`): so are the activations handed on.
         """
         cards = len(ids)
         if LAYERS % cards:
@@ -290,16 +331,15 @@ class Transformer:
         program = Program()
         communicator = Communicator(program, rank=rank, ids=ids)
         if rank == 0:
-            x = _embedded(program, self)
+            x = _embedded(program, self, cache)
         else:
-            # Every card is given the context, as `answer` gives it; this
-            # one's activations come from the card before it instead.
-            program.input(CONTEXT * _BYTES)
-            x = program.scratch(CONTEXT * WIDTH * _BYTES)
+            # Every card is given the same input, as `answer` gives it;
+            # this one's activations come from the card before it instead.
+            _, x = _given(program, cache)
             program.step(
                 tensor_operations.COPY,
-                [communicator.receive(x.length, peer=rank - 1)],
-                x,
+                [communicator.receive(x.activations.length, peer=rank - 1)],
+                x.activations,
             )
         everything = slice(None)
         share = LAYERS // cards
@@ -307,8 +347,8 @@ class Transformer:
             _attention_block(program, layer, x, everything)
             _feed_forward_block(program, layer, x, everything)
         if rank + 1 < cards:
-            communicator.send(x, peer=rank + 1)
-            program.output(x)
+            communicator.send(x.activations, peer=rank + 1)
+            program.output(x.activations)
         else:
             program.output(_logits(program, self, x))
         return program
@@ -320,13 +360,15 @@ def programs(
     ids: Sequence[int],
     *,
     columns: int | None = None,
+    cache: bool = False,
 ) -> list[Program]:
     """🧵 Each card's program, by rank, for `model` split as `split` says.
 
     `ids` are the cards' accelerator IDs as the programs have them. On a
     grid, `columns` is how many cards are in a row, which shapes the
     tensor parallel split's all-reduces (`sp.Communicator`). A pipeline
-    has none.
+    has none. With `cache`, each card keeps a key-value cache, and a run
+    is one token's.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -335,11 +377,13 @@ def programs(
         )
     if split == "tensor parallel":
         return [
-            model.split_layer_by_layer(rank=rank, ids=ids, columns=columns)
+            model.split_layer_by_layer(
+                rank=rank, ids=ids, columns=columns, cache=cache
+            )
             for rank in range(len(ids))
         ]
     return [
-        model.split_as_a_pipeline(rank=rank, ids=ids)
+        model.split_as_a_pipeline(rank=rank, ids=ids, cache=cache)
         for rank in range(len(ids))
     ]
 
@@ -349,11 +393,14 @@ def answer(
     programs: Sequence[Program],
     prompt: Sequence[int],
     count: int,
+    *,
+    cache: bool = False,
 ) -> Steps[list[int]]:
     """🧵 A host's steps: the `count` tokens the cards answer `prompt` with.
 
     It loads `programs`, one on each of `cards`, answers with them
-    (`answer_with`), and unloads them.
+    (`answer_with`), and unloads them. `cache` says whether the programs
+    keep a key-value cache, as they were made.
     """
     handles = []
     for card, program in zip(cards, programs, strict=True):
@@ -364,6 +411,7 @@ def answer(
         [program.output_length for program in programs],
         prompt,
         count,
+        cache=cache,
     )
     for card, handle in zip(cards, handles, strict=True):
         yield from card.unload(handle)
@@ -376,24 +424,92 @@ def answer_with(
     output_lengths: Sequence[int],
     prompt: Sequence[int],
     count: int,
+    *,
+    cache: bool = False,
+    cached: int = 0,
 ) -> Steps[list[int]]:
     """🧵 `answer`, with the programs loaded already: `handles`, by rank.
 
     For each token it runs them together on the context so far
     (`run_together`), and takes the likeliest token at the next position
     from the last card's logits. `output_lengths` are the programs'.
+
+    With `cache`, a run is one token's: it runs them once for each token
+    of `prompt`, in order from position 0, which fills the cards' caches,
+    and then once for each token it answers with but the last.
+
+    💡 A request that was stopped part way is taken up again by giving
+    the tokens so far as the prompt. `cached` is how many of them the
+    cards' caches hold already, which are not run again: all but the last,
+    if nothing was lost. With 0, every one is run through the cards
+    again, which puts back a cache that a reset, or a program loaded
+    again, lost; and with a `count` of 0 that is all it does.
     """
+    if len(prompt) + count > CONTEXT:
+        raise ValueError(
+            f"The prompt's {len(prompt)} tokens and the {count} asked for "
+            f"are more than the {CONTEXT} positions the model reads at "
+            "once: ask for fewer tokens, or give a shorter prompt."
+        )
+    if cache:
+        return (
+            yield from _answer_from_a_cache(
+                cards, handles, output_lengths, prompt, count, cached
+            )
+        )
+    np = _numpy()
     tokens = list(prompt)
     for _ in range(count):
         outputs = yield from run_together(
             cards, handles, [context(tokens)] * len(cards), output_lengths
         )
-        np = _numpy()
         logits = np.frombuffer(outputs[-1], dtype=_FLOAT).reshape(
             CONTEXT, len(VOCABULARY)
         )
-        tokens.append(_likeliest(logits, len(tokens)))
+        tokens.append(_likeliest(logits[len(tokens) - 1]))
     return tokens[len(prompt) :]
+
+
+def _answer_from_a_cache(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    output_lengths: Sequence[int],
+    prompt: Sequence[int],
+    count: int,
+    cached: int,
+) -> Steps[list[int]]:
+    """`answer_with`, of programs that keep a cache: a run for each token."""
+    if not 0 <= cached < max(len(prompt), 1):
+        raise ValueError(
+            f"The cards' caches were said to hold {cached} of the prompt's "
+            f"{len(prompt)} tokens, and the last one at least is still to "
+            "be run: its logits say the next token."
+        )
+    np = _numpy()
+    tokens = list(prompt)
+    # Every token goes in at its position, but the last the cards answer
+    # with; a token that is the last so far says the next.
+    for position in range(cached, len(prompt) + count - 1):
+        outputs = yield from run_together(
+            cards,
+            handles,
+            [token_at(tokens[position], position)] * len(cards),
+            output_lengths,
+        )
+        if position + 1 == len(tokens):
+            tokens.append(_likeliest(np.frombuffer(outputs[-1], dtype=_FLOAT)))
+    return tokens[len(prompt) :]
+
+
+def next_input(tokens: Sequence[int], *, cache: bool) -> bytes:
+    """What the cards' next run is given, after `tokens`: prompt and answer.
+
+    The whole context so far, or with a cache its last token and that
+    token's position, the ones before it being in the cards' caches.
+    """
+    if cache:
+        return token_at(tokens[-1], len(tokens) - 1)
+    return context(tokens)
 
 
 # ---- The pieces of a program, each a few of the engine's steps.
@@ -409,21 +525,68 @@ def _share(whole: int, number: int, of: int) -> slice:
     return slice(number * each, (number + 1) * each)
 
 
-def _embedded(program: Program, model: Transformer) -> Tensor:
-    """Steps that look the input's tokens up: the activations they make."""
-    tokens = program.input(CONTEXT * _BYTES)
-    x = program.scratch(CONTEXT * WIDTH * _BYTES)
+class _Run(NamedTuple):
+    """What a run of a program works on.
+
+    `activations` is what goes through the layers: a row of WIDTH numbers
+    for each of the run's positions, which are the whole context's, or
+    with a cache the one position that `position` names, a 32-bit integer
+    of the input.
+    """
+
+    activations: Tensor
+    position: Tensor | None
+
+    @property
+    def rows(self) -> int:
+        """How many positions a run works out: CONTEXT, or with a cache 1."""
+        return CONTEXT if self.position is None else 1
+
+
+def _given(program: Program, cache: bool) -> tuple[Tensor, _Run]:
+    """The program's input: its tokens, and room for their activations.
+
+    The input is a `context`, or with a cache a token and its position
+    (`token_at`).
+    """
+    if not cache:
+        tokens = program.input(CONTEXT * _BYTES)
+        return tokens, _Run(program.scratch(CONTEXT * WIDTH * _BYTES), None)
+    given = program.input(2 * _BYTES)
+    return program.part(given, 0, _BYTES), _Run(
+        program.scratch(WIDTH * _BYTES), program.part(given, _BYTES, _BYTES)
+    )
+
+
+def _embedded(program: Program, model: Transformer, cache: bool) -> _Run:
+    """Steps that look the input's tokens up: the activations they make.
+
+    With a cache, the one token's, and its position's row of the
+    positions' table.
+    """
+    tokens, x = _given(program, cache)
     program.step(
         tensor_operations.GATHER,
         [program.constant(model.embedding), tokens],
-        x,
+        x.activations,
         parameters=(len(VOCABULARY), WIDTH),
     )
+    every_position = program.constant(model.positions)
+    if x.position is None:
+        at = every_position
+    else:
+        at = program.scratch(WIDTH * _BYTES)
+        program.step(
+            tensor_operations.GATHER,
+            [every_position, x.position],
+            at,
+            parameters=(CONTEXT, WIDTH),
+        )
     program.step(
         tensor_operations.ADD,
-        [x, program.constant(model.positions)],
-        x,
-        parameters=(CONTEXT, WIDTH),
+        [x.activations, at],
+        x.activations,
+        parameters=(x.rows, WIDTH),
     )
     return x
 
@@ -431,7 +594,7 @@ def _embedded(program: Program, model: Transformer) -> Tensor:
 def _attention_block(
     program: Program,
     layer: Layer,
-    x: Tensor,
+    x: _Run,
     heads: slice,
     outputs: slice = slice(None),
     combine: _Combine = None,
@@ -442,34 +605,62 @@ def _attention_block(
     this card has, and which rows of the output's: whole heads. `outputs`
     is which columns of the answer its part has; it has 0s in the others,
     which are for the cards it shares its heads with.
+
+    With a cache, the block keeps the position's keys and values for its
+    heads in a row of the cache, a tensor of the program's that outlasts
+    the run, and the position attends to the rows up to its own.
     """
     h = _normalized(program, x, layer.attention_norm)
     width = layer.query[:, heads].shape[1]
     projected = []
     for weights in (layer.query, layer.key, layer.value):
-        projection = program.scratch(CONTEXT * width * _BYTES)
+        projection = program.scratch(x.rows * width * _BYTES)
         program.step(
             tensor_operations.MATMUL,
             [h, program.constant(weights[:, heads].copy())],
             projection,
-            parameters=(CONTEXT, WIDTH, width),
+            parameters=(x.rows, WIDTH, width),
         )
         projected.append(projection)
-    mixed = program.scratch(CONTEXT * width * _BYTES)
-    program.step(
-        tensor_operations.ATTENTION,
-        projected,
-        mixed,
-        parameters=(CONTEXT, width // HEAD_SIZE, HEAD_SIZE),
-    )
+    mixed = program.scratch(x.rows * width * _BYTES)
+    shape = (CONTEXT, width // HEAD_SIZE, HEAD_SIZE)
+    if x.position is None:
+        program.step(
+            tensor_operations.ATTENTION, projected, mixed, parameters=shape
+        )
+    else:
+        queries, keys, values = projected
+        # 💡 A step has three operands at most, and this attention needs
+        # the queries, the keys, the values and the position: so a row of
+        # the cache is a position's keys and then its values.
+        row = program.scratch(2 * width * _BYTES)
+        program.step(
+            tensor_operations.CONCATENATE,
+            [keys, values],
+            row,
+            parameters=(1, width, width),
+        )
+        cache = program.scratch(CONTEXT * row.length)
+        program.step(
+            tensor_operations.SCATTER,
+            [cache, row, x.position],
+            cache,
+            parameters=(CONTEXT, 2 * width),
+        )
+        program.step(
+            tensor_operations.CACHED_ATTENTION,
+            [queries, cache, x.position],
+            mixed,
+            parameters=shape,
+        )
     out = _numpy().zeros_like(layer.out[heads])
     out[:, outputs] = layer.out[heads, outputs]
-    part = program.scratch(CONTEXT * WIDTH * _BYTES)
+    part = program.scratch(x.rows * WIDTH * _BYTES)
     program.step(
         tensor_operations.MATMUL,
         [mixed, program.constant(out)],
         part,
-        parameters=(CONTEXT, width, WIDTH),
+        parameters=(x.rows, width, WIDTH),
     )
     _add_to(program, x, part, combine)
 
@@ -477,7 +668,7 @@ def _attention_block(
 def _feed_forward_block(
     program: Program,
     layer: Layer,
-    x: Tensor,
+    x: _Run,
     units: slice,
     combine: _Combine = None,
 ) -> None:
@@ -488,27 +679,25 @@ def _feed_forward_block(
     """
     h = _normalized(program, x, layer.feed_forward_norm)
     width = layer.up[:, units].shape[1]
-    hidden = program.scratch(CONTEXT * width * _BYTES)
+    hidden = program.scratch(x.rows * width * _BYTES)
     program.step(
         tensor_operations.MATMUL,
         [h, program.constant(layer.up[:, units].copy())],
         hidden,
-        parameters=(CONTEXT, WIDTH, width),
+        parameters=(x.rows, WIDTH, width),
     )
     program.step(tensor_operations.RELU, [hidden], hidden)
-    part = program.scratch(CONTEXT * WIDTH * _BYTES)
+    part = program.scratch(x.rows * WIDTH * _BYTES)
     program.step(
         tensor_operations.MATMUL,
         [hidden, program.constant(layer.down[units].copy())],
         part,
-        parameters=(CONTEXT, width, WIDTH),
+        parameters=(x.rows, width, WIDTH),
     )
     _add_to(program, x, part, combine)
 
 
-def _add_to(
-    program: Program, x: Tensor, part: Tensor, combine: _Combine
-) -> None:
+def _add_to(program: Program, x: _Run, part: Tensor, combine: _Combine) -> None:
     """A step that adds a block's answer, `part`, to `x`.
 
     If the block is in parts across the cards, `combine` adds them up
@@ -516,27 +705,27 @@ def _add_to(
     """
     program.step(
         tensor_operations.ADD,
-        [x, part if combine is None else combine(part)],
-        x,
-        parameters=(CONTEXT, WIDTH),
+        [x.activations, part if combine is None else combine(part)],
+        x.activations,
+        parameters=(x.rows, WIDTH),
     )
 
 
-def _normalized(program: Program, x: Tensor, scale: Floats) -> Tensor:
+def _normalized(program: Program, x: _Run, scale: Floats) -> Tensor:
     """A step that normalizes `x`, into a tensor of its own."""
-    h = program.scratch(x.length)
+    h = program.scratch(x.activations.length)
     program.step(
         tensor_operations.RMS_NORM,
-        [x, program.constant(scale)],
+        [x.activations, program.constant(scale)],
         h,
-        parameters=(CONTEXT, WIDTH),
+        parameters=(x.rows, WIDTH),
     )
     return h
 
 
-def _logits(program: Program, model: Transformer, x: Tensor) -> Tensor:
+def _logits(program: Program, model: Transformer, x: _Run) -> Tensor:
     """Steps that work the logits out from the last layer's activations."""
-    logits = program.scratch(CONTEXT * len(VOCABULARY) * _BYTES)
+    logits = program.scratch(x.rows * len(VOCABULARY) * _BYTES)
     program.step(
         tensor_operations.MATMUL,
         [
@@ -544,7 +733,7 @@ def _logits(program: Program, model: Transformer, x: Tensor) -> Tensor:
             program.constant(model.unembedding),
         ],
         logits,
-        parameters=(CONTEXT, WIDTH, len(VOCABULARY)),
+        parameters=(x.rows, WIDTH, len(VOCABULARY)),
     )
     return logits
 
@@ -556,9 +745,9 @@ def _rms_norm(x: Floats, scale: Floats) -> Floats:
     return x / np.sqrt(mean_square + epsilon) * scale  # type: ignore[no-any-return]
 
 
-def _likeliest(logits: Floats, position: int) -> int:
-    """The likeliest token at `position`, from the row before it."""
-    return int(logits[position - 1].argmax())
+def _likeliest(logits: Floats) -> int:
+    """The likeliest token to come next, from a position's logits."""
+    return int(logits.argmax())
 
 
 #: numpy, or an error that says how to install it.
