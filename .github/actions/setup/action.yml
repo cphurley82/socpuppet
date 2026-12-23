@@ -125,6 +125,13 @@ runs:
           sudo apt-get update
           sudo apt-get install -y "${ubuntu[@]}"
         elif [[ ${#mac[@]} -gt 0 ]]; then
+          # ⚠️ The Intel image links python.org's Pythons into Homebrew's
+          # bin/, and Homebrew, building its own there for what it has no
+          # bottle of, fails for not linking it over them
+          # (docs/upstream.md). The Pythons stay, for the wheels' build,
+          # which finds them where python.org installs them.
+          find "$(brew --prefix)/bin" -type l \
+            -lname '*/Library/Frameworks/Python.framework/*' -delete
           brew install "${mac[@]}"
         fi
     # Pinned to a release, not a major: setup-uv publishes no major tags

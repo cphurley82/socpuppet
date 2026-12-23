@@ -1480,6 +1480,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: build.
 - **When it lands**: with the last Intel Mac of CI's, `tools/macos_ccache.sh` can be `brew install ccache` again.
 
+### Its Python will not link over python.org's, and the install then fails
+
+- **Where**: `Formula/p/python@3.15.rb`, whose `link_overwrite` lists `bin/python3`, `bin/pip3` and the like, and not `bin/python3.15`, `bin/pip3.15` or `bin/idle3.15`.
+- **What is wrong**: python.org's installer puts links of those names in `/usr/local/bin`, which on an Intel Mac is Homebrew's own `bin/` too. Homebrew leaves them alone, says `The brew link step did not complete successfully`, installs everything else it was asked for, and exits with 1.
+- **How to see it**: `brew install libslirp` on GitHub's `macos-26-intel` runner, whose image has python.org's 3.15: glib has no bottle there (above), and compiling it needs Homebrew's `python@3.15`. The nightly's `QBox in one command` there has failed since 2026-12-11, on the very commit that passed the night before, and in the logs still kept, before anything of ours ran.
+- **What we do**: no patch. `.github/actions/setup` deletes the links into `/Library/Frameworks/Python.framework` from Homebrew's `bin/` before it installs anything. The Pythons themselves stay, for cibuildwheel, which finds them by their whole path.
+- **Upstream fix**: GitHub's runner image could leave the links out, or Homebrew could add the versioned names to `link_overwrite`.
+- **Kind**: build.
+- **When it lands**: the `find` in `.github/actions/setup` goes.
+
 ## setup-uv
 
 [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv), version `v10.3.3`, the GitHub Action that puts uv on a runner. Not part of socpuppet: every job of CI's takes uv from it (`.github/actions/setup`).

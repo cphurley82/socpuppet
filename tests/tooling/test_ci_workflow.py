@@ -97,18 +97,16 @@ COVERAGE_REPORT_ACTION = yaml.safe_load(
     r"CCACHE_MAXSIZE=(\w+)",
     (REPO / ".github" / "actions" / "setup" / "action.yml").read_text(),
 )
-# The sets of packages the setup action installs, by name: the patterns of
-# its script's case.
+# The setup action's step that installs the system's packages.
+(INSTALLS_THE_PACKAGES,) = [
+    step
+    for step in SETUP_ACTION["runs"]["steps"]
+    if "PACKAGES" in step.get("env", {})
+]
+# The sets of packages it installs, by name: the patterns of its script's
+# case.
 PACKAGE_SETS = set(
-    re.findall(
-        r"^ +(\w+)\)$",
-        next(
-            step["run"]
-            for step in SETUP_ACTION["runs"]["steps"]
-            if "PACKAGES" in step.get("env", {})
-        ),
-        re.MULTILINE,
-    )
+    re.findall(r"^ +(\w+)\)$", INSTALLS_THE_PACKAGES["run"], re.MULTILINE)
 )
 # The quick tier's CI passed check, which runs nothing of the runner's:
 # GitHub reports a job as a check by the job's name.
@@ -686,6 +684,52 @@ def test_each_set_of_packages_a_job_asks_for_is_one_the_setup_action_has():
         for given in setups_in(job):
             for name in given.get("packages", "").split():
                 assert name in PACKAGE_SETS, f"{where}: {name}"
+
+
+def test_on_a_mac_python_orgs_links_are_out_of_homebrews_way_as_it_installs(
+    tmp_path,
+):
+    # The runner's image links python.org's Pythons into Homebrew's bin/,
+    # where Homebrew will not link its own over them and fails
+    # (docs/upstream.md).
+    homebrews_bin = tmp_path / "prefix" / "bin"
+    homebrews_bin.mkdir(parents=True)
+    python_org = "/Library/Frameworks/Python.framework/Versions/3.15/bin"
+    for name, target in {
+        "python3.15": f"{python_org}/python3.15",
+        "idle3.15": f"../../..{python_org}/idle3.15",
+        "python3": "../Cellar/python@3.14/3.14.7/bin/python3",
+    }.items():
+        (homebrews_bin / name).symlink_to(target)
+
+    found = what_brew_install_finds_in(homebrews_bin, tmp_path)
+
+    assert found == ["python3"]
+
+
+def what_brew_install_finds_in(homebrews_bin, scratch):
+    """Install a Mac's packages with a stand-in for brew, which looks there."""
+    found = scratch / "found"
+    brew = scratch / "brew"
+    brew.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f"  --prefix) echo {homebrews_bin.parent} ;;\n"
+        f"  install) ls {homebrews_bin} > {found} ;;\n"
+        "esac\n"
+    )
+    brew.chmod(0o755)
+    subprocess.run(
+        ["bash", "-e", "-c", INSTALLS_THE_PACKAGES["run"]],
+        env={
+            "PATH": f"{scratch}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_OS": "macOS",
+            "PACKAGES": "cable",
+            "COMPILER_CACHE": "",
+        },
+        check=True,
+    )
+    return found.read_text().split()
 
 
 def test_the_setup_action_keeps_what_it_builds_for_the_machine_the_job_runs_on():
