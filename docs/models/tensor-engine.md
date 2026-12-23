@@ -73,8 +73,27 @@ Each works on 32-bit little-endian floats, a matrix row by row, and answers `Non
 | 15 | `CONCATENATE` | `rows, first, second` | Each row of the first operand, `first` numbers, then the same row of the second, `second` numbers. 🎓 Rotary positions turn each half of a head's numbers into the other's. |
 | 16 | `INTEGER` | `count, kind` | Each of the first operand's 32-bit integers with the second's, or with its one number, by `kind`: `INTEGER_ADD` (1), `INTEGER_SUBTRACT` (2), `INTEGER_MULTIPLY` (3), of truths (1 or 0) `INTEGER_AND` (4) and `INTEGER_OR` (5), and the truths `INTEGER_AT_LEAST` (6, ≥) and `INTEGER_BELOW` (7, <). 🎓 How a card works out which of a token's rows of a table split across cards are its own. |
 | 17 | `SELECT` | `rows, columns` | Each number of a `rows` by `columns` matrix from the second operand where the first operand's 32-bit integer is not 0, and from the third where it is. The first has one for each number or one for each row; the second and third one for each number or one for all. 🎓 PyTorch's `where`: how a card zeroes the rows of tokens that are not its own. |
+| 18 | `SCATTER` | `rows, columns` | The `rows` by `columns` matrix with the rows of the second operand put in place of its own, each at its index in the third operand, 32-bit integers: what `GATHER` takes out, put in. 🎓 How a card keeps a position's keys and values in its [key-value cache](#a-key-value-cache): a row of them at the position's index. |
+| 19 | `CACHED_ATTENTION` | `positions, heads, head size` | One position's causal attention, from a key-value cache. The operands are the position's queries, a row of heads times head size; the cache, a row for each of `positions`, its keys and then its values; and the position, a 32-bit integer. Each head takes a mix of the values of the rows up to the position's own, as `ATTENTION` does for that position, and reads nothing of the rows after it. |
 
 ⚠️ numpy is not one of socpuppet's own dependencies: `pip install "socpuppet[numpy]"`. It is imported only when an operation is first carried out, so a board with these operations is described and built without it.
+
+### A key-value cache
+
+🎓 A language model works a token out by letting it look at the tokens before it: each attention block makes a **query** for the new token, and a **key** and a **value** for every token, and mixes the values by how well the query matches each key. The keys and values of the tokens before do not change when a new token comes. So a real accelerator keeps them, a layer's worth for each request, in its own memory: the **key-value cache** (KV cache). A new token is then one position's work, not the whole context's, and what the cards of a split model send each other is one position's numbers.
+
+Here the cache is a tensor of the card's program. 💡 A program's memory is its own from its `LOAD` to its `UNLOAD`, and nothing clears it between runs ([the card's page](accelerator-card.md#a-program)), so a tensor that a step wrote in one run is there in the next: that is all the keeping a cache needs, and neither the engine's registers nor a program's format changed for it. What it took is two operations, and a run whose input is one token and its position:
+
+1. the block works out the token's queries, keys and values, a row each;
+2. `SCATTER` puts the keys and values, side by side, in the cache's row for the position;
+3. `CACHED_ATTENTION` mixes the values of the rows up to the position, by the queries.
+
+`socpuppet.transformer` writes its programs so with `cache=True` ([the blade](../blade.md#the-key-value-cache)).
+
+- **Its size is the context's**: a row for each position the model reads at once, and a step for a position past the last cannot be carried out, so the run ends with the card's `ENGINE_FAULT` at that step.
+- **Nothing clears it for a new request.** A request starts at position 0, each run writes its position's row before it reads the rows up to it, and the rows after are never read: so what an earlier request left there is no part of an answer. 🎓 A real stack does not zero a cache either; it hands the memory to the next request.
+- **A reset loses it**, with the program it is a part of, and so does loading the program again. The host puts it back by running the tokens so far through the card again ([when things go wrong](../blade.md#with-a-cache-a-fault-costs-the-cache)).
+- 🎭 **What this leaves out.** A real accelerator writes one row into the cache where it is; this engine reads its operands whole and writes its result whole, so each run copies the whole cache through `SCATTER`, which costs a simulation nothing it counts. One cache is one request's: vLLM keeps its cache in pages (blocks) that it shares out among the requests of a batch, and that is not here. And a real stack works a prompt's tokens out in one run (prefill); here they go in a run each.
 
 ### Another card's tensors, atomics, and waiting
 

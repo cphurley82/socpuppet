@@ -218,6 +218,8 @@ How to read it: a program's bytes in order, from its first on the left. The inne
 
 In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish.
 
+💡 **A program's memory is its own from its LOAD to its UNLOAD**, and nothing clears it between runs: what a step wrote in one run is there for the next. That is how a program keeps something from run to run, a language model's [key-value cache](tensor-engine.md#a-key-value-cache) say. ⚠️ What the room after the image holds before the program's first run is whatever that memory held before, but for what the program exports, which starts as zeros: a program reads only what it has written. A reset, or an UNLOAD, and it is gone.
+
 A program may also use the [scale-up link](scale-up-link.md#a-program-that-uses-the-link): a step's tensor may be another card's, and the program may export a piece of its own memory for other cards to reach. Such a program is in the header's second layout. A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports. The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it. `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
 
 ### A run, end to end

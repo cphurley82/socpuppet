@@ -81,7 +81,7 @@ How to read it: numbers flow left to right. `x` is the model's working copy, 32 
 
 It is here three ways, and each must answer a prompt with the same tokens: plain numpy with no simulator at all (`Transformer.generate`), one card alone (`Transformer.one_card`), and the four cards split one way or the other.
 
-💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, and only the next position's logits are read. A real stack keeps a **KV cache**: the keys and values of the tokens it has seen, so that each new token is one position's work. vLLM keeps one in pages of the accelerators' memory and decodes a token at a time. Here a program is a fixed list of steps on tensors of fixed shapes, and recomputing costs only simulated arithmetic, so the model recomputes: the answer is the same, and a program has no state between runs to get wrong. 🚧 A KV cache, and the paging that goes with it, is not built.
+💡 **Each of the cards' programs is written two ways**, as a real model is run two ways. The plain way works each token out from the whole context again, the prompt and the tokens so far padded to 32, and only the next position's logits are read: nothing is kept between runs, and most of the work is done over. The other way keeps a [key-value cache](#the-key-value-cache) on the cards, and a run is one token's: what every real stack does, and what `cache=True` asks for. The answer is the same tokens either way.
 
 ## Split layer by layer
 
@@ -128,6 +128,43 @@ flowchart LR
 How to read it: each thick arrow is one send across the scale-up link, 4 KiB of activations, and one receive at the card it points to.
 
 Each card but the first waits for the activations from the card before it, runs its layer, and sends them on: one send a card a token, and the logits come from the last. ⚠️ With one prompt at a time, only one card works at a time while the others wait, the pipeline's bubble. A real pipeline fills it with several requests in flight at once, a micro-batch on each card; this one has one request.
+
+## The key-value cache
+
+🎓 With its query, key and value weights ([the model](#the-model)), an attention block works three things out for each token: its **query** (what this token is looking for), its **key** (what it has to offer) and its **value** (what it hands over when it is picked). It then mixes the values of the tokens so far by how well the new token's query matches each one's key. A token's key and value never change once they are worked out. So a real accelerator keeps them, in its own memory, a row for each token of the request and a set for each layer: the **key-value cache** (KV cache). Each new token is then one position's work, where without the cache it is the whole context's.
+
+`blade(..., cache=True)` has the cards keep one, and `transformer.programs(..., cache=True)` writes the programs that do:
+
+```mermaid
+flowchart LR
+    input(["a token and<br/>its position"]) --> embed["embedding + the<br/>position's row:<br/>32 numbers"]
+    subgraph block["an attention block, with a cache"]
+        direction LR
+        qkv["the token's query,<br/>key and value"]
+        cache[("the cache:<br/>a row a position,<br/>kept from<br/>run to run")]
+        mix["CACHED_ATTENTION:<br/>the values mixed<br/>by the query"]
+        qkv -- "SCATTER: the key and value,<br/>into the position's row" --> cache
+        cache -- "the rows up to<br/>the position's" --> mix
+        qkv -- "the query" --> mix
+    end
+    embed --> qkv
+    mix --> rest["x += the mix; the<br/>feed-forward block;<br/>the next layer"] --> logits(["the logits of<br/>that one position"])
+    classDef kept fill:#fde68a,stroke:#b45309,color:#000
+    class cache kept
+```
+
+How to read it: one run of a card's program, left to right. The yellow drum is the only thing that outlasts the run: everything else is worked out afresh from the one token that came in.
+
+- **What state is where.** The cache is a tensor of the card's program, in the card's memory, one for each layer: 32 rows, a position's keys and then its values. Split layer by layer, each card keeps the rows of **its own heads** and no other card's. As a pipeline, each card keeps the caches of **its own layers**. The host keeps only the tokens.
+- **What a run is given**: one token and its position, 8 bytes, where the plain way gives the whole context. The host runs the programs once for each token of the prompt, in order from position 0, which fills the caches, and then once for each token of the answer but the last (`transformer.answer_with`).
+- **What crosses the link**: one position's numbers. An all-reduce carries 128 bytes where it carried 4 KiB, and a pipeline hands on 128 bytes ([the figures](#reading-the-report)).
+- **Its size is the context's**, 32 positions, and a token at a position past the last fails its run: the card says `ENGINE_FAULT`, and the host's `answer_with` refuses first, with a `ValueError`.
+- **Nothing clears it for the next request**, which starts at position 0 and writes each row before any run reads it; the rows after a position are never read.
+- ⚠️ **A reset loses it**, and so does loading a program again: [a fault then costs the cache](#with-a-cache-a-fault-costs-the-cache).
+
+[The tensor engine's page](models/tensor-engine.md#a-key-value-cache) has the two operations, and why the engine itself needed no change.
+
+🎭 **What this leaves out.** A real stack works a whole prompt out in one run (prefill) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place. 🚧 Batches of requests, and vLLM's use of the cards' cache, are the next milestone.
 
 ## The collectives
 
@@ -240,6 +277,32 @@ flowchart LR
 ```
 
 How to read it: three pieces of the host's software take a turn each. The **runtime** (`sp.Card`, and `finish_together` over it) knows how runs ended; the **fabric manager** knows the links, the IDs and the routes; and the host's own script, the only one that knows what the programs are for, loads them again.
+
+### With a cache, a fault costs the cache
+
+Without a cache a card holds nothing between runs, so the cards answer again from the top and nobody can tell. With `cache=True` they hold the request's keys and values, and the scenarios are played harder: the fault comes **part way through a request**, after four of its eight tokens.
+
+```mermaid
+flowchart LR
+    before(["the cards have answered<br/>with 4 tokens of 8"]) --> fail["a fault:<br/>a link down, or a card reset"]
+    fail --> mend["the runs are aborted,<br/>the fabric mended,<br/>the programs loaded again"]
+    mend --> lost{{"the caches are gone<br/>with the programs"}}
+    lost --> again["the host runs the 25 tokens<br/>before the last through<br/>the cards again"]
+    again --> rest(["the cards answer with<br/>the other 4 tokens"])
+    classDef kept fill:#fde68a,stroke:#b45309,color:#000
+    class lost kept
+```
+
+How to read it: the first three boxes are the scenarios as they were. The last two are new: running the last token again would attend to rows that are not there, so the host puts the rows back first.
+
+- **The host has the tokens**, the prompt's 22 and the 4 answered, and nothing else is needed: it runs the first 25 through the cards again, from position 0, and then carries on with the 26th, whose logits say the fifth token of the answer (`blade_scenarios.take_up_again`). It says `did run 25 tokens through the cards again, for their caches`.
+- **What it costs** is those 25 runs, each a run the cards had done once already: on the blade, 25 × 24 = 600 writes and 79,200 bytes from each card that a request with no fault never sends. The answer is the same eight tokens.
+- **`"card reset"` is the telling one.** With a cache the reset comes between two tokens of one request. No run was cut short and only card 2's program is loaded again, as before, and still the request cannot go on: card 2's cache went with its program. 🎓 And one card's cache cannot be put back alone. Split layer by layer, what a layer is given is the sum of every card's part of the layer before, so all four cards run all 25 tokens again, and the three that lost nothing write the same rows over.
+- 💡 **A wrong answer is the risk a cache brings.** A host that loaded the program again and ran only the next token would get logits, from a cache with nothing in it, and no error. Here the runtime's stale handle is what says the card was reset, and the host's own rule, that a program loaded again has lost its cache, is what makes it run the tokens again.
+
+```bash
+uv run pytest tests/python/test_blade.py -k WithACache
+```
 
 ### Link down, mid-job
 
@@ -480,6 +543,7 @@ for line in run.transcript.lines:
 ```
 
 - **`split`** is `"tensor parallel"` or `"pipeline parallel"`.
+- **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 
@@ -557,6 +621,23 @@ uv run pytest tests/python/test_blade.py
 - **What crossed the link** is the switch's count of what each card sent ([its counters](models/scale-up-switch.md)), the same at every placement. Split layer by layer, each card sends its part to three others after both blocks of four layers, for eight tokens: 8 × 4 × 2 × 3 = 192 writes of 4 KiB, and an atomic after each to say it has landed. As a pipeline, each card but the last sends its activations on once a token: 8 writes, and 8 atomics.
 - 💡 So each card of the pipeline sends 24 times fewer bytes, and the layer-by-layer split keeps all four cards busy at once: the trade a real deployment weighs, with tensor parallelism inside a server, where the link is fast, and pipelines between servers.
 
+With `cache=True` the report's first line says `with a cache`, and the link carries far less:
+
+```text
+🧦 the blade, tensor parallel, with a cache, on 1 core, cards on the stand-in: …
+   tokens em?kkkkk
+   sent card: 696 writes, 696 atomics, 0 reads, 91872 bytes
+```
+
+| What each card sends, split layer by layer | Without a cache | With a cache |
+|---|---|---|
+| A run of the programs | 24 writes of 4 KiB: 98,400 bytes | 24 writes of 128 bytes: 3,168 bytes |
+| Runs for the first token of the answer | 1 | 22, one for each token of the prompt: 69,696 bytes |
+| Runs for each token after it | 1: 98,400 bytes | 1: 3,168 bytes |
+| The whole answer, 8 tokens | 8 runs, 192 writes, 787,200 bytes | 29 runs, 696 writes, 91,872 bytes |
+
+How to read it: a write is one card's part of one block sent to one other card, and each has an atomic of 4 bytes after it, counted in the bytes. With a cache every token after the first costs the link a thirty-first of what it did, and the whole answer a little under an eighth: the prompt's tokens are a run each, where a real stack's prefill would take them in one. As a pipeline, each card but the last sends 29 writes and 3,828 bytes, where it sent 8 and 32,800.
+
 ## 🧵 From this machine's Python
 
 The host's script is steps, and they need not run in the simulation. Here a plain Python process is the host, and the four cards and the switch are served to it from the simulation in a process of its own, by vfio-user, as they are to a QEMU guest ([how](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)):
@@ -632,7 +713,7 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 ## What it leaves out
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
-- **One request at a time**, with no KV cache and no micro-batches.
+- **One request at a time**, with no micro-batches; and of a [key-value cache](#the-key-value-cache), one request's, with no prefill and no pages.
 - **On this page the blade's host is a script**, in the simulation or in a plain process of this machine's. The other hosts have pages of their own, and run the same transformer, runtime and collectives:
   - vLLM's workers, in this machine's Python: [vLLM on the cards](vllm-plugin.md).
   - 🐧 Linux in a QEMU guest, through the card's driver: it brings the fabric up, has the four cards answer the prompt, split both ways, and mends the five scenarios ([the card's Linux driver](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)). vLLM on Linux in that guest serves a model from the four ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).
