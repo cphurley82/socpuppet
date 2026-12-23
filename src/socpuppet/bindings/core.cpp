@@ -122,6 +122,8 @@ std::optional<socpuppet::FarEndsOutside> FarEndsOutsideFrom(
           },
       .look_every = std::chrono::ceil<Duration>(
           Seconds(far_ends.attr("look_every").cast<double>())),
+      .look_every_while_talking = std::chrono::ceil<Duration>(
+          Seconds(far_ends.attr("look_every_while_talking").cast<double>())),
   };
 }
 

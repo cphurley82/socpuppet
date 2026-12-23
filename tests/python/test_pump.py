@@ -23,7 +23,7 @@ import pytest
 
 import socpuppet as sp
 from socpuppet.ops import wait
-from socpuppet.pump import LONGEST_WAIT, PumpedFarEnd, pump
+from socpuppet.pump import LONGEST_WAIT, LOOK_EVERY, PumpedFarEnd, pump
 from socpuppet.time import ms, ns, s, us
 
 pytestmark = pytest.mark.platform
@@ -39,6 +39,11 @@ SLACK = WRITTEN_AFTER / 2
 #: How long, on the wall, a test waits for what it waits for, so that
 #: something that never comes fails the test and does not hang it.
 PATIENCE = 5.0
+#: How many times a far end that talks asks again, and how long after it was
+#: answered, on the wall: a QEMU guest's next register access comes about as
+#: soon, and it is a small part of LOOK_EVERY.
+ASKS_AGAIN = 20
+ASKS_AGAIN_AFTER = LOOK_EVERY / 10
 #: How soon, on the wall, the pump must act on a far end for the test to
 #: know it was heeded: a pump that took no notice would look again only
 #: once the longest wait was up, a second, so anything short of that is
@@ -67,6 +72,10 @@ class Pipe:
         self._writer: threading.Timer | None = None
         self._write_times: tuple[float, float] | None = None
         self.serviced_at: float | None = None
+        #: When each service came, on the wall.
+        self.serviced_times: list[float] = []
+        self._asks_left = 0
+        self._asks_after = 0.0
 
     def fileno(self) -> int | None:
         return self._read
@@ -79,6 +88,10 @@ class Pipe:
         os.read(self._read, 4096)
         self.events.append("service")
         self.serviced_at = time.monotonic()
+        self.serviced_times.append(self.serviced_at)
+        if self._asks_left:
+            self._asks_left -= 1
+            threading.Timer(self._asks_after, self._write_a_byte).start()
 
     def refresh(self) -> None:
         self.events.append("refresh")
@@ -115,6 +128,14 @@ class Pipe:
         _, written_at = self.write_times()
         assert self.serviced_at is not None
         return sum(written_at < at < self.serviced_at for at in self.looked_at)
+
+    def ask_again(self, *, times: int, after: float) -> None:
+        """Write a byte `after` seconds after each service, `times` times.
+
+        As a far end does that asks, waits for its answer, and asks again.
+        """
+        self._asks_left = times
+        self._asks_after = after
 
     def close(self) -> None:
         os.close(self._read)
@@ -228,6 +249,28 @@ class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuWorks:
         # the bound, as for a due far end below.
         written, _ = pipe.write_times()
         assert pipe.serviced_at - written < HEEDED_WITHIN
+
+
+class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
+    @in_either_run
+    def test_it_is_answered_many_times_between_two_looks_at_a_quiet_one(
+        self, run, pipe
+    ):
+        platform = a_platform_whose_cpu(works)
+        pipe.write_after(WRITTEN_AFTER)
+        pipe.ask_again(times=ASKS_AGAIN, after=ASKS_AGAIN_AFTER)
+
+        assert ran_until(
+            platform,
+            pipe,
+            lambda: len(pipe.serviced_times) > ASKS_AGAIN,
+            run=run,
+        )
+        # 💡 A quiet far end is looked at every LOOK_EVERY, so at that rate
+        # each ask would wait for the next look. Half of that is room for a
+        # stalled machine.
+        took = pipe.serviced_times[-1] - pipe.serviced_times[0]
+        assert took < ASKS_AGAIN * LOOK_EVERY / 2
 
 
 class TestWhenAFarEndHasBeenServiced:

@@ -34,6 +34,9 @@ struct FarEndsOutside {
   std::function<Wait()> what_to_wait_on;
   // How long on the wall a run that works goes between two looks.
   std::chrono::steady_clock::duration look_every;
+  // And how long while a far end is talking, which it is taken to be for
+  // `look_every` after something came from it.
+  std::chrono::steady_clock::duration look_every_while_talking;
 };
 
 // Runs `platform` free: as fast as it can while it works, with no regard
@@ -75,21 +78,29 @@ struct FarEndsOutside {
 // it asks `done()` when it has been idle, and every `look_every` while it
 // works, and what comes from one ends an idle wait as what comes through a pipe
 // does. `done()` is then asked at least as often as the longest wait they
-// allow.
+// allow. 🎓 One that asks and waits for its answer, as a QEMU guest does with
+// each register it reads, asks again as soon as it is answered: so while one
+// is talking, the looks come every `look_every_while_talking`.
 inline void RunFree(Platform& platform, ProcessBridges& bridges,
                     const std::function<bool()>& done,
                     const std::optional<FarEndsOutside>& outside = {}) {
   using Clock = std::chrono::steady_clock;
   // When the far ends outside are next looked at: now, to begin with.
   Clock::time_point look_again{};
+  // Until when they are taken to be talking: something came from one.
+  Clock::time_point talking_until{};
   bool looked = false;
   const auto look_outside = [&] {
     looked = outside && Clock::now() >= look_again;
     if (!looked) return false;
     const bool something_came = outside->look();
+    const Clock::time_point now = Clock::now();
+    if (something_came) talking_until = now + outside->look_every;
     // What came is not all: the platform's answer to it is to be put out.
     look_again = something_came ? Clock::time_point{}
-                                : Clock::now() + outside->look_every;
+                                : now + (now < talking_until
+                                             ? outside->look_every_while_talking
+                                             : outside->look_every);
     return something_came;
   };
   // Waits for what comes, from a bridge or from outside, until `until` at the

@@ -27,6 +27,12 @@ from socpuppet.time import s
 #: Seconds on the wall between two looks at the far ends while the CPU
 #: works: often enough that a key seems to land at once.
 LOOK_EVERY = 0.01
+#: And between two looks while a far end is talking: one that had something
+#: within the last `LOOK_EVERY`. 🎓 A far end that asks and waits for the
+#: answer, as a QEMU guest does with each register it reads, asks again as
+#: soon as it is answered: at a look every `LOOK_EVERY` it would be answered
+#: a hundred times a second, however fast the platform is.
+LOOK_EVERY_WHILE_TALKING = 0.0001
 #: The longest a sleeping CPU is waited for in one go, in seconds on the
 #: wall. Firmware with nothing to do may set its timer days ahead.
 LONGEST_WAIT = 1.0
@@ -94,8 +100,10 @@ class FarEnds:
     what to wait on.
     """
 
-    #: Seconds on the wall between two looks while the platform works.
+    #: Seconds on the wall between two looks while the platform works, and
+    #: while a far end is talking: one that had something within the first.
     look_every = LOOK_EVERY
+    look_every_while_talking = LOOK_EVERY_WHILE_TALKING
 
     def __init__(self, far_ends: Sequence[PumpedFarEnd]) -> None:
         self._far_ends = far_ends
@@ -132,7 +140,8 @@ def pump(
     Each far end whose descriptor is readable is serviced, and each is
     refreshed at each look, before `until` is asked. The far ends are
     looked at each time the CPU sleeps, and every `LOOK_EVERY` while it
-    works. So the run may go a little past the moment `until` came true.
+    works, or every `LOOK_EVERY_WHILE_TALKING` while one of them is
+    talking. So the run may go a little past the moment `until` came true.
 
     🎓 A CPU that works is never more than `WORKING_WITHIN_QUANTA` ahead
     of the rest of the platform (`Platform.quantum`), so a next moment
@@ -141,6 +150,8 @@ def pump(
     wait.
     """
     look_again = 0.0
+    #: Until when the far ends are taken to be talking: one had something.
+    talking_until = 0.0
     while True:
         ahead = platform.time_to_next_activity
         asleep = (
@@ -157,7 +168,13 @@ def pump(
             ready = _wait_out(platform, ahead, far_ends)
         else:
             ready = _readable(far_ends, 0)
-            look_again = time.monotonic() + LOOK_EVERY
+        now = time.monotonic()
+        if ready:
+            talking_until = now + LOOK_EVERY
+        if not asleep:
+            look_again = now + (
+                LOOK_EVERY_WHILE_TALKING if now < talking_until else LOOK_EVERY
+            )
             platform.step()
         for far_end in ready:
             far_end.service()

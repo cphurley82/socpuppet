@@ -317,7 +317,7 @@ sequenceDiagram
     drv->>pciem: read CSTS: pciem's copy
 ```
 
-**The pump** keeps the two clocks together. While the SSD's CPU has work, the simulation runs flat out and looks at the eventfd every 10 ms. When the CPU sleeps, the pump waits on the wall with `select` on the eventfd, for the length of the sleep or one second, then moves the simulated clock on by the wall time that passed. 🎓 QEMU's `-icount sleep=on` is the same idea. ⚠️ Linux's timeouts are on the wall, 30 s per I/O command, and an unpumped drive is a drive that does not answer: from `start()` until Linux's driver lets go, the platform has to be pumped, which is why the drive is unbound before the program ends.
+**The pump** keeps the two clocks together. While the SSD's CPU has work, the simulation runs flat out and looks at the eventfd every 10 ms. (Every 0.1 ms for the 10 ms after the eventfd had something: a far end that asks, waits for its answer and asks again would otherwise be answered a hundred times a second.) When the CPU sleeps, the pump waits on the wall with `select` on the eventfd, for the length of the sleep or one second, then moves the simulated clock on by the wall time that passed. 🎓 QEMU's `-icount sleep=on` is the same idea. ⚠️ Linux's timeouts are on the wall, 30 s per I/O command, and an unpumped drive is a drive that does not answer: from `start()` until Linux's driver lets go, the platform has to be pumped, which is why the drive is unbound before the program ends.
 
 pciem gives the device one legacy interrupt, since its virtual root has no MSI domain, so Linux makes one I/O queue; and there is no link for the tracer to show. The rest is on [the component's page](models/pciem-host.md#what-it-leaves-out) and in [upstream.md](upstream.md#pciem).
 
