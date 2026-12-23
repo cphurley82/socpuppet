@@ -680,6 +680,16 @@ Each entry says:
 - **Kind**: bug.
 - **When it lands**: nothing has to change; the loops may be written in place again.
 
+### `modernize-return-braced-init-list` turns a string of one character into one of two
+
+- **Where**: `clang-tools-extra/clang-tidy/modernize/ReturnBracedInitListCheck.cpp`.
+- **What is wrong**: `return std::string(1, c);` in a function that returns `std::string` is reported as "avoid repeating the return type from the declaration; use a braced initializer list instead", and the fix-it writes `return {1, c};`. That is another string: braces choose the constructor that takes a list of characters, so it is the two characters `\x01` and `c`. It compiles, and nothing warns.
+- **How to see it**: `clang-tidy -checks='-*,modernize-return-braced-init-list' -fix r.cpp -- -std=c++20` on a file with `#include <string>` and `std::string Name(unsigned long index) { return std::string(1, static_cast<char>('a' + index)); }`.
+- **What we do**: no patch. `SideName()` in `tests/cpp/support/process_bridge_scene.h` names its string and returns the name, with a comment saying why.
+- **Upstream fix**: skip a type that has a constructor from `std::initializer_list` which the braced arguments would choose.
+- **Kind**: bug.
+- **When it lands**: `return std::string(1, ...)` again.
+
 ### `bugprone-unchecked-optional-access` does not take googletest's `ASSERT_TRUE` for a check
 
 - **Where**: `clang-tools-extra/clang-tidy/bugprone/UncheckedOptionalAccessCheck.cpp`, and the model of `std::optional` it is built on, `clang/lib/Analysis/FlowSensitive/Models/UncheckedOptionalAccessModel.cpp`.

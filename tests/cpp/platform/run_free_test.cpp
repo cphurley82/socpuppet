@@ -29,7 +29,7 @@ namespace {
 
 using socpuppet::ProcessBridgeMessage;
 
-const sc_core::sc_time kQuantum{100, sc_core::SC_US};
+sc_core::sc_time Quantum() { return {100, sc_core::SC_US}; }
 constexpr std::uint64_t kResetVector = 0x8000'0000;
 constexpr std::uint64_t kDoorbell = kResetVector + 0x1000;
 
@@ -74,7 +74,7 @@ class Doorbell : public sc_core::sc_module {
 //               └─ kDoorbell ────▶ doorbell ══ pipe ══▶ end ─▶ answered
 struct ABusyHartAndABridge {
   ABusyHartAndABridge() : platform{Components()} {
-    platform.SetQuantum(kQuantum);
+    platform.SetQuantum(Quantum());
     AddTheCpu(platform, "cpu", {{"xlen", 64}, {"reset_vector", kResetVector}});
     platform.Add("bus", "router",
                  {
@@ -147,14 +147,16 @@ struct ABusyHartAndABridge {
 // then rings the doorbell and goes on computing for ever.
 riscv::Program CountDownRingThenSpin() {
   constexpr std::int32_t kCountDown = 1250;
-  using namespace riscv;  // NOLINT(build/namespaces): instruction names.
+  using riscv::kT0;
+  using riscv::kT1;
+  using riscv::kZero;
   return {
-      Auipc(kT0, 1),        // t0 = the doorbell, a page on from here
-      Li(kT1, kCountDown),  // t1 = how many times round
-      Addi(kT1, kT1, -1),   // round: t1 -= 1
-      Bne(kT1, kZero, -4),  //   and again until it is 0
-      Sw(kZero, kT0, 0),    // ring the doorbell
-      Jal(kZero, 0),        // compute for ever
+      riscv::Auipc(kT0, 1),        // t0 = the doorbell, a page on
+      riscv::Li(kT1, kCountDown),  // t1 = how many times round
+      riscv::Addi(kT1, kT1, -1),   // round: t1 -= 1
+      riscv::Bne(kT1, kZero, -4),  //   and again until it is 0
+      riscv::Sw(kZero, kT0, 0),    // ring the doorbell
+      riscv::Jal(kZero, 0),        // compute for ever
   };
 }
 
@@ -173,7 +175,7 @@ TEST(WhenAFarProcessAsksWhileTheHartHereComputes,
                      [&] { return !scene.answered.empty(); });
 
   ASSERT_EQ(scene.answered.size(), 1U);
-  ASSERT_GT(scene.rung_at, kQuantum) << "the hart rang in its first quantum";
+  ASSERT_GT(scene.rung_at, Quantum()) << "the hart rang in its first quantum";
   EXPECT_LE(scene.answered.front().Time(), scene.rung_at);
 }
 

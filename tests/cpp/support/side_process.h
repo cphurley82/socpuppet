@@ -53,7 +53,14 @@ inline std::optional<PlayedSide> ThisProcessesSide() {
   if (side == nullptr) return std::nullopt;
   PlayedSide played{.side = side, .sockets = {}};
   // NOLINTNEXTLINE(concurrency-mt-unsafe): read before any thread exists.
-  std::istringstream sockets(std::getenv(kSocketsVariable));
+  const char* handed = std::getenv(kSocketsVariable);
+  if (handed == nullptr) {
+    throw std::runtime_error(std::string("This process plays the side ") +
+                             side + ", and " + kSocketsVariable +
+                             " does not say which sockets are its: both are "
+                             "set by the test that starts it.");
+  }
+  std::istringstream sockets(handed);
   for (std::string each; std::getline(sockets, each, ',');) {
     const std::size_t equals = each.find('=');
     played.sockets[each.substr(0, equals)] = std::stoi(each.substr(equals + 1));
@@ -105,6 +112,7 @@ class SideProcess {
         nullptr,
     };
     std::vector<char*> variables;
+    variables.reserve(environment.size() + 1);
     for (std::string& each : environment) variables.push_back(each.data());
     variables.push_back(nullptr);
     const int failed = ::posix_spawn(&id_, program.c_str(), &actions, nullptr,

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -139,8 +140,8 @@ class ProcessEach {
   // A connected pair of local sockets, neither handed to a program this
   // process starts unless it says so.
   static std::pair<int, int> SocketPair() {
-    int ends[2] = {-1, -1};
-    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) {
+    std::array<int, 2> ends{-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends.data()) != 0) {
       throw std::runtime_error(std::string("cannot make a socket pair: ") +
                                std::strerror(errno));
     }
@@ -226,16 +227,16 @@ class OverSilKit {
 #endif
 
 // The same placement, run in step: every side runs to the end of each step
-// of kSceneStep before any goes past it. A far side that has not reached a
-// step's end after `kFarEndTimeoutMs` of the wall ends the run: by default
+// of SceneStep() before any goes past it. A far side that has not reached a
+// step's end after `FarEndTimeoutMs` of the wall ends the run: by default
 // the time a platform test may take, so that a side stuck in a step ends its
 // test the same way.
-template <typename Placement, int kFarEndTimeoutMs = 60'000>
+template <typename Placement, int FarEndTimeoutMs = 60'000>
 class InStep : public Placement {
  public:
   using Placement::Placement;
   static constexpr bool kInStep = true;
-  static constexpr std::chrono::milliseconds kFarEndTimeout{kFarEndTimeoutMs};
+  static constexpr std::chrono::milliseconds kFarEndTimeout{FarEndTimeoutMs};
   // A crossing waits for its step's end, where the two sides' requests are
   // released together: they meet in flight on the first.
   static constexpr std::uint32_t kCrossings = 10;

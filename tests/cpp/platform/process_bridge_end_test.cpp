@@ -90,10 +90,8 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
         coming_.push_back({.kind = Kind::kGoodbye, .data = {}});
         break;
       case Kind::kWire:
-        // The stand-in has no wires to hear.
-        break;
       case Kind::kMark:
-        // Nor steps: it runs free.
+        // The stand-in has no wires to hear, nor steps: it runs free.
         break;
     }
   }
@@ -282,7 +280,8 @@ TEST(WhenADebugReadsReplyCarriesOtherThanTheBytesAsked,
      NoneAreGivenAndNothingIsWrittenToItsBuffer) {
   AnEndAndAStandInFarEnd scene;
   scene.far_end.answer = [](const ProcessBridgeMessage& request) {
-    ProcessBridgeMessage reply = ReplyWithBytes(request, 2 * request.length);
+    ProcessBridgeMessage reply =
+        ReplyWithBytes(request, std::size_t{2} * request.length);
     reply.length = request.length;
     return reply;
   };
@@ -483,7 +482,9 @@ std::vector<std::uint8_t> BaconBytes() {
   Bacon bacon{0x4242};
   tlm::tlm_generic_payload read;
   read.set_extension(&bacon);
-  std::vector<std::uint8_t> bytes = *CarryingBacon().BytesOf(read);
+  // No bytes, should the extensions not carry it: no test expects that.
+  std::vector<std::uint8_t> bytes =
+      CarryingBacon().BytesOf(read).value_or(std::vector<std::uint8_t>{});
   read.clear_extension(&bacon);
   return bytes;
 }
@@ -648,21 +649,21 @@ TEST(AListOfALinksExtensions, RefusesAsItIsBuiltAnExtensionCarriedTwice) {
                std::logic_error);
 }
 
-// 🎭 The `kNumber`th of many extensions of one byte.
-template <std::size_t kNumber>
-struct Numbered : tlm::tlm_extension<Numbered<kNumber>> {
+// 🎭 The `Number`th of many extensions of one byte.
+template <std::size_t Number>
+struct Numbered : tlm::tlm_extension<Numbered<Number>> {
   tlm::tlm_extension_base* clone() const override {
     return new Numbered(*this);
   }
   void copy_from(const tlm::tlm_extension_base& /*other*/) override {}
 };
 
-template <std::size_t... kNumbers>
+template <std::size_t... Numbers>
 void CarryEach(socpuppet::ProcessBridgeExtensions& extensions,
-               std::index_sequence<kNumbers...> /*numbers*/) {
-  (extensions.Carry<Numbered<kNumbers>>(
-       1, [](const Numbered<kNumbers>&, std::span<std::uint8_t>) {},
-       [](std::span<const std::uint8_t>) { return Numbered<kNumbers>(); }),
+               std::index_sequence<Numbers...> /*numbers*/) {
+  (extensions.Carry<Numbered<Numbers>>(
+       1, [](const Numbered<Numbers>&, std::span<std::uint8_t>) {},
+       [](std::span<const std::uint8_t>) { return Numbered<Numbers>(); }),
    ...);
 }
 

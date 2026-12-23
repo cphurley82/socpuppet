@@ -7,8 +7,11 @@
 #include <dirent.h>
 #endif
 
+#include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 
 // How many threads this process has now. ⚠️ A SystemC built to run its
 // processes on threads of their own (SC_USE_PTHREADS) has one for each.
@@ -27,6 +30,12 @@ inline std::size_t ThreadsOfThisProcess() {
   // One directory a thread, beside "." and "..".
   std::size_t count = 0;
   DIR* tasks = ::opendir("/proc/self/task");
+  if (tasks == nullptr) {
+    throw std::runtime_error(
+        std::string("cannot count this process's threads: /proc/self/task "
+                    "cannot be opened: ") +
+        std::strerror(errno));
+  }
   while (const dirent* entry = ::readdir(tasks)) {
     if (std::strcmp(entry->d_name, ".") != 0 &&
         std::strcmp(entry->d_name, "..") != 0) {

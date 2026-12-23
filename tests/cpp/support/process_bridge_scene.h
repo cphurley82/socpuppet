@@ -144,10 +144,14 @@ class WireReader : public sc_core::sc_module {
  private:
   void CountARise() { ++rises_; }
 
+  // Not const, though it changes nothing: the socket takes a member
+  // function that is not.
+  // NOLINTNEXTLINE(readability-make-member-function-const)
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
+    const std::uint32_t level = line.read() ? 1U : 0U;
     const std::uint32_t value =
-        transaction.get_address() == kRises ? rises_ : line.read();
+        transaction.get_address() == kRises ? rises_ : level;
     socpuppet::StoreLittleEndian(
         value,
         std::span{transaction.get_data_ptr(), transaction.get_data_length()});
@@ -178,26 +182,30 @@ inline constexpr std::uint64_t kWireSetter = 0x20'1000;
 inline constexpr std::uint64_t kWireReader = 0x20'2000;
 
 // How long a step is when a scene runs in step.
-inline const sc_core::sc_time kSceneStep{1, sc_core::SC_US};
+inline sc_core::sc_time SceneStep() { return {1, sc_core::SC_US}; }
 
 // The name of the `index`th side: "a", "b", "c" ...
 inline std::string SideName(std::size_t index) {
-  return std::string(1, static_cast<char>('a' + index));
+  // ⚠️ Named, and not `return std::string(1, ...)`: clang-tidy would have
+  // that be `return {1, ...}`, which is a string of two characters
+  // (docs/upstream.md).
+  std::string name(1, static_cast<char>('a' + index));
+  return name;
 }
 
 // What `side`'s memory holds at `offset` before anything writes to it: a
 // pattern of its own, so that a read reaching the wrong side's memory, or
 // the wrong offset, gives the wrong bytes.
 inline std::uint8_t PatternAt(const std::string& side, std::uint64_t offset) {
-  return static_cast<std::uint8_t>((offset * 7U) ^
-                                   (0x11U * static_cast<unsigned>(side[0])));
+  const std::uint64_t letter = static_cast<unsigned char>(side[0]);
+  return static_cast<std::uint8_t>((offset * 7U) ^ (0x11U * letter));
 }
 
-template <std::size_t kLength>
-std::array<std::uint8_t, kLength> MemoryAt(const std::string& side,
-                                           std::uint64_t offset) {
-  std::array<std::uint8_t, kLength> bytes{};
-  for (std::size_t i = 0; i < kLength; ++i) {
+template <std::size_t Length>
+std::array<std::uint8_t, Length> MemoryAt(const std::string& side,
+                                          std::uint64_t offset) {
+  std::array<std::uint8_t, Length> bytes{};
+  for (std::size_t i = 0; i < Length; ++i) {
     bytes[i] = PatternAt(side, offset + i);
   }
   return bytes;
@@ -213,25 +221,19 @@ struct SceneBridge {
 inline std::vector<SceneBridge> BridgesOf(std::size_t sides) {
   if (sides == 2) return {{.one = 0, .other = 1}};
   std::vector<SceneBridge> bridges;
+  bridges.reserve(sides);
   for (std::size_t i = 0; i < sides; ++i) {
     bridges.push_back({.one = i, .other = (i + 1) % sides});
   }
   return bridges;
 }
 
-// Builds the sides of the scene that this process holds, and runs them
-// until every script in the scene is done: free, or in step if the rig
-// says so. `Rig` says which sides this process holds and makes this
-// process's end of each bridge's pipe.
-template <typename Rig>
-void RunTheScene(const std::vector<Script>& scripts) {
-  std::vector<std::string> sides;
-  for (std::size_t i = 0; i < scripts.size(); ++i) sides.push_back(SideName(i));
-  const std::vector<SceneBridge> bridges = BridgesOf(sides.size());
-  Rig rig(sides, bridges);
-
-  socpuppet::ProcessBridges process_bridges;
-  std::vector<std::unique_ptr<socpuppet::ProcessBridgePipe>> pipes;
+// The components a scene is made of, beside the built-in ones. An end of a
+// process bridge takes its pipe from `pipes`, by the index its `pipe`
+// parameter gives; both outlive the platform.
+inline socpuppet::Registry SceneComponents(
+    const std::vector<std::unique_ptr<socpuppet::ProcessBridgePipe>>& pipes,
+    socpuppet::ProcessBridges& process_bridges) {
   socpuppet::Registry registry = socpuppet::BuiltinComponents();
   registry.Add(
       "process_bridge_end_on_a_test_pipe",
@@ -284,6 +286,97 @@ void RunTheScene(const std::vector<Script>& scripts) {
         .ports = std::move(ports),
     };
   });
+  return registry;
+}
+
+// Adds the `i`th side of `sides` to `platform`: its bus and what is on it,
+// its driver if it `has_a_script`, and its end of each of `bridges` that
+// reaches it, whose pipe, from `rig`, goes into `pipes`.
+template <typename Rig>
+void AddTheSide(
+    socpuppet::Platform& platform, Rig& rig,
+    const std::vector<std::string>& sides,
+    const std::vector<SceneBridge>& bridges, std::size_t i, bool has_a_script,
+    std::vector<std::unique_ptr<socpuppet::ProcessBridgePipe>>& pipes) {
+  const std::string& side = sides[i];
+  std::vector<std::string> inputs;
+  if (has_a_script) {
+    platform.Add(side + ".driver", side + "_driver");
+    inputs.push_back(side + ".driver.socket");
+  }
+  std::string towards_the_next;
+  std::string from_the_previous;
+  for (const SceneBridge& bridge : bridges) {
+    if (bridge.one != i && bridge.other != i) continue;
+    const std::size_t far = bridge.one == i ? bridge.other : bridge.one;
+    const std::string end = side + ".to_" + sides[far];
+    pipes.push_back(rig.EndAt(side, sides[far]));
+    platform.Add(end, "process_bridge_end_on_a_test_pipe",
+                 {{"pipe", pipes.size() - 1}});
+    inputs.push_back(end + ".initiator");
+    if (far == (i + 1) % sides.size()) towards_the_next = end;
+    if (far == (i + sides.size() - 1) % sides.size()) {
+      from_the_previous = end;
+    }
+  }
+  platform.Add(side + ".bus", "router",
+               {
+                   {"inputs", inputs.size()},
+                   {"outputs", 5},
+                   {"out0.base", kMemoryBase},
+                   {"out0.size", kMemorySize},
+                   {"out1.base", kNextSide},
+                   {"out1.size", kWindowSize},
+                   {"out2.base", kSpamEcho},
+                   {"out2.size", 4},
+                   {"out3.base", kWireSetter},
+                   {"out3.size", 4},
+                   {"out4.base", kWireReader},
+                   {"out4.size", 8},
+               });
+  platform.Add(side + ".memory", "memory", {{"size", kMemorySize}});
+  platform.Bind(side + ".bus.out0", side + ".memory.socket");
+  platform.Bind(side + ".bus.out1", towards_the_next + ".target");
+  platform.Add(side + ".spam_echo", "spam_echo");
+  platform.Bind(side + ".bus.out2", side + ".spam_echo.socket");
+  platform.Add(side + ".wire_setter", "wire_setter");
+  platform.Bind(side + ".bus.out3", side + ".wire_setter.socket");
+  platform.Bind(side + ".wire_setter.line", towards_the_next + ".wire_in0");
+  platform.Add(side + ".wire_reader", "wire_reader");
+  platform.Bind(side + ".bus.out4", side + ".wire_reader.socket");
+  platform.Bind(from_the_previous + ".wire_out0", side + ".wire_reader.line");
+  for (std::size_t input = 0; input < inputs.size(); ++input) {
+    platform.Bind(inputs[input],
+                  side + ".bus." +
+                      (input == 0 ? "target" : "in" + std::to_string(input)));
+  }
+}
+
+// Fills `side`'s memory with its pattern.
+inline void FillWithItsPattern(socpuppet::Platform& platform,
+                               const std::string& side) {
+  std::vector<std::uint8_t> pattern(kMemorySize);
+  for (std::size_t offset = 0; offset < pattern.size(); ++offset) {
+    pattern[offset] = PatternAt(side, offset);
+  }
+  platform.DebugWrite(side + ".bus.out0", 0, std::as_bytes(std::span{pattern}));
+}
+
+// Builds the sides of the scene that this process holds, and runs them
+// until every script in the scene is done: free, or in step if the rig
+// says so. `Rig` says which sides this process holds and makes this
+// process's end of each bridge's pipe.
+template <typename Rig>
+void RunTheScene(const std::vector<Script>& scripts) {
+  std::vector<std::string> sides;
+  sides.reserve(scripts.size());
+  for (std::size_t i = 0; i < scripts.size(); ++i) sides.push_back(SideName(i));
+  const std::vector<SceneBridge> bridges = BridgesOf(sides.size());
+  Rig rig(sides, bridges);
+
+  socpuppet::ProcessBridges process_bridges;
+  std::vector<std::unique_ptr<socpuppet::ProcessBridgePipe>> pipes;
+  socpuppet::Registry registry = SceneComponents(pipes, process_bridges);
   std::size_t scripts_here = 0;
   std::size_t scripts_done = 0;
   for (std::size_t i = 0; i < sides.size(); ++i) {
@@ -298,74 +391,18 @@ void RunTheScene(const std::vector<Script>& scripts) {
 
   socpuppet::Platform platform{std::move(registry)};
   for (std::size_t i = 0; i < sides.size(); ++i) {
-    const std::string& side = sides[i];
-    if (!rig.Holds(side)) continue;
-    std::vector<std::string> inputs;
-    if (scripts[i]) {
-      platform.Add(side + ".driver", side + "_driver");
-      inputs.push_back(side + ".driver.socket");
-    }
-    std::string towards_the_next;
-    std::string from_the_previous;
-    for (const SceneBridge& bridge : bridges) {
-      if (bridge.one != i && bridge.other != i) continue;
-      const std::size_t far = bridge.one == i ? bridge.other : bridge.one;
-      const std::string end = side + ".to_" + sides[far];
-      pipes.push_back(rig.EndAt(side, sides[far]));
-      platform.Add(end, "process_bridge_end_on_a_test_pipe",
-                   {{"pipe", pipes.size() - 1}});
-      inputs.push_back(end + ".initiator");
-      if (far == (i + 1) % sides.size()) towards_the_next = end;
-      if (far == (i + sides.size() - 1) % sides.size()) {
-        from_the_previous = end;
-      }
-    }
-    platform.Add(side + ".bus", "router",
-                 {
-                     {"inputs", inputs.size()},
-                     {"outputs", 5},
-                     {"out0.base", kMemoryBase},
-                     {"out0.size", kMemorySize},
-                     {"out1.base", kNextSide},
-                     {"out1.size", kWindowSize},
-                     {"out2.base", kSpamEcho},
-                     {"out2.size", 4},
-                     {"out3.base", kWireSetter},
-                     {"out3.size", 4},
-                     {"out4.base", kWireReader},
-                     {"out4.size", 8},
-                 });
-    platform.Add(side + ".memory", "memory", {{"size", kMemorySize}});
-    platform.Bind(side + ".bus.out0", side + ".memory.socket");
-    platform.Bind(side + ".bus.out1", towards_the_next + ".target");
-    platform.Add(side + ".spam_echo", "spam_echo");
-    platform.Bind(side + ".bus.out2", side + ".spam_echo.socket");
-    platform.Add(side + ".wire_setter", "wire_setter");
-    platform.Bind(side + ".bus.out3", side + ".wire_setter.socket");
-    platform.Bind(side + ".wire_setter.line", towards_the_next + ".wire_in0");
-    platform.Add(side + ".wire_reader", "wire_reader");
-    platform.Bind(side + ".bus.out4", side + ".wire_reader.socket");
-    platform.Bind(from_the_previous + ".wire_out0", side + ".wire_reader.line");
-    for (std::size_t input = 0; input < inputs.size(); ++input) {
-      platform.Bind(inputs[input],
-                    side + ".bus." +
-                        (input == 0 ? "target" : "in" + std::to_string(input)));
-    }
+    if (!rig.Holds(sides[i])) continue;
+    AddTheSide(platform, rig, sides, bridges, i, static_cast<bool>(scripts[i]),
+               pipes);
   }
   platform.Elaborate();
   for (const std::string& side : sides) {
-    if (!rig.Holds(side)) continue;
-    std::vector<std::uint8_t> pattern(kMemorySize);
-    for (std::size_t offset = 0; offset < pattern.size(); ++offset) {
-      pattern[offset] = PatternAt(side, offset);
-    }
-    platform.DebugWrite(side + ".bus.out0", 0,
-                        std::as_bytes(std::span{pattern}));
+    if (rig.Holds(side)) FillWithItsPattern(platform, side);
   }
 
   const auto done = [&] { return scripts_done == scripts_here; };
   if constexpr (Rig::kInStep) {
-    socpuppet::RunInStep(platform, process_bridges, done, kSceneStep,
+    socpuppet::RunInStep(platform, process_bridges, done, SceneStep(),
                          Rig::kFarEndTimeout);
   } else {
     socpuppet::RunFree(platform, process_bridges, done);

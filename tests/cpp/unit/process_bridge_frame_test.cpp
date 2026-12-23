@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -34,12 +35,17 @@ Message WriteRequest(std::vector<std::uint8_t> data) {
       .address = 0x1'0000'0010,
       .length = static_cast<std::uint32_t>(data.size()),
       .id = 1,
-      .data = data,
+      .data = std::move(data),
   };
 }
 
 Message Reply(std::vector<std::uint8_t> data) {
-  return {.kind = Message::Kind::kReply, .status = 1, .id = 7, .data = data};
+  return {
+      .kind = Message::Kind::kReply,
+      .status = 1,
+      .id = 7,
+      .data = std::move(data),
+  };
 }
 
 // Frames each message, hands a reader the bytes one at a time, and gives

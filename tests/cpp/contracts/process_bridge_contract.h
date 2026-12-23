@@ -332,9 +332,9 @@ TYPED_TEST_P(ProcessBridgeInStepContract,
              ACrossingIsAnsweredAtTheEndOfTheStepItWasMadeIn) {
   this->Run({
       [&](BusDriver& a) {
-        a.WaitFor(kSceneStep / 4);
+        a.WaitFor(SceneStep() / 4);
         a.Read32(kNextSide + 0x10);
-        EXPECT_EQ(sc_core::sc_time_stamp(), kSceneStep);
+        EXPECT_EQ(sc_core::sc_time_stamp(), SceneStep());
       },
       kNoScript,
   });
@@ -568,13 +568,13 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
 TYPED_TEST_P(
     ProcessBridgeBetweenProcessesContract,
     ASideWhoseNextThingIsAnHourAwayAnswersAFarSideAskingAMomentLaterFirst) {
-  const sc_core::sc_time kAnHour{3600, sc_core::SC_SEC};
+  const sc_core::sc_time an_hour{3600, sc_core::SC_SEC};
   constexpr std::chrono::milliseconds kAMoment{100};
 
   RunTheScene<TypeParam>({
       [&](BusDriver& /*a*/) {
         sc_core::sc_spawn([&] {
-          sc_core::wait(kAnHour);
+          sc_core::wait(an_hour);
           ADD_FAILURE() << "a's clock reached its hour before b had asked "
                            "and said goodbye";
         });
@@ -594,10 +594,10 @@ TYPED_TEST_P(
 // ⚠️ What is checked is a's clock against b's, not the wall.
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
              ABusySideFasterThanTheWallIsNotHeldToIt) {
-  const sc_core::sc_time kQuantum{10, sc_core::SC_MS};
-  const sc_core::sc_time kATicks =
-      kQuantum + sc_core::sc_time(96, sc_core::SC_NS);
-  const sc_core::sc_time kBIsIdleFor{100, sc_core::SC_MS};
+  const sc_core::sc_time quantum{10, sc_core::SC_MS};
+  const sc_core::sc_time a_ticks =
+      quantum + sc_core::sc_time(96, sc_core::SC_NS);
+  const sc_core::sc_time b_is_idle_for{100, sc_core::SC_MS};
   constexpr std::uint64_t kAsClock = 0x30;
   // Ten times b's wait: a held to the wall would be near b's 100 ms, and
   // one that is not is far past it.
@@ -605,10 +605,10 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
 
   RunTheScene<TypeParam>({
       [&](BusDriver& a) {
-        tlm::tlm_global_quantum::instance().set(kQuantum);
-        sc_core::sc_spawn([bus = &a, kATicks] {
+        tlm::tlm_global_quantum::instance().set(quantum);
+        sc_core::sc_spawn([bus = &a, a_ticks] {
           for (;;) {
-            sc_core::wait(kATicks);
+            sc_core::wait(a_ticks);
             bus->Write32(kAsClock,
                          static_cast<std::uint32_t>(
                              sc_core::sc_time_stamp().to_seconds() * 1000));
@@ -616,8 +616,8 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
         });
       },
       [&](BusDriver& b) {
-        tlm::tlm_global_quantum::instance().set(kQuantum);
-        sc_core::wait(kBIsIdleFor);
+        tlm::tlm_global_quantum::instance().set(quantum);
+        sc_core::wait(b_is_idle_for);
         EXPECT_GE(b.Read32(kNextSide + kAsClock), kFarAheadInMs)
             << "a's clock, in ms, when b's idle 100 ms were over";
       },
@@ -630,7 +630,7 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
 // 20 ms of the wall until it sees a's mark, or has asked a hundred times.
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
              AnIdleSidesTimerFiresWhileAFarSideKeepsAsking) {
-  const sc_core::sc_time kATimer{300, sc_core::SC_MS};
+  const sc_core::sc_time a_timer{300, sc_core::SC_MS};
   constexpr std::chrono::milliseconds kBetweenAsks{20};
   constexpr int kAsks = 100;
   constexpr std::uint64_t kMark = 0x40;
@@ -638,8 +638,8 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
 
   RunTheScene<TypeParam>({
       [&](BusDriver& a) {
-        sc_core::sc_spawn([bus = &a, kATimer] {
-          sc_core::wait(kATimer);
+        sc_core::sc_spawn([bus = &a, a_timer] {
+          sc_core::wait(a_timer);
           bus->Write32(kMark, kMarked);
         });
       },
@@ -724,7 +724,7 @@ TYPED_TEST_P(
     InStepASideWhoseFarSideDoesNotReachTheStepsEndEndsItsRunSayingWhich) {
   constexpr std::chrono::milliseconds kTheFarSideIsStuckFor{1000};
   const std::string error = ErrorEndingTheRun([&] {
-    RunTheScene<InStep<TypeParam, /*kFarEndTimeoutMs=*/200>>({
+    RunTheScene<InStep<TypeParam, /*FarEndTimeoutMs=*/200>>({
         kNoScript,
         [&](BusDriver& /*b*/) {
           std::this_thread::sleep_for(kTheFarSideIsStuckFor);
