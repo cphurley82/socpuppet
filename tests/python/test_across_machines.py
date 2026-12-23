@@ -20,14 +20,17 @@ from boards_of_several_socs import WRITTEN, a_script_and_a_ram
 from grid_talk import (
     A_GRID_IS_STUCK,
     EACH_WAY,
+    every_pair,
     the_answer,
     the_head_node_is_done,
     the_head_node_said,
+    what_was_reached,
     what_was_sent,
 )
 from processes import children_of_this_process
 from socpuppet import _core, transformer
 from socpuppet.boards.blade import blade
+from socpuppet.boards.grid import grid
 from socpuppet.boards.grid_model import grid_model
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
@@ -226,6 +229,46 @@ class AnUnreachableMachine(AStandInMachine):
             "-c",
             "echo 'ssh: connect to host spam port 22: Connection refused' >&2;"
             " exit 255",
+        ]
+
+
+@needs_silkit
+@pytest.mark.platform
+class TestAMachineWhoseProcessesAreAllowedFewerDescriptorsThanTheirLinksTake:
+    # 🎓 A process there starts with what its machine allows it, whatever
+    # this one has: 256 descriptors on macOS, until it raises that itself.
+    # Of a 4 by 4 grid on a core here and one there, two rows are there,
+    # and 24 links cross, each of which takes the process there a
+    # descriptor or two over SIL Kit: more than the 40 it starts with.
+    def test_have_them_raise_what_they_are_allowed_and_run(self, tmp_path):
+        there = AMachineOfFewDescriptors(cores=1, directory=tmp_path)
+
+        run = sp.run_on_cores(
+            grid,
+            cores=1,
+            other_machines=[there],
+            until=the_head_node_is_done,
+            timeout=A_GRID_IS_STUCK,
+            rows=4,
+            columns=4,
+        )
+
+        assert what_was_reached(the_head_node_said(run.transcript)) == (
+            every_pair(4, 4)
+        )
+
+
+class AMachineOfFewDescriptors(AStandInMachine):
+    """A machine whose processes start allowed 40 descriptors, and may
+    raise that as far as this machine's processes may."""
+
+    def command(self, arguments):
+        return [
+            "sh",
+            "-c",
+            'ulimit -S -n 40 && exec "$@"',
+            "sh",
+            *super().command(arguments),
         ]
 
 

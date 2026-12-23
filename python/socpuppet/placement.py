@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import resource
 import socket as sockets
 import sys
 from collections import defaultdict
@@ -61,6 +62,10 @@ from socpuppet.transcript import Transcript
 #: far process has only to exit: one that has not within this many seconds
 #: of the wall is stuck, not slow.
 _FAR_PROCESSES_END_WITHIN = 60
+
+#: The most descriptors a process asks to have open at once: what macOS
+#: lets one ask for (its OPEN_MAX).
+_MOST_DESCRIPTORS = 10240
 
 # What a far process runs: `_run_far`, with what `run_on_cores` passes it.
 _FAR_PROCESS = (
@@ -345,6 +350,10 @@ def run_on_cores(
     ⚠️ A far process that ends with a status other than 0, once its run is
     over, ends this one with a RuntimeError that names its SoCs.
 
+    🎓 A link between two processes takes descriptors, so this process is
+    left allowed as many open as it may allow itself, up to 10,240, and
+    each far process the same.
+
     Each link between two processes is carried by `pipe`: a local socket,
     the default on one machine, or SIL Kit (`"silkit"`,
     docs/models/process-bridge.md), in a build with it. Over SIL Kit the
@@ -401,6 +410,7 @@ def run_on_cores(
     nearer = _links_nearer_the_first(board, placement)
     far: list[FarProcess] = []
     with contextlib.ExitStack() as stack:
+        _allow_this_process_its_descriptors()
         carriages = _carriages(
             pipe,
             registry,
@@ -455,6 +465,31 @@ def run_on_cores(
                 if far_process.returncode is None:
                     far_process.kill()
     return BoardRun(transcript, placement)
+
+
+def _allow_this_process_its_descriptors() -> None:
+    """Raise how many descriptors this process may have open.
+
+    🎓 A link between two processes takes descriptors in each, and a
+    process starts with a limit it may raise as far as a second one: 256 on
+    macOS and often 1,024 on Linux, which a grid of 64 chips on eight cores
+    is past. So it is raised as far as the second allows, up to
+    `_MOST_DESCRIPTORS`, and left there: the processes this one starts
+    begin with what it has.
+
+    ⚠️ What waits by `select` (`socpuppet.pump`) takes no descriptor
+    numbered 1,024 or more, so a board with enough links to pass that still
+    ends with an error, which is then Python's about `select`.
+    """
+    allowed, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # No limit is -1 on Linux, which `min` alone would take for the least.
+    wanted = (
+        _MOST_DESCRIPTORS
+        if most == resource.RLIM_INFINITY
+        else min(most, _MOST_DESCRIPTORS)
+    )
+    if allowed < wanted:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, most))
 
 
 def _teller_of(
@@ -834,6 +869,9 @@ def _run_far(
     far end has, telling the process that started it each line its
     consoles print.
     """
+    # On another machine it starts with that machine's limit, not the
+    # first process's.
+    _allow_this_process_its_descriptors()
     heard, told = os.pipe()
     with as_a_far_process(told) as said:
         board = Board()

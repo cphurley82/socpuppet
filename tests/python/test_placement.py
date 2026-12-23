@@ -24,10 +24,12 @@ from boards_of_several_socs import (
     two_scripts_with_no_link,
     two_socs_each_with_an_ear,
 )
+from grid_talk import every_pair, what_was_reached
 from processes import (
     ended_or_killed,
     ends_within,
     killed_at_the_end,
+    run_python,
     start_python,
 )
 
@@ -333,6 +335,17 @@ class TestSocsWithNoLinkBetweenThem:
             run_until_the_script_has_spoken(two_scripts_with_no_link, 2)
 
 
+class TestAProcessAllowedFewerDescriptorsThanItsBoardHasLinksBetweenProcesses:
+    # 🎓 A process may have so many descriptors open, and may raise that
+    # itself as far as a second limit. macOS starts a process at 256. A 4
+    # by 4 grid with a core for each SoC has 64 links between processes,
+    # each a socket with two ends.
+    def test_raises_what_it_is_allowed_and_runs(self):
+        said = run_a_grid_of_4_by_4_on_17_cores(allowed_descriptors=64)
+
+        assert what_was_reached(said) == every_pair(4, 4)
+
+
 @pytest.mark.platform
 class TestACardsScaleUpPortWithTheSwitchOnAnotherSoc:
     # 🎓 Training is a message of the link's own, an extension of the
@@ -356,6 +369,33 @@ def run_the_script_and_the_ram(cores, tmp_path, **arguments):
         ram_writes_its_process_to=str(tmp_path / "ram"),
         **arguments,
     )
+
+
+def run_a_grid_of_4_by_4_on_17_cores(*, allowed_descriptors):
+    """What the grid's head node said, a line each, from a process that may
+    have `allowed_descriptors` open until it raises that itself."""
+    return run_python(
+        f"""
+        import resource
+        import socpuppet as sp
+        from grid_talk import (
+            A_GRID_IS_STUCK,
+            the_head_node_is_done,
+            the_head_node_said,
+        )
+        from socpuppet.boards.grid import grid
+
+        _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(
+            resource.RLIMIT_NOFILE, ({allowed_descriptors}, most)
+        )
+        run = sp.run_on_cores(
+            grid, cores=17, rows=4, columns=4,
+            until=the_head_node_is_done, timeout=A_GRID_IS_STUCK,
+        )
+        print(*the_head_node_said(run.transcript), sep="\\n")
+        """
+    ).splitlines()
 
 
 def run_until_the_script_has_spoken(describe, cores, **arguments):
