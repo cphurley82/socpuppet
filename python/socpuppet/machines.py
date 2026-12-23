@@ -141,12 +141,19 @@ def refuse_what_cannot_hold(
         for value in arguments.values()
         if isinstance(value, str) and os.path.isfile(value)
     ]
-    asked = subprocess.run(
-        machine.command(["-c", _ASKED_WHAT_IT_LACKS, where, json.dumps(files)]),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
+    command = machine.command(
+        ["-c", _ASKED_WHAT_IT_LACKS, where, json.dumps(files)]
     )
+    try:
+        asked = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True
+        )
+    except FileNotFoundError as missing:
+        raise RuntimeError(
+            f"{command[0]} is not installed here, and {machine.name} is "
+            "reached by it. Install it: on Debian and Ubuntu, ssh is `sudo "
+            "apt install openssh-client`."
+        ) from missing
     said = asked.stdout.strip().splitlines()
     if asked.returncode != 0 or not said:
         raise RuntimeError(

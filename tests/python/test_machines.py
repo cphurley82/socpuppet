@@ -7,10 +7,14 @@ read what the command does without a second machine: the part ssh hands
 the far shell is run by a shell here.
 """
 
+import shutil
 import subprocess
 import sys
 
+import pytest
+
 import socpuppet as sp
+from socpuppet.machines import refuse_what_cannot_hold
 
 
 class TestAMachineReachedBySsh:
@@ -53,12 +57,24 @@ class TestAMachineReachedBySsh:
             str(['{"eggs": "spam and eggs"}', "it's"]),
         ]
 
+    @pytest.mark.skipif(
+        shutil.which("ssh") is None, reason="this machine lacks ssh"
+    )
     def test_reaches_this_one_at_its_address_on_the_way_there(self):
         # 💡 A machine reached at this one's loopback address reaches this
         # one at it too.
         machine = sp.Machine("127.0.0.1", cores=1)
 
         assert machine.reaches_this_one_at() == "127.0.0.1"
+
+    def test_is_refused_saying_so_where_this_machine_has_no_ssh(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("PATH", str(tmp_path))
+        machine = sp.Machine("frankensteam.local", cores=4)
+
+        with pytest.raises(RuntimeError, match="ssh is not installed here"):
+            refuse_what_cannot_hold(machine, "spam:eggs", {})
 
 
 def what_the_far_shell_runs(command):
