@@ -335,7 +335,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       return;
     }
     if (bytes_to_copy) {
-      std::ranges::copy(answer->data, transaction.get_data_ptr());
+      // 💡 By pointers, which is one memmove: copied as a range, GCC 13
+      // moves a reply's megabyte a byte at a time (docs/upstream.md).
+      std::copy_n(answer->data.data(), length, transaction.get_data_ptr());
     }
     transaction.set_response_status(status);
   }
@@ -353,8 +355,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     if (transaction.is_read()) {
       // ⚠️ As for a read's reply: exactly the bytes asked, or none copied.
       if (answer->data.size() != length) return 0;
-      std::ranges::copy(std::span{answer->data}.first(given),
-                        transaction.get_data_ptr());
+      std::copy_n(answer->data.data(), given, transaction.get_data_ptr());
     }
     return given;
   }

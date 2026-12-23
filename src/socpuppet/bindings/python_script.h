@@ -89,8 +89,11 @@ class PythonScript {
       return Read{.address = number(1), .length = number(2)};
     }
     if (kind == "write") {
+      // 💡 By pointers to bytes, which is one memmove: from a string's
+      // chars GCC 13 fills the vector a byte at a time (docs/upstream.md).
       const auto data = native[2].cast<std::string>();
-      return Write{.address = number(1), .data = {data.begin(), data.end()}};
+      const auto* bytes = reinterpret_cast<const std::uint8_t*>(data.data());
+      return Write{.address = number(1), .data = {bytes, bytes + data.size()}};
     }
     if (kind == "expect32") {
       return Expect32{

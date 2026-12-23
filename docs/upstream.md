@@ -2153,3 +2153,13 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: none to propose: GCC 15 no longer warns. It reads like one of GCC 13's false positives of `-Warray-bounds` in a `std::vector`'s copy; search GCC's bug tracker for it before reporting anything.
 - **Kind**: build.
 - **When it lands**: when Ubuntu 24.04 is no longer built for, the `if()` in `tests/cpp/CMakeLists.txt` goes.
+
+### GCC 13's `std::ranges::copy` moves the bytes of a `const` range one at a time
+
+- **Where**: libstdc++ 13's `bits/ranges_algobase.h`, `__copy_or_move`, which copies with `__builtin_memmove` only if `__memcpyable<_Iter, _Out>` says it may, and `bits/cpp_type_traits.h`, whose `__memcpyable` takes the output first and the input second: asked the other way round, from `const unsigned char*` to `unsigned char*`, it says no. And `bits/stl_uninitialized.h`, which fills a `std::vector<std::uint8_t>` from a `std::string`'s iterators by a loop, the two being bytes of different types.
+- **What is wrong**: `std::ranges::copy(in, out)` of bytes whose source is `const` (a `std::span<const std::uint8_t>`, a `const std::vector<std::uint8_t>&`, the contents of a `const` member function's own vector) is a loop of one byte a turn, at `-O2` and at `-O3`, where the same copy from a source that is not `const` is one `memmove`. A megabyte takes about 290 µs that way, and about 30 as a `memmove`.
+- **How to see it**: with GCC 13.3, compile `void Copy(const std::vector<std::uint8_t>& in, std::uint8_t* out) { std::ranges::copy(in, out); }` with `g++ -std=c++20 -O2 -S` and look for `memmove`: there is none, and there is one without the `const`. `perf` shows it too: in a grid of 64 chips answering a prompt in one kernel, `Memory::b_transport` was 17% of the samples, all of them on one `mov` of a byte. GCC 15.2 makes a `memmove` of each.
+- **What we do**: where megabytes go through, the copy is `std::copy_n` from pointer to pointer, which GCC 13 does make a `memmove` of: a memory's read and write (`src/socpuppet/core/memory_store.h`), a process bridge's reply to a read (`src/socpuppet/models/process_bridge_end.h`), and a script's write, whose bytes come as a string (`src/socpuppet/bindings/python_script.h`). Elsewhere `std::ranges::copy` stays, as it reads better and its ranges are small.
+- **Upstream fix**: none to propose: GCC 15 has it right. Search GCC's bug tracker for `__memcpyable` and `ranges::copy` before reporting anything.
+- **Kind**: missing feature (a slow path, not a wrong answer).
+- **When it lands**: when Ubuntu 24.04 is no longer built for, the three may be `std::ranges::copy` again, and their comments go.
