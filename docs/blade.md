@@ -139,7 +139,13 @@ Each card but the first waits for the activations from the card before it, runs 
 
 ## The key-value cache
 
-🎓 With its query, key and value weights ([the model](#the-model)), an attention block works three things out for each token: its **query** (what this token is looking for), its **key** (what it has to offer) and its **value** (what it hands over when it is picked). It then mixes the values of the tokens so far by how well the new token's query matches each one's key. A token's key and value never change once they are worked out. So a real accelerator keeps them, in its own memory, a row for each token of the request and a set for each layer: the **key-value cache** (KV cache). Each new token is then one position's work, where without the cache it is the whole context's.
+🎓 An attention block ([the model](#the-model)) works three things out for each token, with its query, key and value weights:
+
+- its **query**: what this token is looking for;
+- its **key**: what it has to offer;
+- its **value**: what it hands over when it is picked.
+
+It then mixes the values of the tokens so far by how well the new token's query matches each one's key. A token's key and value never change once they are worked out, and yet the plain way works every one of them out again for every new token. So a real accelerator keeps them in its own memory, a row for each token of the request and a set for each layer: the **key-value cache** (KV cache). Each new token is then one position's work, where without the cache it is the whole context's.
 
 `blade(..., cache=True)` has the cards keep one, and `transformer.programs(..., cache=True)` writes the programs that do:
 
@@ -161,7 +167,7 @@ flowchart TB
     class cache kept
 ```
 
-How to read it: one run of a card's program, top to bottom. The yellow drum is the only thing that outlasts the run: everything else is worked out afresh from the one token that came in.
+How to read it: one run of a card's program, top to bottom. The yellow drum is the only thing that outlasts the run: everything else is worked out afresh from the one token that came in. `SCATTER` and `CACHED_ATTENTION` are the tensor engine's two operations for it: the first writes rows into a table at the places it is told, and the second is attention over the table's rows up to one position.
 
 - **What state is where.** The cache is a tensor of the card's program, in the card's memory, one for each layer: 32 rows, a position's keys and then its values. Split layer by layer, each card keeps the rows of **its own heads** and no other card's. As a pipeline, each card keeps the caches of **its own layers**. The host keeps only the tokens.
 - **What a run is given**: one token and its position, 8 bytes, where the plain way gives the whole context. The host runs the programs once for each token of the prompt, in order from position 0, which fills the caches, and then once for each token of the answer but the last (`transformer.answer_with`).
@@ -172,7 +178,7 @@ How to read it: one run of a card's program, top to bottom. The yellow drum is t
 
 [The tensor engine's page](models/tensor-engine.md#a-key-value-cache) has the two operations, and why the engine itself needed no change.
 
-🎭 **What this leaves out.** A real stack works a whole prompt out in one run (prefill) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place. 🚧 Batches of requests, and vLLM's use of the cards' cache, are the next milestone.
+🎭 **What this leaves out.** Real serving software works a whole prompt out in one run (*prefill*) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM, the open inference server that [serves from these cards](vllm-plugin.md), keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place. 🚧 Batches of requests, and vLLM's use of the cards' cache, are the next milestone.
 
 ## The collectives
 
@@ -288,7 +294,7 @@ How to read it: three pieces of the host's software take a turn each. The **runt
 
 ### With a cache, a fault costs the cache
 
-Without a cache a card holds nothing between runs, so the cards answer again from the top and nobody can tell. With `cache=True` they hold the request's keys and values, and the scenarios are played harder: the fault comes **part way through a request**, after four of its eight tokens.
+Without a cache a card holds nothing between runs, so the cards answer again from the top and nobody can tell. With `cache=True` they hold the request's keys and values, and the scenarios are played harder: the fault comes **part way through a request**, after four of its eight tokens. The tests hold three of the five so: `"link down"`, `"card reset"` and `"card reset mid-job"`.
 
 ```mermaid
 flowchart TB
@@ -301,10 +307,10 @@ flowchart TB
     class lost kept
 ```
 
-How to read it: the first three boxes are the scenarios as they were. The last two are new: running the last token again would attend to rows that are not there, so the host puts the rows back first.
+How to read it: top to bottom, the first three boxes are the scenarios as they were. The yellow box and the one beneath it are new: running the last token again would attend to rows that are not there, so the host puts the rows back first.
 
 - **The host has the tokens**, the prompt's 22 and the 4 answered, and nothing else is needed: it runs the first 25 through the cards again, from position 0, and then carries on with the 26th, whose logits say the fifth token of the answer (`blade_scenarios.take_up_again`). It says `did run 25 tokens through the cards again, for their caches`.
-- **What it costs** is those 25 runs, each a run the cards had done once already: on the blade, 25 × 24 = 600 writes and 79,200 bytes from each card that a request with no fault never sends. The answer is the same eight tokens.
+- **What it costs** is those 25 runs, each a run the cards had done once already: on the blade a card sends 24 writes a run, so 25 × 24 = 600 writes and 79,200 bytes from each card that a request with no fault never sends. The answer is the same eight tokens.
 - **`"card reset"` is the telling one.** With a cache the reset comes between two tokens of one request. No run was cut short and only card 2's program is loaded again, as before, and still the request cannot go on: card 2's cache went with its program. 🎓 And one card's cache cannot be put back alone. Split layer by layer, what a layer is given is the sum of every card's part of the layer before, so all four cards run all 25 tokens again, and the three that lost nothing write the same rows over.
 - 💡 **A wrong answer is the risk a cache brings.** A host that loaded the program again and ran only the next token would get logits, from a cache with nothing in it, and no error. Here the runtime's stale handle is what says the card was reset, and the host's own rule, that a program loaded again has lost its cache, is what makes it run the tokens again.
 
