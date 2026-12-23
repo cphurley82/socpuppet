@@ -127,6 +127,44 @@ def play(
     yield from say("done")
 
 
+def break_mid_job(
+    cards: Sequence[Card],
+    programs: Sequence[Program],
+    handles: Sequence[int],
+    fault: Steps[None],
+    *,
+    say: Say,
+) -> Steps[None]:
+    """🧵 Do `fault` in the middle of a group's runs, and say how each ends.
+
+    `programs` are the model's (`socpuppet.transformer`), one for each of
+    `cards`, loaded already: `handles`. They are run on the prompt.
+
+    💡 The last card's run is started after the fault: the others' wait for
+    its part, so none is over when the fault comes, on a host whose cards'
+    clocks run free of its own too.
+    """
+    context = transformer.context(transformer.encode(PROMPT))
+    lengths = [program.output_length for program in programs]
+    jobs = yield from start_together(
+        cards[:-1], handles[:-1], [context] * len(handles[:-1]), lengths[:-1]
+    )
+    yield from fault
+    jobs.append(
+        (yield from cards[-1].execute(handles[-1], context, lengths[-1]))
+    )
+    try:
+        yield from finish_together(cards, jobs)
+    except CollectiveError as failure:
+        yield from _say_how_each_ended(failure, say)
+
+
+def _say_how_each_ended(failure: CollectiveError, say: Say) -> Steps[None]:
+    """Say how each card's run of a failed group ended."""
+    for number, outcome in enumerate(failure.outcomes):
+        yield from say(f"saw card {number}'s run {how_it_ended(outcome)}")
+
+
 class _Scenarios:
     """The host's software in each scenario, and what they share."""
 
@@ -216,7 +254,7 @@ class _Scenarios:
         try:
             yield from self._answer_with(handles)
         except CollectiveError as failure:
-            yield from self._say_how_each_ended(failure)
+            yield from _say_how_each_ended(failure, self._say)
             handles = yield from self._mend_and_load_again(handles)
         yield from self._answer_with(handles)
 
@@ -252,30 +290,11 @@ class _Scenarios:
     ) -> Steps[None]:
         """Do `fault` in the middle of the group's runs, and see how each ends.
 
-        💡 The last card's run is started after the fault: the others' wait
-        for its part, so none is over when the fault comes, on a host
-        whose cards' clocks run free of its own too.
+        The runs are the first of the model's, on the prompt.
         """
-        context = transformer.context(transformer.encode(PROMPT))
-        lengths = [program.output_length for program in self._programs]
-        jobs = yield from start_together(
-            self._cards[:-1],
-            handles[:-1],
-            [context] * len(handles[:-1]),
-            lengths[:-1],
+        yield from break_mid_job(
+            self._cards, self._programs, handles, fault, say=self._say
         )
-        yield from fault
-        jobs.append(
-            (
-                yield from self._cards[-1].execute(
-                    handles[-1], context, lengths[-1]
-                )
-            )
-        )
-        try:
-            yield from finish_together(self._cards, jobs)
-        except CollectiveError as failure:
-            yield from self._say_how_each_ended(failure)
 
     def _hold_down(self, port: int) -> Steps[None]:
         """The fault: the switch holds `port` down, mid-job."""
@@ -317,13 +336,6 @@ class _Scenarios:
             TOKENS,
         )
         yield from self._say(f"tokens {transformer.decode(answer)}")
-
-    def _say_how_each_ended(self, failure: CollectiveError) -> Steps[None]:
-        """Say how each card's run of a failed group ended."""
-        for number, outcome in enumerate(failure.outcomes):
-            yield from self._say(
-                f"saw card {number}'s run {how_it_ended(outcome)}"
-            )
 
     def _mend_and_load_again(
         self, handles: Sequence[int]
