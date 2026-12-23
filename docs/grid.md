@@ -192,6 +192,35 @@ What crossed the links, both ways together, for the eight letters:
 
 How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter of the traffic on the links.
 
+### A real model, from PyTorch and from vLLM
+
+The small transformer above is numpy's, written for the cards. Real models reach a grid the way they reach the blade, compiled by [PyTorch's backend](torch-backend.md) and served by [vLLM's plugin](vllm-plugin.md), and both are told the grid's one number, how many chips are in a row:
+
+- 🧵 **PyTorch**: `CardGroup(host, cards, ids, columns=fabric.columns)` compiles a part of the model for each chip, and every all-reduce in it goes by rows and then columns. A tiny Llama split across a 4 by 4 grid answers with PyTorch's tokens, its logits within 2.8 × 10⁻⁵ of PyTorch's, with 12,288 accesses on the links and none passed on; without `columns`, 49,152, of which 18,432 passed on (`tests/python/test_torch_on_a_grid.py`).
+- 🧵 **vLLM**: `LLM(model, tensor_parallel_size=16)` serves [smol_llama-220M-GQA](vllm-plugin.md#the-model), a Llama of 218 million weights whose 32 heads split sixteen ways, from the sixteen chips of a 4 by 4 grid, with the tokens plain vLLM gives on this machine's CPU ([how](vllm-plugin.md#on-a-grid-of-sixteen), `tests/python/test_vllm_on_a_grid.py`). vLLM's sixteen workers are this machine's own processes, each a vfio-user client of its own chip. 🚧 The same on Linux in the QEMU guest is not built yet.
+
+Both run against a grid served from a process of its own, as [the hosts](#the-hosts-that-bring-a-grid-up) below have it:
+
+```python
+import tempfile
+
+import socpuppet as sp
+from socpuppet.boards.grid import FIRST_ID
+from socpuppet.boards.served_grid import serve_a_grid_in_a_process
+from socpuppet.vfio_user import connect_to_the_grid
+
+with (
+    tempfile.TemporaryDirectory(prefix="sp-") as directory,
+    serve_a_grid_in_a_process(directory, rows=4, columns=4) as served,
+    connect_to_the_grid(served.sockets, memory_per_card=4 << 20) as grid,
+):
+    fabric = sp.GridFabricManager(grid.forwarders, grid.cards, columns=4)
+    grid.host.carry_out(fabric.bring_up([FIRST_ID + n for n in range(16)]))
+    print(grid.host.carry_out(fabric.ready()))  # True
+```
+
+It needs a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)).
+
 ## When things go wrong
 
 A link goes down, a chip is reset, a chip is late: the fabric manager has everything go another way, brings back what went, and says what it saw and did. The verbs are [the blade's](models/scale-up-link.md#when-a-link-changes): `mend` looks at every link and mends what changed, `watch` waits for a change, and `mend_until_whole` does both in turn until no chip is missing.
@@ -316,7 +345,7 @@ The head node's software is the same steps on every host, a [script](#run-it) th
 | Host | The chips | The grid's board |
 |---|---|---|
 | 🎭 A script in the simulation | beneath the head node's PCIe switches | `grid`, up to 239 chips |
-| A Python program of this machine's, outside the simulation | each at a socket ([vfio-user](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)) | `guest_grid`, up to 16 |
+| A Python program of this machine's, outside the simulation | each at a socket ([vfio-user](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)) | `guest_grid`, up to 16, served by `serve_a_grid_in_a_process` or `python -m socpuppet.boards.served_grid` |
 | 🐧 Linux in a QEMU guest | each in a slot of the guest's PCI bus, with the [card's driver](models/card-linux-driver.md) bound to it | `guest_grid`, up to 16: 4 by 4 |
 
 ### 🐧 With Linux as the head node
@@ -509,7 +538,9 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 the chips answering the prompt after each, on the stand-in and on Zephyr | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | 🐧 Linux bringing up a 2 by 2 and a 4 by 4 grid through the card's driver, held to the same counts, and a second program asking whether the fabric is ready | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | libvfio-user, QEMU 10.1, the guest ([setup](setup.md#8-vfio-user-optional)); the Zephyr firmware for its Zephyr half |
 | 🐧 Linux mending a link, a chip reset and a chip late: at 2 by 3 every chip reaching every other by the detours and after them, and at 4 by 4 the chips answering the prompt | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | libvfio-user, QEMU 10.1, the guest |
-| The same grid from this machine's Python, with no guest | `uv run pytest tests/python/test_guest_accelerator.py` | libvfio-user |
+| The same grid from this machine's Python, with no guest, and served from a process of its own | `uv run pytest tests/python/test_guest_accelerator.py tests/python/test_served_grid.py` | libvfio-user; the Zephyr firmware for its Zephyr part |
+| 🧵 A tiny Llama compiled by PyTorch's backend and split across a 4 by 4 grid, by rows and then columns, with PyTorch's tokens and nothing passed on | `uv run pytest tests/python/test_torch_on_a_grid.py -rA` | libvfio-user, PyTorch; the Zephyr firmware for its Zephyr part |
+| 🧵 vLLM serving a model split sixteen ways from a 4 by 4 grid, with plain vLLM's tokens | `uv run pytest tests/python/test_vllm_on_a_grid.py -rA` | libvfio-user, vLLM, 16 GB of memory free; the Zephyr firmware for its Zephyr part |
 | The fabric manager alone: tables, wiring it was not told, links that are not a grid's, the ready marks | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 | Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
 
@@ -523,7 +554,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 - **A chip on Zephyr that is reset under Linux.** `guest_grid` cannot give its chips a boot ROM yet, so under Linux the scenarios are on 🎭 the stand-in; in the simulation they are on both.
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
-- 🚧 **vLLM on the grid.** Linux brings the fabric up, and nothing it serves uses it yet. Linux on the simulated RISC-V host has not brought a grid up either.
+- 🚧 **vLLM on the grid, under Linux.** vLLM serves from a 4 by 4 grid with its workers in this machine's Python ([above](#a-real-model-from-pytorch-and-from-vllm)). Linux in the QEMU guest brings the fabric up, and nothing it serves uses it yet; and nobody tends a grid's fabric while vLLM serves ([what that needs](vllm-plugin.md#what-the-grid-leaves-out)). Linux on the simulated RISC-V host has not brought a grid up either.
 - **Both ways at once.** Two chips that share neither a row nor a column have two shortest ways between them. The second is only a detour here; a real grid may use both, to spread its traffic.
 - **Time.** An access crosses at once however many links it takes, so a grid here says whether the software is right, not how fast a real one would be.
 - **A third dimension.** Grids joined to each other would be *scale-out*, a network between servers, which is another fabric with other software.

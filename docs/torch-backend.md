@@ -109,6 +109,8 @@ How to read it: the model is cut into a part for each card before anything is co
 - **`llama.pipeline_stage`** shares the layers out in order: the first card looks the tokens up, each card receives the activations from the card before and sends its own on, and the last works out the logits.
 - **`CardGroup`** compiles each card's part in turn, then runs the four together. It refuses parts whose collectives would cut the cards' windows differently.
 
+**On a grid**, the cards have no switch: each is joined to the cards of its row and of its column ([the grid](grid.md)). `CardGroup(host, cards, ids, columns=fabric.columns)` is told how many cards are in a row, and every all-reduce then [goes by rows and then columns](grid.md#how-the-chips-add-up), so that no card passes anything on for another. The tiny Llama split layer by layer across the sixteen cards of a 4 by 4 grid answers with PyTorch's tokens (`tests/python/test_torch_on_a_grid.py`). ⚠️ A pipeline's `send` to a card that is no neighbour is refused with `columns`: leave it out, and the cards between pass it on. 💡 Dynamo, `torch.compile`'s front, keeps what it compiled of one piece of code for 8 models unless it is told, and a group's parts are one model's code: `CardGroup` gives it room for one a card.
+
 ## How near PyTorch
 
 The tokens are PyTorch's, every one: the tests compare them with what transformers' own greedy search gives on the CPU. The logits are not PyTorch's to the bit:

@@ -2038,6 +2038,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: missing feature.
 - **When it lands**: the scheduler goes, and the worker fills in the field.
 
+### The CPU's attention refuses a head of 4 numbers
+
+- **Where**: vLLM's C++ attention for the CPU (`vllm._C`, behind `vllm/v1/attention/backends/cpu_attn.py`), which is built for a list of head sizes.
+- **What is wrong**: a model whose attention heads are smaller than those it was built for is refused as the engine starts, with `Unsupported CPU attention configuration: head_dim=4 isa=1 kv_cache_idx=0`. Heads of 32 and of 64 are served. [Maykeye/TinyLLama-v0](https://huggingface.co/Maykeye/TinyLLama-v0), a Llama of 16 heads in a width of 64, is such a model, which transformers runs.
+- **How to see it**: `VLLM_TARGET_DEVICE=cpu python -m socpuppet_vllm.generate Maykeye/TinyLLama-v0 --prompt "The puppet show begins"`.
+- **What we do**: nothing in code. The grid's sixteen cards serve a model with heads of 32, smol_llama-220M-GQA, 436 MB, where that one would have been 9 MB ([vLLM on the cards](vllm-plugin.md#the-model)): the cards' answer is held to plain vLLM's on the CPU, so the model has to be one plain vLLM serves.
+- **Upstream fix**: a general path for a head of any size, slow if need be, or the list of sizes in the error.
+- **Kind**: missing feature.
+- **When it lands**: a smaller model can be tried for the grid's tests.
+
 ## CPython
 
 [python/cpython](https://github.com/python/cpython), Alpine's build of 3.14.11 for riscv64, on the share that `tools/build_host_driver.py` lays out for the simulated RISC-V host. The language's own interpreter, which runs the 🧵 runtime under Linux there. PSF-2.0.

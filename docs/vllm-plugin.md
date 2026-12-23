@@ -1,6 +1,6 @@
 # 🧵 vLLM on the cards
 
-This page is socpuppet's platform plugin for vLLM: what a platform plugin is, what the real ones do, how this one serves a model from the [accelerator cards](models/accelerator-card.md), split four ways, through vLLM's own Python API, and what it leaves out.
+This page is socpuppet's platform plugin for vLLM: what a platform plugin is, what the real ones do, how this one serves a model from the [accelerator cards](models/accelerator-card.md), split four ways across the blade's cards or sixteen ways across [a grid's](#on-a-grid-of-sixteen), through vLLM's own Python API, and what it leaves out.
 
 🎓 **vLLM** is an open-source server of language models: give it a model from the Hugging Face Hub and a prompt, and it answers, scheduling many requests together and splitting a model too big for one device across several (tensor parallelism: each device holds a share of every layer, and the devices add their partial results together, an all-reduce, after each). It keeps what differs between devices behind a **platform**: what a device is called, where its tensors are kept, which attention and which collectives it has, and which worker runs a model on it. A **platform plugin** is a Python package that gives vLLM a platform of its own through an entry point, `vllm.platform_plugins`, so that vLLM runs on a device it was never built for as it does on a GPU.
 
@@ -144,6 +144,115 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 
 How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS`, and as this machine's Python reaches them, a vfio-user client, in `socpuppet_vllm.vfio_user` alone: the rest of the plugin knows only an opened card. 🐧 On Linux, where the card's driver has bound the cards, they are reached through it instead, `accel:<directory>`, in `socpuppet_vllm.accel`: its operator opens the switch's management function through sysfs and each card as `/dev/accel/accelN`, and each worker the card of its rank. The record in `socpuppet_vllm.fabric` is the two ways' own. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) is vLLM serving that way, in a QEMU guest.
 
+## On a grid of sixteen
+
+[The grid](grid.md) is the other way to join cards: in rows and columns, each joined straight to every card of its row and of its column, with no switch. vLLM serves from a 4 by 4 grid as it does from the blade, with `tensor_parallel_size=16`: sixteen workers, each with a sixteenth of every layer on its own card.
+
+```python
+import os
+import subprocess
+import sys
+import tempfile
+
+from socpuppet import llama
+from socpuppet.boards.grid import FIRST_ID
+from socpuppet.boards.served_grid import serve_a_grid_in_a_process
+from socpuppet_vllm.vfio_user import the_grid_up
+
+model = llama.fetch_smol_llama_220m("build/models/smol_llama-220M-GQA")
+ids = [FIRST_ID + number for number in range(16)]
+with (
+    tempfile.TemporaryDirectory(prefix="sp-") as directory,
+    serve_a_grid_in_a_process(directory, rows=4, columns=4, memory_size=128 << 20) as served,
+    the_grid_up(served.sockets, ids, columns=4) as fabric,  # the operator's part
+):
+    told = {"SOCPUPPET_CARDS": f"vfio-user:{directory}", "SOCPUPPET_CARD_SHARED_MEMORY": str(64 << 20)}
+    subprocess.run(
+        [sys.executable, "-m", "socpuppet_vllm.generate", str(model),
+         "--prompt", "The puppet show begins", "--tensor-parallel", "16"],
+        env={**os.environ, **told}, check=True,
+    )
+    for sent in fabric.traffic():  # what each card sent each neighbour
+        print(sent.card, sent.neighbour, sent.writes, sent.bytes, sent.forwarded)
+```
+
+```text
+{"prompt": [1, 450, 2653, 7988, 1510, 16410], "tokens": [411, 263, 11473, 18707, 304, 278, 2653, 7988],
+ "text": " with a brief introduction to the puppet", ...}
+```
+
+Those are plain vLLM's tokens for this model on this machine's CPU. `tests/python/test_vllm_on_a_grid.py` checks them on 🎭 the stand-in for the cards' firmware and on their Zephyr firmware, and that every card sent each of its six neighbours its parts and passed nothing on.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+flowchart TB
+    api["vLLM's API: LLM(model, tensor_parallel_size=16) · llm.generate(prompt)"]
+    workers["16 worker processes, a rank each<br/>CardWorker, around vLLM's Llama: a sixteenth of every layer"]
+    rec[/"fabric.json, the operator's record<br/>the 16 IDs · 4 cards to a row · ready"/]
+    op["the operator, before vLLM starts: the_grid_up<br/>🧵 sp.GridFabricManager gives each card its ID and its table,<br/>marks each card READY, and lets the cards go"]
+    api -- "a step: the tokens so far" --> workers
+    rec -. "each worker reads it" .-> workers
+    op -- "writes" --> rec
+    subgraph grid["the simulation's process: a 4 by 4 grid, no switch"]
+        direction TB
+        r0["row 0 · card, card1, card2, card3<br/>each joined to the other three of its row"]
+        r1["row 1 · card4 to card7"]
+        r2["row 2 · card8 to card11"]
+        r3["row 3 · card12 to card15"]
+        r0 <== "column links" ==> r1 <== "column links" ==> r2 <== "column links" ==> r3
+    end
+    workers -- "vfio-user: rank n opens card n alone,<br/>and reads that card's own READY" --> r0
+    op -- "vfio-user, and then hangs up" --> r0
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
+    classDef file fill:#fed7aa,stroke:#c2410c,color:#000
+    class r0,r1,r2,r3 link
+    class workers,op ours
+    class rec file
+```
+
+How to read it: the green boxes are socpuppet's, the orange one is a file, and each purple box is a row of four cards. The two arrows that end at row 0 go to every card of the grid: the operator's to all sixteen, before vLLM starts, and each worker's to the card of its own rank. The thick arrows are the column links; the row links are inside each purple box.
+
+What differs from the blade is three things, and the worker, the compiling and the step are the same code:
+
+- **The cards add up by rows and then columns.** vLLM's all-reduce is still one operation in the graph, and the lowering still writes it with `sp.Communicator`. The operator's record says how many cards are in a row, each worker hands that to its backend (`CardBackend(columns=4)`), and the cards [add up along each row and then down each column](grid.md#how-the-chips-add-up): a card sends to its six neighbours, and no card passes anything on for another.
+- **The operator keeps nothing.** A grid has no switch to keep: each card's forwarder is in the card, and one client at a time has a card's socket. So `the_grid_up` brings the fabric up with `sp.GridFabricManager`, writes the record, and hangs up. `fabric.traffic()` connects again to read the forwarders' counters, before vLLM starts or once it has ended.
+- **A worker asks its own card too.** It takes the fabric as ready when the operator's record says so *and* its own card's forwarder is marked [`READY`](models/scale-up-forwarder.md#the-registers). 💡 The record is a file, and a file outlives what it was written about, a simulation started again, say. The mark is the card's own: only a fabric manager that wrote the card's table sets it, and the card's reset clears it. A blade's workers have only the record, since the switch's mark is in the switch, which they cannot reach.
+
+### What a model needs to be split sixteen ways
+
+🎓 vLLM's tensor parallelism gives each rank whole attention heads and an even share of everything else, and refuses a model that does not divide (an assertion in its Llama, and in its layers' `divide`):
+
+| What must divide by 16 | [stories42M](#the-model) | smol_llama-220M-GQA |
+|---|---|---|
+| The attention heads | ❌ 8 | ✅ 32, two a card |
+| The heads for the keys and values, or else they must divide 16, and each is then copied to the ranks that share it | ✅ 8, of which 16 is a multiple | ✅ 8, one a card, each on two cards |
+| The feed-forward block's units | ✅ 1376 | ✅ 4096, 256 a card |
+| The tokens, for the output layer | ✅ 32,000 | ✅ 32,128, 2,008 a card |
+
+So the grid is served a model with more heads, as a real deployment on sixteen accelerators is: real models have dozens. [The model](#the-model) says which, and why not a smaller one.
+
+### What it found on the grid
+
+On this machine, a 24-core x86-64 with 20 to 60 other programs wanting its cores, for "The puppet show begins" and eight tokens, smol_llama-220M-GQA split sixteen ways:
+
+| | Started (s) | Answered (s) | Memory at its most |
+|---|---|---|---|
+| plain vLLM on the CPU, one way | 7 to 9 | 0.4 to 9 | |
+| the grid's cards, 🎭 the stand-in | 12 to 31 | 4 to 8 | 13.8 GB |
+| the grid's cards, Zephyr | 44 to 62 | 6 to 18 | 14.9 GB |
+
+⚠️ Each range is what a handful of runs gave, so read the times for which is larger, not for how large: once, with 40 programs wanting the cores, the stand-in's whole test took three minutes and not one. The memory is what the processes held at once, shared pages counted once: the simulation 2.6 GB, with 128 MiB a card, and vLLM's eighteen processes 11.2 GB, about 0.64 GB a worker. Each card's program is 56 MB, its sixteenth of the weights among its constants.
+
+A token sends 22 collectives across the links (an all-reduce after the embedding and two in each of the 10 layers, and the logits' all-gather), and each is one write and one atomic from every card to each of its six neighbours: 33,792 accesses of 2.2 GB for the eight tokens, 17 MB from each card a token, and none passed on. Without `columns` the same grid answers with the same tokens, every card sending to all fifteen others: 135,168 accesses of 8.9 GB, 50,688 of them passed on by a card between.
+
+### What the grid leaves out
+
+- 🚧 **Nobody tends a grid's fabric while vLLM serves.** The record's generation stays 1. So a link that goes down, or a card that is reset, is not mended: by the workers' rules its request ends with `error` once its patience is up, as [a fault nobody mends](#when-a-card-or-a-link-fails) does on the blade, and so does each request after it. ⚠️ No test has played a fault on a grid under vLLM. What mending needs: a road to each card's forwarder beside the card's worker, which 🐧 Linux has through sysfs and a vfio-user socket has not; the grid's fabric manager mending with the cards let go, as the blade's does (`let_the_cards_go`), so that a reset card is given its ID by its worker; and `TheFabric` taking either manager.
+- 🚧 **vLLM on Linux in the QEMU guest**, through the card's driver, is not built for a grid: `socpuppet_vllm.accel` brings up a blade's switch.
+- **Sixteen cards, since a guest has room for sixteen** ([why](grid.md#-with-linux-as-the-head-node)), and vLLM needs a model whose shape divides by the number of cards.
+- **The simulation is one process**, so the sixteen cards take turns on one core while the sixteen workers each have their own.
+
 ## When a card or a link fails
 
 A card is reset, or its scale-up link goes down, and vLLM is not told: between two requests, or in the middle of one, the fault is mended and the request is answered with the tokens it would have had. 🎓 It takes two programs to do it, as on a real blade, because neither has all of it in its hands:
@@ -217,7 +326,11 @@ Starting includes compiling each rank's model for its card (Dynamo, AOT Autograd
 
 ## The model
 
-[stories42M](https://huggingface.co/karpathy/tinyllamas) is Andrej Karpathy's, from llama2.c, under the MIT licence: a Llama of 42 million weights trained on TinyStories, 8 layers, 8 heads of 64, which vLLM splits four ways. `socpuppet.stories.fetch_stories42m` fetches it into `build/models/` the first time, 167 MB, at the revision pinned in `socpuppet.stories` and checked by its SHA-256, and converts llama2.c's checkpoint into transformers' files, which vLLM loads with no code of the model's own. ⚠️ Its tokenizer is Llama 2's, Meta's, as llama2.c's repository carries it.
+**On the blade**, [stories42M](https://huggingface.co/karpathy/tinyllamas) is Andrej Karpathy's, from llama2.c, under the MIT licence: a Llama of 42 million weights trained on TinyStories, 8 layers, 8 heads of 64, which vLLM splits four ways. `socpuppet.stories.fetch_stories42m` fetches it into `build/models/` the first time, 167 MB, at the revision pinned in `socpuppet.stories` and checked by its SHA-256, and converts llama2.c's checkpoint into transformers' files, which vLLM loads with no code of the model's own. ⚠️ Its tokenizer is Llama 2's, Meta's, as llama2.c's repository carries it.
+
+**On the grid**, [smol_llama-220M-GQA](https://huggingface.co/BEE-spoke-data/smol_llama-220M-GQA) is BEE-spoke-data's, under the Apache License 2.0: a Llama of 218 million weights trained from scratch on a few small text collections, 10 layers, 32 heads of 32 with 8 heads for the keys and values (grouped-query attention), which vLLM splits sixteen ways. `socpuppet.llama.fetch_smol_llama_220m` fetches it into `build/models/` the first time, 436 MB, at the revision pinned in `socpuppet.llama`, as transformers' files, with its own SentencePiece tokenizer. Asked to carry on "The puppet show begins", it answers " with a brief introduction to the puppet".
+
+💡 Why this one. The model had to be a real one that vLLM loads with no code of ours, with heads that divide by 16, and small. stories42M has 8 heads. [TinyLLama-v0](https://huggingface.co/Maykeye/TinyLLama-v0), 9 MB, has 16 heads of 4 numbers each, and plain vLLM on the CPU refuses a head that small, so there would be no answer of vLLM's own to compare with ([upstream](upstream.md#the-cpus-attention-refuses-a-head-of-4-numbers)). This is the smallest found whose shape divides and which plain vLLM serves. A card's sixteenth of it, 56 MB, is about what a card's quarter of stories42M is.
 
 ## What it leaves out
 
@@ -225,6 +338,7 @@ Starting includes compiling each rank's model for its card (Dynamo, AOT Autograd
 - **One request at a time**, and **greedy sampling alone**: a request for another temperature is refused, saying so.
 - **32-bit floats only.**
 - **A fault as vLLM starts.** From when a worker has joined the fabric until its program is loaded, which is while the model is compiled, a reset or a link down still ends vLLM's start.
+- **On a grid, no tending**: [what the grid leaves out](#what-the-grid-leaves-out).
 - **A card that does not come back.** The tensor parallelism is of four, and nothing serves with three: every request waits out its patience and ends with `error` until the card is there again.
 - **Tensor parallelism alone**: no pipeline across the cards through vLLM.
 - **The OpenAI-compatible server** is vLLM's, and not tried here.
