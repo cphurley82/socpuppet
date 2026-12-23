@@ -1,5 +1,9 @@
 #include "socpuppet/models/process_bridge_end.h"
 
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -627,6 +631,82 @@ TEST(WhenAFarEndsWireCarriesOtherThanOneByteOfLevel,
       ErrorEndingTheRun([&] { scene.Run([](BusDriver&) {}); });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
+}
+
+// 🎭 A pipe that counts how often it is looked at, and whose descriptor
+// says whether anything has come: a local socket's end, whose far end the
+// test writes a byte to for a goodbye to have come.
+class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
+ public:
+  PipeThatCountsItsLooks() {
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets_.data()) != 0) {
+      throw std::runtime_error("no pair of sockets");
+    }
+  }
+  ~PipeThatCountsItsLooks() override {
+    ::close(sockets_[0]);
+    ::close(sockets_[1]);
+  }
+
+  void AGoodbyeComes() const {
+    const std::uint8_t byte = 0;
+    ASSERT_EQ(::send(sockets_[1], &byte, 1, 0), 1);
+  }
+
+  void Send(const ProcessBridgeMessage& /*message*/) override {}
+
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    ++looks;
+    std::uint8_t byte = 0;
+    if (::recv(sockets_[0], &byte, 1, MSG_DONTWAIT) != 1) return {};
+    return {{.kind = Kind::kGoodbye, .data = {}}};
+  }
+
+  std::optional<int> Descriptor() const override { return sockets_[0]; }
+  std::optional<int> ReadableIfAnythingHasCome() const override {
+    return sockets_[0];
+  }
+  bool FarEndHasGone() const override { return false; }
+
+  int looks = 0;
+
+ private:
+  std::array<int, 2> sockets_{};
+};
+
+// 🎓 A grid of 64 chips on two cores has some 160 bridges in each process,
+// and each process looks at them all between any two moments, nearly
+// always to find nothing: at a read of each pipe, 23 million reads for the
+// 107 thousand messages of one prompt. Pipes that can say by a descriptor
+// whether anything has come are asked all at once.
+TEST(WhenNothingHasComeThroughPipesWhoseDescriptorsSaySo, NoneIsLookedAt) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks first_pipe;
+  PipeThatCountsItsLooks second_pipe;
+  const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+
+  const bool something_came = bridges.TakeWhatHasCome();
+
+  EXPECT_FALSE(something_came);
+  EXPECT_EQ(first_pipe.looks, 0);
+  EXPECT_EQ(second_pipe.looks, 0);
+}
+
+TEST(WhenSomethingHasComeThroughOneOfSeveralPipes, ThatOneAloneIsLookedAt) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks first_pipe;
+  PipeThatCountsItsLooks second_pipe;
+  const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+  second_pipe.AGoodbyeComes();
+
+  const bool something_came = bridges.TakeWhatHasCome();
+
+  EXPECT_TRUE(something_came);
+  EXPECT_EQ(first_pipe.looks, 0);
+  EXPECT_EQ(second_pipe.looks, 1);
+  EXPECT_TRUE(second.FarEndHasSaidGoodbye());
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

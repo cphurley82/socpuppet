@@ -74,6 +74,7 @@ class SocketPipe final : public ProcessBridgePipe {
         left = left.subspan(static_cast<std::size_t>(sent));
       } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
         ReadWhatHasCome();
+        read_while_sending_ = true;
         if (!gone_) WaitForRoomOrWhatComes();
       } else if (errno == EPIPE || errno == ECONNRESET) {
         // ECONNRESET if the far end left with what was sent to it unread:
@@ -89,6 +90,7 @@ class SocketPipe final : public ProcessBridgePipe {
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
     ReadWhatHasCome();
+    read_while_sending_ = false;
     std::vector<ProcessBridgeMessage> whole;
     while (std::optional<ProcessBridgeMessage> message = reader_.Next()) {
       whole.push_back(*std::move(message));
@@ -97,6 +99,13 @@ class SocketPipe final : public ProcessBridgePipe {
   }
 
   std::optional<int> Descriptor() const override { return socket_; }
+
+  // The socket, but for what a send read meanwhile and nobody has taken:
+  // that is in this pipe already, and the socket no longer shows it.
+  std::optional<int> ReadableIfAnythingHasCome() const override {
+    if (read_while_sending_) return std::nullopt;
+    return socket_;
+  }
 
   bool FarEndHasGone() const override { return gone_; }
 
@@ -136,6 +145,8 @@ class SocketPipe final : public ProcessBridgePipe {
 
   int socket_;
   bool gone_ = false;
+  // Whether a send read what had come, since it was last taken.
+  bool read_while_sending_ = false;
   // Where each read puts what has come.
   std::array<std::uint8_t, std::size_t{64} * 1024> incoming_;
   ProcessBridgeFrame::Reader reader_;

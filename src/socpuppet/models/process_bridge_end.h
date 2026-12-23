@@ -104,6 +104,9 @@ class ProcessBridges {
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
+  // What a look asks of the pipes' descriptors, one for each end: kept
+  // from one look to the next, so that a look allocates nothing.
+  std::vector<pollfd> asked_;
   bool in_step_ = false;
   bool said_goodbye_ = false;
 };
@@ -205,6 +208,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 
   // The pipe's descriptor to wait on, if it has one.
   std::optional<int> Descriptor() const { return pipe_.Descriptor(); }
+
+  // The pipe's descriptor that says whether anything has come, if it has
+  // one now (ProcessBridgePipe::ReadableIfAnythingHasCome).
+  std::optional<int> ReadableIfAnythingHasCome() const {
+    return pipe_.ReadableIfAnythingHasCome();
+  }
 
   // Whether the far end has said goodbye: in step, at a mark that has been
   // released.
@@ -601,9 +610,30 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 };
 
 inline bool ProcessBridges::TakeWhatHasCome() {
+  // 💡 A look nearly always finds nothing, and a process may have a
+  // hundred pipes: the ones that can say by a descriptor whether anything
+  // has come are asked all at once, by one poll, and only those that say
+  // so are read. One such pipe is as cheaply read as asked.
+  asked_.clear();
+  std::size_t can_say = 0;
+  for (const ProcessBridgeEnd* end : ends_) {
+    const std::optional<int> says = end->ReadableIfAnythingHasCome();
+    if (says) ++can_say;
+    // poll() passes over a descriptor below zero, and says nothing of it.
+    asked_.push_back({.fd = says.value_or(-1), .events = POLLIN, .revents = 0});
+  }
+  // If the question fails, every pipe is looked at, as if none could say.
+  const bool answered =
+      can_say > 1 &&
+      ::poll(asked_.data(), static_cast<nfds_t>(asked_.size()), 0) >= 0;
   bool something_came = false;
-  for (ProcessBridgeEnd* end : ends_) {
-    if (end->TakeWhatHasCome()) something_came = true;
+  for (std::size_t index = 0; index < ends_.size(); ++index) {
+    // Anything it says of a descriptor is something to look at: that its
+    // far end hung up, too.
+    const bool nothing_has_come =
+        answered && asked_[index].fd >= 0 && asked_[index].revents == 0;
+    if (nothing_has_come) continue;
+    if (ends_[index]->TakeWhatHasCome()) something_came = true;
   }
   return something_came;
 }

@@ -32,6 +32,15 @@ class ProcessBridgePipe {
   // readable.
   virtual std::optional<int> Descriptor() const = 0;
 
+  // A descriptor that says whether anything has come: while it is not
+  // readable, nothing has, and TakeWhatHasCome would give nothing. 💡 So
+  // one question about many pipes' descriptors at once (a poll) spares a
+  // look at each. Nothing, when the pipe cannot promise that now: it is
+  // then looked at itself.
+  virtual std::optional<int> ReadableIfAnythingHasCome() const {
+    return std::nullopt;
+  }
+
   // Whether the far end has closed its end, its process gone: nothing more
   // will come from it, and nothing sent reaches it.
   virtual bool FarEndHasGone() const = 0;
