@@ -33,6 +33,11 @@ through sysfs (`socpuppet_vllm.accel.the_grid_up`), and each worker's card
 must find the fabric ready by the operator's record and its own
 forwarder's mark, both: a program without vLLM plays the two parts
 (tools/vllm_guest/bring_up_a_grid_by_the_plugin.py).
+Then vLLM must serve the prompt from the sixteen, smol_llama-220M-GQA
+split sixteen ways, with plain vLLM's tokens for it
+(`vllm_serving.SMOL_LLAMA_220M_REFERENCE`), every card sending each of
+its six neighbours its part and none passing anything on for another, on
+both firmwares.
 
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
@@ -64,7 +69,14 @@ from socpuppet.boards.guest_accelerator import (
 )
 from test_qemu_guest import BOUND, DRIVER_BUILT, run_the_guest
 from test_qemu_guest import what_is_missing as what_the_guest_is_missing
-from vllm_serving import PROMPT, REFERENCE, STORIES42M, TOKENS
+from vllm_serving import (
+    PROMPT,
+    REFERENCE,
+    SMOL_LLAMA_220M,
+    SMOL_LLAMA_220M_REFERENCE,
+    STORIES42M,
+    TOKENS,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 #: The vLLM guest's root disk, and what it is made from.
@@ -141,6 +153,18 @@ GRID_BROUGHT_UP = Guest(
 )
 #: What that program says, each line after this.
 OF_THE_GRID = "guest: grid: "
+#: The same guest, its program vLLM serving a model split sixteen ways.
+GRID = GRID_BROUGHT_UP._replace(
+    program=PROGRAM,
+    arguments=f'/{MODEL_TAG} --prompt "{PROMPT}" --tokens {TOKENS} '
+    f"--tensor-parallel {ROWS * COLUMNS} --columns {COLUMNS}",
+)
+#: What the guest's program says the grid's cards sent each other.
+SENT_ON_THE_GRID = re.compile(
+    r"guest: across the grid's links, (?P<ways>\d+) ways, "
+    r"(?P<written_to>\d+) of them written to: (?P<accesses>\d+) accesses "
+    r"of \d+ bytes, of which passed on (?P<passed_on>\d+)"
+)
 
 
 def what_is_missing() -> str | None:
@@ -194,6 +218,35 @@ def served_on_zephyr(firmware, model) -> Served:
 @pytest.fixture(scope="class", params=["the stand-in", "Zephyr"])
 def cards_run(request) -> str:
     """What the cards' firmware is, each in turn."""
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def model_for_sixteen() -> Path:
+    """smol_llama-220M-GQA, whose heads split sixteen ways: fetched the
+    first time."""
+    pytest.importorskip(
+        "torch",
+        reason="🧵 PyTorch is not installed, to fetch the model: "
+        "`uv sync --group vllm` brings it",
+        exc_type=ImportError,
+    )
+    from socpuppet import llama
+
+    return llama.fetch_smol_llama_220m(SMOL_LLAMA_220M)
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid(cards_run, firmware, model_for_sixteen) -> Served:
+    """What the guest said, vLLM serving from a 4 by 4 grid's cards."""
+    return served(
+        a_grid_running(cards_run, firmware), model_for_sixteen, guest=GRID
+    )
+
+
+@pytest.fixture(scope="class", params=["--reset-card", "--link-down"])
+def fault(request) -> str:
+    """What goes wrong with card `UNLUCKY`, each in turn."""
     return request.param
 
 
@@ -289,6 +342,28 @@ class TestWhenTheGuestHasARecordOfAGridsFabricThatNobodyMade:
 
 
 @pytest.mark.platform(scope="class")
+class TestWhenVllmInTheGuestServesFromAGridOfSixteen:
+    def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
+        self, served_from_a_grid, cards_run, record_property
+    ):
+        run = served_from_a_grid
+
+        assert answer(run)["tokens"] == SMOL_LLAMA_220M_REFERENCE, run.tail()
+        record_property("report", report(f"a grid, {cards_run}", run))
+
+    def test_every_card_sends_each_of_its_six_neighbours_its_part(
+        self, served_from_a_grid
+    ):
+        sent = sent_on_the_grid(served_from_a_grid)
+
+        ways = ROWS * COLUMNS * (ROWS + COLUMNS - 2)
+        assert (sent["ways"], sent["written_to"]) == (ways, ways)
+
+    def test_no_card_passes_anything_on_for_another(self, served_from_a_grid):
+        assert sent_on_the_grid(served_from_a_grid)["passed_on"] == 0
+
+
+@pytest.mark.platform(scope="class")
 class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
     def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
         self, served_on_the_stand_in, record_property
@@ -296,7 +371,7 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
         run = served_on_the_stand_in
 
         assert answer(run)["tokens"] == REFERENCE, run.tail()
-        record_property("report", report("the stand-in", run))
+        record_property("report", report("four cards, the stand-in", run))
 
     def test_every_card_sends_its_part_across_the_scale_up_link(
         self, served_on_the_stand_in
@@ -315,7 +390,7 @@ class TestWhenVllmInTheGuestServesFromFourCardsRunningZephyr:
         run = served_on_zephyr
 
         assert answer(run)["tokens"] == REFERENCE, run.tail()
-        record_property("report", report("Zephyr", run))
+        record_property("report", report("four cards, Zephyr", run))
 
     def test_every_card_sends_its_part_across_the_scale_up_link(
         self, served_on_zephyr
@@ -334,7 +409,8 @@ class TestWhenVllmInTheGuestServesFromFourCardsEachOnACoreOfItsOwn:
 
         assert answer(run)["tokens"] == REFERENCE, run.tail()
         record_property(
-            "report", report(f"{cards_run}, on {1 + CARDS} cores", run)
+            "report",
+            report(f"four cards, {cards_run}, on {1 + CARDS} cores", run),
         )
 
     def test_every_card_sends_its_part_across_the_scale_up_link(
@@ -668,6 +744,23 @@ def said_of_the_grid(run: Served) -> list[str]:
     return said
 
 
+def sent_on_the_grid(run: Served) -> dict[str, int]:
+    """What the guest's program said the grid's cards sent each other.
+
+    💡 The forwarders' counters, which say that the cards worked the tokens
+    out, and by which ways. Fails unless it said so once.
+    """
+    said = [
+        found for line in run.said if (found := SENT_ON_THE_GRID.match(line))
+    ]
+    if len(said) != 1:
+        pytest.fail(
+            f"The guest said {len(said)} times what crossed the grid's "
+            "links. It said:\n" + run.tail()
+        )
+    return {name: int(count) for name, count in said[0].groupdict().items()}
+
+
 def mending_report(cards_run: str, run: Served) -> str:
     """What the operator saw and did between vLLM's two answers."""
     return "\n".join(
@@ -692,11 +785,11 @@ def report(cards_run: str, run: Served) -> str:
     """The run in words: its tokens, its times and what crossed the link."""
     answered = answer(run)
     crossed = next(
-        (line for line in run.said if "across the link" in line),
+        (line for line in run.said if line.startswith("guest: across")),
         "the guest did not say what crossed the link",
     )
     return (
-        f"🐧 vLLM in the guest on four cards, {cards_run}: {PROMPT!r} → "
+        f"🐧 vLLM in the guest on {cards_run}: {PROMPT!r} → "
         f"{answered['tokens']} {answered['text']!r}, the engine started in "
         f"{answered['started']:.1f} s and answered in "
         f"{answered['answered']:.1f} s; the guest took {run.wall:.0f} s on "
