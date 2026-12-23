@@ -2,7 +2,7 @@
 
 This page is the grid: AI accelerator chips in rows and columns, each joined straight to every other chip of its row and of its column, and one computer that manages them all. It says how such a fabric is wired, how a chip reaches one it has no link to, how the chips share a model between them, how to run a grid of any size and how to test the software that brings one up.
 
-🌱 New to this? [Scale-up, from the start](scale-up.md) says what accelerators send each other and why, and defines the words. The other way to join them, through a switch, is [the blade](blade.md).
+🌱 New to this? [Scale-up, from the start](scale-up.md) says what accelerators send each other and why, and defines the words. The other way to join them, through a switch, is [the blade](blade.md). 🧪 [The grid's lab](labs/grid.md) is this page by hand, a command at a time.
 
 ## What it is
 
@@ -54,10 +54,10 @@ Rows and columns are two numbers you give the board. A grid need not be square.
 
 A chip has `rows + columns - 2` links. Two things set the largest grid, and `grid` refuses a bigger one, saying which:
 
-- **239 chips.** The head node numbers its PCIe buses, and there are 256: one is its own, each switch takes two and each chip one. 15 by 15 is the largest square.
+- **239 chips.** The head node numbers its PCIe buses, and there are 256: one is its own, each PCIe switch takes two and each chip one. 15 by 15 is the largest square.
 - **31 links a chip**, the ports a forwarder has for neighbours.
 
-**The switch rule**: there is one [PCIe switch](models/pcie-switch.md) for every 32 chips, which is all the ports one has, and each switch is on a root port (a place where a PCIe link starts) of its own.
+**The PCIe switches' rule**: there is one [PCIe switch](models/pcie-switch.md) for every 32 chips, which is all the ports one has, and each PCIe switch is on a root port (a place where a PCIe link starts) of its own.
 
 **The port rule**: a forwarder's port 0 is its own chip's, and from port 1 come the other chips of its row, left to right, then the others of its column, top to bottom.
 
@@ -163,7 +163,7 @@ program.output(communicator.all_reduce(part))
 ```
 
 - **Without `columns`** it does as on the blade, on a grid too: the forwarders pass on what they must, and the sum is there all the same.
-- **With it**, a chip has room in its memory for what its neighbours send and for nobody else's, and a `send` to any other chip is refused. 💡 That room is zeroed by the chip's firmware each time a program is loaded, and on an 8 by 8 grid it is 15 rooms and not 64.
+- **With it**, a chip has room in its memory for what its neighbours send and for nobody else's, and a `send` to any other chip is refused. 💡 That room is zeroed by the chip's firmware each time a program is loaded, and on an 8 by 8 grid it is 15 rooms and not 64: one for each of the chip's 14 neighbours, and one in its own place that nothing is sent to.
 - ⚠️ **The last bits differ from the blade's sum.** Adding floats in another order rounds differently: `(a + b + c) + (d + e + f)` is not always `a + b + c + d + e + f` to the last bit. What a model split across chips needs is that every chip has the *same* bits, and they do: every row adds in one order, and so does every column. The tests check it.
 
 ## A model on the grid
@@ -190,7 +190,7 @@ What crossed the links, both ways together, for the eight letters:
 | 4 by 4 | every chip to every other | 49,152 | 100,761,600 | 18,432 accesses, 37,785,600 bytes |
 | 8 by 8 | by rows and then columns | 114,688 | 235,110,400 | none |
 
-How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter of the traffic on the links.
+How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter as much on the links as every chip sending to every other does: 12,288 accesses where that has 49,152.
 
 ### A real model, from PyTorch and from vLLM
 
@@ -352,6 +352,8 @@ def script(cards, fabric, ids):
         yield from say(str(event))                # the detours are in the tables now
     yield from fabric.mend()                      # and now the plain ways again
 ```
+
+⚠️ The two `hold_down`s name a link differently. `faults.hold_down(0, 1)` is the fault's, and takes a card and one of *its ports*: one end's register is written, behind the manager's back, as a cable pulled out would look. `fabric.hold_down(card, neighbour)` is the manager's own, and takes *two cards*: it holds both ends, remembers that it did, and `mend` leaves the link down.
 
 💡 With `timeout=0` a mend writes the detours, resets the link and does not wait for it, so what the chips do next goes by the detours. `tests/python/test_grid_scenarios.py` does this, and has every import.
 
@@ -573,7 +575,7 @@ The 64 chips answer with the same eight letters, `em?kkkkk`, each sends each of 
 
 **What crosses.** A row's links stay inside its process. Every link of a column joins two processes, 224 of the 448, and so does the PCIe link of each of the 56 chips outside the head node's process: 280 process bridges. Between the two machines there are 160 of them: each of the 32 chips here has a link to each of the 4 chips of its column there, which is 128, and the head node has a PCIe link to each of the 32 chips there. For one answer this machine's network card counted about 47 MB each way.
 
-The seconds an 8 by 8 grid took to answer, the middle one of three runs with the quickest in brackets, from two first machines:
+The seconds an 8 by 8 grid took to answer, the middle one of three runs with the quickest in brackets. It was run from two machines in turn, a desktop and a Mac, each with the same other machine:
 
 | Where the chips are | 🎭 stand-in, from the desktop | Zephyr, from the desktop | 🎭 stand-in, from the Mac | Zephyr, from the Mac |
 |---|---|---|---|---|
