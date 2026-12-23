@@ -19,4 +19,6 @@ west build -b socpuppet_accelerator firmware/accelerator -- \
     -DZEPHYR_EXTRA_MODULES="$(socpuppet zephyr-module)"
 ```
 
+💡 It is built for speed (`CONFIG_SPEED_OPTIMIZATIONS` in `prj.conf`), where Zephyr builds for size unless told. The card's CPU is simulated, so every instruction costs time on the wall, and the C library built for size clears and copies a byte at a time: a program that exports a megabyte took 0.4 s of the card's clock to load, and takes 40 ms.
+
 [docs/models/accelerator-card.md](../../docs/models/accelerator-card.md) says what the card is, what it answers and what it leaves out.

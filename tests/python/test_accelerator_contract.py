@@ -131,6 +131,8 @@ FIRMWARE_NAMES = {
 WAITING_STEP = 0
 #: Sixteen bytes that are not zeros.
 ONES = b"\x01" * 16
+#: How much a program of a grid's chip exports, more or less.
+A_MEGABYTE = 1024 * 1024
 #: A handle on a fresh card, which has given none out.
 A_HANDLE_NEVER_GIVEN = 7
 #: An operation the engine's standard table has not.
@@ -709,6 +711,24 @@ class TestWhatAProgramExports:
 
 
 @pytest.mark.platform
+class TestWhenTheHostLoadsAProgramThatExportsAMegabyte:
+    def test_the_card_has_it_within_a_tenth_of_a_second_of_its_clock(
+        self, a_card_runs
+    ):
+        # 🎓 The card clears what a program exports before anyone may read
+        # it. A byte at a time, that is four million instructions of the
+        # card's CPU and 0.4 s of its clock, and every one is simulated,
+        # for each card of a grid; a word at a time is a tenth of it. The
+        # boot's few milliseconds are in the time too.
+        def steps(card):
+            return (yield from card.load(exporting(A_MEGABYTE).image()))
+
+        _, platform = a_card_runs(steps)
+
+        assert platform.time <= sp.ms(100)
+
+
+@pytest.mark.platform
 class TestWhatAProgramKeepsInItsMemory:
     def test_is_there_for_its_next_run(self, what_the_host_gets):
         def steps(card):
@@ -905,11 +925,12 @@ def executing(mlp, inputs):
     return steps
 
 
-def exporting():
-    """A program that exports 16 bytes of its memory."""
+def exporting(length=16):
+    """A program that exports `length` bytes of its memory, 16 unless
+    told."""
     program = Program()
     x = program.input(16)
-    program.export(16)
+    program.export(length)
     program.step(tensor_operations.RELU, [x], x)
     program.output(x)
     return program

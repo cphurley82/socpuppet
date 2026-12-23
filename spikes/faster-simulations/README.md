@@ -16,7 +16,7 @@ This spike asks where a simulation's time on the wall clock goes, and what would
 | `crossings.py`, `crossings_board.py` | What one access costs by its size, in one kernel and from one process to another. |
 | `counts.py` | Sums what each process's bridges counted (it needs `counters-and-knobs.patch` built). |
 | `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`, and knobs in the environment: `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
-| `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn. |
+| `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn: the way that was measured and not taken. |
 
 ## Running it
 
@@ -42,7 +42,7 @@ Every figure on this page is from one machine unless it says otherwise: a 6-core
 
 **In one kernel, on the stand-in**, the 8 by 8 grid takes 1.6 to 1.8 s: about 0.65 s to build the platform, bring the fabric up and load 64 programs, and 0.12 s for each of eight tokens. `perf`, with numpy held to one thread, found no one place: the Python interpreter running the scripts 15%, a memory's copy 17% (a loop of one byte a turn, [fixed](#what-landed)), handing a tensor operation to numpy and back 6%, and the rest thinly spread over SystemC, the routers and the links. With numpy's threads as they come, a quarter of the samples (two thirds, for the 4 by 4) were OpenBLAS's idle threads spinning: 0.7 s of processor time a run, and up to 14% of the wall time of the smallest ([below](#numpys-threads-in-the-process-you-run)).
 
-**In one kernel, on Zephyr**, the same grid takes 11.7 s, and 81% of the samples are in the interpreter that runs the RISC-V instructions. `phases.py` says which instructions: loading the 64 programs is 9.95 s of it and 26.6 s of simulated time, and the tokens cost what they cost the stand-in. A chip's firmware zeroes a megabyte of window for each program with the C library's `memset`, which here is four instructions a byte ([below](#the-firmware-clears-a-megabyte-a-byte-at-a-time)).
+**In one kernel, on Zephyr**, the same grid takes 11.7 s, and 81% of the samples are in the interpreter that runs the RISC-V instructions. `phases.py` says which instructions: loading the 64 programs is 9.95 s of it and 26.6 s of simulated time, and the tokens cost what they cost the stand-in. A chip's firmware zeroes a megabyte of window for each program with the C library's `memset`, which was four instructions a byte ([below](#the-firmware-clears-a-megabyte-a-byte-at-a-time)).
 
 **On cores**, the time was in asking. A process looked at every one of its bridges' pipes each time round its loop and each turn of a crossing's spin: for the 8 by 8 grid on two cores, `strace -c` counted 23.2 million `recvfrom` calls, 23.1 million of them finding nothing, for 107 thousand messages sent. That is what made two cores take 8.3 s where one took 1.9 s, and it is [fixed](#what-landed). What is left is the crossings themselves: on eight cores the grid makes 53 thousand, each waiting 20 to 30 µs for its reply, and the head node tries and loads the chips one at a time, so there is little to do at once.
 
@@ -83,23 +83,24 @@ The figures beside each change below are from the sitting that made it, against 
 - ✅ **On Linux the asking is by epoll**, which costs by what has come and not by how many pipes there are: a look at 160 pipes went from 11.7 µs to 1.6. The same three layouts again: to 2.05, 1.93 and 2.04 s.
 - ✅ **A bridge's reply and a script's write copy by `memmove` too.** A megabyte written by a script in one kernel: 550 µs to 345. Across two processes, 64 KiB read: 39 µs to 26.
 
+## The firmware clears a megabyte a byte at a time
+
+A chip's firmware zeroes what a program exports with `memset`, half a megabyte at 4 by 4 and a megabyte at 8 by 8, for every chip, on a CPU that is itself interpreted. Zephyr builds for size unless told, the toolchain then links its C library as built for size, and that `memset` is a loop of four instructions for each byte. Two ways out were measured, and both together: `firmware-clears-by-words.patch`, which has the firmware zero the window eight words a turn itself, and `CONFIG_SPEED_OPTIMIZATIONS=y` in the firmware's `prj.conf`, which links the C library built for speed, whose `memset` stores words, and compiles the rest for speed too.
+
+| Layout, on Zephyr | Built for size | Clearing by words | Built for speed | Both |
+|---|---|---|---|---|
+| Blade, 1 core | 0.281 s | 0.142 s | 0.134 s | 0.133 s |
+| Blade, 6 cores | 0.371 s | 0.230 s | 0.224 s | 0.223 s |
+| 4 by 4, 1 core | 1.49 s | 0.512 s | 0.484 s | 0.481 s |
+| 4 by 4, 8 cores | 1.56 s | 0.642 s | 0.704 s | 0.705 s |
+| 8 by 8, 1 core | 11.7 s | 3.30 s | 3.09 s | 3.07 s |
+| 8 by 8, 8 cores | 12.1 s | 3.57 s | 3.31 s | 3.27 s |
+
+Loading the 64 programs in one kernel goes from 9.94 s to 1.35 s built for speed, and from 26.6 s of simulated time to 3.0 s; a card has a program that exports a megabyte loaded in 40 ms of its clock where it took 421 ms (36 ms clearing by words).
+
+✅ **Built for speed is what landed**, as the firmware's own `prj.conf`: it is as quick as clearing by words with not a line of ours, and its `memcpy` and its boot are quicker with it (0.9 ms of the card's clock to its first answer, from 1.5 ms). ⚠️ One layout of the six prefers the patch, the 4 by 4 grid on eight cores, by a tenth, in both of two sittings; why was not found. Clearing by words on top of it gains under 1%, and stays a patch.
+
 ## What was tried and not landed
-
-### The firmware clears a megabyte a byte at a time
-
-`firmware-clears-by-words.patch` has the accelerator's firmware zero a program's window eight words a turn in place of `memset`. Zephyr's C library is built small, and its `memset` is a loop of four instructions for each byte; a window is half a megabyte at 4 by 4 and a megabyte at 8 by 8, for every chip, on a CPU that is itself interpreted.
-
-| Layout, on Zephyr | As released | Clearing by words |
-|---|---|---|
-| Blade, 1 core | 0.282 s | 0.140 s |
-| 4 by 4, 1 core | 1.49 s | 0.514 s |
-| 4 by 4, 4 cores | 1.62 s | 0.629 s |
-| 8 by 8, 1 core | 11.7 s | 3.31 s |
-| 8 by 8, 8 cores | 12.1 s | 3.57 s |
-
-Loading the 64 programs goes from 9.95 s to 1.57 s, and from 26.6 s of simulated time to 3.5 s.
-
-✅ **It pays, three times over, and it is the largest finding here.** It is not landed because the firmware's images are a release of their own: a change to the firmware's sources is a new release to build and publish, which is the maintainer's to do. 💡 Building the C library for speed (`CONFIG_SPEED_OPTIMIZATIONS`, or picolibc's own switch) may give the same without a line of ours, and would quicken `memcpy` with it: untried.
 
 ### How long a crossing spins before it sleeps
 
