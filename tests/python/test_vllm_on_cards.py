@@ -61,6 +61,7 @@ from vllm_serving import (
     generate,
     generate_on_the_cpu,
     its_environment,
+    runs_sent_again,
     sent_to_each_peer,
 )
 
@@ -199,25 +200,77 @@ def test_a_fault_between_two_requests_is_mended_and_both_have_the_cpus_tokens(
 
 @FIRMWARES
 @FAULTS
-def test_a_fault_in_the_middle_of_a_request_is_mended_and_it_is_answered(
+def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
     blade, cards_run, fault, record_property
 ):
     with (
         blade.fabric.tended() as said,
         vllm_on(blade) as vllm,
     ):
-        vllm.ask(PROMPT)
-        blade.fabric.wait_for_traffic(timeout=PATIENCE)
-        fault(blade)
-        answered = vllm.answer()
+        before, answered, sent = asked_with_a_fault_in_the_middle(
+            vllm, blade, fault
+        )
         sent_before = writes_of(blade.fabric)
         vllm.ask(PROMPT)
         after = vllm.answer()
 
-    record_property("report", mending_report(cards_run, fault, said))
-    assert [answered["tokens"], after["tokens"]] == [REFERENCE, REFERENCE]
+    record_property(
+        "report",
+        mending_report(cards_run, fault, said)
+        + f"\n   each rank ran again: {answered['ran_again']} runs",
+    )
+    assert [each["tokens"] for each in (before, answered, after)] == (
+        [REFERENCE] * 3
+    )
     assert_it_was_mended(said)
     assert_every_card_sent_more_than(sent_before, blade.fabric)
+    # 💡 The cards had the keys and values of the request's first tokens.
+    # A fault that cuts a run short has every program loaded again, which
+    # loses them, so every rank runs those tokens again, from position 0:
+    # as many runs as crossed the link a second time. ⚠️ One more may have
+    # crossed: two runs cut short can have sent a whole run's between them.
+    assert before["ran_again"] == [0] * CARDS
+    (each_rank,) = set(answered["ran_again"])
+    assert 0 <= runs_sent_again(*sent, before) - each_rank <= 1
+
+
+@FAULTS
+def test_a_fault_in_the_middle_of_a_request_of_whole_contexts_runs_none_again(
+    firmware, fault
+):
+    with (
+        the_blade(firmware) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade, told={cards.WHOLE_CONTEXT: "1"}) as vllm,
+    ):
+        _, answered, _ = asked_with_a_fault_in_the_middle(vllm, blade, fault)
+
+    assert answered["tokens"] == REFERENCE
+    assert_it_was_mended(said)
+    # A step that keeps nothing on the cards has nothing to run again.
+    assert answered["ran_again"] == [0] * CARDS
+
+
+def asked_with_a_fault_in_the_middle(vllm, blade, fault):
+    """vLLM's answers to `PROMPT`, asked twice: with nothing wrong, and with
+    `fault` once a quarter as much has crossed the link as the first sent.
+    And how many writes the cards sent for each of the two.
+
+    💡 A quarter of the way is among the prompt's runs, which come one
+    straight after another, so the fault cuts a run short. Between two
+    steps a link can go down and be mended before the next run, which
+    loses nothing.
+    """
+    sent_before = blade.fabric.written()
+    vllm.ask(PROMPT)
+    first = vllm.answer()
+    a_request = blade.fabric.written() - sent_before
+    vllm.ask(PROMPT)
+    blade.fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 4)
+    fault(blade)
+    second = vllm.answer()
+    with_the_fault = blade.fabric.written() - sent_before - a_request
+    return first, second, (a_request, with_the_fault)
 
 
 @FAULTS
@@ -243,13 +296,13 @@ def test_a_fault_nobody_mends_fails_its_request_alone_and_the_next_is_answered(
     assert after["tokens"] == REFERENCE
 
 
-def vllm_on(blade, *, patience=None):
+def vllm_on(blade, *, patience=None, told=None):
     """vLLM, serving stories42M from the blade's cards, to be asked.
 
     `patience` is how long a worker gives a step, in seconds: its own
-    default if None.
+    default if None. `told` is what else its workers are told.
     """
-    told = dict(blade.told)
+    told = {**blade.told, **(told or {})}
     if patience is not None:
         told[cards.PATIENCE] = str(patience)
     return Conversation(

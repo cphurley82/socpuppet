@@ -167,6 +167,23 @@ def sent_to_each_peer(model, answered, step):
     return runs * (of_the_hidden_states + 1), runs * a_run
 
 
+def runs_sent_again(first, second, answered):
+    """How many whole runs more the cards sent for a request than for one
+    like it that nothing went wrong with, from their caches.
+
+    `first` is what they sent for that one, `second` for the other, both
+    in writes or both in accesses, and `answered` what vLLM said of the
+    first. 💡 A fault that cuts a run short has every program loaded again,
+    which empties the caches, so the ranks run the request's tokens again:
+    those runs cross the link a second time. What the run cut short had
+    sent is less than a run's.
+    """
+    runs = STEPS["from a cache"].runs(
+        len(answered["prompt"]), len(answered["tokens"])
+    )
+    return (second - first) // (first // runs)
+
+
 def _part(numbers):
     """The bytes a card sends another for `numbers` numbers: 32-bit floats,
     and an atomic on a word that says they are there."""
