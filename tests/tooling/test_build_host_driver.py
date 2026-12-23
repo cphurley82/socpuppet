@@ -99,6 +99,7 @@ class TestWhenTheToolBuildsAgainstTheFirmwaresLinux:
             "backlight.ko",
             "drm_panel_orientation_quirks.ko",
             "drm.ko",
+            "uio.ko",
             "socpuppet_accel.ko",
         ]
         assert all(

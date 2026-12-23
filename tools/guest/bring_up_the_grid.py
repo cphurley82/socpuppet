@@ -36,6 +36,7 @@ from pathlib import Path
 from drive_the_cards_by_their_driver import (
     the_cards_opened,
     the_cards_registers,
+    the_links_interrupts_taken,
 )
 
 from socpuppet.boards.grid import run_script, try_every_pair
@@ -77,6 +78,7 @@ def main() -> None:
     with (
         the_cards_opened(host) as cards,
         the_forwarders_opened(host) as forwarders,
+        the_links_interrupts_taken(host),
     ):
         host.carry_out(say(f"before, {what_another_program_finds()}"))
         host.carry_out(
@@ -86,6 +88,7 @@ def main() -> None:
                 cards,
                 columns=int(os.environ["GRID_COLUMNS"]),
                 say=say,
+                interrupt=host.interrupt,
             )
         )
         host.carry_out(say(f"after, {what_another_program_finds()}"))

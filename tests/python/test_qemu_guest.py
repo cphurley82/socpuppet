@@ -120,6 +120,17 @@ ACCESSES_A_JOB = TOKENS * transformer.LAYERS * 2 * 2
 #: And the program that plays one of the grid's scenarios, in which
 #: something goes wrong and is mended.
 MENDS_THE_GRID = REPO / "tools" / "guest" / "mend_the_grid.py"
+#: The program that watches a fabric's links by interrupt, and what it says
+#: of each watch: when, whether it saw a change, and the registers it read.
+WATCHES_THE_FABRIC = REPO / "tools" / "guest" / "watch_the_fabric.py"
+WATCH = re.compile(
+    r"guest: watch: (?P<when>.+): saw a change (?P<saw>True|False), "
+    r"reading (?P<reads>\d+) registers"
+)
+#: The program that has two listeners wait for the switch's links, and the
+#: driver let go of the switch and take it again; and what it says first.
+LISTENS_TO_THE_LINKS = REPO / "tools" / "guest" / "listen_to_the_links.py"
+OF_THE_LINKS = "guest: links: "
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
@@ -132,6 +143,10 @@ DRIVER = "socpuppet_accel"
 DRIVER_SOURCE = REPO / "drivers" / "accel" / "socpuppet"
 DRIVER_BUILT = GUEST / "build_linux" / DRIVER / f"{DRIVER}.ko"
 CARDS = 4
+#: More registers than a manager reads in a few looks at the links of four
+#: cards, and far fewer than one that looks every so often reads by the time
+#: `watch_the_fabric.py` takes a link down.
+A_FEW_LOOKS = 100
 #: As many cards as the scale-up switch has ports for.
 MOST_ON_A_SWITCH = ScaleUpSwitch.MOST_PORTS
 #: The cards' firmware, built for their board.
@@ -413,6 +428,53 @@ def played(firmware, record_property):
         return lines
 
     return run
+
+
+@pytest.fixture(
+    scope="class",
+    params=[
+        pytest.param(None, id="the blade"),
+        pytest.param(2, id="a grid of 2 by 2"),
+    ],
+)
+def guest_watching_a_fabric_said(request) -> list[str]:
+    """What the guest said, its program watching a fabric's links by
+    interrupt: the switch's, or each forwarder's of a grid with so many
+    cards in a row.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    firmware = [scripted_firmware().script for _ in range(CARDS)]
+    columns = request.param
+    board = (
+        guest_accelerator(cards=CARDS, firmware=firmware, scale_up=True)
+        if columns is None
+        else guest_grid(
+            rows=CARDS // columns, columns=columns, firmware=firmware
+        )
+    )
+    board.platform.build()
+    return booted(
+        board,
+        program=WATCHES_THE_FABRIC,
+        kernel_arguments=KERNEL_ARGUMENTS
+        + ("" if columns is None else f" GRID_COLUMNS={columns}"),
+    )
+
+
+@pytest.fixture(scope="class")
+def guest_listening_to_the_links_said() -> list[str]:
+    """What the guest said, its program listening to the switch's links.
+
+    🎭 Each card's firmware is the stand-in.
+    """
+    board = guest_accelerator(
+        cards=CARDS,
+        firmware=[scripted_firmware().script for _ in range(CARDS)],
+        scale_up=True,
+    )
+    board.platform.build()
+    return booted(board, program=LISTENS_TO_THE_LINKS)
 
 
 @pytest.fixture
@@ -978,6 +1040,70 @@ class TestWhenTheBladeGoesWrongUnderAProgramInTheGuest:
 
 
 @pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAFabricManagerInTheGuestWatchesTheLinksByInterrupt:
+    def test_while_no_link_changes_it_reads_nothing(
+        self, guest_watching_a_fabric_said
+    ):
+        said = guest_watching_a_fabric_said
+
+        assert the_watch("no link changes", said) == (False, 0)
+
+    def test_a_link_that_goes_down_wakes_it_without_its_looking_meanwhile(
+        self, guest_watching_a_fabric_said
+    ):
+        said = guest_watching_a_fabric_said
+
+        saw, reads = the_watch("a link goes down", said)
+
+        assert saw, "\n".join(said)
+        assert reads < A_FEW_LOOKS, "\n".join(said)
+
+    def test_a_link_that_went_down_while_it_was_not_watching_is_not_missed(
+        self, guest_watching_a_fabric_said
+    ):
+        said = guest_watching_a_fabric_said
+
+        saw, _ = the_watch("a link went down before", said)
+
+        assert saw, "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenTwoListenersInTheGuestWaitForTheSwitchsLinks:
+    def test_a_link_that_changes_wakes_both(
+        self, guest_listening_to_the_links_said
+    ):
+        said = guest_listening_to_the_links_said
+
+        assert f"{OF_THE_LINKS}a link changed: woke 2 of 2 listeners" in said, (
+            "\n".join(said)
+        )
+
+    def test_one_is_told_when_the_driver_lets_go_of_the_switch(
+        self, guest_listening_to_the_links_said
+    ):
+        said = guest_listening_to_the_links_said
+
+        assert any(
+            line.startswith(
+                f"{OF_THE_LINKS}the driver let go: a listener is told"
+            )
+            for line in said
+        ), "\n".join(said)
+
+    def test_a_new_one_is_woken_once_the_driver_has_the_switch_again(
+        self, guest_listening_to_the_links_said
+    ):
+        said = guest_listening_to_the_links_said
+
+        assert (
+            f"{OF_THE_LINKS}the driver is back: woke 1 of 1 listeners" in said
+        ), "\n".join(said)
+
+
+@pytest.mark.long
 @pytest.mark.platform
 class TestWhenAProgramInTheGuestBringsAGridUp:
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
@@ -1089,6 +1215,16 @@ class TestWhenAProgramInTheGuestLoadsABigProgramByItsDriver:
         assert (
             "guest: a program of 32 MiB on accel0 by its driver: right" in said
         ), "\n".join(said)
+
+
+def the_watch(when: str, said: list[str]) -> tuple[bool, int]:
+    """The watch of `watch_the_fabric.py`'s at `when`: whether it saw a
+    change, and how many registers it read. Fails if the guest said none."""
+    for line in said:
+        found = WATCH.fullmatch(line)
+        if found is not None and found["when"] == when:
+            return found["saw"] == "True", int(found["reads"])
+    pytest.fail(f"No watch when {when}. The guest said:\n" + "\n".join(said))
 
 
 def python_host_s_answer() -> str:

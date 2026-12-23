@@ -26,6 +26,7 @@ from drive_the_cards import X, Y, matrices
 
 from socpuppet.accel import open_card
 from socpuppet.accelerator_host import Card
+from socpuppet.link_interrupts import LinkInterrupts
 from socpuppet.sysfs import SysfsFunction
 from socpuppet.user_space import UserSpaceHost
 
@@ -81,6 +82,21 @@ def the_cards_registers(host: UserSpaceHost) -> Iterator[list[int]]:
             host.place(opened.enter_context(SysfsFunction(function_of(device))))
             for device in devices()
         ]
+
+
+@contextmanager
+def the_links_interrupts_taken(host: UserSpaceHost) -> Iterator[None]:
+    """Have `host` wait for the links of every card, which are a grid's.
+
+    Each card's forwarder interrupts when a link to a neighbour changes, and
+    the card's driver takes that and wakes whoever waits.
+    """
+    with ExitStack() as opened:
+        for device in devices():
+            host.take_interrupts_of(
+                opened.enter_context(LinkInterrupts(function_of(device)))
+            )
+        yield
 
 
 def interrupts(device: str) -> int:

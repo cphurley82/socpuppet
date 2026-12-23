@@ -5,10 +5,11 @@
 (`vendor`, `device`, `class`), and each memory BAR as a file,
 `resource0` for BAR0, that a program with the right to (root) maps to
 reach the registers behind it. It is the plainest way to a function's
-registers, with no driver in the kernel at all, and no interrupt and no
-DMA: enough for a function a program only reads and writes, such as the
-scale-up switch's management function, which the fabric manager drives
-from user space (docs/models/card-linux-driver.md says why).
+registers, whether or not a driver has it, and gives no interrupt and no
+DMA: enough to read and write a function, such as the scale-up switch's
+management function, which the fabric manager drives from user space
+(docs/models/card-linux-driver.md says why). Its interrupt comes by the
+kernel's driver (`socpuppet.link_interrupts`).
 
 A `SysfsFunction` is such a function (`socpuppet.user_space`'s
 `PciFunction`), so the runtime's fabric manager reaches the switch

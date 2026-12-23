@@ -14,6 +14,8 @@ a copy of the firmware's own build of that kernel and with the same LLVM:
 - DRM's module again, with `CONFIG_DRM_ACCEL=y`, and the two modules it
   needs, which load into the released kernel as they are: the subsystem
   is DRM's alone, and nothing else in the kernel changes;
+- UIO, a module by itself, by which the driver wakes the program that waits
+  for a scale-up link to change;
 - the card's driver, as a module, with every warning an error;
 - Alpine's Python for riscv64, with libffi, and its numpy, with the
   libraries that needs, of the release the firmware pins, whose C library
@@ -56,16 +58,17 @@ from needs import Failed
 FIRMWARE = REPOSITORY / "build" / "firmware"
 LINUX_VERSION = VERSIONS["linux"]["version"]
 #: What the host's kernel has beyond the firmware's build of it. ⚠️ Only
-#: DRM's module is built again, so an option of the kernel itself, such as
+#: DRM's module and UIO's are built, so an option of the kernel itself, such as
 #: the contiguous memory allocator the QEMU guest's driver takes big
 #: buffers from, cannot be added here.
-OPTIONS = ("CONFIG_DRM_ACCEL=y",)
+OPTIONS = ("CONFIG_DRM_ACCEL=y", "CONFIG_UIO=m")
 #: The modules the driver needs, in the order they load: DRM's two
-#: dependencies in RISC-V's defconfig, then DRM.
-DRM_MODULES = (
+#: dependencies in RISC-V's defconfig, then DRM; and UIO.
+MODULES = (
     "drivers/video/backlight/backlight.ko",
     "drivers/gpu/drm/drm_panel_orientation_quirks.ko",
     "drivers/gpu/drm/drm.ko",
+    "drivers/uio/uio.ko",
 )
 #: Alpine's packages the share is made of, for riscv64: each one's version,
 #: the repository it is in, and the SHA-256 of its file. Python and libffi
@@ -186,8 +189,8 @@ def build(root: Path, firmware: Path) -> None:
         *("HOSTCC=cc", "HOSTCXX=c++"),
     )
     configure(source, built, make)
-    print("🐧 Building DRM, with the accelerator subsystem, and the driver")
-    command(*make, f"-j{os.cpu_count() or 1}", *DRM_MODULES)
+    print("🐧 Building DRM, with its accelerators, UIO, and the driver")
+    command(*make, f"-j{os.cpu_count() or 1}", *MODULES)
     out = built / "socpuppet_accel"
     out.mkdir(exist_ok=True)
     command(*make, *(f"M={DRIVER}", f"MO={out}", "W=1", "KCFLAGS=-Werror"))
@@ -196,7 +199,7 @@ def build(root: Path, firmware: Path) -> None:
         shutil.rmtree(share)
     modules = share / "modules"
     modules.mkdir(parents=True)
-    loaded = [built / module for module in DRM_MODULES] + [out / DRIVER_MODULE]
+    loaded = [built / module for module in MODULES] + [out / DRIVER_MODULE]
     for module in loaded:
         shutil.copy(module, modules / module.name)
     (modules / "load").write_text(

@@ -2,15 +2,17 @@
 /*
  * socpuppet's accelerator card, as a compute accelerator device.
  *
- * The card is a PCIe function with one BAR of registers and one MSI-X
- * vector. Its host keeps two rings in its own memory, one of requests and
- * one of responses; the registers say where the rings are and hold the
- * slot at each end of them, and the card interrupts when the response ring
- * goes from empty to not. The card's firmware copies each request in, and
- * each response and buffer across, with its own DMA. The layouts are the
- * card's register maps, as socpuppet generates them for C.
+ * The card is a PCIe function with one BAR of registers and an MSI-X
+ * vector, and a second if it is joined to its neighbours: its forwarder's,
+ * which links.c hands to a fabric manager. Its host keeps two rings in its
+ * own memory, one of requests and one of responses; the registers say where
+ * the rings are and hold the slot at each end of them, and the card
+ * interrupts when the response ring goes from empty to not. The card's
+ * firmware copies each request in, and each response and buffer across, with
+ * its own DMA. The layouts are the card's register maps, as socpuppet
+ * generates them for C.
  *
- * This driver owns what a host's kernel owns: the BAR, the vector, the
+ * This driver owns what a host's kernel owns: the BAR, the vectors, the
  * rings and the memory the card's DMA reaches, the card's enable and its
  * reset, and the waits for its answers, which sleep until it interrupts.
  * The messages are the program's: it sends a request and receives the
@@ -43,11 +45,16 @@
 #include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/accelerator_rings.h>
 
+#include "socpuppet.h"
 #include "uapi/drm/socpuppet_accel.h"
 
-/* The card's vendor and device IDs, as socpuppet.boards.accelerator_card. */
-#define SP_VENDOR_ID		0x5350
+/* The card's device ID, as socpuppet.boards.accelerator_card. */
 #define SP_DEVICE_ID		0xacc0
+
+/* The card's MSI-X vectors: its response ring's, and its forwarder's. */
+#define SP_ANSWERED_VECTOR	0
+#define SP_LINKS_VECTOR		1
+#define SP_MOST_VECTORS		2
 
 /* How many slots each ring has: one is always empty. */
 #define SP_SLOTS		32
@@ -631,7 +638,7 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct device *dev = &pdev->dev;
 	struct sp_card *card;
-	int ret;
+	int vectors, ret;
 
 	card = devm_drm_dev_alloc(dev, &sp_driver, struct sp_card, drm);
 	if (IS_ERR(card))
@@ -663,14 +670,19 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (!card->requests || !card->responses)
 		return -ENOMEM;
 
-	/* The card's one vector: its response ring's. */
-	ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSIX);
-	if (ret < 0)
-		return ret;
-	ret = devm_request_irq(dev, pci_irq_vector(pdev, 0), sp_interrupt, 0,
-			       dev_name(dev), card);
+	/* One vector, or two, for a card joined to its neighbours. */
+	vectors = pci_alloc_irq_vectors(pdev, 1, SP_MOST_VECTORS, PCI_IRQ_MSIX);
+	if (vectors < 0)
+		return vectors;
+	ret = devm_request_irq(dev, pci_irq_vector(pdev, SP_ANSWERED_VECTOR),
+			       sp_interrupt, 0, dev_name(dev), card);
 	if (ret)
 		return ret;
+	if (vectors > SP_LINKS_VECTOR) {
+		ret = devm_sp_links_register(pdev, SP_LINKS_VECTOR);
+		if (ret)
+			return ret;
+	}
 
 	pci_set_drvdata(pdev, card);
 	return drm_dev_register(&card->drm, 0);
@@ -695,13 +707,33 @@ static const struct pci_device_id sp_ids[] = {
 };
 MODULE_DEVICE_TABLE(pci, sp_ids);
 
-static struct pci_driver sp_pci_driver = {
+static struct pci_driver sp_card_driver = {
 	.name = KBUILD_MODNAME,
 	.id_table = sp_ids,
 	.probe = sp_probe,
 	.remove = sp_remove,
 };
-module_pci_driver(sp_pci_driver);
 
-MODULE_DESCRIPTION("socpuppet's accelerator card, as a compute accelerator");
+static int __init sp_init(void)
+{
+	int ret;
+
+	ret = pci_register_driver(&sp_card_driver);
+	if (ret)
+		return ret;
+	ret = pci_register_driver(&sp_switch_driver);
+	if (ret)
+		pci_unregister_driver(&sp_card_driver);
+	return ret;
+}
+module_init(sp_init);
+
+static void __exit sp_exit(void)
+{
+	pci_unregister_driver(&sp_switch_driver);
+	pci_unregister_driver(&sp_card_driver);
+}
+module_exit(sp_exit);
+
+MODULE_DESCRIPTION("socpuppet's accelerator card and scale-up switch");
 MODULE_LICENSE("Dual MIT/GPL");

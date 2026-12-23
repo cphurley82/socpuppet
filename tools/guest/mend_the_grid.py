@@ -28,6 +28,7 @@ from bring_up_the_grid import say
 from drive_the_cards_by_their_driver import (
     the_cards_opened,
     the_cards_registers,
+    the_links_interrupts_taken,
 )
 
 from socpuppet.boards.grid import run_script
@@ -43,6 +44,7 @@ def main() -> None:
     with (
         the_cards_opened(host) as cards,
         the_cards_registers(host) as registers,
+        the_links_interrupts_taken(host),
     ):
         forwarders = [host.carry_out(forwarder_of(each)) for each in registers]
         faults = GridFaults(registers, forwarders)
@@ -53,6 +55,7 @@ def main() -> None:
                 cards,
                 columns=int(os.environ["GRID_COLUMNS"]),
                 say=say,
+                interrupt=host.interrupt,
             )
         )
 

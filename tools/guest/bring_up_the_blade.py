@@ -3,9 +3,10 @@
 The guest's init (tools/guest/init) runs it once the card's driver
 (drivers/accel/socpuppet) has bound each card. It opens each card through
 its driver (socpuppet.accel), and the scale-up switch's management
-function through sysfs (socpuppet.sysfs): a switch has no DMA and no
-interrupt for a kernel to look after, so its fabric manager reaches it
-from user space, as NVIDIA's Fabric Manager reaches NVSwitch. Then, with
+function through sysfs (socpuppet.sysfs): a switch's registers are its
+fabric manager's, which is a program, as NVIDIA's Fabric Manager is. The
+switch's interrupt is the kernel's to take, and the driver wakes the program
+when it comes (socpuppet.link_interrupts). Then, with
 the runtime's FabricManager, it makes the fabric, and with its
 Communicator the cards add up a tensor together across it, and it says
 how each went:
@@ -25,6 +26,7 @@ from socpuppet.accelerator_program import Program
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.collectives import Communicator, run_together
 from socpuppet.fabric_manager import FabricManager, FabricRegisters
+from socpuppet.link_interrupts import LinkInterrupts
 from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 
@@ -51,10 +53,16 @@ def the_blade_opened(
     """The blade's cards and its switch, opened, and an ID for each card.
 
     Opens each card through its driver and the switch through sysfs, and
-    closes them all after. The fabric is not made.
+    closes them all after. `host` takes the switch's interrupt, for a fabric
+    manager given `host.interrupt`. The fabric is not made.
     """
     (address,) = functions(device=SWITCH_DEVICE_ID)
-    with the_cards_opened(host) as cards, SysfsFunction(address) as switch:
+    with (
+        the_cards_opened(host) as cards,
+        SysfsFunction(address) as switch,
+        LinkInterrupts(address) as links,
+    ):
+        host.take_interrupts_of(links)
         ids = [FIRST_ID + rank for rank in range(len(cards))]
         yield cards, host.open_switch(switch), ids
 
@@ -69,7 +77,7 @@ def the_blade_brought_up(
     how that went.
     """
     with the_blade_opened(host) as (cards, switch, ids):
-        manager = FabricManager(switch, cards)
+        manager = FabricManager(switch, cards, interrupt=host.interrupt)
         left_out = host.carry_out(manager.bring_up(ids))
         ready = "ready" if host.carry_out(manager.ready()) else "not ready"
         print(

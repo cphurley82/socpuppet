@@ -53,7 +53,7 @@ def main() -> None:
             play(
                 scenario,
                 cards,
-                FabricManager(switch, cards),
+                FabricManager(switch, cards, interrupt=host.interrupt),
                 Faults(registers, switch),
                 ids=ids,
                 split="tensor parallel",
