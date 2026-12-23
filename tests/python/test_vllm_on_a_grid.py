@@ -48,7 +48,9 @@ from vllm_serving import (
     PROMPT,
     SMOL_LLAMA_220M,
     SMOL_LLAMA_220M_REFERENCE,
+    STEPS,
     generate,
+    sent_to_each_peer,
 )
 
 pytestmark = [
@@ -100,21 +102,33 @@ def the_grid(firmware, cards_run):
         )
 
 
+@pytest.mark.parametrize("step", STEPS)
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 def test_vllm_serves_the_prompt_from_a_grid_of_sixteen_with_its_cpu_tokens(
-    firmware, cards_run, record_property
+    firmware, cards_run, step, record_property
 ):
     model = llama.fetch_smol_llama_220m(SMOL_LLAMA_220M)
 
     with the_grid(firmware, cards_run) as grid:
-        answered = generate(model, tensor_parallel=CARDS, environment=grid.told)
+        answered = generate(
+            model,
+            tensor_parallel=CARDS,
+            environment={**grid.told, **STEPS[step].told},
+        )
         sent = grid.fabric.traffic()
 
-    record_property("report", report(cards_run, answered, sent))
+    record_property(
+        "report", report(f"{cards_run}, a step {step}", answered, sent)
+    )
     assert answered["tokens"] == SMOL_LLAMA_220M_REFERENCE
     assert len(sent) == CARDS * (ROWS + COLUMNS - 2)
-    assert all(each.writes > 0 for each in sent), sent
     assert sum(each.forwarded for each in sent) == 0, sent
+    # 💡 Every card sends each of its six neighbours every part: its own
+    # along its row, and its row's sum down its column.
+    parts, their_bytes = sent_to_each_peer(model, answered, step)
+    assert {(each.writes, each.bytes) for each in sent} == {
+        (parts, their_bytes)
+    }
 
 
 def report(cards_run, answered, sent):
