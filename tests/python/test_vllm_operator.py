@@ -29,6 +29,7 @@ pytest.importorskip(
 
 from socpuppet_vllm.fabric import (
     FabricRecord,
+    Tended,
     TheFabric,
     TheGridUp,
     Word,
@@ -280,6 +281,55 @@ class TestWhileTheFabricIsTended:
             kept.record.clear()
 
             lines.wait()
+
+
+class Sending:
+    """🎭 A fabric whose cards send one write more across it each time its
+    operator looks, or with `nothing` never one: `sent` is how many."""
+
+    def __init__(self, *, nothing=False):
+        self.sent = 0
+        self._a_look_sends = 0 if nothing else 1
+
+    def let_the_cards_go(self):
+        pass
+
+    def traffic(self):
+        self.sent += self._a_look_sends
+        return [SimpleNamespace(writes=self.sent)]
+
+
+def waiting_on(fabric):
+    """An operator of `fabric`, to wait for its traffic."""
+    at_once = SimpleNamespace(carry_out=lambda steps: steps)
+    return Tended(at_once, fabric, record=None)
+
+
+#: Seconds a wait is given that a fabric whose cards send never comes near.
+AMPLE = 30
+SENT_AT_THE_FIRST_LOOK = 1
+
+
+class TestWaitingForTraffic:
+    def test_ends_once_a_card_has_sent_something_more(self):
+        fabric = Sending()
+
+        waiting_on(fabric).wait_for_traffic(timeout=AMPLE)
+
+        assert fabric.sent == SENT_AT_THE_FIRST_LOOK + 1
+
+    def test_told_how_many_writes_ends_once_so_many_more_were_sent(self):
+        fabric = Sending()
+
+        waiting_on(fabric).wait_for_traffic(timeout=AMPLE, writes=5)
+
+        assert fabric.sent == SENT_AT_THE_FIRST_LOOK + 5
+
+    def test_gives_up_in_time_where_the_cards_send_nothing(self):
+        fabric = Sending(nothing=True)
+
+        with pytest.raises(TimeoutError, match="5 more writes"):
+            waiting_on(fabric).wait_for_traffic(timeout=0, writes=5)
 
 
 class TestARecordLeftByAnOperatorBefore:

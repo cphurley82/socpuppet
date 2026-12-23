@@ -187,7 +187,16 @@ class OnAGrid:
         return marked and (yield from self._record.ready())
 
 
-class Manager[Sent](Protocol):
+class Counted(Protocol):
+    """What a card sent, or sent one of its neighbours, as a manager counts."""
+
+    @property
+    def writes(self) -> int:
+        """How many writes."""
+        ...
+
+
+class Manager[Sent: Counted](Protocol):
     """What the operator asks of a fabric manager: a blade's, or a grid's.
 
     `Sent` is what its `traffic` counts by: a card, or a link of a card's.
@@ -214,7 +223,7 @@ class Manager[Sent](Protocol):
         ...
 
 
-class Tended[Sent]:
+class Tended[Sent: Counted]:
     """🧵 A fabric, up, as its operator keeps it: by what joins the cards.
 
     What a blade's operator and a grid's share (`TheFabric`, `TheGridUp`).
@@ -247,18 +256,25 @@ class Tended[Sent]:
         with self._lock:
             return self._host.carry_out(self._manager.traffic())
 
-    def wait_for_traffic(self, *, timeout: float) -> None:
-        """Wait until a run is crossing the link: a token's middle.
+    def written(self) -> int:
+        """How many writes the cards have sent each other, in all."""
+        return sum(each.writes for each in self.traffic())
 
-        Raises TimeoutError if none does within `timeout` seconds.
+    def wait_for_traffic(self, *, timeout: float, writes: int = 1) -> None:
+        """Wait until the cards have sent `writes` more writes across the link.
+
+        One more is a run crossing it: a token's middle. A quarter as many
+        as a request sent is a quarter of the way through one like it.
+        Raises TimeoutError if they do not within `timeout` seconds.
         """
-        before = self.traffic()
+        enough = self.written() + writes
         deadline = time.monotonic() + timeout
-        while self.traffic() == before:
+        while self.written() < enough:
             if time.monotonic() >= deadline:
                 raise TimeoutError(
-                    f"No card sent anything across the link in {timeout} s. "
-                    "Is vLLM running, and answering a request?"
+                    f"The cards did not send {writes} more writes across the "
+                    f"link in {timeout} s. Is vLLM running, and answering a "
+                    "request?"
                 )
             time.sleep(0.001)
 
