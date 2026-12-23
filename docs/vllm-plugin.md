@@ -310,7 +310,7 @@ How to read it: time runs down the page, and the open arrowheads into the operat
 
 ## No KV cache
 
-🎓 A **KV cache** keeps the keys and values of the tokens seen so far, so that each new token is one position's work; vLLM's is in pages (blocks), which its scheduler hands out. Here each step works out the whole context afresh, as [PyTorch on the cards](torch-backend.md#fixed-shapes-weights-on-the-card) does: the least that gives vLLM's tokens honestly. vLLM's runner allows it because the worker is ours: vLLM's scheduler still counts a cache's blocks (the worker tells it of 64 MiB), and the worker reads none. A cache on the card needs state that outlives a run, and attention that reads it.
+🎓 A **KV cache** keeps the keys and values of the tokens seen so far, so that each new token is one position's work; vLLM's is in pages (blocks), which its scheduler hands out. Here each step works out the whole context afresh, as [PyTorch on the cards](torch-backend.md#fixed-shapes-weights-on-the-card) does: the least that gives vLLM's tokens honestly. vLLM's runner allows it because the worker is ours: vLLM's scheduler still counts a cache's blocks (the worker tells it of 64 MiB), and the worker reads none. The cards can keep one now, in a tensor of a program that outlives a run ([PyTorch on the cards](torch-backend.md#a-key-value-cache)); 🚧 the plugin does not use it yet ([what it needs](roadmap.md#a-more-realistic-ai-system-phase-12)).
 
 ## What it found
 
