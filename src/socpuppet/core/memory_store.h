@@ -19,14 +19,15 @@ class MemoryStore {
 
   bool Read(std::size_t offset, std::span<std::uint8_t> out) const {
     if (!Fits(offset, out.size())) return false;
-    std::ranges::copy(std::span{bytes_}.subspan(offset, out.size()),
-                      out.begin());
+    // 💡 From pointer to pointer, which the library turns into one
+    // memmove: through a span's iterators GCC 13 copies a byte at a time.
+    std::copy_n(bytes_.data() + offset, out.size(), out.data());
     return true;
   }
 
   bool Write(std::size_t offset, std::span<const std::uint8_t> in) {
     if (!Fits(offset, in.size())) return false;
-    std::ranges::copy(in, std::span{bytes_}.subspan(offset).begin());
+    std::copy_n(in.data(), in.size(), bytes_.data() + offset);
     return true;
   }
 
