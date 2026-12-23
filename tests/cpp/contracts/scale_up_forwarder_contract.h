@@ -59,6 +59,9 @@
 //       adds whatever it is made of that the built-in components have not
 //   static void Join(socpuppet::Platform&, const End& one, const End& other)
 //       joins the two ends' forwarders, both ways
+//   static bool Quiet()
+//       whether nothing of the rig's own holds a message on its way: a run
+//       goes on, after its scripts are done, until that is so
 
 namespace scale_up_forwarding {
 
@@ -323,7 +326,8 @@ class ScaleUpForwarderContract : public ::testing::Test {
     Rig::Join(*platform_, {.card = "c", .port = kCsPortToA},
               {.card = "a", .port = kAsPortToC});
     platform_->Elaborate();
-    socpuppet::RunFree(*platform_, bridges, [&] { return still_running == 0; });
+    socpuppet::RunFree(*platform_, bridges,
+                       [&] { return still_running == 0 && Rig::Quiet(); });
   }
 
   // From a script: resets the card named `card`, as its host's RESET does,

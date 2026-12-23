@@ -31,6 +31,8 @@ std::string SocketTo(const End& end) {
 // Each forwarder wired straight to its neighbour's: one kernel.
 struct DirectRig {
   static void Register(socpuppet::Registry&, socpuppet::ProcessBridges&) {}
+  // Nothing of its own holds a message on its way.
+  static bool Quiet() { return true; }
 
   static void Join(socpuppet::Platform& platform, const End& one,
                    const End& other) {
@@ -41,6 +43,9 @@ struct DirectRig {
 
 INSTANTIATE_TYPED_TEST_SUITE_P(Direct, ScaleUpForwarderContract,
                                ::testing::Types<DirectRig>);
+
+// How many messages are on the slow wires of this process's one kernel.
+int on_the_slow_wires = 0;
 
 // A wire that takes its time: what goes in comes out a while later.
 class SlowWire : public sc_core::sc_module {
@@ -54,9 +59,11 @@ class SlowWire : public sc_core::sc_module {
 
  private:
   void Carry(tlm::tlm_generic_payload& transaction, sc_core::sc_time& delay) {
+    ++on_the_slow_wires;
     wait(3 * kAMoment);
     initiator->b_transport(transaction, delay);
     wait(3 * kAMoment);
+    --on_the_slow_wires;
   }
 };
 
@@ -81,6 +88,13 @@ struct SlowRig {
     Lay(platform, one, other);
     Lay(platform, other, one);
   }
+
+  // ⚠️ A forwarder's own process is still waiting in a wire for the answer
+  // to what it sent a while after the scripts are done: the last link's
+  // training, or word of a link taken down. SystemC never unwinds a
+  // process's stack, so a run that ended there would leave the transaction
+  // on it never destroyed, which the sanitizers' tests report as a leak.
+  static bool Quiet() { return on_the_slow_wires == 0; }
 
  private:
   static void Lay(socpuppet::Platform& platform, const End& from,
@@ -110,6 +124,8 @@ struct BridgedRig {
       AddEnd(registry, bridges, "bridge_" + link + "_other", std::move(other));
     }
   }
+  // Nothing of its own holds a message on its way.
+  static bool Quiet() { return true; }
 
   static void Join(socpuppet::Platform& platform, const End& one,
                    const End& other) {
