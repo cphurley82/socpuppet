@@ -277,6 +277,103 @@ class TestSelect:
         assert result is None
 
 
+class TestScatter:
+    def test_puts_a_row_where_the_index_says_and_leaves_the_others(self):
+        result = tensor_operations.scatter(
+            [floats(1, 2, 3, 4, 5, 6), floats(8, 9), indices(1)], (3, 2, 0, 0)
+        )
+
+        assert as_floats(result) == [1, 2, 8, 9, 5, 6]
+
+    def test_puts_each_of_several_rows_at_its_own_index(self):
+        result = tensor_operations.scatter(
+            [floats(1, 2, 3, 4, 5, 6), floats(8, 9, 10, 11), indices(2, 0)],
+            (3, 2, 0, 0),
+        )
+
+        assert as_floats(result) == [10, 11, 3, 4, 8, 9]
+
+    def test_at_an_index_that_is_none_of_its_rows_fails(self):
+        result = tensor_operations.scatter(
+            [floats(1, 2, 3, 4, 5, 6), floats(8, 9), indices(3)], (3, 2, 0, 0)
+        )
+
+        assert result is None
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.scatter(
+            [floats(1, 2, 3, 4, 5, 6), floats(8, 9, 10), indices(1)],
+            (3, 2, 0, 0),
+        )
+
+        assert result is None
+
+
+class TestCachedAttention:
+    """A cache with room for three positions: a row for each, its keys and
+    then its values. One head of two numbers, unless a test says."""
+
+    def test_at_the_first_position_takes_that_positions_values(self):
+        cache = floats(1, 0, 10, 20, 7, 7, 7, 7, 7, 7, 7, 7)
+
+        result = tensor_operations.cached_attention(
+            [floats(1, 1), cache, indices(0)], (3, 1, 2, 0)
+        )
+
+        assert as_floats(result) == [10, 20]
+
+    def test_mixes_the_values_up_to_its_position_as_attention_does(self):
+        # Two heads of two numbers.
+        rng = np.random.default_rng(1975)
+        queries, keys, values = (
+            rng.standard_normal((3, 4), dtype=np.float32) for _ in range(3)
+        )
+        whole = tensor_operations.attention(
+            [queries.tobytes(), keys.tobytes(), values.tobytes()], (3, 2, 2, 0)
+        )
+
+        result = tensor_operations.cached_attention(
+            [
+                queries[1].tobytes(),
+                np.hstack([keys, values]).tobytes(),
+                indices(1),
+            ],
+            (3, 2, 2, 0),
+        )
+
+        # 💡 Not to the last bit: one multiplies a matrix by a row, and the
+        # other by a matrix.
+        assert as_floats(result) == pytest.approx(
+            np.asarray(whole)[1].tolist(), rel=1e-5, abs=1e-5
+        )
+
+    def test_takes_nothing_from_the_rows_after_its_position(self):
+        # What a row after the position holds is whatever was there
+        # before: here, not even numbers.
+        nan = float("nan")
+        cache = floats(1, 0, 10, 20, 1, 0, 30, 40, nan, nan, nan, nan)
+
+        result = tensor_operations.cached_attention(
+            [floats(1, 1), cache, indices(1)], (3, 1, 2, 0)
+        )
+
+        assert as_floats(result) == [20, 30]
+
+    def test_at_a_position_the_cache_has_no_row_for_fails(self):
+        result = tensor_operations.cached_attention(
+            [floats(1, 1), floats(*[0] * 12), indices(3)], (3, 1, 2, 0)
+        )
+
+        assert result is None
+
+    def test_of_shapes_its_operands_are_not_fails(self):
+        result = tensor_operations.cached_attention(
+            [floats(1, 1), floats(*[0] * 8), indices(0)], (3, 1, 2, 0)
+        )
+
+        assert result is None
+
+
 def two_by_three():
     """The 2 by 3 matrix [[1, 2, 3], [4, 5, 6]], as the card keeps it."""
     return floats(1, 2, 3, 4, 5, 6)

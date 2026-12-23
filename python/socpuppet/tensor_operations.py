@@ -138,6 +138,24 @@ INTEGER_BELOW = 7
 #: rows of the tokens that are not its own.
 SELECT = 17
 
+#: `SCATTER`: a rows by columns matrix with the rows of the second operand
+#: put in place of its own at the indices of the third, 32-bit integers,
+#: one for each row put, from parameters (rows, columns): what `GATHER`
+#: takes out, put in. 🎓 How a card keeps a position's keys and values in
+#: its key-value cache: a row of them at the position's index.
+SCATTER = 18
+
+#: `CACHED_ATTENTION`: one position's causal attention, from a key-value
+#: cache, from parameters (positions, heads, head size). The operands are
+#: the position's queries, a row of heads times head size; the cache, a
+#: row for each of `positions`, its keys and then its values; and the
+#: position, a 32-bit integer. Each head takes a mix of the values of the
+#: rows up to the position's own, as `ATTENTION` does for that position,
+#: and nothing of the rows after it. 🎓 How a language model works a token
+#: out from the new token alone: the keys and values of the tokens before
+#: it were worked out when they were new, and kept.
+CACHED_ATTENTION = 19
+
 #: What `RMS_NORM` adds to the mean square before it takes its root, so
 #: that a row of zeros is not divided by zero.
 RMS_NORM_EPSILON = 1e-5
@@ -540,6 +558,74 @@ def select(
     ).astype(_FLOAT)
 
 
+def scatter(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `SCATTER`: the matrix, with rows put at the indices.
+
+    None, which fails the step, for operands that are not the shapes the
+    parameters say, or an index that is not one of the matrix's rows.
+    """
+    np = _numpy()
+    rows, columns = parameters[:2]
+    if (
+        len(operands) != 3
+        or len(operands[0]) != rows * columns * _FLOAT_BYTES
+        or len(operands[2]) % _INDEX_BYTES
+    ):
+        return None
+    at = np.frombuffer(operands[2], dtype=_INDEX)
+    if len(operands[1]) != at.size * columns * _FLOAT_BYTES:
+        return None
+    if np.any((at < 0) | (at >= rows)):
+        return None
+    matrix = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
+    put = matrix.copy()
+    put[at] = np.frombuffer(operands[1], dtype=_FLOAT).reshape(-1, columns)
+    return put  # type: ignore[no-any-return]
+
+
+def cached_attention(
+    operands: Sequence[bytes], parameters: tuple[int, ...]
+) -> Buffer | None:
+    """The standard `CACHED_ATTENTION`: one position's, a head at a time.
+
+    Each head's scores are its query times the keys of the cache's rows up
+    to the position's, over the square root of the head's size, made
+    weights that add up to one (a softmax), which mix those rows' values.
+    None, which fails the step, for operands that are not the shapes the
+    parameters say, or a position the cache has no row for.
+
+    💡 The rows after the position are not read, so whatever they hold, of
+    an earlier request or of none, is no part of the answer.
+    """
+    np = _numpy()
+    positions, heads, size = parameters[:3]
+    width = heads * size
+    if [len(operand) for operand in operands] != [
+        width * _FLOAT_BYTES,
+        positions * 2 * width * _FLOAT_BYTES,
+        _INDEX_BYTES,
+    ]:
+        return None
+    (position,) = np.frombuffer(operands[2], dtype=_INDEX)
+    if not 0 <= position < positions:
+        return None
+    queries = np.frombuffer(operands[0], dtype=_FLOAT)
+    cache = np.frombuffer(operands[1], dtype=_FLOAT).reshape(
+        positions, 2 * width
+    )[: position + 1]
+    keys, values = cache[:, :width], cache[:, width:]
+    mixed = np.empty(width, dtype=np.float32)
+    for head in range(heads):
+        part = slice(head * size, (head + 1) * size)
+        scores = keys[:, part] @ queries[part] / np.float32(np.sqrt(size))
+        weights = np.exp(scores - scores.max())
+        weights /= weights.sum()
+        mixed[part] = weights @ values[:, part]
+    return mixed  # type: ignore[no-any-return]
+
+
 #: 🧵 The standard operations, by number, for `sp.TensorEngine`.
 OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
     {
@@ -560,6 +646,8 @@ OPERATIONS: MappingProxyType[int, TensorOperation] = MappingProxyType(
         CONCATENATE: concatenate,
         INTEGER: integer,
         SELECT: select,
+        SCATTER: scatter,
+        CACHED_ATTENTION: cached_attention,
     }
 )
 
