@@ -145,14 +145,26 @@ class TestWhenTheProcessIsToldToResetACard:
             assert goes_stale_within(PATIENCE, blade, card=1, handle=reset)
             assert not goes_stale_within(0, blade, card=0, handle=kept)
 
-    def test_a_line_it_does_not_know_ends_nothing(self):
+    def test_after_a_line_it_does_not_know_it_still_does_what_the_next_says(
+        self,
+    ):
+        # 💡 `tell` returns before the line is heard, so that the process is
+        # still there says little: the next line's reset says it heard both.
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_in_a_process(directory, cards=1) as served,
+            serve_in_a_process(directory, cards=1, scale_up=True) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
         ):
-            served.tell("reset the parrot")
+            loaded = blade.host.carry_out(
+                blade.cards[0].load(a_program().image())
+            )
 
-            assert identity_at(served.sockets[0])[1] == DEVICE_ID
+            served.tell("reset the parrot")
+            served.tell("reset 0")
+
+            assert goes_stale_within(PATIENCE, blade, card=0, handle=loaded)
 
 
 class TestWhenTheProcessIsToldToStop:
