@@ -1926,6 +1926,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: portability.
 - **When it lands**: the check goes back on in `.clang-tidy`.
 
+### A guest's register accesses are answered one at a time
+
+- **Where**: QEMU's `vfio-user-pci` device, the client of the cards a guest is given ([models/vfio-user-host.md](models/vfio-user-host.md)): this machine's own QEMU (QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)), not libqemu's. ⚠️ Seen from outside, by counting messages: QEMU's source has not been read for it, so the cause is not known to be QEMU's.
+- **What is wrong**: sixteen programs in a guest with sixteen CPUs, each reading registers of a `vfio-user-pci` device of its own, were answered about a hundred times a second between them, while each device's server looked at its socket every 10 ms: one access in flight at a time across all sixteen devices, where sixteen clients of this machine's each have their own in flight. So a slow server of one device holds up every device's accesses.
+- **How to see it**: `tests/python/test_vllm_in_the_guest.py -k "Grid and stand"` with `LOOK_EVERY_WHILE_TALKING` in `python/socpuppet/pump.py` set to `LOOK_EVERY`: vLLM answers in about 94 s where it takes 4, and `strace -c` of the simulation's process counts about a hundred messages a second for the sixteen sockets.
+- **What we do**: answer sooner. A run looks at its far ends every 0.1 ms for the 10 ms after one had something (`LOOK_EVERY_WHILE_TALKING`, and the same in `models/run_free.h`), so an access waits a tenth of a millisecond for its look and not ten ([vllm-in-the-guest.md](vllm-in-the-guest.md#a-register-at-a-time)).
+- **Upstream fix**: none to propose until QEMU's source says why: if a region access waits for its reply with QEMU's big lock held, the fix is to let it go while it waits.
+- **Kind**: a surprise, perhaps a missing feature.
+- **When it lands**: nothing to delete: looking sooner at a far end that talks is right whoever the client is.
+
 ## pciem
 
 [cakehonolulu/pciem](https://github.com/cakehonolulu/pciem), pinned at `f80bbb71` ("Merge pull request #50 from 00xc/kernel/dma/cleanup", 2026-09-30) in `tools/build_pciem.py`. A Linux kernel module that lets a program be a PCIe device on the machine's own bus; `sp.PciemHost` puts the puppet's SSD there ([models/pciem-host.md](models/pciem-host.md)), as the real-host spike found it could ([history/real-host-spike.md](history/real-host-spike.md)). Not part of the wheel: the module is GPLv2 and is built from source, as QBox is. Its README says the kernel components are GPLv2 and the examples dual MIT/GPLv2.

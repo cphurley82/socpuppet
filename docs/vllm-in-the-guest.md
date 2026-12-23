@@ -1,6 +1,6 @@
 # 🐧 vLLM on Linux, driving the blade
 
-This page is about the whole of the blade's software at work at once: vLLM, as it is, on Linux in a QEMU guest, serving a prompt from a model split across the four simulated [accelerator cards](models/accelerator-card.md), through socpuppet's [platform plugin](vllm-plugin.md), the card's [Linux driver](models/card-linux-driver.md) and the runtime, with the fabric brought up first by the fabric manager through the [scale-up switch](models/scale-up-switch.md). It says what runs where, follows one request from vLLM down to a register write and across the scale-up link, and says how the guest is made.
+This page is about the whole of the blade's software at work at once: vLLM, as it is, on Linux in a QEMU guest, serving a prompt from a model split across the four simulated [accelerator cards](models/accelerator-card.md), through socpuppet's [platform plugin](vllm-plugin.md), the card's [Linux driver](models/card-linux-driver.md) and the runtime, with the fabric brought up first by the fabric manager through the [scale-up switch](models/scale-up-switch.md). It says what runs where, follows one request from vLLM down to a register write and across the scale-up link, and says how the guest is made. The same guest, with more memory, serves from the sixteen chips of [a 4 by 4 grid](#on-a-grid-of-sixteen) too, which have no switch.
 
 🎓 On a real AI server, this is the stack a request goes through: a serving program (vLLM here), a framework (PyTorch), a vendor's plugin and compiler, a runtime library, a kernel driver, the card's firmware, and the fabric between the cards. The [M49 spike](history/blade-software-spike.md) chose each layer; this page is where they meet.
 
@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest fourteen times. Two of them serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([ten more](#when-a-card-or-a-link-fails) have something go wrong, and two of those and the last two have [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)):
+The test boots the guest fourteen times with the blade's four cards, and then with [a grid's sixteen](#on-a-grid-of-sixteen). Two of the fourteen serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([ten more](#when-a-card-or-a-link-fails) have something go wrong, and two of those and the last two have [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)):
 
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
@@ -35,7 +35,7 @@ Two programs run on this machine side by side: the simulation, which is the card
 | This machine | QEMU, its `vfio-user-pci` devices the client of each | QEMU's |
 | The guest's kernel | Linux 6.18, its PCI core, DRM's compute accelerator subsystem, and `socpuppet_accel`, the card's driver | Linux's, and socpuppet's driver |
 | The guest's user space | the init, a short Python program | socpuppet's |
-| | the operator: the fabric manager, the cards through their driver and the switch through sysfs (`socpuppet_vllm.accel.the_fabric_up`) | socpuppet's |
+| | the operator: the fabric manager, the cards through their driver and the switch through sysfs (`socpuppet_vllm.accel.the_fabric_up`), or on a grid each card's forwarder (`the_grid_up`) | socpuppet's |
 | | vLLM 0.35's engine, and a worker process for each of the four ranks | vLLM's |
 | | in each worker: vLLM's Llama, its weights sharded by vLLM's loader, compiled by PyTorch's `torch.compile` through socpuppet's backend, run by the runtime (`sp.Card`) through the driver | vLLM's and PyTorch's, then socpuppet's |
 
@@ -115,6 +115,120 @@ vLLM is never told, and one program at a time has a card, so the work is shared:
 
 Two of the ten reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
 
+## On a grid of sixteen
+
+🧦 The same guest serves from [the grid](grid.md): sixteen chips, 4 by 4, each joined to the three others of its row and the three of its column, with no switch. vLLM is asked for `tensor_parallel_size=16`, and each of its sixteen workers drives the chip of its rank through the card's driver. The model is [smol_llama-220M-GQA](vllm-plugin.md#the-model), whose 32 heads split sixteen ways, and the answer must be plain vLLM's for it on this machine's CPU. It is [vLLM on a grid](vllm-plugin.md#on-a-grid-of-sixteen) with Linux between vLLM and the chips.
+
+```sh
+uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA
+```
+
+```text
+🐧 vLLM in the guest on a grid, Zephyr: 'The puppet show begins' → [411, 263, 11473, 18707, 304, 278, 2653, 7988]
+' with a brief introduction to the puppet', the engine started in 47.7 s and answered in 6.7 s; the guest took 66 s on the wall;
+guest: across the grid's links, 96 ways, 96 of them written to: 33792 accesses of 2212694016 bytes, of which passed on 0
+```
+
+A way is a link in one of its directions, a chip to a neighbour: sixteen chips with six neighbours each make 96. Every one was written to, and nothing was passed on by a chip between, since the chips add up [along each row and then down each column](grid.md#how-the-chips-add-up).
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+flowchart TB
+    subgraph guest["🐧 the QEMU guest: Linux, 16 GiB, 16 CPUs"]
+        direction TB
+        op["the operator, before vLLM starts: the_grid_up<br/>🧵 sp.GridFabricManager gives each card its ID and its table<br/>and marks it READY; then it lets the cards go, and keeps the forwarders"]
+        rec[/"/run/socpuppet/fabric.json, the operator's record<br/>the 16 IDs · 4 cards to a row · ready"/]
+        workers["vLLM's 16 worker processes, a rank each<br/>CardWorker, around vLLM's Llama: a sixteenth of every layer"]
+        drv["socpuppet_accel, the card's driver<br/>/dev/accel/accel0 to accel15: the rings, the buffers, the interrupt"]
+        sysfs["sysfs: each card's BAR0, mapped beside the driver<br/>the forwarder's registers: tables, READY, counters"]
+        op -- "writes" --> rec
+        rec -. "each worker reads it" .-> workers
+        workers -- "rank n opens card n alone" --> drv
+        op -- "every card, then lets go" --> drv
+        op -- "every forwarder, and keeps them" --> sysfs
+        workers -. "rank n reads its own card's READY" .-> sysfs
+    end
+    subgraph grid["the simulation: a 4 by 4 grid, no switch"]
+        direction TB
+        r0["row 0 · card, card1, card2, card3<br/>each joined to the other three of its row"]
+        r1["row 1 · card4 to card7"]
+        r2["row 2 · card8 to card11"]
+        r3["row 3 · card12 to card15"]
+        r0 <== "column links" ==> r1 <== "column links" ==> r2 <== "column links" ==> r3
+    end
+    drv -- "vfio-user: a socket a card" --> grid
+    sysfs -- "the same sockets" --> grid
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
+    classDef file fill:#fed7aa,stroke:#c2410c,color:#000
+    class r0,r1,r2,r3 link
+    class workers,op,drv ours
+    class rec file
+```
+
+How to read it: the green boxes are socpuppet's software in the guest, the orange one is a file, and each purple box is a row of four chips. There are two roads from the guest to a chip, and both end at the chip's one socket. The driver has the chip's rings, its buffers and its interrupt, and one program at a time has a chip open. A chip's forwarder, the small switch inside it, is in the chip's own BAR0, which the driver maps and has no use for, so a program reaches it through sysfs, beside the driver and whoever has the chip open.
+
+What differs from the blade's four cards:
+
+- **The operator keeps the forwarders.** `socpuppet_vllm.accel.the_grid_up` opens every chip through the driver and every forwarder through sysfs, has `sp.GridFabricManager` give each chip its ID and its table and mark it `READY`, writes the record (the IDs, and four chips to a row), and lets the chips go. The forwarders it keeps: their counters are what the last line above reports. 💡 Over vfio-user from this machine's Python the operator [keeps nothing](vllm-plugin.md#on-a-grid-of-sixteen), since one client at a time has a chip's socket; Linux has the second road.
+- **A worker asks its own chip.** `accel.open_card` reads the record, and takes the fabric as ready when the record says so and its own chip's forwarder is marked, which it reads through sysfs. `tools/vllm_guest/bring_up_a_grid_by_the_plugin.py` plays the two parts without vLLM, and a record written about a fabric nobody made leaves all sixteen chips not ready.
+- **The guest is bigger.** 16 GiB and 16 CPUs, where the blade's has 8 GiB and 8: vLLM's engine and sixteen workers hold about 12 GB between them. Each worker's program is 56 MB, loaded from a buffer the driver takes in one piece, so the kernel is booted with `cma=1536M`, room for the sixteen at once, 896 MB, with some to spare. Sixteen chips are [all a guest has room for](grid.md#-with-linux-as-the-head-node).
+- **numpy's threads are left as they come in the guest.** Telling the guest's processes to keep numpy and OpenMP to one thread each changed neither time (17 s to start and 4 s to answer, either way): the workers' arithmetic is the chips'. ⚠️ On this machine's side it matters a great deal, and the simulation's processes [keep numpy to one](placement.md#does-it-pay).
+
+### What it found on the grid
+
+On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show begins" and eight tokens, with 5 to 30 other programs wanting its cores (the load average) and numpy kept to one thread in the simulation (`OPENBLAS_NUM_THREADS=1`):
+
+| The chips' firmware | The chips | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
+|---|---|---|---|---|
+| 🎭 the stand-in | in the test's process | 16.8 to 17.4 | 4.0 to 4.1 | 31 to 32 |
+| Zephyr | in the test's process | 46.5 to 47.7 | 6.4 to 6.7 | 64 to 66 |
+| 🎭 the stand-in | in a process of their own, on one core | 19.0 | 4.1 | 35 |
+| 🎭 the stand-in | on two cores | 18.8 | 4.3 | 33 |
+| 🎭 the stand-in | on four, a row each | 16.0 | 3.1 | 29 |
+| 🎭 the stand-in | on eight | 16.2 | 15.7 | 42 |
+| 🎭 the stand-in | on sixteen, a chip each | 16.2 | 28.5 | 54 |
+| Zephyr | on one core | 45.8 | 6.9 | 63 |
+| Zephyr | on two | 31.2 | 5.6 | 47 |
+| Zephyr | on four, a row each | 23.9 | 5.9 | 40 |
+| Zephyr | on eight | 20.3 | 22.8 | 53 |
+| Zephyr | on sixteen, a chip each | 19.0 | 27.2 | 56 |
+
+⚠️ The first two rows are the range of two to four runs, and each of the others is one run, so read them for which is larger. What they say:
+
+- **It answers as fast as with the workers in this machine's Python**, 4 s for the stand-in, where [vLLM on a grid](vllm-plugin.md#what-it-found-on-the-grid) took 4 to 8 s: Linux, the driver and QEMU cost nothing that shows.
+- **Cores more than halve Zephyr's start**, where sixteen firmwares each take in a 56 MB program: in one process they take turns on a core, and on several they work side by side.
+- **Four cores answer quickest, and eight and sixteen are several times slower** than one. 🚧 Why is not measured. With a row a process the row's links stay inside a process and only the column links cross; past that every chip's process, the guest's sixteen CPUs and vLLM's workers want more than the machine's 24 threads between them. The test places the chips on four.
+- **Memory**: the guest touched 12.0 GB of its 16 GiB with the stand-in and 13.3 GB with Zephyr, as QEMU's resident size says, and with the simulation beside it the machine's free memory fell by 17 GB at the most.
+
+### A register at a time
+
+🎓 The first run answered in 94 s, not 4. A simulation that is working, its chips busy, looked at its sockets every 10 ms ([the pump](pcie.md#how-pciem-lands-on-systemc), `LOOK_EVERY`). A guest's register read waits for its answer, and all sixteen sockets together were answered about a hundred times a second while the chips worked, as a count of the simulation's messages showed: one read at a time, each waiting for the next look. Sixteen workers looking at their chips fill that by themselves, and each token's work waited behind them. With the workers in this machine's Python each has a socket of its own and nobody waits for anybody.
+
+So a run now looks at its far ends every 0.1 ms for the 10 ms after one had something (`LOOK_EVERY_WHILE_TALKING`), and as before otherwise. The blade's four cards gained too: its stand-in answers in 1.5 s where the table below has 7.3. ⚠️ That table is from before the change. [upstream.md](upstream.md#a-guests-register-accesses-are-answered-one-at-a-time) has what was seen of QEMU.
+
+### When a link of the grid goes down
+
+Two of the boots ask twice, `serve_a_prompt.py --columns 4 --link-down 2`, and between the two requests chip 2's forwarder holds its link to chip 3 down, by a write to its register through sysfs that the operator did not ask for. The operator looks (`TheGridUp.go_round_what_went_down`), sees it, keeps the link down as one to be looked at, and has everything go round it:
+
+```text
+fault: card 2's forwarder holds its link to card 3 down, between two requests
+saw card 2's link to card 3 go down, on port 3
+did mark the fabric not ready
+did write card 2's table: to card 3 through card 0, to card 7 through card 6, to card 11 through card 10, to card 15 through card 14
+did write card 3's table: to card 2 through card 0, to card 6 through card 7, to card 10 through card 11, to card 14 through card 15
+did reset the link between cards 2 and 3, and it trained again
+…
+did keep the link between cards 2 and 3 down, as the fabric manager holds it
+did write card 2's table: to card 3 through card 0, …
+did mark the fabric ready
+across the grid's links, 96 ways, 96 of them written to: 68288 accesses of 4471485824 bytes, of which passed on 704
+```
+
+The second answer has the same tokens, on both firmwares, and 704 of its accesses were passed on by a chip between: what chips 2 and 3 send each other, 2 accesses for each of a token's 22 collectives, each way, for 8 tokens, by way of chip 0. 💡 A mend alone resets a link it finds down, and the link trains again, which is the first half of the lines above; so that the detour stays for the request, the operator then holds the link down itself, as [the grid's own scenarios](grid.md#when-things-go-wrong) do. The workers are told nothing and need nothing: no chip lost its ID or its program.
+
+⚠️ This is much less than [the blade has](#when-a-card-or-a-link-fails). Nothing watches a grid's fabric while vLLM serves: the program's operator looks once, straight after the fault, between two requests. A link that goes down in the middle of a request, and a chip that is reset, are not mended: [what the grid leaves out](vllm-plugin.md#what-the-grid-leaves-out) says what that takes.
+
 ## The vLLM guest
 
 The vLLM guest is the QEMU guest of [the guest's page](models/vfio-user-host.md), its kernel and the card's driver as `tools/build_guest.py` builds them, booted with a root disk of its own in place of the initramfs. The small guest's Python is Alpine's, built on musl, and PyTorch has no wheels for musl, so vLLM needs a root built on glibc. `tools/build_vllm_guest.py` makes it, with no root and no container, in about 15 s once its downloads are kept and uv's cache holds the group's packages:
@@ -132,7 +246,7 @@ The vLLM guest is the QEMU guest of [the guest's page](models/vfio-user-host.md)
 What is not on it comes from the checkout at boot, on two 9p shares, so it is never a stale copy:
 
 - `program`: the program to run (`tools/vllm_guest/serve_a_prompt.py`), socpuppet's Python package and its vLLM plugin with the entry point vLLM finds it by, and the card's driver built for the kernel;
-- `model`: stories42M, as [vLLM on the cards](vllm-plugin.md#the-model) fetches it.
+- `model`: stories42M, as [vLLM on the cards](vllm-plugin.md#the-model) fetches it, or for a grid smol_llama-220M-GQA, 436 MB.
 
 🎓 **The init is Python.** Ubuntu's base has no shell tools for loading a module or powering a machine off, and a busybox would be a second userland in the root, so the guest's first program is a page of Python: it mounts `/proc`, `/sys` and the memory filesystems, brings the loopback network up (vLLM's processes talk to each other over it, by gloo), mounts the shares, loads the driver with `finit_module`, runs the program with the arguments the kernel's command line gives after `--`, and powers the guest off with `reboot`.
 

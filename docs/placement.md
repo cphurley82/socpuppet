@@ -144,7 +144,7 @@ run = sp.run_on_cores(the_host_and_its_ssds, cores=2, until=a_verdict,
 
 ## A QEMU guest's cards on cores
 
-🐧 A board's host may be outside the simulation: Linux in a [QEMU guest](models/vfio-user-host.md), whose four accelerator cards are the board. Those cards can be placed too, and nothing in the guest knows: its driver, its fabric manager, its programs and vLLM are what they are with the cards in one process, and say the same tokens.
+🐧 A board's host may be outside the simulation: Linux in a [QEMU guest](models/vfio-user-host.md), whose four accelerator cards are the board. Those cards can be placed too, and nothing in the guest knows: its driver, its fabric manager, its programs and vLLM are what they are with the cards in one process, and say the same tokens. So can [a grid's](grid.md) sixteen: `serve_in_a_process(directory, rows=4, columns=4, cores=4)` puts a row on each core, and [vLLM on a grid in the guest](vllm-in-the-guest.md#what-it-found-on-the-grid) has what that gained.
 
 ```python
 from socpuppet.boards.guest_accelerator import serve_in_a_process
@@ -223,7 +223,7 @@ And the small guest's first answer, M45's prompt split layer by layer, from the 
 - **The slowest runs are on several cores.** Each process needs a core at the same moment, and on a busy machine one that does not get it holds up the others.
 - **Pipeline-parallel gains nothing**: 0.02 s on the stand-in and 0.13 to 0.23 s on Zephyr, whatever the cores. One card works at a time there, so there is nothing to do side by side.
 - **The guest's own start is most of a run**: vLLM's engine takes 15 to 20 s to start wherever the cards are, so the whole guest gained nothing that shows.
-- 💡 **The layout that was not chosen was no slower**, and on the stand-in it was faster: one process that serves every socket, with every register access and DMA across a bridge. Why has not been looked into. The board keeps each server beside its card for its shape and not its speed ([decisions](history/decisions.md)).
+- 💡 **The layout that was not chosen was no slower**, and on the stand-in it was faster: one process that serves every socket, with every register access and DMA across a bridge. Why has not been looked into. ⚠️ These figures are from before a run looked sooner at a far end that talks ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), which made the guest's answers several times quicker, and which may be some of the why: nobody has measured the layouts again. The board keeps each server beside its card for its shape and not its speed ([decisions](history/decisions.md)).
 
 **What would make it pay more** is more arithmetic between two crossings. For eight tokens each card makes 432 writes across the link, of 69 KB on average, and each stops two processes at least. Fewer and bigger writes, several requests in a batch, or a bigger model would each put more work between them.
 
