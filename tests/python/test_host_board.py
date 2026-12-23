@@ -1407,6 +1407,7 @@ class TestTheHostsVirtioSlots:
             in board.platform.interrupt_map()
         )
 
+    @pytest.mark.platform
     def test_the_disk_has_as_many_blocks_as_the_host_was_told(self):
         board = host(virtio=Virtio(blocks=64))
         board.platform.build()
