@@ -62,6 +62,12 @@ BOOTARGS = f"{_CONSOLE} root=/dev/vda rw"
 #: The same with the root on the drive: the first partition of the first
 #: NVMe drive's first namespace, which the initramfs mounts.
 BOOTARGS_ON_THE_DRIVE = f"{_CONSOLE} root=/dev/nvme0n1p1 rw"
+#: The host's RAM with the root on the drive. ⚠️ Of the board's usual
+#: 64 MiB the kernel has 14 to give out, and here the initramfs is unpacked
+#: in them and the NVMe driver loaded from it: one build of the kernel
+#: prompts with 2 MiB to spare, and the next, the same but for its date,
+#: runs out of memory before it has mounted the root.
+RAM_ON_THE_DRIVE = 128 * 1024 * 1024
 #: How a busybox shell that is logged in as root prompts on the host, by
 #: Alpine's /etc/profile: the host's name, the directory, and a hash.
 PROMPT = re.compile(r"socpuppet:\S+# ")
@@ -129,7 +135,9 @@ def host_with_linux(
     crosses the link between the dies is recorded in `platform.trace`, as
     `host(trace=True)` records it.
 
-    With the root on the drive, `drive` and `manager` are the functions
+    With the root on the drive, the host has 128 MiB of RAM, where it has
+    64 with the root on 🎭 the virtio disk: the kernel keeps the initramfs
+    and the NVMe driver in it. `drive` and `manager` are the functions
     `host()` describes the SSD and the IO manager with: `add_ssd` and
     `add_manager`, each a CPU running its own firmware, unless told
     otherwise. 🎭 With a script in a CPU's place
@@ -256,6 +264,7 @@ def _with_the_root_on_the_drive(
         cpu=cpu,
         boot=from_rom,
         sbi=True,
+        ram=RAM_ON_THE_DRIVE,
         drive_blocks=blocks,
         drive=drive,
         manager=manager,

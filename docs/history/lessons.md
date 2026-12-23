@@ -168,6 +168,7 @@ What the real-host spike (M30) taught, putting the puppet's drive on this machin
 - **A shutdown nobody acknowledges costs five seconds**, the time Linux waits for `CSTS.SHST` from a drive that does not say, and then "Device not ready; aborting shutdown". The frontend's shutdown is the reset's handshake again: an event for the firmware, a promise in the acknowledgement, and a reset that ends both.
 - **The three-firmware board boots Linux in the time the host alone does**, 77 to 82 s on the wall on the interpreter: the IO manager and the SSD sleep while they wait, and the root on the drive reads a few megabytes through the SSD's firmware.
 - **The kernel mounts devtmpfs on `/dev` only when it mounts the root itself.** An initramfs's `/init` mounts it, and moves it into the new root before `switch_root`; and a module built by name needs the Image's `vmlinux.symvers`, so it is built after the Image and by a make of its own.
+- ⚠️ **A boot with two megabytes to spare depends on the day the kernel was built.** In the host's 64 MiB the kernel has 14 to give out, and with the initramfs unpacked in them the images of one build reached the prompt with 2 MiB available, while a kernel built two months later from the same sources, the same but for its dates, ran out of memory before `mount`. Nothing in the repository had changed, so no test said so until the kernel was built again. `host_with_linux(root="drive")` has 128 MiB now. When a boot fits, ask by how much (`/proc/meminfo` at the prompt), and give it room.
 
 ## Testing method
 

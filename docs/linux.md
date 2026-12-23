@@ -157,7 +157,7 @@ The real drive can take 🎭 the virtio disk's place: the SSD with its own Zephy
 PYTHONPATH=python uv run python -m socpuppet linux --root drive
 ```
 
-From Python it is `linux.host_with_linux(root="drive")`, and `tests/python/test_linux_root_on_the_drive.py` is its test. It needs the IO manager's and the SSD's firmware too, which are fetched as the rest are, or built by `uv run firmware/build.py zephyr`.
+From Python it is `linux.host_with_linux(root="drive")`, and `tests/python/test_linux_root_on_the_drive.py` is its test. ⚠️ The host has 128 MiB of RAM there, not the board's usual 64: of 64 MiB the kernel has 14 to give out, and with the initramfs unpacked in them and the NVMe driver loaded, one build of the kernel reached the prompt with 2 MiB to spare and the next ran out of memory mounting the root. It needs the IO manager's and the SSD's firmware too, which are fetched as the rest are, or built by `uv run firmware/build.py zephyr`.
 
 - **The disk is cut up as a server's**: a GUID partition table, `socpuppet.gpt`, with Alpine's root filesystem as its first partition, as big as the drive. `root=/dev/nvme0n1p1` on the command line.
 - 🧵 **Python is the factory.** A drive's blocks are not in its NAND as they are on the disk: the SSD's flash translation layer keeps a table of which NAND page holds each, and the table on the NAND itself ([ssd-firmware.md](models/ssd-firmware.md)). `socpuppet.ftl` lays the disk out that way and `nand.load` programs it, as a factory programs a drive before it ships.

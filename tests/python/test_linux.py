@@ -115,6 +115,23 @@ class TestWhenTheRootIsOnTheDrive:
     ):
         assert a_host_with_its_root_on_the_drive.manager is not None
 
+    def test_the_host_has_128_mib_of_ram(
+        self, a_host_with_its_root_on_the_drive
+    ):
+        # 🐧 Of the board's usual 64 MiB the kernel has 14 to give out, and
+        # with the initramfs unpacked in them and the NVMe driver loaded,
+        # whether `mount` gets its page depends on the day the kernel was
+        # built: one build prompts with 2 MiB to spare, and the next runs
+        # out of memory before it has mounted the root.
+        board = a_host_with_its_root_on_the_drive
+        [ram] = [
+            each
+            for each in board.platform.address_map(via=board.cpu.socket)
+            if each.component == "compute.ram"
+        ]
+
+        assert ram.size == 128 * 1024 * 1024
+
 
 @pytest.mark.platform
 class TestWhenTheSsdHasAScriptForItsFirmware:
