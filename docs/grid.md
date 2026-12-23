@@ -273,6 +273,32 @@ How to read it: the grid is 3 by 3, and the dotted line is the link between `car
 6. **Look again**, give a chip that is back its ID and its table, and have everything go the plain way again where it can.
 7. **Say the fabric is ready**, by a detour or not, once every chip can be reached, and mark every chip again. A chip that is late or held out has no mark until it is brought in, and the others keep theirs.
 
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 220, "actorMargin": 90}}}%%
+sequenceDiagram
+    participant m as 🧵 sp.GridFabricManager,<br/>on the head node
+    participant e as the forwarders of<br/>card and card1
+    participant o as every other chip's<br/>forwarder
+    Note over e: ✂️ the link between<br/>card and card1 goes down
+    m->>e: 1 · look: PORT_STATUS
+    e-->>m: our link is down
+    m->>o: 1 · look
+    o-->>m: nothing has changed
+    m->>e: 2 · READY: not ready
+    m->>o: 2 · the same
+    m->>e: 3 · ROUTE: the detours
+    Note over e,o: every chip reaches every other again,<br/>by the detours
+    m->>e: 4 · PORT_CONTROL: down, then let up
+    Note over e: 5 · the link trains again
+    m->>e: 6 · look again: PORT_STATUS
+    e-->>m: our link is up
+    m->>e: 6 · ROUTE: the plain ways
+    m->>e: 7 · READY: ready
+    m->>o: 7 · the same
+```
+
+How to read it: the seven steps for one link that went down, time running down the page, with the name of the forwarder's register each step reads or writes ([the registers](models/scale-up-forwarder.md#the-registers)). The solid arrows are the manager's reads and writes, over PCIe, and the dashed ones are what it reads back. The middle column is the two chips at the ends of the link, whose tables are the only ones that change.
+
 | What happens | While it lasts | Afterwards |
 |---|---|---|
 | A link is down | Every chip still reaches every other, by the detours. The fabric is ready with them in place. | The plain ways, once the link is up. If it does not come up, each `mend` tries it again. |
