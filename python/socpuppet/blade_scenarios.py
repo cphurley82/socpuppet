@@ -6,6 +6,11 @@ software, the runtime (`socpuppet.accelerator_host.Card`) and the fabric
 manager, mends it until the cards answer the prompt of the small
 transformer (`socpuppet.transformer`) again.
 
+With a key-value cache on the cards (`cache`), a fault comes part way
+through a request, after `BEFORE_THE_FAULT` of its tokens, and what was
+lost with it is the cards' caches: so the host runs the tokens so far
+through the cards again before it goes on (`take_up_again`).
+
 `play` is the host's steps in a scenario, and `Faults` is what goes wrong,
 done by the host as a person at its console would do it. The steps are the
 same on every host, which only carries them out: the blade's scripted host
@@ -65,6 +70,9 @@ UNLUCKY = 2
 LATE = 3
 #: An accelerator ID no route leads to.
 NOBODY = 0x3FF
+#: With a cache on the cards, how many tokens of the answer the cards have
+#: given when the fault comes.
+BEFORE_THE_FAULT = TOKENS // 2
 
 #: How the host's software says a line: on the scripted host's console, or
 #: wherever a host outside the simulation keeps what it said.
@@ -108,15 +116,18 @@ def play(
     ids: Sequence[int],
     split: Split,
     say: Say,
+    cache: bool = False,
 ) -> Steps[None]:
     """🧵 The host's steps in `scenario`, on any host that carries them out.
 
     The four cards are enabled, and `fabric` is their manager; the fabric is
     not yet up, and is given the cards' accelerator IDs `ids`, in their
     order. `faults` does what goes wrong, and `say` says each line of what
-    the host saw and did.
+    the host saw and did. With `cache`, the cards keep a key-value cache.
     """
-    show = _Scenarios(cards, fabric, faults, ids=ids, split=split, say=say)
+    show = _Scenarios(
+        cards, fabric, faults, ids=ids, split=split, say=say, cache=cache
+    )
     yield from {
         "link down": show.link_down,
         "card reset": show.card_reset,
@@ -134,29 +145,109 @@ def break_mid_job(
     fault: Steps[None],
     *,
     say: Say,
-) -> Steps[None]:
+    cache: bool = False,
+) -> Steps[list[int]]:
     """🧵 Do `fault` in the middle of a group's runs, and say how each ends.
 
     `programs` are the model's (`socpuppet.transformer`), one for each of
-    `cards`, loaded already: `handles`. They are run on the prompt.
+    `cards`, loaded already: `handles`. They are run on the prompt. With
+    `cache`, they first answer with `BEFORE_THE_FAULT` tokens, and the
+    runs the fault comes in are the next token's. Returns the tokens
+    answered before the fault: none without a cache.
 
     💡 The last card's run is started after the fault: the others' wait for
     its part, so none is over when the fault comes, on a host whose cards'
     clocks run free of its own too.
     """
-    context = transformer.context(transformer.encode(PROMPT))
     lengths = [program.output_length for program in programs]
+    before: list[int] = []
+    if cache:
+        before = yield from answer_before_the_fault(
+            cards, handles, lengths, say=say
+        )
+    given = transformer.next_input(
+        [*transformer.encode(PROMPT), *before], cache=cache
+    )
     jobs = yield from start_together(
-        cards[:-1], handles[:-1], [context] * len(handles[:-1]), lengths[:-1]
+        cards[:-1], handles[:-1], [given] * len(handles[:-1]), lengths[:-1]
     )
     yield from fault
-    jobs.append(
-        (yield from cards[-1].execute(handles[-1], context, lengths[-1]))
-    )
+    jobs.append((yield from cards[-1].execute(handles[-1], given, lengths[-1])))
     try:
         yield from finish_together(cards, jobs)
     except CollectiveError as failure:
         yield from _say_how_each_ended(failure, say)
+    return before
+
+
+def answer_before_the_fault(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    output_lengths: Sequence[int],
+    *,
+    say: Say,
+) -> Steps[list[int]]:
+    """🧵 The first `BEFORE_THE_FAULT` tokens of the answer, from the cache.
+
+    What a request has got to when a fault comes part way through it.
+    """
+    before = yield from transformer.answer_with(
+        cards,
+        handles,
+        output_lengths,
+        transformer.encode(PROMPT),
+        BEFORE_THE_FAULT,
+        cache=True,
+    )
+    yield from say(
+        f"did answer with {len(before)} of {TOKENS} tokens, "
+        f"{transformer.decode(before)}"
+    )
+    return before
+
+
+def take_up_again(
+    cards: Sequence[Card],
+    handles: Sequence[int],
+    output_lengths: Sequence[int],
+    before: Sequence[int],
+    *,
+    say: Say,
+    cache: bool,
+    lost: bool = True,
+) -> Steps[list[int]]:
+    """🧵 Answer the prompt, from where a fault left it: the whole answer.
+
+    `before` is the tokens answered before the fault, none for a request
+    that starts afresh. With a cache that was `lost`, to a card's reset or
+    to programs loaded again, the prompt and the tokens `before` are run
+    through the cards again first, all but the last, whose run is the
+    next: that puts the cache back.
+
+    🎓 Under tensor parallelism one card's cache cannot be put back alone:
+    what a layer is given is the sum of every card's part of the layer
+    before, so every card runs every token again, and those that had lost
+    nothing write the same rows over.
+    """
+    so_far = [*transformer.encode(PROMPT), *before]
+    cached = len(so_far) - 1 if before else 0
+    if cached and lost:
+        yield from transformer.answer_with(
+            cards, handles, output_lengths, so_far, 0, cache=True
+        )
+        yield from say(
+            f"did run {cached} tokens through the cards again, for their caches"
+        )
+    rest = yield from transformer.answer_with(
+        cards,
+        handles,
+        output_lengths,
+        so_far,
+        TOKENS - len(before),
+        cache=cache,
+        cached=cached,
+    )
+    return [*before, *rest]
 
 
 def _say_how_each_ended(failure: CollectiveError, say: Say) -> Steps[None]:
@@ -177,6 +268,7 @@ class _Scenarios:
         ids: Sequence[int],
         split: Split,
         say: Say,
+        cache: bool,
     ) -> None:
         self._cards = list(cards)
         self._fabric = fabric
@@ -184,7 +276,10 @@ class _Scenarios:
         self._ids = tuple(ids)
         self._split = split
         self._say = say
-        self._programs = programs(split, transformer.Transformer(), self._ids)
+        self._cache = cache
+        self._programs = programs(
+            split, transformer.Transformer(), self._ids, cache=cache
+        )
 
     def link_down(self) -> Steps[None]:
         """The switch takes a card's link down in the middle of a job.
@@ -195,9 +290,11 @@ class _Scenarios:
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load(self._programs)
-        yield from self._break_mid_job(handles, self._hold_down(UNLUCKY))
+        before = yield from self._break_mid_job(
+            handles, self._hold_down(UNLUCKY)
+        )
         handles = yield from self._mend_and_load_again(handles)
-        yield from self._answer_with(handles)
+        yield from self._answer_with(handles, before)
 
     def card_reset(self) -> Steps[None]:
         """A card is reset by someone other than the host's runtime.
@@ -205,16 +302,26 @@ class _Scenarios:
         The runtime notices as it next starts a run, and the fabric
         manager as it next looks at the links: the card is given its ID
         and its program again, and the other three keep theirs.
+
+        With a cache, the reset comes between two tokens of one request:
+        no run was cut short, and still the request cannot go on from
+        where it was, for the card's cache went with its program.
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load(self._programs)
-        yield from self._answer_with(handles)
+        before: list[int] = []
+        if self._cache:
+            before = yield from answer_before_the_fault(
+                self._cards, handles, self._output_lengths(), say=self._say
+            )
+        else:
+            yield from self._answer_with(handles)
         yield from self._reset(UNLUCKY, "behind the runtime's back")
         try:
-            yield from self._answer_with(handles)
+            yield from self._answer_with(handles, before, lost=False)
         except StaleHandle:
             handles = yield from self._mend_and_load_the_stale(handles)
-            yield from self._answer_with(handles)
+            yield from self._answer_with(handles, before)
 
     def card_reset_mid_job(self) -> Steps[None]:
         """A card is reset while the four are in the middle of a collective.
@@ -228,9 +335,11 @@ class _Scenarios:
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load(self._programs)
-        yield from self._break_mid_job(handles, self._reset(UNLUCKY, "mid-job"))
+        before = yield from self._break_mid_job(
+            handles, self._reset(UNLUCKY, "mid-job")
+        )
         handles = yield from self._mend_and_load_again(handles)
-        yield from self._answer_with(handles)
+        yield from self._answer_with(handles, before)
 
     def route_to_nobody(self) -> Steps[None]:
         """A card's program names an accelerator ID that has no route.
@@ -244,7 +353,7 @@ class _Scenarios:
         wrong[LATE] = NOBODY
         mistaken = list(self._programs)
         mistaken[UNLUCKY] = programs(
-            self._split, transformer.Transformer(), wrong
+            self._split, transformer.Transformer(), wrong, cache=self._cache
         )[UNLUCKY]
         yield from self._say(
             f"fault: card {UNLUCKY}'s program names ID {NOBODY:#x} for card "
@@ -287,13 +396,22 @@ class _Scenarios:
 
     def _break_mid_job(
         self, handles: Sequence[int], fault: Steps[None]
-    ) -> Steps[None]:
+    ) -> Steps[list[int]]:
         """Do `fault` in the middle of the group's runs, and see how each ends.
 
-        The runs are the first of the model's, on the prompt.
+        The runs are the first of the model's, on the prompt; or with a
+        cache one token's, part way through the answer. Returns the tokens
+        answered before the fault.
         """
-        yield from break_mid_job(
-            self._cards, self._programs, handles, fault, say=self._say
+        return (
+            yield from break_mid_job(
+                self._cards,
+                self._programs,
+                handles,
+                fault,
+                say=self._say,
+                cache=self._cache,
+            )
         )
 
     def _hold_down(self, port: int) -> Steps[None]:
@@ -326,16 +444,32 @@ class _Scenarios:
             handles.append((yield from card.load(program.image())))
         return handles
 
-    def _answer_with(self, handles: Sequence[int]) -> Steps[None]:
-        """Answer the prompt with the loaded programs, and say the tokens."""
-        answer = yield from transformer.answer_with(
+    def _answer_with(
+        self,
+        handles: Sequence[int],
+        before: Sequence[int] = (),
+        *,
+        lost: bool = True,
+    ) -> Steps[None]:
+        """Answer the prompt with the loaded programs, and say the tokens.
+
+        `before` is the tokens a fault left the answer at, and `lost`
+        whether the cards' caches went with it (`take_up_again`).
+        """
+        answer = yield from take_up_again(
             self._cards,
             handles,
-            [program.output_length for program in self._programs],
-            transformer.encode(PROMPT),
-            TOKENS,
+            self._output_lengths(),
+            before,
+            say=self._say,
+            cache=self._cache,
+            lost=lost,
         )
         yield from self._say(f"tokens {transformer.decode(answer)}")
+
+    def _output_lengths(self) -> list[int]:
+        """How long each card's program's output is, by rank."""
+        return [program.output_length for program in self._programs]
 
     def _mend_and_load_again(
         self, handles: Sequence[int]

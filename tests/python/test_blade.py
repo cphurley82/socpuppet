@@ -18,7 +18,9 @@ things go wrong, each scenario runs on both firmwares, in one kernel, and
 those that do not depend on the moment on five cores too. The host is a
 script throughout.
 With a key-value cache on the cards (`cache=True`), a run is one token's:
-the answer must be the same, and what crosses the link is far less.
+the answer must be the same, what crosses the link is far less, and a
+fault part way through a request costs the cards' caches, which the host
+puts back.
 Every run is free-running: none of these must repeat to the nanosecond,
 only give the same tokens, and they do whatever the clocks do.
 """
@@ -30,7 +32,12 @@ import pytest
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
-from socpuppet.blade_scenarios import LATE, NOBODY, UNLUCKY
+from socpuppet.blade_scenarios import (
+    BEFORE_THE_FAULT,
+    LATE,
+    NOBODY,
+    UNLUCKY,
+)
 from socpuppet.boards.blade import CARDS, IDS, blade
 from socpuppet.regs import accelerator_program, tensor_descriptor
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
@@ -43,6 +50,9 @@ REPORTED = ("fault", "saw", "did", "tokens", "sent")
 #: How long a run may take, of the host's simulated time, before it is
 #: called stuck.
 STUCK = sp.ms(5000)
+#: What the host says it did about a cache that was lost: the first words
+#: of each line.
+WITH_A_CACHE_LOST = ("answer with", "load", "run ")
 #: With a cache, how many times the cards' programs are run to answer the
 #: prompt: once for each of its tokens, and for each of the answer's but
 #: the last.
@@ -325,6 +335,58 @@ class TestTheBladeWhenThingsGoWrong:
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
 
+@pytest.mark.platform
+@pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+class TestTheBladeWithACacheWhenThingsGoWrong:
+    """A fault part way through a request, with a key-value cache on the
+    cards: the tokens so far are run through the cards again, and the
+    answer is the one numpy gives. In one kernel, as the faults that depend
+    on the moment are."""
+
+    @pytest.mark.parametrize("scenario", ["link down", "card reset mid-job"])
+    def test_a_fault_mid_job_costs_the_caches_and_the_tokens_so_far_are_run_again(
+        self, the_blade, firmware, numpy_s_answer, cards_run, scenario
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario=scenario,
+            cache=True,
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        did = what_the_host_said(transcript, "did")
+        assert the_order_of(did, WITH_A_CACHE_LOST) == [
+            f"answer with {BEFORE_THE_FAULT} of {TOKENS} tokens, "
+            f"{numpy_s_answer[:BEFORE_THE_FAULT]}",
+            "load every card's program again",
+            f"run {len(PROMPT) + BEFORE_THE_FAULT - 1} tokens through the "
+            "cards again, for their caches",
+        ]
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+    def test_a_card_reset_between_two_tokens_has_every_card_run_the_tokens_so_far_again(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario="card reset",
+            cache=True,
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        did = what_the_host_said(transcript, "did")
+        assert the_order_of(did, WITH_A_CACHE_LOST) == [
+            f"answer with {BEFORE_THE_FAULT} of {TOKENS} tokens, "
+            f"{numpy_s_answer[:BEFORE_THE_FAULT]}",
+            f"load card {UNLUCKY}'s program again",
+            f"run {len(PROMPT) + BEFORE_THE_FAULT - 1} tokens through the "
+            "cards again, for their caches",
+        ]
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
 class TestTheBladeBoard:
     def test_asked_to_split_its_model_a_way_it_does_not_know_is_refused(self):
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
@@ -345,6 +407,11 @@ def cards(firmware, cards_run, *, from_rom=False):
             else {}
         ),
     }
+
+
+def the_order_of(did, starts):
+    """The lines of `did` that start with one of `starts`, in their order."""
+    return [line for line in did if line.startswith(starts)]
 
 
 def the_step_naming_nobody():

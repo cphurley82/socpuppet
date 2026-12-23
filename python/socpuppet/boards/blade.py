@@ -98,7 +98,7 @@ def blade(
     the fabric manager names the card. With `scenario`, something goes
     wrong, and the host's software mends it (`SCENARIOS`). With `cache`,
     the cards keep a key-value cache (`socpuppet.transformer`): a run is
-    one token's.
+    one token's, and a fault costs the host the cache.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -153,7 +153,7 @@ def _the_host(
             _answer, split=split, held_down=held_down, cache=cache
         )
         if scenario is None
-        else functools.partial(_play, scenario, split=split)
+        else functools.partial(_play, scenario, split=split, cache=cache)
     )
     host = add_scripted_host(
         platform,
@@ -198,14 +198,21 @@ def _answer(*, split: Split, held_down: int | None, cache: bool) -> Steps[None]:
     yield from say("done")
 
 
-def _play(scenario: Scenario, *, split: Split) -> Steps[None]:
+def _play(scenario: Scenario, *, split: Split, cache: bool) -> Steps[None]:
     """The host's script in a scenario: the cards and switch opened."""
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards)
     faults = Faults([card_registers(n) for n in range(CARDS)], switch)
     yield from play(
-        scenario, cards, fabric, faults, ids=IDS, split=split, say=say
+        scenario,
+        cards,
+        fabric,
+        faults,
+        ids=IDS,
+        split=split,
+        say=say,
+        cache=cache,
     )
 
 
