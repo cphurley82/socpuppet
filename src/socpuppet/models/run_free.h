@@ -39,6 +39,100 @@ struct FarEndsOutside {
   std::chrono::steady_clock::duration look_every_while_talking;
 };
 
+namespace run_free_detail {
+
+using Clock = std::chrono::steady_clock;
+
+// The far ends outside the simulation, if a run has any: when it looks at
+// them, and how it waits for what comes from them or from a bridge.
+class OutsideLooks {
+ public:
+  explicit OutsideLooks(const std::optional<FarEndsOutside>& outside)
+      : outside_(outside) {}
+
+  // Looks at the far ends outside, if it is time to. Whether anything had
+  // come.
+  bool Look() {
+    looked_ = outside_ && Clock::now() >= look_again_;
+    if (!looked_) return false;
+    const bool something_came = outside_->look();
+    const Clock::time_point now = Clock::now();
+    if (something_came) talking_until_ = now + outside_->look_every;
+    // What came is not all: the platform's answer to it is to be put out.
+    look_again_ =
+        something_came
+            ? Clock::time_point{}
+            : now + (now < talking_until_ ? outside_->look_every_while_talking
+                                          : outside_->look_every);
+    return something_came;
+  }
+
+  // Waits for what comes, from a bridge or from outside, until `until` at the
+  // latest if given. ⚠️ What the platform did since the last look is put out
+  // before a wait: if this time round had no look, the next has, and waits.
+  void WaitForWhatComes(const ProcessBridges& bridges,
+                        std::optional<Clock::time_point> until = {}) {
+    if (!outside_) {
+      bridges.WaitForWhatComes(until);
+      return;
+    }
+    if (looked_) {
+      const auto [descriptors, at_most] = outside_->what_to_wait_on();
+      const Clock::time_point latest = Clock::now() + at_most;
+      bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
+                               descriptors);
+    }
+    look_again_ = {};
+  }
+
+ private:
+  const std::optional<FarEndsOutside>& outside_;
+  // When the far ends outside are next looked at: now, to begin with.
+  Clock::time_point look_again_;
+  // Until when they are taken to be talking: something came from one.
+  Clock::time_point talking_until_;
+  bool looked_ = false;
+};
+
+// The idle moment a run is waiting for, if it is.
+class IdleTime {
+ public:
+  // When on the wall the next thing `platform` has to do is due, if the gap
+  // to it is idle time and the wall is not there yet; nothing if it is to
+  // be done now. `platform` has something to do.
+  std::optional<Clock::time_point> DueOnTheWall(Platform& platform) {
+    const std::optional<sc_core::sc_time> gap = platform.TimeToNextActivity();
+    const sc_core::sc_time now = sc_core::sc_time_stamp();
+    // The clock has moved on since: that moment's wait is over.
+    if (waited_for_ && waited_for_->moment <= now) waited_for_.reset();
+    // A busy hart is due again within its quantum, or a little past it.
+    const sc_core::sc_time busy_within =
+        2 * tlm::tlm_global_quantum::instance().get();
+    if (!gap || *gap <= busy_within) return std::nullopt;
+    const sc_core::sc_time moment = now + *gap;
+    if (!waited_for_ || waited_for_->moment != moment) {
+      waited_for_ = Moment{
+          .moment = moment,
+          .due = Clock::now() +
+                 std::chrono::ceil<Clock::duration>(
+                     std::chrono::duration<double>(gap->to_seconds())),
+      };
+    }
+    if (Clock::now() < waited_for_->due) return waited_for_->due;
+    return std::nullopt;
+  }
+
+ private:
+  // The idle moment being waited for, and when on the wall it is due.
+  struct Moment {
+    sc_core::sc_time moment;
+    Clock::time_point due;
+  };
+  std::optional<Moment> waited_for_;
+};
+
+}  // namespace run_free_detail
+
 // Runs `platform` free: as fast as it can while it works, with no regard
 // for the clocks of the processes its process bridges join it to, reading
 // the bridges' pipes as it goes so that the far ends are answered. Once
@@ -84,54 +178,14 @@ struct FarEndsOutside {
 inline void RunFree(Platform& platform, ProcessBridges& bridges,
                     const std::function<bool()>& done,
                     const std::optional<FarEndsOutside>& outside = {}) {
-  using Clock = std::chrono::steady_clock;
-  // When the far ends outside are next looked at: now, to begin with.
-  Clock::time_point look_again{};
-  // Until when they are taken to be talking: something came from one.
-  Clock::time_point talking_until{};
-  bool looked = false;
-  const auto look_outside = [&] {
-    looked = outside && Clock::now() >= look_again;
-    if (!looked) return false;
-    const bool something_came = outside->look();
-    const Clock::time_point now = Clock::now();
-    if (something_came) talking_until = now + outside->look_every;
-    // What came is not all: the platform's answer to it is to be put out.
-    look_again = something_came ? Clock::time_point{}
-                                : now + (now < talking_until
-                                             ? outside->look_every_while_talking
-                                             : outside->look_every);
-    return something_came;
-  };
-  // Waits for what comes, from a bridge or from outside, until `until` at the
-  // latest if given. ⚠️ What the platform did since the last look is put out
-  // before a wait: if this time round had no look, the next has, and waits.
-  const auto wait_for_what_comes =
-      [&](std::optional<Clock::time_point> until = {}) {
-        if (!outside) {
-          bridges.WaitForWhatComes(until);
-          return;
-        }
-        if (looked) {
-          const auto [descriptors, at_most] = outside->what_to_wait_on();
-          const Clock::time_point latest = Clock::now() + at_most;
-          bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
-                                   descriptors);
-        }
-        look_again = {};
-      };
+  run_free_detail::OutsideLooks far_ends_outside(outside);
+  run_free_detail::IdleTime idle;
   // ⚠️ One loop, so that the goodbyes are said and what has come is taken
   // before it can wait: a far end in this process, whose goodbye comes
   // through an in-process pipe, gives nothing to wait on.
   bool said_goodbye = false;
-  // The idle moment being waited for, and when on the wall it is due.
-  struct IdleWait {
-    sc_core::sc_time moment;
-    std::chrono::steady_clock::time_point due;
-  };
-  std::optional<IdleWait> idle;
   for (;;) {
-    const bool came_from_outside = look_outside();
+    const bool came_from_outside = far_ends_outside.Look();
     if (!said_goodbye && done()) {
       bridges.SayGoodbye();
       said_goodbye = true;
@@ -141,33 +195,15 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
     if (said_goodbye && bridges.EveryFarEndHasSaidGoodbye()) return;
     // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
     // which nothing else will come after: it is looked at before waiting.
-    if (platform.HasActivity()) {
-      const std::optional<sc_core::sc_time> gap = platform.TimeToNextActivity();
-      const sc_core::sc_time now = sc_core::sc_time_stamp();
-      // The clock has moved on since: that moment's wait is over.
-      if (idle && idle->moment <= now) idle.reset();
-      // A busy hart is due again within its quantum, or a little past it.
-      const sc_core::sc_time busy_within =
-          2 * tlm::tlm_global_quantum::instance().get();
-      if (gap && *gap > busy_within) {
-        const sc_core::sc_time moment = now + *gap;
-        if (!idle || idle->moment != moment) {
-          idle = IdleWait{
-              .moment = moment,
-              .due = std::chrono::steady_clock::now() +
-                     std::chrono::ceil<std::chrono::steady_clock::duration>(
-                         std::chrono::duration<double>(gap->to_seconds())),
-          };
-        }
-        if (std::chrono::steady_clock::now() < idle->due) {
-          if (!something_came) wait_for_what_comes(idle->due);
-          continue;
-        }
-      }
-      platform.Step();
-    } else if (!something_came) {
-      wait_for_what_comes();
+    if (!platform.HasActivity()) {
+      if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
+      continue;
     }
+    if (const auto due = idle.DueOnTheWall(platform)) {
+      if (!something_came) far_ends_outside.WaitForWhatComes(bridges, due);
+      continue;
+    }
+    platform.Step();
   }
 }
 
