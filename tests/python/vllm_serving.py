@@ -24,6 +24,11 @@ TOKENS = 8
 #: than asked of plain vLLM beside each run on the cards, to spare a run;
 #: test_vllm_reference.py keeps it true of the vLLM pinned.
 REFERENCE = [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
+#: The model for sixteen cards, whose 32 heads split sixteen ways as
+#: stories42M's 8 do not, and plain vLLM's answer to the same prompt on
+#: this machine's CPU: " with a brief introduction to the puppet".
+SMOL_LLAMA_220M = STORIES42M.parent / "smol_llama-220M-GQA"
+SMOL_LLAMA_220M_REFERENCE = [411, 263, 11473, 18707, 304, 278, 2653, 7988]
 
 #: What vLLM needs on a machine with no accelerator of its own. ⚠️ On the
 #: CPU it takes most of the machine's memory for its cache unless it is

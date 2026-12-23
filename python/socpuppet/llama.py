@@ -21,6 +21,9 @@ comes: 135 million weights.
   of fixed length.
 - `fetch_smollm2` and `smollm2` are the real one, from the Hugging Face
   Hub, at a revision pinned here; its tokenizer runs on the host.
+- `fetch_smol_llama_220m` fetches a Llama whose 32 heads split sixteen
+  ways, as SmolLM2's 9 do not: what vLLM serves from a grid of sixteen
+  cards (docs/vllm-plugin.md).
 
 ⚠️ PyTorch and transformers are not socpuppet's own dependencies: `uv sync
 --group pytorch`.
@@ -64,6 +67,24 @@ SMOLLM2_FILES = (
     "tokenizer_config.json",
 )
 
+#: smol_llama-220M-GQA, BEE-spoke-data's (Peter Szemraj's), under the Apache
+#: License 2.0, at the revision of its repository the tests were written
+#: against: a Llama of 218 million weights, 10 layers, 32 heads of 32 with
+#: 8 heads for the keys and values, a feed-forward block of 4096 units and
+#: 32,128 tokens, every one of which divides by 16.
+SMOL_LLAMA_220M = "BEE-spoke-data/smol_llama-220M-GQA"
+SMOL_LLAMA_220M_REVISION = "7737e7088bb09ade1f3a4ea4e466205156961b53"
+#: Its files that a run needs: its config, its weights (436 MB of bf16
+#: floats) and its tokenizer, which is SentencePiece's.
+SMOL_LLAMA_220M_FILES = (
+    "config.json",
+    "generation_config.json",
+    "model.safetensors",
+    "special_tokens_map.json",
+    "tokenizer.model",
+    "tokenizer_config.json",
+)
+
 
 def tiny(*, seed: int = SEED, layers: int = 4) -> LlamaForCausalLM:
     """🧵 A Llama of SmolLM2's shape, small, its weights from `seed`.
@@ -97,12 +118,32 @@ def fetch_smollm2(into: str | os.PathLike[str]) -> Path:
 
     From the Hugging Face Hub, at `SMOLLM2_REVISION`: about 270 MB, once.
     """
-    directory = Path(into)
-    if not all((directory / name).exists() for name in SMOLLM2_FILES):
+    return _fetched(SMOLLM2, SMOLLM2_REVISION, SMOLLM2_FILES, Path(into))
+
+
+def fetch_smol_llama_220m(into: str | os.PathLike[str]) -> Path:
+    """🧵 smol_llama-220M-GQA's files in the directory `into`, fetched if not.
+
+    From the Hugging Face Hub, at `SMOL_LLAMA_220M_REVISION`: about 436 MB,
+    once.
+    """
+    return _fetched(
+        SMOL_LLAMA_220M,
+        SMOL_LLAMA_220M_REVISION,
+        SMOL_LLAMA_220M_FILES,
+        Path(into),
+    )
+
+
+def _fetched(
+    repository: str, revision: str, files: Sequence[str], directory: Path
+) -> Path:
+    """`directory`, with `files` of the Hub's `repository` at `revision`."""
+    if not all((directory / name).exists() for name in files):
         snapshot_download(
-            repo_id=SMOLLM2,
-            revision=SMOLLM2_REVISION,
-            allow_patterns=list(SMOLLM2_FILES),
+            repo_id=repository,
+            revision=revision,
+            allow_patterns=list(files),
             local_dir=directory,
         )
     return directory

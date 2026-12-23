@@ -145,6 +145,37 @@ class TestFetchingSmolLM2:
         )
 
 
+class TestFetchingSmolLlama220M:
+    def test_with_its_files_there_asks_the_hub_for_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        for name in llama.SMOL_LLAMA_220M_FILES:
+            (tmp_path / name).write_bytes(b"")
+        hub = Hub()
+        monkeypatch.setattr(llama, "snapshot_download", hub.snapshot_download)
+
+        assert llama.fetch_smol_llama_220m(tmp_path) == tmp_path
+        assert hub.asked == []
+
+    def test_without_them_fetches_its_files_at_its_pinned_revision(
+        self, tmp_path, monkeypatch
+    ):
+        hub = Hub()
+        monkeypatch.setattr(llama, "snapshot_download", hub.snapshot_download)
+
+        directory = llama.fetch_smol_llama_220m(tmp_path)
+
+        assert hub.asked == [
+            (
+                "BEE-spoke-data/smol_llama-220M-GQA",
+                llama.SMOL_LLAMA_220M_REVISION,
+            )
+        ]
+        assert sorted(each.name for each in directory.iterdir()) == sorted(
+            llama.SMOL_LLAMA_220M_FILES
+        )
+
+
 class Hub:
     """🎭 The Hugging Face Hub: every file of every model, empty.
 
