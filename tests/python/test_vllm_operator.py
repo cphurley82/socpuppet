@@ -7,6 +7,13 @@ test_fabric_manager.py's fake and the workers are the test, which writes
 their words, so each piece of news comes when the test says. The same
 with real workers is test_vllm_rank.py's, and with vLLM
 test_vllm_on_cards.py's.
+
+A grid has no switch, and its operator has each card's forwarder in the
+switch's place: here `fake_grid`'s, two rows of three cards. A link that
+goes down by itself it keeps down, with everything going round, and a
+card that was reset it gives its table again and no ID, which is the
+card's worker's to give. vLLM through the same is
+test_vllm_in_the_guest.py's.
 """
 
 import contextlib
@@ -23,12 +30,18 @@ pytest.importorskip(
 from socpuppet_vllm.fabric import (
     FabricRecord,
     TheFabric,
+    TheGridUp,
     Word,
     bring_up,
     recorded,
 )
 
+from fake_grid import Grid
+from socpuppet.grid_fabric_manager import hold_link_down
 from test_fabric_manager import PORT, A, B, Blade
+
+#: The card of the grid that is reset, in the middle of row 1.
+RESET = 4
 
 
 @pytest.fixture
@@ -43,6 +56,21 @@ def kept(tmp_path):
             operator=TheFabric(host, blade.switch, blade.fabric, record),
             record=record,
             switch=blade.switch,
+        )
+
+
+@pytest.fixture
+def kept_grid(tmp_path):
+    """A grid of two rows of three cards, up, as its operator keeps it: the
+    operator, the record, and the grid."""
+    grid = Grid(2, 3)
+    host = SimpleNamespace(carry_out=grid.play)
+    grid.play(grid.fabric.bring_up(grid.ids))
+    with recorded(tmp_path, grid.ids, columns=3) as record:
+        yield SimpleNamespace(
+            operator=TheGridUp(host, grid.fabric, record),
+            record=record,
+            grid=grid,
         )
 
 
@@ -135,6 +163,88 @@ class TestWhenALinkStaysDown:
         assert kept.record.standing().generation == 3
 
 
+class TestWhenNothingHasGoneWrongOnAGrid:
+    def test_a_look_does_nothing(self, kept_grid):
+        assert kept_grid.operator.look() == []
+        assert generation_of(kept_grid.record) == (1, True)
+
+
+class TestWhenALinkOfAGridGoesDown:
+    @pytest.fixture(autouse=True)
+    def link_down(self, kept_grid):
+        """Card 0's forwarder holds its link to card 1 down, and the
+        operator is not told."""
+        grid = kept_grid.grid
+        grid.play(hold_link_down(grid.forwarders[0], grid.port(0, 1)))
+
+    def test_the_next_generation_is_opened_and_everything_goes_round_it(
+        self, kept_grid
+    ):
+        kept_grid.operator.look()
+
+        assert generation_of(kept_grid.record) == (2, False)
+        assert kept_grid.grid.way(0, 1) == [2, 1]
+
+    def test_the_link_is_kept_down_at_its_other_end_too(self, kept_grid):
+        grid = kept_grid.grid
+
+        kept_grid.operator.look()
+
+        assert grid.port(1, 0) in grid.forwarders[1].held
+
+    def test_the_generation_is_ready_by_the_detour_once_every_card_is_well(
+        self, kept_grid
+    ):
+        kept_grid.operator.look()
+        every_worker_says_its_card_is_well(kept_grid, generation=2)
+
+        kept_grid.operator.look()
+
+        assert generation_of(kept_grid.record) == (2, True)
+        assert kept_grid.grid.way(0, 1) == [2, 1]
+
+
+class TestWhenACardOfAGridIsReset:
+    def test_the_generation_is_not_ready_while_it_is_away_whoever_is_well(
+        self, kept_grid
+    ):
+        kept_grid.grid.reset(RESET)
+        kept_grid.operator.look()
+        every_worker_says_its_card_is_well(kept_grid, generation=2)
+
+        kept_grid.operator.look()
+
+        assert generation_of(kept_grid.record) == (2, False)
+
+    def test_once_it_is_back_it_has_its_table_and_its_id_is_its_workers(
+        self, kept_grid
+    ):
+        grid = kept_grid.grid
+        plain = grid.ways()
+        grid.reset(RESET)
+        kept_grid.operator.look()
+        grid.start(RESET)
+
+        kept_grid.operator.look()
+
+        assert grid.cards[RESET].accelerator_id is None
+        assert grid.ways() == plain
+
+    def test_once_it_is_back_and_every_card_is_well_the_generation_is_ready(
+        self, kept_grid
+    ):
+        kept_grid.grid.reset(RESET)
+        kept_grid.operator.look()
+        kept_grid.grid.start(RESET)
+        kept_grid.operator.look()
+        now = kept_grid.record.standing().generation
+        every_worker_says_its_card_is_well(kept_grid, generation=now)
+
+        kept_grid.operator.look()
+
+        assert generation_of(kept_grid.record) == (now, True)
+
+
 class TestWhileTheFabricIsTended:
     def test_a_link_down_is_mended_with_nobody_asking(self, kept):
         lines = Lines(until=f"did route ID {B:#x} to port {PORT}")
@@ -189,6 +299,12 @@ class TestTheRecordOfAGrid:
 class TestTheRecordOfABlade:
     def test_says_its_cards_are_in_no_rows(self, kept):
         assert kept.record.standing().columns is None
+
+
+def every_worker_says_its_card_is_well(kept, *, generation):
+    """Each card's worker says its card is well, in `generation`."""
+    for rank in range(len(kept.record.standing().ids)):
+        kept.record.say(rank, Word(generation=generation))
 
 
 def generation_of(record):

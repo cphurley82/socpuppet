@@ -17,7 +17,8 @@ A grid has no switch: each card's forwarder is in the card's own BAR0,
 which the driver has and has no use for, so it too is reached through
 sysfs, beside the driver and whichever program has the card open
 (docs/grid.md). 💡 So a grid's operator keeps every forwarder while the
-workers have the cards, which over vfio-user it cannot.
+workers have the cards, and tends the fabric with them
+(`socpuppet_vllm.fabric.TheGridUp`), which over vfio-user it cannot.
 """
 
 from __future__ import annotations
@@ -30,16 +31,8 @@ from pathlib import Path
 from socpuppet import accel
 from socpuppet.accelerator_host import Card
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
-from socpuppet.fabric_manager import (
-    FabricManager,
-    LinkWentDown,
-    MappedFabricRegisters,
-)
-from socpuppet.grid_fabric_manager import (
-    GridFabricManager,
-    NeighbourTraffic,
-    forwarder_of,
-)
+from socpuppet.fabric_manager import FabricManager, MappedFabricRegisters
+from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
 from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 from socpuppet_vllm.cards import OpenCard
@@ -47,6 +40,7 @@ from socpuppet_vllm.fabric import (
     FabricRecord,
     OnAGrid,
     TheFabric,
+    TheGridUp,
     bring_up,
     recorded,
 )
@@ -124,53 +118,6 @@ def the_fabric_up(
             yield TheFabric(host, driver, manager, record)
 
 
-class TheGridUp:
-    """🧵 A grid's fabric, up, as its operator keeps it: by the forwarders.
-
-    The workers have the cards by now. The operator keeps each card's
-    forwarder, which `manager` has: its counters, and what to go round a
-    link with. ⚠️ The manager's cards are closed, so what is asked of it is
-    what the forwarders' registers alone do: `traffic`, and a mend of the
-    links. A card that was reset is not mended here: the manager would
-    give it its ID through a card it no longer has.
-    """
-
-    def __init__(self, host: UserSpaceHost, manager: GridFabricManager) -> None:
-        self._host = host
-        self._manager = manager
-
-    def traffic(self) -> list[NeighbourTraffic]:
-        """What each card has sent each of its neighbours, link by link."""
-        return self._host.carry_out(self._manager.traffic())
-
-    def go_round_what_went_down(self) -> list[str]:
-        """Look at the links, and have all go round each that went down.
-
-        The manager mends, which resets a link it finds down, and the link
-        trains again. Then it holds each link that went down itself, as one
-        to be looked at, and mends again: what went by it goes by a card
-        between, until somebody lets the link up. Returns what the manager
-        saw and did, a line each: nothing, if no link went down.
-
-        💡 Nothing is said to the workers: no card has lost its ID or its
-        program, and each takes the fabric as ready by its own card's
-        mark, which the manager sets again once the tables are written.
-        ⚠️ So look between two requests: a run that is crossing the link
-        is not stopped here.
-        """
-        events = self._host.carry_out(self._manager.mend())
-        went_down = [
-            (event.card, event.neighbour)
-            for event in events
-            if isinstance(event, LinkWentDown) and event.neighbour is not None
-        ]
-        for card, neighbour in went_down:
-            self._host.carry_out(self._manager.hold_down(card, neighbour))
-        if went_down:
-            events += self._host.carry_out(self._manager.mend())
-        return [str(event) for event in events]
-
-
 @contextlib.contextmanager
 def the_grid_up(
     directory: str | os.PathLike[str],
@@ -184,8 +131,9 @@ def the_grid_up(
     in the same order: both are recorded in `directory` for the workers.
     The fabric is made by `sp.GridFabricManager`, which marks each card's
     forwarder ready, and the cards are let go of, so that each worker can
-    open its own; the forwarders are kept until the end. Raises
-    TimeoutError, naming them, if links did not come up.
+    open its own; the forwarders are kept until the end, for their
+    counters and to mend with. Raises TimeoutError, naming them, if links
+    did not come up.
     """
     host = UserSpaceHost()
     with contextlib.ExitStack() as opened:
@@ -204,8 +152,8 @@ def the_grid_up(
         finally:
             for card in cards:
                 host.carry_out(card.close())
-        with recorded(directory, ids, columns=columns):
-            yield TheGridUp(host, manager)
+        with recorded(directory, ids, columns=columns) as record:
+            yield TheGridUp(host, manager, record)
 
 
 @contextlib.contextmanager

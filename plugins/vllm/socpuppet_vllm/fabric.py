@@ -30,12 +30,14 @@ the way's (`socpuppet_vllm.vfio_user`, `socpuppet_vllm.accel`).
 A grid has no switch: each card has a forwarder, in the card itself
 (docs/grid.md). Its record says how many cards are in a row too
 (`Standing.columns`), and a worker goes by the record and by its own
-card's forwarder (`OnAGrid`). ⚠️ Nothing here tends a grid yet: its
-generation stays 1, and a worker's word of a fault is answered by nobody,
-so the request it came to fails, alone. 🐧 Through the card's driver the
-operator keeps the forwarders, and can have the cards go round a link
-that went down between two requests
-(`socpuppet_vllm.accel.TheGridUp.go_round_what_went_down`).
+card's forwarder (`OnAGrid`). Its operator has the forwarders where a
+blade's has the switch, and tends the fabric by the same turns
+(`TheGridUp`), with two things of its own: a link that went down is kept
+down, everything going round it, and a card that was reset gets its
+table from the operator and its ID from its worker. ⚠️ That needs a road
+to each forwarder beside the card's worker. 🐧 Linux has one, through
+sysfs (`socpuppet_vllm.accel`); a vfio-user socket takes one client, the
+worker, so there nobody tends a grid (`socpuppet_vllm.vfio_user`).
 """
 
 from __future__ import annotations
@@ -56,7 +58,11 @@ from socpuppet.fabric_manager import (
     LinkTraffic,
     hold_port_down,
 )
-from socpuppet.grid_fabric_manager import cards_ready
+from socpuppet.grid_fabric_manager import (
+    GridFabricManager,
+    NeighbourTraffic,
+    cards_ready,
+)
 from socpuppet.ops import Steps
 from socpuppet.user_space import UserSpaceHost
 
@@ -404,3 +410,26 @@ def recorded(
         yield record
     finally:
         record.clear()
+
+
+class TheGridUp(Tended[NeighbourTraffic]):
+    """🧵 A grid's fabric, up, as its operator keeps it: by the forwarders.
+
+    `manager` has each card's forwarder: its links, its table and its
+    counters. A card that was reset gets its table again from here, and
+    its ID from its own worker (`socpuppet_vllm.rank`).
+
+    💡 A link that went down by itself is kept down, as one to be looked
+    at, and everything goes round it until somebody lets it up
+    (`sp.GridFabricManager.keep_down_what_goes_down`). Reset, it would
+    train again, and what broke once would carry the next token.
+    """
+
+    def __init__(
+        self,
+        host: UserSpaceHost,
+        manager: GridFabricManager,
+        record: FabricRecord,
+    ) -> None:
+        manager.keep_down_what_goes_down()
+        super().__init__(host, manager, record)

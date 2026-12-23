@@ -29,10 +29,13 @@ counted it:
 
 With `--link-down N` too, vLLM is asked twice, and between the two card
 N's forwarder holds its link to the next card of its row down. The
-operator looks, sees it, keeps the link down and has everything go round
-it, and the second answer's cards pass on for each other what went by it:
+operator, which tends the grid's fabric all the while too
+(`socpuppet_vllm.fabric.TheGridUp`), sees it, keeps the link down and has
+everything go round it, and the second answer's cards pass on for each
+other what went by it:
 
     guest: fault: card 2's forwarder holds its link to card 3 down, ...
+    guest: did open generation 2
     guest: saw card 2's link to card 3 go down, on port 3
     guest: did write card 2's table: to card 3 through card ...
 
@@ -63,14 +66,13 @@ from pathlib import Path
 
 from socpuppet_vllm import cards
 from socpuppet_vllm.accel import (
-    TheGridUp,
     devices,
     function_of,
     the_fabric_up,
     the_grid_up,
 )
 from socpuppet_vllm.conversation import Conversation
-from socpuppet_vllm.fabric import TheFabric
+from socpuppet_vllm.fabric import TheFabric, TheGridUp
 
 from socpuppet.boards.grid import neighbours_of
 from socpuppet.grid_fabric_manager import forwarder_of, hold_link_down
@@ -123,16 +125,13 @@ def fault_to_play(
     return None if given.reset_card is None else reset
 
 
-def a_link_goes_down_and_is_gone_round(
-    grid: TheGridUp, card: int, columns: int
-) -> None:
-    """A grid's fault and its mend: a link down, and the cards go round it.
+def a_link_of_the_grid_goes_down(card: int, columns: int) -> None:
+    """A grid's fault: a link of card `card`'s goes down.
 
-    Card `card`'s forwarder holds down its link to the next card of its row
+    The card's forwarder holds down its link to the next card of its row
     of `columns`, or to the one before the last: a write to its register
     through sysfs that the operator did not ask for, as a cable pulled out
-    would look. Then the operator looks, at once, where a blade's tends
-    its fabric all the while: nothing watches a grid's.
+    would look.
     """
     neighbour = card + 1 if (card + 1) % columns else card - 1
     # 💡 Which port the link is on is the board's rule, as a person at the
@@ -150,8 +149,6 @@ def a_link_goes_down_and_is_gone_round(
     with SysfsFunction(function_of(devices()[card])) as function:
         forwarder = host.carry_out(forwarder_of(host.place(function)))
         host.carry_out(hold_link_down(forwarder, port))
-    for line in grid.go_round_what_went_down():
-        say(line)
 
 
 def across_the_link(fabric: TheFabric) -> str:
@@ -251,11 +248,14 @@ def main(arguments: Sequence[str]) -> int:
     if given.columns is not None:
         if given.reset_card is not None or given.mid_request:
             parser.error(
-                "--reset-card and --mid-request are a blade's: nobody tends "
-                "a grid's fabric while vLLM serves, and its operator mends a "
-                "link between two requests alone (--link-down)."
+                "--reset-card and --mid-request are a blade's: on a grid "
+                "only a link going down between two requests is played "
+                "(--link-down)."
             )
-        with the_grid_up(RECORD, ids, columns=given.columns) as grid:
+        with (
+            the_grid_up(RECORD, ids, columns=given.columns) as grid,
+            grid.tended(say),
+        ):
             say(f"grid of {len(ids)} cards up, {given.columns} to a row")
             return serve(
                 given.prompt,
@@ -264,8 +264,7 @@ def main(arguments: Sequence[str]) -> int:
                 fault=None
                 if given.link_down is None
                 else partial(
-                    a_link_goes_down_and_is_gone_round,
-                    grid,
+                    a_link_of_the_grid_goes_down,
                     given.link_down,
                     given.columns,
                 ),
