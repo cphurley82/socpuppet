@@ -10,6 +10,11 @@ fault comes between two steps, or as rank 1's run starts, when rank 0's is
 already waiting for it. They need a build with libvfio-user and the
 plugin; vLLM through the same faults is test_vllm_on_cards.py's.
 
+A step may be of several runs, of which the cards hold the earlier ones:
+what a key-value cache makes of a request, a run a token. The ranks then
+run the rest, and once any rank's program is loaded again, which loses
+what its card held, every rank runs them all again from the first.
+
 On a grid the two ranks' cards are joined by a link of their own, with no
 switch: its operator brings the fabric up with the grid's fabric manager,
 lets the cards go, and comes back for what crossed the link. A rank there
@@ -137,6 +142,56 @@ class TestWhenAFaultComesInTheMiddleOfAStepAndTheOperatorIsAway:
                 assert group.adds_up(3, 4) == [7, 7]
 
 
+#: A step's runs, the numbers each rank gives each: their sums are 3, 7
+#: and 11.
+THREE_RUNS = [(1, 2), (3, 4), (5, 6)]
+
+
+class TestAStepOfThreeRunsOfWhichTheCardsHoldTheFirstTwo:
+    def test_runs_the_third_alone_and_answers_with_its_sum(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2])
+
+            answered = group.adds_up_the_last_of(THREE_RUNS, held=2)
+
+            assert answered == [11, 11]
+            assert group.ran == [[1, 3, 5], [2, 4, 6]]
+
+    def test_counts_no_run_as_done_again(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2])
+
+            group.adds_up_the_last_of(THREE_RUNS, held=2)
+
+            assert group.ran_again() == [0, 0]
+
+    @FAULTS
+    def test_with_a_fault_in_the_middle_runs_all_three_again_on_every_rank(
+        self, blade, fault
+    ):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2])
+            group.as_the_unlucky_run_starts(lambda: fault(blade))
+
+            answered = group.adds_up_the_last_of(THREE_RUNS, held=2)
+
+            assert answered == [11, 11]
+            assert_every_rank_ran_all_three_again(group)
+
+    def test_after_a_reset_of_one_card_runs_all_three_again_on_every_rank(
+        self, blade
+    ):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2])
+            reset_the_card(blade)
+            group.wait_for_the_reset()
+
+            answered = group.adds_up_the_last_of(THREE_RUNS, held=2)
+
+            assert answered == [11, 11]
+            assert_every_rank_ran_all_three_again(group)
+
+
 class TestWhenTheProgramItselfFails:
     def test_the_step_fails_though_the_fabric_is_whole(self, blade):
         nobody = 0x3FF
@@ -224,6 +279,15 @@ class TestOnAGridThatOnlyTheRecordSaysIsUp:
             Backend(opened.host, opened.card, rank=0, ids=IDS, columns=len(IDS))
 
 
+def assert_every_rank_ran_all_three_again(group):
+    """Each rank's last runs were `THREE_RUNS`, in order, and each counted
+    the two its card held as run again: once for each time they were, and
+    a fault's mending may itself end a try, so twice or more."""
+    assert [ran[-3:] for ran in group.ran] == [[1, 3, 5], [2, 4, 6]]
+    (each_rank,) = set(group.ran_again())
+    assert each_rank >= 2
+
+
 def assert_something_was_mended(said):
     """The operator opened a generation, and marked one ready after it."""
     assert any(line.startswith("did open generation") for line in said), said
@@ -240,19 +304,36 @@ class Group:
         self._threads = threads
         #: How each rank's last step ended, by rank.
         self.ended = []
+        #: The number each card was given at each run it started, by rank.
+        self.ran = [_recording_what_it_runs(each.card) for each in opened]
 
     def adds_up(self, *numbers):
         """The sum of `numbers`, one from each rank, as each rank has it.
 
         Raises what a rank's step raised, once every rank's has ended.
         """
+        return self.adds_up_the_last_of([numbers])
+
+    def adds_up_the_last_of(self, runs, *, held=0):
+        """A step of `runs`, each the numbers its ranks give it, of which
+        the cards hold the first `held`: the last one's sum, as each rank
+        has it.
+
+        Raises what a rank's step raised, once every rank's has ended.
+        """
         steps = [
-            self._threads.submit(rank.run, struct.pack("<4f", *[number] * 4))
-            for rank, number in zip(self._ranks, numbers, strict=True)
+            self._threads.submit(
+                rank.run, [_four_of(numbers[at]) for numbers in runs], held
+            )
+            for at, rank in enumerate(self._ranks)
         ]
         failures = [step.exception() for step in steps]
         self.ended = [type(failure).__name__ for failure in failures]
         return [struct.unpack("<4f", step.result())[0] for step in steps]
+
+    def ran_again(self):
+        """How many runs each rank has done again, by rank."""
+        return [rank.ran_again for rank in self._ranks]
 
     def wait_for_the_reset(self):
         """Wait until the unlucky rank's card has been reset."""
@@ -280,6 +361,24 @@ class Group:
             return execute(*args)
 
         card.execute = execute_after
+
+
+def _four_of(number):
+    """A run's input: `number`, four times."""
+    return struct.pack("<4f", *[number] * 4)
+
+
+def _recording_what_it_runs(card):
+    """Have `card` keep the number each run it starts is given: the list."""
+    ran = []
+    execute = card.execute
+
+    def execute_and_keep(handle, given, output_length):
+        ran.append(struct.unpack("<4f", given)[0])
+        return execute(handle, given, output_length)
+
+    card.execute = execute_and_keep
+    return ran
 
 
 class Backend:

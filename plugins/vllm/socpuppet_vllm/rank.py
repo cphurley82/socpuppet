@@ -1,11 +1,11 @@
 """🧵 A rank's part in a step the whole group runs, faults and all.
 
-A step is one run on every card at once, and each card's run waits for
-its peers'. The cards belong to four of vLLM's workers, processes that
-cannot reach each other's cards, so no one of them can do what a runtime
-that has all four does when one fails (`socpuppet.collectives`): stop the
-others', mend, load again, and go on. A `Rank` is one worker's part in
-doing it together.
+A step is one run on every card at once, or several, one after another,
+and each card's run waits for its peers'. The cards belong to four of
+vLLM's workers, processes that cannot reach each other's cards, so no one
+of them can do what a runtime that has all four does when one fails
+(`socpuppet.collectives`): stop the others', mend, load again, and go on.
+A `Rank` is one worker's part in doing it together.
 
 Two things join the ranks. What they know they pool, in step: `everyone`
 gives each rank what every rank said (vLLM's group does it, by gloo). And
@@ -20,14 +20,23 @@ A step, then, in each rank, is:
    say it is well, and wait until the operator says the generation is
    ready. Go on once every rank is in the same one.
 2. **Load** the program again, if the card has forgotten it, or the run
-   before this was stopped halfway.
-3. **Run** it, watching the record: a run still going when the generation
-   moves on is aborted, since a peer it waits for may never come.
-4. **Agree.** If every rank's run finished, that is the step. If one did
-   not, all start again from 1. A rank whose card failed told the operator
-   at once, which is what stops the others' runs. 💡 A step reads the
-   whole context afresh and leaves nothing on the cards, so running it
-   again gives what the first would have.
+   before this was stopped halfway, and say so to every rank.
+3. **Run** it, once for each of the step's runs the cards do not hold,
+   watching the record: a run still going when the generation moves on is
+   aborted, since a peer it waits for may never come.
+4. **Agree**, after each run. If every rank's run finished, that run is
+   done. If one did not, all start again from 1. A rank whose card failed
+   told the operator at once, which is what stops the others' runs.
+
+🎓 A program may keep something on its card from run to run: a key-value
+cache keeps each token's keys and values, so that a request is a run a
+token (`socpuppet_vllm.step.FromACache`). A step's runs are then every
+run its answer rests on, the request's from its first token, and the
+caller says how many of them the cards **hold** from its earlier steps.
+A program loaded again starts with nothing kept, and every rank's part of
+the cache is needed, so once any rank loads, every rank runs them all
+again from the first: `ran_again` counts them. 💡 A step that keeps
+nothing is one run, and running it again gives what the first would have.
 
 ⚠️ The ranks stay in step because each calls `everyone` the same number of
 times. So whatever goes wrong in one between two calls is caught, and
@@ -41,7 +50,8 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from socpuppet.accelerator_host import status_name
@@ -118,6 +128,10 @@ class Rank:
         self._joined = 0
         self._needs = 1
         self._must_load = False
+        #: How many runs this rank has done again: runs its card had done
+        #: once, and lost what they left when its program, or a peer's, was
+        #: loaded again.
+        self.ran_again = 0
 
     def join(self) -> None:
         """Be in the fabric's newest generation, every rank together.
@@ -126,20 +140,35 @@ class Rank:
         """
         self._join(time.monotonic() + self._patience)
 
-    def run(self, input_: bytes) -> bytes:
-        """Run the group's program on `input_`: this card's output.
+    def run(self, runs: Sequence[bytes], held: int) -> bytes:
+        """Run the group's program on each of `runs` in turn: the last's output.
 
-        Every rank calls it together. Raises StepFailed, in every rank, if
-        it could not be done.
+        The cards hold what the first `held` of them left there, fewer
+        than there are, and those are not run again; unless any rank's
+        program was loaded again since, which loses it, and then every
+        rank runs them all from the first. Every rank calls it together.
+        Raises StepFailed, in every rank, if it could not be done.
         """
         deadline = time.monotonic() + self._patience
         failures = []
+        #: How many of the runs have been done once, on any try: one done
+        #: after that is done again.
+        done = held
         for _ in range(ATTEMPTS):
             self._look_for_a_reset()
             try:
                 self._join(deadline)
-                self._together(self._load_if_it_must)
-                return self._together(lambda: self._run(input_, deadline))
+                loaded = self._together(self._load_if_it_must)
+                # 💡 A try that failed has every rank load again, so only
+                # the first try can start past the runs the cards hold.
+                first = 0 if any(self._everyone(loaded)) else held
+                for at in range(first, len(runs)):
+                    output = self._together(
+                        partial(self._run, runs[at], deadline)
+                    )
+                    self.ran_again += at < done
+                    done = max(done, at + 1)
+                return output
             except _NotTogether as failure:
                 failures.append(str(failure))
             except StepFailed as late:
@@ -218,10 +247,13 @@ class Rank:
             self._must_load = True
             self._over(self._joined, _in_words(fault))
 
-    def _load_if_it_must(self) -> None:
-        if self._must_load:
-            self._backend.load_again()
-            self._must_load = False
+    def _load_if_it_must(self) -> bool:
+        """Load the program again if it must be: whether it was."""
+        if not self._must_load:
+            return False
+        self._backend.load_again()
+        self._must_load = False
+        return True
 
     def _run(self, input_: bytes, deadline: float) -> bytes:
         """One run, stopped if the fabric changes under it, or it is late."""

@@ -231,7 +231,7 @@ class CardWorker(WorkerBase):
             # 💡 Held back, the model works out its program's input and runs
             # nothing: the run is the rank's, in step with the others'.
             self._compiled(*given)
-        output = self._rank.run(self._backend.held)
+        output = self._rank.run([self._backend.held], 0)
         _, lowered = self._backend.loaded()
         return int(lowered.output_tensor(output)[0].argmax())
 
