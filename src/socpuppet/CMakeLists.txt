@@ -494,6 +494,7 @@ target_sources(socpuppet_bindings INTERFACE
     bindings/python_bytes.h
     bindings/python_executor.h
     bindings/python_i2c_device.h
+    bindings/python_lent_bytes.h
     bindings/python_script.h
     bindings/python_spi_device.h
     bindings/python_tensor_operations.h)

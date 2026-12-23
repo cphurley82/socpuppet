@@ -13,6 +13,11 @@ A table of one's own is a dict, so an operation is a Python function away:
 the same matrix multiply in torch, a convolution, or a deliberately wrong
 answer, to watch what the firmware makes of it.
 
+💡 An operation is handed each operand as a read-only view of the bytes
+where the engine has them, with no copy made, and numpy reads them there
+(`numpy.frombuffer`). The view is good while the operation runs: what an
+operation returns is copied out before it ends.
+
 ⚠️ numpy is not one of socpuppet's own dependencies: install it with
 `pip install "socpuppet[numpy]"`. It is imported when an operation is
 first carried out, so a board with these operations is described, and
@@ -170,7 +175,7 @@ _INDEX_BYTES = 4
 
 
 def matmul(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `MATMUL`: the first operand times the second.
 
@@ -190,7 +195,7 @@ def matmul(
 
 
 def add(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `ADD`: the first operand plus the second, or its rows.
 
@@ -209,7 +214,7 @@ def add(
 
 
 def relu(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `RELU`: the operand with every number below 0 made 0.
 
@@ -223,7 +228,7 @@ def relu(
 
 
 def copy(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `COPY`: the operand, unchanged.
 
@@ -235,7 +240,7 @@ def copy(
 
 
 def gather(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `GATHER`: the table's rows that the indices name.
 
@@ -259,7 +264,7 @@ def gather(
 
 
 def rms_norm(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `RMS_NORM`: each row over its root mean square, scaled.
 
@@ -282,7 +287,7 @@ def rms_norm(
 
 
 def attention(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `ATTENTION`: causal attention, a head at a time.
 
@@ -319,7 +324,7 @@ def attention(
 
 
 def multiply(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `MULTIPLY`: the first operand times the second, or its rows.
 
@@ -338,7 +343,7 @@ def multiply(
 
 
 def linear(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `LINEAR`: the first operand times the second's transpose.
 
@@ -358,7 +363,7 @@ def linear(
 
 
 def batch_matmul(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `BATCH_MATMUL`: each matrix of a batch times its pair.
 
@@ -378,7 +383,7 @@ def batch_matmul(
 
 
 def unary(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `UNARY`: the function parameter 0 names, of each number.
 
@@ -405,7 +410,7 @@ def unary(
 
 
 def mean(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `MEAN`: each row's mean.
 
@@ -423,7 +428,7 @@ def mean(
 
 
 def softmax(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `SOFTMAX`: each row as weights that add up to one.
 
@@ -443,7 +448,7 @@ def softmax(
 
 
 def rearrange(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `REARRANGE`: the operand's numbers, as its layout says.
 
@@ -480,7 +485,7 @@ def rearrange(
 
 
 def concatenate(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `CONCATENATE`: the two operands' rows, side by side.
 
@@ -500,7 +505,7 @@ def concatenate(
 
 
 def integer(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `INTEGER`: each pair of integers, worked out by its kind.
 
@@ -528,7 +533,7 @@ def integer(
 
 
 def select(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `SELECT`: the second's number where the first is true.
 
@@ -559,7 +564,7 @@ def select(
 
 
 def scatter(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `SCATTER`: the matrix, with rows put at the indices.
 
@@ -586,7 +591,7 @@ def scatter(
 
 
 def cached_attention(
-    operands: Sequence[bytes], parameters: tuple[int, ...]
+    operands: Sequence[memoryview], parameters: tuple[int, ...]
 ) -> Buffer | None:
     """The standard `CACHED_ATTENTION`: one position's, a head at a time.
 

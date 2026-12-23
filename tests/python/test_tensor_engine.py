@@ -8,6 +8,7 @@ A script stands in for the card's CPU: it writes a step into the memory,
 tells the engine where it is, and reads the result back.
 """
 
+import pickle
 import struct
 
 import numpy as np
@@ -61,6 +62,91 @@ class TestWhenTheEngineRunsAStepWhoseOperationIsAPythonFunction:
         )
 
         assert result == every_other.tobytes()
+
+
+@pytest.mark.platform
+class TestWhenTheEngineHandsAPythonFunctionAStepsOperands:
+    def test_each_is_a_read_only_view_of_the_operands_bytes(self):
+        handed = []
+
+        def looks_at_its_operands(operands, parameters):
+            handed.extend(
+                (type(operand), operand.readonly, bytes(operand))
+                for operand in operands
+            )
+            return b"done"
+
+        result_of_one_step({7: looks_at_its_operands}, 7, [b"spam", b"eggs"], 4)
+
+        assert handed == [
+            (memoryview, True, b"spam"),
+            (memoryview, True, b"eggs"),
+        ]
+
+    def test_one_of_no_bytes_is_a_view_of_none(self):
+        handed = []
+
+        def looks_at_its_operand(operands, parameters):
+            handed.append(bytes(operands[0]))
+            return b"done"
+
+        result_of_one_step({7: looks_at_its_operand}, 7, [b""], 4)
+
+        assert handed == [b""]
+
+    @pytest.mark.parametrize(
+        "kept_of",
+        [
+            pytest.param(lambda operand: operand, id="the operand"),
+            pytest.param(lambda operand: operand[1:], id="a part of it"),
+            pytest.param(
+                lambda operand: np.frombuffer(operand, dtype=np.uint8),
+                id="a numpy array of its bytes",
+            ),
+            pytest.param(pickle.PickleBuffer, id="a buffer of it"),
+        ],
+    )
+    def test_a_function_that_keeps_one_past_its_return_is_told_to_keep_a_copy(
+        self, kept_of
+    ):
+        kept = []
+
+        def keeps_of_its_operand(operands, parameters):
+            kept.append(kept_of(operands[0]))
+            return b"done"
+
+        with pytest.raises(
+            BufferError, match=r"Operation 7 kept .*Keep a copy"
+        ):
+            result_of_one_step({7: keeps_of_its_operand}, 7, [b"spam"], 4)
+
+    def test_one_that_a_function_kept_can_no_longer_be_read(self):
+        kept = []
+
+        def keeps_its_operand(operands, parameters):
+            kept.append(operands[0])
+            return b"done"
+
+        with pytest.raises(BufferError):
+            result_of_one_step({7: keeps_its_operand}, 7, [b"spam"], 4)
+
+        with pytest.raises(ValueError, match="released"):
+            bytes(kept[0])
+
+    def test_one_kept_by_a_function_that_raised_can_no_longer_be_read(self):
+        kept = []
+
+        def keeps_its_operand_and_raises(operands, parameters):
+            kept.append(operands[0])
+            raise ZeroDivisionError("spam")
+
+        with pytest.raises(ZeroDivisionError):
+            result_of_one_step(
+                {7: keeps_its_operand_and_raises}, 7, [b"spam"], 4
+            )
+
+        with pytest.raises(ValueError, match="released"):
+            bytes(kept[0])
 
 
 class TestATableOfOperations:

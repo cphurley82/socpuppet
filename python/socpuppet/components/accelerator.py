@@ -28,12 +28,15 @@ if TYPE_CHECKING:
     from socpuppet.address_map import Reached
 
 #: 🧵 One of the tensor engine's operations: a Python callable that takes a
-#: step's operands, each as `bytes`, and its four parameters, and returns
-#: its result as anything with the buffer protocol, such as a numpy array,
-#: or None to fail the step (operands of shapes its parameters do not
-#: say, say). One that raises stops the run with its exception.
+#: step's operands, each a read-only view of its bytes, and its four
+#: parameters, and returns its result as anything with the buffer protocol,
+#: such as a numpy array, or None to fail the step (operands of shapes its
+#: parameters do not say, say). One that raises stops the run with its
+#: exception. ⚠️ An operand is lent, with no copy made, and is good only
+#: while the operation runs: one that keeps it, or a numpy array of its
+#: bytes, past its return stops the run. Keep `bytes(operand)` instead.
 type TensorOperation = Callable[
-    [Sequence[bytes], tuple[int, ...]], Buffer | None
+    [Sequence[memoryview], tuple[int, ...]], Buffer | None
 ]
 
 

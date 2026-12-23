@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -13,17 +14,22 @@
 
 #include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
+#include "socpuppet/bindings/python_lent_bytes.h"
 #include "socpuppet/core/tensor_operations.h"
 
 namespace socpuppet {
 
 // 🧵 The tensor engine's operations as a table of Python callables, by
 // number. Each is called as `operation(operands, parameters)`: the operands
-// a list of `bytes`, one for each, and the step's four parameters a tuple
-// of ints. It returns its result as anything with the buffer protocol
-// (bytes, a numpy array), whose bytes are the result, or None to say the
-// step cannot be carried out: operands that are not the shapes its
-// parameters say, say.
+// a list of read-only memoryviews, one for each, and the step's four
+// parameters a tuple of ints. It returns its result as anything with the
+// buffer protocol (bytes, a numpy array), whose bytes are the result, or
+// None to say the step cannot be carried out: operands that are not the
+// shapes its parameters say, say.
+//
+// An operand is lent (python_lent_bytes.h): the view is of the engine's own
+// bytes, with no copy made, and an operation that still has it when it
+// returns stops the simulation, as one that raises does.
 //
 // The engine calls it from its own thread process, so each call goes
 // through the executor, which runs Python on the main stack. An operation
@@ -47,21 +53,36 @@ class PythonTensorOperations : public TensorOperations {
     std::optional<std::vector<std::uint8_t>> result;
     executor_.Run([&] {
       namespace py = pybind11;
-      py::list given;
-      for (const std::span<const std::uint8_t> operand : operands) {
-        given.append(py::bytes(reinterpret_cast<const char*>(operand.data()),
-                               operand.size()));
+      LentBytes lent;
+      {
+        // In a block of its own: the list and the answer hold the views,
+        // and must be gone before the views are taken back.
+        py::list given;
+        for (const std::span<const std::uint8_t> operand : operands) {
+          given.append(lent.Lend(operand));
+        }
+        py::tuple told(parameters.size());
+        for (std::size_t index = 0; index < parameters.size(); ++index) {
+          told[index] = parameters[index];
+        }
+        if (const py::object answered = found->second(given, told);
+            !answered.is_none()) {
+          // Through a memoryview, which lays out any buffer's bytes in
+          // order, a numpy array's that is not contiguous among them.
+          const py::bytes bytes = py::memoryview(answered).attr("tobytes")();
+          result = BytesOf(std::string_view{bytes});
+        }
       }
-      py::tuple told(parameters.size());
-      for (std::size_t index = 0; index < parameters.size(); ++index) {
-        told[index] = parameters[index];
+      if (lent.TakeBack()) {
+        throw py::buffer_error(
+            "Operation " + std::to_string(operation) +
+            " kept one of its operands past its return, or something made "
+            "of one: a part of it, a numpy array of its bytes. An operand "
+            "is lent, a view of the bytes where the engine has them with "
+            "no copy made, and is good only while the operation runs: what "
+            "was kept must not be read. Keep a copy instead: "
+            "bytes(operand), or numpy's copy().");
       }
-      const py::object answered = found->second(given, told);
-      if (answered.is_none()) return;
-      // Through a memoryview, which lays out any buffer's bytes in order,
-      // a numpy array's that is not contiguous among them.
-      const py::bytes bytes = py::memoryview(answered).attr("tobytes")();
-      result = BytesOf(std::string_view{bytes});
     });
     return result;
   }

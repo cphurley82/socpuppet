@@ -23,6 +23,7 @@
 #include "socpuppet/bindings/python_bytes.h"
 #include "socpuppet/bindings/python_executor.h"
 #include "socpuppet/bindings/python_i2c_device.h"
+#include "socpuppet/bindings/python_lent_bytes.h"
 #include "socpuppet/bindings/python_script.h"
 #include "socpuppet/bindings/python_spi_device.h"
 #include "socpuppet/bindings/python_tensor_operations.h"
@@ -266,6 +267,9 @@ PYBIND11_MODULE(_core, m) {
   // Every build has the name "vfio_user_host", and one without it refuses
   // it.
   m.attr("has_vfio_user") = SOCPUPPET_HAS_VFIO_USER != 0;
+
+  // What a tensor operation's operand is a view of (python_lent_bytes.h).
+  socpuppet::LentBytes::Bind(m);
 
   py::class_<NativePlatform>(m, "Platform")
       .def(py::init<bool>(), py::arg("color_log"))
