@@ -90,6 +90,10 @@ class FakeFunction:
         self.taken += 1
         self.on_interrupt()
 
+    def close(self) -> None:
+        """Close it: like a real one, it has no eventfd from then on."""
+        self._interrupt = -1
+
     def register64(self, low: int, high: int) -> int:
         """The 64-bit value the driver wrote in two halves, `low` first."""
         return self.registers[high] << 32 | self.registers[low]
@@ -356,6 +360,20 @@ class TestWhenAScriptWaitsForAnInterrupt:
         host.carry_out(steps_of(sp.wait_irq(timeout=sp.ms(1))))
 
         assert quiet.taken == 0
+
+    def test_a_function_closed_since_is_waited_for_no_more(
+        self, host, eventfds
+    ):
+        closed = FakeFunction(interrupt=eventfds())
+        open_still = FakeFunction(interrupt=eventfds())
+        host.take_interrupts_of(closed)
+        host.take_interrupts_of(open_still)
+        closed.close()
+        os.eventfd_write(open_still.fileno(), 1)
+
+        came = host.carry_out(host.interrupt(timeout=sp.ms(1)))
+
+        assert (came, open_still.taken) == (1, 1)
 
     def test_its_steps_say_that_none_came_once_the_while_is_over(
         self, host, eventfds

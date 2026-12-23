@@ -83,16 +83,13 @@ class PciFunction(Protocol):
         ...
 
 
-class InterruptingFunction(PciFunction, Protocol):
-    """A PCI function whose interrupt a program can wait for.
-
-    A card's, or the switch's.
-    """
+class Interrupting(Protocol):
+    """Something whose interrupt a program can wait for."""
 
     def fileno(self) -> int:
-        """The eventfd the function's interrupt triggers.
+        """What to wait on: readable once an interrupt has come, until taken.
 
-        It is readable once an interrupt has come, until it is taken.
+        -1 once it is closed, and will interrupt no more.
         """
         ...
 
@@ -102,6 +99,13 @@ class InterruptingFunction(PciFunction, Protocol):
         The host calls it once `fileno` is readable, so it need not wait.
         """
         ...
+
+
+class InterruptingFunction(PciFunction, Interrupting, Protocol):
+    """A PCI function whose interrupt a program can wait for.
+
+    A card's, or the switch's.
+    """
 
 
 class IdentifiedFunction(InterruptingFunction, Protocol):
@@ -150,7 +154,7 @@ class UserSpaceHost:
         self._sleep = sleep
         self._functions: list[PciFunction] = []
         #: The functions whose interrupts end a wait for one.
-        self._interrupting: list[InterruptingFunction] = []
+        self._interrupting: list[Interrupting] = []
 
     def open_card(
         self, function: InterruptingFunction, *, memory_size: int
@@ -189,11 +193,12 @@ class UserSpaceHost:
         """The driver the fabric manager reaches the switch at `function` by."""
         return MappedFabricRegisters(registers=self.place(function))
 
-    def take_interrupts_of(self, function: InterruptingFunction) -> None:
+    def take_interrupts_of(self, function: Interrupting) -> None:
         """Have `function`'s interrupt end a wait for one, as a card's does.
 
         For the switch's: ⚠️ without it, a fabric manager given `interrupt`
         never hears that a link has changed. `open_card` does it for a card.
+        Once the function is closed, the host waits for it no more.
         """
         self._interrupting.append(function)
 
@@ -276,6 +281,9 @@ class UserSpaceHost:
         TimeoutError once `_PATIENCE` is up. Returns how many functions had
         interrupted.
         """
+        self._interrupting = [
+            each for each in self._interrupting if each.fileno() >= 0
+        ]
         ready, _, _ = select.select(
             self._interrupting,
             [],

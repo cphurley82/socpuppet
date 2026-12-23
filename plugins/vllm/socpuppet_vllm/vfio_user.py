@@ -116,7 +116,7 @@ class _CardAt:
         self._connected().write32(offset, value)
 
     def fileno(self) -> int:
-        return self._connected().fileno()
+        return -1 if self._function is None else self._function.fileno()
 
     def wait_for_interrupt(self) -> None:
         self._connected().wait_for_interrupt()
