@@ -10,8 +10,9 @@ namespace socpuppet {
 // function.
 struct PcieFunctionNumbers {
   explicit PcieFunctionNumbers(std::uint16_t requester_id)
-      : bus(static_cast<std::uint8_t>(requester_id >> 8U)),
-        device(static_cast<std::uint8_t>((requester_id >> 3U) & 0x1FU)),
+      : bus(static_cast<std::uint8_t>(std::uint32_t{requester_id} >> 8U)),
+        device(static_cast<std::uint8_t>((std::uint32_t{requester_id} >> 3U) &
+                                         0x1FU)),
         function(static_cast<std::uint8_t>(requester_id & 0x7U)) {}
 
   std::uint8_t bus;

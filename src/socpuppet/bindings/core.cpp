@@ -536,7 +536,8 @@ PYBIND11_MODULE(_core, m) {
       // process's bridges has said goodbye (models/run_free.h). Unless it is
       // None, `outside` is a `socpuppet.pump.FarEnds`, which it keeps up with.
       .def("run_free",
-           [](NativePlatform& self, py::object until, py::object outside) {
+           [](NativePlatform& self, py::object until,
+              const py::object& outside) {
              const std::optional<socpuppet::FarEndsOutside> far_ends =
                  FarEndsOutsideFrom(outside);
              self.WithoutGil([&] {

@@ -47,12 +47,16 @@ struct ProcessBridgeMessage {
   // no side effects), or a reply is to one. The reply to one says in its
   // `length` how many bytes the far target gave.
   bool debug = false;
-  // A write request's bytes, or a read reply's.
+  // A write request's bytes, or a read reply's. 💡 The `= {}` of this and
+  // of `extensions` is what lets a designated initializer leave them out:
+  // without it the compilers warn of a missing field, so it is not redundant.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<std::uint8_t> data = {};
   // A request's: what its transaction carries beyond address and bytes, as
   // the link the bridge stands in for writes it
   // (models/process_bridge_extensions.h). The bridge's core does not read
   // them.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<std::uint8_t> extensions = {};
 
   bool operator==(const ProcessBridgeMessage&) const = default;

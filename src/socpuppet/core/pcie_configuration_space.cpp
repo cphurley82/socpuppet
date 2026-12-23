@@ -94,7 +94,7 @@ std::size_t PcieConfigurationSpace::AddPciExpressCapability(
   constexpr std::uint8_t kVersion2 = 0x2;
   std::array<std::uint8_t, kRegisters> registers{};
   registers[0] = static_cast<std::uint8_t>(
-      kVersion2 | (static_cast<std::uint8_t>(type) << 4U));
+      kVersion2 | (static_cast<std::uint32_t>(type) << 4U));
   return AddCapability(kIdentifier, registers);
 }
 

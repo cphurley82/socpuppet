@@ -38,8 +38,11 @@ class SocketPipe final : public ProcessBridgePipe {
     // macOS waits for room in a send given MSG_DONTWAIT, where Linux does
     // not, and two ends each waiting there for the other to read wait for
     // ever.
+    // The flags are an int to fcntl(), and unsigned as the bits they are.
     const int flags = ::fcntl(socket_, F_GETFL);
-    if (flags < 0 || ::fcntl(socket_, F_SETFL, flags | O_NONBLOCK) < 0) {
+    if (flags < 0 || ::fcntl(socket_, F_SETFL,
+                             static_cast<int>(static_cast<unsigned>(flags) |
+                                              unsigned{O_NONBLOCK})) < 0) {
       throw std::runtime_error(std::format(
           "The socket of a process bridge, descriptor {}, cannot be used: "
           "{}. Give the bridge's end a connected local socket that is open "
@@ -134,7 +137,7 @@ class SocketPipe final : public ProcessBridgePipe {
   int socket_;
   bool gone_ = false;
   // Where each read puts what has come.
-  std::array<std::uint8_t, 64 * 1024> incoming_;
+  std::array<std::uint8_t, std::size_t{64} * 1024> incoming_;
   ProcessBridgeFrame::Reader reader_;
 };
 
