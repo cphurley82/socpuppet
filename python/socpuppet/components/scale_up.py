@@ -166,7 +166,7 @@ class ScaleUpSwitch(Component):
     """🎭 A stand-in for the switch where the cards' scale-up links meet.
 
     It has `port_count` ports and a table from accelerator ID to port, and
-    passes each access on to the port of the card it is for. `host` is its
+    routes each access to the port of the card it is for. `host` is its
     management registers, which the host reaches through a PCIe function of
     the switch's own: the ports' links, the route table, and the bit that
     says the fabric is ready. Each port `n` is two sockets: `from_port<n>`,

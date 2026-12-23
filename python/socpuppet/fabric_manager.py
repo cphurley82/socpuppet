@@ -36,7 +36,7 @@ LOOKS = 50
 class LinkTraffic(NamedTuple):
     """What one card has sent across the scale-up link, as the switch counts.
 
-    Each access the switch passed on to another card's port: how many
+    Each access the switch routed to another card's port: how many
     reads, writes and atomics, and how many bytes of data they carried,
     either way. Each count wraps at 32 bits.
     """

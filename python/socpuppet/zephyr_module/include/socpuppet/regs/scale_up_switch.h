@@ -81,21 +81,19 @@
 #define SCALE_UP_SWITCH_PORT_CONTROL_DOWN (1U << 0U)
 
 /*
- * How many reads the card on each port has sent that the switch passed on to
+ * How many reads the card on each port has sent that the switch routed to
  * another port: what crossed the link, counted where it came in. Each count
  * wraps at 32 bits.
  */
 #define SCALE_UP_SWITCH_PORT_READS      0x80U
 #define SCALE_UP_SWITCH_PORT_READS_SIZE 0x20U
 
-/*
- * How many writes the card on each port has sent that the switch passed on.
- */
+/* How many writes the card on each port has sent that the switch routed. */
 #define SCALE_UP_SWITCH_PORT_WRITES      0xA0U
 #define SCALE_UP_SWITCH_PORT_WRITES_SIZE 0x20U
 
 /*
- * How many atomics the card on each port has sent that the switch passed on:
+ * How many atomics the card on each port has sent that the switch routed:
  * adds, and compares and swaps.
  */
 #define SCALE_UP_SWITCH_PORT_ATOMICS      0xC0U

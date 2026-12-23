@@ -62,17 +62,17 @@ PORT_CONTROL_SIZE = 0x20
 #: the far end is told that too, so that it trains the link again.
 PORT_CONTROL_DOWN = 1 << 0
 
-#: How many reads the card on each port has sent that the switch passed on to
+#: How many reads the card on each port has sent that the switch routed to
 #: another port: what crossed the link, counted where it came in. Each count
 #: wraps at 32 bits.
 PORT_READS = 0x80
 PORT_READS_SIZE = 0x20
 
-#: How many writes the card on each port has sent that the switch passed on.
+#: How many writes the card on each port has sent that the switch routed.
 PORT_WRITES = 0xA0
 PORT_WRITES_SIZE = 0x20
 
-#: How many atomics the card on each port has sent that the switch passed on:
+#: How many atomics the card on each port has sent that the switch routed:
 #: adds, and compares and swaps.
 PORT_ATOMICS = 0xC0
 PORT_ATOMICS_SIZE = 0x20

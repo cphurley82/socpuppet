@@ -68,7 +68,7 @@ How to read it: the thick arrows are the cards' links, each of them two of the s
 
 **Counting.**
 
-- The switch counts what it routes, by the port each access came in on: so a port's counters say what the card on it has sent across the link. (The register table below says "passed on" for the same thing.)
+- The switch counts what it routes, by the port each access came in on: so a port's counters say what the card on it has sent across the link.
 - Reads, writes and atomics are counted apart (`PORT_READS`, `PORT_WRITES`, `PORT_ATOMICS`), and `PORT_BYTES` is the data they carried, either way.
 - An access the switch refuses is not counted; one a peer's port refuses, outside its window, is.
 - 🎓 A real switch counts its ports' traffic for the fabric's software to read: NVIDIA's DCGM reports each NVSwitch port's. 🧵 The fabric manager reads them as `fabric.traffic()`, one `sp.LinkTraffic` for each card.
@@ -100,9 +100,9 @@ How to read it: the two questions the switch asks of every access, in order, and
 | `0x20` | `PORT_STATUS[8]` | read, write | How each port's link is. Bit 0 `UP` (read only): The link is up: the far end trained it, and the port has not been held down since. Bit 1 `CHANGED` (write one to clear): The link has come up or gone down since the host last cleared this: so a link that went down and came up again between two looks is not missed, as a card's reset would make it. |
 | `0x40` | `PORT_FAR_END[8]` | read | What the far end of each port said it was, as it trained the link: a card's serial number. Zero for a port whose link has never come up. |
 | `0x60` | `PORT_CONTROL[8]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again. |
-| `0x80` | `PORT_READS[8]` | read | How many reads the card on each port has sent that the switch passed on to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits. |
-| `0xA0` | `PORT_WRITES[8]` | read | How many writes the card on each port has sent that the switch passed on. |
-| `0xC0` | `PORT_ATOMICS[8]` | read | How many atomics the card on each port has sent that the switch passed on: adds, and compares and swaps. |
+| `0x80` | `PORT_READS[8]` | read | How many reads the card on each port has sent that the switch routed to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits. |
+| `0xA0` | `PORT_WRITES[8]` | read | How many writes the card on each port has sent that the switch routed. |
+| `0xC0` | `PORT_ATOMICS[8]` | read | How many atomics the card on each port has sent that the switch routed: adds, and compares and swaps. |
 | `0xE0` | `PORT_BYTES[8]` | read | How many bytes of data those reads, writes and atomics carried, either way: what a read brought back, what a write took, and an atomic's word. |
 
 <!-- regs:scale_up_switch end -->

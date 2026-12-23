@@ -69,17 +69,17 @@ addrmap scale_up_switch {
     } PORT_CONTROL[8] @ 0x60 += 0x4;
 
     reg {
-        desc = "How many reads the card on each port has sent that the switch passed on to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits.";
+        desc = "How many reads the card on each port has sent that the switch routed to another port: what crossed the link, counted where it came in. Each count wraps at 32 bits.";
         field { sw = r; } VALUE[31:0] = 0;
     } PORT_READS[8] @ 0x80 += 0x4;
 
     reg {
-        desc = "How many writes the card on each port has sent that the switch passed on.";
+        desc = "How many writes the card on each port has sent that the switch routed.";
         field { sw = r; } VALUE[31:0] = 0;
     } PORT_WRITES[8] @ 0xA0 += 0x4;
 
     reg {
-        desc = "How many atomics the card on each port has sent that the switch passed on: adds, and compares and swaps.";
+        desc = "How many atomics the card on each port has sent that the switch routed: adds, and compares and swaps.";
         field { sw = r; } VALUE[31:0] = 0;
     } PORT_ATOMICS[8] @ 0xC0 += 0x4;
 
