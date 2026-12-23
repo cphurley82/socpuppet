@@ -58,6 +58,15 @@
  */
 #define SCALE_UP_FORWARDER_READY_READY (1U << 0U)
 
+/*
+ * Which ports' links interrupt the host: a bit for each port, bit 0 for port
+ * 0. While it is set, the port's `CHANGED` raises `irq0`, once however many
+ * ports have changed. While it is clear the port is masked: a change is kept
+ * in its `CHANGED`, and interrupts once the bit is set. The card's reset
+ * clears every bit.
+ */
+#define SCALE_UP_FORWARDER_INTERRUPT_ENABLE 0x010U
+
 /* How each port's link is. */
 #define SCALE_UP_FORWARDER_PORT_STATUS         0x080U
 #define SCALE_UP_FORWARDER_PORT_STATUS_SIZE    0x080U

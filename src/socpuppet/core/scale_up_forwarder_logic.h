@@ -116,6 +116,7 @@ class ScaleUpForwarderLogic : public ScaleUpRouting {
       .ready = SCALE_UP_FORWARDER_READY,
       .route_id = SCALE_UP_FORWARDER_ROUTE_ID,
       .route = SCALE_UP_FORWARDER_ROUTE,
+      .interrupt_enable = SCALE_UP_FORWARDER_INTERRUPT_ENABLE,
       .port_status = SCALE_UP_FORWARDER_PORT_STATUS,
       .port_far_end = SCALE_UP_FORWARDER_PORT_FAR_END,
       .port_control = SCALE_UP_FORWARDER_PORT_CONTROL,

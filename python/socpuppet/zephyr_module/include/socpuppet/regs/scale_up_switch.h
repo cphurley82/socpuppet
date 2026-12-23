@@ -48,6 +48,16 @@
  */
 #define SCALE_UP_SWITCH_ROUTE_VALID      (1U << 31U)
 
+/*
+ * Which ports' links interrupt the host: a bit for each port, bit 0 for port
+ * 0. While it is set, the port's `CHANGED` raises `irq0`, once however many
+ * ports have changed. While it is clear the port is masked: a change is kept
+ * in its `CHANGED`, and interrupts once the bit is set.
+ */
+#define SCALE_UP_SWITCH_INTERRUPT_ENABLE             0x10U
+#define SCALE_UP_SWITCH_INTERRUPT_ENABLE_PORTS_MASK  0x000000FFU
+#define SCALE_UP_SWITCH_INTERRUPT_ENABLE_PORTS_SHIFT 0U
+
 /* How each port's link is. */
 #define SCALE_UP_SWITCH_PORT_STATUS         0x20U
 #define SCALE_UP_SWITCH_PORT_STATUS_SIZE    0x20U

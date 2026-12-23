@@ -61,6 +61,7 @@ How to read it: follow the thick arrows from A's engine to C's memory. Each forw
 | `from_port0`, `to_port0` | The card's own [scale-up port](scale-up-port.md), which meets the forwarder as it would a switch. |
 | `from_port1`, `to_port1` ... | The link to each neighbour: what comes from its forwarder, and what goes to it. `sp.ScaleUpForwarder.link_ports(n)` names port `n`'s two. A port with no neighbour may be left unconnected. |
 | `host` | The registers, which the host reaches through the card's own PCIe function. |
+| `irq0` | The interrupt to the host: it rises when a link has changed, if the host has enabled that port's interrupt. A host that polls can leave it unconnected. |
 | `reset` | The card's reset. As it rises the forwarder is as at power-on, its table empty and its fabric not ready, and each neighbour whose link was up is told that it is down. |
 
 | Parameter | What it is |
@@ -117,6 +118,7 @@ They are in the card's BAR0 (the piece of the host's address map its PCIe functi
 | `0x004` | `ROUTE_ID` | read, write | Which accelerator ID `ROUTE` is about. Bits 9 to 0 `ID`: The ID, ten bits. |
 | `0x008` | `ROUTE` | read, write | The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it. Bits 7 to 0 `PORT`: Which port an access for the ID goes out of: 0 for this card's own ID, and a neighbour's port for any other. Bit 31 `VALID`: There is a route. An access for an ID with none is refused as having no route. |
 | `0x00C` | `READY` | read, write | Whether the fabric is ready, as whoever made it says on each of its cards. Bit 0 `READY`: The fabric is ready: this card, and every other in it, has its ID and its table. The card's reset clears this card's. The forwarder forwards whether or not this is set; it is for the host's programs that did not make the fabric, to read before they use the links. |
+| `0x010` | `INTERRUPT_ENABLE` | read, write | Which ports' links interrupt the host: a bit for each port, bit 0 for port 0. While it is set, the port's `CHANGED` raises `irq0`, once however many ports have changed. While it is clear the port is masked: a change is kept in its `CHANGED`, and interrupts once the bit is set. The card's reset clears every bit. |
 | `0x080` | `PORT_STATUS[32]` | read, write | How each port's link is. Bit 0 `UP` (read only): The link is up: both ends have asked for it, and neither has taken it down since. Bit 1 `CHANGED` (write one to clear): The link has come up or gone down since the host last cleared this. |
 | `0x100` | `PORT_FAR_END[32]` | read | What the far end of each port said it was, as the link was trained: the serial number of the card there. Zero for a port whose link has never come up. |
 | `0x180` | `PORT_CONTROL[32]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again. |

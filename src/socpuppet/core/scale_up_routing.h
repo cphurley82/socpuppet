@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "socpuppet/core/interrupt_requests.h"
 #include "socpuppet/core/scale_up_link.h"
 
 namespace socpuppet {
@@ -26,8 +27,15 @@ inline constexpr std::size_t kScaleUpAccessKinds = 3;
 // (core/scale_up_switch_logic.h) and a card's forwarder
 // (core/scale_up_forwarder_logic.h). Each has its registers where its own map
 // says.
-class ScaleUpRouting {
+//
+// It asks for the host's attention, on its one vector, while the link of a
+// port whose interrupt the host has enabled has changed.
+class ScaleUpRouting : public InterruptRequests {
  public:
+  bool Interrupting(std::size_t vector) const override;
+  bool Quieted() const override { return quieted_; }
+  void Rearm() override { quieted_ = false; }
+
   // The far end of `port`, which said it is `serial_number`, asks to bring
   // the link up. Returns whether it comes up: not while the host holds the
   // port down.
@@ -58,15 +66,16 @@ class ScaleUpRouting {
 
  protected:
   // Where a block's register map has the registers this answers, as offsets:
-  // the mark that the fabric is ready, the two of the route table, and the
-  // first of each per-port array, which have a word for each of `most_ports`
-  // ports.
+  // the mark that the fabric is ready, the two of the route table, which
+  // ports interrupt, and the first of each per-port array, which have a word
+  // for each of `most_ports` ports.
   struct Layout {
     std::uint32_t most_ports;
     std::uint64_t ports;
     std::uint64_t ready;
     std::uint64_t route_id;
     std::uint64_t route;
+    std::uint64_t interrupt_enable;
     std::uint64_t port_status;
     std::uint64_t port_far_end;
     std::uint64_t port_control;
@@ -119,6 +128,11 @@ class ScaleUpRouting {
   // ROUTE register has them.
   std::array<std::uint32_t, kScaleUpIds> routes_{};
   std::uint32_t route_id_ = 0;
+  // Which ports' links interrupt the host as they change, a bit each.
+  std::uint32_t interrupt_enable_ = 0;
+  // Whether the host has cleared a change, or written which ports interrupt,
+  // since the last Rearm().
+  bool quieted_ = false;
   std::vector<std::uint32_t> taken_down_;
   std::vector<std::uint32_t> let_up_;
 };

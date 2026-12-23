@@ -203,6 +203,23 @@ inline void LetUp(BusDriver& bus, std::uint32_t port) {
   WriteOfPort(bus, SCALE_UP_FORWARDER_PORT_CONTROL, port, 0);
 }
 
+inline void ClearChanged(BusDriver& bus, std::uint32_t port) {
+  WriteOfPort(bus, SCALE_UP_FORWARDER_PORT_STATUS, port,
+              SCALE_UP_FORWARDER_PORT_STATUS_CHANGED);
+}
+
+// Has the forwarder interrupt its host when a neighbour's link changes from
+// now on, and for nothing that changed before.
+inline constexpr std::uint32_t kNeighboursPorts =
+    (1U << kAsPortToB) | (1U << kAsPortToC);
+inline void InterruptWhenALinkChanges(BusDriver& bus) {
+  for (std::uint32_t port = 0; port < kPortCount; ++port) {
+    ClearChanged(bus, port);
+  }
+  bus.Write32(kForwarderBase + SCALE_UP_FORWARDER_INTERRUPT_ENABLE,
+              kNeighboursPorts);
+}
+
 inline void WriteRow(BusDriver& bus, const Row& row) {
   bus.Write32(kForwarderBase + SCALE_UP_FORWARDER_ROUTE_ID, row.id);
   bus.Write32(kForwarderBase + SCALE_UP_FORWARDER_ROUTE,
@@ -342,6 +359,7 @@ class ScaleUpForwarderContract : public ::testing::Test {
     add_driver("a", std::move(on_a));
     add_driver("b", std::move(on_b));
     add_driver("c", std::move(on_c));
+    AddLineWatcher(registry, "line_watcher");
     platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
     for (const std::string card : {"a", "b", "c"}) AddCard(card);
     Rig::Join(*platform_, {.card = "a", .port = kAsPortToB},
@@ -369,6 +387,14 @@ class ScaleUpForwarderContract : public ::testing::Test {
     platform_->DebugRead(card + ".driver.socket", kMemoryBase + at,
                          std::as_writable_bytes(std::span{bytes}));
     return socpuppet::LoadLittleEndian<std::uint32_t>(bytes);
+  }
+
+  // How many times the forwarder of the card named `card` has interrupted
+  // its host, a moment on: its line rises just after what raises it, and not
+  // during it.
+  int InterruptsAMomentOn(BusDriver& bus, const std::string& card) const {
+    bus.WaitFor(AMoment());
+    return platform_->template ModuleAt<LineWatcher>(card + ".irq0").Rises();
   }
 
   static void BringUp(BusDriver& bus, const Card& card) {
@@ -424,6 +450,8 @@ class ScaleUpForwarderContract : public ::testing::Test {
     platform_->Bind(card + ".forwarder.to_port0", card + ".port.from_link");
     platform_->Bind(card + ".resetter.line", card + ".port.reset");
     platform_->Bind(card + ".resetter.line", card + ".forwarder.reset");
+    platform_->Add(card + ".irq0", "line_watcher");
+    platform_->Bind(card + ".forwarder.irq0", card + ".irq0.line");
   }
 
   int cards_up_ = 0;
@@ -654,6 +682,62 @@ TYPED_TEST_P(ScaleUpForwarderContract, ACardResetIsNoLongerReady) {
 
   EXPECT_TRUE(ready_before);
   EXPECT_FALSE(ready_after);
+}
+
+// ---- The interrupt.
+
+TYPED_TEST_P(ScaleUpForwarderContract,
+             ALinkHeldDownAtTheFarEndInterruptsTheHostOnceAndAgainOnceItIsUp) {
+  bool enabled = false;
+  bool a_has_looked = false;
+  int before = -1;
+  int once_down = -1;
+  int once_up = -1;
+
+  this->Run(
+      [&](BusDriver& a) {
+        InterruptWhenALinkChanges(a);
+        before = this->InterruptsAMomentOn(a, "a");
+        enabled = true;
+        GoesDown(a, kAsPortToB);
+        once_down = this->InterruptsAMomentOn(a, "a");
+        ClearChanged(a, kAsPortToB);
+        a_has_looked = true;
+        ComesUp(a, kAsPortToB);
+        once_up = this->InterruptsAMomentOn(a, "a");
+      },
+      [&](BusDriver& b) {
+        WaitUntil(b, enabled);
+        HoldDown(b, kBsPortToA);
+        WaitUntil(b, a_has_looked);
+        LetUp(b, kBsPortToA);
+      });
+
+  EXPECT_EQ(before, 0);
+  EXPECT_EQ(once_down, 1);
+  EXPECT_EQ(once_up, 2);
+}
+
+TYPED_TEST_P(ScaleUpForwarderContract,
+             ACardResetInterruptsNobodyUntilItsHostEnablesItAgain) {
+  int once_reset = -1;
+  int once_up_again = -1;
+  int once_enabled = -1;
+
+  this->Run(Idle, [&](BusDriver& b) {
+    InterruptWhenALinkChanges(b);
+    this->Reset(b, "b");
+    once_reset = this->InterruptsAMomentOn(b, "b");
+    TrainTheLink(b, kB.serial);
+    ComesUp(b, kBsPortToA);
+    once_up_again = this->InterruptsAMomentOn(b, "b");
+    b.Write32(kForwarderBase + SCALE_UP_FORWARDER_INTERRUPT_ENABLE,
+              kNeighboursPorts);
+    once_enabled = this->InterruptsAMomentOn(b, "b");
+  });
+
+  EXPECT_EQ(once_up_again, once_reset);
+  EXPECT_EQ(once_enabled, once_reset + 1);
 }
 
 // ---- What is forwarded.
@@ -923,7 +1007,9 @@ REGISTER_TYPED_TEST_SUITE_P(
     AnAccessForAnIdWithNoRouteAtTheCardBetweenIsRefusedByIt,
     AnAccessWhoseRouteLeadsBackTheWayItCameIsRefused,
     AnAccessTheTablesSendRoundAndRoundIsRefusedInTheEnd,
-    AForwardedAccessOutsideTheFarWindowIsRefusedBeyond);
+    AForwardedAccessOutsideTheFarWindowIsRefusedBeyond,
+    ALinkHeldDownAtTheFarEndInterruptsTheHostOnceAndAgainOnceItIsUp,
+    ACardResetInterruptsNobodyUntilItsHostEnablesItAgain);
 
 }  // namespace scale_up_forwarding
 

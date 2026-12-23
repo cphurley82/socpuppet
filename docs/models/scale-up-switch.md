@@ -49,6 +49,7 @@ How to read it: the thick arrows are the cards' links, each of them two of the s
 | `from_port0`, `from_port1` ... | What comes from the port at the far end of each link. |
 | `to_port0`, `to_port1` ... | What goes to it. A port with nothing on it may be left unconnected. `sp.ScaleUpSwitch.link_ports(n)` names port `n`'s two. |
 | `host` | The management registers, which the host reaches through a PCIe function of the switch's own. A switch nobody manages may leave it unconnected: its links train all the same, and it routes nothing. |
+| `irq0` | The interrupt to the host: it rises when a port's link has changed, if the host has enabled that port's interrupt. A host that polls can leave it unconnected. |
 
 | Parameter | What it is |
 |---|---|
@@ -97,6 +98,7 @@ How to read it: the two questions the switch asks of every access, in order, and
 | `0x04` | `READY` | read, write | The fabric manager's mark that it has finished. Bit 0 `READY`: The fabric is ready: every card has its ID and every route is written. The switch routes whether or not this is set; the host's runtime reads it before it lets a program use the link. |
 | `0x08` | `ROUTE_ID` | read, write | Which accelerator ID `ROUTE` is about. Bits 9 to 0 `ID`: The ID, ten bits. |
 | `0x0C` | `ROUTE` | read, write | The route to the accelerator ID `ROUTE_ID` names: writing it writes the table, and reading it reads it. Bits 7 to 0 `PORT`: Which port an access for the ID goes out of. Bit 31 `VALID`: There is a route. An access for an ID with none is refused as having no route. |
+| `0x10` | `INTERRUPT_ENABLE` | read, write | Which ports' links interrupt the host: a bit for each port, bit 0 for port 0. While it is set, the port's `CHANGED` raises `irq0`, once however many ports have changed. While it is clear the port is masked: a change is kept in its `CHANGED`, and interrupts once the bit is set. Bits 7 to 0 `PORTS`. |
 | `0x20` | `PORT_STATUS[8]` | read, write | How each port's link is. Bit 0 `UP` (read only): The link is up: the far end trained it, and the port has not been held down since. Bit 1 `CHANGED` (write one to clear): The link has come up or gone down since the host last cleared this: so a link that went down and came up again between two looks is not missed, as a card's reset would make it. |
 | `0x40` | `PORT_FAR_END[8]` | read | What the far end of each port said it was, as it trained the link: a card's serial number. Zero for a port whose link has never come up. |
 | `0x60` | `PORT_CONTROL[8]` | read, write | What the host asks of each port. Bit 0 `DOWN`: Hold the link down: a link that is up goes down, and the far end is told; none comes up while this is set. Clearing it lets the port up again, and the far end is told that too, so that it trains the link again. |

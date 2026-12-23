@@ -42,6 +42,13 @@ READY = 0x00C
 #: fabric, to read before they use the links.
 READY_READY = 1 << 0
 
+#: Which ports' links interrupt the host: a bit for each port, bit 0 for port
+#: 0. While it is set, the port's `CHANGED` raises `irq0`, once however many
+#: ports have changed. While it is clear the port is masked: a change is kept
+#: in its `CHANGED`, and interrupts once the bit is set. The card's reset
+#: clears every bit.
+INTERRUPT_ENABLE = 0x010
+
 #: How each port's link is.
 PORT_STATUS = 0x080
 PORT_STATUS_SIZE = 0x080

@@ -171,6 +171,15 @@ TEST(WhenTheHostMarksTheFabricReady, ItReadsAsReady) {
   EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_READY), SCALE_UP_SWITCH_READY_READY);
 }
 
+TEST(WhenTheHostEnablesTheInterruptsOfPortsTheSwitchHasNot,
+     OnlyThoseItHasReadBackAsEnabled) {
+  Rig rig;
+
+  rig.Write(SCALE_UP_SWITCH_INTERRUPT_ENABLE, 0xFFFF'FFFF);
+
+  EXPECT_EQ(rig.Read(SCALE_UP_SWITCH_INTERRUPT_ENABLE), 0b1111U);
+}
+
 TEST(WhenTheHostReadsAPortsRegisterTheSwitchHasNot, ItIsRefused) {
   Rig rig;
   std::array<std::uint8_t, 4> value{};

@@ -101,7 +101,9 @@ class ScaleUpForwarder(Component):
     port 0; the neighbours are on ports 1 and up. Each port `n` is two
     sockets, `from_port<n>` and `to_port<n>`, as the switch's are. `host`
     is its registers, which the host reaches through the card's PCIe
-    function: the table, each port's link, and what each has sent. The
+    function: the table, each port's link, and what each has sent. `irq0`
+    is its interrupt to the host, which rises when a link has changed, if
+    the host has enabled that port's. The
     card's firmware does not know of it: when the firmware has the card's
     port train, the forwarder trains every neighbour's link. As `reset`
     rises, it is as at power-on, and the links that were up go down.
@@ -130,11 +132,13 @@ class ScaleUpForwarder(Component):
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:
-        """`host` and `reset`, then each port's two sockets."""
+        """`host`, `irq0` and `reset`, then each port's two sockets."""
         return (
             # A forwarder no host reaches trains its links, and routes
             # nothing.
             target("host", required=False),
+            # A host may look at the ports instead.
+            wire_out("irq0", required=False),
             wire_in("reset"),
             *(
                 spec
@@ -169,7 +173,9 @@ class ScaleUpSwitch(Component):
     routes each access to the port of the card it is for. `host` is its
     management registers, which the host reaches through a PCIe function of
     the switch's own: the ports' links, the route table, and the bit that
-    says the fabric is ready. Each port `n` is two sockets: `from_port<n>`,
+    says the fabric is ready. `irq0` is its interrupt to the host, which
+    rises when a port's link has changed, if the host has enabled that
+    port's. Each port `n` is two sockets: `from_port<n>`,
     where the card's port sends, and `to_port<n>`, where the switch sends to
     it.
     """
@@ -193,10 +199,12 @@ class ScaleUpSwitch(Component):
 
     @property
     def port_specs(self) -> tuple[PortSpec, ...]:
-        """`host`, then each port's two sockets, which may be left alone."""
+        """`host` and `irq0`, then each port's two, all optional."""
         return (
             # A switch nobody manages trains its links, and routes nothing.
             target("host", required=False),
+            # Its manager may look at the ports instead.
+            wire_out("irq0", required=False),
             *(
                 spec
                 for port in range(self.port_count)

@@ -39,6 +39,7 @@ class ScaleUpSwitchLogic : public ScaleUpRouting {
       .ready = SCALE_UP_SWITCH_READY,
       .route_id = SCALE_UP_SWITCH_ROUTE_ID,
       .route = SCALE_UP_SWITCH_ROUTE,
+      .interrupt_enable = SCALE_UP_SWITCH_INTERRUPT_ENABLE,
       .port_status = SCALE_UP_SWITCH_PORT_STATUS,
       .port_far_end = SCALE_UP_SWITCH_PORT_FAR_END,
       .port_control = SCALE_UP_SWITCH_PORT_CONTROL,

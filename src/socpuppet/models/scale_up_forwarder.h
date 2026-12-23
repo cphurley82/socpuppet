@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <systemc>
 #include <tlm>
@@ -12,6 +13,7 @@
 
 #include "socpuppet/core/scale_up_forwarder_logic.h"
 #include "socpuppet/core/time.h"
+#include "socpuppet/models/interrupt_lines.h"
 #include "socpuppet/models/scale_up_link.h"
 #include "socpuppet/models/scale_up_routing.h"
 #include "socpuppet/models/tie_low.h"
@@ -29,6 +31,9 @@ namespace socpuppet {
 //   from_port[n], to_port[n]  the link to neighbour n, 1 and up: what comes
 //                             from its forwarder, and what goes to it
 //   host                      the registers, as the host reaches them
+//   irq                       the line for its one vector: it rises when a
+//                             link has changed whose port the host has
+//                             enabled
 //   reset                     the card's reset: as it rises, the forwarder is
 //                             as at power-on, and each neighbour whose link
 //                             was up is told
@@ -39,6 +44,7 @@ class ScaleUpForwarder : public sc_core::sc_module {
   sc_core::sc_vector<tlm_utils::simple_initiator_socket<ScaleUpForwarder>>
       to_port;
   tlm_utils::simple_target_socket<ScaleUpForwarder> host{"host"};
+  sc_core::sc_vector<sc_core::sc_out<bool>> irq{"irq", 1};
   sc_core::sc_in<bool> reset{"reset"};
 
   // `neighbours` is how many links it has beside its card's own port, and
@@ -49,6 +55,7 @@ class ScaleUpForwarder : public sc_core::sc_module {
         from_port("from_port", neighbours + 1),
         to_port("to_port", neighbours + 1),
         logic_(neighbours + 1),
+        lines_("lines", irq, logic_),
         training_(ToScTime(training)) {
     for (std::uint32_t port = 0; port < logic_.Ports(); ++port) {
       from_port[port].register_b_transport(this, &ScaleUpForwarder::Receive,
@@ -78,6 +85,7 @@ class ScaleUpForwarder : public sc_core::sc_module {
     AccessRegisters(logic_, transaction);
     if (transaction.is_write()) {
       far_ends_to_be_told_.notify(sc_core::SC_ZERO_TIME);
+      lines_.Update();
     }
   }
 
@@ -105,16 +113,19 @@ class ScaleUpForwarder : public sc_core::sc_module {
       if (!logic_.StartAsking(port)) continue;
       const std::optional<ScaleUpFarEnd> far_end =
           AskToTrain(to_port[port], logic_.SerialNumber());
-      if (far_end && !logic_.FarEndSaidYes(port, far_end->serial_number)) {
-        Tell(to_port[port], ScaleUpLinkMessage::kDown);
-      }
+      if (!far_end) continue;
+      const bool up = logic_.FarEndSaidYes(port, far_end->serial_number);
+      lines_.Update();
+      if (!up) Tell(to_port[port], ScaleUpLinkMessage::kDown);
     }
   }
 
   void Reset() {
     for (;;) {
       wait(reset.posedge_event());
-      for (const std::uint32_t port : logic_.Reset()) {
+      const std::vector<std::uint32_t> were_up = logic_.Reset();
+      lines_.Update();
+      for (const std::uint32_t port : were_up) {
         Tell(to_port[port], ScaleUpLinkMessage::kDown);
       }
     }
@@ -126,6 +137,7 @@ class ScaleUpForwarder : public sc_core::sc_module {
     const auto port = static_cast<std::uint32_t>(from);
     if (const auto* control = transaction.get_extension<ScaleUpLinkControl>()) {
       Heed(port, *control, transaction);
+      lines_.Update();
       return;
     }
     auto* route = transaction.get_extension<ScaleUpRoute>();
@@ -187,6 +199,8 @@ class ScaleUpForwarder : public sc_core::sc_module {
   }
 
   ScaleUpForwarderLogic logic_;
+  // Writes `irq` from what the logic asks of the host.
+  InterruptLines lines_;
   sc_core::sc_time training_;
   sc_core::sc_event training_asked_;
   sc_core::sc_event far_ends_to_be_told_;

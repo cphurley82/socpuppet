@@ -38,6 +38,14 @@ ROUTE_PORT_SHIFT = 0
 #: route.
 ROUTE_VALID = 1 << 31
 
+#: Which ports' links interrupt the host: a bit for each port, bit 0 for port
+#: 0. While it is set, the port's `CHANGED` raises `irq0`, once however many
+#: ports have changed. While it is clear the port is masked: a change is kept
+#: in its `CHANGED`, and interrupts once the bit is set.
+INTERRUPT_ENABLE = 0x10
+INTERRUPT_ENABLE_PORTS_MASK = 0x000000FF
+INTERRUPT_ENABLE_PORTS_SHIFT = 0
+
 #: How each port's link is.
 PORT_STATUS = 0x20
 PORT_STATUS_SIZE = 0x20

@@ -313,6 +313,8 @@ Registry BuiltinComponents() {
     std::vector<Port> ports{
         // A forwarder no host reaches trains its links, and routes nothing.
         TargetPort("host", module->host, /*required=*/false),
+        // A host may look at the ports instead.
+        WireSourcePort("irq0", module->irq[0], /*required=*/false),
         WireSinkPort("reset", module->reset),
     };
     // A port with nothing at its far end may be left unconnected: a chip at
@@ -351,6 +353,8 @@ Registry BuiltinComponents() {
     // A switch nobody manages trains its links, and routes nothing.
     std::vector<Port> ports{
         TargetPort("host", module->host, /*required=*/false),
+        // Its manager may look at the ports instead.
+        WireSourcePort("irq0", module->irq[0], /*required=*/false),
     };
     // A port with nothing at its far end may be left unconnected.
     for (std::size_t port = 0; port < module->from_port.size(); ++port) {

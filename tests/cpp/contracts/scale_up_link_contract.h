@@ -99,6 +99,29 @@ inline void LetPortUp(BusDriver& manager, std::uint32_t port) {
   manager.Write32(OfPort(SCALE_UP_SWITCH_PORT_CONTROL, port), 0);
 }
 
+inline bool SwitchPortHasChanged(BusDriver& manager, std::uint32_t port) {
+  return (manager.Read32(OfPort(SCALE_UP_SWITCH_PORT_STATUS, port)) &
+          SCALE_UP_SWITCH_PORT_STATUS_CHANGED) != 0;
+}
+
+inline void ClearChanged(BusDriver& manager, std::uint32_t port) {
+  manager.Write32(OfPort(SCALE_UP_SWITCH_PORT_STATUS, port),
+                  SCALE_UP_SWITCH_PORT_STATUS_CHANGED);
+}
+
+// Has the switch interrupt for the links of `ports`, a bit each, alone.
+inline void EnableInterrupts(BusDriver& manager, std::uint32_t ports) {
+  manager.Write32(SCALE_UP_SWITCH_INTERRUPT_ENABLE, ports);
+}
+inline constexpr std::uint32_t kBothPorts = (1U << kPortOfA) | (1U << kPortOfB);
+
+// Has the switch interrupt for the links of `ports` that change from now on.
+inline void InterruptWhenALinkChanges(BusDriver& manager, std::uint32_t ports) {
+  ClearChanged(manager, kPortOfA);
+  ClearChanged(manager, kPortOfB);
+  EnableInterrupts(manager, ports);
+}
+
 // Waits for both links, and writes a route to each card.
 inline void RouteBothCards(BusDriver& manager) {
   for (const std::uint32_t port : {kPortOfA, kPortOfB}) {
@@ -144,10 +167,13 @@ class ScaleUpLinkContract : public ::testing::Test {
     AddBusDriver(registry, "driver_on_a", then_done(std::move(on_a)));
     AddBusDriver(registry, "driver_on_b", then_done(std::move(on_b)));
     AddBusDriver(registry, "manager", then_done(std::move(manager)));
+    AddLineWatcher(registry, "line_watcher");
     platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
     platform_->Add("fabric.switch", "scale_up_switch", {{"port_count", 2}});
     platform_->Add("fabric.manager", "manager");
     platform_->Bind("fabric.manager.socket", "fabric.switch.host");
+    platform_->Add("fabric.irq0", "line_watcher");
+    platform_->Bind("fabric.switch.irq0", "fabric.irq0.line");
     AddCard("a", "driver_on_a");
     AddCard("b", "driver_on_b");
     Rig::Join(*platform_, "a", kPortOfA);
@@ -162,6 +188,13 @@ class ScaleUpLinkContract : public ::testing::Test {
     platform_->DebugRead(card + ".driver.socket", kMemoryBase + at,
                          std::as_writable_bytes(std::span{bytes}));
     return socpuppet::LoadLittleEndian<std::uint32_t>(bytes);
+  }
+
+  // How many times the switch has interrupted its manager, a moment on: its
+  // line rises just after what raises it, and not during it.
+  int InterruptsAMomentOn(BusDriver& bus) const {
+    bus.WaitFor(AMoment());
+    return platform_->template ModuleAt<LineWatcher>("fabric.irq0").Rises();
   }
 
   Fabric fabric_;
@@ -439,6 +472,125 @@ TYPED_TEST_P(ScaleUpLinkContract, TwoCardsAddingToOneWordLoseNoUpdate) {
   EXPECT_EQ(this->WordInMemoryOf("b", kWindowBase + 0x30), 2 * kAdds);
 }
 
+// ---- What the switch's manager may rely on of its interrupt.
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             ALinkThatGoesDownInterruptsAManagerThatEnabledItsPort) {
+  int before = -1;
+  int after = -1;
+
+  this->Run([](BusDriver&) {}, [](BusDriver&) {},
+            [&](BusDriver& manager) {
+              InterruptWhenALinkChanges(manager, kBothPorts);
+              before = this->InterruptsAMomentOn(manager);
+              HoldPortDown(manager, kPortOfB);
+              after = this->InterruptsAMomentOn(manager);
+            });
+
+  EXPECT_EQ(before, 0);
+  EXPECT_EQ(after, 1);
+}
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             ALinkThatChangedWhileItsPortWasMaskedInterruptsOnceItIsEnabled) {
+  int masked = -1;
+  int enabled = -1;
+
+  this->Run([](BusDriver&) {}, [](BusDriver&) {},
+            [&](BusDriver& manager) {
+              InterruptWhenALinkChanges(manager, 1U << kPortOfA);
+              HoldPortDown(manager, kPortOfB);
+              masked = this->InterruptsAMomentOn(manager);
+              EnableInterrupts(manager, kBothPorts);
+              enabled = this->InterruptsAMomentOn(manager);
+            });
+
+  EXPECT_EQ(masked, 0);
+  EXPECT_EQ(enabled, 1);
+}
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             TwoLinksThatChangeBeforeTheManagerLooksInterruptOnceAndBothSaySo) {
+  int interrupts = -1;
+  std::array<bool, 2> changed{};
+
+  this->Run([](BusDriver&) {}, [](BusDriver&) {},
+            [&](BusDriver& manager) {
+              InterruptWhenALinkChanges(manager, kBothPorts);
+              HoldPortDown(manager, kPortOfA);
+              manager.WaitFor(AMoment());
+              HoldPortDown(manager, kPortOfB);
+              interrupts = this->InterruptsAMomentOn(manager);
+              for (const std::uint32_t port : {kPortOfA, kPortOfB}) {
+                changed[port] = SwitchPortHasChanged(manager, port);
+              }
+            });
+
+  EXPECT_EQ(interrupts, 1);
+  EXPECT_EQ(changed, (std::array{true, true}));
+}
+
+// 💡 An interrupt is a message, sent as the line rises. Had the line stayed
+// high for the port that is left, no message would say so.
+TYPED_TEST_P(ScaleUpLinkContract,
+             AManagerThatClearsOneOfTwoChangesIsInterruptedAgainForTheOther) {
+  int before = -1;
+  int after = -1;
+
+  this->Run([](BusDriver&) {}, [](BusDriver&) {},
+            [&](BusDriver& manager) {
+              // Both links came up, and nobody has cleared either change.
+              EnableInterrupts(manager, kBothPorts);
+              before = this->InterruptsAMomentOn(manager);
+              ClearChanged(manager, kPortOfA);
+              after = this->InterruptsAMomentOn(manager);
+            });
+
+  EXPECT_EQ(after, before + 1);
+}
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             AManagerThatMasksAChangeAndEnablesItAtOnceIsInterruptedAgain) {
+  int before = -1;
+  int after = -1;
+
+  this->Run([](BusDriver&) {}, [](BusDriver&) {},
+            [&](BusDriver& manager) {
+              // Both links came up, and nobody has cleared either change.
+              EnableInterrupts(manager, kBothPorts);
+              before = this->InterruptsAMomentOn(manager);
+              EnableInterrupts(manager, 0);
+              EnableInterrupts(manager, kBothPorts);
+              after = this->InterruptsAMomentOn(manager);
+            });
+
+  EXPECT_EQ(after, before + 1);
+}
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             ACardThatTrainsItsLinkInterruptsTheSwitchsManager) {
+  bool enabled = false;
+  int before = -1;
+  int after = -1;
+
+  this->RunRaw(
+      [&](BusDriver& a) {
+        WaitUntil(a, enabled);
+        TrainTheLink(a, kSerialOfA);
+      },
+      [](BusDriver&) {},
+      [&](BusDriver& manager) {
+        EnableInterrupts(manager, kBothPorts);
+        before = this->InterruptsAMomentOn(manager);
+        enabled = true;
+        while (!SwitchPortIsUp(manager, kPortOfA)) manager.WaitFor(AMoment());
+        after = this->InterruptsAMomentOn(manager);
+      });
+
+  EXPECT_EQ(before, 0);
+  EXPECT_EQ(after, 1);
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     ScaleUpLinkContract, EachLinkComesUpAndEachEndKnowsTheOther,
     AWriteToAPeerLandsInItsWindowAndReadsBack,
@@ -448,8 +600,13 @@ REGISTER_TYPED_TEST_SUITE_P(
     APortTheSwitchHoldsDownCannotBeTrained,
     WhenTheSwitchLetsAPortUpAgainItsLinkTrainsAgainByItself,
     ACardWithNoIdCanSendNothing, AnAtomicAddAnswersTheOldValueAndAdds,
-    ACompareAndSwapSwapsOnlyWhatItExpected,
-    TwoCardsAddingToOneWordLoseNoUpdate);
+    ACompareAndSwapSwapsOnlyWhatItExpected, TwoCardsAddingToOneWordLoseNoUpdate,
+    ALinkThatGoesDownInterruptsAManagerThatEnabledItsPort,
+    ALinkThatChangedWhileItsPortWasMaskedInterruptsOnceItIsEnabled,
+    TwoLinksThatChangeBeforeTheManagerLooksInterruptOnceAndBothSaySo,
+    AManagerThatClearsOneOfTwoChangesIsInterruptedAgainForTheOther,
+    AManagerThatMasksAChangeAndEnablesItAtOnceIsInterruptedAgain,
+    ACardThatTrainsItsLinkInterruptsTheSwitchsManager);
 
 }  // namespace scale_up_contract
 

@@ -16,7 +16,7 @@ enum scale_up_forwarder_reason_e {
 addrmap scale_up_forwarder {
     name = "Scale-up forwarder";
     desc = "What the host reads and writes of a card's forwarder: how many ports it has, the table of which port each accelerator ID leaves by, whether the fabric is ready, how each port's link is and what said it was at the far end, what each port has sent and how much of it was forwarded, and the last access that was refused.";
-    // Four registers, then ten arrays of 32, one for each port it can have.
+    // Five registers, then ten arrays of 32, one for each port it can have.
     block_size = 0x800;
     default regwidth = 32;
 
@@ -49,6 +49,11 @@ addrmap scale_up_forwarder {
             desc = "The fabric is ready: this card, and every other in it, has its ID and its table. The card's reset clears this card's. The forwarder forwards whether or not this is set; it is for the host's programs that did not make the fabric, to read before they use the links.";
         } READY[0:0] = 0;
     } READY @ 0x0C;
+
+    reg {
+        desc = "Which ports' links interrupt the host: a bit for each port, bit 0 for port 0. While it is set, the port's `CHANGED` raises `irq0`, once however many ports have changed. While it is clear the port is masked: a change is kept in its `CHANGED`, and interrupts once the bit is set. The card's reset clears every bit.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } INTERRUPT_ENABLE @ 0x10;
 
     reg {
         desc = "How each port's link is.";

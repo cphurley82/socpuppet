@@ -1,5 +1,7 @@
 #include "socpuppet/core/scale_up_routing.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,11 @@ constexpr std::uint32_t kDown = SCALE_UP_SWITCH_PORT_CONTROL_DOWN;
 constexpr std::uint32_t kIdMask = SCALE_UP_SWITCH_ROUTE_ID_ID_MASK;
 constexpr std::uint32_t kPortMask = SCALE_UP_SWITCH_ROUTE_PORT_MASK;
 constexpr std::uint32_t kValid = SCALE_UP_SWITCH_ROUTE_VALID;
+
+// A bit for each of `ports` ports, 32 at most.
+constexpr std::uint32_t PortsAsBits(std::size_t ports) {
+  return static_cast<std::uint32_t>((std::uint64_t{1} << ports) - 1);
+}
 
 // The route table has a route for every ID a fabric has.
 static_assert(kIdMask + 1 == kScaleUpIds);
@@ -46,6 +53,7 @@ std::optional<std::uint32_t> ScaleUpRouting::ReadRegister(
   if (offset == layout_->ready) return ready_ ? kReady : 0U;
   if (offset == layout_->route_id) return route_id_;
   if (offset == layout_->route) return routes_[route_id_];
+  if (offset == layout_->interrupt_enable) return interrupt_enable_;
   if (const auto status = PortAt(offset, layout_->port_status)) {
     return (ports_[*status].up ? kUp : 0U) |
            (ports_[*status].changed ? kChanged : 0U);
@@ -88,13 +96,33 @@ bool ScaleUpRouting::WriteRegister(std::uint64_t offset, std::uint32_t value) {
     routes_[route_id_] = value & (kPortMask | kValid);
     return true;
   }
+  if (offset == layout_->interrupt_enable) {
+    interrupt_enable_ = value & PortsAsBits(ports_.size());
+    // A host that masks a change and at once enables it again is told of it
+    // again: the line has to fall first.
+    quieted_ = true;
+    return true;
+  }
   if (const auto port = PortAt(offset, layout_->port_status)) {
-    if ((value & kChanged) != 0) ports_[*port].changed = false;
+    if ((value & kChanged) != 0) {
+      ports_[*port].changed = false;
+      quieted_ = true;
+    }
     return true;
   }
   if (const auto port = PortAt(offset, layout_->port_control)) {
     Control(*port, (value & kDown) != 0);
     return true;
+  }
+  return false;
+}
+
+bool ScaleUpRouting::Interrupting(std::size_t vector) const {
+  if (vector != 0 || quieted_) return false;
+  for (std::size_t port = 0; port < ports_.size(); ++port) {
+    if (ports_[port].changed && ((interrupt_enable_ >> port) & 1U) != 0) {
+      return true;
+    }
   }
   return false;
 }

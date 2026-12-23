@@ -10,6 +10,7 @@
 #include <tlm_utils/simple_target_socket.h>
 
 #include "socpuppet/core/scale_up_switch_logic.h"
+#include "socpuppet/models/interrupt_lines.h"
 #include "socpuppet/models/scale_up_link.h"
 #include "socpuppet/models/scale_up_routing.h"
 
@@ -24,18 +25,22 @@ namespace socpuppet {
 //   from_port[n]  what comes from the card's port at the far end of link n
 //   to_port[n]    what goes to it
 //   host          the management registers, as the host reaches them
+//   irq           the line for the host's one vector: it rises when a link
+//                 has changed whose port the host has enabled
 class ScaleUpSwitch : public sc_core::sc_module {
  public:
   sc_core::sc_vector<tlm_utils::simple_target_socket_tagged<ScaleUpSwitch>>
       from_port;
   sc_core::sc_vector<tlm_utils::simple_initiator_socket<ScaleUpSwitch>> to_port;
   tlm_utils::simple_target_socket<ScaleUpSwitch> host{"host"};
+  sc_core::sc_vector<sc_core::sc_out<bool>> irq{"irq", 1};
 
   ScaleUpSwitch(const sc_core::sc_module_name& name, std::uint32_t ports)
       : sc_module(name),
         from_port("from_port", ports),
         to_port("to_port", ports),
-        logic_(ports) {
+        logic_(ports),
+        lines_("lines", irq, logic_) {
     for (std::uint32_t port = 0; port < ports; ++port) {
       from_port[port].register_b_transport(this, &ScaleUpSwitch::Pass,
                                            static_cast<int>(port));
@@ -49,7 +54,9 @@ class ScaleUpSwitch : public sc_core::sc_module {
   void Manage(tlm::tlm_generic_payload& transaction,
               sc_core::sc_time& /*delay*/) {
     AccessRegisters(logic_, transaction);
-    if (transaction.is_write()) ports_taken_down_.notify(sc_core::SC_ZERO_TIME);
+    if (!transaction.is_write()) return;
+    ports_taken_down_.notify(sc_core::SC_ZERO_TIME);
+    lines_.Update();
   }
 
   unsigned Look(tlm::tlm_generic_payload& transaction) {
@@ -72,13 +79,8 @@ class ScaleUpSwitch : public sc_core::sc_module {
             sc_core::sc_time& delay) {
     const auto port = static_cast<std::uint32_t>(from);
     if (const auto* control = transaction.get_extension<ScaleUpLinkControl>()) {
-      if (control->message == ScaleUpLinkMessage::kDown) {
-        logic_.FarEndTookTheLinkDown(port);
-        transaction.set_response_status(tlm::TLM_OK_RESPONSE);
-        return;
-      }
-      // A switch is no card, and has no serial number.
-      AnswerTraining(logic_, port, /*serial_number=*/0, *control, transaction);
+      Heed(port, *control, transaction);
+      lines_.Update();
       return;
     }
     const auto* route = transaction.get_extension<ScaleUpRoute>();
@@ -99,7 +101,20 @@ class ScaleUpSwitch : public sc_core::sc_module {
     to_port[*to]->b_transport(transaction, delay);
   }
 
+  void Heed(std::uint32_t port, const ScaleUpLinkControl& control,
+            tlm::tlm_generic_payload& transaction) {
+    if (control.message == ScaleUpLinkMessage::kDown) {
+      logic_.FarEndTookTheLinkDown(port);
+      transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+      return;
+    }
+    // A switch is no card, and has no serial number.
+    AnswerTraining(logic_, port, /*serial_number=*/0, control, transaction);
+  }
+
   ScaleUpSwitchLogic logic_;
+  // Writes `irq` from what the logic asks of the host.
+  InterruptLines lines_;
   sc_core::sc_event ports_taken_down_;
 };
 
