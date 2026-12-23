@@ -136,6 +136,27 @@ class Fabric(Protocol):
         ...
 
 
+class FabricsAsked:
+    """🧵 What each fabric said when a host asked whether it is ready.
+
+    A host that loads a group of cards asks through one of these
+    (`Card.start_load`), so that a fabric is asked once for the group and
+    not once for each card. 🎓 A grid has no one place that says it is
+    ready, so its fabric manager answers by looking at every card: asked
+    for each card's load on an 8 by 8 grid, that is 64 times 64 looks
+    where 64 do.
+    """
+
+    def __init__(self) -> None:
+        self._said: dict[Fabric, bool] = {}
+
+    def ready(self, fabric: Fabric) -> Steps[bool]:
+        """Whether `fabric` is ready, as it said when first asked."""
+        if fabric not in self._said:
+            self._said[fabric] = yield from fabric.ready()
+        return self._said[fabric]
+
+
 class Handle(int):
     """A handle the card gave for a program, and the card's life it is of.
 
@@ -251,17 +272,22 @@ class Card:
         loading = yield from self.start_load(image)
         return (yield from self.finish_load(loading))
 
-    def start_load(self, image: bytes) -> Steps[Loading]:
+    def start_load(
+        self, image: bytes, *, fabrics_asked: FabricsAsked | None = None
+    ) -> Steps[Loading]:
         """Send the card a program to load. `finish_load` waits for it.
 
         💡 For a host with several cards: it sends each its program, and
         then waits for each, so that the cards load at the same time
         (`socpuppet.collectives.load_together`). ⚠️ As `load`, a program
         that reaches other cards is refused with FabricNotReady until the
-        card's fabric is ready, and nothing is sent.
+        card's fabric is ready, and nothing is sent. The fabric is asked
+        through `fabrics_asked`, if given: a host hands the same one to
+        each card of a group, and the fabric is asked once for them all.
         """
+        asked = FabricsAsked() if fabrics_asked is None else fabrics_asked
         if uses_the_link(image) and not (
-            self.fabric is not None and (yield from self.fabric.ready())
+            self.fabric is not None and (yield from asked.ready(self.fabric))
         ):
             raise FabricNotReady(
                 "This program reaches other cards across the scale-up link, "

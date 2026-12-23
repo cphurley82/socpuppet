@@ -21,7 +21,11 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
-from fake_card import ADriverThatSaysWhatItIsAsked, handle_of_card
+from fake_card import (
+    ADriverThatSaysWhatItIsAsked,
+    AReadyFabric,
+    handle_of_card,
+)
 from grid_talk import (
     Sent,
     the_head_node_is_done,
@@ -429,6 +433,54 @@ class TestWhenAGroupsProgramsAreLoadedTogether:
         )
 
         assert handles == [handle_of_card(rank) for rank in range(CARDS)]
+
+
+class TestWhenAGroupOnOneFabricIsLoadedProgramsThatReachOtherCards:
+    def test_the_fabric_is_asked_once_whether_it_is_ready(self):
+        asked = []
+        fabric = AReadyFabric(asked)
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, []))
+            for rank in range(CARDS)
+        ]
+        for card in cards:
+            card.fabric = fabric
+
+        play(
+            load_together(
+                cards, [all_reducing(rank).image() for rank in range(CARDS)]
+            ),
+            nothing_on_the_bus,
+        )
+
+        # 🎓 A grid's fabric manager answers by reading a register of
+        # every card, so asking it for each card would be the square of
+        # the cards in reads.
+        assert asked == ["the fabric is asked whether it is ready"]
+
+
+class TestWhenAGroupOnTwoFabricsIsLoadedProgramsThatReachOtherCards:
+    def test_each_fabric_is_asked_once_whether_it_is_ready(self):
+        asked = []
+        fabrics = [AReadyFabric(asked, "one"), AReadyFabric(asked, "another")]
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, []))
+            for rank in range(CARDS)
+        ]
+        for rank, card in enumerate(cards):
+            card.fabric = fabrics[rank % 2]
+
+        play(
+            load_together(
+                cards, [all_reducing(rank).image() for rank in range(CARDS)]
+            ),
+            nothing_on_the_bus,
+        )
+
+        assert sorted(asked) == [
+            "another is asked whether it is ready",
+            "one is asked whether it is ready",
+        ]
 
 
 class TestWhenOneCardOfAGroupLoadedTogetherRefusesItsProgram:

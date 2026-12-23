@@ -91,8 +91,14 @@ class OnlyLoads(Exception):
 
 class AReadyFabric:
     """🎭 A fabric that says it is ready, so that the runtime lets a
-    program that uses the link through to its card."""
+    program that uses the link through to its card. It notes in `asked`
+    each time it is asked, as the fabric `name`."""
+
+    def __init__(self, asked=None, name="the fabric"):
+        self._asked = [] if asked is None else asked
+        self._name = name
 
     def ready(self):
+        self._asked.append(f"{self._name} is asked whether it is ready")
         return True
         yield

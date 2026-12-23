@@ -46,7 +46,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card, Handle, Job, status_name
+from socpuppet.accelerator_host import (
+    Card,
+    FabricsAsked,
+    Handle,
+    Job,
+    status_name,
+)
 from socpuppet.accelerator_program import Program, Tensor
 from socpuppet.errors import (
     AcceleratorError,
@@ -268,13 +274,19 @@ def load_together(
     programs by then, as the ones before it did when a host loaded them
     one by one. A card whose fabric is not ready for its program is sent
     nothing, nor is any after it: the ones before it are waited for, and
-    then this raises its FabricNotReady.
+    then this raises its FabricNotReady. Each fabric is asked once, before
+    the first card on it is sent anything, and what it says stands for the
+    group: ⚠️ a card reset while the programs are being sent is not seen
+    here.
     """
     loadings = []
     failures: list[Exception] = []
+    fabrics_asked = FabricsAsked()
     try:
         for card, image in zip(cards, images, strict=True):
-            loadings.append((yield from card.start_load(image)))
+            loadings.append(
+                (yield from card.start_load(image, fabrics_asked=fabrics_asked))
+            )
     except FabricNotReady as not_sent:
         failures.append(not_sent)
     handles = []
