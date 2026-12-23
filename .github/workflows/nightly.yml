@@ -126,6 +126,8 @@ jobs:
     # Which lines of our own C++ and Python the whole suite runs, every
     # boot included. The job fails if either falls below its floor
     # (CMakePresets.json).
+    # In a build with libvfio-user and SIL Kit, with PyTorch installed, as
+    # ci.yml's coverage of the quick tests is.
     name: Test coverage
     needs: gate
     if: needs.gate.outputs.run == 'true'
@@ -134,7 +136,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          packages: build cable
+          packages: build cable vfio
           machine: ubuntu-26.04
           tree: dev
           compiler-cache: coverage

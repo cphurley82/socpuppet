@@ -1182,39 +1182,62 @@ def test_twister_builds_the_dev_tree_checks_its_files_then_runs_the_suites(
     ]
 
 
+# What a coverage job builds and installs before it measures: the tests of
+# the blade's Python skip in a build without libvfio-user or SIL Kit, and
+# those of its PyTorch backend without PyTorch.
+BEFORE_IT_MEASURES = [
+    "uv run tools/build_vfio_user.py",
+    "uv run tools/build_silkit.py",
+    "uv sync --inexact --group pytorch",
+]
+
+
 def test_coverage_builds_its_target_in_the_coverage_tree(ci):
     _, lines = ci("run", "coverage")
 
     assert lines == [
+        *BEFORE_IT_MEASURES,
         "uv run cmake --preset coverage",
         "uv run cmake --build --preset coverage --target coverage",
     ]
 
 
-@pytest.mark.skipif(
-    RUNNER_MODULE.INTEL_MAC, reason="an Intel Mac leaves the boots out"
-)
 def test_coverage_quick_builds_its_target_in_the_coverage_quick_tree(ci):
     # The coverage-quick preset measures the quick preset's tests alone.
     _, lines = ci("run", "coverage-quick")
 
     assert lines == [
+        *BEFORE_IT_MEASURES,
         "uv run cmake --preset coverage-quick",
         "uv run cmake --build --preset coverage-quick --target coverage",
     ]
 
 
-@pytest.mark.skipif(not RUNNER_MODULE.INTEL_MAC, reason="for an Intel Mac")
-def test_coverage_quick_on_an_intel_mac_leaves_the_boots_out(ci):
-    # As test-quick does there: a boot of Linux takes minutes, and longer
-    # with coverage's counters.
-    _, lines = ci("run", "coverage-quick")
+@pytest.mark.parametrize("job", ["coverage", "coverage-quick"])
+@pytest.mark.parametrize(
+    ("area", "problem"),
+    [
+        (
+            "libvfio-user",
+            "this machine is not Linux, and libvfio-user is Linux's",
+        ),
+        ("silkit", "ninja is not installed"),
+    ],
+)
+def test_a_coverage_job_is_skipped_where_what_it_measures_with_cannot_be_built(
+    ci, job, area, problem
+):
+    # On a Mac, say, where libvfio-user cannot be built: the tests that need
+    # it would skip, and the Python floor be missed for want of them.
+    missing = {area: {"optional": True, "problems": [problem]}}
 
-    assert lines == [
-        "uv run cmake --preset coverage-quick-without-boots",
-        "uv run cmake --build --preset coverage-quick-without-boots"
-        " --target coverage",
-    ]
+    result, lines = ci(job, DOCTOR=json.dumps(missing))
+
+    assert result.returncode == 0, result.stdout
+    assert summary_of(result.stdout, job) == (
+        f"⏭  {job}: needs the {area}: {problem}"
+    )
+    assert not set(lines) & set(commands_of(job))
 
 
 def test_sanitizers_builds_and_tests_the_asan_tree(ci):

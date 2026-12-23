@@ -78,13 +78,16 @@ jobs:
     # one boot of each area. The job fails if either falls below the floors
     # it shares with nightly.yml's coverage of the whole suite
     # (CMakePresets.json).
+    # It builds libvfio-user and SIL Kit and installs PyTorch first, so
+    # that the tests of the accelerator blade's Python run and do not skip:
+    # what a skipped test would have run counts as never run.
     name: Test coverage of the quick tests
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          packages: build cable
+          packages: build cable vfio
           machine: ubuntu-26.04
           tree: dev
           compiler-cache: coverage

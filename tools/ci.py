@@ -217,12 +217,38 @@ def tidy_steps(preset: str) -> tuple[Step, ...]:
 
 
 def coverage_steps(preset: str) -> tuple[Step, ...]:
-    """Configure a coverage tree, then run its tests and measure them."""
+    """Configure a coverage tree, then run its tests and measure them.
+
+    🐧 After building and installing what the tests of the blade's Python
+    skip without, since what a skipped test would have run counts as never
+    run: libvfio-user and SIL Kit, which the coverage presets build with
+    (CMakePresets.json), and PyTorch, a dependency group no `uv run`
+    installs. ⚠️ `uv sync --inexact` adds the group and removes nothing,
+    and `uv run` leaves it there, so on this machine PyTorch stays in
+    `.venv` until a plain `uv sync` takes it out.
+    """
     build = ("uv", "run", "cmake", "--build", "--preset", preset)
     return (
+        Step("libvfio-user", ("uv", "run", "tools/build_vfio_user.py")),
+        Step("silkit", ("uv", "run", "tools/build_silkit.py")),
+        Step("pytorch", ("uv", "sync", "--inexact", "--group", "pytorch")),
         Step("configure", ("uv", "run", "cmake", "--preset", preset)),
         Step("coverage", (*build, "--target", "coverage")),
     )
+
+
+# What a coverage job uses beside the tests on every core: the dev tree, the
+# extension, and the two builds it measures with.
+COVERAGE_USES = (
+    "build/dev",
+    "extension",
+    "build/vfio-user",
+    "build/silkit",
+    TESTS_ON_EVERY_CORE,
+)
+# What it needs of this machine: both are optional, so a machine that
+# cannot have one, a Mac libvfio-user, skips the job and says why.
+COVERAGE_AREAS = ("build", "libvfio-user", "silkit")
 
 
 # What CMake finds QBox by, where tools/build_qbox.py installs it: once
@@ -592,9 +618,9 @@ JOBS = [
         "which lines of our C++ and Python the tests run, against a floor",
         tiers=(Tier.NIGHTLY,),
         steps=coverage_steps("coverage"),
-        uses=("build/dev", "extension", TESTS_ON_EVERY_CORE),
+        uses=COVERAGE_USES,
         reconfigures_dev=True,
-        areas=("build",),
+        areas=COVERAGE_AREAS,
     ),
     Job(
         "coverage-quick",
@@ -602,13 +628,10 @@ JOBS = [
         tiers=(Tier.QUICK,),
         # Every boot measured took the coverage job an hour and more, the
         # quick tier's longest; the quick preset boots once for each area.
-        # An Intel Mac leaves those out too, as test-quick does there.
-        steps=coverage_steps(
-            "coverage-quick-without-boots" if INTEL_MAC else "coverage-quick"
-        ),
-        uses=("build/dev", "extension", TESTS_ON_EVERY_CORE),
+        steps=coverage_steps("coverage-quick"),
+        uses=COVERAGE_USES,
         reconfigures_dev=True,
-        areas=("build",),
+        areas=COVERAGE_AREAS,
     ),
     Job(
         "sanitizers",

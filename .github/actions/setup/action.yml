@@ -12,7 +12,7 @@ inputs:
   packages:
     description: >-
       The sets of the system's packages the job needs, by name, separated
-      by spaces: build, cable, edk2, linux, qbox and guest (below).
+      by spaces: build, cable, edk2, linux, qbox, vfio and guest (below).
     default: ""
   machine:
     description: >-
@@ -109,6 +109,12 @@ runs:
                 asio glib jpeg-turbo libelf libslirp libzip meson ninja pixman
                 pkgconf sdl2
               )
+              ;;
+            # 🐧 libvfio-user's build, which the coverage jobs measure
+            # with (the runner builds it as their first step): the tests
+            # of the blade's Python skip in a build without it.
+            vfio)
+              ubuntu+=(meson ninja-build pkg-config libjson-c-dev)
               ;;
             # 🐧 A real host in a QEMU guest of the runner's own kernel,
             # with the headers pciem is built against.

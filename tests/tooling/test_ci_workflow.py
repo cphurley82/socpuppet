@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -108,6 +109,9 @@ COVERAGE_REPORT_ACTION = yaml.safe_load(
 PACKAGE_SETS = set(
     re.findall(r"^ +(\w+)\)$", INSTALLS_THE_PACKAGES["run"], re.MULTILINE)
 )
+# What every runner of GitHub's has already, of what a build tool of ours
+# says it needs, by its Ubuntu package.
+ON_EVERY_RUNNER = {"git", "build-essential"}
 # The quick tier's CI passed check, which runs nothing of the runner's:
 # GitHub reports a job as a check by the job's name.
 CI_PASSED = "CI passed"
@@ -1308,6 +1312,39 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else needs
 
 
+def load_tool(name):
+    """A script in tools/ as a module, for what its tables say.
+
+    Its siblings import as they do when it runs, such as tools/needs.py.
+    """
+    path = REPO / "tools" / name
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+def packages_of(name):
+    """The Ubuntu packages a set of the setup action's installs, by its name."""
+    script = next(
+        step["run"]
+        for step in SETUP_ACTION["runs"]["steps"]
+        if "PACKAGES" in step.get("env", {})
+    )
+    (case,) = re.findall(
+        rf"^ +{re.escape(name)}\)$(.*?);;", script, re.MULTILINE | re.DOTALL
+    )
+    return [
+        package
+        for listed in re.findall(r"ubuntu\+=\(([^)]*)\)", case)
+        for package in listed.split()
+    ]
+
+
 def setups_in(job):
     """What each of a job's steps hands the setup action."""
     for step in job["steps"]:
@@ -1392,6 +1429,24 @@ def ubuntus_of(job):
 
 # The actions that keep a job's files: in a cache, and as an artifact for
 # the jobs after it. Not actions/cache/restore, which keeps nothing.
+def test_each_coverage_job_is_given_the_packages_libvfio_users_build_needs():
+    # It builds libvfio-user before it measures, so that the tests of the
+    # blade's Python run (tools/ci.py). SIL Kit's build, which it does too,
+    # needs nothing the runner and uv have not got.
+    coverage = {name for name in JOBS if name.startswith("coverage")}
+    for file, jobs in DEFINED.items():
+        for name in coverage & set(jobs):
+            (given,) = setups_in(jobs[name])
+            assert "vfio" in given["packages"].split(), f"{file}: {name}"
+
+
+def test_the_setup_action_installs_what_libvfio_users_build_says_it_needs():
+    build = load_tool("build_vfio_user.py")
+    named = {apt for _, apt in (*build.PROGRAMS, *build.LIBRARIES)}
+
+    assert named - ON_EVERY_RUNNER <= set(packages_of("vfio"))
+
+
 KEEPERS = ("actions/cache", "actions/upload-artifact")
 
 

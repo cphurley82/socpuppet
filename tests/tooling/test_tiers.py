@@ -118,6 +118,50 @@ def test_coverage_quick_leaves_out_what_the_quick_preset_leaves_out(
     )
 
 
+def configure_preset(name):
+    """A configure preset's cache variables, with those it inherits."""
+    presets = json.loads((REPO / "CMakePresets.json").read_text())
+    (found,) = [
+        each for each in presets["configurePresets"] if each["name"] == name
+    ]
+    inherited = (
+        configure_preset(found["inherits"]) if "inherits" in found else {}
+    )
+    return {**inherited, **found.get("cacheVariables", {})}
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    ["coverage", "coverage-quick", "coverage-quick-without-boots"],
+)
+@pytest.mark.parametrize(
+    ("extra", "built_with"),
+    [
+        ("SOCPUPPET_VFIO_USER_DIR", "vfio-user"),
+        ("SOCPUPPET_SILKIT_DIR", "silkit"),
+    ],
+)
+def test_coverage_is_measured_in_a_build_with_libvfio_user_and_sil_kit(
+    coverage, extra, built_with
+):
+    # The tests of the blade's Python skip in a build without them, and
+    # what they run would count as never run.
+    assert (
+        configure_preset(coverage)[extra] == configure_preset(built_with)[extra]
+    )
+
+
+@pytest.mark.parametrize(
+    "extra", ["SOCPUPPET_VFIO_USER_DIR", "SOCPUPPET_SILKIT_DIR"]
+)
+@pytest.mark.parametrize("preset_of_the_tree", ["dev", "asan"])
+def test_configuring_the_tree_coverage_shares_takes_its_extras_out_again(
+    preset_of_the_tree, extra
+):
+    # The cache keeps what the last preset set and this one does not.
+    assert configure_preset(preset_of_the_tree)[extra] == ""
+
+
 def test_every_test_has_a_label_for_a_preset_to_choose_it_by(dev_tree):
     assert {
         name for name, (_, labels) in selected_by("dev").items() if not labels
