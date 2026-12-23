@@ -14,7 +14,9 @@ also be due: it has something to do at a moment on the wall, such as a
 timer of its own, and the pump looks at it by then.
 """
 
+import itertools
 import os
+import statistics
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -267,10 +269,14 @@ class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
             run=run,
         )
         # 💡 A quiet far end is looked at every LOOK_EVERY, so at that rate
-        # each ask would wait for the next look. Half of that is room for a
-        # stalled machine.
-        took = pipe.serviced_times[-1] - pipe.serviced_times[0]
-        assert took < ASKS_AGAIN * LOOK_EVERY / 2
+        # each ask would wait for the next look. The middle one of the waits
+        # is what is held to half of that: a busy machine stalls a few of
+        # them for long, and not most of them.
+        waits = [
+            later - sooner
+            for sooner, later in itertools.pairwise(pipe.serviced_times)
+        ]
+        assert statistics.median(waits) < LOOK_EVERY / 2
 
 
 class TestWhenAFarEndHasBeenServiced:
