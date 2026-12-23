@@ -18,11 +18,16 @@ split four ways, each of its workers a rank whose card it drives through
 the driver, the all-reduces carried by the cards across the scale-up
 link. It must answer with plain vLLM's tokens on the CPU
 (`vllm_serving.REFERENCE`), on 🎭 the stand-in for the cards' firmware and
-on their Zephyr firmware. Asked twice, with a card reset or its scale-up link
+on their Zephyr firmware. Each worker keeps a key-value cache on its card,
+so a run sends one position's parts across the link, and told to keep
+none (`--whole-context`) it must answer the same, each run sending the
+whole context's. Asked twice, with a card reset or its scale-up link
 taken down before the second or in the middle of it, it must answer the
 second as the first, the operator and the workers having mended the fabric
-between them. And with the cards and the switch each in a process of its own,
-on several cores, it must answer the same, and come through a card's reset.
+between them, and every rank having run again the tokens its card held
+when the fault came in the middle. And with the cards and the switch each
+in a process of its own, on several cores, it must answer the same, and
+come through a card's reset.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
@@ -84,6 +89,8 @@ from vllm_serving import (
     SMOL_LLAMA_220M_REFERENCE,
     STORIES42M,
     TOKENS,
+    runs_sent_again,
+    sent_to_each_peer,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -113,7 +120,7 @@ CARD_MEMORY = 256 * MiB
 #: other work running, so this is room for a slower one.
 PATIENCE = 1800.0
 #: What the guest's program says each card sent across the scale-up link.
-SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of \d+ bytes")
+SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of (?P<bytes>\d+) bytes")
 #: What Linux is told as it boots: its console, to stop at a panic, and
 #: its root, read-only.
 LINUX_ARGUMENTS = "console=ttyS0 panic=-1 quiet root=/dev/vda ro"
@@ -174,7 +181,7 @@ GRID = GRID_BROUGHT_UP._replace(
 SENT_ON_THE_GRID = re.compile(
     r"guest: across the grid's links, (?P<ways>\d+) ways, "
     r"(?P<written_to>\d+) of them written to: (?P<accesses>\d+) accesses "
-    r"of \d+ bytes, of which passed on (?P<passed_on>\d+)"
+    r"of (?P<bytes>\d+) bytes, of which passed on (?P<passed_on>\d+)"
 )
 
 
@@ -221,6 +228,14 @@ def served_on_the_stand_in(firmware, model) -> Served:
 
 
 @pytest.fixture(scope="class")
+def served_with_no_cache(firmware, model) -> Served:
+    """What the guest said, its workers told to keep no key-value cache."""
+    return served(
+        cards_running("the stand-in", firmware), model, "--whole-context"
+    )
+
+
+@pytest.fixture(scope="class")
 def served_on_zephyr(firmware, model) -> Served:
     """What the guest said, with four cards each running Zephyr."""
     return served(cards_running("Zephyr", firmware), model)
@@ -252,6 +267,18 @@ def served_from_a_grid(cards_run, firmware, model_for_sixteen) -> Served:
     """What the guest said, vLLM serving from a 4 by 4 grid's cards."""
     return served(
         a_grid_running(cards_run, firmware), model_for_sixteen, guest=GRID
+    )
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_with_no_cache(firmware, model_for_sixteen) -> Served:
+    """What the guest said, vLLM serving from a 4 by 4 grid's cards, its
+    workers told to keep no key-value cache."""
+    return served(
+        a_grid_running("the stand-in", firmware),
+        model_for_sixteen,
+        "--whole-context",
+        guest=GRID,
     )
 
 
@@ -460,6 +487,35 @@ class TestWhenVllmInTheGuestServesFromAGridOfSixteen:
     def test_no_card_passes_anything_on_for_another(self, served_from_a_grid):
         assert sent_on_the_grid(served_from_a_grid)["passed_on"] == 0
 
+    def test_each_run_sends_one_positions_parts(
+        self, served_from_a_grid, model_for_sixteen
+    ):
+        assert_the_grid_sent_what_the_step_makes(
+            served_from_a_grid, model_for_sixteen, "from a cache"
+        )
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenVllmInTheGuestServesFromAGridOfSixteenWithNoCache:
+    def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
+        self, served_from_a_grid_with_no_cache, record_property
+    ):
+        run = served_from_a_grid_with_no_cache
+
+        assert answer(run)["tokens"] == SMOL_LLAMA_220M_REFERENCE, run.tail()
+        record_property(
+            "report", report("a grid, the stand-in, with no cache", run)
+        )
+
+    def test_each_run_sends_the_whole_contexts_parts(
+        self, served_from_a_grid_with_no_cache, model_for_sixteen
+    ):
+        assert_the_grid_sent_what_the_step_makes(
+            served_from_a_grid_with_no_cache,
+            model_for_sixteen,
+            "of the whole context",
+        )
+
 
 class TestWhenVllmInTheGuestServesFromAGridWithEachRowOnACoreOfItsOwn:
     def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
@@ -535,6 +591,13 @@ class TestWhenALinkOfAGridGoesDownInTheMiddleOfARequestToVllmInTheGuest:
             run.tail()
         )
 
+    def test_every_rank_runs_again_as_many_runs_as_cross_the_links_again(
+        self, served_from_a_grid_with_a_link_down_mid_request
+    ):
+        assert_the_ranks_ran_again_what_the_grid_sent_again(
+            served_from_a_grid_with_a_link_down_mid_request
+        )
+
 
 class TestWhenACardOfAGridIsResetBetweenTwoRequestsToVllmInTheGuest:
     def test_it_is_mended_and_the_second_has_the_cpus_tokens_too(
@@ -588,6 +651,13 @@ class TestWhenACardOfAGridIsResetInTheMiddleOfARequestToVllmInTheGuest:
             served_from_a_grid_with_a_card_reset_mid_request
         )
 
+    def test_every_rank_runs_again_the_tokens_its_card_held(
+        self, served_from_a_grid_with_a_card_reset_mid_request
+    ):
+        assert_every_rank_ran_tokens_again(
+            served_from_a_grid_with_a_card_reset_mid_request
+        )
+
 
 class TestWhenACardOfAGridOnFourCoresIsResetInTheMiddleOfARequest:
     def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
@@ -612,6 +682,13 @@ class TestWhenACardOfAGridOnFourCoresIsResetInTheMiddleOfARequest:
             served_from_a_grid_on_cores_with_a_card_reset_mid_request
         )
 
+    def test_every_rank_runs_again_the_tokens_its_card_held(
+        self, served_from_a_grid_on_cores_with_a_card_reset_mid_request
+    ):
+        assert_every_rank_ran_tokens_again(
+            served_from_a_grid_on_cores_with_a_card_reset_mid_request
+        )
+
 
 @pytest.mark.platform(scope="class")
 class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
@@ -623,13 +700,32 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
         assert answer(run)["tokens"] == REFERENCE, run.tail()
         record_property("report", report("four cards, the stand-in", run))
 
-    def test_every_card_sends_its_part_across_the_scale_up_link(
-        self, served_on_the_stand_in
+    def test_each_run_sends_one_positions_parts(
+        self, served_on_the_stand_in, model
     ):
-        run = served_on_the_stand_in
+        assert_the_blade_sent_what_the_step_makes(
+            served_on_the_stand_in, model, "from a cache"
+        )
 
-        (sent,) = writes_across_the_link(run)
-        assert [writes > 0 for writes in sent] == [True] * CARDS, run.tail()
+
+@pytest.mark.platform(scope="class")
+class TestWhenVllmInTheGuestServesFromFourCardsWithNoCache:
+    def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
+        self, served_with_no_cache, record_property
+    ):
+        run = served_with_no_cache
+
+        assert answer(run)["tokens"] == REFERENCE, run.tail()
+        record_property(
+            "report", report("four cards, the stand-in, with no cache", run)
+        )
+
+    def test_each_run_sends_the_whole_contexts_parts(
+        self, served_with_no_cache, model
+    ):
+        assert_the_blade_sent_what_the_step_makes(
+            served_with_no_cache, model, "of the whole context"
+        )
 
 
 @pytest.mark.platform(scope="class")
@@ -692,6 +788,13 @@ class TestWhenACardOnACoreOfItsOwnIsResetInTheMiddleOfARequest:
             served_from_cores_with_a_card_reset
         )
 
+    def test_every_rank_runs_again_as_many_runs_as_cross_the_link_again(
+        self, served_from_cores_with_a_card_reset
+    ):
+        assert_the_ranks_ran_again_what_the_blade_sent_again(
+            served_from_cores_with_a_card_reset
+        )
+
 
 @pytest.mark.platform(scope="class")
 class TestWhenAFaultComesBetweenTwoRequestsToVllmInTheGuest:
@@ -725,6 +828,96 @@ class TestWhenAFaultComesInTheMiddleOfARequestToVllmInTheGuest:
         self, served_with_a_fault_mid_request
     ):
         assert_every_card_sent_more_after_it(served_with_a_fault_mid_request)
+
+    def test_every_rank_runs_again_as_many_runs_as_cross_the_link_again(
+        self, served_with_a_fault_mid_request
+    ):
+        assert_the_ranks_ran_again_what_the_blade_sent_again(
+            served_with_a_fault_mid_request
+        )
+
+
+def assert_every_rank_ran_tokens_again(run: Served) -> None:
+    """Every rank ran again, for the second request, the tokens its card
+    had the keys and values of when a card was reset: as many on each,
+    and none for the first request.
+
+    💡 A reset card has lost its program, and its cache with it, and
+    every rank's part of the tokens is needed to make it again. ⚠️ How
+    many is not held to the forwarders' counters here, as it is for a
+    link down: a grid's card's reset clears the card's own.
+    """
+    first, second = (each["ran_again"] for each in answers(run))
+    assert set(first) == {0}, run.tail()
+    assert len(set(second)) == 1, run.tail()
+    (each_rank,) = set(second)
+    assert each_rank > 0, run.tail()
+
+
+def assert_the_ranks_ran_again_what_the_blade_sent_again(run: Served) -> None:
+    """Every rank ran again, for the second request, as many runs as
+    crossed the blade's link a second time, by the switch's counters."""
+    first, both = (sum(writes) for writes in writes_across_the_link(run))
+    assert_the_ranks_ran_again(run, first, both - first)
+
+
+def assert_the_ranks_ran_again_what_the_grid_sent_again(run: Served) -> None:
+    """Every rank ran again, for the second request, as many runs as
+    crossed the grid's links a second time, by the forwarders' counters
+    of the cards' own accesses."""
+    first, both = (
+        each["accesses"] - each["passed_on"]
+        for each in sent_on_the_grid_by_each_answer(run)
+    )
+    assert_the_ranks_ran_again(run, first, both - first)
+
+
+def assert_the_ranks_ran_again(run: Served, first: int, second: int) -> None:
+    """Every rank ran again, for the second request, as many runs as the
+    cards sent again, and none for the first.
+
+    `first` and `second` are what the cards sent for each request. 💡 A
+    fault that cuts a run short has every program loaded again, which
+    empties the caches, so every rank runs the request's tokens again
+    from position 0. ⚠️ One run more may have crossed than the ranks ran
+    again: two runs cut short can have sent a whole run's between them.
+    """
+    before, answered = answers(run)
+    assert set(before["ran_again"]) == {0}, run.tail()
+    assert len(set(answered["ran_again"])) == 1, run.tail()
+    sent_again = runs_sent_again(first, second, before)
+    assert 0 <= sent_again - answered["ran_again"][0] <= 1, run.tail()
+
+
+def assert_the_blade_sent_what_the_step_makes(
+    run: Served, model: Path, step: str
+) -> None:
+    """Each card sent each of the other three exactly the parts `step`'s
+    runs make for the request, by the switch's counters."""
+    parts, their_bytes = sent_to_each_peer(model, answer(run), step)
+    (sent,) = sent_across_the_link(run)
+    assert sent == [(parts * (CARDS - 1), their_bytes * (CARDS - 1))] * CARDS, (
+        run.tail()
+    )
+
+
+def assert_the_grid_sent_what_the_step_makes(
+    run: Served, model: Path, step: str
+) -> None:
+    """The cards sent each other, in all, exactly the parts `step`'s runs
+    make for the request, each card to each of its six neighbours, by the
+    forwarders' counters: a write and an atomic each.
+
+    💡 The guest says the sum over every way; test_vllm_on_a_grid.py holds
+    each way to its share.
+    """
+    parts, their_bytes = sent_to_each_peer(model, answer(run), step)
+    sent = sent_on_the_grid(run)
+    ways = ROWS * COLUMNS * (ROWS + COLUMNS - 2)
+    assert (sent["accesses"], sent["bytes"]) == (
+        2 * parts * ways,
+        their_bytes * ways,
+    ), run.tail()
 
 
 def assert_both_were_answered(run: Served) -> None:
@@ -1034,7 +1227,17 @@ def writes_across_the_link(run: Served) -> list[list[int]]:
     guest's CPU: the switch's counters say the cards did.
     """
     return [
-        [int(sent["writes"]) for sent in SENT.finditer(line)]
+        [writes for writes, _ in sent] for sent in sent_across_the_link(run)
+    ]
+
+
+def sent_across_the_link(run: Served) -> list[list[tuple[int, int]]]:
+    """Each card's writes across the link and their bytes, by each answer."""
+    return [
+        [
+            (int(sent["writes"]), int(sent["bytes"]))
+            for sent in SENT.finditer(line)
+        ]
         for line in run.said
         if "across the link" in line
     ]

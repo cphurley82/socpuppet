@@ -27,9 +27,16 @@ sent each other, as their forwarders counted it:
 
     guest: across the grid's links, 96 ways, 96 of them written to: ...
 
+Each worker keeps a key-value cache on its card, and with `--whole-context`
+none: every token's run then reads the whole context afresh
+(`socpuppet_vllm.step`).
+
 With `--link-down N` or `--reset-card N`, vLLM is asked the prompt twice,
 and something goes wrong with card N: between the two requests, or with
-`--mid-request` in the middle of the second, once its cards are talking.
+`--mid-request` in the middle of the second, once its cards have sent each
+other a quarter as much as they did for the first. vLLM's line for a request
+says how many runs each rank did again (`ran_again`): the tokens its card
+had the keys and values of, lost to the mending.
 A blade's link goes down by a write to the switch's register that the
 operator did not ask for, as a cable pulled out would look, and a card is
 reset by a write to its own through sysfs, while its worker has it open
@@ -83,9 +90,9 @@ RECORD = Path("/run/socpuppet")
 #: The first accelerator ID the operator gives: the cards' are this and
 #: the next, in their order.
 FIRST_ID = 0x10
-#: How many seconds the second request may take to reach the cards: far
-#: longer than it does.
-PATIENCE = 60.0
+#: How many seconds the second request may take to reach its middle: far
+#: longer than it does, under QEMU's own translation too.
+PATIENCE = 300.0
 
 
 def say(line: str) -> None:
@@ -180,17 +187,20 @@ def across_the_grid(grid: TheGridUp) -> str:
 def serve(
     prompt: str,
     arguments: Sequence[str],
+    fabric: TheFabric | TheGridUp,
     crossed: Callable[[], str],
     *,
+    whole_context: bool = False,
     fault: Callable[[], None] | None = None,
-    wait_for_traffic: Callable[[], None] | None = None,
+    mid_request: bool = False,
 ) -> int:
     """Have vLLM answer `prompt`, and again if there is a fault to play.
 
     After each answer it says what `crossed` says the cards have sent by
-    then. The fault comes between the two requests, or with
-    `wait_for_traffic` in the middle of the second, once that returns.
-    Returns how vLLM ended.
+    then. The fault comes between the two requests, or with `mid_request`
+    in the middle of the second: once `fabric`'s cards have sent each
+    other a quarter as many writes as for the first. With `whole_context` the
+    workers keep no key-value cache. Returns how vLLM ended.
     """
 
     def tell_the_answer() -> None:
@@ -203,16 +213,25 @@ def serve(
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
     }
+    if whole_context:
+        told[cards.WHOLE_CONTEXT] = "1"
     with Conversation(arguments, told) as vllm:
+        before = fabric.written() if mid_request else 0
         vllm.ask(prompt)
         tell_the_answer()
-        if fault is not None:
-            if wait_for_traffic is None:
-                fault()
+        if fault is not None and not mid_request:
+            fault()
             vllm.ask(prompt)
-            if wait_for_traffic is not None:
-                wait_for_traffic()
-                fault()
+            tell_the_answer()
+        elif fault is not None:
+            a_request = fabric.written() - before
+            vllm.ask(prompt)
+            # 💡 The same prompt sends as much again, and a quarter of it is
+            # among the prompt's runs, which come one straight after another:
+            # a fault there cuts a run short. One that falls between two
+            # steps may be mended before the next run, and costs nothing.
+            fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 4)
+            fault()
             tell_the_answer()
         return vllm.end()
 
@@ -239,6 +258,11 @@ def main(arguments: Sequence[str]) -> int:
         "--mid-request",
         action="store_true",
         help="the fault comes in the middle of the second request instead",
+    )
+    parser.add_argument(
+        "--whole-context",
+        action="store_true",
+        help="the workers keep no key-value cache on their cards",
     )
     parser.add_argument(
         "--columns",
@@ -269,11 +293,11 @@ def main(arguments: Sequence[str]) -> int:
         return serve(
             given.prompt,
             for_vllm,
+            fabric,
             crossed,
+            whole_context=given.whole_context,
             fault=fault_to_play(given, a_link_goes_down),
-            wait_for_traffic=partial(fabric.wait_for_traffic, timeout=PATIENCE)
-            if given.mid_request
-            else None,
+            mid_request=given.mid_request,
         )
 
 
