@@ -9,7 +9,7 @@
 🎓 To its host, a PCIe device is three things: registers at an address, DMA into the host's memory, and interrupts. vfio-user is a protocol QEMU speaks over a UNIX socket for each of the three, with the device in another program: QEMU's `vfio-user-pci` device (QEMU 10.1 and later) is the client, and the program is the server. It is Linux's VFIO (the kernel's way to hand a device to a program or a virtual machine) carried over a socket, message for ioctl. [libvfio-user](https://github.com/nutanix/libvfio-user) is the server's side as a library: it plays the device's configuration space, and hands the program the rest. This component is the program, and the function's three ports, `bar0`, `dma` and `irq`, are the whole interface.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph qemu["🐧 QEMU: a virtual machine of this machine's own"]
         direction TB
         guest["the guest's Linux:<br/>its PCI core, its drivers, its programs"]
@@ -31,7 +31,7 @@ flowchart LR
     class host,dev pcie
 ```
 
-How to read it: QEMU is on the left and the simulation on the right, two programs on this machine. A register access is a message on the socket, and QEMU waits for its answer. The other two of a device's three things take a shorter road: DMA goes straight into the guest's memory, which both programs map, and an interrupt is a write to an eventfd.
+How to read it: QEMU is at the top and the simulation at the bottom, two programs on this machine. A register access is a message on the socket, and QEMU waits for its answer. The other two of a device's three things take a shorter road: DMA goes straight into the guest's memory, which both programs map, and an interrupt is a write to an eventfd.
 
 ## Getting it
 

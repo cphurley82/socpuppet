@@ -13,7 +13,7 @@ It is not the [scale-up switch](scale-up-switch.md), where accelerator cards mee
 ## What it does
 
 ```mermaid
-flowchart LR
+flowchart TB
     rc["root complex"] --> rp["root port<br/>00:00.0"]
     rp == "link<br/>bus 1" ==> up
     subgraph sw["sp.PcieSwitch"]

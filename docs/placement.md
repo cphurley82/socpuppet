@@ -55,19 +55,19 @@ run.placement          # (("host",), ("ssd",)): who was where, this process firs
 ```
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph c1["cores=1 · one process"]
         direction LR
         h1["host<br/>root complex"] == "pcie:<br/>connected directly" ==> s1["ssd<br/>endpoint"]
     end
-    subgraph c2["cores=2 · two processes"]
-        direction LR
-        subgraph p1["this process · its own SystemC kernel"]
-            direction LR
+    subgraph c2["cores=2 · two processes, each with its own SystemC kernel"]
+        direction TB
+        subgraph p1["this process"]
+            direction TB
             h2["host<br/>root complex"] --> e1["a process<br/>bridge's end"]
         end
-        subgraph p2["a far process · its own SystemC kernel"]
-            direction LR
+        subgraph p2["a far process"]
+            direction TB
             e2["a process<br/>bridge's end"] --> s2["ssd<br/>endpoint"]
         end
         e1 == "pcie: a local socket,<br/>carrying the PCIe extensions" ==> e2
@@ -255,9 +255,9 @@ run = sp.run_on_cores(
 **The rule across machines** (`sp.place_onto_machines`): the SoCs are placed onto every machine's cores at once, by [the rule](#the-rule), and the processes then fill the machines in order, this one first, as many on each as it has cores. So neighbours in the board's list share a machine as they share a kernel. The blade lists its host and its switch first: on two cores here and four there, the host and the switch are here and a card is on each core there.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph here["this machine · cores=2"]
-        direction TB
+        direction LR
         reg["SIL Kit's registry<br/>listening on every address"]
         subgraph p0["this process"]
             host["host"]
@@ -267,7 +267,7 @@ flowchart LR
         end
     end
     subgraph far["the other machine · sp.Machine(..., cores=4) · started by ssh"]
-        direction TB
+        direction LR
         subgraph p2["a far process"]
             card["card"]
         end

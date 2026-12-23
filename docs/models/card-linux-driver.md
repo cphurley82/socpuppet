@@ -121,7 +121,7 @@ A card can be reset by something other than its driver: a crash, or a write to i
 The scale-up switch's management function (device 0x5CA1) has no driver in the kernel. It has registers and nothing else: no DMA and no interrupt, so there is nothing for a kernel to own, and the program that drives it, the fabric manager, is in user space anyway. 🎓 NVIDIA's Fabric Manager is a daemon in user space that reaches NVSwitch through a management interface, and UALink's switch agents are the same. So a program reaches the function's BAR0 through sysfs, Linux's own `/sys/bus/pci/devices/<address>/resource0`, with `socpuppet.sysfs.SysfsFunction`, and `UserSpaceHost.open_switch` gives the fabric manager its switch driver over it.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph user["a program in user space"]
         direction TB
         fm["🧵 sp.FabricManager"]

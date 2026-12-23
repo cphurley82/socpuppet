@@ -7,7 +7,7 @@ This page is the blade: a host and four AI accelerator cards that share a small 
 ## The board
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph hostg["host · 🎭 a scripted host"]
         direction TB
         script["the host's script:<br/>🧵 sp.FabricManager<br/>🧵 the runtime, sp.Card × 4"]
@@ -17,11 +17,11 @@ flowchart LR
         script --> uart
     end
     subgraph cards["card, card1, card2, card3 · four accelerator cards"]
-        direction TB
-        c0["card · serial 0 · ID 0x0A<br/>firmware · 🎭 tensor engine · scale-up port"]
-        c1["card1 · serial 1 · ID 0x2B<br/>firmware · 🎭 tensor engine · scale-up port"]
-        c2["card2 · serial 2 · ID 0x3C<br/>firmware · 🎭 tensor engine · scale-up port"]
-        c3["card3 · serial 3 · ID 0x4D<br/>firmware · 🎭 tensor engine · scale-up port"]
+        direction LR
+        c0["card<br/>serial 0 · ID 0x0A<br/>firmware<br/>🎭 tensor engine<br/>scale-up port"]
+        c1["card1<br/>serial 1 · ID 0x2B<br/>firmware<br/>🎭 tensor engine<br/>scale-up port"]
+        c2["card2<br/>serial 2 · ID 0x3C<br/>firmware<br/>🎭 tensor engine<br/>scale-up port"]
+        c3["card3<br/>serial 3 · ID 0x4D<br/>firmware<br/>🎭 tensor engine<br/>scale-up port"]
     end
     subgraph swg["switch"]
         direction TB
@@ -172,7 +172,7 @@ sequenceDiagram
     participant w as rank 1's window
     participant r as rank 1's tensor engine (the receiver)
     r->>w: WAIT until my word from rank 0 is at least 1
-    Note over r: the step waits: nothing has come yet
+    Note left of r: the step waits:<br/>nothing has come yet
     s->>link: COPY the tensor into rank 1's room from rank 0
     link->>w: a write: the bytes land in the room
     s->>link: ATOMIC_ADD 1 to rank 1's word from rank 0
@@ -199,7 +199,7 @@ sequenceDiagram
     r0-)r2: send my part
     r0-)r3: send my part
     Note over r1,r3: ranks 1, 2 and 3 do the same, each to the other three:<br/>12 writes and 12 atomics cross the link
-    Note over r0: receive from 1, 2 and 3 (wait for each flag)
+    Note right of r0: receive from 1, 2 and 3<br/>(wait for each flag)
     Note over r0,r3: every rank adds: part 0 + part 1 + part 2 + part 3, in that order
     Note over r0,r3: every rank now holds the same sum, to the last bit
 ```
@@ -259,7 +259,7 @@ sequenceDiagram
     Note over c2: its firmware stops its engine
     rt->>co: EXECUTE on card 3
     c2-->>rt: LINK_DOWN
-    Note over co: a step that sends to card 2 is refused: LINK_DOWN
+    Note left of co: a step that sends to card 2<br/>is refused: LINK_DOWN
     rt->>co: ABORT, for those still waiting
     co-->>rt: LINK_DOWN or ABORTED
     Note over rt: sp.CollectiveError, with how each run ended
@@ -288,7 +288,7 @@ sequenceDiagram
     participant sw as 🎭 the switch
     participant c2 as card 2
     f->>c2: RESET, a write to its register
-    Note over c2: forgets its programs and its ID,<br/>its link goes down, its firmware starts again
+    Note left of c2: forgets its programs and its ID,<br/>its link goes down,<br/>its firmware starts again
     c2->>sw: its firmware trains the link again
     rt->>c2: start_together: is the card still enabled?
     c2-->>rt: no
@@ -320,7 +320,7 @@ sequenceDiagram
     f->>c2: RESET, a write to its register
     Note over c2: it has forgotten its run, and will never answer
     rt->>co: EXECUTE on card 3
-    Note over co: each waits for card 2's part
+    Note left of co: each waits for<br/>card 2's part
     loop every 10 ms of simulated time, while it waits
         rt->>c2: is the card still enabled?
     end
@@ -352,11 +352,11 @@ sequenceDiagram
     c2->>sw: a write for ID 0x3FF
     sw-->>c2: refused: no route
     c2-->>rt: NO_ROUTE, at the step that sends there
-    Note over co: card 3 waits for a part that will never come
+    Note left of co: card 3 waits for a part<br/>that will never come
     rt->>co: ABORT
     co-->>rt: ABORTED
-    Note over rt: sp.CollectiveError, with how each run ended
-    Note over rt: the fabric is whole: mend finds nothing to do
+    Note right of rt: sp.CollectiveError,<br/>with how each run ended
+    Note right of rt: the fabric is whole:<br/>mend finds nothing to do
     rt->>c2: UNLOAD, LOAD the right program
     rt->>co: UNLOAD, LOAD
     Note over rt,co: the four answer the prompt
@@ -423,7 +423,7 @@ What the host said goes into the test report, so a reader sees the mending line 
 The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch through sysfs. What is new is that the fault has a kernel to get around, and that the kernel has something to say about it.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph user["a program in the guest"]
         direction TB
         fault["the fault:<br/>Faults"]
@@ -560,7 +560,7 @@ uv run pytest tests/python/test_blade.py
 The host's script is steps, and they need not run in the simulation. Here a plain Python process is the host, and the four cards and the switch are served to it from the simulation in a process of its own, by vfio-user, as they are to a QEMU guest ([how](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)):
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph here["this process: plain Python, no simulator"]
         direction TB
         prog["the host's steps:<br/>🧵 sp.FabricManager, transformer.answer, play"]
@@ -585,7 +585,7 @@ flowchart LR
     class cards link
 ```
 
-How to read it: the left box is an ordinary Python program, and the right one is the simulator. Three things join them: sockets for register accesses, shared memory for the cards' rings and buffers, and an eventfd for each card's interrupt. The scale-up link is wholly inside the right box, as it is wholly inside a real blade.
+How to read it: the top box is an ordinary Python program, and the bottom one is the simulator. Three things join them: sockets for register accesses, shared memory for the cards' rings and buffers (a memfd, which is memory with a file descriptor, so that two programs can map the same bytes), and an eventfd for each card's interrupt (a descriptor that one program writes to wake another). The scale-up link is wholly inside the bottom box, as it is wholly inside a real blade.
 
 - **The same steps, another host.** The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`.
 - **What each step becomes**: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd at once, as the scripted host's is for any device's.
