@@ -59,6 +59,7 @@ Sixteen chips share a small transformer (a toy language model of socpuppet's own
 Things to try:
 
 - `--rows 8 --columns 8`: sixty-four chips, the most this small model can be split across, and the same eight letters.
+- `--cache`: each chip keeps a *key-value cache*, its own notes on the tokens it has already seen, so each run is given one new token and not the whole text so far ([what that is](../blade.md#the-key-value-cache)). The same eight letters, and each link now says `464 accesses, 30624 bytes`: more accesses, since every letter of the prompt is a run of its own now, and a little under an eighth of the bytes, since each part sent is one position's numbers.
 - `--rows 2 --columns 3`: refused, with an error that says which numbers of chips the model can be shared among, and why.
 
 ## 4. A link goes down, and everything goes round it
