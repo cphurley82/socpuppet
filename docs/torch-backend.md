@@ -149,7 +149,7 @@ answer = llama.answer_from_a_cache(compiled, prompt, 8)  # PyTorch's own tokens
 
 The tiny Llama with a cache answers with PyTorch's tokens on one card, and its logits at each position of the prompt are within 1.7×10⁻⁵ of PyTorch's for the whole prompt (`tests/python/test_llama.py`, on 🎭 a card in numpy). Split layer by layer across the blade's four cards, each card keeps the cache of its own heads, and the four answer with PyTorch's tokens on 🎭 the stand-in for the cards' firmware and on Zephyr (`tests/python/test_torch_cache_on_the_blade.py`). Each part sent is one position's, 288 bytes where the whole context's is 9,216.
 
-🚧 **Not built**: a pipeline's stages with a cache, a cache on the grid's sixteen cards and SmolLM2 with one have not been tried; and [vLLM's plugin](vllm-plugin.md#no-kv-cache) compiles the model without a cache still. ⚠️ Every run copies each cache whole a few times (the `SCATTER`, the rearranging around it and the `COPY` back), since the engine writes a result whole; a real card writes one row.
+🚧 **Not built**: a pipeline's stages with a cache, a cache on the grid's sixteen cards and SmolLM2 with one have not been tried. 💡 [vLLM's plugin](vllm-plugin.md#the-key-value-cache) keeps a cache on the cards too, on the blade and on the grid, and it is not this one: vLLM calls its model without transformers' cache, and its attention is vLLM's own, so the plugin keeps the keys and values in buffers of its own, which the same lowering leaves on the card. ⚠️ Every run copies each cache whole a few times (the `SCATTER`, the rearranging around it and the `COPY` back), since the engine writes a result whole; a real card writes one row.
 
 ## Big tensors
 

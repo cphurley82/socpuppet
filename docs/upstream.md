@@ -2102,6 +2102,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: missing feature.
 - **When it lands**: the scheduler goes, and the worker fills in the field.
 
+### A plugin's compiler finds an attention layer by names vLLM keeps private
+
+- **Where**: `vllm/utils/torch_utils.py`, `_resolve_layer_name` and `LayerName`; `vllm/config/compilation.py`, `CompilationConfig.static_forward_context`; `vllm/model_executor/layers/attention/attention.py`, `Attention` and the operations `unified_attention_with_output` and `unified_kv_cache_update`; `vllm/model_executor/models/transformers/base.py`, which calls transformers' model with `use_cache=False`.
+- **What is wrong**: a platform that answers `opaque_attention_op()` with true has vLLM put each attention in a model's graph as one operation, handed the query, the key, the value and its layer's name, for the platform's compiler to give its device. Nothing public takes the compiler from that operation to what it needs to do so. The name is read from the graph's node by a function with an underscore, the layer by that name is in a field of the compilation's configuration that vLLM fills for itself, and the layer's heads of keys and values, its head's size and its scale are attributes of `Attention` and of the backend inside it. And a device that keeps a cache of its own, not vLLM's pages, has to work the positions out for one token: the model is transformers', called with no cache, so its rotary embedding is reached as `model.model.rotary_emb`.
+- **How to see it**: `plugins/vllm/socpuppet_vllm/operations.py` and `step.py`, which import `_resolve_layer_name`, read `static_forward_context`, `num_kv_heads`, `head_size` and `impl.scale`, and replace `rotary_emb`.
+- **What we do**: lean on them, with vLLM pinned to 0.35.0, and a test that builds vLLM's own model and compiles a step of it, so that a new vLLM that moves one fails there by name (`tests/python/test_vllm_step.py`).
+- **Upstream fix**: say what a compiler may rely on: a public way from an attention operation's node to its layer, and the layer's shape (heads, heads of keys and values, head size, scale) as part of `Attention`'s interface.
+- **Kind**: missing interface.
+- **When it lands**: the plugin uses it, and the pin can move with less care.
+
 ### The CPU's attention refuses a head of 4 numbers
 
 - **Where**: vLLM's C++ attention for the CPU (`vllm._C`, behind `vllm/v1/attention/backends/cpu_attn.py`), which is built for a list of head sizes.
