@@ -52,6 +52,7 @@ from socpuppet.errors import (
     AcceleratorError,
     CardWasReset,
     CollectiveError,
+    FabricNotReady,
     StaleHandle,
 )
 from socpuppet.grid_routing import GridShape
@@ -265,20 +266,25 @@ def load_together(
     the same, and then this raises that card's AcceleratorError, the
     first by rank if there are several. The other cards hold their
     programs by then, as the ones before it did when a host loaded them
-    one by one.
+    one by one. A card whose fabric is not ready for its program is sent
+    nothing, nor is any after it: the ones before it are waited for, and
+    then this raises its FabricNotReady.
     """
     loadings = []
-    for card, image in zip(cards, images, strict=True):
-        loadings.append((yield from card.start_load(image)))
+    failures: list[Exception] = []
+    try:
+        for card, image in zip(cards, images, strict=True):
+            loadings.append((yield from card.start_load(image)))
+    except FabricNotReady as not_sent:
+        failures.append(not_sent)
     handles = []
-    refusals = []
-    for card, loading in zip(cards, loadings, strict=True):
+    for card, loading in zip(cards, loadings, strict=False):
         try:
             handles.append((yield from card.finish_load(loading)))
         except AcceleratorError as refusal:
-            refusals.append(refusal)
-    if refusals:
-        raise refusals[0]
+            failures.append(refusal)
+    if failures:
+        raise failures[0]
     return handles
 
 

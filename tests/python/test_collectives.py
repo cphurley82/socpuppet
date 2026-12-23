@@ -83,6 +83,8 @@ SUMS = ((PARTS[0] + PARTS[1]) + PARTS[2]) + PARTS[3]
 FAILING = 2
 RESET_CARD = 2
 REFUSING = 1
+#: The rank of the card that has no fabric, among cards that need none.
+WITHOUT_A_FABRIC = 2
 #: An operation the engine's standard table has not.
 NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
 
@@ -461,6 +463,30 @@ class TestWhenOneCardOfAGroupLoadedTogetherRefusesItsProgram:
         assert refusal.value.status == accelerator_response.STATUS_BAD_PROGRAM
         assert asked[CARDS:] == [
             f"card {rank} is waited for" for rank in range(CARDS)
+        ]
+
+
+class TestWhenOneCardOfAGroupLoadedTogetherCannotBeSentItsProgram:
+    def test_the_cards_sent_theirs_are_waited_for_and_no_other_is_sent_one(
+        self,
+    ):
+        asked = []
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, asked))
+            for rank in range(CARDS)
+        ]
+        images = [reaching_no_other_card().image()] * CARDS
+        # A program that reaches other cards is not sent to a card with
+        # no fabric (FabricNotReady), and this card has none.
+        images[WITHOUT_A_FABRIC] = all_reducing(WITHOUT_A_FABRIC).image()
+
+        with pytest.raises(sp.FabricNotReady):
+            play(load_together(cards, images), nothing_on_the_bus)
+
+        sent_theirs = range(WITHOUT_A_FABRIC)
+        assert asked == [
+            *(f"card {rank} is sent a load" for rank in sent_theirs),
+            *(f"card {rank} is waited for" for rank in sent_theirs),
         ]
 
 
