@@ -527,7 +527,9 @@ What crossed each link is said after it, and then `done`, whatever the script do
 
 ## How long it takes
 
-Bringing a grid up and trying every pair, by the wall clock, on a desktop with 24 cores. Each is the middle one of five runs, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
+⚠️ **The first two tables here are older than a change that may have made the placed runs quicker**, and have not been measured again (the table under [on two machines](#on-two-machines), further down, is a later one): each process the simulation starts now keeps numpy to one thread, where these runs had numpy start a thread for every core of the machine in every process ([why that matters](placement.md#does-it-pay)). So read the columns for more than one core as how it was, and expect them to be better now.
+
+**Bringing a grid up and trying every pair**, by the wall clock, on a desktop with 24 cores. Each is the middle one of five runs, from describing the board to the head node's `done`. On one core the whole grid is one simulator; on more, the chips are shared out among that many processes ([placement](placement.md)).
 
 | Grid | Firmware | 1 core | 8 cores | A core for each chip and the head node, or 24 |
 |---|---|---|---|---|
@@ -541,7 +543,7 @@ Bringing a grid up and trying every pair, by the wall clock, on a desktop with 2
 
 ⚠️ **More cores do not make this faster**, but for Zephyr at 4 by 4, a little. The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message. In one process an 8 by 8 grid takes 1.1 GB of this machine's memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in.
 
-Answering the prompt, the same way measured, is the middle one of five runs with the quickest in brackets. ⚠️ The machine was busy with other work at the time, 23 to 68 programs wanting its 24 cores, so read these for which is the larger and not for how large.
+**Answering the prompt**, measured the same way: the middle one of five runs, with the quickest in brackets. ⚠️ The machine was busy with other work at the time, 23 to 68 programs wanting its 24 cores, so read these for which is the larger and not for how large.
 
 | Grid | Firmware | 1 core | 2 cores | 8 cores | A core for each chip and the head node, or 17 |
 |---|---|---|---|---|---|
@@ -552,7 +554,7 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | 4 by 4 | Zephyr | 1.5 s (1.2) | 2.0 s (1.4) | 2.8 s (1.4) | 2.2 s (1.4) |
 | 8 by 8 | Zephyr | 8.9 s (8.7) | | 13 s (11) | |
 
-⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. One run at 4 by 4 took 0.8 s of processor time on one core and 20 s spread over 17. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
+⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. One run at 4 by 4 took 0.8 s of processor time on one core and 20 s spread over 17, with numpy's threads as they came. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
 
 ### On two machines
 

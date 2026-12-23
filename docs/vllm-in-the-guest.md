@@ -205,7 +205,7 @@ On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show be
 
 🎓 The first run answered in 94 s, not 4. A simulation that is working, its chips busy, looked at its sockets every 10 ms ([the pump](pcie.md#how-pciem-lands-on-systemc), `LOOK_EVERY`). A guest's register read waits for its answer, and all sixteen sockets together were answered about a hundred times a second while the chips worked, as a count of the simulation's messages showed: one read at a time, each waiting for the next look. Sixteen workers looking at their chips fill that by themselves, and each token's work waited behind them. With the workers in this machine's Python each has a socket of its own and nobody waits for anybody.
 
-So a run now looks at its far ends every 0.1 ms for the 10 ms after one had something (`LOOK_EVERY_WHILE_TALKING`), and as before otherwise. The blade's four cards gained too: its stand-in answers in 1.5 s where the table below has 7.3. ⚠️ That table is from before the change. [upstream.md](upstream.md#a-guests-register-accesses-are-answered-one-at-a-time) has what was seen of QEMU.
+So a run now looks at its far ends every 0.1 ms for the 10 ms after one had something (`LOOK_EVERY_WHILE_TALKING`), and as before otherwise. The blade's four cards gained too: its stand-in answers in 1.5 s where [the blade's table](#what-it-found) has 7.3, which is from before the change. [upstream.md](upstream.md#a-guests-register-accesses-are-answered-one-at-a-time) has what was seen of QEMU.
 
 ### When a link of the grid goes down
 
@@ -261,9 +261,11 @@ On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens
 | 🎭 the stand-in | translation | 157 to 177 | 7.2 to 7.8 | 218 to 239 |
 | Zephyr | translation | 162 to 192 | 7.1 to 34.8 | 228 to 292 |
 
+⚠️ **This table is older than two changes that made the answers several times quicker**: a simulation that looks sooner at a socket that has just had something to say ([a register at a time](#a-register-at-a-time)), and numpy kept to one thread in each process the simulation starts ([why that matters](placement.md#does-it-pay)). The stand-in under KVM now answers in about 1.5 s where the table has 7.3, and the other rows have not been measured again.
+
 Under KVM each is one run on a quiet machine, and the two boots take about a minute. Under translation each is the range of two runs, the second with much more of the machine's other work running: on a busy machine the same run takes a minute longer.
 
-**With the cards on several cores**, under KVM, on the same machine while it was busy with other simulations (a load average of 11 to 74), and with numpy kept to one thread a process (`OPENBLAS_NUM_THREADS=1`): the median of six runs, with the lowest and the highest. The boots of the test that place the cards use five.
+**With the cards on several cores**, under KVM, on the same machine while it was busy with other simulations (a load average of 11 to 74), and with numpy kept to one thread a process (`OPENBLAS_NUM_THREADS=1`): the median of six runs, with the lowest and the highest. The boots of the test that place the cards use five. ⚠️ This table has the second of those two changes and is older than the first, so its answers may be quicker now too.
 
 | The cards' firmware | The cards | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
 |---|---|---|---|---|

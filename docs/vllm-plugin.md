@@ -234,7 +234,7 @@ So the grid is served a model with more heads, as a real deployment on sixteen a
 
 ### What it found on the grid
 
-On this machine, a 24-core x86-64 with 20 to 60 other programs wanting its cores, for "The puppet show begins" and eight tokens, smol_llama-220M-GQA split sixteen ways:
+On this machine, a 24-core x86-64 with 20 to 60 other programs wanting its cores, for "The puppet show begins" and eight tokens, smol_llama-220M-GQA split sixteen ways. ⚠️ **These times are older than two changes that may have made such runs quicker**, as they made a QEMU guest's, and have not been measured again: the simulation now looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Read them for which is larger, not for how large.
 
 | | Started (s) | Answered (s) | Memory at its most |
 |---|---|---|---|
@@ -314,7 +314,7 @@ How to read it: time runs down the page, and the open arrowheads into the operat
 
 ## What it found
 
-On this machine, a 24-core x86-64 with other work at low priority, for "The puppet show begins" and eight tokens, stories42M split four ways:
+On this machine, a 24-core x86-64 with other work at low priority, for "The puppet show begins" and eight tokens, stories42M split four ways. ⚠️ **These times are older than two changes that may have made such runs quicker**, as they made a QEMU guest's, and have not been measured again: the simulation now looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Read them for which is larger, not for how large.
 
 | | Started (s) | Answered (s) |
 |---|---|---|

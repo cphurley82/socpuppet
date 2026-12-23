@@ -200,7 +200,7 @@ How to read it: two of the four cards, for room, and a box for each process. QEM
 
 Yes, by about a third for vLLM's answer, once numpy is told to keep to its core; and it is nothing beside what telling numpy that saves. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. So every process the simulation starts, a placed one or the one that serves the cards, is started with `OPENBLAS_NUM_THREADS=1`, unless you have set it yourself, which is kept. ⚠️ The process you run yourself is yours: a simulation in that one process has numpy as it comes, and so have vLLM's workers.
 
-The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest.
+The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest. ⚠️ Both tables are older than a change that made a guest's answers several times quicker, a simulation that looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and the layouts have not been measured again.
 
 | The cards | 🎭 the stand-in, one numpy thread | Zephyr, one numpy thread | 🎭 the stand-in, numpy as it comes | Zephyr, numpy as it comes |
 |---|---|---|---|---|

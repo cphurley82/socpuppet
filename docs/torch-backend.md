@@ -141,6 +141,8 @@ SmolLM2-135M's program is 538 MB on one card, its weights as 32-bit floats, and 
 
 [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is Hugging Face's, under the Apache License 2.0: a Llama of 135 million weights, 30 layers, 9 heads, the smallest model that is honestly a language model. `llama.fetch_smollm2` fetches it into `build/models/` the first time, at the revision pinned in `socpuppet.llama`, and `llama.smollm2` loads it as the cards take it. Its tokenizer runs on the host. Asked to carry on "The puppet show begins", it answers `.\n\nThe puppet show begins.`, on the CPU and on every arrangement of the cards.
 
+⚠️ **These times are older than two changes that may have made such runs quicker**, as they made a QEMU guest's, and have not been measured again: the simulation now looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Read them for which is larger, not for how large.
+
 On this machine, a 24-core x86-64 with other work at low priority, its test took 28 s on the wall for eight tokens on one card, about 6 s of it compiling (Dynamo, AOT Autograd and the lowering, 4.5 s) and loading, and a token 0.3 to 2 s after; 25 s on a pipeline of four, and 49 s split layer by layer. A token split layer by layer sends 60 all-reduces across the link, 13 MB from each card; a pipeline's sends 74 KB from each card but the last.
 
 ## What it leaves out
