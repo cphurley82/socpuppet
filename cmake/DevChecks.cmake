@@ -130,6 +130,11 @@ if(SOCPUPPET_COVERAGE)
     ${Python_EXECUTABLE} -m gcovr
     --root ${PROJECT_SOURCE_DIR}
     --filter ${PROJECT_SOURCE_DIR}/src/
+    # The compiler makes a template's code once for each type it is used
+    # with, and gcovr would count a line of it once for each of those: a
+    # header of 174 lines became 4,516, a third of all there was to run.
+    # Merged, a line is counted once, and has run if it ran for any type.
+    --merge-lines
     # The compiler leaves a file of notes beside each object, and it stays
     # when its source is taken out of the build. Such notes cannot be read
     # any more, and what they were about is not there to be measured.

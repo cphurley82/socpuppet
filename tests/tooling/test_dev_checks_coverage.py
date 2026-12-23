@@ -88,6 +88,43 @@ def test_when_as_many_lines_are_run_as_the_floor_asks_for_coverage_passes(
     assert result.returncode == 0, result.stdout
 
 
+def test_a_template_line_run_for_one_type_alone_counts_as_run(cmake_project):
+    # The compiler makes the template's code once for each type, and no
+    # one of the two runs every line: `return 10;` runs for int alone.
+    project = cmake_project(
+        {
+            "src/widgets/widget.h": """\
+template <typename Number>
+Number AtMostTen(Number number) {
+  if (number > 10) {
+    return 10;
+  }
+  return number;
+}
+""",
+            "tests/widget_test.cpp": """\
+#include "widgets/widget.h"
+
+int main() { return AtMostTen<int>(11) - 10 + AtMostTen<long>(0) != 0; }
+""",
+        },
+        """\
+enable_testing()
+add_executable(widget_test tests/widget_test.cpp)
+target_include_directories(widget_test PRIVATE src)
+add_test(NAME widget_test COMMAND widget_test)
+socpuppet_dev_checks(widget_test)
+""",
+    )
+    project.configure(
+        "SOCPUPPET_COVERAGE=ON", "SOCPUPPET_COVERAGE_CPP_FLOOR=100"
+    )
+
+    result = project.build("coverage")
+
+    assert result.returncode == 0, result.stdout
+
+
 def test_counters_left_by_a_program_run_before_do_not_count(cmake_project):
     # A second program runs the line the test misses, but ctest does not
     # run it. Here it is run by hand first, as a developer might.

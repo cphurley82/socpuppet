@@ -71,7 +71,7 @@ That builds our code with counters in it, runs the tests, and prints two tables:
 
 🌙 That measures every test, every boot included, which takes an hour and more with counters in the code, so it is the nightly tier's. A push measures the quick preset's tests, one boot of each area, with `--preset coverage-quick` in place of `--preset coverage` in both commands: the same target and the same floors, with the `nightly` and `qbox` labels left out. On an Intel Mac, where a boot of Linux takes minutes, `tools/ci.py`'s `coverage-quick` leaves the boots out too, with `--preset coverage-quick-without-boots`, as its `test-quick` does there. Neither counts the QBox adapter, which only the qbox tree builds, nor the real host's pciem paths, which run only as root in a QEMU guest, nor the scripts in `tools/` and `firmware/`, whose tests are the tooling's.
 
-💡 Coverage counts lines of code the compiler produced. An inline or template function that nothing calls produces no code, so it is missing from the C++ report, where you might expect to see it at 0%. A file that is absent from the table has not been tested at all.
+💡 Coverage counts lines of code the compiler produced. An inline or template function that nothing calls produces no code, so it is missing from the C++ report, where you might expect to see it at 0%. A file that is absent from the table has not been tested at all. A template's code is produced once for each type it is used with, and a line of it is still counted once: it has run if it ran for any of them.
 
 ## Sanitizers
 
