@@ -5,7 +5,7 @@ itself, so a test sees what the runtime asks of the bus.
 """
 
 import socpuppet as sp
-from scripts import play
+from scripts import nothing_on_the_bus, play
 from socpuppet.accelerator_host import LOOK_AGAIN, PcieCardDriver
 
 #: Where the card's registers, the driver's memory and the host's MSI
@@ -73,7 +73,3 @@ class EnablingDriver:
     def reset(self):
         yield from ()
         self.enabled_now = True
-
-
-def nothing_on_the_bus(operation):
-    raise AssertionError(f"Nothing should reach the bus: {operation}.")

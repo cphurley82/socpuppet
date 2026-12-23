@@ -25,3 +25,9 @@ def play(steps, bus):
             operation = steps.send(bus(operation))
     except StopIteration as done:
         return done.value
+
+
+def nothing_on_the_bus(operation):
+    """A bus for `play` whose steps are to reach nothing: it says what
+    did."""
+    raise AssertionError(f"Nothing should reach the bus: {operation}.")
