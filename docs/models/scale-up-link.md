@@ -7,46 +7,42 @@ The link that joins accelerator cards to each other, so that one card's tensor e
 🎓 One server of an AI rack, a blade, has several accelerators, and a model too big for one is split across them. They then have to share their work fast, faster than through the host: a scale-up link lets each accelerator reach the others' memory directly, through switches, by an ID each has. NVIDIA's NVLink is one, and UALink (Ultra Accelerator Link) the open standard. This link is of UALink's kind, written from the consortium's public white paper and overview alone: accelerators known by a 10-bit accelerator ID, a switch that routes by it, and reads, writes and atomics. ⚠️ No specification text, no packet format and no claim of compliance: it is "the scale-up link", its "port" and its "switch".
 
 ```mermaid
-flowchart LR
+flowchart TB
+    fm["🧵 sp.FabricManager, on the host<br/>gives each card its ID, writes the routes, sets READY"]
+    subgraph sw["🎭 the scale-up switch"]
+        direction LR
+        mgmt["management function<br/>PORT_STATUS · ROUTE · READY"]
+        routes["the routes<br/>0x0A → port 0<br/>0x2B → port 1"]
+        mgmt -.- routes
+    end
+    fm -- "PCIe" --> mgmt
     subgraph a["card A · accelerator ID 0x0A"]
         direction TB
-        ea["🎭 tensor engine"]
         pa["scale-up port"]
+        ea["🎭 tensor engine"]
         ma["memory:<br/>the window A opened"]
         ea -- "engine" --> pa
         pa -- "local" --> ma
     end
-    subgraph mid[" "]
-        direction TB
-        fm["🧵 sp.FabricManager, on the host<br/>over PCIe: gives each card its ID,<br/>writes the routes, sets READY"]
-        subgraph sw["🎭 the scale-up switch"]
-            direction TB
-            mgmt["management function<br/>PORT_STATUS · ROUTE · READY"]
-            routes["the routes<br/>0x0A → port 0<br/>0x2B → port 1"]
-            mgmt -.- routes
-        end
-        fm -- "PCIe" --> sw
-    end
     subgraph b["card B · accelerator ID 0x2B"]
         direction TB
-        eb["🎭 tensor engine"]
         pb["scale-up port"]
+        eb["🎭 tensor engine"]
         mb["memory:<br/>the window B opened"]
         eb -- "engine" --> pb
         pb -- "local" --> mb
     end
-    a <== "scale-up link<br/>to port 0" ==> mid
-    mid <== "scale-up link<br/>to port 1" ==> b
+    routes <== "scale-up link<br/>to port 0" ==> pa
+    routes <== "scale-up link<br/>to port 1" ==> pb
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
     classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
     class ea,eb,routes,mgmt standin
     class pa,pb link
     class ma,mb memory
-    style mid fill:none,stroke:none
 ```
 
-How to read it: the thick lines are the scale-up link, which only the cards use. The thin line from the host is PCIe, which the host uses to set the fabric up and never to carry a tensor; it has one to each card as well, left out of the picture. Card A's engine names card B by its ID; A's port sends the access to the switch, the switch looks the ID up in its routes and passes it out of port 1, and B's port lets it into B's memory if it lands inside the window B opened.
+How to read it: the thick lines are the scale-up link, which only the cards use, each from a card's scale-up port to one port of the switch. The thin line from the host is PCIe, which the host uses to set the fabric up and never to carry a tensor; it has one to each card as well, left out of the picture. Card A's engine names card B by its ID; A's port sends the access to the switch, the switch looks the ID up in its routes and sends it out of port 1, and B's port lets it into B's memory if it lands inside the window B opened.
 
 | The word | What it is |
 |---|---|
