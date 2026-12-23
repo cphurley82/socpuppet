@@ -1,8 +1,9 @@
 """🧵 Collectives across the scale-up link: what NCCL is to NVIDIA's GPUs.
 
 When a model is split across cards, the cards have to combine their parts
-of its work: add up what each worked out (an all-reduce), or hand one
-another their results (a send, and a receive). A library of collectives
+of its work: add up what each worked out (an all-reduce), put each one's
+share of a result side by side (an all-gather), or hand one another their
+results (a send, and a receive). A library of collectives
 says how, and the cards carry them out among themselves, across the
 scale-up link, with no host in the way. 🎓 NCCL is NVIDIA's, and every
 framework that splits a model calls one: PyTorch's `torch.distributed`,
@@ -38,7 +39,7 @@ every card to every other. On a grid (docs/grid.md) a card is joined to
 the cards of its row and of its column alone, and a third card would have
 to forward the rest: told `columns`, how many cards are in a row, a
 communicator adds the parts up along each row and then down each column,
-and no send of an all-reduce needs forwarding.
+and gathers them the same way, and no send of either needs forwarding.
 """
 
 from __future__ import annotations
@@ -192,15 +193,7 @@ class Communicator:
         """
         if len(ranks) == 1:
             return tensor
-        for peer in ranks:
-            if peer != self.rank:
-                self.send(tensor, peer=peer)
-        parts = [
-            tensor
-            if peer == self.rank
-            else self.receive(tensor.length, peer=peer)
-            for peer in ranks
-        ]
+        parts = self._parts_among(ranks, tensor)
         total = self._program.scratch(tensor.length)
         floats = tensor.length // _WORD
         self._program.step(
@@ -214,6 +207,64 @@ class Communicator:
                 parameters=(1, floats),
             )
         return total
+
+    def all_gather(self, tensor: Tensor) -> Tensor:
+        """Every card's `tensor`, one after another in the order of their ranks.
+
+        Every card gives the same number of bytes, and has them all: the
+        group's size times as many. 🎓 It is NCCL's `ncclAllGather`, and
+        what `torch.distributed.all_gather` gives as a list. A model split
+        across cards calls it where each card has worked out a share of a
+        result: the logits of its share of the vocabulary, say.
+
+        Through a switch, each card sends its own tensor to every other
+        and nothing else. On a grid it sends its own to the cards of its
+        row, and then its row's, by then gathered, down its column: every
+        tensor reaches every card by one link along a row and one down a
+        column, and none is forwarded.
+        """
+        of_its_row = self._all_gather_among(
+            self._shape.row_of(self.rank), tensor
+        )
+        return self._all_gather_among(
+            self._shape.column_of(self.rank), of_its_row
+        )
+
+    def _all_gather_among(self, ranks: Sequence[int], tensor: Tensor) -> Tensor:
+        """Each of `ranks`' `tensor`, in their order, this card's among them.
+
+        Each sends its own to each other, and puts them side by side.
+        """
+        if len(ranks) == 1:
+            return tensor
+        gathered = self._program.scratch(len(ranks) * tensor.length)
+        for place, part in enumerate(self._parts_among(ranks, tensor)):
+            self._program.step(
+                tensor_operations.COPY,
+                [part],
+                self._program.part(
+                    gathered, place * tensor.length, tensor.length
+                ),
+            )
+        return gathered
+
+    def _parts_among(
+        self, ranks: Sequence[int], tensor: Tensor
+    ) -> list[Tensor]:
+        """Each of `ranks`' `tensor`, in their order, this card's among them.
+
+        This card sends its own to each other first, and then receives
+        theirs: every card's sends are written before any of its receives.
+        """
+        for peer in ranks:
+            if peer != self.rank:
+                self.send(tensor, peer=peer)
+        return [
+            tensor
+            if peer == self.rank
+            else self.receive(tensor.length, peer=peer)
+            for peer in ranks
+        ]
 
     def _with_a_room_at(self, rank: int) -> list[int]:
         """The ranks that have a word and a room in rank `rank`'s window.

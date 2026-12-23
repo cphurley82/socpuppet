@@ -42,6 +42,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_switch,
     scripted_firmware,
 )
+from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.grid import grid
 from socpuppet.boards.scripted_host import (
@@ -189,15 +190,45 @@ class TestAnAllReduceAcrossFourCards:
         assert outputs == [once.tobytes() + twice.tobytes()] * CARDS
 
 
+@pytest.mark.platform
+class TestAnAllGatherAcrossFourCards:
+    def test_every_card_has_every_cards_part_in_rank_order(
+        self, four_cards_run
+    ):
+        outputs = four_cards_run(all_gathering, INPUTS, CARDS * LENGTH)
+
+        assert outputs == [b"".join(INPUTS)] * CARDS
+
+    def test_each_card_sends_each_other_its_own_part_and_no_more(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_gathering)
+            yield from run_together(
+                cards, handles, INPUTS, [CARDS * LENGTH] * CARDS
+            )
+            return (yield from fabric.traffic())
+
+        sent = four_cards_steps(steps)
+
+        # To each of its three peers: a write of its part, and an atomic
+        # that says it is there.
+        to_three_peers = sp.LinkTraffic(
+            reads=0, writes=3, atomics=3, bytes=3 * (LENGTH + WORD.size)
+        )
+        assert sent == [to_three_peers] * CARDS
+
+
 @pytest.fixture(params=["the stand-in", "Zephyr"])
 def on_a_grid(request, firmware):
-    """Runs the all-reduce of `parts_for` its cards on a grid, whose
-    communicators are told its shape. Returns what its head node said."""
+    """Runs a collective of `parts_for` its cards on a grid, whose
+    communicators are told its shape: an all-reduce, unless `board` is
+    another's. Returns what its head node said."""
     image = str(firmware(IMAGE)) if request.param == "Zephyr" else None
 
-    def run(*, rows, columns):
+    def run(*, rows, columns, board=grid_all_reducing):
         board_run = sp.run_on_cores(
-            grid_all_reducing,
+            board,
             cores=1,
             until=the_head_node_is_done,
             timeout=sp.ms(1000),
@@ -244,6 +275,43 @@ class TestAnAllReduceOnAGrid:
 
         a, b, c = parts_for(3)
         assert the_sums(said) == [((a + b) + c).tobytes()] * 3
+
+
+@pytest.mark.platform
+class TestAnAllGatherOnAGrid:
+    def test_every_card_has_every_cards_part_in_rank_order(self, on_a_grid):
+        said = on_a_grid(rows=2, columns=3, board=grid_all_gathering)
+
+        every_part = b"".join(part.tobytes() for part in parts_for(6))
+        assert the_gathers(said) == [every_part] * 6
+
+    def test_each_card_sends_its_row_its_part_and_its_column_its_rows(
+        self, on_a_grid
+    ):
+        said = on_a_grid(rows=2, columns=3, board=grid_all_gathering)
+
+        # Each is a write and an atomic that says it is there, and nothing
+        # is forwarded: a part crosses one link of a row and one of a column.
+        its_part = Sent(
+            accesses=2,
+            bytes=LENGTH + WORD.size,
+            forwarded=0,
+            forwarded_bytes=0,
+        )
+        its_rows = Sent(
+            accesses=2,
+            bytes=3 * LENGTH + WORD.size,
+            forwarded=0,
+            forwarded_bytes=0,
+        )
+        # Cards 0 to 2 are the top row, and 3 to 5 the one beneath.
+        along_a_row = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)]
+        along_a_row += [(3, 4), (3, 5), (4, 3), (4, 5), (5, 3), (5, 4)]
+        down_a_column = [(0, 3), (1, 4), (2, 5), (3, 0), (4, 1), (5, 2)]
+        assert what_was_sent(said) == {
+            **{between(*way): its_part for way in along_a_row},
+            **{between(*way): its_rows for way in down_a_column},
+        }
 
 
 @pytest.mark.platform
@@ -624,6 +692,43 @@ def all_reducing_on_a_grid(cards, fabric, ids):
         yield from say(f"sum {output.hex()}")
 
 
+def grid_all_gathering(board, **arguments):
+    """A grid whose head node runs `all_gathering_on_a_grid`."""
+    grid(board, script=all_gathering_on_a_grid, **arguments)
+
+
+def all_gathering_on_a_grid(cards, fabric, ids):
+    """A head node's script: the cards all-gather `parts_for` them, and it
+    says what each one has, as hexadecimal digits."""
+    yield from fabric.bring_up(ids)
+    handles = yield from loading(
+        cards, lambda rank: all_gathering(rank, ids, fabric.columns)
+    )
+    outputs = yield from run_together(
+        cards,
+        handles,
+        [part.tobytes() for part in parts_for(len(cards))],
+        [len(cards) * LENGTH] * len(cards),
+    )
+    for output in outputs:
+        yield from say(f"gathered {output.hex()}")
+
+
+def between(card, neighbour):
+    """A way of a grid's, as `what_was_sent` names it: from one card to
+    another, by their ranks."""
+    return card_name(card), card_name(neighbour)
+
+
+def the_gathers(said):
+    """What each card has, by rank, that `all_gathering_on_a_grid` said."""
+    return [
+        bytes.fromhex(line.removeprefix("gathered "))
+        for line in said
+        if line.startswith("gathered ")
+    ]
+
+
 def the_sums(said):
     """The cards' sums, by rank, that `all_reducing_on_a_grid` said."""
     return [
@@ -698,6 +803,15 @@ def all_reducing(rank, ids=IDS, columns=None):
     part = program.input(LENGTH)
     communicator = sp.Communicator(program, rank=rank, ids=ids, columns=columns)
     program.output(communicator.all_reduce(part))
+    return program
+
+
+def all_gathering(rank, ids=IDS, columns=None):
+    """A program whose output is the all-gather of its input."""
+    program = sp.Program()
+    part = program.input(LENGTH)
+    communicator = sp.Communicator(program, rank=rank, ids=ids, columns=columns)
+    program.output(communicator.all_gather(part))
     return program
 
 
