@@ -34,10 +34,10 @@ compiled and is the card's from then on: each run reads what the run
 before left there, and the buffer on this machine is not kept up.
 
 What is left must have a rule here, or is refused with `LoweringError`
-naming the operation. Three operations of socpuppet's own stand for the
-collectives in a graph (`all_reduce`, `send` and `receive`), which the
-lowering writes with `sp.Communicator`: what a model split across cards
-calls, as vLLM's tensor-parallel layers call theirs.
+naming the operation. Four operations of socpuppet's own stand for the
+collectives in a graph (`all_reduce`, `all_gather`, `send` and `receive`),
+which the lowering writes with `sp.Communicator`: what a model split
+across cards calls, as vLLM's tensor-parallel layers call theirs.
 
 ⚠️ PyTorch is not one of socpuppet's own dependencies: `uv sync --group
 pytorch`, or `pip install torch`.
@@ -74,6 +74,7 @@ class LoweringError(Exception):
 
 _library = torch.library.Library("socpuppet", "DEF")
 _library.define("all_reduce(Tensor x) -> Tensor")
+_library.define("all_gather(Tensor x, int size) -> Tensor")
 _library.define("send(Tensor x, int peer) -> Tensor")
 _library.define("receive(int[] shape, int peer) -> Tensor")
 
@@ -82,6 +83,12 @@ _library.define("receive(int[] shape, int peer) -> Tensor")
 def _all_reduce(x: torch.Tensor) -> torch.Tensor:
     # 🎭 On the CPU, a group of one: the sum of x over itself.
     return x.clone()
+
+
+@torch.library.impl(_library, "all_gather", "CompositeExplicitAutograd")
+def _all_gather(x: torch.Tensor, size: int) -> torch.Tensor:
+    # 🎭 On the CPU there is no other card: x stands in each one's place.
+    return torch.cat([x] * size)
 
 
 @torch.library.impl(_library, "send", "CompositeExplicitAutograd")
@@ -101,6 +108,11 @@ def _all_reduce_shape(x: torch.Tensor) -> torch.Tensor:
     return torch.empty_like(x)
 
 
+@torch.library.register_fake("socpuppet::all_gather")
+def _all_gather_shape(x: torch.Tensor, size: int) -> torch.Tensor:
+    return x.new_empty([size * x.shape[0], *x.shape[1:]])
+
+
 @torch.library.register_fake("socpuppet::send")
 def _send_shape(x: torch.Tensor, peer: int) -> torch.Tensor:
     return torch.empty_like(x)
@@ -114,6 +126,12 @@ def _receive_shape(shape: Sequence[int], peer: int) -> torch.Tensor:
 #: 🧵 The sum of a tensor over every card of the group, each card's part
 #: added in: what a model split layer by layer calls after each block.
 all_reduce = torch.ops.socpuppet.all_reduce
+#: 🧵 Every card's tensor, one after another along the first dimension in
+#: the order of their ranks, for a group of `size` cards: what
+#: `torch.distributed.all_gather_into_tensor` gives. A model split across
+#: cards calls it where each has a share of a result, the logits of its
+#: share of the vocabulary, say.
+all_gather = torch.ops.socpuppet.all_gather
 #: Hands a tensor to the card of rank `peer`, and is the tensor: what a
 #: pipeline's stage calls to hand on its activations.
 send = torch.ops.socpuppet.send
@@ -1017,6 +1035,21 @@ def _all_reduce_rule(
     return _Value(total, shape)
 
 
+def _all_gather_rule(
+    lowering: _Lowering, shape: tuple[int, ...], x: _Anything, size: int
+) -> _Value:
+    assert lowering.communicator is not None
+    if size != lowering.communicator.size:
+        raise LoweringError(
+            f"The graph gathers a tensor from {size} cards, and the "
+            f"program is for a group of {lowering.communicator.size}. "
+            "all_gather(x, size) is told how many cards the group has."
+        )
+    return _Value(
+        lowering.communicator.all_gather(lowering.tensor_of(x)), shape
+    )
+
+
 def _send_rule(
     lowering: _Lowering, shape: tuple[int, ...], x: _Anything, peer: int
 ) -> _Value:
@@ -1083,6 +1116,7 @@ _RULES: dict[Any, Callable[..., _Value | list[_Value]]] = {
     aten.le.Tensor: _at_most,
     aten.view.dtype: _view_as,
     torch.ops.socpuppet.all_reduce.default: _all_reduce_rule,
+    torch.ops.socpuppet.all_gather.default: _all_gather_rule,
     torch.ops.socpuppet.send.default: _send_rule,
     torch.ops.socpuppet.receive.default: _receive_rule,
 }
@@ -1220,6 +1254,7 @@ def _on_the_card(value: torch.Tensor) -> torch.Tensor:
 def _is_a_collective(node: Node) -> bool:
     return node.op == "call_function" and node.target in (
         torch.ops.socpuppet.all_reduce.default,
+        torch.ops.socpuppet.all_gather.default,
         torch.ops.socpuppet.send.default,
         torch.ops.socpuppet.receive.default,
     )
@@ -1230,14 +1265,23 @@ def _capacity_for(nodes: Sequence[Node]) -> int:
 
     As `sp.Communicator` lays its window out: a send to a peer takes room
     in what this card sends it, a receive from a peer in what it receives
-    from it, and an all-reduce both, with every peer.
+    from it, and an all-reduce or an all-gather both, with every peer.
+
+    💡 An all-gather is given room for as much as it gives, every card's
+    tensor: no peer sends more in one, whatever the fabric. Across a
+    switch each sends its own tensor alone; on a grid a card sends its
+    row's down its column, and a row's are no more than every card's.
     """
+    with_every_card = (
+        torch.ops.socpuppet.all_reduce.default,
+        torch.ops.socpuppet.all_gather.default,
+    )
     every = 0
     to: dict[int, int] = {}
     from_: dict[int, int] = {}
     for node in nodes:
         length = _aligned(math.prod(node.meta["val"].shape) * _BYTES)
-        if node.target is torch.ops.socpuppet.all_reduce.default:
+        if node.target in with_every_card:
             every += length
         elif node.target is torch.ops.socpuppet.send.default:
             to[node.args[1]] = to.get(node.args[1], 0) + length

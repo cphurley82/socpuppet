@@ -21,6 +21,7 @@ import numpy_card  # noqa: E402
 from socpuppet.collectives import Communicator  # noqa: E402
 from socpuppet.lowering import (  # noqa: E402
     LoweringError,
+    all_gather,
     all_reduce,
     lower,
     receive,
@@ -412,6 +413,31 @@ class TestTheCollectives:
         lowered = capture(Function(mixed), torch.ones(4), collectives=rank(1))
 
         assert lowered.capacity == 2 * 4 * 4
+
+    def test_take_room_for_as_much_as_an_all_gather_gives(self):
+        def gather(x):
+            return all_gather(x, 3)
+
+        lowered = capture(Function(gather), torch.ones(4), collectives=rank(1))
+
+        assert lowered.capacity == 3 * 4 * 4
+
+    def test_take_room_with_one_peer_for_all_gathers_and_receives_both(self):
+        def stage(x):
+            return all_gather(receive([4], 0) + x, 3)
+
+        lowered = capture(Function(stage), torch.ones(4), collectives=rank(1))
+
+        assert lowered.capacity == 4 * 4 + 3 * 4 * 4
+
+    def test_refuse_an_all_gather_of_another_number_of_cards_than_the_groups(
+        self,
+    ):
+        def gather(x):
+            return all_gather(x, 4)
+
+        with pytest.raises(LoweringError, match=r"4 cards.* group of 3"):
+            capture(Function(gather), torch.ones(4), collectives=rank(1))
 
 
 class Function(torch.nn.Module):
