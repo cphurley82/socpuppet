@@ -1,13 +1,22 @@
 """🐧 The cards as this machine's Python reaches them: a vfio-user client.
 
 The simulation serves the blade's cards and its switch at sockets in a
-directory (`socpuppet.boards.guest_accelerator`), card n at `card<n>.sock`.
-Two parts reach them, one after the other, as on a real blade:
+directory (`socpuppet.boards.guest_accelerator`), card n at `card<n>.sock`,
+or a grid's cards, with no switch (`socpuppet.boards.served_grid`). Two
+parts reach them, one after the other, as on a real machine:
 
-- **The operator**, before vLLM starts: `the_fabric_up` brings the
-  fabric up and records it beside the sockets (`socpuppet_vllm.fabric`).
+- **The operator**, before vLLM starts: `the_fabric_up` brings a blade's
+  fabric up, or `the_grid_up` a grid's, and records it beside the sockets
+  (`socpuppet_vllm.fabric`).
 - **Each of vLLM's workers**: `open_card` connects to its rank's card
   alone, with memory of its own for the card's DMA, and reads the IDs.
+
+⚠️ One client at a time has a card's socket, and a grid's forwarders are
+in its cards. So a blade's operator keeps the switch while vLLM serves,
+and mends with it; a grid's keeps nothing, and comes back for the
+forwarders' counters when no worker has the cards
+(`TheGridLeftUp.traffic`). 🐧 In a Linux of its own a forwarder is reached
+beside the card's driver, which this way of reaching the cards has not.
 """
 
 from __future__ import annotations
@@ -19,11 +28,17 @@ from pathlib import Path
 
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager
-from socpuppet.user_space import UserSpaceHost, open_the_blade
+from socpuppet.grid_fabric_manager import (
+    GridFabricManager,
+    NeighbourTraffic,
+    forwarder_of,
+)
+from socpuppet.user_space import UserSpaceHost, open_the_blade, open_the_grid
 from socpuppet.vfio_user import SharedMemory, VfioUserFunction
 from socpuppet_vllm.cards import OpenCard
 from socpuppet_vllm.fabric import (
     FabricRecord,
+    OnAGrid,
     TheFabric,
     bring_up,
     recorded,
@@ -69,6 +84,119 @@ def the_fabric_up(
             yield TheFabric(blade.host, blade.switch, manager, record)
 
 
+class _CardAt:
+    """A card's function at a socket, hung up and connected to again.
+
+    It is the same function to whoever was handed it, each time.
+    """
+
+    def __init__(self, socket: str | os.PathLike[str]) -> None:
+        self._socket = socket
+        self._function: VfioUserFunction | None = None
+
+    def connect(self) -> VfioUserFunction:
+        """Connect to the card. ⚠️ It waits while another client has it."""
+        self.hang_up()
+        self._function = VfioUserFunction(self._socket)
+        return self._function
+
+    def hang_up(self) -> None:
+        if self._function is not None:
+            self._function.close()
+            self._function = None
+
+    def read32(self, offset: int) -> int:
+        return self._connected().read32(offset)
+
+    def write32(self, offset: int, value: int) -> None:
+        self._connected().write32(offset, value)
+
+    def fileno(self) -> int:
+        return self._connected().fileno()
+
+    def wait_for_interrupt(self) -> None:
+        self._connected().wait_for_interrupt()
+
+    def _connected(self) -> VfioUserFunction:
+        assert self._function is not None, "The card's socket is hung up."
+        return self._function
+
+
+class TheGridLeftUp:
+    """🧵 A grid's fabric, up, as its operator leaves it: no card in hand.
+
+    The workers have the cards, and each card's forwarder with it, so
+    there is nothing here to tend the fabric with. What the operator keeps
+    is where the cards are, and its fabric manager for what it found out
+    of them: which neighbour is on which port. ⚠️ The manager's cards are
+    closed, so of all it can do only `traffic` is asked of it, which reads
+    the forwarders' registers alone.
+    """
+
+    def __init__(
+        self,
+        cards: Sequence[_CardAt],
+        host: UserSpaceHost,
+        manager: GridFabricManager,
+    ) -> None:
+        self._cards = cards
+        self._host = host
+        self._manager = manager
+
+    def traffic(self) -> list[NeighbourTraffic]:
+        """What each card has sent each of its neighbours, link by link.
+
+        The operator connects to every card for it, and hangs up again.
+        ⚠️ So ask before vLLM starts or once it has ended: while a worker
+        has a card, this waits for it.
+        """
+        try:
+            for card in self._cards:
+                card.connect()
+            return self._host.carry_out(self._manager.traffic())
+        finally:
+            for card in self._cards:
+                card.hang_up()
+
+
+@contextlib.contextmanager
+def the_grid_up(
+    sockets: Sequence[str | os.PathLike[str]],
+    ids: Sequence[int],
+    *,
+    columns: int,
+) -> Iterator[TheGridLeftUp]:
+    """🧵 The operator's part on a grid: the cards at `sockets`' fabric, up.
+
+    The cards come row by row, `columns` to a row, and their IDs are `ids`,
+    in the same order: both are recorded beside the sockets for the workers.
+    The fabric is made by `sp.GridFabricManager`, which marks each card's
+    forwarder ready, and the cards are let go of, so that each worker can
+    connect to its own. Raises TimeoutError, naming them, if links did not
+    come up.
+    """
+    with contextlib.ExitStack() as stack:
+        cards = [_CardAt(socket) for socket in sockets]
+        memory = stack.enter_context(
+            SharedMemory(len(cards) * _OPERATORS_SHARE)
+        )
+        for card in cards:
+            stack.callback(card.hang_up)
+            card.connect().share(memory)
+        grid = open_the_grid(
+            UserSpaceHost(memory), cards, memory_per_card=_OPERATORS_SHARE
+        )
+        manager = GridFabricManager(
+            grid.forwarders, grid.cards, columns=columns
+        )
+        grid.host.carry_out(manager.bring_up(ids))
+        for opened, card in zip(grid.cards, cards, strict=True):
+            grid.host.carry_out(opened.close())
+            card.hang_up()
+        with recorded(Path(sockets[0]).parent, ids, columns=columns):
+            yield TheGridLeftUp(cards, grid.host, manager)
+
+
 @contextlib.contextmanager
 def open_card(
     directory: str | os.PathLike[str], rank: int, *, shared: int
@@ -76,10 +204,12 @@ def open_card(
     """🧵 Card `rank` of those served in `directory`, opened, until the end.
 
     Its DMA reaches `shared` bytes of this process's memory. Raises
-    FileNotFoundError if the operator has not brought the fabric up.
+    FileNotFoundError if the operator has not brought the fabric up. On a
+    grid, the card's fabric is ready when the record and the card's own
+    forwarder both say so (`OnAGrid`).
     """
     record = FabricRecord(directory)
-    ids = record.standing().ids
+    standing = record.standing()
     with (
         VfioUserFunction(Path(directory) / f"card{rank}.sock") as function,
         SharedMemory(shared) as memory,
@@ -87,8 +217,15 @@ def open_card(
         function.share(memory)
         host = UserSpaceHost(memory)
         card = host.open_card(function, memory_size=shared)
-        card.fabric = record
+        card.fabric = (
+            record
+            if standing.columns is None
+            else OnAGrid(
+                record,
+                host.carry_out(forwarder_of(host.registers_of(function))),
+            )
+        )
         try:
-            yield OpenCard(host, card, ids, record)
+            yield OpenCard(host, card, standing.ids, record, standing.columns)
         finally:
             host.carry_out(card.close())

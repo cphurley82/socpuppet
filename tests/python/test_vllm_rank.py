@@ -9,6 +9,11 @@ the sum. The operator tends the fabric as it does for vLLM, or is away. A
 fault comes between two steps, or as rank 1's run starts, when rank 0's is
 already waiting for it. They need a build with libvfio-user and the
 plugin; vLLM through the same faults is test_vllm_on_cards.py's.
+
+On a grid the two ranks' cards are joined by a link of their own, with no
+switch: its operator brings the fabric up with the grid's fabric manager,
+lets the cards go, and comes back for what crossed the link. A rank there
+goes by the record and by its own card's mark that the fabric is ready.
 """
 
 import contextlib
@@ -28,13 +33,15 @@ pytest.importorskip(
     reason="🧵 the plugin is not installed: `uv sync --group vllm` brings it",
 )
 
+from socpuppet_vllm.fabric import recorded
 from socpuppet_vllm.rank import Rank, StepFailed
-from socpuppet_vllm.vfio_user import open_card, the_fabric_up
+from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.boards.served_grid import serve_a_grid_in_a_process
 from socpuppet.collectives import Communicator
-from socpuppet.errors import StaleHandle
+from socpuppet.errors import FabricNotReady, StaleHandle
 
 pytestmark = pytest.mark.skipif(
     not _core.has_vfio_user,
@@ -162,6 +169,48 @@ class TestWhenAFaultSaysNothingOfItself:
             assert group.adds_up(1, 2) == [3, 3]
 
 
+@pytest.fixture
+def served_grid():
+    """The simulation's process: a grid of one row of two cards."""
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_a_grid_in_a_process(
+            directory, rows=1, columns=len(IDS)
+        ) as served,
+    ):
+        yield SimpleNamespace(directory=directory, served=served)
+
+
+class TestOnAGridWhoseFabricItsOperatorBroughtUp:
+    def test_a_step_is_done_across_the_cards_own_link(self, served_grid):
+        with the_grid_up(
+            served_grid.served.sockets, IDS, columns=len(IDS)
+        ) as fabric:
+            with a_group(served_grid, columns=len(IDS)) as group:
+                added = group.adds_up(1, 2)
+            sent = fabric.traffic()
+
+        assert added == [3, 3]
+        assert {(each.card, each.neighbour) for each in sent} == {
+            (0, 1),
+            (1, 0),
+        }
+        assert all(each.writes > 0 for each in sent), sent
+
+
+class TestOnAGridThatOnlyTheRecordSaysIsUp:
+    def test_a_rank_is_refused_a_program_that_crosses_the_link(
+        self, served_grid
+    ):
+        with (
+            recorded(served_grid.directory, IDS, columns=len(IDS)),
+            open_card(served_grid.directory, 0, shared=SHARED) as opened,
+            pytest.raises(FabricNotReady),
+        ):
+            # A `Backend` loads its program as it is made.
+            Backend(opened.host, opened.card, rank=0, ids=IDS, columns=len(IDS))
+
+
 def assert_something_was_mended(said):
     """The operator opened a generation, and marked one ready after it."""
     assert any(line.startswith("did open generation") for line in said), said
@@ -223,13 +272,14 @@ class Group:
 class Backend:
     """🎭 A rank's program, in place of one PyTorch compiled."""
 
-    def __init__(self, host, card, *, rank, ids):
+    def __init__(self, host, card, *, rank, ids, columns):
         self._host, self._card = host, card
         self._program = Program()
         part = self._program.input(16)
-        self._program.output(
-            Communicator(self._program, rank=rank, ids=ids).all_reduce(part)
+        communicator = Communicator(
+            self._program, rank=rank, ids=ids, columns=columns
         )
+        self._program.output(communicator.all_reduce(part))
         self._handle = None
         self.load_again()
 
@@ -246,11 +296,12 @@ class Backend:
 
 
 @contextlib.contextmanager
-def a_group(blade, *, ids=IDS, patience=PATIENCE):
+def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None):
     """The two ranks, their cards opened and their programs loaded.
 
-    The programs name the cards by `ids`. What every rank says is pooled
-    as vLLM's group does it, each waiting for the other.
+    The programs name the cards by `ids`, and with `columns` add up as a
+    grid's do, so many to a row. What every rank says is pooled as vLLM's
+    group does it, each waiting for the other.
     """
     said = [None] * len(IDS)
     met = threading.Barrier(len(IDS), timeout=PATIENCE)
@@ -273,7 +324,7 @@ def a_group(blade, *, ids=IDS, patience=PATIENCE):
             for rank in RANKS
         ]
         backends = [
-            Backend(card.host, card.card, rank=rank, ids=ids)
+            Backend(card.host, card.card, rank=rank, ids=ids, columns=columns)
             for rank, card in zip(RANKS, cards, strict=True)
         ]
         ranks = [

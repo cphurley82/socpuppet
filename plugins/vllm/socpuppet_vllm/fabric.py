@@ -26,6 +26,13 @@ card is well; and says the generation is ready. What the workers do is
 
 How the operator opens the cards and the switch, and lets them go, is
 the way's (`socpuppet_vllm.vfio_user`, `socpuppet_vllm.accel`).
+
+A grid has no switch: each card has a forwarder, in the card itself
+(docs/grid.md). Its record says how many cards are in a row too
+(`Standing.columns`), and a worker goes by the record and by its own
+card's forwarder (`OnAGrid`). ⚠️ Nothing here tends a grid yet: its
+generation stays 1, and a worker's word of a fault is answered by nobody,
+so the request it came to fails, alone.
 """
 
 from __future__ import annotations
@@ -49,6 +56,7 @@ from socpuppet.fabric_manager import (
     ResetNotHeard,
     hold_port_down,
 )
+from socpuppet.grid_fabric_manager import cards_ready
 from socpuppet.ops import Steps
 from socpuppet.user_space import UserSpaceHost
 
@@ -148,6 +156,29 @@ class FabricRecord:
         written = self._directory / f".{name}.{os.getpid()}"
         written.write_text(json.dumps(what))
         written.replace(self._directory / name)
+
+
+class OnAGrid:
+    """🧵 A card's `fabric`, in a worker, when the cards are a grid.
+
+    The fabric is ready when the operator's record says so and the card's
+    own forwarder is marked (`socpuppet.grid_fabric_manager.cards_ready`).
+    💡 The record is the operator's word, and a file outlives what it was
+    written about: a simulation started again, say. The mark is the card's
+    own, which a reset of the card clears, and only a fabric manager that
+    has written the card's table sets.
+    """
+
+    def __init__(
+        self, record: FabricRecord, forwarder: FabricRegisters
+    ) -> None:
+        self._record = record
+        self._forwarder = forwarder
+
+    def ready(self) -> Steps[bool]:
+        """Whether the record says the fabric is ready, and the card too."""
+        (marked,) = yield from cards_ready([self._forwarder])
+        return marked and (yield from self._record.ready())
 
 
 class TheFabric:

@@ -53,6 +53,8 @@ class OpenCard(NamedTuple):
     ids: tuple[int, ...]
     #: Where the fabric's operator and the workers tell each other.
     record: FabricRecord
+    #: For a group that is a grid, row by row: how many cards are in a row.
+    columns: int | None = None
 
 
 def told() -> str | None:

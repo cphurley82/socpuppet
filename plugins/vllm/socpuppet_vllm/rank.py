@@ -103,8 +103,12 @@ class Rank:
         everyone: Callable[[Any], list[Any]],
         patience: float,
     ) -> None:
-        self._host, self._card, ids, self._record = opened
-        self._id = ids[rank]
+        self._host, self._card, self._record = (
+            opened.host,
+            opened.card,
+            opened.record,
+        )
+        self._id = opened.ids[rank]
         self._backend = backend
         self._rank = rank
         self._everyone = everyone

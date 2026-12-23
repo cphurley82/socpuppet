@@ -140,11 +140,13 @@ class CardWorker(WorkerBase):
         """Compile the model for the context, load it, and wait for all."""
         assert self._opened is not None
         started = time.monotonic()
-        host, card, ids, _ = self._opened
         group = get_tp_group()
         context = self.model_config.max_model_len
         self._backend = CardBackend(
-            host, card, rank=group.rank_in_group, ids=ids
+            self._opened.host,
+            self._opened.card,
+            rank=group.rank_in_group,
+            ids=self._opened.ids,
         )
         self._rank = Rank(
             self._opened,
