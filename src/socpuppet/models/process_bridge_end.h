@@ -257,6 +257,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // `wire_out`: a request answered here is made before the wires that came
   // before it are set.
   bool AnswerWhatWasAsked(bool debuggers_only = false) {
+    // 💡 Nearly always: a call that waits asks every end, time and again,
+    // and sorting an empty queue would allocate three.
+    if (to_do_.empty()) return false;
     std::vector<Message> asked;
     std::deque<Message> left;
     for (Message& message : std::exchange(to_do_, {})) {
