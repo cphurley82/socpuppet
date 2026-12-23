@@ -23,6 +23,7 @@ from socpuppet.boards.accelerator_card import (
     VENDOR_ID,
 )
 from socpuppet.boards.grid import run_script, try_every_pair
+from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.boards.served_grid import serve_a_grid_in_a_process
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_grid
 
@@ -62,6 +63,29 @@ class TestWhenAGridIsServedInAProcess:
                 rows=rows,
                 columns=columns,
                 card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+            ) as served,
+            connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,
+        ):
+            said = said_as_every_pair_is_tried(grid, columns=columns)
+
+        assert what_was_reached(said) == every_pair(rows, columns)
+        assert what_was_sent(said) == by_the_rule(rows, columns)
+
+
+class TestWhenAGridIsServedWithEachCardInAProcessOfItsOwn:
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_its_fabric_comes_up_and_every_card_reaches_every_other(
+        self, firmware, cards_run
+    ):
+        rows, columns = 2, 3
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory,
+                rows=rows,
+                columns=columns,
+                card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+                cores=rows * columns,
             ) as served,
             connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,
         ):

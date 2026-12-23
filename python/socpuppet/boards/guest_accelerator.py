@@ -35,7 +35,8 @@ cards are split as `accelerator`'s are, card n in the group `card`, then
 🧵 `guest_cards` describes the same cards as SoCs, to place onto cores
 (`sp.run_on_cores`, docs/placement.md): each keeps its host beside it, so
 the process a card is in serves it to the guest, and only the scale-up
-links cross between processes.
+links cross between processes. Given `rows` and `columns` it does the same
+for a grid's, whose links are card to card.
 
 🧵 A program in this machine's own Python can be the cards' client as
 QEMU is (socpuppet.vfio_user), and then the simulation runs in a process
@@ -50,7 +51,9 @@ input ends (Ctrl-D, or the program that started it going), or it is sent
 SIGTERM or SIGINT (Ctrl-C) (`socpuppet.serving`). Until then a line `reset 2`
 on its standard input resets card 2, as a hand on the card would: whoever
 has the card open is not told. With `--cores 5`, the switch and each of four
-cards has a process of its own.
+cards has a process of its own. With `--rows 4 --columns 4` in place of
+`--cards` and `--scale-up`, the cards are a grid's, and `--cores 16` gives
+each a process of its own.
 """
 
 from __future__ import annotations
@@ -84,6 +87,8 @@ from socpuppet.boards.scale_up import (
     SWITCH_DEVICE_ID,
     connect_neighbours,
     connect_the_ports,
+    forwarder_ports,
+    neighbours_link,
     scale_up_ports,
     switch_link,
     switch_ports,
@@ -249,6 +254,8 @@ def guest_cards(
     card_image: str | None = None,
     card_rom: str | None = None,
     scale_up: bool = False,
+    rows: int | None = None,
+    columns: int | None = None,
     memory_size: int = MEMORY_SIZE,
 ) -> None:
     """🧵 Describe the same cards as SoCs, to place onto cores.
@@ -260,11 +267,23 @@ def guest_cards(
     and its interrupt stay there, and only the scale-up links cross from
     one process to another.
 
+    Or, with `rows` and `columns` in place of `cards` and `scale_up`, it is
+    `guest_grid`'s: the cards row by row, each with its forwarder, and
+    each of the grid's links (`socpuppet.boards.grid.links_of`) joining
+    two of them.
+
     Once its process has loaded it, each is served at its socket in
     `directory` (`sockets_in`). Each card runs `card_image`, the Zephyr
     firmware's ELF file, or 🎭 with None the stand-in for it, and with
     `card_rom` boots it from its flash.
     """
+    neighbours = 0
+    links: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    if rows is not None and columns is not None:
+        refuse_unless_a_grid(rows, columns)
+        cards = rows * columns
+        neighbours = rows + columns - 2
+        links = list(links_of(rows=rows, columns=columns))
     _refuse_cards_a_guest_has_no_room_for(cards)
     sockets = sockets_in(directory, cards=cards, scale_up=scale_up)
     if scale_up:
@@ -283,12 +302,20 @@ def guest_cards(
                 image=card_image,
                 rom=card_rom,
                 memory_size=memory_size,
+                neighbours=neighbours,
             ),
         )
         if scale_up:
             switch_link(
                 board, f"scale_up{number or ''}", name, "switch", port=number
             )
+    for (card, port), (other, far_port) in links:
+        neighbours_link(
+            board,
+            f"link{card}_{other}",
+            (card_name(card), port),
+            (card_name(other), far_port),
+        )
 
 
 def _the_switch(platform: Platform, *, cards: int, socket: Path) -> Soc:
@@ -308,7 +335,14 @@ def _a_card(
     image: str | None,
     rom: str | None,
     memory_size: int,
+    neighbours: int = 0,
 ) -> Soc:
+    """Card `number` and its host as a SoC, served at `socket` once loaded.
+
+    What it offers the board's links is its scale-up port's ports, for a
+    link to a switch, or with `neighbours` its forwarder's, for a link to
+    each of so many.
+    """
     card, host = _add_a_card_and_its_host(
         platform,
         number,
@@ -316,6 +350,7 @@ def _a_card(
         operations=OPERATIONS,
         boot=from_rom if image and rom else None,
         memory_size=memory_size,
+        neighbours=neighbours,
     )
 
     def load() -> None:
@@ -336,7 +371,9 @@ def _a_card(
         )
 
     return Soc(
-        ports=scale_up_ports(card),
+        ports=scale_up_ports(card)
+        if card.forwarder is None
+        else forwarder_ports(card.forwarder),
         load=load,
         far_ends=[host],
         hear=hear,
@@ -508,6 +545,8 @@ def serve_in_a_process(
     card_image: str | os.PathLike[str] | None = None,
     card_rom: str | os.PathLike[str] | None = None,
     scale_up: bool = False,
+    rows: int | None = None,
+    columns: int | None = None,
     memory_size: int = MEMORY_SIZE,
     cores: int = 1,
 ) -> ServingProcess:
@@ -523,16 +562,24 @@ def serve_in_a_process(
     card 2 behind the back of whoever has it open. ⚠️ A socket's path is at
     most 107 bytes, so keep `directory` short.
 
+    Or with `rows` and `columns` in place of `cards` and `scale_up`, it
+    serves a grid's cards, so many by so many, row by row, joined with no
+    switch (`guest_grid`).
+
     🧵 With `cores`, the cards and the switch are placed onto so many
     (`sp.run_on_cores`), each process but the first started by the one this
-    starts, and ended with it. More than one needs `scale_up`, whose links
-    are what joins the processes.
+    starts, and ended with it. More than one needs `scale_up` or a grid,
+    whose links are what joins the processes.
     """
     return ServingProcess.start(
         __name__,
         [
             os.fspath(directory),
-            *("--cards", str(cards)),
+            *(
+                ("--cards", str(cards))
+                if rows is None
+                else ("--rows", str(rows), "--columns", str(columns))
+            ),
             *(
                 ("--card-image", os.fspath(card_image))
                 if card_image is not None
@@ -560,6 +607,13 @@ def main(arguments: Sequence[str]) -> int:
     )
     parser.add_argument("directory", help="where the sockets are made")
     parser.add_argument("--cards", type=int, default=1)
+    parser.add_argument(
+        "--rows",
+        type=int,
+        help="serve a grid's cards, so many rows of --columns, joined with "
+        "no switch, in place of --cards and --scale-up",
+    )
+    parser.add_argument("--columns", type=int)
     parser.add_argument(
         "--card-image",
         help="the Zephyr firmware's ELF file for every card; the stand-in "
@@ -596,15 +650,20 @@ def main(arguments: Sequence[str]) -> int:
         "process each; more than one needs --scale-up",
     )
     given = parser.parse_args(arguments)
+    grid = given.rows is not None
+    if grid != (given.columns is not None) or (grid and given.scale_up):
+        parser.error(
+            "A grid's cards are --rows and --columns, both, and have no "
+            "switch: give both and leave --scale-up out, or give --cards."
+        )
     until = UntilToldToStop()
+    cards = given.rows * given.columns if grid else given.cards
 
     def serve(tell: Tell) -> None:
-        until.hear = functools.partial(_hear, tell, given.cards)
+        until.hear = functools.partial(_hear, tell, cards)
         tell_where(sockets, given.tell)
 
-    sockets = sockets_in(
-        given.directory, cards=given.cards, scale_up=given.scale_up
-    )
+    sockets = sockets_in(given.directory, cards=cards, scale_up=given.scale_up)
     run_on_cores(
         guest_cards,
         cores=given.cores,
@@ -616,6 +675,8 @@ def main(arguments: Sequence[str]) -> int:
         card_image=given.card_image,
         card_rom=given.card_rom,
         scale_up=given.scale_up,
+        rows=given.rows,
+        columns=given.columns,
         memory_size=given.card_memory,
     )
     return 0
