@@ -115,12 +115,15 @@ def grid(
     rows: int,
     columns: int,
     card_image: str | None = None,
+    card_rom: str | None = None,
     script: HeadNodeScript = try_every_pair,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips and its head node.
 
     Each chip runs `card_image`, the Zephyr firmware's ELF file, or 🎭 with
-    None the Python stand-in for it. A grid need not be square.
+    None the Python stand-in for it. With `card_rom`, the boot ROM's ELF
+    file, each boots from its ROM, with `card_image` in its flash: ⚠️ a chip
+    that is reset has to, to start afresh. A grid need not be square.
 
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls
@@ -140,6 +143,7 @@ def grid(
                 add_card_soc,
                 number=chip,
                 image=card_image,
+                rom=card_rom,
                 neighbours=len(neighbours),
             ),
         )
