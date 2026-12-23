@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+import grid_talk
 from cast import ROM_FOR_A_32_BIT_CPU
 from grid_talk import (
     THE_DETOUR_OF_2_BY_3,
@@ -40,6 +41,7 @@ from grid_talk import (
     every_pair,
     how_the_pairs_did,
     how_they_do_with_a_link_down,
+    how_they_do_without_a_chip,
     what_was_reached,
     what_was_sent,
 )
@@ -107,6 +109,9 @@ PLAYED = "guest: blade: "
 #: line of it.
 BRINGS_UP_THE_GRID = REPO / "tools" / "guest" / "bring_up_the_grid.py"
 OF_THE_GRID = "guest: grid: "
+#: What a card sends each neighbour as a grid answers the prompt: a part, and
+#: an atomic that says it is there, for each block of each layer and token.
+ACCESSES_A_JOB = TOKENS * transformer.LAYERS * 2 * 2
 #: And the program that plays one of the grid's scenarios, in which
 #: something goes wrong and is mended.
 MENDS_THE_GRID = REPO / "tools" / "guest" / "mend_the_grid.py"
@@ -372,8 +377,9 @@ def played(firmware, record_property):
 def the_grid(firmware, record_property):
     """Boots a guest with a grid of cards on the firmware named, whose
     program brings the grid up and tries every pair, or plays the
-    `scenario` it is given. Returns what it said of the grid, a line each, and puts
-    it in the test's report. Fails if the program did not get to its end.
+    `scenario` it is given. Returns what it said of the grid, a line each,
+    and puts it in the test's report. Fails if the program did not get to
+    its end.
     """
 
     def run(
@@ -882,7 +888,7 @@ class TestWhenAProgramInTheGuestBringsAGridUp:
 
 @pytest.mark.long
 @pytest.mark.platform
-class TestWhenALinkOfTheGuestsGridGoesDown:
+class TestWhenAGridGoesWrongUnderAProgramInTheGuest:
     def test_every_card_reaches_every_other_by_the_detour_and_after_it(
         self, the_grid
     ):
@@ -890,6 +896,65 @@ class TestWhenALinkOfTheGuestsGridGoesDown:
 
         assert how_the_pairs_did(said) == how_they_do_with_a_link_down(2, 3)
         assert THE_DETOUR_OF_2_BY_3 in said
+
+    @pytest.mark.parametrize(
+        ("scenario", "whens"),
+        [
+            ("chip reset", grid_talk.RESET),
+            ("late chip", grid_talk.LATE),
+        ],
+    )
+    def test_every_card_goes_round_one_that_is_away_until_it_is_let_in(
+        self, the_grid, scenario, whens
+    ):
+        said = the_grid(2, 3, "the stand-in", scenario=scenario)
+
+        assert how_the_pairs_did(said) == how_they_do_without_a_chip(
+            2, 3, whens
+        )
+        assert grid_talk.GIVEN_ITS_ID in said
+
+
+@pytest.mark.long
+@pytest.mark.platform
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenAGridGoesWrongUnderAJobOfTheGuests:
+    """Linux has a 4 by 4 grid answer the prompt. 💡 The cards' clocks run
+    free of the guest's, so where each run is when a fault comes depends on
+    the moment, and these hold whatever it is."""
+
+    def test_the_cards_answer_by_the_detour_and_then_by_the_link(
+        self, the_grid
+    ):
+        said = the_grid(4, 4, "the stand-in", scenario="link down mid-job")
+
+        assert tokens_in(said) == [python_host_s_answer()] * 2
+        assert [line for line in said if line.startswith("for them")] == [
+            "for them card sent card1 0 accesses",
+            f"for them card sent card1 {ACCESSES_A_JOB} accesses",
+        ]
+
+    def test_the_cards_answer_once_one_reset_in_the_middle_is_back(
+        self, the_grid
+    ):
+        said = the_grid(4, 4, "the stand-in", scenario="chip reset mid-job")
+
+        assert "saw card 1's run was lost to a reset of its card" in said
+        assert grid_talk.GIVEN_ITS_ID in said
+        assert tokens_in(said) == [python_host_s_answer()]
+
+    def test_the_cards_answer_once_a_late_one_has_been_brought_in(
+        self, the_grid
+    ):
+        said = the_grid(4, 4, "the stand-in", scenario="chip late for a job")
+
+        assert said.index("saw card 1 left out of the fabric") < said.index(
+            grid_talk.GIVEN_ITS_ID
+        )
+        assert tokens_in(said) == [python_host_s_answer()]
 
 
 @pytest.mark.long
