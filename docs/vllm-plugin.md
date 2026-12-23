@@ -262,7 +262,7 @@ On this machine, a 24-core x86-64 with 20 to 60 other programs wanting its cores
 | the grid's cards, Zephyr | from the cache | 13.6 | 4.7 |
 | the grid's cards, Zephyr | the whole context | 41.3 | 4.9 |
 
-From the cache the answer is 13 runs where the whole context is 8, and is no quicker on the wall, [as on the blade](#what-it-found). The 41.3 s is one run's, and has not been looked into.
+From the cache the answer is 13 runs where the whole context is 8, and was no quicker on the wall. The 41.3 s is one run's, and has not been looked into. ⚠️ These answers are older than one change more: an operation is now lent its operands where they lie, where every run had each card's weights copied out of its memory, and [on the blade](#what-it-found) that made the answer three to four times quicker and the cache the quicker of the two. The grid has not been measured with the cache since; before the cache, with the whole context, its answer went from 4 to 8 s to 2.4 s, one run each of the stand-in and of Zephyr.
 
 ⚠️ In the first table each range is what a handful of runs gave, so read the times for which is larger, not for how large: once, with 40 programs wanting the cores, the stand-in's whole test took three minutes and not one. The memory is what the processes held at once, shared pages counted once: the simulation 2.6 GB, with 128 MiB a card, and vLLM's eighteen processes 11.2 GB, about 0.64 GB a worker. Each card's program is 56 MB, its sixteenth of the weights among its constants.
 
@@ -443,19 +443,20 @@ A run all-reduces the hidden states 17 times for stories42M (after the embedding
 
 ## What it found
 
-On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens, stories42M split four ways, one run of each with three to five other programs wanting its cores (the load average):
+On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens, stories42M split four ways, the cards in one simulator. Each is the middle one of three runs, with 3 to 25 other programs wanting its cores (the load average):
 
 | | The step | Started (s) | Answered (s) |
 |---|---|---|---|
-| plain vLLM on the CPU, one way | its own | 6.7 | 0.3 |
-| the cards, 🎭 the stand-in | from the cache | 8.6 | 1.9 |
-| the cards, 🎭 the stand-in | the whole context | 8.7 | 1.4 |
-| the cards, Zephyr | from the cache | 8.9 | 1.9 |
-| the cards, Zephyr | the whole context | 10.5 | 1.4 |
+| plain vLLM on the CPU, one way | its own | 7.1 | 0.3 |
+| the cards, 🎭 the stand-in | from the cache | 9.9 | 0.42 |
+| the cards, 🎭 the stand-in | the whole context | 9.8 | 0.47 |
+| the cards, Zephyr | from the cache | 10.1 | 0.51 |
+| the cards, Zephyr | the whole context | 10.9 | 0.55 |
 
-- **Starting** includes compiling each rank's step for its card (Dynamo, AOT Autograd and the lowering) and loading its 40 MB program.
-- ⚠️ **From the cache the answer is not quicker on the wall here**, though it sends a fifth of the bytes: it is 13 runs where the whole context is 8, and a run takes this machine about as long either way: 0.15 s a run from the cache, 0.18 s with the whole context. So most of a run here is not the cards' arithmetic, which is this machine's numpy, kept to one thread and quick at either size; where the time goes has not been profiled. 🐧 In a guest with the cards in the test's own process, where numpy is as it comes, the cache answered in under half the time ([there](vllm-in-the-guest.md#what-it-found)). The arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card, where 32 times the arithmetic and the bytes would show.
-- ⚠️ **This table is newer than two changes that made such runs several times quicker**, so it is not to be set beside an older one: the simulation now looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Before them the stand-in answered in 13.4 s and Zephyr in 22.1 s, with the whole context.
+- **Starting** includes compiling each rank's step for its card (Dynamo, AOT Autograd and the lowering) and loading its 40 MB program. With little else wanting the cores it is 8.7 s.
+- **From the cache the answer is 13 runs of 0.03 s, and with the whole context 8 runs of 0.06 s.** The cards' arithmetic is this machine's numpy, kept to one thread: with the whole context it is two thirds of a run. From the cache a run is mostly its number of steps: each card's engine hands Python about 690, and a step costs a few microseconds whatever it works out, 2,750 of them a run on four cards, beside numpy reading each card's weights once. The arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card, where 32 times the arithmetic and the bytes would show.
+- 💡 **A run was 0.15 s from the cache and 0.18 s with the whole context** while each card's 40 MB of weights were copied out of its memory and into Python for every run, whatever the run worked out: the answer took 1.9 s from the cache and 1.5 s with the whole context, so the cache looked slower. An operation is now lent its operands where they lie ([the tensor engine](models/tensor-engine.md), and [how it was found](../spikes/faster-simulations/README.md#a-tensor-operation-is-lent-its-operands)).
+- ⚠️ **This table is newer than three changes that made such runs many times quicker**, so it is not to be set beside an older one: that one, and before it the simulation looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Before all three the stand-in answered in 13.4 s and Zephyr in 22.1 s, with the whole context.
 
 ## The model
 

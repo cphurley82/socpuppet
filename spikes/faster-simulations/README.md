@@ -10,7 +10,7 @@ This spike asks where a simulation's time on the wall clock goes, and what would
 
 | Path | What |
 |---|---|
-| `measure.py` | A layout's wall time, processor time, voluntary switches (a process that slept) and preemptions (one whose core the system took for another program): the middle one of several runs, each a process of its own, the layouts taking turns. `--trees before=PATH after=PATH` runs each layout in two checkouts in turn, which is how a change is measured against what it changed. |
+| `measure.py` | A layout's wall time, processor time, voluntary switches (a process that slept) and preemptions (one whose core the system took for another program): the middle one of several runs, each a process of its own, the layouts taking turns. `--trees before=PATH after=PATH` runs each layout in two checkouts in turn, which is how a change is measured against what it changed, and `--knobs name=KEY=VALUE ...` runs each in one checkout with each setting of the environment in turn, which is how two ways are measured in one build. |
 | `phases.py`, `phases_board.py` | A grid's run part by part: built, fabric up, programs loaded, each token, unloaded, by the wall and by the simulated clock. |
 | `when.py` | Every line a run said, with when it was said on both clocks. |
 | `crossings.py`, `crossings_board.py` | What one access costs by its size, in one kernel and from one process to another. |
@@ -36,7 +36,7 @@ Every figure on this page is from one machine unless it says otherwise: a 6-core
 
 ⚠️ **Two builds of the same work differ by up to 5%.** The 8 by 8 grid in one kernel ran in 1.66 s at one commit and 1.75 s at the next, which changed nothing that one kernel runs: `perf stat` counted the same 19.6 billion instructions in both, and 6% more cycles in the second. Where the compiler happens to put the code moves the figure that much, so a difference under a twentieth between two builds is not a finding. It happened again when the spin's policy landed, which no one kernel runs either: 1.64 s before it and 1.75 s after, and 0.274 s and 0.291 s for the 4 by 4 grid; three more lines in the policy's header, which read a knob, put both back. So a change to what processes do is measured in one build, with a knob to turn it off, as [the policy](#a-call-spins-only-while-spinning-pays) was.
 
-⚠️ None of it was measured with a QEMU guest, with vLLM, or on QBox. Those need a machine with QEMU and a vfio-user build, which this one has not got, and the desktop that has them was busy.
+⚠️ None of it was measured with a QEMU guest or on QBox, and vLLM only [in the last round](#a-tensor-operation-is-lent-its-operands), on the desktop. Those need a machine with QEMU and a vfio-user build, which this one has not got, and the desktop that has them was busy.
 
 ## Where the time goes
 
@@ -164,6 +164,109 @@ The rows on fewer threads than the machine has are the same machine with the run
 - 🚧 **Not measured where it was meant for**: [a QEMU guest's chips on eight and sixteen cores](../../docs/vllm-in-the-guest.md#what-it-found-on-the-grid) of the 24-core desktop, which answer several times slower than on four. The desktop was running another guest throughout. Nor on macOS, where the system counts preemptions for a whole process and not for a thread.
 - ❌ `SOCPUPPET_SPIN_YIELD=1`, giving the core up between looks while spinning: nothing gained where each has a core, and 0.75 s to 1.27 s where they have not.
 
+## After the loads: where an answer goes
+
+With the programs loaded side by side, the parts of the 8 by 8 grid's run were timed again (`phases.py`, seconds on the wall):
+
+| Part | 🎭 stand-in, 1 core | 8 cores | Zephyr, 1 core | 8 cores |
+|---|---|---|---|---|
+| Built, fabric up, 64 programs loaded | 0.65 to 0.72 | 0.86 | 2.03 | 1.16 |
+| of which the programs loaded | at once | 0.22 | 1.30 | 0.48 |
+| Each of eight tokens | 0.079 | 0.065 | 0.084 | 0.075 |
+| Unloaded | at once | 0.22 | 0.14 | 0.23 |
+
+- **A token costs the same on one core as on eight**, as it did: it is a chain of collectives, each waiting for the last.
+- **On Zephyr in one kernel the loading is still the largest part**, 1.30 s of 2.9: 64 CPUs' instructions, one core to run them.
+- `perf` of the stand-in's grid in one kernel found the Python interpreter (17% of the samples), the switches between SystemC's threads (13%, in six of its functions) and one copy (7%, below).
+
+Four changes came of it, and one of them of vLLM's run, which this spike had not measured before.
+
+### Threads that wait for Python wait in a line
+
+🎓 Python runs on the simulation's main stack only, so a thread process (a script, a tensor engine) hands its Python to one **executor** and waits for it. Every thread that waited for the executor woke after each job, to find it taken again by all but one: with 225 scripts waiting, 225 wakings a job.
+
+Three ways to end that were built into one program and chosen between by a knob (`measure.py --knobs`), so that one build was measured against itself; the patch that did it rewrote the executor three ways and is not kept:
+
+| Layout | As it was | Every job handed over runs before anyone wakes | A line, its head woken | A queue of jobs |
+|---|---|---|---|---|
+| 8 by 8, 1 core | 1.709 s | 1.459 | 1.529 | 1.529 |
+| 8 by 8, 8 cores | 1.685 s | 1.734 | 1.675 | 1.756 |
+| 8 by 8, 8 cores, Zephyr | 2.070 s | 2.125 | 2.083 | 2.108 |
+| 15 by 15 brought up, 1 core | 3.861 s | 3.350 | 3.453 | 3.466 |
+
+✅ **The line landed**: each waiting thread has an event of its own, and only the head of the line is woken when a job is done, after the thread whose job it was. ❌ Running every job before waking anyone was the quickest in one kernel and 3% slower on eight cores, where a process then does more between two looks at its pipes (433 thousand steps of the free run against 300 thousand, and 14 thousand sleeps in a crossing against 10 thousand).
+
+### A group's programs are loaded with the fabric asked once
+
+`GridFabricManager.ready()` reads a register of every card, and each card's load asked it: 64 times 64 reads to load an 8 by 8 grid. `load_together` now asks each fabric once for the group. With the same simulator, the two Python trees taking turns:
+
+| Layout | Asked by each card | Asked once |
+|---|---|---|
+| 8 by 8, 8 cores | 1.882 s | 1.673 s |
+| 8 by 8, 8 cores, Zephyr | 2.468 s | 2.091 s |
+| 8 by 8 brought up, 8 cores | 1.027 s | 0.881 s |
+| 15 by 15 brought up, 8 cores | 47.4 s | 35.8 s |
+| 4 by 4, 8 cores | 0.535 s | 0.516 s |
+
+In one kernel it is within 2% either way (1.478 s and 1.458 s for the 8 by 8 grid), a read there being a microsecond. ⚠️ Before the executor's line it was 3% slower in one kernel: every script became ready at once, and each woke all the others.
+
+### Bytes from Python are copied in one move
+
+A tensor operation's result came back from Python as chars and was made a vector of bytes one at a time, GCC 13's way with a range of another type ([upstream.md](../../docs/upstream.md#gcc-13s-stdrangescopy-moves-the-bytes-of-a-const-range-one-at-a-time)): 7% of the samples of the grid in one kernel. By pointers it is one `memmove`, there and in the three other places that take bytes from Python.
+
+### A tensor operation is lent its operands
+
+vLLM on the blade's four cards, from this machine's Python (`tests/python/test_vllm_on_cards.py`), took 1.6 s to answer eight tokens where plain vLLM on the CPU takes 0.7 s. ⚠️ These figures are from the desktop, a 24-core x86-64 with other programs' work on it, since the other machine has no vLLM: read each against the one beside it.
+
+- **Timed from vLLM's worker**, a token was 0.19 s, all of it waiting for the cards' run: its own part (the step, the ranks agreeing) is 5 ms.
+- **`strace` of the simulation** showed it busy the whole time, not waiting.
+- **Timers in the tensor engine's step** said on what, over the eight tokens: 2.8 GB of operands (each card reads its 40 MB of weights again for every token) cleared to zeros before being read into (0.42 s), copied out of the card's RAM (0.18 s), and copied again into a Python `bytes` (0.47 s). numpy's arithmetic was 0.24 s.
+
+| | A token | Eight answered |
+|---|---|---|
+| As it was | 0.19 s | 1.6 s |
+| Python is lent each operand, a view with no copy | 0.075 s | 0.65 s |
+| and the engine hands it over where it lies in the card's RAM | 0.05 s | 0.45 s |
+
+While this was measured, `main` gained the cards' key-value cache: a request is then 13 runs of one position each, where the whole context is 8 runs of 32 positions. The whole of both changes against `main` with the cache, the two simulators taking turns under one Python, the middle of three (seconds to answer eight tokens):
+
+| | From the cache | The whole context |
+|---|---|---|
+| 🎭 stand-in, `main`'s simulator | 1.93 | 1.49 |
+| 🎭 stand-in, with both changes | 0.42 | 0.47 |
+| Zephyr, `main`'s simulator | 2.00 | 1.48 |
+| Zephyr, with both changes | 0.51 | 0.55 |
+
+The cache had looked slower than the whole context, 13 runs to 8, because a run cost the same whatever it worked out: its 40 MB of weights, copied three times.
+
+✅ Both landed. An operation is handed read-only `memoryview`s, good while it runs, and one that keeps an operand stops the run with what to do instead. Where the card's memory is a RAM, the view is of the RAM itself (DMI), so the weights are not copied at all. What is left of a token with the whole context is numpy's arithmetic (0.032 s of 0.05), the result's way back into the RAM (0.008 s) and the rest. 🚧 From the cache a run is 0.03 s, and that is its steps: 2,750 a run on four cards, each a call into Python of 7 µs on average, of which `rearrange` alone is 11,700 calls of 3 µs a request (1.5 µs with `numpy.ndarray` in the place of `as_strided`, not taken: 4% of the answer). Fewer and larger steps, which is the compiler's to give, is what would shorten it.
+
+⚠️ The grid's tensors are small, and for them lending costs a little more than copying did: about 0.6 µs a step. The 8 by 8 grid in one kernel took 1.42 s before the two changes and 1.46 s after, which is also what two builds differ by.
+
+### After this round
+
+`main` as it was when the round began against all of it, the two checkouts taking turns:
+
+| Layout | Firmware | Before | After |
+|---|---|---|---|
+| Blade, 1 core | 🎭 stand-in | 0.091 s | 0.089 s |
+| Blade, 6 cores | 🎭 stand-in | 0.202 s | 0.202 s |
+| 4 by 4, 1 core | 🎭 stand-in | 0.277 s | 0.265 s |
+| 4 by 4, 8 cores | 🎭 stand-in | 0.535 s | 0.519 s |
+| 8 by 8, 1 core | 🎭 stand-in | 1.658 s | 1.464 s |
+| 8 by 8, 2 cores | 🎭 stand-in | 2.157 s | 1.981 s |
+| 8 by 8, 8 cores | 🎭 stand-in | 1.887 s | 1.654 s |
+| 8 by 8, 12 cores | 🎭 stand-in | 1.984 s | 1.740 s |
+| 4 by 4, 1 core | Zephyr | 0.480 s | 0.464 s |
+| 8 by 8, 1 core | Zephyr | 3.115 s | 2.878 s |
+| 8 by 8, 8 cores | Zephyr | 2.459 s | 2.044 s |
+| 8 by 8 brought up, 1 core | 🎭 stand-in | 0.480 s | 0.468 s |
+| 8 by 8 brought up, 8 cores | 🎭 stand-in | 1.028 s | 0.883 s |
+| 8 by 8 brought up, 8 cores | Zephyr | 1.116 s | 0.983 s |
+| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.572 s | 3.487 s |
+
+🚧 **What is left, on cores, is what a crossing costs.** The 15 by 15 grid is brought up in 3.5 s in one kernel and 36 s on eight cores: trying every pair is a message forwarded chip to chip, each hop between two processes a crossing of 20 to 30 µs where it is a microsecond inside one.
+
 ## What was tried and not landed
 
 ### The tensor engine
@@ -190,6 +293,25 @@ The rows on fewer threads than the machine has are the same machine with the run
 ### numpy's threads in the process you run
 
 The processes a simulation starts keep numpy to one thread, and the one you run yourself has numpy as it comes, which was decided: that process is yours. With `OPENBLAS_NUM_THREADS=1` set for it, in one kernel: the blade 0.098 s to 0.084 s, the 4 by 4 grid 0.312 s to 0.300 s, the 8 by 8 the same, and 0.7 s less processor time for each. Small on a quiet machine, and it grows with what else wants the cores. Not landed, as it would undo a decision.
+
+### The SSD's firmware built for speed
+
+The card's firmware is built for speed, and the SSD's was tried the same way (`CONFIG_SPEED_OPTIMIZATIONS=y`), on the desktop:
+
+| | Built small | Built for speed |
+|---|---|---|
+| The SSD's firmware says hello | 0.091 s | 0.088 s |
+| The host and the SSD say hello | 0.362 s | 0.335 s |
+| and by the simulated clock | 576.6 ms | 508.7 ms |
+| The whole boot chain | 0.372 s | 0.350 s |
+| The seven files of SSD tests | 34.9 s | 33.7 s |
+| Linux on the drive | 92 s | 92 s |
+
+❌ **Not taken.** It gains a few hundredths of a second where the card's gained seconds: the SSD has no megabyte to clear. And it makes the SSD quicker at making its table than the page that teaches the boot says (a quarter of a second), which a test holds it to (`test_a_host_whose_ssd_is_making_its_table_has_printed_nothing`).
+
+### The guest's bring-up loading side by side
+
+`tools/guest/bring_up_the_blade.py` loads the four cards one at a time from inside a QEMU guest. With `load_together` in its place, six turns of each in one guest: 0.98 ms against 0.90 ms for the 🎭 stand-in's cards, and 17.5 ms against 13.9 ms for Zephyr's. ❌ Not taken: milliseconds of a run of seconds.
 
 ### What a crossing costs
 

@@ -18,7 +18,9 @@ otherwise.
 
 `--trees before=PATH after=PATH` runs each layout in each of those
 checkouts in turn, each with its own build and `.venv`: a change measured
-against what it changed, in one sitting.
+against what it changed, in one sitting. `--knobs off= on=NAME=VALUE` runs
+each layout in turn with each of those settings of the environment (several
+as `NAME=VALUE,NAME=VALUE`): one build, with a change turned on and off.
 """
 
 import argparse
@@ -82,13 +84,15 @@ def parse(name: str, split: str) -> dict:
     return layout
 
 
-def one(layout: dict, tree: str | None = None) -> dict:
+def one(layout: dict, tree: str | None = None, knobs: str = "") -> dict:
     """One run of `layout`, in a process of its own: what it printed.
 
-    In the checkout `tree`, with its Python and its package, if given.
+    In the checkout `tree`, with its Python and its package, if given, and
+    with `knobs` in its environment, as `NAME=VALUE,NAME=VALUE`.
     """
     python = sys.executable
     environment = dict(os.environ)
+    environment |= dict(knob.split("=", 1) for knob in knobs.split(",") if knob)
     if tree is not None:
         python = os.path.join(tree, ".venv", "bin", "python")
         environment["PYTHONPATH"] = os.path.join(tree, "python")
@@ -108,26 +112,32 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--split", default="tensor parallel")
     parser.add_argument("--trees", nargs="*", default=[])
+    parser.add_argument("--knobs", nargs="*", default=[])
     arguments = parser.parse_args()
     layouts = [parse(name, arguments.split) for name in arguments.layouts]
     trees: dict[str, str | None] = dict(
         tree.split("=", 1) for tree in arguments.trees
     ) or {"": None}
+    settings: dict[str, str] = dict(
+        knobs.split("=", 1) for knobs in arguments.knobs
+    ) or {"": ""}
     results: dict[str, list[dict]] = {
-        f"{layout['name']} {tree}".strip(): []
+        f"{layout['name']} {tree} {setting}".strip(): []
         for layout in layouts
         for tree in trees
+        for setting in settings
     }
     for _ in range(arguments.runs):
         for layout in layouts:
             for tree, path in trees.items():
-                results[f"{layout['name']} {tree}".strip()].append(
-                    one(layout, path)
-                )
+                for setting, knobs in settings.items():
+                    results[
+                        f"{layout['name']} {tree} {setting}".strip()
+                    ].append(one(layout, path, knobs))
     load = os.getloadavg()[0]
     print(f"{arguments.runs} runs each, in turn; load average {load:.1f}")
     print(
-        f"{'layout':28} {'wall s (low to high)':>26} {'cpu s':>7} "
+        f"{'layout':36} {'wall s (low to high)':>26} {'cpu s':>7} "
         f"{'switches':>9} {'preempted':>9}"
     )
     for name, runs in results.items():
@@ -137,7 +147,7 @@ if __name__ == "__main__":
         preempted = statistics.median(run["preempted"] for run in runs)
         assert len({tuple(run["tokens"]) for run in runs}) == 1
         print(
-            f"{name:28} {statistics.median(walls):8.3f} "
+            f"{name:36} {statistics.median(walls):8.3f} "
             f"({walls[0]:.3f} to {walls[-1]:.3f}) {cpu:7.2f} {switches:9.0f} "
             f"{preempted:9.0f}"
         )
