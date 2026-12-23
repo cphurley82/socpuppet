@@ -24,7 +24,7 @@ from cast import (
 from console import plain
 from opensbi_boots import a_host_with_opensbi, loaded_by_python
 from socpuppet import ftl, gpt, linux
-from socpuppet.boards.host import RAM_SIZE, switched_off
+from socpuppet.boards.host import switched_off
 from socpuppet.boards.manager import add_manager
 from socpuppet.boards.ssd import add_ssd
 from socpuppet.boards.virtio import SECTOR, Virtio
@@ -122,7 +122,7 @@ def a_host_with_the_initramfs(
     iommu=False,
     drive=None,
     manager=None,
-    ram=RAM_SIZE,
+    ram=linux.RAM_WITH_THE_INITRAMFS,
     share=None,
 ):
     """A host built with the kernel and the initramfs, its root on the
@@ -137,7 +137,8 @@ def a_host_with_the_initramfs(
     ports of their own, `scale_up` whether 🎭 a switch joins them,
     `iommu` whether the drives are behind an IOMMU, and `drive`, `card` and
     `manager` are what `host()` adds the drive, each card and the IO manager
-    with. `ram` is how many bytes of RAM the host has, and
+    with. `ram` is how many bytes of RAM the host has, what the kernel
+    needs with the initramfs unless told otherwise, and
     `share` a directory of this machine for Linux to mount (`mount -t
     9p`), if any.
     """

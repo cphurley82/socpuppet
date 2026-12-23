@@ -312,11 +312,6 @@ class TestWhenLinuxBootsWithItsRootOnTheDriveBehindTheIommu:
         assert fsc >> 60 == BARE
 
 
-#: ⚠️ RAM for Linux with two drives beneath root ports and the IOMMU. In
-#: the board's 64 MiB, of which the kernel has 14 MiB to give out, its
-#: `mount` of the root runs out of memory after both drives are up; the
-#: flat bus behind the IOMMU, and root ports without it, still fit.
-RAM_FOR_ROOT_PORTS_AND_THE_IOMMU = 128 * 1024 * 1024
 #: The requester IDs of two drives, each beneath a root port of its own:
 #: device 0 of bus 1, and of bus 2 (bus << 8 | device << 3 | function).
 BENEATH_ROOT_PORTS = (1 << 8, 2 << 8)
@@ -332,7 +327,6 @@ def linux_with_root_ports_behind_an_iommu(firmware):
         drives=2,
         root_ports=True,
         iommu=True,
-        ram=RAM_FOR_ROOT_PORTS_AND_THE_IOMMU,
     )
     prompted = run_to_the_prompt(board)
     assert prompted, (
@@ -404,7 +398,6 @@ def linux_with_a_switch_behind_an_iommu(firmware):
         root_ports=True,
         pcie_switch=True,
         iommu=True,
-        ram=RAM_FOR_ROOT_PORTS_AND_THE_IOMMU,
     )
     prompted = run_to_the_prompt(board)
     assert prompted, (

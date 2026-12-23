@@ -35,6 +35,10 @@ pytestmark = [needs_dtc, pytest.mark.long]
 
 #: How big the stand-in drive is, in blocks of 512 bytes: 2 MiB.
 DRIVE_BLOCKS = 4096
+#: What the kernel is to have to spare at the prompt, in KiB. 🐧 One build
+#: of it takes a megabyte or two more than another of the same sources, and
+#: a boot that only just fits fails on the day the kernel is built again.
+TO_SPARE = 16 * 1024
 #: The root the command line names, which the initramfs mounts.
 ROOT = re.search(r"root=(\S+)", linux.BOOTARGS)[1]
 
@@ -207,6 +211,16 @@ class TestWhenLinuxsPciCoreFindsTwoDrivesBeneathRootPorts:
             "0000:02:00.0",
         ]
 
+    def test_the_kernel_has_memory_to_spare(
+        self, linux_with_two_drives_beneath_root_ports
+    ):
+        board = linux_with_two_drives_beneath_root_ports
+
+        meminfo = type_and_wait_for_the_prompt(board, "cat /proc/meminfo")
+
+        (available,) = re.findall(r"MemAvailable:\s+(\d+) kB", meminfo)
+        assert int(available) > TO_SPARE
+
     def test_each_drive_is_beneath_a_root_port_of_its_own(
         self, linux_with_two_drives_beneath_root_ports
     ):
@@ -248,10 +262,6 @@ class TestWhenLinuxsPciCoreFindsTwoDrivesBeneathRootPorts:
 
 #: How many drives are beneath the switch.
 BENEATH_THE_SWITCH = 8
-#: RAM for eight drives, whose driver keeps queues for each. ⚠️ In the
-#: board's 64 MiB the kernel runs out as it brings them up ("System is
-#: deadlocked on memory").
-RAM_FOR_EIGHT_DRIVES = 128 * 1024 * 1024
 
 
 @pytest.fixture(scope="class")
@@ -265,7 +275,6 @@ def linux_with_eight_drives_beneath_a_switch(firmware):
         drives=BENEATH_THE_SWITCH,
         root_ports=True,
         pcie_switch=True,
-        ram=RAM_FOR_EIGHT_DRIVES,
     )
     prompted = run_to_the_prompt(board)
     assert prompted, (

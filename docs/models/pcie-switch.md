@@ -68,7 +68,7 @@ A switch's links to its devices are named as a root complex's are, so whatever g
 
 ## On the host board
 
-`host(drive_blocks=4096, drives=8, root_ports=True, pcie_switch=True, ram=128 * 1024 * 1024)` has one root port, the switch beneath it (`io.pcie_switch`, `board.pcie_switch`), and the drives beneath the switch. The RAM is for Linux, whose driver keeps queues for each drive and runs out with eight in the board's usual 64 MiB. Beside the drives or instead of them, `cards=` puts accelerator cards beneath the switch, and `scale_up=True` the management function of the cards' scale-up switch, which takes one of the thirteen places. The devicetree says no more than for root ports, since a host finds a switch by scanning: only the two windows differ. ⚠️ For Linux only: socpuppet's Zephyr driver for the root complex knows the flat bus.
+`host(drive_blocks=4096, drives=8, root_ports=True, pcie_switch=True, ram=128 * 1024 * 1024)` has one root port, the switch beneath it (`io.pcie_switch`, `board.pcie_switch`), and the drives beneath the switch. The RAM is for Linux, which runs out with drives in the board's usual 64 MiB ([linux.md](../linux.md#ram-for-a-host-with-drives)). Beside the drives or instead of them, `cards=` puts accelerator cards beneath the switch, and `scale_up=True` the management function of the cards' scale-up switch, which takes one of the thirteen places. The devicetree says no more than for root ports, since a host finds a switch by scanning: only the two windows differ. ⚠️ For Linux only: socpuppet's Zephyr driver for the root complex knows the flat bus.
 
 ## What it leaves out
 

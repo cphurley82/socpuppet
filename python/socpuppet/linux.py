@@ -62,12 +62,12 @@ BOOTARGS = f"{_CONSOLE} root=/dev/vda rw"
 #: The same with the root on the drive: the first partition of the first
 #: NVMe drive's first namespace, which the initramfs mounts.
 BOOTARGS_ON_THE_DRIVE = f"{_CONSOLE} root=/dev/nvme0n1p1 rw"
-#: The host's RAM with the root on the drive. ⚠️ Of the board's usual
-#: 64 MiB the kernel has 14 to give out, and here the initramfs is unpacked
-#: in them and the NVMe driver loaded from it: one build of the kernel
-#: prompts with 2 MiB to spare, and the next, the same but for its date,
-#: runs out of memory before it has mounted the root.
-RAM_ON_THE_DRIVE = 128 * 1024 * 1024
+#: The RAM of a host whose kernel is given the initramfs, as one with a
+#: drive is. ⚠️ Of the board's usual 64 MiB the kernel has 14 to give out,
+#: and the initramfs is unpacked in them and the NVMe driver loaded from it:
+#: one build of the kernel prompts with 2 MiB to spare, and the next, the
+#: same but for its date, runs out of memory before it has mounted the root.
+RAM_WITH_THE_INITRAMFS = 128 * 1024 * 1024
 #: How a busybox shell that is logged in as root prompts on the host, by
 #: Alpine's /etc/profile: the host's name, the directory, and a hash.
 PROMPT = re.compile(r"socpuppet:\S+# ")
@@ -264,7 +264,7 @@ def _with_the_root_on_the_drive(
         cpu=cpu,
         boot=from_rom,
         sbi=True,
-        ram=RAM_ON_THE_DRIVE,
+        ram=RAM_WITH_THE_INITRAMFS,
         drive_blocks=blocks,
         drive=drive,
         manager=manager,

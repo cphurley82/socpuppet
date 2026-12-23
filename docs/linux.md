@@ -110,7 +110,7 @@ socpuppet:~#
 `examples/linux_hello.py` is this with the answers printed and the host switched off at the end: run it with `PYTHONPATH=python uv run python examples/linux_hello.py` from the checkout, and `SOCPUPPET_CPU=qbox_cpu` in front for QBox's hart, if your build has it ([qbox-cpu.md](models/qbox-cpu.md)). `python/socpuppet/linux.py` has the recipe, in a dozen lines.
 
 - **The command line** is the devicetree's `bootargs`, `linux.BOOTARGS`. `console=hvc0` makes the virtio console Linux's console; `earlycon=sbi` sends its first words through OpenSBI's console on the 16550, in `board.uart.output`, until the virtio console is up; `root=/dev/vda rw` is the virtio disk.
-- **The prompt comes at 243 s of the CPU's time on QBox's hart**, 26 s on the wall, **and at 171 s on the interpreter**, 75 to 100 s on the wall: the two harts count time a little differently. 64 MiB of RAM is enough.
+- **The prompt comes at 243 s of the CPU's time on QBox's hart**, 26 s on the wall, **and at 171 s on the interpreter**, 75 to 100 s on the wall: the two harts count time a little differently. 64 MiB of RAM is enough with the root on the virtio disk; with a drive, it is not ([below](#ram-for-a-host-with-drives)).
 - 🧵 **Type at it** with `console.write`, and Enter is `"\n"`. `poweroff` switches the host off through the system controller, which the kernel's `syscon-poweroff` driver writes; `socpuppet.boards.host.switched_off(board)` says whether it has.
 - **Both harts boot it**, with no change to either. `tests/python/test_linux_boots.py` is its test, and `tests/python/linux_shell.py` has the helpers it uses, `a_host_with_linux` and `type_and_wait_for_the_prompt`.
 - 🎭 **Choose the cast.** `host_with_linux(firmware, root="drive", drive=functools.partial(add_ssd, firmware=scripted_firmware().script), manager=functools.partial(add_manager, script=scripted_manager().script))` puts a Python script in the SSD's CPU's place, or the manager's, as [boards.md](boards.md#the-whole-cast-three-firmwares) does for Zephyr; a CPU that is a script needs no image. `trace=True` records everything that crosses the link between the dies in `platform.trace`.
@@ -157,7 +157,7 @@ The real drive can take 🎭 the virtio disk's place: the SSD with its own Zephy
 PYTHONPATH=python uv run python -m socpuppet linux --root drive
 ```
 
-From Python it is `linux.host_with_linux(root="drive")`, and `tests/python/test_linux_root_on_the_drive.py` is its test. ⚠️ The host has 128 MiB of RAM there, not the board's usual 64: of 64 MiB the kernel has 14 to give out, and with the initramfs unpacked in them and the NVMe driver loaded, one build of the kernel reached the prompt with 2 MiB to spare and the next ran out of memory mounting the root. It needs the IO manager's and the SSD's firmware too, which are fetched as the rest are, or built by `uv run firmware/build.py zephyr`.
+From Python it is `linux.host_with_linux(root="drive")`, and `tests/python/test_linux_root_on_the_drive.py` is its test. The host has 128 MiB of RAM there ([why](#ram-for-a-host-with-drives)). It needs the IO manager's and the SSD's firmware too, which are fetched as the rest are, or built by `uv run firmware/build.py zephyr`.
 
 - **The disk is cut up as a server's**: a GUID partition table, `socpuppet.gpt`, with Alpine's root filesystem as its first partition, as big as the drive. `root=/dev/nvme0n1p1` on the command line.
 - 🧵 **Python is the factory.** A drive's blocks are not in its NAND as they are on the disk: the SSD's flash translation layer keeps a table of which NAND page holds each, and the table on the NAND itself ([ssd-firmware.md](models/ssd-firmware.md)). `socpuppet.ftl` lays the disk out that way and `nand.load` programs it, as a factory programs a drive before it ships.
@@ -167,6 +167,19 @@ From Python it is `linux.host_with_linux(root="drive")`, and `tests/python/test_
 - 🎓 **Behind an IOMMU**: `socpuppet linux --root drive --iommu`, or `host_with_linux(firmware, root="drive", iommu=True)`, puts the drive behind the host's [IOMMU](models/iommu.md), which Linux's own `riscv-iommu` driver brings up: `dmesg` says it is `using wire-signaled interrupts`, and the drive is alone in an IOMMU group (`ls /sys/kernel/iommu_groups/*/devices`). ⚠️ Linux 6.18 has no DMA API through an IOMMU on RISC-V, so the drive's context lets it through untranslated; Zephyr's driver is what puts a device behind page tables (`tests/python/test_iommu.py`).
 - 🐧 **Or this machine's Linux as the drive's host**: `socpuppet drive` puts the SSD on this machine's own PCIe bus, through pciem, where its own `nvme` driver binds it and `lsblk` lists it ([boards.md](boards.md#the-ssd-under-this-machines-linux)).
 - **The server's way from the drive**: an EFI system partition on the drive holds UEFI's shell where the boot manager looks (`EFI/BOOT/BOOTRISCV64.EFI`, from `uefi_shell.efi`), a `startup.nsh`, the kernel and the initramfs, and the root is the second partition. UEFI's own NVMe driver reads it; the shell's script starts the kernel with `initrd=\initramfs.cpio` and its command line, which the kernel takes in place of the devicetree's. 🎓 A kernel started through UEFI on RISC-V takes its initramfs from what its loader says, and EDK2's boot manager says nothing, which is why the shell is there. The prompt comes in 2 min 18 s on the wall on the interpreter, so its test runs every night with the other boots (`test_linux_root_on_the_drive.py`).
+
+### RAM for a host with drives
+
+⚠️ Give a host that boots Linux with drives 128 MiB of RAM: `host(ram=linux.RAM_WITH_THE_INITRAMFS, ...)`. `host_with_linux(root="drive")` does it for you; a board you describe with `host()` has 64 MiB until you say otherwise. Of those 64 the kernel has 14 to give out, and with drives it also unpacks the initramfs in them, loads the NVMe driver and keeps queues for each drive. What is left at the prompt is `MemAvailable` in `/proc/meminfo`:
+
+| The host | With 64 MiB | With 128 MiB |
+|---|---|---|
+| Its root on the virtio disk, no initramfs | 5.4 MiB | |
+| The initramfs, and one drive or two on the flat bus | 1.6 MiB | |
+| The initramfs, and two drives beneath root ports | ❌ `Out of memory: Killed process 63 (mount)`, and no prompt | 65 MiB |
+| The initramfs, and eight drives beneath a PCIe switch | ❌ | 59 MiB |
+
+💡 A megabyte or two is no margin: a kernel built again from the same sources can take that much more, and the boot that fitted last month does not fit today.
 
 ## The server's way, through UEFI
 
