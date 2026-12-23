@@ -17,6 +17,8 @@ refusals and the link's traffic with the stand-in, in one kernel. When
 things go wrong, each scenario runs on both firmwares, in one kernel, and
 those that do not depend on the moment on five cores too. The host is a
 script throughout.
+With a key-value cache on the cards (`cache=True`), a run is one token's:
+the answer must be the same, and what crosses the link is far less.
 Every run is free-running: none of these must repeat to the nanosecond,
 only give the same tokens, and they do whatever the clocks do.
 """
@@ -41,6 +43,10 @@ REPORTED = ("fault", "saw", "did", "tokens", "sent")
 #: How long a run may take, of the host's simulated time, before it is
 #: called stuck.
 STUCK = sp.ms(5000)
+#: With a cache, how many times the cards' programs are run to answer the
+#: prompt: once for each of its tokens, and for each of the answer's but
+#: the last.
+RUNS_WITH_A_CACHE = len(PROMPT) + TOKENS - 1
 
 
 @pytest.fixture(scope="module")
@@ -76,6 +82,7 @@ def the_blade(record_property):
             "\n".join(
                 [
                     f"🧦 the blade, {split}"
+                    f"{', with a cache' if arguments.get('cache') else ''}"
                     f"{f', {scenario}' if scenario else ''}, on {cores} "
                     f"core{'s' if cores > 1 else ''}, cards on {firmware}: "
                     f"{wall:.2f} s by the wall clock",
@@ -103,6 +110,18 @@ class TestTheBladePlaced:
         card_image = str(firmware(IMAGE)) if cards_run == "Zephyr" else None
 
         transcript = the_blade(split, cores, card_image=card_image)
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_answers_it_with_the_same_tokens_from_a_cache_on_the_cards(
+        self, the_blade, firmware, numpy_s_answer, split, cards_run, cores
+    ):
+        card_image = str(firmware(IMAGE)) if cards_run == "Zephyr" else None
+
+        transcript = the_blade(split, cores, card_image=card_image, cache=True)
 
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
@@ -151,6 +170,38 @@ class TestTheBladeInOneKernel:
         sent = (
             f"{TOKENS} writes, {TOKENS} atomics, 0 reads, "
             f"{TOKENS * (activations + 4)} bytes"
+        )
+        assert what_the_host_said(transcript, "sent") == [
+            f"card: {sent}",
+            f"card1: {sent}",
+            f"card2: {sent}",
+            "card3: 0 writes, 0 atomics, 0 reads, 0 bytes",
+        ]
+
+    def test_with_a_cache_each_card_sends_one_positions_part_where_it_sent_the_contexts(
+        self, the_blade
+    ):
+        transcript = the_blade("tensor parallel", 1, cache=True)
+
+        # A run is one token's, and there is one for each token of the
+        # prompt too: more sends, each a thirty-second the size.
+        sends = RUNS_WITH_A_CACHE * transformer.LAYERS * 2 * (CARDS - 1)
+        part = transformer.WIDTH * 4
+        assert what_the_host_said(transcript, "sent") == [
+            f"card{number or ''}: {sends} writes, {sends} atomics, "
+            f"0 reads, {sends * (part + 4)} bytes"
+            for number in range(CARDS)
+        ]
+
+    def test_with_a_cache_a_pipeline_hands_on_one_positions_activations(
+        self, the_blade
+    ):
+        transcript = the_blade("pipeline parallel", 1, cache=True)
+
+        activations = transformer.WIDTH * 4
+        sent = (
+            f"{RUNS_WITH_A_CACHE} writes, {RUNS_WITH_A_CACHE} atomics, "
+            f"0 reads, {RUNS_WITH_A_CACHE * (activations + 4)} bytes"
         )
         assert what_the_host_said(transcript, "sent") == [
             f"card: {sent}",

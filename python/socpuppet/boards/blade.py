@@ -85,6 +85,7 @@ def blade(
     card_rom: str | None = None,
     held_down: int | None = None,
     scenario: Scenario | None = None,
+    cache: bool = False,
 ) -> None:
     """Describe the blade, the model split across its cards as `split` says.
 
@@ -95,7 +96,9 @@ def blade(
     its variables only once. With `held_down`, a port of the switch's, the
     host holds that card's link down before it brings the fabric up, and
     the fabric manager names the card. With `scenario`, something goes
-    wrong, and the host's software mends it (`SCENARIOS`).
+    wrong, and the host's software mends it (`SCENARIOS`). With `cache`,
+    the cards keep a key-value cache (`socpuppet.transformer`): a run is
+    one token's.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -110,7 +113,11 @@ def blade(
     board.soc(
         "host",
         functools.partial(
-            _the_host, split=split, held_down=held_down, scenario=scenario
+            _the_host,
+            split=split,
+            held_down=held_down,
+            scenario=scenario,
+            cache=cache,
         ),
     )
     board.soc("switch", _the_switch)
@@ -138,10 +145,13 @@ def _the_host(
     split: Split,
     held_down: int | None,
     scenario: Scenario | None,
+    cache: bool,
 ) -> Soc:
     group = platform.group("host")
     script = (
-        functools.partial(_answer, split=split, held_down=held_down)
+        functools.partial(
+            _answer, split=split, held_down=held_down, cache=cache
+        )
         if scenario is None
         else functools.partial(_play, scenario, split=split)
     )
@@ -158,12 +168,12 @@ def _the_host(
     )
 
 
-def _answer(*, split: Split, held_down: int | None) -> Steps[None]:
+def _answer(*, split: Split, held_down: int | None, cache: bool) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards)
-    split_up = programs(split, transformer.Transformer(), IDS)
+    split_up = programs(split, transformer.Transformer(), IDS, cache=cache)
     try:
         yield from cards[0].load(split_up[0].image())
     except FabricNotReady as refusal:
@@ -177,7 +187,7 @@ def _answer(*, split: Split, held_down: int | None) -> Steps[None]:
         yield from say("done")
         return
     answer = yield from transformer.answer(
-        cards, split_up, transformer.encode(PROMPT), TOKENS
+        cards, split_up, transformer.encode(PROMPT), TOKENS, cache=cache
     )
     yield from say(f"tokens {transformer.decode(answer)}")
     for number, sent in enumerate((yield from fabric.traffic())):
