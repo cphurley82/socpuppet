@@ -13,7 +13,9 @@ it as a program on its card:
   given: a context of fixed length. vLLM's own operations in its graph
   are put in terms the cards run first (`socpuppet_vllm.operations`), and
   its all-reduces become the cards' (`sp.Communicator`), carried out
-  across the scale-up link. Every rank loads its program before any runs.
+  across the scale-up link: every card to every other through a blade's
+  switch, and by rows and then columns on a grid, as the operator's
+  record says the cards are. Every rank loads its program before any runs.
 - **A step.** Once a token: the request's tokens so far, padded to the
   context, go to the card, and the logits of the last come back, every
   rank's the whole vocabulary's. The next token is the likeliest.
@@ -142,11 +144,14 @@ class CardWorker(WorkerBase):
         started = time.monotonic()
         group = get_tp_group()
         context = self.model_config.max_model_len
+        # 💡 Cards that are a grid add up along each row and then down each
+        # column, told how many are in a row.
         self._backend = CardBackend(
             self._opened.host,
             self._opened.card,
             rank=group.rank_in_group,
             ids=self._opened.ids,
+            columns=self._opened.columns,
         )
         self._rank = Rank(
             self._opened,
