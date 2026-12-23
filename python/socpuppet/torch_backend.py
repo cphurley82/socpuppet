@@ -241,7 +241,12 @@ class CardGroup:
             torch.compile(part, backend=backend, dynamic=False, fullgraph=True)
             for part, backend in zip(parts, self.backends, strict=True)
         ]
-        self._held(*inputs)
+        # 💡 The parts are one model's, so their code is the same, and
+        # Dynamo keeps what it compiled of one piece of code for 8 models
+        # unless it is told: here, one for each card.
+        limit = max(torch._dynamo.config.recompile_limit, len(parts))
+        with torch._dynamo.config.patch(recompile_limit=limit):
+            self._held(*inputs)
         capacities = [lowered.capacity for _, lowered in self._loaded()]
         if len(set(capacities)) > 1:
             self.unload()
