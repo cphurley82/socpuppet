@@ -74,7 +74,7 @@ Nine chips, 3 by 3, and the link between `card` and `card1` goes down. The scrip
 |---|---|
 | `brought up: reached 72 of 72 pairs, and card sent card1 6 accesses` | All is well: nine chips each reach the eight others, and the link that is about to go carries its share |
 | `fault: card's forwarder holds its link to card1 down` | The fault, done behind the fabric manager's back by a write to a register of `card`'s forwarder, which is how this model pulls a cable out |
-| `saw card 0's link to card 1 go down, on port 1` and `did mark the fabric not ready` | What `fabric.mend()` found. From here until `did mark the fabric ready`, a chip refuses a new program that uses the links |
+| `saw card 0's link to card 1 go down, on port 1` and `did mark the fabric not ready` | What `fabric.mend()` found. From here until `did mark the fabric ready`, the head node's runtime refuses to load a new program that uses the links |
 | `did write card 0's table: to card 1 through card 2, to card 4 through card 3, to card 7 through card 6` | The **detours**. Each forwarder has a table, which says which link leads to each other chip. Three of `card`'s entries used that link: for `card1` itself, and for the two chips beneath `card1`. Now `card1` is reached by the other chip of the row, and the two beneath it by going down `card`'s own column first. Only the two chips at the ends of the link have their tables changed ([the way round](../grid.md#the-way-round)) |
 | `did reset the link between cards 0 and 1, and it trained again` and then `to card 1 straight` | A mend also resets a link it finds down. This one comes up again, so the manager puts the plain ways back at once |
 | `did keep the link between cards 0 and 1 down, as the fabric manager holds it` | So that the detour can be watched, the script then has the manager hold the link down itself (`fabric.hold_down(0, 1)`), as an operator does with a link that needs looking at. A mend leaves such a link alone |
@@ -108,7 +108,7 @@ Sixteen chips are answering the prompt of step 3 when `card1` is reset. A chip t
 Things to try:
 
 - `--scenario "chip reset between jobs"`: no job was running, so no count was left half done, and the last lines say `did load card 1's program again`: only the chip that forgot its program needs it.
-- `--scenario "link down mid-job"`: the job breaks the same way, and is answered twice more: once by the detour (`for them card sent card1 0 accesses`), and once the link is let up (`128 accesses`).
+- `--scenario "link down mid-job"`: the job breaks the same way, and is answered twice more: once by the detour, and once more when the link is let up. The line after each `tokens` line says what the link that went down carried for those letters: `for them card sent card1 0 accesses` by the detour, and `128 accesses` once it is up again.
 
 💡 A fault "mid-job" lands at a moment. The example runs the grid on one core, where the moment is the same every time, so the step numbers in its lines are too.
 

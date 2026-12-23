@@ -36,7 +36,7 @@ flowchart TB
     class c0,c1,c2,c3,c4,c5 link
 ```
 
-How to read it: a grid of 2 rows by 3 columns. Thick arrows are scale-up links, and each chip has three: two along its row and one down its column. The thick arrow between the rows is three links, one for each column. Thin arrows are PCIe: one to each of the six chips, from the switch in the head node.
+How to read it: a grid of 2 rows by 3 columns. Thick arrows are scale-up links, and each chip has three: two along its row and one down its column. The thick arrow between the rows is three links, one for each column. The two thin arrows are PCIe, drawn once for each row to keep the picture clear: there is a PCIe link to each of the six chips, from the switch in the head node.
 
 🎓 The shape is a known one. Public papers call it a *flattened butterfly* (Kim, Dally and Abts, *Flattened Butterfly: A Cost-Efficient Topology for High-Radix Networks*, 2007) and, in any number of dimensions, *HyperX* (Ahn and others, *HyperX: Topology, Routing, and Packaging of Efficient Large-Scale Networks*, 2009). Its bargain: no switch chips to buy, and never more than two links between any two chips, for more links on every chip as the grid grows. ⚠️ The grid is written from public material alone, and claims no compliance with UALink, PCIe or anything else.
 
@@ -98,7 +98,7 @@ How to read it: from the top, `card` writes to the memory of `card5`, on the gri
 1. **Who is who.** It asks each chip for its serial number, over PCIe.
 2. **Which link goes where.** It waits for every link to come up, and reads from each forwarder the serial number of the chip at the far end of each port. ⚠️ It does not know the port rule: it finds the wiring out, and refuses links that are not a grid's, naming the two chips.
 3. **IDs and tables.** It gives each chip its ID and writes each forwarder's table, through that chip's own PCIe function, as there is no switch to hold the routes for everybody.
-4. **Ready.** Once every chip has its table, it marks every chip's forwarder, in its [`READY` register](models/scale-up-forwarder.md#the-registers). The manager itself remembers that it is done, and until then a chip refuses a program that uses its links (`sp.FabricNotReady`). The marks are for everybody else: any program on the head node can ask `cards_ready(forwarders)`.
+4. **Ready.** Once every chip has its table, it marks every chip's forwarder, in its [`READY` register](models/scale-up-forwarder.md#the-registers). The manager itself remembers that it is done, and until then the head node's runtime refuses to load a program that uses the links (`sp.FabricNotReady`): the chip is sent nothing. The marks are for everybody else: any program on the head node can ask `cards_ready(forwarders)`.
 
 ```python
 fabric = sp.GridFabricManager(forwarders, cards, columns=3)   # the cards row by row
@@ -163,7 +163,7 @@ program.output(communicator.all_reduce(part))
 ```
 
 - **Without `columns`** it does as on the blade, on a grid too: the forwarders pass on what they must, and the sum is there all the same.
-- **With it**, a chip has room in its memory for what its neighbours send and for nobody else's, and a `send` to any other chip is refused. 💡 That room is zeroed by the chip's firmware each time a program is loaded, and on an 8 by 8 grid it is 15 rooms and not 64: one for each of the chip's 14 neighbours, and one in its own place that nothing is sent to.
+- **With it**, a chip has room in its memory for what its neighbours send and for nobody else's, and a `send` to any other chip is refused. 💡 That room is zeroed by the chip's firmware each time a program is loaded, and on an 8 by 8 grid it is 15 rooms and not 64: one for each of the chip's 14 neighbours, and a fifteenth at the chip's own place in the order, which stays empty since nothing is sent to it.
 - ⚠️ **The last bits differ from the blade's sum.** Adding floats in another order rounds differently: `(a + b + c) + (d + e + f)` is not always `a + b + c + d + e + f` to the last bit. What a model split across chips needs is that every chip has the *same* bits, and they do: every row adds in one order, and so does every column. The tests check it.
 
 ## A model on the grid
@@ -244,7 +244,7 @@ A link goes down, a chip is reset, a chip is late: the fabric manager has everyt
 
 ### The way round
 
-**The rule**: take the shortest way there is. Of ways as short as each other, go along the row before the column, and then by the chip that comes first. With every link up that is the way above, along the row and then down the column. With a link down, the same rule gives the **detour**, the way that is left:
+**The rule**: take the shortest way there is. Of ways as short as each other, go along the row before the column, and then by the chip that comes first. With every link up that is the way above, along the row and then down the column. With a link down, the same rule gives the **detour**, the way that is left. The table's examples are on a grid of 3 by 3, where `card`, `card1` and `card2` are row 0, and `card4` and `card7` are beneath `card1` in its column:
 
 | The link that is down | What went by it | Goes instead |
 |---|---|---|
@@ -354,7 +354,7 @@ The chips of a 4 by 4 grid are answering [the prompt](#a-model-on-the-grid), and
 
 **With a cache on the chips** (`cache=True`) the first three come part way through one request, after four of its eight letters, and every program that is loaded again has lost its cache. So the head node runs the 25 tokens before the last through every chip again, as [the blade's host does](blade.md#with-a-cache-a-fault-costs-the-cache), and only then goes on to the other four letters. It says `did run 25 tokens through the cards again, for their caches`, and the counters say what that costs: 25 runs' parts on every link, 26,400 bytes each way, on top of the 4 runs' that finish the answer. After a reset of `card1` between two tokens only `card1`'s program is loaded again, and still all sixteen run the 25 tokens, for what a chip works out at each layer is the sum of every chip's part of the layer before.
 
-💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did. After each of the other three, every link carries its 128 again and nothing is forwarded.
+💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. It does not have to: `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did. After each of the other three, every link carries its 128 again and nothing is forwarded.
 
 ### Make something go wrong
 
