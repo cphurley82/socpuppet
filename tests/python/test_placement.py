@@ -238,7 +238,7 @@ class TestASocToldALineByTheCallerOfTheRun:
         def tell_it_once_it_has_gone(tell):
             ram = the_ram_s_process(tmp_path)
             os.kill(ram, signal.SIGKILL)
-            os.waitid(os.P_PID, ram, os.WEXITED | os.WNOWAIT)
+            assert ends_within(ram, seconds=30)
             tell("ram", "spam")
 
         with pytest.raises(RuntimeError, match=r"far end .* went away"):
