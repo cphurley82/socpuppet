@@ -60,9 +60,9 @@ class SlowWire : public sc_core::sc_module {
  private:
   void Carry(tlm::tlm_generic_payload& transaction, sc_core::sc_time& delay) {
     ++on_the_slow_wires;
-    wait(3 * kAMoment);
+    wait(3 * AMoment());
     initiator->b_transport(transaction, delay);
-    wait(3 * kAMoment);
+    wait(3 * AMoment());
     --on_the_slow_wires;
   }
 };

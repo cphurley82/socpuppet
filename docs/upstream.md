@@ -670,6 +670,16 @@ Each entry says:
 - **Kind**: bug.
 - **When it lands**: put the `{}` back.
 
+### `bugprone-infinite-loop` does not see a lambda's reference capture, in a template
+
+- **Where**: `clang-tools-extra/clang-tidy/bugprone/InfiniteLoopCheck.cpp`.
+- **What is wrong**: in a member function of a class template, a loop on a local flag inside a lambda that captured it by reference, `[&](Bus& a) { while (!flag) a.WaitFor(1); }`, is reported as "this loop is infinite; none of its condition variables (flag) are updated in the loop body", though a second lambda beside it sets the flag and runs while the first waits. The same two lambdas in a function that is not a template are not reported. 🎓 A typed test of googletest's (`TYPED_TEST_P`) is such a member function, and a script that waits for another script's flag is how a contract's cards take turns.
+- **How to see it**: `clang-tidy -checks='-*,bugprone-infinite-loop' r.cpp -- -std=c++20` on a file with `#include <functional>`, `struct Bus { void WaitFor(int); }; void Run(const std::function<void(Bus&)>&, const std::function<void(Bus&)>&);` and `template <typename T> struct Fixture { void Test() { bool flag = false; Run([&](Bus& a) { while (!flag) a.WaitFor(1); }, [&](Bus&) { flag = true; }); } }; template struct Fixture<int>;`.
+- **What we do**: no patch. The loop is in a function that takes the flag by reference, `WaitUntil(bus, flag)` in `tests/cpp/support/scale_up_card.h`, which the scale-up contracts' scripts call; and `tests/cpp/contracts/scale_up_forwarder_contract.h` asks a lambda, `all_are_laid()`, where the condition is a count.
+- **Upstream fix**: a variable captured by reference is one the check cannot follow, in a template as elsewhere, so it should say nothing of it.
+- **Kind**: bug.
+- **When it lands**: nothing has to change; the loops may be written in place again.
+
 ## LLVM, as Debian and Ubuntu package it
 
 ### LLVM's CMake package uses `pkg_check_modules` without loading it

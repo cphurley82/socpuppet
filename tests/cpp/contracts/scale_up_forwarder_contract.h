@@ -8,6 +8,7 @@
 #include <ostream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -65,7 +66,7 @@
 
 namespace scale_up_forwarding {
 
-using scale_up_contract::kAMoment;
+using scale_up_contract::AMoment;
 using scale_up_contract::kMemoryBase;
 using scale_up_contract::kMemorySize;
 using scale_up_contract::kPeers;
@@ -78,6 +79,7 @@ using scale_up_contract::PeerRead;
 using scale_up_contract::PeerWrite;
 using scale_up_contract::TakeIdAndOpenTheWindow;
 using scale_up_contract::TrainTheLink;
+using scale_up_contract::WaitUntil;
 using socpuppet::ScaleUpOutcome;
 
 // One end of a link: a card, and which of its forwarder's ports.
@@ -110,40 +112,50 @@ struct Row {
 };
 
 struct Card {
-  std::string name;
+  std::string_view name;
   std::uint16_t id;
   std::uint32_t serial;
-  std::vector<Row> table;
+  std::array<Row, 3> table;
 };
 
 // The cards as an L: each table goes by b.
-inline const Card kA{
+inline constexpr Card kA{
     .name = "a",
     .id = kIdOfA,
     .serial = 0x5E1A,
-    .table = {{.id = kIdOfA, .port = kOwnPort},
-              {.id = kIdOfB, .port = kAsPortToB},
-              {.id = kIdOfC, .port = kAsPortToB}},
+    .table =
+        std::array{
+            Row{.id = kIdOfA, .port = kOwnPort},
+            Row{.id = kIdOfB, .port = kAsPortToB},
+            Row{.id = kIdOfC, .port = kAsPortToB},
+        },
 };
-inline const Card kB{
+inline constexpr Card kB{
     .name = "b",
     .id = kIdOfB,
     .serial = 0x5E1B,
-    .table = {{.id = kIdOfA, .port = kBsPortToA},
-              {.id = kIdOfB, .port = kOwnPort},
-              {.id = kIdOfC, .port = kBsPortToC}},
+    .table =
+        std::array{
+            Row{.id = kIdOfA, .port = kBsPortToA},
+            Row{.id = kIdOfB, .port = kOwnPort},
+            Row{.id = kIdOfC, .port = kBsPortToC},
+        },
 };
-inline const Card kC{
+inline constexpr Card kC{
     .name = "c",
     .id = kIdOfC,
     .serial = 0x5E1C,
-    .table = {{.id = kIdOfA, .port = kCsPortToB},
-              {.id = kIdOfB, .port = kCsPortToB},
-              {.id = kIdOfC, .port = kOwnPort}},
+    .table =
+        std::array{
+            Row{.id = kIdOfA, .port = kCsPortToB},
+            Row{.id = kIdOfB, .port = kCsPortToB},
+            Row{.id = kIdOfC, .port = kOwnPort},
+        },
 };
 
 using CardScript = std::function<void(BusDriver&)>;
-inline const CardScript kIdle = [](BusDriver&) {};
+// What a card with nothing of its own to do does: a script, as a function.
+inline void Idle(BusDriver& /*bus*/) {}
 
 // ---- The host's part, on a card's forwarder.
 
@@ -162,7 +174,7 @@ inline bool PortIsUp(BusDriver& bus, std::uint32_t port) {
           SCALE_UP_FORWARDER_PORT_STATUS_UP) != 0;
 }
 inline void WaitUntilUp(BusDriver& bus, std::uint32_t port) {
-  while (!PortIsUp(bus, port)) bus.WaitFor(kAMoment);
+  while (!PortIsUp(bus, port)) bus.WaitFor(AMoment());
 }
 // How long the cards' links take to train in these tests, and how many
 // moments that is.
@@ -173,7 +185,7 @@ inline constexpr int kTrainingMoments = 10;
 inline bool Becomes(BusDriver& bus, std::uint32_t port, bool up) {
   for (int look = 0; look < 100 * kTrainingMoments; ++look) {
     if (PortIsUp(bus, port) == up) return true;
-    bus.WaitFor(kAMoment);
+    bus.WaitFor(AMoment());
   }
   return false;
 }
@@ -277,7 +289,7 @@ class ScaleUpForwarderContract : public ::testing::Test {
   // ID and window, its host writes its table, and once every link of every
   // card is up each runs its own steps. A card with none is idle from then
   // on: nothing runs on it.
-  void Run(CardScript on_a, CardScript on_b = kIdle, CardScript on_c = kIdle) {
+  void Run(CardScript on_a, CardScript on_b = Idle, CardScript on_c = Idle) {
     RunRaw(AfterBringingUp(kA, std::move(on_a)),
            AfterBringingUp(kB, std::move(on_b)),
            AfterBringingUp(kC, std::move(on_c)));
@@ -291,7 +303,7 @@ class ScaleUpForwarderContract : public ::testing::Test {
     bool a_has_read = false;
     Run(
         [&](BusDriver& a) {
-          while (!spoiled) a.WaitFor(kAMoment);
+          WaitUntil(a, spoiled);
           std::array<std::uint8_t, 4> bytes{};
           read.outcome = PeerRead(a, kIdOfC, 0, bytes);
           read.at_a = LastRefusal(a, kOwnPort);
@@ -300,7 +312,7 @@ class ScaleUpForwarderContract : public ::testing::Test {
         [&](BusDriver& b) {
           spoil(b);
           spoiled = true;
-          while (!a_has_read) b.WaitFor(kAMoment);
+          WaitUntil(b, a_has_read);
           read.at_b = LastRefusal(b, kBsPortToA);
         });
     return read;
@@ -319,9 +331,9 @@ class ScaleUpForwarderContract : public ::testing::Test {
                      --still_running;
                    });
       AddLineDriver(registry, "resetter_on_" + card,
-                    [this, card](LineDriver& line) {
+                    [this, card = card](LineDriver& line) {
                       for (;;) {
-                        line.WaitFor(kAMoment);
+                        line.WaitFor(AMoment());
                         line.Set(reset_asked_ == card);
                         if (reset_asked_ == card) reset_asked_.clear();
                       }
@@ -347,8 +359,8 @@ class ScaleUpForwarderContract : public ::testing::Test {
   // and returns once it has been.
   void Reset(BusDriver& bus, const std::string& card) {
     reset_asked_ = card;
-    while (!reset_asked_.empty()) bus.WaitFor(kAMoment);
-    bus.WaitFor(kAMoment);
+    while (!reset_asked_.empty()) bus.WaitFor(AMoment());
+    bus.WaitFor(AMoment());
   }
 
   // What a card's own memory holds, as a debugger on it sees it.
@@ -375,7 +387,7 @@ class ScaleUpForwarderContract : public ::testing::Test {
     return [this, card, steps = std::move(steps)](BusDriver& bus) {
       BringUp(bus, card);
       ++cards_up_;
-      while (cards_up_ != 3) bus.WaitFor(kAMoment);
+      while (cards_up_ != 3) bus.WaitFor(AMoment());
       steps(bus);
     };
   }
@@ -452,17 +464,17 @@ TYPED_TEST_P(ScaleUpForwarderContract,
   this->RunRaw(
       [&](BusDriver& a) {
         TrainTheLink(a, kA.serial);
-        a.WaitFor(2 * kTrainingMoments * kAMoment);
+        a.WaitFor(2 * kTrainingMoments * AMoment());
         up_before_b_asked = PortIsUp(a, kAsPortToB);
         b_may_ask = true;
         up_at_a = ComesUp(a, kAsPortToB);
       },
       [&](BusDriver& b) {
-        while (!b_may_ask) b.WaitFor(kAMoment);
+        WaitUntil(b, b_may_ask);
         TrainTheLink(b, kB.serial);
         up_at_b = ComesUp(b, kBsPortToA);
       },
-      kIdle);
+      Idle);
 
   EXPECT_FALSE(up_before_b_asked);
   EXPECT_TRUE(up_at_a);
@@ -483,17 +495,17 @@ TYPED_TEST_P(ScaleUpForwarderContract,
       [&](BusDriver& a) {
         HoldDown(a, kAsPortToB);
         held = true;
-        while (!b_has_looked) a.WaitFor(kAMoment);
+        WaitUntil(a, b_has_looked);
         down_at_a = !PortIsUp(a, kAsPortToB);
         LetUp(a, kAsPortToB);
         let_up = true;
         up_at_a_after = ComesUp(a, kAsPortToB);
       },
       [&](BusDriver& b) {
-        while (!held) b.WaitFor(kAMoment);
+        WaitUntil(b, held);
         down_at_b = GoesDown(b, kBsPortToA);
         b_has_looked = true;
-        while (!let_up) b.WaitFor(kAMoment);
+        WaitUntil(b, let_up);
         up_at_b_after = ComesUp(b, kBsPortToA);
       });
 
@@ -513,16 +525,16 @@ TYPED_TEST_P(ScaleUpForwarderContract,
       [&](BusDriver& a) {
         HoldDown(a, kAsPortToB);
         // On a link that takes its time, b is still being told.
-        a.WaitFor(kAMoment);
+        a.WaitFor(AMoment());
         HoldDown(a, kAsPortToC);
         held = true;
       },
       [&](BusDriver& b) {
-        while (!held) b.WaitFor(kAMoment);
+        WaitUntil(b, held);
         down_at_b = GoesDown(b, kBsPortToA);
       },
       [&](BusDriver& c) {
-        while (!held) c.WaitFor(kAMoment);
+        WaitUntil(c, held);
         down_at_c = GoesDown(c, kCsPortToA);
       });
 
@@ -539,24 +551,24 @@ TYPED_TEST_P(ScaleUpForwarderContract,
 
   this->RunRaw(
       [&](BusDriver& a) {
-        while (!b_has_asked) a.WaitFor(kAMoment);
+        WaitUntil(a, b_has_asked);
         TrainTheLink(a, kA.serial);
         // The forwarder now trains the link. On one that takes its time, b
         // has said yes by then, and a has not heard it yet.
-        a.WaitFor((kTrainingMoments + 4) * kAMoment);
+        a.WaitFor((kTrainingMoments + 4) * AMoment());
         HoldDown(a, kAsPortToB);
         held = true;
-        a.WaitFor(2 * kTrainingMoments * kAMoment);
+        a.WaitFor(2 * kTrainingMoments * AMoment());
         down_at_a = !PortIsUp(a, kAsPortToB);
       },
       [&](BusDriver& b) {
         TrainTheLink(b, kB.serial);
-        b.WaitFor(2 * kTrainingMoments * kAMoment);
+        b.WaitFor(2 * kTrainingMoments * AMoment());
         b_has_asked = true;
-        while (!held) b.WaitFor(kAMoment);
+        WaitUntil(b, held);
         down_at_b = GoesDown(b, kBsPortToA);
       },
-      kIdle);
+      Idle);
 
   EXPECT_TRUE(down_at_a);
   EXPECT_TRUE(down_at_b);
@@ -565,7 +577,7 @@ TYPED_TEST_P(ScaleUpForwarderContract,
 TYPED_TEST_P(ScaleUpForwarderContract, ACardResetForgetsItsTable) {
   std::uint32_t route_after = SCALE_UP_FORWARDER_ROUTE_VALID;
 
-  this->Run(kIdle, [&](BusDriver& b) {
+  this->Run(Idle, [&](BusDriver& b) {
     this->Reset(b, "b");
     b.Write32(kForwarderBase + SCALE_UP_FORWARDER_ROUTE_ID, kIdOfC);
     route_after = b.Read32(kForwarderBase + SCALE_UP_FORWARDER_ROUTE);
@@ -583,7 +595,7 @@ TYPED_TEST_P(ScaleUpForwarderContract,
 
   this->Run(
       [&](BusDriver& a) {
-        while (!b_was_reset) a.WaitFor(kAMoment);
+        WaitUntil(a, b_was_reset);
         down_at_a = GoesDown(a, kAsPortToB);
         a_has_looked = true;
         up_at_a_after = ComesUp(a, kAsPortToB);
@@ -591,7 +603,7 @@ TYPED_TEST_P(ScaleUpForwarderContract,
       [&](BusDriver& b) {
         this->Reset(b, "b");
         b_was_reset = true;
-        while (!a_has_looked) b.WaitFor(kAMoment);
+        WaitUntil(b, a_has_looked);
         TrainTheLink(b, kB.serial);
       });
 
@@ -633,7 +645,7 @@ TYPED_TEST_P(ScaleUpForwarderContract, ACardResetIsNoLongerReady) {
   bool ready_before = false;
   bool ready_after = true;
 
-  this->Run(kIdle, [&](BusDriver& b) {
+  this->Run(Idle, [&](BusDriver& b) {
     MarkReady(b, true);
     ready_before = IsReady(b);
     this->Reset(b, "b");
@@ -677,7 +689,7 @@ TYPED_TEST_P(ScaleUpForwarderContract,
       std::uint32_t old = 0;
       PeerAtomic(card, kIdOfC, 0x30, socpuppet::ScaleUpAtomicOperation::kAdd, 1,
                  0, old);
-      card.WaitFor(kAMoment);
+      card.WaitFor(AMoment());
     }
   };
 
@@ -693,12 +705,12 @@ TYPED_TEST_P(ScaleUpForwarderContract,
 
   this->Run(
       [&](BusDriver& a) {
-        while (!stored) a.WaitFor(kAMoment);
+        WaitUntil(a, stored);
         PeerAtomic(a, kIdOfC, 0x20,
                    socpuppet::ScaleUpAtomicOperation::kCompareAndSwap, 9, 7,
                    old);
       },
-      kIdle,
+      Idle,
       [&](BusDriver& c) {
         c.Write32(kMemoryBase + kWindowBase + 0x20, 7);
         stored = true;
@@ -728,13 +740,13 @@ TYPED_TEST_P(ScaleUpForwarderContract,
         a_is_done = true;
       },
       [&](BusDriver& b) {
-        while (!a_is_done) b.WaitFor(kAMoment);
+        WaitUntil(b, a_is_done);
         PeerWrite(b, kIdOfC, 0, std::array<std::uint8_t, 8>{});
         b_to_c = SentBy(b, kBsPortToC);
         b_is_done = true;
       },
       [&](BusDriver& c) {
-        while (!b_is_done) c.WaitFor(kAMoment);
+        WaitUntil(c, b_is_done);
         c_to_its_port = SentBy(c, kOwnPort);
       });
 
@@ -843,7 +855,8 @@ TYPED_TEST_P(ScaleUpForwarderContract,
   int rounds_laid = 0;
   const auto then_wait_for_the_others = [&](BusDriver& bus) {
     ++rounds_laid;
-    while (rounds_laid != 3) bus.WaitFor(kAMoment);
+    const auto all_are_laid = [&] { return rounds_laid == 3; };
+    while (!all_are_laid()) bus.WaitFor(AMoment());
   };
 
   this->Run(
@@ -861,7 +874,7 @@ TYPED_TEST_P(ScaleUpForwarderContract,
       [&](BusDriver& c) {
         WriteRow(c, {.id = kNobody, .port = kCsPortToA});
         then_wait_for_the_others(c);
-        while (!a_has_read) c.WaitFor(kAMoment);
+        WaitUntil(c, a_has_read);
         c_to_a = SentBy(c, kCsPortToA);
       });
 

@@ -131,7 +131,7 @@ TEST(WhenThePortIsReset, ItIsAsAtPowerOn) {
   with_the_reset.Write(SCALE_UP_PORT_INTERRUPT_ENABLE,
                        SCALE_UP_PORT_INTERRUPT_ENABLE_CHANGED);
   with_the_reset.Write(SCALE_UP_PORT_ACCELERATOR_ID,
-                       0x2B | SCALE_UP_PORT_ACCELERATOR_ID_ASSIGNED);
+                       0x2BU | SCALE_UP_PORT_ACCELERATOR_ID_ASSIGNED);
   with_the_reset.OpenWindow(0x100, 0x40);
   Rig at_power_on;
 

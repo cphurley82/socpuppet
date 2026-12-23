@@ -102,7 +102,7 @@ inline void LetPortUp(BusDriver& manager, std::uint32_t port) {
 // Waits for both links, and writes a route to each card.
 inline void RouteBothCards(BusDriver& manager) {
   for (const std::uint32_t port : {kPortOfA, kPortOfB}) {
-    while (!SwitchPortIsUp(manager, port)) manager.WaitFor(kAMoment);
+    while (!SwitchPortIsUp(manager, port)) manager.WaitFor(AMoment());
   }
   for (const auto& [id, port] :
        {std::pair{kIdOfA, kPortOfA}, std::pair{kIdOfB, kPortOfB}}) {
@@ -118,7 +118,7 @@ class ScaleUpLinkContract : public ::testing::Test {
   // window, the manager routes both, and then each runs its own steps.
   void Run(
       CardScript on_a, CardScript on_b,
-      CardScript manager = [](BusDriver&) {}) {
+      const CardScript& manager = [](BusDriver&) {}) {
     RunRaw(
         [&](BusDriver& bus) { BringUpThenRun(bus, kSerialOfA, kIdOfA, on_a); },
         [&](BusDriver& bus) { BringUpThenRun(bus, kSerialOfB, kIdOfB, on_b); },
@@ -172,7 +172,7 @@ class ScaleUpLinkContract : public ::testing::Test {
                       const CardScript& steps) {
     TrainTheLink(bus, serial);
     TakeIdAndOpenTheWindow(bus, id);
-    while (!fabric_.ready) bus.WaitFor(kAMoment);
+    while (!fabric_.ready) bus.WaitFor(AMoment());
     steps(bus);
   }
 
@@ -273,14 +273,14 @@ TYPED_TEST_P(ScaleUpLinkContract,
 
   this->Run(
       [&](BusDriver& a) {
-        while (!held_down) a.WaitFor(kAMoment);
+        WaitUntil(a, held_down);
         read = PeerRead(a, kIdOfB, 0, read_back);
       },
       [&](BusDriver& b) {
-        while (!held_down) b.WaitFor(kAMoment);
+        WaitUntil(b, held_down);
         // The switch tells the far end as soon as it can, which is no
         // later than a moment.
-        b.WaitFor(kAMoment);
+        b.WaitFor(AMoment());
         b_is_up = LinkIsUp(b);
       },
       [&](BusDriver& manager) {
@@ -300,7 +300,7 @@ TYPED_TEST_P(ScaleUpLinkContract, APortTheSwitchHoldsDownCannotBeTrained) {
 
   this->RunRaw([](BusDriver&) {},
                [&](BusDriver& b) {
-                 while (!held_down) b.WaitFor(kAMoment);
+                 WaitUntil(b, held_down);
                  TrainTheLink(b, kSerialOfB);
                  b_is_up = LinkIsUp(b);
                },
@@ -320,11 +320,11 @@ TYPED_TEST_P(ScaleUpLinkContract,
 
   this->Run([](BusDriver&) {},
             [&](BusDriver& b) {
-              while (!let_up) b.WaitFor(kAMoment);
+              WaitUntil(b, let_up);
               // Training takes a microsecond, ten moments: b's firmware
               // does nothing meanwhile, and the port trains by itself.
               for (int look = 0; look < 20 && !LinkIsUp(b); ++look) {
-                b.WaitFor(kAMoment);
+                b.WaitFor(AMoment());
               }
               b_is_up = LinkIsUp(b);
               far_end_of_b = b.Read32(kPortBase + SCALE_UP_PORT_FAR_END);
@@ -332,7 +332,7 @@ TYPED_TEST_P(ScaleUpLinkContract,
             [&](BusDriver& manager) {
               HoldPortDown(manager, kPortOfB);
               // The far end is told it is down no later than a moment on.
-              manager.WaitFor(kAMoment);
+              manager.WaitFor(AMoment());
               LetPortUp(manager, kPortOfB);
               let_up = true;
             });
@@ -351,7 +351,7 @@ TYPED_TEST_P(ScaleUpLinkContract, ACardWithNoIdCanSendNothing) {
   this->RunRaw(
       [&](BusDriver& a) {
         TrainTheLink(a, kSerialOfA);
-        while (!routed) a.WaitFor(kAMoment);
+        WaitUntil(a, routed);
         read = PeerRead(a, kIdOfB, 0, read_back);
       },
       [](BusDriver& b) {
@@ -372,7 +372,7 @@ TYPED_TEST_P(ScaleUpLinkContract, AnAtomicAddAnswersTheOldValueAndAdds) {
 
   this->Run(
       [&](BusDriver& a) {
-        while (!stored) a.WaitFor(kAMoment);
+        WaitUntil(a, stored);
         PeerAtomic(a, kIdOfB, 0x20, socpuppet::ScaleUpAtomicOperation::kAdd, 5,
                    0, old);
       },
@@ -392,7 +392,7 @@ TYPED_TEST_P(ScaleUpLinkContract, ACompareAndSwapSwapsOnlyWhatItExpected) {
 
   this->Run(
       [&](BusDriver& a) {
-        while (!stored) a.WaitFor(kAMoment);
+        WaitUntil(a, stored);
         PeerAtomic(a, kIdOfB, 0x20,
                    socpuppet::ScaleUpAtomicOperation::kCompareAndSwap, 9, 8,
                    old_when_wrong);
@@ -424,7 +424,7 @@ TYPED_TEST_P(ScaleUpLinkContract, TwoCardsAddingToOneWordLoseNoUpdate) {
         PeerAtomic(card, kIdOfB, 0x30, socpuppet::ScaleUpAtomicOperation::kAdd,
                    1, 0, old);
         olds.insert(old);
-        card.WaitFor(kAMoment);
+        card.WaitFor(AMoment());
       }
     };
   };

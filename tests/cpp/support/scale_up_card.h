@@ -34,7 +34,16 @@ inline constexpr std::uint32_t kWindowBase = 0x400;
 inline constexpr std::uint32_t kWindowLength = 0x100;
 
 // How long a driver waits between looks at a register it is waiting on.
-inline const sc_core::sc_time kAMoment{100, sc_core::SC_NS};
+inline sc_core::sc_time AMoment() { return {100, sc_core::SC_NS}; }
+
+// Waits, a moment at a time, until `flag` is set: by another driver's
+// script, which runs while this one waits. 💡 A function, and not a loop in
+// each script, because clang-tidy takes `while (!flag) bus.WaitFor(...)` in
+// a lambda that captured `flag` by reference for a loop that nothing ends
+// (docs/upstream.md).
+inline void WaitUntil(BusDriver& bus, const bool& flag) {
+  while (!flag) bus.WaitFor(AMoment());
+}
 
 // Accesses to a peer, as a card's tensor engine makes them.
 inline ScaleUpOutcome PeerRead(BusDriver& bus, std::uint16_t peer,
@@ -81,7 +90,7 @@ inline void TrainTheLink(BusDriver& bus, std::uint32_t serial) {
   bus.Write32(kPortBase + SCALE_UP_PORT_CONTROL, SCALE_UP_PORT_CONTROL_TRAIN);
   while ((bus.Read32(kPortBase + SCALE_UP_PORT_STATUS) &
           SCALE_UP_PORT_STATUS_CHANGED) == 0) {
-    bus.WaitFor(kAMoment);
+    bus.WaitFor(AMoment());
   }
 }
 
