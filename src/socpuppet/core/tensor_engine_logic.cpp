@@ -215,8 +215,9 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
                              WordAt(words, TENSOR_DESCRIPTOR_RESULT_ADDRESS));
   const Place word = place(1U << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
                            WordAt(words, TENSOR_DESCRIPTOR_OPERAND_ADDRESS));
-  if (AtomicNamed(WordAt(words, TENSOR_DESCRIPTOR_OPERATION))) {
-    return Atomically(words, word, result);
+  if (const std::optional<ScaleUpAtomicOperation> atomic =
+          AtomicNamed(WordAt(words, TENSOR_DESCRIPTOR_OPERATION))) {
+    return Atomically(*atomic, words, word, result);
   }
   if (WordAt(words, TENSOR_DESCRIPTOR_OPERATION) ==
       TENSOR_DESCRIPTOR_OPERATION_WAIT) {
@@ -256,10 +257,8 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
 // result the word's old value. What it adds, or swaps in and expects, is in
 // its parameters.
 std::uint32_t TensorEngineLogic::Atomically(
-    std::span<const std::uint8_t> descriptor, const Place& word,
-    const Place& result) {
-  const ScaleUpAtomicOperation operation =
-      *AtomicNamed(WordAt(descriptor, TENSOR_DESCRIPTOR_OPERATION));
+    ScaleUpAtomicOperation operation, std::span<const std::uint8_t> descriptor,
+    const Place& word, const Place& result) {
   const std::uint32_t operand = WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER);
   const std::uint32_t compare =
       WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER + kWordBytes);

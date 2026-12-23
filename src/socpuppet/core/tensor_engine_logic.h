@@ -88,7 +88,8 @@ class TensorEngineLogic {
   // Carries out the step whose descriptor is at `descriptor`. Each returns
   // why it could not be (TENSOR_ENGINE_FAULT_*), or NONE.
   std::uint32_t Step(std::uint32_t descriptor);
-  std::uint32_t Atomically(std::span<const std::uint8_t> descriptor,
+  std::uint32_t Atomically(ScaleUpAtomicOperation operation,
+                           std::span<const std::uint8_t> descriptor,
                            const Place& word, const Place& result);
   std::uint32_t WaitFor(std::span<const std::uint8_t> descriptor,
                         const Place& word, const Place& result);
