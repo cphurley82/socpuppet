@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_MEMORY_PORT_H_
 #define SOCPUPPET_CORE_MEMORY_PORT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -19,6 +20,17 @@ class MemoryPort {
   virtual bool Read(std::uint64_t address, std::span<std::uint8_t> out) = 0;
   virtual bool Write(std::uint64_t address,
                      std::span<const std::uint8_t> in) = 0;
+
+  // The `length` bytes at `address` where they lie, from a memory that can
+  // show them with no copy made, as a RAM can: what is there now, and
+  // whatever is written there meanwhile. Empty from a memory that cannot,
+  // or has not all of them, which is then to be Read(). ⚠️ Good until the
+  // caller next lets simulated time pass, or returns: ask again then, and
+  // do not keep it.
+  virtual std::span<const std::uint8_t> View(std::uint64_t /*address*/,
+                                             std::size_t /*length*/) {
+    return {};
+  }
 };
 
 }  // namespace socpuppet

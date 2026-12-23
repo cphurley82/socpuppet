@@ -27,9 +27,9 @@ namespace socpuppet {
 // None to say the step cannot be carried out: operands that are not the
 // shapes its parameters say, say.
 //
-// An operand is lent (python_lent_bytes.h): the view is of the engine's own
-// bytes, with no copy made, and an operation that still has it when it
-// returns stops the simulation, as one that raises does.
+// An operand is lent (python_lent_bytes.h): the view is of the bytes where
+// the engine has them, with no copy made, and an operation that still has
+// it when it returns stops the simulation, as one that raises does.
 //
 // The engine calls it from its own thread process, so each call goes
 // through the executor, which runs Python on the main stack. An operation

@@ -52,6 +52,8 @@ platform.connect(engine.irq, plic.source3)              # its interrupt to the C
 
 ⚠️ An operand is lent, not given: the view is of the bytes where the engine has them, with no copy made, so that a table of 16 MB of weights costs nothing to hand over. It is good while the operation runs, and whatever is made of it shares its bytes: a part of it, `numpy.frombuffer(operand)`. An operation that still has one of those when it returns stops the run with a `BufferError` that says so. Keep a copy instead: `bytes(operand)`, or numpy's `copy()`.
 
+🎓 Where the bytes are depends on the card's memory. A RAM hands out DMI (the direct memory interface: a pointer to a memory's bytes), and then the view is of the RAM itself: nothing is copied between the card's memory and numpy. An operand in a peer's window is copied across the scale-up link first. One behind a traced connection is copied too: a tracer hands out no direct pointer, so that a trace shows every read.
+
 ### What `socpuppet.tensor_operations` has
 
 Each works on 32-bit little-endian floats, a matrix row by row, and answers `None` for operands that are not the shapes its parameters say.

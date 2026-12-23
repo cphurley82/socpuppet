@@ -107,6 +107,7 @@ add_executable(kernel_tests
   platform/run_free_test.cpp
   platform/rtc_test.cpp
   platform/scripted_master_test.cpp
+  platform/socket_memory_test.cpp
   platform/spi_flash_test.cpp
   platform/system_controller_test.cpp
   platform/tracer_test.cpp

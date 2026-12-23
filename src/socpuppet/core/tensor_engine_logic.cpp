@@ -224,20 +224,26 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
     return WaitFor(words, word, result);
   }
   if (operands > kMostOperands) return TENSOR_ENGINE_FAULT_STEP;
-  std::vector<std::vector<std::uint8_t>> read(operands);
+  // Each operand's bytes: where they lie, from a memory of the card's own
+  // that shows them, and a copy of them otherwise.
+  std::vector<std::span<const std::uint8_t>> handed(operands);
+  std::vector<std::vector<std::uint8_t>> copied(operands);
   for (std::uint32_t index = 0; index < operands; ++index) {
     const std::uint32_t length =
         WordAt(words, TENSOR_DESCRIPTOR_OPERAND_LENGTH + (index * kWordBytes));
     if (length > kLargestTensor) return TENSOR_ENGINE_FAULT_STEP;
-    read[index].resize(length);
     const Place operand =
         place((1U << index) << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT,
               WordAt(words,
                      TENSOR_DESCRIPTOR_OPERAND_ADDRESS + (index * kWordBytes)));
-    if (const std::uint32_t fault = Read(operand, read[index]);
+    if (!operand.peer) handed[index] = memory_.View(operand.address, length);
+    if (!handed[index].empty()) continue;
+    copied[index].resize(length);
+    if (const std::uint32_t fault = Read(operand, copied[index]);
         fault != TENSOR_ENGINE_FAULT_NONE) {
       return fault;
     }
+    handed[index] = copied[index];
   }
   std::array<std::uint32_t, TENSOR_DESCRIPTOR_PARAMETER_SIZE / kWordBytes>
       parameters{};
@@ -245,10 +251,8 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
     parameters[index] =
         WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + (index * kWordBytes));
   }
-  const std::vector<std::span<const std::uint8_t>> operands_read(read.begin(),
-                                                                 read.end());
   const auto answer = operations_.Perform(
-      WordAt(words, TENSOR_DESCRIPTOR_OPERATION), operands_read, parameters);
+      WordAt(words, TENSOR_DESCRIPTOR_OPERATION), handed, parameters);
   if (!answer || answer->size() != result_length) {
     return TENSOR_ENGINE_FAULT_STEP;
   }

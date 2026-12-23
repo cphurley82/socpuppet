@@ -25,9 +25,23 @@ class MemoryAt : public socpuppet::MemoryPort {
     return address >= base_ && store_.Write(address - base_, in);
   }
 
+  // From now on the memory shows its bytes where they lie, as a RAM behind
+  // a socket does.
+  void ShowBytes() { shows_bytes_ = true; }
+  std::span<const std::uint8_t> View(std::uint64_t address,
+                                     std::size_t length) override {
+    const std::span<std::uint8_t> bytes = store_.Bytes();
+    if (!shows_bytes_ || address < base_ || address - base_ > bytes.size() ||
+        length > bytes.size() - (address - base_)) {
+      return {};
+    }
+    return bytes.subspan(address - base_, length);
+  }
+
  private:
   std::uint64_t base_;
   socpuppet::MemoryStore store_;
+  bool shows_bytes_ = false;
 };
 
 #endif  // TESTS_CPP_SUPPORT_MEMORY_AT_H_

@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "socpuppet/core/little_endian.h"
@@ -19,6 +20,8 @@
 #include "tests/cpp/support/memory_at.h"
 
 namespace socpuppet {
+
+using ::testing::ElementsAre;
 
 namespace {
 
@@ -38,10 +41,17 @@ constexpr std::uint32_t kAbsent = 9;  // nobody's
 // The operations, in the place of Python's.
 class SomeOperations : public TensorOperations {
  public:
+  // Where the bytes of each operand of the last step were.
+  std::vector<const std::uint8_t*> operands_were_at;
+
   std::optional<std::vector<std::uint8_t>> Perform(
       std::uint32_t operation,
       std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) override {
+    operands_were_at.clear();
+    for (const std::span<const std::uint8_t> operand : operands) {
+      operands_were_at.push_back(operand.data());
+    }
     if (operation == kAdd) {
       std::vector<std::uint8_t> sum(operands[0].size());
       for (std::size_t at = 0; at < sum.size(); ++at) {
@@ -285,6 +295,18 @@ TEST(WhenATensorEngineRunsAListOfOneStep, TheResultIsInMemory) {
   EXPECT_EQ(rig.At(kC, 4), (std::vector<std::uint8_t>{11, 22, 33, 44}));
 }
 
+TEST(WhenTheCardsMemoryShowsItsBytesWhereTheyLie,
+     AnOperationIsHandedItsOperandsThere) {
+  Rig rig;
+  rig.memory.ShowBytes();
+
+  rig.Run({Add(kA, kB, kC)});
+
+  EXPECT_THAT(rig.operations.operands_were_at,
+              ElementsAre(rig.memory.View(kA, 4).data(),
+                          rig.memory.View(kB, 4).data()));
+}
+
 TEST(WhenATensorEngineHasRunAList, ItsStatusSaysDoneAndNotBusy) {
   Rig rig;
 
@@ -453,6 +475,21 @@ TEST(WhenTheCpuHasEnabledDoneAndAListIsRun, TheEngineInterrupts) {
 
 TEST(WhenAStepsOperandIsInAPeersWindow, ItIsReadFromThere) {
   Rig rig;
+  rig.Put(kA, {1, 2, 3, 4});
+  rig.peers.Window(kPeer).Write(kInPeer,
+                                std::vector<std::uint8_t>{10, 20, 30, 40});
+  Step step = Add(kA, kInPeer, kC);
+  step.remote = Remote(kPeer, /*operands=*/0b10);
+
+  rig.Run({step});
+
+  EXPECT_EQ(rig.At(kC, 4), (std::vector<std::uint8_t>{11, 22, 33, 44}));
+}
+
+TEST(WhenAStepsOperandIsInAPeersWindowAndTheCardsMemoryShowsItsBytes,
+     ItIsReadFromThePeerAllTheSame) {
+  Rig rig;
+  rig.memory.ShowBytes();
   rig.Put(kA, {1, 2, 3, 4});
   rig.peers.Window(kPeer).Write(kInPeer,
                                 std::vector<std::uint8_t>{10, 20, 30, 40});
