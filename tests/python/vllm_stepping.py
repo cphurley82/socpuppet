@@ -1,0 +1,117 @@
+"""🧵 vLLM's own model, a step at a time, on 🎭 a card in numpy.
+
+    python vllm_stepping.py MODEL 1,2,3 8
+
+It has vLLM load MODEL (a directory of transformers' files) as one of its
+workers does, for the cards' platform and a tensor-parallel group of one,
+compiles each of the plugin's steps for it (`socpuppet_vllm.step`) for a
+card in numpy (numpy_card.py), and answers the prompt's tokens greedily
+with each. It prints a line of JSON: by the step's name, the tokens it
+answered with, how many bytes each of its runs was given, and what the
+step says the prompt's runs are given. 💡 A process
+of its own, as `vllm_serving.generate` is, because vLLM picks its platform
+once in a process, and sets up PyTorch's distributed state.
+"""
+
+import json
+import os
+import sys
+
+from socpuppet_vllm import cards
+
+# The cards' platform, and so vLLM's attention as an operation of its own
+# in the graph: there are no cards to open.
+os.environ[cards.WHERE] = "vfio-user:/nowhere"
+
+import torch
+from socpuppet_vllm import step
+from vllm.config import set_current_vllm_config
+from vllm.engine.arg_utils import EngineArgs
+from vllm.forward_context import set_forward_context
+from vllm.model_executor.model_loader import get_model
+from vllm.utils.network_utils import (
+    get_distributed_init_method,
+    get_ip,
+    get_open_port,
+)
+from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
+
+import numpy_card
+from socpuppet.torch_backend import CardBackend
+
+CONTEXT = 32
+
+
+class RecordingWhatItIsGiven(numpy_card.Card):
+    """🎭 A card in numpy that keeps how long each run's input was."""
+
+    def __init__(self):
+        super().__init__()
+        self.given = []
+
+    def run(self, handle, given, output_length):
+        self.given.append(len(given))
+        return super().run(handle, given, output_length)
+
+
+def answered(a_step, vllm_config, prompt, count):
+    """What `a_step` answers `prompt` with on a card, `count` tokens, and
+    the length of each run's input."""
+    card = RecordingWhatItIsGiven()
+    compiled = step.compiled(
+        a_step,
+        CardBackend(numpy_card.Host(), card),
+        rank=0,
+        layers=vllm_config.compilation_config.static_forward_context,
+    )
+    tokens, held = list(prompt), 0
+    with (
+        set_current_vllm_config(vllm_config),
+        set_forward_context(None, vllm_config),
+        torch.no_grad(),
+    ):
+        for _ in range(count):
+            runs = a_step.runs(tokens)
+            for given in runs[held:]:
+                logits = compiled(*given)
+            held = len(runs) if a_step.keeps else 0
+            tokens.append(int(logits[0].argmax()))
+    return {
+        "tokens": tokens[len(prompt) :],
+        "given": card.given,
+        "runs_of_the_prompt": [
+            [each.tolist() for each in given] for given in a_step.runs(prompt)
+        ],
+    }
+
+
+def main(model, prompt, count):
+    vllm_config = EngineArgs(
+        model=model,
+        dtype="float32",
+        max_model_len=CONTEXT,
+        enforce_eager=True,
+        seed=0,
+        skip_tokenizer_init=True,
+    ).create_engine_config()
+    with set_current_vllm_config(vllm_config):
+        init_worker_distributed_environment(
+            vllm_config,
+            0,
+            get_distributed_init_method(get_ip(), get_open_port()),
+            0,
+            "gloo",
+        )
+        vllms = get_model(vllm_config=vllm_config)
+    prompt = [int(each) for each in prompt.split(",")]
+    whole = answered(
+        step.WholeContext(vllms, context=CONTEXT),
+        vllm_config,
+        prompt,
+        int(count),
+    )
+    print(json.dumps({"whole_context": whole}))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

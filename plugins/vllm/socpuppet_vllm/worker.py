@@ -36,6 +36,7 @@ import contextlib
 import logging
 import os
 import time
+from collections.abc import Callable
 from typing import Any, override
 
 import torch
@@ -55,9 +56,9 @@ from socpuppet_vllm.cards import (
     OpenCard,
     open_card,
 )
-from socpuppet_vllm.operations import in_socpuppets_terms
 from socpuppet_vllm.rank import Rank, StepFailed
 from socpuppet_vllm.scheduler import failed_step
+from socpuppet_vllm.step import WholeContext, compiled
 
 #: The memory vLLM is told the key-value cache has, for its scheduler's
 #: sums: the cards keep none (see above).
@@ -83,7 +84,9 @@ class CardWorker(WorkerBase):
         self._closing = contextlib.ExitStack()
         self._opened: OpenCard | None = None
         self._model: Any = None
-        self._step: Any = None
+        #: The step, and the function torch.compile made of it.
+        self._step: WholeContext | None = None
+        self._compiled: Callable[..., torch.Tensor] | None = None
         self._backend: CardBackend | None = None
         self._rank: Rank | None = None
         #: The tokens of each request, its prompt and its answer so far.
@@ -164,30 +167,12 @@ class CardWorker(WorkerBase):
         # fault from here until the program is loaded still ends vLLM's
         # start.
         self._rank.join()
-        layers = self.vllm_config.compilation_config.static_forward_context
-        backend = self._backend
-        rank = group.rank_in_group
-
-        def compiler(graph: Any, inputs: list[Any]) -> Any:
-            return backend(
-                in_socpuppets_terms(graph, rank=rank, layers=layers), inputs
-            )
-
-        model = self._model
-
-        def step(tokens: torch.Tensor, last: torch.Tensor) -> torch.Tensor:
-            # 💡 The positions are made within, so that the compiler knows
-            # them, and works out the rotary embedding's angles for them
-            # then rather than on the card at every step.
-            hidden = model(tokens, torch.arange(context))
-            # 💡 The last token's row of the hidden states, by an embedding
-            # of them rather than by indexing: the card's GATHER is it.
-            return model.compute_logits(
-                torch.nn.functional.embedding(last, hidden)
-            )
-
-        self._step = torch.compile(
-            step, backend=compiler, fullgraph=True, dynamic=False
+        self._step = WholeContext(self._model, context=context)
+        self._compiled = compiled(
+            self._step,
+            self._backend,
+            rank=group.rank_in_group,
+            layers=self.vllm_config.compilation_config.static_forward_context,
         )
         with (
             set_current_vllm_config(self.vllm_config),
@@ -195,9 +180,8 @@ class CardWorker(WorkerBase):
             torch.no_grad(),
             self._backend.held_back(),
         ):
-            self._step(
-                torch.zeros(context, dtype=torch.long), torch.tensor([0])
-            )
+            (warm_up,) = self._step.runs([0])
+            self._compiled(*warm_up)
         # 💡 A card's run writes into its peers' programs' windows: every
         # rank's program is loaded before any rank runs one.
         group.barrier()
@@ -235,8 +219,9 @@ class CardWorker(WorkerBase):
         """
         assert self._backend is not None
         assert self._rank is not None
-        context = self.model_config.max_model_len
-        padded = torch.tensor(tokens + [0] * (context - len(tokens)))
+        assert self._step is not None
+        assert self._compiled is not None
+        (given,) = self._step.runs(tokens)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),
@@ -245,7 +230,7 @@ class CardWorker(WorkerBase):
         ):
             # 💡 Held back, the model works out its program's input and runs
             # nothing: the run is the rank's, in step with the others'.
-            self._step(padded, torch.tensor([len(tokens) - 1]))
+            self._compiled(*given)
         output = self._rank.run(self._backend.held)
         _, lowered = self._backend.loaded()
         return int(lowered.output_tensor(output)[0].argmax())
