@@ -245,8 +245,10 @@ std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
     parameters[index] =
         WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + (index * kWordBytes));
   }
+  const std::vector<std::span<const std::uint8_t>> operands_read(read.begin(),
+                                                                 read.end());
   const auto answer = operations_.Perform(
-      WordAt(words, TENSOR_DESCRIPTOR_OPERATION), read, parameters);
+      WordAt(words, TENSOR_DESCRIPTOR_OPERATION), operands_read, parameters);
   if (!answer || answer->size() != result_length) {
     return TENSOR_ENGINE_FAULT_STEP;
   }

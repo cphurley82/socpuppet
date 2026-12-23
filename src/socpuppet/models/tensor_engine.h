@@ -69,7 +69,7 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
   struct OperationsOnceSet : TensorOperations {
     std::optional<std::vector<std::uint8_t>> Perform(
         std::uint32_t operation,
-        std::span<const std::vector<std::uint8_t>> operands,
+        std::span<const std::span<const std::uint8_t>> operands,
         std::span<const std::uint32_t> parameters) override {
       if (operations == nullptr) return std::nullopt;
       return operations->Perform(operation, operands, parameters);

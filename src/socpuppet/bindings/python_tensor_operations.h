@@ -40,7 +40,7 @@ class PythonTensorOperations : public TensorOperations {
 
   std::optional<std::vector<std::uint8_t>> Perform(
       std::uint32_t operation,
-      std::span<const std::vector<std::uint8_t>> operands,
+      std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) override {
     const auto found = table_.find(operation);
     if (found == table_.end()) return std::nullopt;
@@ -48,7 +48,7 @@ class PythonTensorOperations : public TensorOperations {
     executor_.Run([&] {
       namespace py = pybind11;
       py::list given;
-      for (const std::vector<std::uint8_t>& operand : operands) {
+      for (const std::span<const std::uint8_t> operand : operands) {
         given.append(py::bytes(reinterpret_cast<const char*>(operand.data()),
                                operand.size()));
       }

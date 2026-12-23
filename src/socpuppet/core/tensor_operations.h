@@ -25,7 +25,7 @@ class TensorOperations {
   // table has no such operation.
   virtual std::optional<std::vector<std::uint8_t>> Perform(
       std::uint32_t operation,
-      std::span<const std::vector<std::uint8_t>> operands,
+      std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) = 0;
 };
 
