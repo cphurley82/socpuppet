@@ -17,7 +17,9 @@ test_vllm_in_the_guest.py's.
 """
 
 import contextlib
+import queue
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -37,7 +39,10 @@ from socpuppet_vllm.fabric import (
     recorded,
 )
 
+import socpuppet as sp
+from counting_reads import CountingReads
 from fake_grid import Grid
+from fake_host import FakeHost
 from socpuppet.grid_fabric_manager import hold_link_down
 from test_fabric_manager import PORT, A, B, Blade
 
@@ -49,14 +54,18 @@ RESET = 4
 def kept(tmp_path):
     """A fabric of two cards, up, as its operator keeps it: the operator,
     the record, and the switch the operator reaches."""
-    blade = Blade()
-    host = SimpleNamespace(carry_out=blade.play)
-    bring_up(host, blade.fabric, [A, B])
+    blade = BladeOnTheWall()
+    host = SimpleNamespace(carry_out=blade.play, interrupt=blade.interrupt)
+    counted = CountingReads(blade.switch)
+    fabric = sp.FabricManager(counted, blade.cards)
+    bring_up(host, fabric, [A, B])
     with recorded(tmp_path, [A, B]) as record:
         yield SimpleNamespace(
-            operator=TheFabric(host, blade.switch, blade.fabric, record),
+            operator=TheFabric(host, blade.switch, fabric, record),
             record=record,
             switch=blade.switch,
+            counted=counted,
+            blade=blade,
         )
 
 
@@ -64,8 +73,8 @@ def kept(tmp_path):
 def kept_grid(tmp_path):
     """A grid of two rows of three cards, up, as its operator keeps it: the
     operator, the record, and the grid."""
-    grid = Grid(2, 3)
-    host = SimpleNamespace(carry_out=grid.play)
+    grid = GridOnTheWall(2, 3)
+    host = SimpleNamespace(carry_out=grid.play, interrupt=grid.interrupt)
     grid.play(grid.fabric.bring_up(grid.ids))
     with recorded(tmp_path, grid.ids, columns=3) as record:
         yield SimpleNamespace(
@@ -119,6 +128,19 @@ class TestWhenALinkGoesDown:
         kept.operator.look()
 
         assert not kept.record.standing().ready
+
+
+class TestWhenEveryWorkersWordComesBeforeALinksInterrupt:
+    def test_the_generation_is_not_called_ready(self, kept):
+        kept.operator.take_a_link_down(PORT)
+        kept.operator.look()
+        kept.record.say(0, Word(generation=2))
+        kept.record.say(1, Word(generation=2))
+        kept.switch.link_goes_down(PORT)
+
+        kept.operator.look(interrupted=False)
+
+        assert generation_of(kept.record) == (3, False)
 
 
 class TestWhenAWorkerSaysSomethingWentWrong:
@@ -247,6 +269,24 @@ class TestWhenACardOfAGridIsReset:
 
 
 class TestWhileTheFabricIsTended:
+    def test_no_register_is_read_while_no_link_changes(self, kept):
+        with kept.operator.tended():
+            kept.blade.wait_for_waits(1)
+            before = kept.counted.reads
+
+            kept.blade.wait_for_waits(3)
+
+            assert kept.counted.reads == before
+
+    def test_a_workers_word_is_heard_though_no_link_changes(self, kept):
+        lines = Lines(until="did open generation 2")
+        with kept.operator.tended(lines.hear):
+            kept.blade.wait_for_waits(1)
+
+            kept.record.say(1, Word(generation=1, fault="its card was reset"))
+
+            lines.wait()
+
     def test_a_link_down_is_mended_with_nobody_asking(self, kept):
         lines = Lines(until=f"did route ID {B:#x} to port {PORT}")
         with kept.operator.tended(lines.hear) as said:
@@ -281,6 +321,34 @@ class TestWhileTheFabricIsTended:
             kept.record.clear()
 
             lines.wait()
+
+
+class TestWhileAGridIsTended:
+    def test_a_link_between_two_cards_that_were_reset_is_still_heard_of(
+        self, kept_grid
+    ):
+        # 💡 A reset clears a forwarder's enables, and this link has a
+        # forwarder that was reset at each end.
+        grid, neighbour = kept_grid.grid, RESET + 1
+
+        def both_are_reset():
+            for card in (RESET, neighbour):
+                grid.reset(card)
+                grid.start(card)
+
+        def their_link_goes_down():
+            port = grid.port(RESET, neighbour)
+            grid.play(hold_link_down(grid.forwarders[RESET], port))
+
+        with kept_grid.operator.tended():
+            grid.once_waited_for(both_are_reset)
+            mended = when_it_has_mended(kept_grid)
+            every_worker_says_its_card_is_well(kept_grid, generation=mended)
+            wait_until(lambda: generation_of(kept_grid.record)[1])
+
+            grid.once_waited_for(their_link_goes_down)
+
+            wait_until(lambda: kept_grid.record.standing().generation > mended)
 
 
 class Sending:
@@ -361,6 +429,69 @@ def generation_of(record):
     """The generation the operator says the fabric is in, and if ready."""
     standing = record.standing()
     return standing.generation, standing.ready
+
+
+def when_it_has_mended(kept):
+    """Wait until the operator has opened a generation, and mended all it
+    can: which it is."""
+    wait_until(lambda: kept.record.standing().generation > 1)
+    kept.grid.wait_for_waits(2)
+    return kept.record.standing().generation
+
+
+def wait_until(true):
+    """Wait until `true()`, and no longer than a slow machine takes."""
+    deadline = time.monotonic() + AMPLE
+    while not true():
+        assert time.monotonic() < deadline, "It never came true."
+        time.sleep(0.001)
+
+
+class OnTheWall(FakeHost):
+    """🎭 A fake host that the operator waits at in a thread of its own, and
+    in the wall's time. `waits` counts how often it has."""
+
+    def __init__(self, *shape):
+        self.waits = 0
+        self._told = threading.Event()
+        self._news = queue.SimpleQueue()
+        super().__init__(*shape)
+
+    @property
+    def messages(self):
+        return int(self._told.is_set())
+
+    @messages.setter
+    def messages(self, count):
+        if count:
+            self._told.set()
+
+    def interrupt(self, *, timeout):
+        yield from ()
+        self.waits += 1
+        with contextlib.suppress(queue.Empty):
+            self._news.get_nowait()()
+        if came := self._told.wait(timeout / sp.s(1)):
+            self._told.clear()
+        return int(came)
+
+    def once_waited_for(self, news):
+        """Have `news()` happen all at once to the operator: in its own
+        thread, as it goes to wait."""
+        self._news.put(news)
+
+    def wait_for_waits(self, count):
+        """Wait until the operator has gone to wait `count` times more."""
+        enough = self.waits + count
+        wait_until(lambda: self.waits >= enough)
+
+
+class BladeOnTheWall(OnTheWall, Blade):
+    """🎭 Two cards and their switch, for an operator that waits."""
+
+
+class GridOnTheWall(OnTheWall, Grid):
+    """🎭 A grid of cards, for an operator that waits."""
 
 
 class Lines:

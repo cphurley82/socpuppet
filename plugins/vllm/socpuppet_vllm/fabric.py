@@ -64,13 +64,14 @@ from socpuppet.grid_fabric_manager import (
     cards_ready,
 )
 from socpuppet.ops import Steps
+from socpuppet.time import ms
 from socpuppet.user_space import UserSpaceHost
 
 #: What the operator writes once the fabric is up.
 FABRIC = "fabric.json"
-#: How long the operator waits between two looks at the switch and at the
-#: workers' words, in seconds: short beside a token's time.
-_BETWEEN_LOOKS = 0.02
+#: How long the operator waits between two looks at the workers' words:
+#: short beside a token's time. A link that changes interrupts the wait.
+_BETWEEN_LOOKS = ms(20)
 
 
 class Standing(NamedTuple):
@@ -210,6 +211,10 @@ class Manager[Sent: Counted](Protocol):
         """Whether a link has changed since the last `mend` looked."""
         ...
 
+    def let_changes_interrupt(self, enabled: bool) -> Steps[None]:
+        """Have a link that changes interrupt the host, or not."""
+        ...
+
     def mend(self) -> Steps[Sequence[object]]:
         """Mend what changed: what was seen and done, each a line by `str`."""
         ...
@@ -230,6 +235,12 @@ class Tended[Sent: Counted]:
     `manager` made the fabric, and keeps what joins the cards: the switch,
     or each card's forwarder. The cards are the workers' by now, and what
     the operator knows of them it reads in `record`.
+
+    `host` takes the fabric's interrupt, which says that a link has changed,
+    so while nothing does, `tended` reads no register. ⚠️ A reset card's
+    forwarder has forgotten to interrupt, and its neighbours' say its links
+    went down: with every card of a grid reset at once nobody is left to,
+    and the operator hears of it from the workers.
     """
 
     def __init__(
@@ -291,12 +302,24 @@ class Tended[Sent: Counted]:
         over = threading.Event()
 
         def tend() -> None:
+            # 💡 The first look is at the links too, once they interrupt: a
+            # change is either seen by it or interrupts after.
+            interrupted = True
             try:
+                with self._lock:
+                    self._let_changes_interrupt()
                 while True:
-                    for line in self.look():
+                    for line in self.look(interrupted=interrupted):
                         said.append(line)
                         say(line)
-                    if over.wait(_BETWEEN_LOOKS):
+                    # Without the lock, which whoever asks for the traffic
+                    # meanwhile would wait for.
+                    interrupted = bool(
+                        self._host.carry_out(
+                            self._host.interrupt(timeout=_BETWEEN_LOOKS)
+                        )
+                    )
+                    if over.is_set():
                         return
             except Exception as error:
                 say(f"stopped tending the fabric: {error}")
@@ -311,9 +334,12 @@ class Tended[Sent: Counted]:
             # What stopped it, if it did not get this far, is raised here.
             tending.result()
 
-    def look(self) -> list[str]:
+    def look(self, *, interrupted: bool = True) -> list[str]:
         """Look once at the links and the workers' words: do what is next.
 
+        If nothing has `interrupted`, no link has changed, and the links are
+        not looked at. But a worker's word can overtake an interrupt, so they
+        are while this generation is not ready, before it is called so.
         Returns what the operator saw and did, a line each: nothing, if the
         fabric is as it was.
         """
@@ -333,7 +359,9 @@ class Tended[Sent: Counted]:
             if word.fault is not None
         ]
         with self._lock:
-            changed = self._host.carry_out(self._manager.watch(timeout=0))
+            changed = (
+                interrupted or not standing.ready
+            ) and self._host.carry_out(self._manager.watch(timeout=0))
             if said or changed:
                 standing = standing._replace(
                     generation=standing.generation + 1, ready=False
@@ -343,7 +371,10 @@ class Tended[Sent: Counted]:
                 self._whole = False
                 self._events = []
             if not self._whole:
-                return said + self._mend()
+                said += self._mend()
+                # 💡 A card that was reset has forgotten to interrupt.
+                self._let_changes_interrupt()
+                return said
         if standing.ready or len(words) < len(standing.ids):
             return said
         self._record.stand(standing._replace(ready=True))
@@ -351,6 +382,10 @@ class Tended[Sent: Counted]:
             "heard every card's worker say its card is well",
             f"did mark generation {standing.generation} ready",
         ]
+
+    def _let_changes_interrupt(self) -> None:
+        """Have a link that changes interrupt the host, from now on."""
+        self._host.carry_out(self._manager.let_changes_interrupt(True))
 
     def _mend(self) -> list[str]:
         """Mend the links and the routes: what was seen and done, if new."""

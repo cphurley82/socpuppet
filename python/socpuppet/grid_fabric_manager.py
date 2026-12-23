@@ -541,10 +541,26 @@ class GridFabricManager:
             yield from watch_for_a_change(
                 self._any_has_changed,
                 interrupt=self._interrupt,
-                enable=self._enable_the_interrupts,
+                enable=self.let_changes_interrupt,
                 timeout=timeout,
             )
         )
+
+    def let_changes_interrupt(self, enabled: bool) -> Steps[None]:
+        """Have every link between two cards interrupt the host, or none.
+
+        For whoever waits for the interrupts itself: `watch` does this too,
+        and leaves them off. A card that is reset forgets it.
+
+        💡 Not a card's link to its own forwarder, on port 0: it changes as
+        the card starts, no `mend` clears that, and the fabric has nothing
+        to mend by it.
+        """
+        ports = _NEIGHBOURS_PORTS if enabled else 0
+        for forwarder in self._forwarders:
+            yield from forwarder.write(
+                scale_up_forwarder.INTERRUPT_ENABLE, ports
+            )
 
     def hold_down(self, card: int, neighbour: int) -> Steps[None]:
         """Hold the link between two cards down, on purpose, at both ends.
@@ -917,19 +933,6 @@ class GridFabricManager:
                 if status & scale_up_forwarder.PORT_STATUS_UP:
                     up_at.add((card, neighbour))
         return _at_both_ends(up_at)
-
-    def _enable_the_interrupts(self, enabled: bool) -> Steps[None]:
-        """Have every link between two cards interrupt the host, or none.
-
-        💡 Not a card's link to its own forwarder, on port 0: it changes as
-        the card starts, no `mend` clears that, and the fabric has nothing
-        to mend by it.
-        """
-        ports = _NEIGHBOURS_PORTS if enabled else 0
-        for forwarder in self._forwarders:
-            yield from forwarder.write(
-                scale_up_forwarder.INTERRUPT_ENABLE, ports
-            )
 
     def _any_has_changed(self) -> Steps[bool]:
         """Whether a forwarder says any of its links has changed."""

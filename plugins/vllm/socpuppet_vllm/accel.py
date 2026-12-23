@@ -2,10 +2,12 @@
 
 In the QEMU guest that is the cards' host, Linux's driver for the card
 (`drivers/accel/socpuppet`) has bound each card as a compute accelerator,
-`/dev/accel/accel<n>`, and the scale-up switch's management function,
-which has no driver, is reached through sysfs (docs/models/
-card-linux-driver.md). Card n of the blade is the device numbered n. Two
-parts reach them, one after the other, as on a real blade:
+`/dev/accel/accel<n>`, and the registers of the scale-up switch's
+management function are reached through sysfs (docs/models/
+card-linux-driver.md). Its interrupt, and that of a grid's forwarders, says
+that a link has changed: the driver takes it and wakes the operator
+(`socpuppet.link_interrupts`). Card n of the blade is the device numbered n.
+Two parts reach them, one after the other, as on a real blade:
 
 - **The operator**, before vLLM starts: `the_fabric_up` brings a blade's
   fabric up, or `the_grid_up` a grid's, and records it in a directory of
@@ -33,6 +35,7 @@ from socpuppet.accelerator_host import Card
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager, MappedFabricRegisters
 from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
+from socpuppet.link_interrupts import LinkInterrupts
 from socpuppet.sysfs import SysfsFunction, functions
 from socpuppet.user_space import UserSpaceHost
 from socpuppet_vllm.cards import OpenCard
@@ -103,7 +106,11 @@ def the_fabric_up(
             "functions on its PCI bus, and the fabric needs one. Is the "
             "simulation serving the switch too (scale_up=True)?"
         )
-    with SysfsFunction(switches[0]) as switch:
+    with (
+        SysfsFunction(switches[0]) as switch,
+        LinkInterrupts(switches[0]) as links,
+    ):
+        host.take_interrupts_of(links)
         cards: list[Card] = []
         try:
             for device in devices():
@@ -142,6 +149,10 @@ def the_grid_up(
             opened.enter_context(_forwarder_through_sysfs(host, device))
             for device in found
         ]
+        for device in found:
+            host.take_interrupts_of(
+                opened.enter_context(LinkInterrupts(function_of(device)))
+            )
         cards: list[Card] = []
         try:
             for device in found:

@@ -612,9 +612,20 @@ class FabricManager:
             yield from watch_for_a_change(
                 self._any_has_changed,
                 interrupt=self._interrupt,
-                enable=self._enable_the_interrupt,
+                enable=self.let_changes_interrupt,
                 timeout=timeout,
             )
+        )
+
+    def let_changes_interrupt(self, enabled: bool) -> Steps[None]:
+        """Have every port's link interrupt the host, or none.
+
+        For whoever waits for the interrupt itself: `watch` does this too,
+        and leaves it off.
+        """
+        yield from self._switch.write(
+            scale_up_switch.INTERRUPT_ENABLE,
+            scale_up_switch.INTERRUPT_ENABLE_PORTS_MASK if enabled else 0,
         )
 
     def hold_down(self, port: int) -> Steps[None]:
@@ -670,13 +681,6 @@ class FabricManager:
             )
             up.append(bool(status & scale_up_switch.PORT_STATUS_UP))
         return up
-
-    def _enable_the_interrupt(self, enabled: bool) -> Steps[None]:
-        """Have every port's link interrupt the host, or none."""
-        yield from self._switch.write(
-            scale_up_switch.INTERRUPT_ENABLE,
-            scale_up_switch.INTERRUPT_ENABLE_PORTS_MASK if enabled else 0,
-        )
 
     def _any_has_changed(self) -> Steps[bool]:
         """Whether the switch says any port's link has changed."""
