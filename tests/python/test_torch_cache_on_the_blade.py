@@ -11,8 +11,8 @@ token's, and the answer must be PyTorch's on the CPU.
 
 💡 PyTorch is in this process, and so is the simulation: the backend's
 host is the board's scripted host, which carries out each thing PyTorch
-asks while the simulation runs on (`InTheSimulation`). So this needs no
-build with libvfio-user, as tests/python/test_torch_on_cards.py does.
+asks while the simulation runs on (pytorch_on_a_blade.py). So this needs
+no build with libvfio-user, as tests/python/test_torch_on_cards.py does.
 The cards run 🎭 the stand-in for their firmware, and Zephyr.
 """
 
@@ -23,17 +23,10 @@ torch = pytest.importorskip(
     reason="🧵 PyTorch is not installed: `uv sync --group pytorch` brings it",
 )
 
-import socpuppet as sp  # noqa: E402
 from greedy import pytorchs_answer  # noqa: E402
+from pytorch_on_a_blade import CARDS, IDS, IMAGE, a_blade_for_pytorch  # noqa: E402
 from socpuppet import llama  # noqa: E402
 from socpuppet.accelerator_messages import WORD  # noqa: E402
-from socpuppet.boards.accelerator import (  # noqa: E402
-    accelerator,
-    bring_up_the_cards,
-    bring_up_the_switch,
-    scripted_firmware,
-)
-from socpuppet.boards.cpu_kit import load_firmware  # noqa: E402
 from socpuppet.torch_backend import CardGroup  # noqa: E402
 
 pytestmark = [
@@ -42,11 +35,6 @@ pytestmark = [
     pytest.mark.long,
 ]
 
-#: The cards' firmware, built for their board.
-IMAGE = "accelerator_socpuppet_accelerator.elf"
-CARDS = 4
-#: The accelerator IDs the fabric manager gives the cards, by rank.
-IDS = [0x0A, 0x2B, 0x3C, 0x4D]
 #: 💡 Two layers, where the tiny Llama has four: a card's part, weights and
 #: all, goes through its share of the scripted host's one MiB of memory.
 LAYERS = 2
@@ -58,27 +46,9 @@ ALL_REDUCES_A_RUN = LAYERS * 2
 def the_blade(request, firmware):
     """A host for PyTorch's backend on a board of four cards, with the
     fabric up: the host, its cards and the fabric manager."""
-    host = InTheSimulation()
-    image = firmware(IMAGE) if request.param == "Zephyr" else None
-    board = accelerator(
-        host=host.script,
-        cards=CARDS,
-        scale_up=True,
-        firmware=(
-            None
-            if image
-            else [scripted_firmware().script for _ in range(CARDS)]
-        ),
+    return a_blade_for_pytorch(
+        firmware(IMAGE) if request.param == "Zephyr" else None
     )
-    board.platform.build()
-    if image:
-        for card in board.cards:
-            load_firmware(board.platform, image, via=card.cpu.socket)
-    host.platform = board.platform
-    cards = host.carry_out(bring_up_the_cards())
-    fabric = sp.FabricManager(host.carry_out(bring_up_the_switch()), cards)
-    host.carry_out(fabric.bring_up(IDS))
-    return host, cards, fabric
 
 
 class TestATinyLlamaWithACacheSplitAcrossFourCards:
@@ -135,35 +105,3 @@ def split_with_a_cache(model, host, cards):
     ]
     group.compile(parts, torch.tensor([[0]]), torch.tensor([0]))
     return lambda token, position: group(token, position)[-1]
-
-
-class InTheSimulation:
-    """🎭 A host for PyTorch's backend that is the board's scripted host.
-
-    `carry_out(steps)` hands the steps to the host's script, and runs the
-    simulation until the script has carried them out: so PyTorch, in this
-    process, drives the cards of a platform in this process too.
-    """
-
-    def __init__(self):
-        self.platform = None
-        self._asked = []
-        self._answered = []
-
-    def script(self):
-        """The scripted host's: whatever is asked, as it is asked."""
-        while True:
-            if self._asked:
-                self._answered.append((yield from self._asked.pop()))
-            else:
-                yield sp.wait(sp.us(1))
-
-    def carry_out(self, steps):
-        self._asked.append(steps)
-        self.platform.run_until(
-            lambda: bool(self._answered), timeout=sp.ms(1000)
-        )
-        assert self._answered, "The host's script did not carry the steps out."
-        (answer,) = self._answered
-        self._answered.clear()
-        return answer
