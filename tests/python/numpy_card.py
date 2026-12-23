@@ -6,6 +6,7 @@ header says, and carries each step out with the engine's standard
 operations (`socpuppet.tensor_operations`), as the tensor engine does.
 It knows nothing of the scale-up link, the engine's own operations, or
 the card's firmware: a test of what a program says, not of the card.
+A program that is `Loaded` keeps its memory from run to run, as on a card.
 """
 
 import struct
@@ -16,18 +17,30 @@ from socpuppet.regs import accelerator_program, tensor_descriptor
 
 def run(image, input_):
     """The output of the program `image` run on `input_`, as bytes."""
-    header = words(image, 0, accelerator_program.SIZE)
-    memory = bytearray(header[accelerator_program.MEMORY // 4])
-    memory[: len(image)] = image
-    at = header[accelerator_program.INPUT_OFFSET // 4]
-    memory[at : at + len(input_)] = input_
-    first = header[accelerator_program.STEPS_OFFSET // 4]
-    for step in range(header[accelerator_program.STEPS // 4]):
-        carry_out(memory, first + step * tensor_descriptor.SIZE)
-    at = header[accelerator_program.OUTPUT_OFFSET // 4]
-    return bytes(
-        memory[at : at + header[accelerator_program.OUTPUT_LENGTH // 4]]
-    )
+    return Loaded(image).run(input_)
+
+
+class Loaded:
+    """A program loaded on the card: its memory is kept from run to run, as
+    a card keeps it."""
+
+    def __init__(self, image):
+        self._header = words(image, 0, accelerator_program.SIZE)
+        self._memory = bytearray(self._header[accelerator_program.MEMORY // 4])
+        self._memory[: len(image)] = image
+
+    def run(self, input_):
+        """The output of a run on `input_`, as bytes."""
+        header, memory = self._header, self._memory
+        at = header[accelerator_program.INPUT_OFFSET // 4]
+        memory[at : at + len(input_)] = input_
+        first = header[accelerator_program.STEPS_OFFSET // 4]
+        for step in range(header[accelerator_program.STEPS // 4]):
+            carry_out(memory, first + step * tensor_descriptor.SIZE)
+        at = header[accelerator_program.OUTPUT_OFFSET // 4]
+        return bytes(
+            memory[at : at + header[accelerator_program.OUTPUT_LENGTH // 4]]
+        )
 
 
 def carry_out(memory, at):

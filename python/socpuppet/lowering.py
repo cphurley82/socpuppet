@@ -14,6 +14,8 @@ of), and the machine is the card's tensor engine, whose steps
     split, select             ─▶  REARRANGE, a slice for each part
     ge, lt, &, |, ~ of tokens ─▶  INTEGER   (32-bit integers, and truths)
     where(truths, a, b)       ─▶  SELECT
+    index_put(cache, position) ─▶ SCATTER   (a row of the key-value cache)
+    copy_(buffer, value)      ─▶  COPY      (into a tensor the program keeps)
     view, unsqueeze, clone    ─▶  nothing: the same bytes, another shape
     arange, cos, a mask ...   ─▶  nothing: worked out ahead of time
 
@@ -23,6 +25,13 @@ Shapes are fixed when a model is compiled for a card, so whatever depends
 on nothing but the weights and constants is worked out ahead of time, on
 this machine's CPU, by PyTorch itself, and the card is handed the answer
 as a constant. It is called folding.
+
+🎓 A buffer of the model's that the graph writes to is not a weight: it is
+what the model keeps from one call to the next, a key-value cache's keys
+and values, say (transformers' `StaticCache`). On the card it is a tensor
+of the program's, which starts as the buffer was when the model was
+compiled and is the card's from then on: each run reads what the run
+before left there, and the buffer on this machine is not kept up.
 
 What is left must have a rule here, or is refused with `LoweringError`
 naming the operation. Three operations of socpuppet's own stand for the
@@ -171,9 +180,11 @@ def lower(
     """Lower `graph_module`'s graph, in core ATen, to a card's program.
 
     `inputs` are what the graph is called with, and `weights` says which
-    of them are the model's weights, whose values are taken as they are;
-    the rest make the program's input. An input that is no tensor (a
-    layer's name, say) is taken as it is, as the weights are.
+    of them are the model's weights, whose values are taken as they are
+    (but a buffer the graph writes to, which the program keeps: see the
+    top of this file); the rest make the program's input. An input that
+    is no tensor (a layer's name, say) is taken as it is, as the weights
+    are.
     `collectives` makes the program's communicator, if the graph calls the
     collectives. Raises LoweringError for a graph the card cannot run.
     """
@@ -196,6 +207,8 @@ class _Value:
     tensor: Tensor
     shape: tuple[int, ...]
     integer: bool = False
+    #: Whether its integers are truths, each 0 or 1: a mask, say.
+    truths: bool = False
 
     @property
     def count(self) -> int:
@@ -231,6 +244,15 @@ class _Lowering:
         self.integer = False
         self.truths = False
         nodes = list(graph_module.graph.nodes)
+        #: The buffers the graph writes to, each a tensor the program keeps
+        #: from run to run: AOT Autograd ends the graph with a `copy_` into
+        #: each input it changed.
+        self.kept = {
+            node.args[0] for node in nodes if node.target is aten.copy_.default
+        }
+        #: Those writes, each a kept tensor and what goes into it, which
+        #: the program ends with.
+        self.writes: list[tuple[_Value, _Anything]] = []
         marked = [n for n in nodes if _is_a_collective(n)]
         self.capacity = _capacity_for(marked)
         self.communicator = (
@@ -271,6 +293,25 @@ class _Lowering:
                 if not isinstance(value, torch.Tensor):
                     # A name, say, which an operation is told: as it is.
                     self.values[node] = value
+                elif node in self.kept:
+                    if not self.weights[index]:
+                        raise LoweringError(
+                            "The graph writes to one of its inputs, which a "
+                            "card is given afresh each run: have the model "
+                            "write to a buffer of its own, or to a copy of "
+                            "the input."
+                        )
+                    # What the graph keeps from run to run: it starts as
+                    # it is now, in a tensor of the program's own. 💡 Not
+                    # `self.constant`, which carries equal bytes once: two
+                    # caches of zeros are two tensors.
+                    self.values[node] = _Value(
+                        self.program.constant(
+                            _on_the_card(value).numpy().tobytes()
+                        ),
+                        tuple(value.shape),
+                        integer=not value.is_floating_point(),
+                    )
                 elif self.weights[index]:
                     self.values[node] = _Known(value)
                 else:
@@ -280,6 +321,7 @@ class _Lowering:
                         part,
                         tuple(value.shape),
                         integer=not value.is_floating_point(),
+                        truths=value.dtype == torch.bool,
                     )
             elif node.op == "get_attr":
                 self.values[node] = _Known(
@@ -295,7 +337,8 @@ class _Lowering:
             raise LoweringError(
                 f"The graph answers with {len(answers)} tensors, and a "
                 "program has one output: have the model answer with one, "
-                "its logits, say (no cache, no hidden states)."
+                "its logits, say (no hidden states, and a cache kept in "
+                "its buffers: socpuppet.llama.WithACache)."
             )
         (answer,) = answers
         result = self.values[answer]
@@ -304,7 +347,18 @@ class _Lowering:
                 "The graph's answer depends on none of its inputs, so there "
                 "is nothing for a card to do: work it out on the CPU."
             )
-        self.program.output(result.tensor)
+        # 💡 The writes to what the program keeps come last, as in the
+        # graph, and whatever still reads a kept tensor's bytes by then,
+        # the answer or another write, is moved apart first: so each sees
+        # what the run before left.
+        answer_apart = self.apart(result)
+        assert isinstance(answer_apart, _Value)
+        writes = [(into, self.apart(source)) for into, source in self.writes]
+        for into, source in writes:
+            self.program.step(
+                tensor_operations.COPY, [self.tensor_of(source)], into.tensor
+            )
+        self.program.output(answer_apart.tensor)
         return Lowered(
             self.program, given, result.shape, self.capacity, result.integer
         )
@@ -332,6 +386,7 @@ class _Lowering:
         result = rule(self, shape, *args, **kwargs)
         if isinstance(result, _Value):
             result.integer = self.integer
+            result.truths = self.truths
         return result
 
     def value_of(self, each: Any) -> Any:
@@ -378,6 +433,16 @@ class _Lowering:
         if isinstance(each, _Known | torch.Tensor):
             return self.constant(each)
         return self.constant(torch.tensor([float(each)]))
+
+    def apart(self, each: _Anything) -> _Anything:
+        """`each`, in a tensor of its own if its bytes are a kept tensor's."""
+        if not isinstance(each, _Value) or not any(
+            each.tensor is into.tensor for into, _ in self.writes
+        ):
+            return each
+        copy = self.step(tensor_operations.COPY, [each], each.shape)
+        copy.integer = each.integer
+        return copy
 
     def scratch(self, shape: tuple[int, ...]) -> _Value:
         return _Value(self.program.scratch(math.prod(shape) * _BYTES), shape)
@@ -467,6 +532,86 @@ def _copy(
 ) -> _Value:
     """A copy into a tensor: on the card, the copy is what was copied."""
     return _broadcast(lowering, x, shape)
+
+
+def _copy_into(
+    lowering: _Lowering, shape: tuple[int, ...], into: _Anything, x: _Anything
+) -> _Value:
+    """A write to a tensor the program keeps: a COPY, as the run ends.
+
+    Until then the copy is what was copied, as any copy is on the card.
+    """
+    # AOT Autograd writes a copy_ for an input the graph changed, and for
+    # nothing else: so `into` is one of the lowering's `kept`.
+    assert isinstance(into, _Value)
+    copied = _broadcast(lowering, x, shape)
+    lowering.writes.append((into, copied))
+    return copied
+
+
+def _index_put(
+    lowering: _Lowering,
+    shape: tuple[int, ...],
+    x: _Anything,
+    indices: Sequence[_Anything | None],
+    values: _Anything,
+    accumulate: bool = False,
+) -> _Value:
+    """A tensor with others put in at one dimension's indices: a SCATTER.
+
+    The dimension is brought to the front, so that each of its indices is
+    a row; the rows are put in; and the dimensions go back as they were.
+    🎓 How a key-value cache takes a position's keys and values.
+    """
+    named = [d for d, index in enumerate(indices) if index is not None]
+    if len(named) != 1 or accumulate:
+        raise LoweringError(
+            "The card has a step for aten.index_put at the indices of one "
+            f"dimension, in place of what was there, and this one names "
+            f"{len(named)} dimensions"
+            f"{', and adds to what was there' if accumulate else ''}."
+        )
+    (dim,) = named
+    at = indices[dim]
+    assert at is not None
+    if _is_truths(at):
+        raise LoweringError(
+            "The card has a step for aten.index_put at a dimension's "
+            "indices, and this one is given a mask of truths: write it "
+            "with torch.where."
+        )
+    # The dimension first, so that each of its indices is a row.
+    order = [dim, *(d for d in range(len(shape)) if d != dim)]
+    front = tuple(shape[d] for d in order)
+    count = _count_of(at)
+    matrix = _permute(lowering, front, x, order)
+    rows = _permute(
+        lowering,
+        (count, *front[1:]),
+        _broadcast(lowering, values, (*shape[:dim], count, *shape[dim + 1 :])),
+        order,
+    )
+    scattered = lowering.step(
+        tensor_operations.SCATTER,
+        [matrix, rows, at],
+        front,
+        [front[0], math.prod(front[1:])],
+    )
+    return _permute(
+        lowering, shape, scattered, [order.index(d) for d in range(len(shape))]
+    )
+
+
+def _at_most(
+    lowering: _Lowering, shape: tuple[int, ...], a: _Anything, b: _Anything
+) -> _Value:
+    """Whether a is at most b, both integers: whether b is at least a."""
+    if not (_is_integer(a) and _is_integer(b)):
+        raise LoweringError(
+            "The graph compares floats with aten.le.Tensor, and the card "
+            "compares integers: positions and tokens."
+        )
+    return _integers(lowering, shape, b, a, tensor_operations.INTEGER_AT_LEAST)
 
 
 def _embedding(
@@ -888,8 +1033,9 @@ def _receive_rule(
     peer: int,
 ) -> _Value:
     assert lowering.communicator is not None
-    # 💡 Read where it came, in the window: no step writes over a tensor,
-    # and the next run's sends come once this run is done.
+    # 💡 Read where it came, in the window: no step writes over a tensor
+    # but a run's last, into what the program keeps, and the next run's
+    # sends come once this run is done.
     return _Value(
         lowering.communicator.receive(math.prod(shape) * _BYTES, peer=peer),
         shape,
@@ -932,6 +1078,9 @@ _RULES: dict[Any, Callable[..., _Value | list[_Value]]] = {
     aten.select.int: _select,
     operator.getitem: _item,
     aten.copy.default: _copy,
+    aten.copy_.default: _copy_into,
+    aten.index_put.default: _index_put,
+    aten.le.Tensor: _at_most,
     aten.view.dtype: _view_as,
     torch.ops.socpuppet.all_reduce.default: _all_reduce_rule,
     torch.ops.socpuppet.send.default: _send_rule,
@@ -980,6 +1129,15 @@ def _shape_of(each: _Anything) -> tuple[int, ...]:
 
 def _count_of(each: _Anything) -> int:
     return math.prod(_shape_of(each))
+
+
+def _is_truths(each: _Anything) -> bool:
+    """Whether `each` is a tensor of truths: a mask."""
+    if isinstance(each, _Value):
+        return each.truths
+    if isinstance(each, _Known):
+        return each.value.dtype == torch.bool
+    return isinstance(each, torch.Tensor) and each.dtype == torch.bool
 
 
 def _is_integer(each: _Anything) -> bool:

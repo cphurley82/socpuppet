@@ -258,6 +258,122 @@ class TestAnInputThatIsNoTensor:
         assert run(lowered, [x]) == as_list(x * 2)
 
 
+class TestABufferTheModelWritesTo:
+    def test_starts_on_the_card_as_it_was_when_the_model_was_compiled(self):
+        nothing = torch.zeros(3)
+
+        run_with = loaded_on_a_card(
+            Kept(torch.tensor([1.0, 2.0, 3.0])), nothing
+        )
+
+        assert run_with(nothing) == [1, 2, 3]
+
+    def test_is_on_the_card_as_the_run_before_left_it(self):
+        ones = torch.ones(3)
+        run_with = loaded_on_a_card(Kept(torch.zeros(3)), ones)
+
+        run_with(ones)
+
+        assert run_with(ones) == [2, 2, 2]
+
+    def test_read_before_it_is_written_is_as_the_run_before_left_it(self):
+        run_with = loaded_on_a_card(Delayed(), torch.zeros(3))
+
+        run_with(torch.ones(3))
+
+        assert run_with(torch.full((3,), 5.0)) == [1, 1, 1]
+
+    def test_written_from_another_takes_what_the_other_had_before_the_run(
+        self,
+    ):
+        nothing = torch.zeros(3)
+        run_with = loaded_on_a_card(Swapped(), nothing)
+
+        run_with(nothing)
+
+        # Twice swapped, the two are as they began: 1s less 2s.
+        assert run_with(nothing) == [-1, -1, -1]
+
+
+class TestAnInputTheModelWritesTo:
+    def test_is_refused_and_told_to_write_to_a_buffer(self):
+        def add_one(x):
+            x.add_(1.0)
+            return x * 2.0
+
+        with pytest.raises(LoweringError, match="writes to one of its inputs"):
+            capture(Function(add_one), torch.ones(3))
+
+
+class TestRowsPutIntoATensor:
+    def test_at_an_index_the_input_gives_are_pytorchs_to_the_bit(self):
+        # A key-value cache's: a row for each position, along dimension 2.
+        def put(cache, at, rows):
+            return cache.index_copy(2, at, rows)
+
+        cache = torch.randn(1, 3, 4, 2, generator=generator())
+        rows = torch.randn(1, 3, 1, 2, generator=generator())
+        compiled_at, run_at = torch.tensor([2]), torch.tensor([0])
+        lowered = capture(Function(put), cache, compiled_at, rows)
+
+        assert run(lowered, [cache, run_at, rows]) == as_list(
+            put(cache, run_at, rows)
+        )
+
+    def test_at_the_indices_of_two_dimensions_are_refused(self):
+        def put(x, at, rows):
+            return torch.index_put(x, (at, at), rows)
+
+        with pytest.raises(LoweringError, match="one dimension"):
+            capture(
+                Function(put),
+                torch.zeros(3, 3),
+                torch.tensor([1]),
+                torch.ones(1),
+            )
+
+    def test_added_to_what_was_there_are_refused(self):
+        def add(x, at, rows):
+            return torch.index_put(x, (at,), rows, accumulate=True)
+
+        with pytest.raises(LoweringError, match="adds to what was there"):
+            capture(
+                Function(add),
+                torch.zeros(3, 2),
+                torch.tensor([1]),
+                torch.ones(1, 2),
+            )
+
+    def test_where_a_mask_says_are_refused(self):
+        def put(x, mask):
+            return torch.index_put(x, (mask,), torch.tensor(0.0))
+
+        with pytest.raises(LoweringError, match="a mask"):
+            capture(
+                Function(put),
+                torch.ones(4),
+                torch.tensor([True, False, True, False]),
+            )
+
+
+class TestTokensCompared:
+    def test_a_mask_up_to_a_position_the_input_gives_is_pytorchs(self):
+        def mask(at):
+            return torch.where(torch.arange(4) <= at, 0.0, -1.0)
+
+        compiled_at, run_at = torch.tensor([2]), torch.tensor([1])
+        lowered = capture(Function(mask), compiled_at)
+
+        assert run(lowered, [run_at]) == as_list(mask(run_at))
+
+    def test_floats_compared_are_refused(self):
+        def mask(a, b):
+            return torch.where(a <= b, 0.0, -1.0)
+
+        with pytest.raises(LoweringError, match="integers"):
+            capture(Function(mask), torch.ones(3), torch.zeros(3))
+
+
 class TestAnOperationTheCardHasNot:
     def test_is_refused_naming_it_and_saying_what_to_do(self):
         with pytest.raises(LoweringError, match=r"aten\.sin") as refused:
@@ -307,6 +423,47 @@ class Function(torch.nn.Module):
 
     def forward(self, *inputs):
         return self.function(*inputs)
+
+
+class Kept(torch.nn.Module):
+    """A buffer that each call adds its input to, and answers with."""
+
+    def __init__(self, starts_as):
+        super().__init__()
+        self.register_buffer("total", starts_as)
+
+    def forward(self, x):
+        self.total.add_(x)
+        return self.total
+
+
+class Delayed(torch.nn.Module):
+    """Answers with the input of the call before: 0s, the first time."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("last", torch.zeros(3))
+
+    def forward(self, x):
+        before = self.last.clone()
+        self.last.copy_(x)
+        return before
+
+
+class Swapped(torch.nn.Module):
+    """Two buffers, 1s and 2s, that each call swaps: it answers with the
+    first less the second, as it leaves them, and its input."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("first", torch.ones(3))
+        self.register_buffer("second", torch.full((3,), 2.0))
+
+    def forward(self, x):
+        first, second = self.first.clone(), self.second.clone()
+        self.first.copy_(second)
+        self.second.copy_(first)
+        return self.first - self.second + x
 
 
 class Less(torch.nn.Module):
@@ -364,6 +521,16 @@ def run(lowered, inputs):
         lowered.program.image(), lowered.input_bytes(inputs)
     )
     return as_list(lowered.output_tensor(output))
+
+
+def loaded_on_a_card(model, *inputs):
+    """`model`, compiled for `inputs` and loaded on 🎭 the card in numpy,
+    which keeps its memory: what each run on some inputs answers."""
+    lowered = capture(model, *inputs)
+    card = numpy_card.Loaded(lowered.program.image())
+    return lambda *given: as_list(
+        lowered.output_tensor(card.run(lowered.input_bytes(given)))
+    )
 
 
 def rank(number):

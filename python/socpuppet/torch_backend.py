@@ -181,7 +181,9 @@ class CardBackend:
 
         For a card that was reset and has forgotten it, or a program that
         was part of an aborted collective, whose words are left half
-        counted. A copy the card still has is unloaded first.
+        counted. A copy the card still has is unloaded first. ⚠️ What the
+        program kept from run to run, a key-value cache, say, starts
+        again as it was compiled: the card has lost it.
         """
         if self.lowered is None:
             raise RuntimeError(_NOTHING_LOADED)
@@ -366,4 +368,9 @@ class _Backend:
             example_inputs,
             fw_compiler=compile_forward,
             decompositions=core_aten_decompositions(),
+            # 💡 A buffer the model writes to stays a write in the graph, a
+            # copy_ at its end, which the lowering makes a write to the
+            # card's own tensor; without this, AOT Autograd would hand the
+            # buffer's new value back to this machine each call.
+            keep_inference_input_mutations=True,
         )
