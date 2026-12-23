@@ -52,6 +52,7 @@ target_sources(socpuppet_core INTERFACE
     core/socket_pipe.h
     core/pin_listener.h
     core/spi_device.h
+    core/spin_before_sleeping.h
     core/system_controller_logic.h
     core/time.h
     core/trace.h
