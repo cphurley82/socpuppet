@@ -48,15 +48,12 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 from socpuppet.fabric_manager import (
-    FabricEvent,
     FabricManager,
     FabricRegisters,
-    LinkStayedDown,
     LinkTraffic,
-    ResetNotHeard,
     hold_port_down,
 )
 from socpuppet.grid_fabric_manager import cards_ready
@@ -184,37 +181,64 @@ class OnAGrid:
         return marked and (yield from self._record.ready())
 
 
-class TheFabric:
-    """🧵 The fabric, up, as its operator keeps it: by the switch alone.
+class Manager[Sent](Protocol):
+    """What the operator asks of a fabric manager: a blade's, or a grid's.
 
-    `switch` is the switch's driver, which `manager` has too. The cards are
-    the workers' by now, and what the operator knows of them it reads in
-    `record`.
+    `Sent` is what its `traffic` counts by: a card, or a link of a card's.
+    """
+
+    def let_the_cards_go(self) -> None:
+        """Ask the cards nothing from now on: other programs have them."""
+        ...
+
+    def watch(self, *, timeout: int) -> Steps[bool]:
+        """Whether a link has changed since the last `mend` looked."""
+        ...
+
+    def mend(self) -> Steps[Sequence[object]]:
+        """Mend what changed: what was seen and done, each a line by `str`."""
+        ...
+
+    def ready(self) -> Steps[bool]:
+        """Whether every card can reach every other."""
+        ...
+
+    def traffic(self) -> Steps[list[Sent]]:
+        """What the cards have sent each other."""
+        ...
+
+
+class Tended[Sent]:
+    """🧵 A fabric, up, as its operator keeps it: by what joins the cards.
+
+    What a blade's operator and a grid's share (`TheFabric`, `TheGridUp`).
+    `manager` made the fabric, and keeps what joins the cards: the switch,
+    or each card's forwarder. The cards are the workers' by now, and what
+    the operator knows of them it reads in `record`.
     """
 
     def __init__(
         self,
         host: UserSpaceHost,
-        switch: FabricRegisters,
-        manager: FabricManager,
+        manager: Manager[Sent],
         record: FabricRecord,
     ) -> None:
         manager.let_the_cards_go()
         self._host = host
-        self._switch = switch
         self._manager = manager
         self._record = record
-        #: Whether every link is up and every card routed to, as far as the
-        #: last look saw.
+        #: Whether every card can reach every other, as the manager said
+        #: when it last mended.
         self._whole = True
         #: What was seen and done to mend this generation, so far.
-        self._events: list[FabricEvent] = []
-        #: One thread at a time has the switch: `tended` looks from its own.
-        self._switch_lock = threading.Lock()
+        self._events: list[object] = []
+        #: One thread at a time has the manager, and the registers it
+        #: reaches: `tended` looks from a thread of its own.
+        self._lock = threading.Lock()
 
-    def traffic(self) -> list[LinkTraffic]:
-        """What each card has sent across the link, by rank."""
-        with self._switch_lock:
+    def traffic(self) -> list[Sent]:
+        """What the cards have sent each other, as the manager counts it."""
+        with self._lock:
             return self._host.carry_out(self._manager.traffic())
 
     def wait_for_traffic(self, *, timeout: float) -> None:
@@ -231,15 +255,6 @@ class TheFabric:
                     "Is vLLM running, and answering a request?"
                 )
             time.sleep(0.001)
-
-    def take_a_link_down(self, port: int) -> None:
-        """🎭 A fault, for a test: the switch holds `port`'s link down.
-
-        The fabric manager did not ask for it, so to it this looks like a
-        cable pulled out.
-        """
-        with self._switch_lock:
-            self._host.carry_out(hold_port_down(self._switch, port))
 
     @contextlib.contextmanager
     def tended(
@@ -275,15 +290,15 @@ class TheFabric:
             tending.result()
 
     def look(self) -> list[str]:
-        """Look once at the switch and the workers' words: do what is next.
+        """Look once at the links and the workers' words: do what is next.
 
         Returns what the operator saw and did, a line each: nothing, if the
         fabric is as it was.
         """
         standing = self._record.standing()
-        # 💡 The words first, and the switch after: a card its worker calls
-        # well had been reset before that, if it was, so by now the switch
-        # has heard its link go down.
+        # 💡 The words first, and the links after: a card its worker calls
+        # well had been reset before that, if it was, so by now its link
+        # has been heard to go down.
         words = {
             rank: word
             for rank in range(len(standing.ids))
@@ -295,7 +310,7 @@ class TheFabric:
             for rank, word in words.items()
             if word.fault is not None
         ]
-        with self._switch_lock:
+        with self._lock:
             changed = self._host.carry_out(self._manager.watch(timeout=0))
             if said or changed:
                 standing = standing._replace(
@@ -318,14 +333,37 @@ class TheFabric:
     def _mend(self) -> list[str]:
         """Mend the links and the routes: what was seen and done, if new."""
         events = self._host.carry_out(self._manager.mend())
-        self._whole = not any(
-            isinstance(event, LinkStayedDown | ResetNotHeard)
-            for event in events
-        )
+        self._whole = self._host.carry_out(self._manager.ready())
         # A link that stays down is said once, however often it is seen to.
         new = [event for event in events if event not in self._events]
         self._events += new
         return [str(event) for event in new]
+
+
+class TheFabric(Tended[LinkTraffic]):
+    """🧵 A blade's fabric, up, as its operator keeps it: by the switch alone.
+
+    `switch` is the switch's driver, which `manager` has too.
+    """
+
+    def __init__(
+        self,
+        host: UserSpaceHost,
+        switch: FabricRegisters,
+        manager: FabricManager,
+        record: FabricRecord,
+    ) -> None:
+        super().__init__(host, manager, record)
+        self._switch = switch
+
+    def take_a_link_down(self, port: int) -> None:
+        """🎭 A fault, for a test: the switch holds `port`'s link down.
+
+        The fabric manager did not ask for it, so to it this looks like a
+        cable pulled out.
+        """
+        with self._lock:
+            self._host.carry_out(hold_port_down(self._switch, port))
 
 
 def bring_up(
