@@ -192,6 +192,23 @@ What crossed the links, both ways together, for the eight letters:
 
 How to read it: an access is counted on each link it crosses, so a forwarded one is counted twice. Each part sent is two accesses, a write of 4 KiB and an atomic that says it is there. On 16 chips, going by rows and then columns puts a quarter as much on the links as every chip sending to every other does: 12,288 accesses where that has 49,152.
 
+### With a key-value cache on the chips
+
+Those figures are for a model that works every token out from the whole context again. With `cache=True` the chips keep a [key-value cache](blade.md#the-key-value-cache): each keeps the keys and values of the tokens so far, for its own share of the model, in its own memory, so a run is given one token and its position and every part sent is one position's, 128 bytes where it was 4 KiB. The answer is the same eight letters, on 🎭 the stand-in and on Zephyr.
+
+| Grid | How | Accesses | Bytes | Of which forwarded |
+|---|---|---|---|---|
+| 2 by 2 | by rows and then columns | 3,712 | 244,992 | none |
+| 2 by 2 | as a pipeline | 232 | 15,312 | 58 accesses, 3,828 bytes |
+| 4 by 4 | by rows and then columns | 44,544 | 2,939,904 | none |
+| 8 by 8 | by rows and then columns | 415,744 | 27,439,104 | none |
+
+How to read it: against the table above, more accesses and far fewer bytes. The prompt's 22 tokens are a run each now, so the eight letters take 29 runs where they took 8, and each run's parts are a thirty-second the size. Each link of a 4 by 4 grid carries 30,624 bytes each way where it carried 262,400: for a token after the first, 1,056 bytes where it was 32,800.
+
+- ⚠️ **Chips that share a head each keep that head's whole cache.** From 8 chips up the attention's work is repeated, as above, and so is its cache.
+- **A chip that is reset has lost its cache**, and [a fault costs it](#a-job-comes-through-it).
+- ⚠️ **The simulation is not quicker for it.** A cache saves a real chip arithmetic and a real link bytes, and here neither takes any time: what the simulation pays for is each run and each access, and there are 29 runs where there were 8. On this machine, busy with other work, one run of a 4 by 4 grid took 1.1 s by the wall clock with a cache and 0.5 s without on 🎭 the stand-in, and 2.0 s and 2.9 s on Zephyr, whose firmware has fewer bytes to move.
+
 ### A real model, from PyTorch and from vLLM
 
 The small transformer above is numpy's, written for the cards. Real models reach a grid the way they reach the blade, compiled by [PyTorch's backend](torch-backend.md) and served by [vLLM's plugin](vllm-plugin.md), and both are told the grid's one number, how many chips are in a row:
@@ -332,6 +349,8 @@ The chips of a 4 by 4 grid are answering [the prompt](#a-model-on-the-grid), and
 - **Why every program is loaded again** after that: an all-reduce that was cut short leaves its count of what has arrived half done, and a fresh load starts it from nothing. Between two jobs every count is back at nothing, so the others keep theirs.
 - ⚠️ **No job goes on without a chip.** The others go round a chip that is away and reach each other's memory all the while, but every chip has a share of every layer, and nobody else has that share. Start the job without `card1`, and it ends at once with `NO_ROUTE`. 🎓 Going on with 15 chips would mean splitting the model afresh for 15, which this one cannot be.
 
+**With a cache on the chips** (`cache=True`) the first three come part way through one request, after four of its eight letters, and every program that is loaded again has lost its cache. So the head node runs the 25 tokens before the last through every chip again, as [the blade's host does](blade.md#with-a-cache-a-fault-costs-the-cache), and only then goes on to the other four letters. It says `did run 25 tokens through the cards again, for their caches`, and the counters say what that costs: 25 runs' parts on every link, 26,400 bytes each way, on top of the 4 runs' that finish the answer. After a reset of `card1` between two tokens only `card1`'s program is loaded again, and still all sixteen run the 25 tokens, for what a chip works out at each layer is the sum of every chip's part of the layer before.
+
 💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did. After each of the other three, every link carries its 128 again and nothing is forwarded.
 
 ### Make something go wrong
@@ -459,6 +478,7 @@ guest: grid: tokens em?kkkkk
 PYTHONPATH=python uv run python examples/grid_answers.py
 PYTHONPATH=python uv run python examples/grid_answers.py --rows 4 --columns 4
 PYTHONPATH=python uv run python examples/grid_answers.py --rows 4 --columns 4 --every-to-every
+PYTHONPATH=python uv run python examples/grid_answers.py --rows 4 --columns 4 --cache
 ```
 
 It needs the build and numpy (`uv sync` brings it). A grid of 2 by 4 chips answers the prompt:
@@ -474,7 +494,7 @@ What the head node said, and of the links the first chip's alone:
   done
 ```
 
-Every link carries the same. With `--every-to-every`, `card`'s link down its column to `card4` carries four times as much, three quarters of it for other chips.
+Every link carries the same. With `--cache` each carries 464 accesses and 30,624 bytes: [a key-value cache](#with-a-key-value-cache-on-the-chips). With `--every-to-every`, `card`'s link down its column to `card4` carries four times as much, three quarters of it for other chips.
 
 To see the routes with no model in the way, have every pair of chips try each other:
 
