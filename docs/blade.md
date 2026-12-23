@@ -123,7 +123,7 @@ How to read it: one block of one layer. Each card works out a quarter of the blo
 🎓 **Pipeline parallelism**: each card holds some of the layers, and hands its activations on to the next.
 
 ```mermaid
-flowchart LR
+flowchart TB
     tokens(["tokens"]) --> p0["card:<br/>embedding, layer 0"]
     p0 == "send x" ==> p1["card1:<br/>layer 1"]
     p1 == "send x" ==> p2["card2:<br/>layer 2"]
@@ -133,7 +133,7 @@ flowchart LR
     class p0,p1,p2,p3 link
 ```
 
-How to read it: each thick arrow is one send across the scale-up link, 4 KiB of activations, and one receive at the card it points to.
+How to read it: top to bottom, each thick arrow is one send across the scale-up link, 4 KiB of activations, and one receive at the card it points to.
 
 Each card but the first waits for the activations from the card before it, runs its layer, and sends them on: one send a card a token, and the logits come from the last. ⚠️ With one prompt at a time, only one card works at a time while the others wait, the pipeline's bubble. A real pipeline fills it with several requests in flight at once, a micro-batch on each card; this one has one request.
 
@@ -202,10 +202,18 @@ Every card's program makes the same calls in the same order, as NCCL asks of its
 The cards carry the collectives out themselves, with their tensor engines, across the link. Every program of the group exports the same window, laid out so:
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph window["what each card exports: its window, as its peers see it"]
-        direction LR
-        w0["word<br/>from rank 0<br/>offset 0"] --- w1["word<br/>from rank 1<br/>offset 4"] --- w2["word<br/>from rank 2<br/>offset 8"] --- w3["word<br/>from rank 3<br/>offset 12"] --- r0["room from rank 0<br/>64 KiB<br/>offset 16"] --- r1["room from rank 1<br/>64 KiB"] --- r2["room from rank 2<br/>64 KiB"] --- r3["room from rank 3<br/>64 KiB"]
+        direction TB
+        subgraph words["first, a word for each rank: 16 bytes"]
+            direction LR
+            w0["word<br/>from rank 0<br/>offset 0"] --- w1["word<br/>from rank 1<br/>offset 4"] --- w2["word<br/>from rank 2<br/>offset 8"] --- w3["word<br/>from rank 3<br/>offset 12"]
+        end
+        subgraph rooms["then, a room for each rank"]
+            direction LR
+            r0["room from rank 0<br/>64 KiB<br/>offset 16"] --- r1["room from rank 1<br/>64 KiB"] --- r2["room from rank 2<br/>64 KiB"] --- r3["room from rank 3<br/>64 KiB"]
+        end
+        words --- rooms
     end
     classDef flag fill:#bfdbfe,stroke:#1d4ed8,color:#000
     classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
@@ -213,7 +221,7 @@ flowchart LR
     class r0,r1,r2,r3 memory
 ```
 
-How to read it: one card's window, left to right in the order of its bytes. Each peer has a **flag word** of its own here, 4 bytes, and a **room** of its own, where it writes what it sends. A card never writes its own window across the link: it writes its peers', each in the room that is for it.
+How to read it: one card's window, in the order of its bytes: the top row from the left, and then the bottom row. Each peer has a **flag word** of its own here, 4 bytes, and a **room** of its own, where it writes what it sends. A card never writes its own window across the link: it writes its peers', each in the room that is for it.
 
 A send and a receive are a few steps each, one on each side:
 
