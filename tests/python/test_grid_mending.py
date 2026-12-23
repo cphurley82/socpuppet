@@ -27,6 +27,7 @@ from socpuppet.fabric_manager import (
 )
 from socpuppet.grid_fabric_manager import (
     CardCutOff,
+    IdLeft,
     LinkKeptDown,
     LinkReset,
     TableChanged,
@@ -586,6 +587,33 @@ class TestACardWhoseLinksAreNotAllUpWhenItIsBack:
         assert grid.ways() == plain
 
 
+class TestWhenACardThatWasResetIsBackAndOtherProgramsHaveTheCards:
+    def test_it_has_its_table_again_and_its_id_is_left_to_its_program(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.fabric.let_the_cards_go()
+        grid.reset(4)
+        grid.at(A_LITTLE, lambda: grid.start(4))
+
+        said = grid.play(grid.fabric.mend())
+
+        assert IdLeft(4, grid.ids[4]) in said
+        assert grid.cards[4].accelerator_id is None
+        assert grid.ways() == plain
+
+    def test_the_fabric_is_ready_before_it_has_its_id(self, three_by_three):
+        grid = three_by_three
+        grid.fabric.let_the_cards_go()
+        grid.reset(4)
+        grid.at(A_LITTLE, lambda: grid.start(4))
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.play(grid.fabric.ready())
+
+
 class TestACardResetAgainAsItIsGivenItsId:
     def test_the_next_mend_gives_it_both_again(self, three_by_three):
         grid = three_by_three
@@ -898,6 +926,10 @@ class TestWhatTheGridsFabricManagerSaysItSawAndDid:
                 "its ID too",
             ),
             (CardCutOff(4), "saw card 4 cut off: no way leads to it"),
+            (
+                IdLeft(4, 0x4E),
+                "did leave card 4's ID 0x4e to the program that has the card",
+            ),
         ],
     )
     def test_each_event_says_itself_in_a_line(self, event, line):

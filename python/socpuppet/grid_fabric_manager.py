@@ -106,6 +106,24 @@ class TableLost:
 
 
 @dataclasses.dataclass(frozen=True)
+class IdLeft:
+    """Card `card` is back in, and its ID, `id`, is left for another to give.
+
+    The manager has let the cards go (`let_the_cards_go`): it wrote the
+    card's table, and the program that has the card open gives it its ID.
+    """
+
+    card: int
+    id: int
+
+    def __str__(self) -> str:
+        return (
+            f"did leave card {self.card}'s ID {self.id:#04x} to the program "
+            "that has the card"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class TableChanged:
     """The manager wrote new entries in the table of card `card`'s forwarder.
 
@@ -172,6 +190,7 @@ type GridEvent = (
     | FabricMarked
     | CardTakenOut
     | IdGiven
+    | IdLeft
     | TableLost
     | TableChanged
     | LinkReset
@@ -325,6 +344,8 @@ class GridFabricManager:
         self._ready = False
         #: The cards whose forwarders are marked as in a ready fabric.
         self._marked: frozenset[int] = frozenset()
+        #: Whether other programs have the cards now (`let_the_cards_go`).
+        self._let_go = False
         for card in self._cards:
             card.fabric = self
 
@@ -380,6 +401,19 @@ class GridFabricManager:
             card for card in range(self._shape.cards) if card not in self._in
         ]
 
+    def let_the_cards_go(self) -> None:
+        """Ask the cards nothing from now on: other programs have them.
+
+        One program at a time has a card open, so a manager that has made
+        the fabric lets the cards go for the programs that use them, and
+        keeps the forwarders. `mend` then goes by the forwarders alone: a
+        card that was reset is given its table again once a link of its is
+        up, and is `IdLeft`. ⚠️ Its ID the manager cannot give: the program
+        that has the card open must, and until it has, the card's `READY`
+        mark says only that its table is written.
+        """
+        self._let_go = True
+
     def mend(self, *, timeout: int = ms(100)) -> Steps[list[GridEvent]]:
         """Look at every link again, and mend the fabric where one changed.
 
@@ -409,7 +443,11 @@ class GridFabricManager:
         every link of the fabric is up, and has been since the last look.
         """
         events = yield from self._take_stock()
-        joined = {event.card for event in events if isinstance(event, IdGiven)}
+        joined = {
+            event.card
+            for event in events
+            if isinstance(event, IdGiven | IdLeft)
+        }
         down = [
             link
             for link in self._shape.links()
@@ -614,10 +652,11 @@ class GridFabricManager:
         # to give it an ID would be to wait for it.
         return sorted(joined - self._in) if len(joined) > 1 else []
 
-    def _bring_in(self, card: int) -> Steps[IdGiven]:
+    def _bring_in(self, card: int) -> Steps[IdGiven | IdLeft]:
         """Give `card` its accelerator ID, and its table's entry for itself.
 
-        The rest of its table is written with the others'.
+        The rest of its table is written with the others'. With the cards
+        let go, the ID is left to the program that has the card.
 
         A link of its that the manager holds down is held at its end again:
         a reset has let it go.
@@ -625,13 +664,15 @@ class GridFabricManager:
         # 💡 In this order: were the card reset between the two, or after,
         # its table would be empty, which is how the next look knows.
         yield from self._write_route(card, card, _OWN_PORT)
-        yield from self._cards[card].assign_id(self._ids[card])
+        if not self._let_go:
+            yield from self._cards[card].assign_id(self._ids[card])
         for neighbour, port in self._ports[card].items():
             if link_between(card, neighbour) in self._held:
                 yield from hold_link_down(self._forwarders[card], port)
         self._in.add(card)
         self._expected.add(card)
-        return IdGiven(card, self._ids[card])
+        brought_in = IdLeft if self._let_go else IdGiven
+        return brought_in(card, self._ids[card])
 
     def _write_the_tables(self) -> Steps[list[GridEvent]]:
         """Have every table be the rule's for the links that are up.

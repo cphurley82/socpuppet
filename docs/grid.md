@@ -333,6 +333,9 @@ What it says is a list of events, each a small record whose `str()` is a line fo
 | `LinkReset(card, neighbour, trained_again)` | `did reset the link between cards 0 and 1, and it trained again` |
 | `LinkKeptDown(card, neighbour)` | `did keep the link between cards 0 and 1 down, as the fabric manager holds it` |
 | `CardCutOff(card)` | `saw card 4 cut off: no way leads to it` |
+| `IdLeft(card, id)` | `did leave card 4's ID 0x4e to the program that has the card` |
+
+💡 **When other programs have the chips.** One program at a time has a chip open, so a head node whose fabric manager has made the fabric and then closed the chips, for the programs that use them, says so: `fabric.let_the_cards_go()`. From then on a mend goes by the forwarders alone. A chip that was reset gets its table again, and `IdLeft` in place of `IdGiven`: its ID is for the program that has the chip open to give, as [vLLM's workers](vllm-plugin.md#when-a-card-or-a-link-fails) do. ⚠️ Until it has, the chip's `READY` mark says only that its table is written.
 
 ### A job comes through it
 
