@@ -19,12 +19,20 @@ R rows and C columns:
 
 Were any access to go another way, or by three links, some link would have
 carried more than that and another less.
+
+With a model for its script (`socpuppet.boards.grid_model`), it says the
+letters its chips answered the prompt with first, `tokens ...`; and by rows
+and then columns each chip sent each neighbour the same, `EACH_WAY`.
 """
 
 import re
 from typing import NamedTuple
 
+import socpuppet as sp
+from socpuppet import transformer
+from socpuppet.accelerator_messages import WORD
 from socpuppet.boards.accelerator_card import card_name
+from socpuppet.transformer import TOKENS
 
 #: What a chip does to another: it reads a word of its memory, and writes one.
 ACCESSES_A_PAIR = 2
@@ -43,6 +51,25 @@ class Sent(NamedTuple):
     bytes: int
     forwarded: int
     forwarded_bytes: int
+
+
+#: How long a grid's run may take, of the head node's simulated time, before
+#: it is called stuck: its clock runs on while it waits for another process.
+A_GRID_IS_STUCK = sp.ms(60_000)
+#: Every block of every layer of the model ends in an all-reduce, for each
+#: token.
+ALL_REDUCES = TOKENS * transformer.LAYERS * 2
+#: What a chip sends another in one: its part, and an atomic on a word.
+PART = transformer.CONTEXT * transformer.WIDTH * 4 + WORD.size
+ACCESSES_A_PART = 2
+#: What a chip sends each neighbour for the model's whole answer, by rows
+#: and then columns: each part, and nothing for another chip.
+EACH_WAY = Sent(
+    accesses=ALL_REDUCES * ACCESSES_A_PART,
+    bytes=ALL_REDUCES * PART,
+    forwarded=0,
+    forwarded_bytes=0,
+)
 
 
 def the_head_node_said(transcript):
@@ -64,6 +91,15 @@ def what_was_sent(said):
         )
         for each in found
     }
+
+
+def the_answer(said):
+    """The letters the chips answered with, as the head node says them."""
+    return [
+        line.removeprefix("tokens ")
+        for line in said
+        if line.startswith("tokens ")
+    ]
 
 
 def what_was_reached(said):

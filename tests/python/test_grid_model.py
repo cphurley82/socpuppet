@@ -31,13 +31,17 @@ import pytest
 
 import socpuppet as sp
 from grid_talk import (
-    Sent,
+    A_GRID_IS_STUCK,
+    ACCESSES_A_PART,
+    ALL_REDUCES,
+    EACH_WAY,
+    PART,
+    the_answer,
     the_head_node_is_done,
     the_head_node_said,
     what_was_sent,
 )
 from socpuppet import transformer
-from socpuppet.accelerator_messages import WORD
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.grid import grid
 from socpuppet.boards.grid_model import grid_model
@@ -47,15 +51,6 @@ from socpuppet.transformer import PROMPT, TOKENS
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
-#: How long a run may take, of the head node's simulated time, before it is
-#: called stuck: as in test_grid.py, its clock runs on while it waits for
-#: another process.
-STUCK = sp.ms(60_000)
-#: Every block of every layer ends in an all-reduce, for each token.
-ALL_REDUCES = TOKENS * transformer.LAYERS * 2
-#: What a chip sends another in one: its part, and an atomic on a word.
-PART = transformer.CONTEXT * transformer.WIDTH * 4 + WORD.size
-ACCESSES_A_PART = 2
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +78,7 @@ def the_grid(record_property):
             grid_model,
             cores=cores,
             until=the_head_node_is_done,
-            timeout=STUCK,
+            timeout=A_GRID_IS_STUCK,
             rows=rows,
             columns=columns,
             card_image=card_image,
@@ -115,7 +110,7 @@ def the_logits(record_property, numpy_s_logits):
             grid_saying_its_logits,
             cores=1,
             until=the_head_node_is_done,
-            timeout=STUCK,
+            timeout=A_GRID_IS_STUCK,
             rows=4,
             columns=4,
             every_to_every=every_to_every,
@@ -153,7 +148,6 @@ class TestAModelSplitAcrossEveryChipOfAGrid:
             pytest.param(4, 4, 1, id="4 by 4, in one kernel"),
             pytest.param(4, 4, 8, id="4 by 4, on eight"),
             pytest.param(8, 8, 1, id="8 by 8, in one kernel"),
-            pytest.param(8, 8, 8, id="8 by 8, on eight"),
         ],
     )
     def test_answers_the_prompt_with_numpy_s_tokens(
@@ -220,15 +214,9 @@ class TestWhatCrossesTheLinksOfAFourByFourGrid:
     ):
         sent = what_was_sent(the_grid(4, 4))
 
-        each_way = Sent(
-            accesses=ALL_REDUCES * ACCESSES_A_PART,
-            bytes=ALL_REDUCES * PART,
-            forwarded=0,
-            forwarded_bytes=0,
-        )
         # Sixteen chips with three neighbours along the row and three
         # along the column.
-        assert list(sent.values()) == [each_way] * (16 * 6)
+        assert list(sent.values()) == [EACH_WAY] * (16 * 6)
 
     def test_every_to_every_a_column_s_links_carry_mostly_what_is_forwarded(
         self, the_grid
@@ -249,6 +237,30 @@ class TestWhatCrossesTheLinksOfAFourByFourGrid:
             4 * one_pair,
             3 * one_pair,
         )
+
+
+@pytest.mark.platform
+class TestAnEightByEightGridWithARowOnEachOfEightCores:
+    # 🎓 Sixty-five SoCs on eight cores are the head node and row 0, and
+    # then a row to a process: every link of a column joins two processes.
+    @pytest.mark.parametrize(
+        "chips_run",
+        [
+            pytest.param("the stand-in"),
+            pytest.param("Zephyr", marks=pytest.mark.long),
+        ],
+    )
+    def test_answers_the_prompt_with_numpy_s_tokens_and_no_chip_forwards(
+        self, the_grid, firmware, numpy_s_answer, chips_run
+    ):
+        card_image = str(firmware(IMAGE)) if chips_run == "Zephyr" else None
+
+        said = the_grid(8, 8, cores=8, card_image=card_image)
+
+        assert the_answer(said) == [numpy_s_answer]
+        # Sixty-four chips with seven neighbours along the row and seven
+        # along the column.
+        assert list(what_was_sent(said).values()) == [EACH_WAY] * (64 * 14)
 
 
 @pytest.mark.platform
@@ -312,15 +324,6 @@ def saying_its_logits(cards, fabric, ids, *, every_to_every):
     )
     for output in outputs:
         yield from say(f"logits {output.hex()}")
-
-
-def the_answer(said):
-    """The letters the chips answered with, as the head node says them."""
-    return [
-        line.removeprefix("tokens ")
-        for line in said
-        if line.startswith("tokens ")
-    ]
 
 
 def what_crossed(said):
