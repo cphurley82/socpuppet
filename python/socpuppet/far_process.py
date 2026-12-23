@@ -7,11 +7,12 @@ this one names (`import_path_of`, `imported`), and sends back each line
 their consoles print (`teller`) over its standard output, which a
 `sp.Transcript` here hears with its own (`FarProcess`). It makes itself a
 far process first (`as_a_far_process`), which also ends it once the process
-that started it goes.
+that started it goes, and has it hear the lines that one tells it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import os
@@ -77,6 +78,17 @@ class FarProcess:
             lines.append(self._heard.get())
         return lines
 
+    def tell(self, line: str) -> None:
+        """Say `line` to the far process, which hears it as it runs.
+
+        ⚠️ One that has gone hears nothing: that it went is the run's error.
+        """
+        assert self._process.stdin is not None
+        # 💡 To the descriptor: the buffer would keep a line that could not
+        # be written, and fail again when it is closed.
+        with contextlib.suppress(BrokenPipeError):
+            os.write(self._process.stdin.fileno(), f"{line}\n".encode())
+
     def wait_until_loaded(self) -> bool:
         """Wait until its SoCs are loaded (`say_it_is_loaded`).
 
@@ -118,8 +130,13 @@ class FarProcess:
         self._loaded.put(False)
 
 
-def as_a_far_process() -> TextIO:
+def as_a_far_process(told: int) -> TextIO:
     """Make this process a far one, and give where its lines go.
+
+    What the process that started it says (`FarProcess.tell`) goes to the
+    descriptor `told`, a pipe's, for the run to hear. 💡 It comes on this
+    one's standard input, which only the process that started it holds the
+    other end of.
 
     Its lines go to its standard output, which the process that started
     it reads (`FarProcess`); what else it prints goes to its standard error
@@ -129,16 +146,18 @@ def as_a_far_process() -> TextIO:
     """
     said = os.fdopen(os.dup(sys.stdout.fileno()), "w")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    threading.Thread(target=_end_once_the_starter_goes, daemon=True).start()
+    threading.Thread(
+        target=_end_once_the_starter_goes, args=[told], daemon=True
+    ).start()
     return said
 
 
-def _end_once_the_starter_goes() -> None:
-    """End this process once its standard input closes."""
+def _end_once_the_starter_goes(told: int) -> None:
+    """Pass on what comes to `told`, and end this process once no more can."""
     # ⚠️ From the descriptor, not sys.stdin: a daemon thread holding the
     # buffer's lock as Python shuts down stops Python with a fatal error.
-    while os.read(sys.stdin.fileno(), 4096):
-        pass
+    while said := os.read(sys.stdin.fileno(), 4096):
+        os.write(told, said)
     # 💡 At once, from this thread: the kernel's thread may be stuck.
     os._exit(1)
 

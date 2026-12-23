@@ -84,7 +84,7 @@ class _Pace(NamedTuple):
         """Run `platform` until `done()`, then until every far end is done.
 
         A free run keeps up with `far_ends` outside the simulation
-        meanwhile. In step there are none (`refuse_in_step`).
+        meanwhile. In step nothing outside is heard (`refuse_in_step`).
         """
         if self.in_step:
             platform.run_in_step(done, step=self.step)
@@ -157,7 +157,17 @@ class Soc(NamedTuple):
     #: Its far ends outside the simulation, 🐧 a QEMU guest say: the process
     #: the SoC is placed in keeps up with them as it runs free.
     far_ends: Sequence[PumpedFarEnd] = ()
+    #: What it does about a line it is told from outside the simulation as
+    #: it runs free (`Tell`), between two moments of it: for what a hand on
+    #: the hardware would do, such as pressing its reset button.
+    hear: Callable[[str], object] | None = None
 
+
+#: What tells a SoC of a placed board, by its name, a line (`Soc.hear`),
+#: whichever process it is in. It returns once the line is said, which may be
+#: before it is heard: so a SoC that hears nothing is an error here if it is
+#: in this process, and otherwise ends its own process, and so the run.
+type Tell = Callable[[str, str], None]
 
 #: A SoC of a board: a function that adds its parts to a platform, which
 #: may hold other SoCs of the board, and says what it has.
@@ -300,7 +310,7 @@ def run_on_cores(
     registry: str | None = None,
     other_machines: Sequence[AnotherMachine] = (),
     far_ends: Sequence[PumpedFarEnd] = (),
-    once_loaded: Callable[[], None] | None = None,
+    once_loaded: Callable[[Tell], None] | None = None,
     **arguments: object,
 ) -> BoardRun:
     """Place a board onto `cores` cores, and run it until `until`.
@@ -328,7 +338,8 @@ def run_on_cores(
     each process does with those of its SoCs (`Soc.far_ends`). With any, a
     board runs free, whatever its budget: `in_step` is refused.
     `once_loaded`, if given, is called before the run, once every process
-    has loaded its SoCs.
+    has loaded its SoCs, with what tells any of them a line while it runs
+    (`Tell`).
 
     ⚠️ A far process that ends with a status other than 0, once its run is
     over, ends this one with a RuntimeError that names its SoCs.
@@ -426,7 +437,7 @@ def run_on_cores(
                 for far_process, holds in zip(far, held, strict=True):
                     if not far_process.wait_until_loaded():
                         raise _ended_badly(holds, far_process.wait())
-                once_loaded()
+                once_loaded(_teller_of(placement, built, far, pace))
             if far or outside:
                 _run(pace, platform, outside, transcript, until, timeout)
             else:
@@ -443,6 +454,38 @@ def run_on_cores(
                 if far_process.returncode is None:
                     far_process.kill()
     return BoardRun(transcript, placement)
+
+
+def _teller_of(
+    placement: tuple[tuple[str, ...], ...],
+    built: _Built,
+    far: Sequence[FarProcess],
+    pace: _Pace,
+) -> Tell:
+    """What tells a SoC a line: `built`'s here, and others through `far`."""
+    process_of = _process_of(placement)
+
+    def tell(soc: str, line: str) -> None:
+        if pace.in_step:
+            raise ValueError(
+                f"{soc} was told {line!r} in step, where nothing outside the "
+                "simulation is heard: a line comes at no step's end. Leave "
+                "in_step out, so that the board runs free."
+            )
+        process = process_of[soc]
+        if process == 0:
+            built.hear(soc, line)
+        else:
+            far[process - 1].tell(json.dumps([soc, line]))
+
+    return tell
+
+
+def _process_of(placement: tuple[tuple[str, ...], ...]) -> dict[str, int]:
+    """Which process each SoC is in."""
+    return {
+        soc: process for process, socs in enumerate(placement) for soc in socs
+    }
 
 
 def _ended_badly(holds: str, status: int) -> RuntimeError:
@@ -505,9 +548,7 @@ def _links_between_processes(
     board: Board, placement: tuple[tuple[str, ...], ...]
 ) -> list[tuple[str, int, int]]:
     """Each link whose SoCs are in two processes: its name, and those two."""
-    process_of = {
-        soc: process for process, socs in enumerate(placement) for soc in socs
-    }
+    process_of = _process_of(placement)
     return [
         (link.name, process_of[link.a], process_of[link.b])
         for link in board.links
@@ -658,6 +699,48 @@ class _Built(NamedTuple):
     ends: Mapping[str, PlacedProcessBridgeEnd]
     #: The SoCs' far ends outside the simulation.
     far_ends: Sequence[PumpedFarEnd]
+    #: What each SoC that hears lines does about one.
+    hears: Mapping[str, Callable[[str], object]]
+
+    def hear(self, soc: str, line: str) -> None:
+        """Have `soc`, one of these, do what it does about `line`."""
+        if soc not in self.hears:
+            raise ValueError(
+                f"{soc} was told {line!r}, and hears nothing. Say what it "
+                "does about a line: sp.Soc(hear=...)."
+            )
+        self.hears[soc](line)
+
+
+class _WhatTheStarterSays:
+    """A far end of a far process's run: the lines its SoCs are told.
+
+    They come on the descriptor `heard`, a pipe's (`as_a_far_process`), each
+    the JSON `_teller_of` says.
+    """
+
+    def __init__(self, heard: int, built: _Built) -> None:
+        self._heard = heard
+        self._built = built
+        self._partial = b""
+
+    def fileno(self) -> int:
+        """The pipe, which nothing closes while this process runs."""
+        return self._heard
+
+    def due_in(self) -> None:
+        """Nothing: what it has to do comes on the pipe."""
+        return None
+
+    def service(self) -> None:
+        """Hand each line that has come to the SoC it is for."""
+        came = self._partial + os.read(self._heard, 4096)
+        *lines, self._partial = came.split(b"\n")
+        for each in lines:
+            self._built.hear(*json.loads(each))
+
+    def refresh(self) -> None:
+        """Nothing: it has nothing to bring up to date."""
 
 
 def _build(
@@ -673,6 +756,9 @@ def _build(
     platform = Platform()
     added = {name: board.socs[name](platform) for name in socs}
     far_ends = [each for soc in added.values() for each in soc.far_ends]
+    hears = {
+        name: soc.hear for name, soc in added.items() if soc.hear is not None
+    }
     pace.refuse_in_step(far_ends)
     ends = {}
     for link in board.links:
@@ -691,6 +777,7 @@ def _build(
         consoles,
         ends,
         far_ends,
+        hears,
     )
 
 
@@ -746,7 +833,8 @@ def _run_far(
     far end has, telling the process that started it each line its
     consoles print.
     """
-    with as_a_far_process() as said:
+    heard, told = os.pipe()
+    with as_a_far_process(told) as said:
         board = Board()
         imported(describe)(board, **json.loads(arguments))
         at_pace = _Pace(**json.loads(pace))
@@ -766,6 +854,8 @@ def _run_far(
             return all(end.far_end_has_said_goodbye for end in waited_on)
 
         at_pace.run(
-            built.platform, the_nearer_far_ends_are_done, built.far_ends
+            built.platform,
+            the_nearer_far_ends_are_done,
+            [*built.far_ends, _WhatTheStarterSays(heard, built)],
         )
         tell()

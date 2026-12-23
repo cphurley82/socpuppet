@@ -8,6 +8,7 @@ and only a link that leaves a process is a process bridge.
 
 import contextlib
 import os
+import signal
 import time
 
 import pytest
@@ -182,7 +183,7 @@ class TestABoardWhoseCallerAsksWhenItIsLoaded:
             a_script_and_a_ram,
             cores=cores,
             until=asked,
-            once_loaded=lambda: happened.append(
+            once_loaded=lambda _: happened.append(
                 "told, loaded" if loaded.exists() else "told, not loaded"
             ),
             ram_says_it_is_loaded_in=str(loaded),
@@ -197,8 +198,62 @@ class TestABoardWhoseCallerAsksWhenItIsLoaded:
             run_the_script_and_the_ram(
                 2,
                 tmp_path,
-                once_loaded=lambda: pytest.fail("it was not loaded"),
+                once_loaded=lambda _: pytest.fail("it was not loaded"),
                 ram_cannot_be_loaded=True,
+            )
+
+
+@pytest.mark.platform
+class TestASocToldALineByTheCallerOfTheRun:
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_hears_it_in_whichever_process_it_is(self, cores, tmp_path):
+        file = tmp_path / "heard"
+        heard = []
+
+        # The run is not to end before the RAM's process has heard it.
+        def tell_the_ram(tell):
+            tell("ram", "spam")
+            heard.append(what_is_written_to(file, within_seconds=30))
+
+        run_until_the_script_has_spoken(
+            a_script_and_a_ram,
+            cores,
+            once_loaded=tell_the_ram,
+            ram_writes_what_it_hears_to=str(file),
+        )
+
+        assert heard == ["spam"]
+
+    def test_that_hears_nothing_is_an_error_naming_it(self):
+        with pytest.raises(ValueError, match="ram was told 'spam'"):
+            run_until_the_script_has_spoken(
+                a_script_and_a_ram,
+                1,
+                once_loaded=lambda tell: tell("ram", "spam"),
+            )
+
+    def test_whose_process_has_gone_leaves_the_run_to_say_so(self, tmp_path):
+        def tell_it_once_it_has_gone(tell):
+            ram = the_ram_s_process(tmp_path)
+            os.kill(ram, signal.SIGKILL)
+            os.waitid(os.P_PID, ram, os.WEXITED | os.WNOWAIT)
+            tell("ram", "spam")
+
+        with pytest.raises(RuntimeError, match=r"far end .* went away"):
+            run_the_script_and_the_ram(
+                2, tmp_path, once_loaded=tell_it_once_it_has_gone
+            )
+
+    # 🎓 A line comes from outside the simulation, at no step's end.
+    @pytest.mark.parametrize("cores", [1, 2])
+    def test_in_step_is_refused(self, cores, tmp_path):
+        with pytest.raises(ValueError, match="ram was told 'spam' in step"):
+            run_until_the_script_has_spoken(
+                a_script_and_a_ram,
+                cores,
+                in_step=True,
+                once_loaded=lambda tell: tell("ram", "spam"),
+                ram_writes_what_it_hears_to=str(tmp_path / "heard"),
             )
 
 
@@ -259,7 +314,7 @@ class TestSocsWithFarEndsOutsideTheSimulation:
                 cores=cores,
                 until=lambda _: True,
                 in_step=True,
-                once_loaded=lambda: pytest.fail("they were not refused"),
+                once_loaded=lambda _: pytest.fail("they were not refused"),
                 directory=str(tmp_path),
             )
 
@@ -332,11 +387,16 @@ def heard(directory):
 
 def the_process_written_to(file, within_seconds):
     """The id of the process written to `file`, once it has been."""
+    return int(what_is_written_to(file, within_seconds))
+
+
+def what_is_written_to(file, within_seconds):
+    """What `file` says, once it says something."""
     deadline = time.monotonic() + within_seconds
     while not file.exists() or not file.read_text():
         assert time.monotonic() < deadline, f"nothing was written to {file}"
         time.sleep(0.01)
-    return int(file.read_text())
+    return file.read_text()
 
 
 def the_ram_s_process(tmp_path):

@@ -65,6 +65,7 @@ def a_script_and_a_ram(
     ram_s_process_sticks=False,
     ram_cannot_be_loaded=False,
     ram_says_it_is_loaded_in=None,
+    ram_writes_what_it_hears_to=None,
 ):
     """A script that writes a number into a RAM on another SoC, and reads it.
 
@@ -77,7 +78,9 @@ def a_script_and_a_ram(
     that process end with that status, however its run went. With
     `ram_s_process_sticks` that process sticks once it has written it, and
     builds nothing. With `ram_cannot_be_loaded` its load raises, and with
-    `ram_says_it_is_loaded_in` its load makes that file.
+    `ram_says_it_is_loaded_in` its load makes that file. A line it is told
+    goes into the file `ram_writes_what_it_hears_to`, and with None it hears
+    nothing.
     """
     board.soc("script", _the_script)
     board.soc(
@@ -89,6 +92,7 @@ def a_script_and_a_ram(
             sticks=ram_s_process_sticks,
             cannot_be_loaded=ram_cannot_be_loaded,
             says_it_is_loaded_in=ram_says_it_is_loaded_in,
+            writes_what_it_hears_to=ram_writes_what_it_hears_to,
         ),
     )
     board.link("link", "script", "ram", to_b=("window", "memory"))
@@ -146,6 +150,7 @@ def _the_ram(
     sticks=False,
     cannot_be_loaded=False,
     says_it_is_loaded_in=None,
+    writes_what_it_hears_to=None,
 ):
     if write_to is not None:
         pathlib.Path(write_to).write_text(str(os.getpid()))
@@ -161,7 +166,13 @@ def _the_ram(
         if says_it_is_loaded_in is not None:
             pathlib.Path(says_it_is_loaded_in).touch()
 
-    return sp.Soc(ports={"memory": ram.socket}, load=load)
+    return sp.Soc(
+        ports={"memory": ram.socket},
+        load=load,
+        hear=None
+        if writes_what_it_hears_to is None
+        else pathlib.Path(writes_what_it_hears_to).write_text,
+    )
 
 
 def two_scripts_with_no_link(board):
