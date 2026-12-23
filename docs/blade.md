@@ -193,8 +193,9 @@ communicator = sp.Communicator(program, rank=rank, ids=[0x0A, 0x2B, 0x3C, 0x4D])
 program.output(communicator.all_reduce(part))
 ```
 
-Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host runs the four programs together:
+Every card's program makes the same calls in the same order, as NCCL asks of its ranks, and the host loads the four programs together and runs them together:
 
+- **`load_together` sends every card its program before it waits for any**, so the cards load at the same time: a card checks its program and clears what it exports with its own CPU, and a host that waited for each before it sent the next would leave the rest idle. A card that will not load its program does not stop the others being waited for; its `sp.AcceleratorError` is raised once all have answered.
 - **`run_together` starts every run before it waits for any**, since each card's run waits for its peers': it is `start_together` and then `finish_together`.
 - **If one card's run fails, or its card is reset under it, `finish_together` aborts the others**, which may be waiting for it, and raises `sp.CollectiveError` with how each card's run ended.
 - **If a card has been reset since its program was loaded, `start_together` starts none** and raises `sp.StaleHandle`, naming the card.

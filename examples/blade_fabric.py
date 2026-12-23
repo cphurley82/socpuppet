@@ -33,7 +33,11 @@ from socpuppet.boards.accelerator import (
     bring_up_the_switch,
     scripted_firmware,
 )
-from socpuppet.collectives import Communicator, run_together
+from socpuppet.collectives import (
+    Communicator,
+    load_together,
+    run_together,
+)
 from socpuppet.errors import FabricNotReady
 
 CARDS = 4
@@ -87,12 +91,13 @@ def script():
         found["cards"].append((yield from card.identify()))
     found["ready"] = yield from fabric.ready()
 
-    # 3. Load each card's program, and run the four together: every run
-    #    is started before any is waited for, since each waits for the
-    #    others' parts.
-    handles = []
-    for card, program in zip(cards, programs, strict=True):
-        handles.append((yield from card.load(program.image())))
+    # 3. Load each card's program, and run the four together: every card
+    #    is sent its program before any is waited for, so they load at the
+    #    same time, and every run is started before any is waited for,
+    #    since each waits for the others' parts.
+    handles = yield from load_together(
+        cards, [program.image() for program in programs]
+    )
     found["sums"] = yield from run_together(
         cards,
         handles,

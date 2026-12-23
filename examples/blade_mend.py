@@ -34,7 +34,11 @@ from socpuppet.boards.accelerator import (
     bring_up_the_switch,
     scripted_firmware,
 )
-from socpuppet.collectives import Communicator, run_together
+from socpuppet.collectives import (
+    Communicator,
+    load_together,
+    run_together,
+)
 from socpuppet.errors import CollectiveError
 from socpuppet.fabric_manager import hold_port_down
 
@@ -62,9 +66,9 @@ def summing(rank):
 def add_up(cards):
     """The host's steps to load the four programs and run them together."""
     programs = [summing(rank) for rank in range(CARDS)]
-    handles = []
-    for card, program in zip(cards, programs, strict=True):
-        handles.append((yield from card.load(program.image())))
+    handles = yield from load_together(
+        cards, [program.image() for program in programs]
+    )
     try:
         return (
             yield from run_together(

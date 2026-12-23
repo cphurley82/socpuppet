@@ -168,6 +168,7 @@ The answer is the same, and the host's code does not change: the two firmwares a
 **What else a `Card` has:**
 
 - `card.execute` starts a run and returns a `Job`, and `card.wait(job)` waits for it, so several can be in flight at once. `card.run` is the two together, and `program.output_length` says how long the output is.
+- `card.start_load` sends a program and `card.finish_load` waits for the card to have loaded it, the same way: `card.load` is the two together, and a host with several cards sends each its program before it waits for any ([`load_together`](../blade.md#the-collectives)).
 - A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail.
 - `card.identify()` gives the card's `sp.Identity`: how much memory it has and has free, how many programs it holds, its serial number, which version of this interface it speaks, and which firmware it runs (`"socpuppet zephyr"`, or `"socpuppet script"` for the stand-in).
 

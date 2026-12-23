@@ -19,8 +19,8 @@ for each card of a group, each told its rank, its place in the group:
 
 `ids` are the group's cards' accelerator IDs, by rank, as the fabric
 manager gave them. Every card's program makes the same calls in the same
-order, as NCCL asks of its ranks, and the host runs the programs together
-(`run_together`).
+order, as NCCL asks of its ranks, and the host loads the programs
+together (`load_together`) and runs them together (`run_together`).
 
 How it works: every program exports a window (`Program.export`): a word
 for each rank that may send to it, then room for what each of them
