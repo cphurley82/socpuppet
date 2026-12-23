@@ -30,9 +30,13 @@ def shown_by(preset):
 
 
 def selected_by(preset):
-    """The tests a test preset runs: by name, the command and the labels."""
+    """The tests a test preset runs: by name, the command and the labels.
+
+    A program of C++ tests that is configured and not built is shown as one
+    test, `unit_tests_NOT_BUILT`, whose command is None.
+    """
     return {
-        name: (test["command"], property_of(test, "LABELS", []))
+        name: (test.get("command"), property_of(test, "LABELS", []))
         for name, test in shown_by(preset).items()
     }
 
@@ -70,8 +74,12 @@ def preset(name):
 
 
 def not_cpp(selected):
-    """The names of the tests chosen that are not C++ tests."""
-    return {name for name, (_, labels) in selected.items() if labels != ["cpp"]}
+    """The names of the tests chosen that are not C++ tests, built or not."""
+    return {
+        name
+        for name, (command, labels) in selected.items()
+        if command is not None and labels != ["cpp"]
+    }
 
 
 def collected_by(command, *more):
