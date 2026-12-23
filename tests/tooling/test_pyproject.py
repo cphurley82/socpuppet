@@ -40,6 +40,16 @@ def test_a_wheel_is_built_for_python_3_15():
     assert "15" in built_pythons()
 
 
+def test_the_wheels_tests_get_the_packages_of_each_of_the_wheels_extras():
+    # A user has an extra only by asking for it, and the wheel's tests ask
+    # for them all: a test of what an extra brings would fail without it.
+    extras = PYPROJECT["project"]["optional-dependencies"]
+    required = set(PYPROJECT["tool"]["cibuildwheel"]["test-requires"])
+
+    for extra, packages in extras.items():
+        assert set(packages) <= required, extra
+
+
 def test_what_a_linux_wheel_runs_first_is_in_the_source_distribution():
     # tools/ci.py builds this machine's wheel from an sdist, which
     # cibuildwheel unpacks as {package}, so the script before-all names has

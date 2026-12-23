@@ -179,12 +179,14 @@ skip = ["*-musllinux_*"]
 test-sources = ["tests/python"]
 # The tests' own libraries too: the FAT images and Ethernet frames the
 # virtio tests make (pyfatfs needs setuptools<81, and pytest-xdist's loadgroup
-# pytest<9.2, docs/upstream.md).
+# pytest<9.2, docs/upstream.md), and what each of the wheel's extras brings
+# (numpy, for the accelerator card's operations), whose tests run here too.
 test-requires = [
     "pytest<9.2",
     "pytest-xdist",
     "dpkt>=1.9",
     "ext4>=1.4",
+    "numpy>=2.3",
     "pyfatfs>=1.1",
     "setuptools<81",
 ]
