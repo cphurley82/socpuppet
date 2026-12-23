@@ -19,6 +19,7 @@ from socpuppet.fabric_manager import (
     IdGiven,
     IdLost,
     LinkStayedDown,
+    LinkWentDown,
     PortReset,
     ResetNotHeard,
     Routed,
@@ -170,6 +171,93 @@ class TestWhenAMendHasBroughtACardBack:
         assert not blade.play(blade.fabric.watch(timeout=0))
 
 
+class TestWatchingWithTheSwitchsInterrupt:
+    def test_a_link_that_changes_is_seen_with_no_register_read_until_it_does(
+        self,
+    ):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        reads_before = reads_until_a_link_goes_down(blade, after=sp.ms(5))
+
+        assert blade.play(blade.fabric.watch())
+        assert reads_before == []
+
+    def test_links_that_do_not_change_are_not_read_at_all(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.switch.reads.clear()
+        started = blade.now
+
+        assert not blade.play(blade.fabric.watch(timeout=sp.ms(5)))
+        assert blade.switch.reads == []
+        assert blade.now - started == sp.ms(5)
+
+    def test_a_link_that_changed_before_it_watched_is_seen_at_once(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.switch.link_goes_down(PORT)
+        started = blade.now
+
+        assert blade.play(blade.fabric.watch())
+        assert blade.now == started
+
+    def test_an_interrupt_that_is_another_devices_does_not_end_the_watch(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        started = blade.now
+        blade.at(started + sp.ms(1), blade.another_device_interrupts)
+        blade.at(started + sp.ms(3), lambda: blade.switch.link_goes_down(PORT))
+
+        assert blade.play(blade.fabric.watch())
+        assert blade.now - started == sp.ms(3)
+
+    def test_two_links_that_change_at_once_are_both_mended_after_one_message(
+        self,
+    ):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+
+        for port in (0, 1):
+            blade.at(
+                blade.now + sp.ms(1),
+                lambda port=port: blade.switch.link_goes_down_and_up(port),
+            )
+        changed = blade.play(blade.fabric.watch())
+        messages = blade.switch.messages_sent
+        said = blade.play(blade.fabric.mend())
+
+        assert {
+            event.card for event in said if isinstance(event, LinkWentDown)
+        } == {0, 1}
+        assert changed
+        assert messages == 1
+
+    def test_between_watches_the_switch_interrupts_nobody(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.play(blade.fabric.watch(timeout=A_LITTLE))
+
+        blade.switch.link_goes_down(PORT)
+
+        assert blade.switch.messages_sent == 0
+
+    def test_a_watch_of_no_time_takes_no_interrupt(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.another_device_interrupts()
+
+        blade.play(blade.fabric.watch(timeout=0))
+
+        assert blade.messages == 1
+
+    def test_a_watch_of_no_time_sees_a_link_that_has_changed(self):
+        blade = Blade(interrupts=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.switch.link_goes_down(PORT)
+
+        assert blade.play(blade.fabric.watch(timeout=0))
+
+
 class TestWhenTheManagerHasLetItsCardsGo:
     def test_a_link_that_went_down_is_mended_with_no_card_asked_anything(self):
         blade = Blade()
@@ -186,15 +274,38 @@ class TestWhenTheManagerHasLetItsCardsGo:
         assert blade.play(blade.fabric.ready())
 
 
-class Blade:
-    """🎭 Two fake cards on a fake switch, a clock, and their manager."""
+def reads_until_a_link_goes_down(blade, *, after):
+    """Has a link go down `after` so long. Returns the list that will have
+    the switch's registers that were read between now and then."""
+    reads = []
 
-    def __init__(self) -> None:
+    def goes_down():
+        reads.extend(blade.switch.reads)
+        blade.switch.link_goes_down(PORT)
+
+    blade.switch.reads.clear()
+    blade.at(blade.now + after, goes_down)
+    return reads
+
+
+class Blade:
+    """🎭 Two fake cards on a fake switch, a clock, and their manager.
+
+    With `interrupts`, the manager waits for the switch's interrupt:
+    `messages` is how many have come that nobody has taken.
+    """
+
+    def __init__(self, *, interrupts: bool = False) -> None:
         self.now = 0
+        self.messages = 0
         self._then: list[tuple[int, object]] = []
         self.cards = [FakeCard(serial, self) for serial in (0x51, 0x52)]
-        self.switch = FakeSwitch([card.serial for card in self.cards])
-        self.fabric = sp.FabricManager(self.switch, self.cards)
+        self.switch = FakeSwitch([card.serial for card in self.cards], self)
+        self.fabric = sp.FabricManager(
+            self.switch,
+            self.cards,
+            interrupt=self._interrupt if interrupts else None,
+        )
 
     def at(self, time: int, news) -> None:
         """Have `news()` happen once the clock reaches `time`."""
@@ -204,13 +315,32 @@ class Blade:
         """Play the manager's steps: a wait moves the clock on."""
         return play(steps, self._carry_out)
 
+    def another_device_interrupts(self) -> None:
+        """A message comes that is not the switch's."""
+        self.messages += 1
+
+    def _interrupt(self, *, timeout=None):
+        """The host's interrupt: how many messages came, none if it is
+        `timeout` that did."""
+        yield sp.wait_irq(timeout=timeout)
+        came, self.messages = self.messages, 0
+        return came
+
     def _carry_out(self, operation):
-        assert operation.kind == "wait", f"Only waits, not {operation}."
-        self.now += operation.operands[0]
-        for time, news in [each for each in self._then if each[0] <= self.now]:
-            self._then.remove((time, news))
+        if operation.kind == "wait":
+            self._pass_until(self.now + operation.operands[0])
+            return
+        assert operation.kind == "wait_irq", f"Only waits, not {operation}."
+        until = self.now + operation.operands[0]
+        while not self.messages and self.now < until:
+            self._pass_until(min([until, *(time for time, _ in self._then)]))
+
+    def _pass_until(self, time: int) -> None:
+        """The clock moves on to `time`, and what is due by then happens."""
+        self.now = max(self.now, time)
+        for due, news in [each for each in self._then if each[0] <= self.now]:
+            self._then.remove((due, news))
             news()
-        return None
 
 
 class FakeCard:
@@ -251,10 +381,17 @@ class FakeSwitch:
     """🎭 The switch's registers, for its ports' links, routes and mark.
 
     A port's link trains as soon as it is let up, unless its card is not
-    ready to: then it stays down until `link_comes_up`.
+    ready to: then it stays down until `link_comes_up`. It sends its host a
+    message as a port whose interrupt is enabled changes: `messages_sent`
+    counts them, and `reads` has every register that was read.
     """
 
-    def __init__(self, far_ends: list[int]) -> None:
+    def __init__(self, far_ends: list[int], blade: Blade) -> None:
+        self.reads: list[int] = []
+        self.messages_sent = 0
+        self._blade = blade
+        self._enabled = 0
+        self._line = False
         self.far_ends = far_ends
         self.up = [True] * len(far_ends)
         self.changed = [False] * len(far_ends)
@@ -267,18 +404,33 @@ class FakeSwitch:
         """The port hears its card's link go down, as when it is reset."""
         self.up[port], self.changed[port] = False, True
         self.trains[port] = False
+        self._drive_the_line()
 
     def link_comes_up(self, port: int) -> None:
         """The card trains its link again."""
         self.trains[port] = True
         self.up[port], self.changed[port] = True, True
+        self._drive_the_line()
 
     def link_goes_down_and_up(self, port: int) -> None:
         """The port hears, all at once, that its link went down and is up."""
         self.up[port], self.changed[port] = True, True
+        self._drive_the_line()
+
+    def _drive_the_line(self) -> None:
+        """A message goes to the host as the line rises, and only then."""
+        line = any(
+            changed and self._enabled >> port & 1
+            for port, changed in enumerate(self.changed)
+        )
+        if line and not self._line:
+            self._blade.messages += 1
+            self.messages_sent += 1
+        self._line = line
 
     def read(self, register: int):
         yield from ()
+        self.reads.append(register)
         if register == scale_up_switch.PORTS:
             return len(self.far_ends)
         if register == scale_up_switch.READY:
@@ -296,8 +448,15 @@ class FakeSwitch:
 
     def write(self, register: int, value: int):
         yield from ()
+        # An acknowledgement, or a new mask, lets the line fall first.
+        if register == scale_up_switch.INTERRUPT_ENABLE or _at(
+            register, scale_up_switch.PORT_STATUS
+        ):
+            self._line = False
         if register == scale_up_switch.READY:
             self.ready = bool(value & scale_up_switch.READY_READY)
+        elif register == scale_up_switch.INTERRUPT_ENABLE:
+            self._enabled = value
         elif register == scale_up_switch.ROUTE_ID:
             self._route_id = value
         elif register == scale_up_switch.ROUTE:
@@ -316,6 +475,7 @@ class FakeSwitch:
                 self.up[port], self.changed[port] = True, True
         else:
             raise AssertionError(f"The fake has no register at {register:#x}.")
+        self._drive_the_line()
 
 
 def _at(register: int, first: int) -> bool:

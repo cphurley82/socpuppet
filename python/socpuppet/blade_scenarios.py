@@ -42,8 +42,10 @@ from socpuppet.collectives import (
 )
 from socpuppet.errors import CollectiveError, StaleHandle
 from socpuppet.fabric_manager import (
+    LOOKS,
     FabricManager,
     FabricRegisters,
+    IdGiven,
     hold_port_down,
     let_port_up,
 )
@@ -387,9 +389,7 @@ class _Scenarios:
         yield from self._all_reduce_on(three, handles)
         yield from self._say(f"fault: card {LATE}'s link is in")
         yield from self._faults.let_up(LATE)
-        if (yield from self._fabric.watch()):
-            yield from self._say("saw a link change")
-        yield from self._mend()
+        yield from self._bring_the_late_card_in()
         yield from self._all_reduce_on(three, handles)
         for card, handle in zip(three, handles, strict=True):
             yield from card.unload(handle)
@@ -516,6 +516,31 @@ class _Scenarios:
             )
             yield from self._say(f"did load card {number}'s program again")
         return fresh
+
+    def _bring_the_late_card_in(self) -> Steps[None]:
+        """Watch the fabric, and mend it, until the late card is in it.
+
+        💡 A late card is not missed, so `mend_until_whole` would not wait
+        for it: whoever wants it watches for it. One `watch` may not be
+        enough: on a host outside the simulation its time is the wall's,
+        and on a busy machine the card may take longer.
+        """
+        for _ in range(LOOKS):
+            if not (yield from self._fabric.watch()):
+                continue
+            yield from self._say("saw a link change")
+            events = yield from self._fabric.mend()
+            for event in events:
+                yield from self._say(str(event))
+            if any(
+                isinstance(event, IdGiven) and event.card == LATE
+                for event in events
+            ):
+                return
+        raise TimeoutError(
+            f"The late card, card {LATE}, was not brought into the fabric "
+            f"in {LOOKS} looks. Is its firmware running, and its port let up?"
+        )
 
     def _mend(self) -> Steps[None]:
         """Mend the fabric until it is whole, and say what was done."""

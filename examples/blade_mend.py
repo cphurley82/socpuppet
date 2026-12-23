@@ -33,6 +33,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_cards,
     bring_up_the_switch,
     scripted_firmware,
+    wait_for_an_interrupt,
 )
 from socpuppet.collectives import (
     Communicator,
@@ -88,7 +89,7 @@ def script():
     """What the host does. Each step hands over with `yield from`."""
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
-    fabric = sp.FabricManager(switch, cards)
+    fabric = sp.FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
 
     # 1. All is well.
     yield from fabric.bring_up(IDS)
@@ -114,7 +115,7 @@ def script():
         found["failure"] = failure
 
     # 4. The port is let up, and its link trains again. The manager
-    #    waits to see a link change, which is its cue to mend.
+    #    waits for the switch's interrupt, which is its cue to mend.
     yield from fabric.let_up(UNLUCKY)
     found["changed"] = yield from fabric.watch()
     found["mend a link let up"] = yield from fabric.mend()

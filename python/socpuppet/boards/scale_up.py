@@ -77,11 +77,12 @@ def add_scale_up_switch_behind_an_endpoint(
             device_id=SWITCH_DEVICE_ID,
             class_code=SWITCH_CLASS,
             function_size=scale_up_switch.SIZE,
-            # The switch interrupts nobody: the manager asks.
+            # For the switch's `irq0`: a port's link has changed.
             vectors=1,
         ),
     )
     platform.connect(endpoint.bar0, switch.host)
+    platform.connect(switch.irq0, endpoint.irq0)
     return ScaleUpFabric(switch=switch, endpoint=endpoint)
 
 

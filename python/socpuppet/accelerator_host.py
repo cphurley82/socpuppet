@@ -115,7 +115,11 @@ class InterruptWait(Protocol):
     """
 
     def __call__(self, *, timeout: int | None = None) -> Steps[int]:
-        """Wait for the interrupt, or `timeout`, and return what came."""
+        """Wait for the interrupt, or `timeout`, and return what came.
+
+        That is 0 if nothing came within `timeout`, and something else if an
+        interrupt did.
+        """
         ...
 
 

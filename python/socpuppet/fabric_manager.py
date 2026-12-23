@@ -16,7 +16,7 @@ import itertools
 from collections.abc import Callable, Collection, Sequence
 from typing import NamedTuple, Protocol
 
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Card, InterruptWait
 from socpuppet.accelerator_messages import WORD
 from socpuppet.ops import Steps, read32, wait, write32
 from socpuppet.regs import scale_up_switch
@@ -27,7 +27,8 @@ from socpuppet.time import ms, us
 _A_MOMENT = us(100)
 
 #: How many times `mend_until_whole` looks before it gives a card up: ten
-#: seconds' worth, at its `timeout`. 🎓 A card that was reset boots and
+#: seconds' worth, at its `timeout`. Whoever watches for a late card looks
+#: as often. 🎓 A card that was reset boots and
 #: trains its link again, and placed in a process of its own on a busy
 #: machine it may be seconds about it, while this one's clock runs on.
 LOOKS = 50
@@ -308,6 +309,37 @@ def look_until(seen: Callable[[], Steps[bool]], *, timeout: int) -> Steps[bool]:
     return True
 
 
+def watch_for_a_change(
+    changed: Callable[[], Steps[bool]],
+    *,
+    interrupt: InterruptWait | None,
+    enable: Callable[[bool], Steps[None]],
+    timeout: int,
+) -> Steps[bool]:
+    """Wait until `changed` says a link has: whether it did in time.
+
+    Every fabric manager's `watch`, whatever its fabric is made of. With
+    `interrupt`, the host waits for the fabric's interrupt, which `enable`
+    turns on and off. A link that changed before then interrupts as soon as
+    it is on, so none is missed. `changed` reads the links' registers, and is
+    called only after an interrupt: if none comes, nothing is read.
+
+    Without `interrupt` it looks every so often, and with a `timeout` of 0 it
+    only looks, once.
+
+    💡 An interrupt may be another device's, or an old one. Then `changed`
+    says no, and the wait starts over with all of its `timeout`.
+    """
+    if interrupt is None or timeout == 0:
+        return (yield from look_until(changed, timeout=timeout))
+    yield from enable(True)
+    seen = False
+    while not seen and (yield from interrupt(timeout=timeout)):
+        seen = yield from changed()
+    yield from enable(False)
+    return seen
+
+
 def mend_until_none_is_missing[Event](
     mend: Callable[[], Steps[list[Event]]],
     watch: Callable[[], Steps[bool]],
@@ -363,10 +395,22 @@ class FabricManager:
     (`hold_down`): those are down on purpose, and `mend` leaves them down
     and their cards out until `let_up`. A port held down by anything else
     is a fault to mend, as a link that went down of its own accord is.
+
+    `interrupt` is steps that wait for the host's interrupt, for a host that
+    has the switch's sent to it: `watch` then waits for one, and reads
+    nothing while no link changes. Without it, `watch` looks at every port
+    every so often.
     """
 
-    def __init__(self, switch: FabricRegisters, cards: Sequence[Card]) -> None:
+    def __init__(
+        self,
+        switch: FabricRegisters,
+        cards: Sequence[Card],
+        *,
+        interrupt: InterruptWait | None = None,
+    ) -> None:
         self._switch = switch
+        self._interrupt = interrupt
         self._cards = tuple(cards)
         #: Each card's accelerator ID and serial number, in the cards'
         #: order, once the fabric is brought up.
@@ -560,10 +604,18 @@ class FabricManager:
         """Wait for a link to change: whether one did within `timeout`.
 
         A link has changed if the switch says a port's has since the last
-        `mend` looked, which is what to call next. 🎓 A real switch would
-        interrupt its manager; this one is looked at every so often.
+        `mend` looked, which is what to call next. 🎓 On a host that takes
+        the switch's interrupt, the manager waits for it, as a real switch's
+        does. ⚠️ Another device's interrupt starts the `timeout` again.
         """
-        return (yield from look_until(self._any_has_changed, timeout=timeout))
+        return (
+            yield from watch_for_a_change(
+                self._any_has_changed,
+                interrupt=self._interrupt,
+                enable=self._enable_the_interrupt,
+                timeout=timeout,
+            )
+        )
 
     def hold_down(self, port: int) -> Steps[None]:
         """Have the switch hold one of its ports' links down, on purpose.
@@ -618,6 +670,13 @@ class FabricManager:
             )
             up.append(bool(status & scale_up_switch.PORT_STATUS_UP))
         return up
+
+    def _enable_the_interrupt(self, enabled: bool) -> Steps[None]:
+        """Have every port's link interrupt the host, or none."""
+        yield from self._switch.write(
+            scale_up_switch.INTERRUPT_ENABLE,
+            scale_up_switch.INTERRUPT_ENABLE_PORTS_MASK if enabled else 0,
+        )
 
     def _any_has_changed(self) -> Steps[bool]:
         """Whether the switch says any port's link has changed."""

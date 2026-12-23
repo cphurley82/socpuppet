@@ -37,6 +37,16 @@ from socpuppet.blade_scenarios import (
     LATE,
     NOBODY,
     UNLUCKY,
+    Faults,
+    play,
+)
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_cards,
+    bring_up_the_switch,
+    card_registers,
+    scripted_firmware,
+    wait_for_an_interrupt,
 )
 from socpuppet.boards.blade import CARDS, IDS, blade
 from socpuppet.regs import accelerator_program, tensor_descriptor
@@ -336,6 +346,23 @@ class TestTheBladeWhenThingsGoWrong:
 
 
 @pytest.mark.platform
+class TestALateCardWhoseLinkTakesLongToComeUp:
+    # As it may on a host outside the simulation, whose watch is timed by
+    # the wall while the cards' simulation runs as fast as it can.
+    def test_is_watched_for_again_and_brought_in(self, numpy_s_answer):
+        said = play_the_late_card(LetUpAfterAWatch)
+
+        assert f"did give card {LATE} its ID {IDS[LATE]:#x}" in said
+        assert f"tokens {numpy_s_answer}" in said
+
+    def test_is_given_up_on_by_name_if_it_never_does(self):
+        said = play_the_late_card(NeverLetUp)
+
+        assert "gave up" in said[-1]
+        assert f"card {LATE}" in said[-1]
+
+
+@pytest.mark.platform
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 class TestTheBladeWithACacheWhenThingsGoWrong:
     """A fault part way through a request, with a key-value cache on the
@@ -391,6 +418,89 @@ class TestTheBladeBoard:
     def test_asked_to_split_its_model_a_way_it_does_not_know_is_refused(self):
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
             blade(sp.Board(), split="spam")
+
+
+def play_the_late_card(faults_of):
+    """Play the late card's scenario on the stand-in's blade, what goes wrong
+    done by a `faults_of`. Returns what the host said, the last line being
+    "done", or that it gave up and why."""
+    said = []
+
+    def say(line):
+        yield from ()
+        said.append(line)
+
+    def host():
+        opened = yield from bring_up_the_cards()
+        switch = yield from bring_up_the_switch()
+        faults = faults_of(
+            [card_registers(number) for number in range(CARDS)], switch
+        )
+        fabric = AManagerThatTells(
+            faults, switch, opened, interrupt=wait_for_an_interrupt
+        )
+        try:
+            yield from play(
+                "late card",
+                opened,
+                fabric,
+                faults,
+                ids=IDS,
+                split="tensor parallel",
+                say=say,
+            )
+        except TimeoutError as failure:
+            said.append(f"gave up: {failure}")
+
+    board = accelerator(
+        host=host,
+        cards=CARDS,
+        scale_up=True,
+        firmware=[scripted_firmware().script for _ in range(CARDS)],
+    )
+    board.platform.build()
+    board.platform.run_until(
+        lambda: said and said[-1].startswith(("done", "gave up")),
+        timeout=2 * STUCK,
+    )
+    return said
+
+
+class LetUpAfterAWatch(Faults):
+    """🎭 A blade whose links take long to come back: one that is let up is
+    so only once the manager has next finished a watch (`watched`)."""
+
+    def __init__(self, cards, switch):
+        super().__init__(cards, switch)
+        self._late = []
+
+    def let_up(self, port):
+        yield from ()
+        self._late.append(port)
+
+    def watched(self):
+        while self._late:
+            yield from super().let_up(self._late.pop())
+
+
+class NeverLetUp(LetUpAfterAWatch):
+    """🎭 A blade whose link, once down, stays down."""
+
+    def watched(self):
+        yield from ()
+
+
+class AManagerThatTells(sp.FabricManager):
+    """A fabric manager that tells `faults` each time it has watched."""
+
+    def __init__(self, faults, switch, cards, **arguments):
+        super().__init__(switch, cards, **arguments)
+        self._faults = faults
+
+    def watch(self, **arguments):
+        changed = yield from super().watch(**arguments)
+        yield from self._faults.watched()
+        return changed
 
 
 def cards(firmware, cards_run, *, from_rom=False):

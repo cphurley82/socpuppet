@@ -129,11 +129,18 @@ __all__ = [
     "bring_up_the_cards",
     "bring_up_the_switch",
     "scripted_firmware",
+    "wait_for_an_interrupt",
 ]
 
 #: How many cards the scripted host has room for: a root port's window
 #: each.
 MOST_CARDS = ROOT_PORTS_MOST_LINKS
+
+
+#: The scale-up switch's number at the host's MSI receiver: the last, as the
+#: cards' are given out from the first. It says who interrupted, and nothing
+#: depends on its being the switch's alone.
+_SWITCHS_INTERRUPT = MsiReceiver.NUMBERS - 1
 
 
 class AcceleratorBoard(NamedTuple):
@@ -373,7 +380,8 @@ def bring_up_the_switch(
     port above it, and places the function's registers there: the window
     of root port n is a MiB of the host's from `window`, as each card's is.
     What comes back is the driver the 🧵 fabric manager reaches the switch
-    through.
+    through. The switch's interrupt is sent to the host's MSI receiver, for
+    a manager that is given `wait_for_an_interrupt` to wait with.
     """
     pci = PcieHost(ecam=ecam)
     found = yield from pci.scan()
@@ -394,7 +402,24 @@ def bring_up_the_switch(
     registers = window + (switch.bus - 1) * ROOT_PORT_WINDOW_SIZE
     yield from _open_the_way_to(pci, found, {switch: registers})
     yield from pci.place(switch, registers)
+    yield from pci.route_interrupts(
+        switch, to=MsiHost(receiver=MSI_BASE, first=_SWITCHS_INTERRUPT)
+    )
     return MappedFabricRegisters(registers=registers)
+
+
+def wait_for_an_interrupt(*, timeout: int | None = None) -> Steps[int]:
+    """Wait for any device's interrupt to the scripted host, and take it.
+
+    What a fabric manager on that host is given to wait with
+    (`interrupt=wait_for_an_interrupt`). With `timeout`, it waits no longer
+    than that much simulated time. Returns the numbers that came, a bit
+    each: 0 if none did.
+
+    💡 It takes the cards' interrupts too, which does no harm: a `Card` looks
+    at its ring before it waits, and the manager at the links after.
+    """
+    return (yield from MsiHost(receiver=MSI_BASE).wait(timeout=timeout))
 
 
 def _cards_in(found: Sequence[PcieFunction]) -> list[PcieFunction]:

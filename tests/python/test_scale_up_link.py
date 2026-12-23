@@ -27,6 +27,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_cards,
     bring_up_the_switch,
     scripted_firmware,
+    wait_for_an_interrupt,
 )
 from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.scripted_host import idle_host
@@ -73,8 +74,9 @@ SOON = sp.ms(1)
 @pytest.fixture(params=["the stand-in", "Zephyr"])
 def two_cards_run(request, firmware):
     """Runs `steps(cards, fabric, switch)` as the host, with both cards and
-    the switch's function open and a fabric manager for them, the fabric
-    not yet brought up. Returns what the steps return.
+    the switch's function open and a fabric manager for them that waits for
+    the switch's interrupt, the fabric not yet brought up. `switch.reads`
+    counts the reads of its registers. Returns what the steps return.
 
     With `from_rom`, Zephyr's cards start in their boot ROMs, which copy
     the firmware from flash each time a card starts: a test that resets a
@@ -88,7 +90,10 @@ def two_cards_run(request, firmware):
         def host():
             cards = yield from bring_up_the_cards()
             switch = yield from bring_up_the_switch()
-            fabric = sp.FabricManager(switch, cards)
+            switch = CountingReads(switch)
+            fabric = sp.FabricManager(
+                switch, cards, interrupt=wait_for_an_interrupt
+            )
             returned.append((yield from steps(cards, fabric, switch)))
 
         board = accelerator(
@@ -277,6 +282,74 @@ class TestTwoCardsOnAScaleUpLink:
 
 
 @pytest.mark.platform
+class TestTheFabricManagerWaitingForTheSwitchsInterrupt:
+    def test_while_no_link_changes_it_reads_nothing_of_the_switchs(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            before = switch.reads
+            changed = yield from fabric.watch(timeout=SOON)
+            return changed, switch.reads - before
+
+        assert two_cards_run(steps) == (False, 0)
+
+    def test_a_link_let_up_again_is_seen_from_one_look(self, two_cards_run):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from fabric.hold_down(B_S_PORT)
+            yield from soon(fabric.links, lambda up: not up[B_S_PORT])
+            yield from fabric.mend()
+            before = switch.reads
+            yield from fabric.watch(timeout=0)
+            one_look = switch.reads - before
+            yield from fabric.let_up(B_S_PORT)
+            before = switch.reads
+            changed = yield from fabric.watch()
+            return changed, switch.reads - before, one_look
+
+        changed, reads, one_look = two_cards_run(steps)
+
+        assert changed
+        assert reads <= one_look
+
+    def test_both_links_taken_down_are_mended_after_one_watch(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            for port in range(CARDS):
+                yield from take_down(switch, port)
+            changed = yield from fabric.watch()
+            said = yield from fabric.mend()
+            again = yield from fabric.watch(timeout=SOON)
+            return changed, said, again
+
+        changed, said, again = two_cards_run(steps)
+
+        assert changed
+        assert {
+            event.card for event in said if isinstance(event, LinkWentDown)
+        } == {0, 1}
+        assert not again
+
+    def test_a_card_that_was_reset_is_seen_and_brought_back(
+        self, two_cards_run
+    ):
+        def steps(cards, fabric, switch):
+            yield from fabric.bring_up([A, B])
+            yield from cards[1].reset()
+            changed = yield from fabric.watch()
+            yield from fabric.mend_until_whole()
+            return changed, (yield from fabric.ready())
+
+        changed, ready = two_cards_run(steps, from_rom=True)
+
+        assert changed
+        assert ready
+
+
+@pytest.mark.platform
 class TestTheFabricManagerMendingTheFabric:
     def test_a_link_taken_down_is_brought_up_again_and_routes_again(
         self, two_cards_run
@@ -320,6 +393,8 @@ class TestTheFabricManagerMendingTheFabric:
         self, two_cards_run
     ):
         def steps(cards, fabric, switch):
+            # With no interrupt, as on a host that does not take it.
+            fabric = sp.FabricManager(switch, cards)
             yield from fabric.bring_up([A, B])
             return (yield from fabric.watch(timeout=SOON))
 
@@ -607,6 +682,21 @@ class TestAScaleUpBoard:
     def test_with_more_cards_than_root_ports_left_for_them_is_refused(self):
         with pytest.raises(ValueError, match=r"5 cards.*switch"):
             accelerator(host=idle_host, cards=6, scale_up=True)
+
+
+class CountingReads:
+    """The switch's registers, with a count of the `reads` of them."""
+
+    def __init__(self, switch):
+        self._switch = switch
+        self.reads = 0
+
+    def read(self, register):
+        self.reads += 1
+        return self._switch.read(register)
+
+    def write(self, register, value):
+        return self._switch.write(register, value)
 
 
 def b_s_program():

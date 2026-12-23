@@ -51,6 +51,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_cards,
     bring_up_the_switch,
     card_registers,
+    wait_for_an_interrupt,
 )
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
@@ -172,7 +173,7 @@ def _answer(*, split: Split, held_down: int | None, cache: bool) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
-    fabric = FabricManager(switch, cards)
+    fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
     split_up = programs(split, transformer.Transformer(), IDS, cache=cache)
     try:
         yield from cards[0].load(split_up[0].image())
@@ -202,7 +203,7 @@ def _play(scenario: Scenario, *, split: Split, cache: bool) -> Steps[None]:
     """The host's script in a scenario: the cards and switch opened."""
     cards = yield from bring_up_the_cards()
     switch = yield from bring_up_the_switch()
-    fabric = FabricManager(switch, cards)
+    fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
     faults = Faults([card_registers(n) for n in range(CARDS)], switch)
     yield from play(
         scenario,
