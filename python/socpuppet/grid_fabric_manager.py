@@ -346,6 +346,9 @@ class GridFabricManager:
         self._marked: frozenset[int] = frozenset()
         #: Whether other programs have the cards now (`let_the_cards_go`).
         self._let_go = False
+        #: Whether `mend` keeps down a link it finds down
+        #: (`keep_down_what_goes_down`).
+        self._keeps_down = False
         for card in self._cards:
             card.fabric = self
 
@@ -414,6 +417,17 @@ class GridFabricManager:
         """
         self._let_go = True
 
+    def keep_down_what_goes_down(self) -> None:
+        """Have `mend` keep down a link it finds down, as one to look at.
+
+        From now on a link that went down by itself is not reset: `mend`
+        holds it down as `hold_down` does, says `LinkKeptDown`, and
+        everything goes round it until `let_up`. 💡 A link that broke once
+        may break again, and a reset would have it carry the next job. A
+        reset card's links are not kept: they come up with the card.
+        """
+        self._keeps_down = True
+
     def mend(self, *, timeout: int = ms(100)) -> Steps[list[GridEvent]]:
         """Look at every link again, and mend the fabric where one changed.
 
@@ -423,7 +437,9 @@ class GridFabricManager:
         trains it again, unless the manager holds it down itself; and if it
         is back within `timeout` of simulated time, everything goes the
         plain way again. One that is not is `LinkStayedDown`: the detour
-        stays, and the next `mend` tries it again.
+        stays, and the next `mend` tries it again. Or, told to
+        (`keep_down_what_goes_down`), it keeps the link down and tries it
+        no more.
 
         A card that was reset has lost its ID and its table, and is known by
         the second. Everything goes round it while it is away; once a link
@@ -456,15 +472,22 @@ class GridFabricManager:
             and (link in self._used or not joined.isdisjoint(link))
         ]
         # A reset card's links train by themselves, once its firmware asks.
-        reset = [
+        broken = [
             link
             for link in down
             if self._in.issuperset(link) and joined.isdisjoint(link)
         ]
+        reset = [] if self._keeps_down else broken
         for link in reset:
             yield from self._reset(link)
+        if self._keeps_down:
+            for link in broken:
+                if (yield from self._keep_down(link)):
+                    events.append(LinkKeptDown(*link))
+                    down.remove(link)
         if down:
             yield from self._wait_for(down, timeout)
+        if down or broken:
             events.extend((yield from self._take_stock(reset)))
         events.extend(
             self._stayed_down(link)
@@ -746,6 +769,20 @@ class GridFabricManager:
         return LinkStayedDown(
             card, self._ports[card][neighbour], neighbour=neighbour
         )
+
+    def _keep_down(self, link: Link) -> Steps[bool]:
+        """Hold `link`, which is down, at both ends: whether it was done.
+
+        Not if a card at an end of it has been reset since the look: the
+        link went with the card, and comes up with it.
+        """
+        for card in link:
+            if (yield from self._was_reset(card)):
+                return False
+        self._held.add(link)
+        for end in self._ends(link):
+            yield from hold_link_down(*end)
+        return True
 
     def _reset(self, link: Link) -> Steps[None]:
         """Take a link down at both ends, and let it up again at both.

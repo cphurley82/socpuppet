@@ -318,6 +318,80 @@ class TestALinkTheManagerHoldsDownItself:
             grid.play(grid.fabric.hold_down(0, 4))
 
 
+class TestALinkThatGoesDownWhenTheManagerKeepsSuchLinksDown:
+    @pytest.fixture
+    def grid(self, three_by_three):
+        """A grid whose manager keeps down what goes down, and card 0's
+        forwarder holding its link to card 1 down behind its back."""
+        grid = three_by_three
+        grid.fabric.keep_down_what_goes_down()
+        grid.play(hold_link_down(grid.forwarders[0], grid.port(0, 1)))
+        return grid
+
+    def test_is_held_at_its_other_end_too_with_everything_going_round_it(
+        self, grid
+    ):
+        grid.play(grid.fabric.mend())
+
+        assert grid.port(1, 0) in grid.forwarders[1].held
+        assert grid.way(0, 1) == [2, 1]
+        assert grid.play(grid.fabric.ready())
+
+    def test_is_said_to_be_kept_down_and_is_neither_reset_nor_waited_for(
+        self, grid
+    ):
+        said = grid.play(grid.fabric.mend())
+
+        assert LinkKeptDown(0, 1) in said
+        assert not any(isinstance(event, LinkReset) for event in said)
+        assert grid.now == 0
+
+    def test_is_left_so_by_the_next_mend_which_has_nothing_to_say(self, grid):
+        grid.play(grid.fabric.mend())
+
+        assert grid.play(grid.fabric.mend()) == []
+        assert grid.way(0, 1) == [2, 1]
+
+    def test_once_let_up_is_used_again(self, grid):
+        grid.play(grid.fabric.mend())
+
+        grid.play(grid.fabric.let_up(0, 1))
+        grid.play(grid.fabric.mend())
+
+        assert grid.way(0, 1) == [1]
+
+
+class TestACardResetWhenTheManagerKeepsDownWhatGoesDown:
+    def test_its_links_are_left_to_come_up_with_it(self, three_by_three):
+        grid = three_by_three
+        plain = grid.ways()
+        grid.fabric.keep_down_what_goes_down()
+        grid.reset(4)
+        grid.at(A_LITTLE, lambda: grid.start(4))
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == plain
+
+    def test_a_link_that_was_out_as_it_was_reset_is_not_kept_down_either(
+        self, three_by_three
+    ):
+        # 💡 Card 1 is reset after the manager has looked at it and before
+        # it would hold the link: as the first entry of a detour is written.
+        grid = three_by_three
+        grid.fabric.keep_down_what_goes_down()
+        grid.unplug(0, 1)
+        resets = iter([lambda: grid.reset(1)])
+        grid.when_written = lambda: next(resets, lambda: None)()
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        grid.plug_in(0, 1)
+        grid.start(1)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.way(0, 1) == [1]
+
+
 class TestWhenNoLinkHasChanged:
     def test_a_mend_says_and_does_nothing(self, three_by_three):
         grid = three_by_three
