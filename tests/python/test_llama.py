@@ -18,7 +18,7 @@ torch = pytest.importorskip(
 import numpy_card  # noqa: E402
 from greedy import answered, context, pytorchs_answer  # noqa: E402
 from socpuppet import llama  # noqa: E402
-from socpuppet.torch_backend import capture  # noqa: E402
+from socpuppet.torch_backend import CardBackend, capture  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("fresh_dynamo")
 
@@ -37,6 +37,135 @@ class TestTheTinyModelOnACard:
             f"within {max(differences):.2g} of PyTorch's",
         )
         assert answer == pytorchs_answer(model, prompt())
+
+
+class TestTheTinyModelWithACache:
+    def test_answers_a_token_a_call_as_the_model_does_on_pytorchs_cpu(self):
+        model = llama.tiny()
+        a_token_a_call = llama.WithACache(model)
+
+        with torch.no_grad():
+            answer = llama.answer_from_a_cache(
+                a_token_a_call, prompt(), llama.TOKENS
+            )
+
+        assert answer == pytorchs_answer(model, prompt())
+
+    def test_asked_for_more_tokens_than_its_cache_has_positions_is_refused(
+        self,
+    ):
+        too_many = llama.CONTEXT - len(prompt()) + 1
+
+        with pytest.raises(ValueError, match=rf"{llama.CONTEXT} positions"):
+            llama.answer_from_a_cache(None, prompt(), too_many)
+
+    def test_said_to_hold_the_whole_prompt_is_refused(self):
+        with pytest.raises(ValueError, match="the last is always run"):
+            llama.answer_from_a_cache(None, prompt(), 1, cached=len(prompt()))
+
+
+@pytest.mark.long
+class TestTheTinyModelWithACacheOnACard:
+    def test_answers_the_prompt_with_pytorchs_tokens(self):
+        model = llama.tiny()
+        logits_of = compiled_with_a_cache(model)
+
+        answer = llama.answer_from_a_cache(logits_of, prompt(), llama.TOKENS)
+
+        assert answer == pytorchs_answer(model, prompt())
+
+    def test_its_logits_at_each_position_are_pytorchs_within_a_tolerance(
+        self,
+    ):
+        model = llama.tiny()
+        logits_of = compiled_with_a_cache(model)
+        with torch.no_grad():
+            of_the_whole_prompt = model(torch.tensor([prompt()])).logits[0]
+
+        a_position_a_run = [
+            logits_of(torch.tensor([[token]]), torch.tensor([position]))[0, 0]
+            for position, token in enumerate(prompt())
+        ]
+
+        # 💡 The tokens alone would not say that a run attends to the right
+        # rows. The logits are up to 8.4 and differ by 1.7e-5 at most, the
+        # last bits of numpy's sums and PyTorch's (test_lowering.close_to).
+        assert torch.stack(a_position_a_run).flatten().tolist() == (
+            pytest.approx(
+                of_the_whole_prompt.flatten().tolist(), rel=1e-4, abs=1e-4
+            )
+        )
+
+    def test_answers_a_second_request_after_a_longer_one(self):
+        model = llama.tiny()
+        logits_of = compiled_with_a_cache(model)
+        longer = llama.encode("an earlier and a longer request")
+        llama.answer_from_a_cache(logits_of, longer, 1)
+
+        answer = llama.answer_from_a_cache(logits_of, prompt(), llama.TOKENS)
+
+        assert answer == pytorchs_answer(model, prompt())
+
+    def test_a_run_is_given_a_token_and_its_position_and_no_more(self):
+        card = RecordingWhatItIsGiven()
+        logits_of = compiled_with_a_cache(llama.tiny(), card=card)
+
+        logits_of(torch.tensor([[7]]), torch.tensor([3]))
+
+        two_integers = 2 * 4
+        assert len(card.given[-1]) == two_integers
+
+    def test_goes_on_with_a_request_from_the_tokens_its_cache_holds(self):
+        model = llama.tiny()
+        logits_of = compiled_with_a_cache(model)
+        first_tokens = 3
+        first = llama.answer_from_a_cache(logits_of, prompt(), first_tokens)
+        so_far = [*prompt(), *first]
+
+        rest = llama.answer_from_a_cache(
+            logits_of,
+            so_far,
+            llama.TOKENS - first_tokens,
+            cached=len(so_far) - 1,
+        )
+
+        assert [*first, *rest] == pytorchs_answer(model, prompt())
+
+    def test_loaded_again_answers_as_one_freshly_loaded_with_nothing_cached(
+        self,
+    ):
+        model = llama.tiny()
+        backend = a_backend()
+        logits_of = compiled_with_a_cache(model, backend=backend)
+        llama.answer_from_a_cache(logits_of, prompt(), 1)
+        fresh = compiled_with_a_cache(model)
+        a_token_late_in_a_request = torch.tensor([[7]]), torch.tensor([20])
+
+        backend.load_again()
+
+        assert (
+            logits_of(*a_token_late_in_a_request).tolist()
+            == fresh(*a_token_late_in_a_request).tolist()
+        )
+
+    def test_loaded_again_answers_once_the_tokens_so_far_are_run_again(self):
+        model = llama.tiny()
+        backend = a_backend()
+        logits_of = compiled_with_a_cache(model, backend=backend)
+        first_tokens = 3
+        first = llama.answer_from_a_cache(logits_of, prompt(), first_tokens)
+        so_far = [*prompt(), *first]
+
+        backend.load_again()
+
+        llama.answer_from_a_cache(logits_of, so_far, 0)
+        rest = llama.answer_from_a_cache(
+            logits_of,
+            so_far,
+            llama.TOKENS - first_tokens,
+            cached=len(so_far) - 1,
+        )
+        assert [*first, *rest] == pytorchs_answer(model, prompt())
 
 
 class TestSharingOut:
@@ -203,6 +332,43 @@ def split(part_of, model=None):
 def first_attention_of(parts):
     """Each part's attention block of its first layer."""
     return [part.model.layers[0].self_attn for part in parts]
+
+
+class RecordingWhatItIsGiven(numpy_card.Card):
+    """🎭 A card in numpy that keeps each run's input, in `given`."""
+
+    def __init__(self):
+        super().__init__()
+        self.given = []
+
+    def run(self, handle, given, output_length):
+        self.given.append(given)
+        return super().run(handle, given, output_length)
+
+
+def a_backend(card=None):
+    """A backend for 🎭 a card in numpy that keeps its memory from run to
+    run, as a card does."""
+    return CardBackend(numpy_card.Host(), card or numpy_card.Card())
+
+
+def compiled_with_a_cache(model, *, backend=None, card=None):
+    """`model` with a key-value cache, compiled by `backend`, or for
+    `card`, or for a card in numpy of its own: its logits for a token and
+    its position. It is called once, held back, so that it is compiled
+    and loaded."""
+    backend = backend or a_backend(card)
+    compiled = torch.compile(
+        llama.WithACache(model), backend=backend, dynamic=False, fullgraph=True
+    )
+
+    def logits_of(token, position):
+        with torch.no_grad():
+            return compiled(token, position)
+
+    with backend.held_back():
+        logits_of(torch.tensor([[0]]), torch.tensor([0]))
+    return logits_of
 
 
 def on_a_card(lowered):

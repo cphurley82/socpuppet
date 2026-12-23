@@ -9,6 +9,7 @@ the card's firmware: a test of what a program says, not of the card.
 A program that is `Loaded` keeps its memory from run to run, as on a card.
 """
 
+import itertools
 import struct
 
 from socpuppet import tensor_operations
@@ -41,6 +42,34 @@ class Loaded:
         return bytes(
             memory[at : at + header[accelerator_program.OUTPUT_LENGTH // 4]]
         )
+
+
+class Card:
+    """What `socpuppet.torch_backend.CardBackend` asks of a card, done in
+    numpy at once: with `Host`, which carries nothing out, a backend for a
+    test with no simulator."""
+
+    def __init__(self):
+        self.loaded = {}
+        self._handles = itertools.count(1)
+
+    def load(self, image):
+        handle = next(self._handles)
+        self.loaded[handle] = Loaded(image)
+        return handle
+
+    def unload(self, handle):
+        del self.loaded[handle]
+
+    def run(self, handle, given, output_length):
+        return self.loaded[handle].run(given)
+
+
+class Host:
+    """A host that carries out what `Card` did already: it hands it back."""
+
+    def carry_out(self, steps):
+        return steps
 
 
 def carry_out(memory, at):

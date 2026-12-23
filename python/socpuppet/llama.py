@@ -19,6 +19,9 @@ comes: 135 million weights.
   tensor-parallel layers and pipeline stages do.
 - `answer` is the host's side: greedy tokens, a run a token, on a context
   of fixed length.
+- `WithACache` is a model, or a card's part of one, that keeps a
+  key-value cache, transformers' own, and is called a token at a time;
+  `answer_from_a_cache` is the host's side of that.
 - `fetch_smollm2` and `smollm2` are the real one, from the Hugging Face
   Hub, at a revision pinned here; its tokenizer runs on the host.
 - `fetch_smol_llama_220m` fetches a Llama whose 32 heads split sixteen
@@ -39,7 +42,7 @@ from typing import Any
 
 import torch
 from huggingface_hub import snapshot_download
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import LlamaConfig, LlamaForCausalLM, StaticCache
 from transformers.masking_utils import create_causal_mask
 
 from socpuppet.lowering import all_reduce, receive, send
@@ -153,8 +156,8 @@ def smollm2(directory: str | os.PathLike[str]) -> LlamaForCausalLM:
     """🧵 SmolLM2-135M, from its files in `directory`, as the cards take it.
 
     Its weights as 32-bit floats, its attention transformers' `eager`
-    one, which a card can run, and no key-value cache: each run reads the
-    whole context afresh.
+    one, which a card can run, and no key-value cache, so each run reads
+    the whole context afresh: `WithACache` gives it one.
     """
     return LlamaForCausalLM.from_pretrained(
         directory,
@@ -199,6 +202,155 @@ def answer(
         logits = logits_of(padded)
         tokens.append(int(logits[0, len(tokens) - 1].argmax()))
     return tokens[len(prompt) :]
+
+
+# ---- A key-value cache.
+
+
+class WithACache(torch.nn.Module):
+    """🧵 `model`, worked out a token a call, from a key-value cache.
+
+    🎓 Called with a token and its position, it answers with that
+    position's logits: each attention block keeps the token's keys and
+    values in the cache's row for the position, and attends to the rows
+    up to it. The cache is transformers' own `StaticCache`: tensors of a
+    fixed size, a row for each of `context` positions, written in place,
+    which is what `torch.compile` asks of a cache and what a card can
+    keep. Compiled for a card (`socpuppet.torch_backend`), the cache is in
+    the card's memory, and stays there from run to run.
+
+    A request starts at position 0, and nothing is cleared for it: the
+    rows after a position are masked. `model` may be a card's part of one
+    split layer by layer (`tensor_parallel`), whose cache is then of its
+    own heads. ⚠️ The model is copied, so that its positions can be a
+    table.
+    """
+
+    def __init__(self, model: LlamaForCausalLM, *, context: int = CONTEXT):
+        super().__init__()
+        self.model = copy.deepcopy(model)
+        config = self.model.config
+        head = config.hidden_size // config.num_attention_heads
+        self.model.model.rotary_emb = _RotaryTable(
+            self.model.model.rotary_emb, context
+        )
+        self.cache = StaticCache(config=config, max_cache_len=context)
+        # 💡 A cache's tensors are made at its first use, unless asked for
+        # ahead: and a compiler must be handed them, not make them.
+        self.cache.early_initialization(
+            batch_size=1,
+            num_heads=[
+                _kv_heads(layer, head) for layer in self.model.model.layers
+            ],
+            head_dim=head,
+            dtype=torch.float32,
+            device=torch.device("cpu"),
+        )
+
+    def forward(
+        self, token: torch.Tensor, position: torch.Tensor
+    ) -> torch.Tensor:
+        """The logits at `position`, a batch of one, for the `token` there."""
+        # 💡 transformers' cache counts the positions it has taken; here
+        # the caller says the position, so that a request can start again
+        # at 0, or anywhere, with nothing to reset on the card.
+        for layer in self.cache.layers:
+            layer.cumulative_length.copy_(position.squeeze(0))
+        logits: torch.Tensor = self.model(
+            input_ids=token,
+            position_ids=position.unsqueeze(0),
+            cache=self.cache,
+            use_cache=True,
+        ).logits
+        return logits
+
+
+def answer_from_a_cache(
+    logits_of: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    prompt: Sequence[int],
+    count: int,
+    *,
+    context: int = CONTEXT,
+    cached: int = 0,
+) -> list[int]:
+    """🧵 `answer`, of a model that keeps a key-value cache (`WithACache`).
+
+    `logits_of` is the model: a token and its position in, a batch of
+    one, and that position's logits out. It is called once for each token
+    of `prompt`, in order from position 0, which fills the cache, and then
+    once for each token of the answer but the last. `cached` is how many
+    of the prompt's tokens the cache holds already, which are not run
+    again: for a request taken up again whose cache was not lost.
+    `context` is the one the model was given.
+
+    With a `count` of 0 it fills the cache with all of the prompt but its
+    last token, and answers with nothing: what puts a lost cache back.
+    """
+    if len(prompt) + count > context:
+        raise ValueError(
+            f"The prompt's {len(prompt)} tokens and the {count} asked for "
+            f"are more than the cache's {context} positions: compile the "
+            "model for a longer one, or ask for fewer tokens."
+        )
+    if not 0 <= cached < max(len(prompt), 1):
+        raise ValueError(
+            f"The cache was said to hold {cached} of the prompt's "
+            f"{len(prompt)} tokens, and the last is always run, for its "
+            f"logits: say 0 to {max(len(prompt) - 1, 0)}."
+        )
+
+    def logits_at(position: int) -> torch.Tensor:
+        return logits_of(
+            torch.tensor([[tokens[position]]]), torch.tensor([position])
+        )
+
+    tokens = list(prompt)
+    # 🎓 Prefill: the prompt goes into the cache, and nothing is read.
+    for position in range(cached, len(prompt) - 1):
+        logits_at(position)
+    # 🎓 Decode: the last token's logits say the next, which goes in.
+    for position in range(len(prompt) - 1, len(prompt) + count - 1):
+        tokens.append(int(logits_at(position)[0, -1].argmax()))
+    return tokens[len(prompt) :]
+
+
+class _RotaryTable(torch.nn.Module):
+    """A model's rotary positions, as a table with a row for each position.
+
+    🎓 transformers works a position's rotations out from its number, with
+    a cosine and a sine. A run of fixed shapes knows every position it
+    will ever be given, so they are worked out once, here, and a run looks
+    its position's row up: Meta's own Llama code keeps such a table too.
+    """
+
+    def __init__(self, rotary: torch.nn.Module, context: int) -> None:
+        super().__init__()
+        with torch.no_grad():
+            cos, sin = rotary(
+                torch.zeros(1), position_ids=torch.arange(context)[None]
+            )
+        self.register_buffer("cos", cos[0])
+        self.register_buffer("sin", sin[0])
+
+    def forward(
+        self, x: torch.Tensor, position_ids: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # 💡 A row looked up as an embedding is, not by indexing: that is
+        # the card's GATHER, which the lowering has a rule for.
+        embedding = torch.nn.functional.embedding
+        return embedding(position_ids, self.cos), embedding(
+            position_ids, self.sin
+        )
+
+
+def _kv_heads(layer: torch.nn.Module, head: int) -> int:
+    """How many heads of keys and values `layer`'s attention has here.
+
+    None, for a card's part of a split model that has no heads at all.
+    """
+    if isinstance(layer.self_attn, _NoHeads):
+        return 0
+    return int(layer.self_attn.k_proj.out_features) // head
 
 
 # ---- A model split across cards.

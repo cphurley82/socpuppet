@@ -2112,6 +2112,20 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: missing feature.
 - **When it lands**: a smaller model can be tried for the grid's tests.
 
+## transformers
+
+[huggingface/transformers](https://github.com/huggingface/transformers), 5.25.1, pinned in `pyproject.toml` (the `pytorch` group). Hugging Face's library of models: its Llama is the model `socpuppet.llama` compiles for the cards, and its `StaticCache` the key-value cache they keep ([PyTorch on the cards](torch-backend.md)). Apache-2.0.
+
+### A static cache writes at the position it has counted to, and cannot be told one
+
+- **Where**: `src/transformers/cache_utils.py`, `StaticLayer.update`, which writes the new keys and values at `torch.arange(kv_length) + self.cumulative_length` and then adds to the counter.
+- **What is wrong**: the caller cannot say where the new keys and values go. The counter is a tensor of the layer's, changed only by `update`, `reset` and `crop`, so a compiled step that is called for a new request, or again for a position after a fault, has to change the cache's own state between calls. For a cache compiled onto a device that state is on the device, and each change is a round trip. Earlier versions took the position as an argument, `cache_position`.
+- **How to see it**: compile a step of one token over a `StaticCache` with `torch.compile`, answer a prompt, and call it for a second prompt from position 0: the keys go in after the first request's.
+- **What we do**: `socpuppet.llama.WithACache.forward` copies the position it is given into each layer's `cumulative_length` before it calls the model, so in the graph the counter is written from an input each run, and nothing needs resetting.
+- **Upstream fix**: an optional position for `update`, as `cache_position` was, which the model passes down from `position_ids`.
+- **Kind**: missing feature.
+- **When it lands**: `WithACache` passes the position, and no longer writes an attribute of the cache's layers.
+
 ## CPython
 
 [python/cpython](https://github.com/python/cpython), Alpine's build of 3.14.11 for riscv64, on the share that `tools/build_host_driver.py` lays out for the simulated RISC-V host. The language's own interpreter, which runs the 🧵 runtime under Linux there. PSF-2.0.
