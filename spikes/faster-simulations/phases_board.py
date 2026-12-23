@@ -6,7 +6,7 @@ answered, and the programs are unloaded: `phases.py` reads the wall's time
 and the simulated time of each.
 """
 
-from socpuppet import transformer
+from socpuppet import collectives, transformer
 from socpuppet.boards.grid import grid
 from socpuppet.boards.scripted_host import say
 from socpuppet.collectives import run_together
@@ -23,6 +23,20 @@ def grid_in_phases(board, *, rows, columns, card_image=None):
     )
 
 
+def _load(cards, images):
+    """Load as this checkout's `transformer.answer` does.
+
+    Side by side where it has `load_together`, and one by one where it has
+    not, so the one script measures either.
+    """
+    if hasattr(collectives, "load_together"):
+        return (yield from collectives.load_together(cards, images))
+    handles = []
+    for card, image in zip(cards, images, strict=True):
+        handles.append((yield from card.load(image)))
+    return handles
+
+
 def _answer(cards, fabric, ids):
     yield from say("built")
     yield from fabric.bring_up(ids)
@@ -35,9 +49,7 @@ def _answer(cards, fabric, ids):
     )
     images = [program.image() for program in programs]
     yield from say("programs made")
-    handles = []
-    for card, image in zip(cards, images, strict=True):
-        handles.append((yield from card.load(image)))
+    handles = yield from _load(cards, images)
     yield from say(f"loaded {sum(map(len, images))} bytes")
     tokens = list(transformer.encode(transformer.PROMPT))
     for number in range(transformer.TOKENS):
