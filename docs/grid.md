@@ -528,12 +528,49 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 
 ⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. One run at 4 by 4 took 0.8 s of processor time on one core and 20 s spread over 17. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
 
+### On two machines
+
+🧵 `other_machines=` puts rows of the grid on another machine ([placement.md](placement.md#across-machines)). The board lists the head node and then the chips row by row, so eight cores in all hold the head node with row 0, and then a row each. With four cores here and four there, rows 0 to 3 are here and rows 4 to 7 are there:
+
+```python
+run = sp.run_on_cores(
+    grid_model, cores=4, rows=8, columns=8, until=the_head_node_is_done,
+    other_machines=[sp.Machine("other.local", cores=4,
+                               python=".venv/bin/python",
+                               directory="code/socpuppet")],
+)
+```
+
+The 64 chips answer with the same eight letters, `em?kkkkk`, each sends each of its 14 neighbours its parts, 114,688 accesses in all, and none passes anything on: where a chip runs changes nothing that the head node can count.
+
+**What crosses.** A row's links stay inside its process. Every link of a column joins two processes, 224 of the 448, and so does the PCIe link of each of the 56 chips outside the head node's process: 280 process bridges. Between the two machines there are 160 of them: each of the 32 chips here has a link to each of the 4 chips of its column there, which is 128, and the head node has a PCIe link to each of the 32 chips there. For one answer this machine's network card counted about 47 MB each way.
+
+The seconds an 8 by 8 grid took to answer, the middle one of three runs with the quickest in brackets, from two first machines:
+
+| Where the chips are | 🎭 stand-in, from the desktop | Zephyr, from the desktop | 🎭 stand-in, from the Mac | Zephyr, from the Mac |
+|---|---|---|---|---|
+| in one kernel | 1.6 (1.5) | 10.4 (8.7) | 3.6 (3.6) | 22.9 (22.8) |
+| a row to a process, eight here, over sockets | 2.7 (2.6) | 13.2 (11.7) | 9.9 (9.7) | 40.1 (40.0) |
+| the same over SIL Kit | 6.1 (5.2) | 21.6 (15.4) | 12.2 (12.2) | 42.0 (41.7) |
+| four rows here, four on the other machine | 41.5 (40.3) | 60.1 (55.7) | 13.1 (13.1) | 36.9 (36.6) |
+| seven rows here, one on the other machine | 26.4 (23.7) | | 13.2 (12.9) | |
+
+How to read it: the desktop has 24 cores, and its other machine is 2 ms away as `ping` counts a round trip, through a third machine. The Mac is an Intel Mac Pro with 8 cores, each two threads, and its other machine is on a cable of its own, 0.3 ms away. The other machine is the same in both, a PC with 6 cores, each two threads, running Linux. With the Mac as the desktop's other machine, further off and less steadily (2.5 to 64 ms), four rows there took 47.7 s (42.6) on the stand-in and 62.4 s (61.9) on Zephyr. ⚠️ The desktop was busy with other work, 3 to 18 programs wanting its cores, and the other machine was shared for some of the Mac's last runs, so read these for which is the larger. The Mac's own load was 1.6 to 4.2.
+
+- **A second machine is slower than one kernel, as more cores are**, and for the same reason: a chip's share of this model is a few small multiplies, and then it waits to hear from its 14 neighbours. One kernel answers in 1.6 s, bringing the fabric up included, and the answer is 64 all-reduces: so all 64 chips' work for one block of a layer is 25 ms at most and a chip's share under half a millisecond, and for that share a chip sends 14 parts and 14 marks, half of them to other processes.
+- **How far away the other machine is matters more than how much crosses.** With seven rows here and one there, less than half as much crosses the network (20 MB each way), and it takes two thirds as long from the desktop and as long from the Mac. 💡 That fits each all-reduce waiting for its slowest part, a round trip on the network paid once a part and not once a byte; it has not been traced.
+- **On a cable of its own, another machine costs little more than SIL Kit does on one**: 13.1 s against 12.2 s from the Mac. For Zephyr there, two machines beat eight processes on the Mac alone, 36.9 s against 40.1 s, and still lose to one kernel's 22.9 s.
+- **What would make a second machine pay**: more to work out between two crossings, or less room on one machine than the board needs. A chip would need many times this model's arithmetic in a block before a round trip of a millisecond or two stopped showing, and then every core of both machines would have work. 💡 Memory is the plainer reason: 64 Zephyr chips take 2.2 GB in one kernel here, and chips with a model of real size each could pass what one machine has. Neither has been measured.
+
+⚠️ **A process may have only so many descriptors open**, the numbers it knows its sockets and files by: 256 on macOS, until it asks for more. This grid on eight cores has 280 links between processes, 112 of them the first process's, and on the Mac it ended with "Too many open files" until `sp.run_on_cores` and each far process asked for as many as they may ([placement.md](placement.md#place-it-and-run-it)).
+
 ## Test it
 
 | To see | Run | It needs |
 |---|---|---|
 | Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
 | The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
+| An 8 by 8 grid with four of its rows on another machine: the same tokens, and each chip sending each neighbour its parts and passing nothing on. On a 🎭 stand-in for the machine, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -k Grid -rA` | SIL Kit ([setup](setup.md#7-sil-kit-optional)) and numpy; for the second, the machine the environment names ([how](placement.md#setting-up-the-other-machine)); the Zephyr firmware for its Zephyr part |
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 the chips answering the prompt after each, on the stand-in and on Zephyr | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | 🐧 Linux bringing up a 2 by 2 and a 4 by 4 grid through the card's driver, held to the same counts, and a second program asking whether the fabric is ready | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | libvfio-user, QEMU 10.1, the guest ([setup](setup.md#8-vfio-user-optional)); the Zephyr firmware for its Zephyr half |
