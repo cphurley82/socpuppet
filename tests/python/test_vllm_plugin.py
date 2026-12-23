@@ -14,11 +14,18 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
+from types import SimpleNamespace
+
 import socpuppet_vllm
 import torch
-import vllm.distributed.parallel_state  # noqa: F401 (registers its collectives)
+
+# 💡 Importing each registers vLLM's operations: its collectives, and its
+# attention.
+import vllm.distributed.parallel_state
+import vllm.model_executor.layers.attention.attention  # noqa: F401
 from socpuppet_vllm import cards, vfio_user
 from socpuppet_vllm.operations import (
+    attention_cache,
     attention_from_a_cache,
     causal_attention,
     in_socpuppets_terms,
@@ -28,6 +35,7 @@ from socpuppet_vllm.platform import CardPlatform
 from vllm import SamplingParams
 from vllm.platforms.interface import Platform
 from vllm.utils.import_utils import resolve_obj_by_qualname
+from vllm.utils.torch_utils import LayerName
 
 import numpy_card
 from socpuppet.lowering import all_reduce
@@ -144,6 +152,73 @@ class TestVllmsOperationsInTheCardsTerms:
                     x, 0, 4, group_name="tp:0"
                 )
             )
+
+
+class Attends(torch.nn.Module):
+    """A model with one attention layer, "spam", which calls vLLM's
+    attention as vLLM's layer does: it writes into `output`."""
+
+    def forward(self, query, key, value, output):
+        torch.ops.vllm.unified_attention_with_output(
+            query, key, value, output, LayerName("spam")
+        )
+        return output
+
+
+class AttendsFromACache(Attends):
+    """The same, which says first where "spam" keeps its keys and values:
+    in its two buffers, a row a position."""
+
+    def __init__(self, context):
+        super().__init__()
+        self.register_buffer("keys", torch.zeros(context, 2, 8))
+        self.register_buffer("values", torch.zeros(context, 2, 8))
+
+    def forward(self, query, key, value, output, position):
+        attention_cache(self.keys, self.values, position, "spam")
+        return super().forward(query, key, value, output)
+
+
+def attention_rewritten(model):
+    spam = SimpleNamespace(impl=SimpleNamespace(scale=0.5))
+    return in_socpuppets_terms(
+        torch.fx.symbolic_trace(model), rank=0, layers={"spam": spam}
+    )
+
+
+class TestVllmsAttentionInTheCardsTerms:
+    def test_is_causal_attention_of_the_positions_it_is_given(self):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        attends = attention_rewritten(Attends())
+
+        mixed = attends(query, key, value, torch.empty(5, 4, 8))
+
+        torch.testing.assert_close(
+            mixed, causal_attention(query, key, value, scale=0.5)
+        )
+
+    def test_told_where_the_layer_keeps_its_keys_and_values_attends_from_them(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        attends = attention_rewritten(AttendsFromACache(context=7))
+
+        mixed = a_position_at_a_time(
+            lambda query, key, value, position: attends(
+                query, key, value, torch.empty(1, 4, 8), position
+            ),
+            query,
+            key,
+            value,
+        )
+
+        torch.testing.assert_close(
+            mixed, causal_attention(query, key, value, scale=0.5)
+        )
 
 
 class TestTheTerms:
