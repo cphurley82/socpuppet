@@ -266,7 +266,7 @@ Every row is a thing the software must get right, and a command that runs the te
 | vLLM serving a model from four cards, a card reset or its link down on the way included | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM; Zephyr too |
 | vLLM serving a model split sixteen ways from a 4 by 4 grid, by rows and then columns | `uv run pytest tests/python/test_vllm_on_a_grid.py -rA` | libvfio-user, vLLM, 16 GB of memory free; Zephyr too |
 | 🐧 vLLM on Linux in a QEMU guest serving from four cards through the card's driver: one request; a card's reset or a link down, between two requests and in the middle of one; and the cards on five cores | `uv run pytest tests/python/test_vllm_in_the_guest.py -k "not Grid" -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
-| 🐧 The same guest serving from a 4 by 4 grid's sixteen chips: in one process, with a row of chips to a core, and with a link down between two requests | `uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA` | The same, and 20 GB of memory free |
+| 🐧 The same guest serving from a 4 by 4 grid's sixteen chips: in one process and with a row of chips to a core; and a link down or a chip's reset, between two requests and in the middle of one | `uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA` | The same, and 20 GB of memory free |
 
 ### What each need is
 
@@ -361,7 +361,7 @@ What is built and tested, by who plays the host. ✅ is done and held by a test,
 | [The blade's small transformer](grid.md#a-model-on-the-grid) shared across the grid's chips | ✅ up to 64 chips: in one process, with a row of an 8 by 8 grid on each of eight cores, and with half of those rows [on another machine](grid.md#on-two-machines) | – (PyTorch's and vLLM's models, below) | ✅ at 4 by 4, in its scenarios | 🚧 |
 | A link down, a chip reset and a chip late on the grid, mended, with the model answering as before | ✅ | 🚧 | ✅ on 🎭 the stand-in firmware | 🚧 |
 | PyTorch's compiler and vLLM serving from [a 4 by 4 grid's sixteen chips](vllm-plugin.md#on-a-grid-of-sixteen) | – | ✅ | ✅ [in one process and with a row to a core](vllm-in-the-guest.md#on-a-grid-of-sixteen) | – |
-| vLLM coming through a fault on the grid | – | 🚧 | A link down between two requests is [gone round](vllm-in-the-guest.md#when-a-link-of-the-grid-goes-down). 🚧 A link down in the middle of a request, and a chip reset: nobody tends a grid's fabric while vLLM serves | – |
+| vLLM coming through a link down or a chip's reset on the grid, between two requests and [in the middle of one](vllm-plugin.md#on-a-grid) | – | 🚧 [nobody can tend it there](vllm-plugin.md#what-the-grid-leaves-out), since a chip's socket takes one client | ✅ [its operator tends the fabric](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails) | – |
 
 Beneath all of them, and done: the card, the link, the port and the switch; a card that forwards for its neighbours, tried with three in an L; the two fabric managers; and the collectives.
 

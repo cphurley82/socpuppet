@@ -1,6 +1,6 @@
 # 🐧 vLLM on Linux, driving the blade
 
-This page is about the whole of the blade's software at work at once: vLLM, as it is, on Linux in a QEMU guest, serving a prompt from a model split across the four simulated [accelerator cards](models/accelerator-card.md), through socpuppet's [platform plugin](vllm-plugin.md), the card's [Linux driver](models/card-linux-driver.md) and the runtime, with the fabric brought up first by the fabric manager through the [scale-up switch](models/scale-up-switch.md). It says what runs where, follows one request from vLLM down to a register write and across the scale-up link, and says how the guest is made. The same guest, with more memory, serves from the sixteen chips of [a 4 by 4 grid](#on-a-grid-of-sixteen) too, which have no switch.
+This page is about the whole of the blade's software at work at once: vLLM, as it is, on Linux in a QEMU guest, serving a prompt from a model split across the four simulated [accelerator cards](models/accelerator-card.md), through socpuppet's [platform plugin](vllm-plugin.md), the card's [Linux driver](models/card-linux-driver.md) and the runtime, with the fabric brought up first by the fabric manager through the [scale-up switch](models/scale-up-switch.md). It says what runs where, follows one request from vLLM down to a register write and across the scale-up link, and says how the guest is made. The same guest, with more memory, serves from the sixteen chips of [a 4 by 4 grid](#on-a-grid-of-sixteen) too, which have no switch, and comes through [a chip's reset or a link down](#when-a-chip-or-a-link-of-the-grid-fails) there as on the blade.
 
 🎓 On a real AI server, this is the stack a request goes through: a serving program (vLLM here), a framework (PyTorch), a vendor's plugin and compiler, a runtime library, a kernel driver, the card's firmware, and the fabric between the cards. A [spike](history/blade-software-spike.md) chose each layer; this page is where they meet.
 
@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest fourteen times with the blade's four cards, and then with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the fourteen:
+The test boots the guest fourteen times with the blade's four cards, and then fifteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the fourteen:
 
 - **Two serve one request**, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware.
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
@@ -176,7 +176,7 @@ How to read it: the green boxes are socpuppet's software in the guest, the orang
 
 What differs from the blade's four cards:
 
-- **The operator keeps the forwarders.** `socpuppet_vllm.accel.the_grid_up` opens every chip through the driver and every forwarder through sysfs, has `sp.GridFabricManager` give each chip its ID and its table and mark it `READY`, writes the record (the IDs, and four chips to a row), and lets the chips go. The forwarders it keeps: their counters are what the last line above reports. 💡 Over vfio-user from this machine's Python the operator [keeps nothing](vllm-plugin.md#on-a-grid-of-sixteen), since one client at a time has a chip's socket; Linux has the second road.
+- **The operator keeps the forwarders.** `socpuppet_vllm.accel.the_grid_up` opens every chip through the driver and every forwarder through sysfs, has `sp.GridFabricManager` give each chip its ID and its table and mark it `READY`, writes the record (the IDs, and four chips to a row), and lets the chips go. The forwarders it keeps: their counters are what the last line above reports, and it [tends the fabric](#when-a-chip-or-a-link-of-the-grid-fails) with them for as long as vLLM serves. 💡 Over vfio-user from this machine's Python the operator [keeps nothing](vllm-plugin.md#on-a-grid-of-sixteen), since one client at a time has a chip's socket; Linux has the second road.
 - **A worker asks its own chip.** `accel.open_card` reads the record, and takes the fabric as ready when the record says so and its own chip's forwarder is marked, which it reads through sysfs. `tools/vllm_guest/bring_up_a_grid_by_the_plugin.py` plays the two parts without vLLM, and a record written about a fabric nobody made leaves all sixteen chips not ready.
 - **The guest is bigger.** 16 GiB and 16 CPUs, where the blade's has 8 GiB and 8: vLLM's engine and sixteen workers hold about 12 GB between them. Each worker's program is 56 MB, loaded from a buffer the driver takes in one piece, so the kernel is booted with `cma=1536M`, room for the sixteen at once, 896 MB, with some to spare. Sixteen chips are [all a guest has room for](grid.md#-with-linux-as-the-head-node).
 - **numpy's threads are left as they come in the guest.** Telling the guest's processes to keep numpy and OpenMP to one thread each changed neither time (17 s to start and 4 s to answer, either way): the workers' arithmetic is the chips'. ⚠️ On this machine's side it matters a great deal, and the simulation's processes [keep numpy to one](placement.md#does-it-pay).
@@ -213,27 +213,69 @@ On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show be
 
 So a run now looks at its far ends every 0.1 ms for the 10 ms after one had something (`LOOK_EVERY_WHILE_TALKING`), and as before otherwise. The blade's four cards gained too: its stand-in answers in 1.5 s where [the blade's table](#what-it-found) has 7.3, which is from before the change. [upstream.md](upstream.md#a-guests-register-accesses-are-answered-one-at-a-time) has what was seen of QEMU.
 
-### When a link of the grid goes down
+### When a chip or a link of the grid fails
 
-Two of the boots ask twice, `serve_a_prompt.py --columns 4 --link-down 2`, and between the two requests chip 2's forwarder holds its link to chip 3 down, by a write to its register through sysfs that the operator did not ask for. The operator looks (`TheGridUp.go_round_what_went_down`), sees it, keeps the link down as one to be looked at, and has everything go round it:
+Ten of the boots ask twice, and something goes wrong with chip 2, before the second request or in the middle of it, as [on the blade](#when-a-card-or-a-link-fails): `serve_a_prompt.py --columns 4 --link-down 2` or `--reset-card 2`, and `--mid-request` for the middle. The link that goes down is chip 2's to chip 3: chip 2's forwarder holds it down, by a write to its register through sysfs that the operator did not ask for. The chip is reset by a write to its own register, behind the back of its driver and its worker. The operator tends the grid all the while (`TheGridUp.tended`), and each second answer has the CPU's tokens, on both firmwares:
 
 ```text
-fault: card 2's forwarder holds its link to card 3 down, between two requests
+fault: card 2's forwarder holds its link to card 3 down, in the middle of the second request
+did open generation 2
 saw card 2's link to card 3 go down, on port 3
 did mark the fabric not ready
 did write card 2's table: to card 3 through card 0, to card 7 through card 6, to card 11 through card 10, to card 15 through card 14
 did write card 3's table: to card 2 through card 0, to card 6 through card 7, to card 10 through card 11, to card 14 through card 15
-did reset the link between cards 2 and 3, and it trained again
-…
 did keep the link between cards 2 and 3 down, as the fabric manager holds it
-did write card 2's table: to card 3 through card 0, …
 did mark the fabric ready
-across the grid's links, 96 ways, 96 of them written to: 68288 accesses of 4471485824 bytes, of which passed on 704
+heard every card's worker say its card is well
+did mark generation 2 ready
+across the grid's links, 96 ways, 96 of them written to: 68332 accesses of 4474374616 bytes, of which passed on 618
 ```
 
-The second answer has the same tokens, on both firmwares, and 704 of its accesses were passed on by a chip between: what chips 2 and 3 send each other, 2 accesses for each of a token's 22 collectives, each way, for 8 tokens, by way of chip 0. 💡 A mend alone resets a link it finds down, and the link trains again, which is the first half of the lines above; so that the detour stays for the request, the operator then holds the link down itself, as [the grid's own scenarios](grid.md#when-things-go-wrong) do. The workers are told nothing and need nothing: no chip lost its ID or its program.
+The operator keeps the link down, as one to be looked at, and everything that went by it goes round: what chips 2 and 3 send each other by way of chip 0, and what either sent down the other's column by its own column first. 💡 The counters show it. A whole request by the detour has 704 accesses passed on by a chip between: 2 for each of a token's 22 collectives, each way, for 8 tokens. Here there are 618, since the first tokens of the request went by the link while it was up, and one token's run was cut short and done again.
 
-⚠️ This is much less than [the blade has](#when-a-card-or-a-link-fails). Nothing watches a grid's fabric while vLLM serves: the program's operator looks once, straight after the fault, between two requests. A link that goes down in the middle of a request, and a chip that is reset, are not mended: [what the grid leaves out](vllm-plugin.md#what-the-grid-leaves-out) says what that takes.
+```text
+fault: card 2 is reset, in the middle of the second request
+did open generation 2
+saw card 2 with an empty table: it was reset, and has lost its ID too
+saw card 0's link to card 2 go down, on port 2
+… (its links to cards 1, 3, 6, 10 and 14 too)
+did mark the fabric not ready
+did write card 0's table: no way to card 2, to card 6 through card 4, to card 10 through card 8, to card 14 through card 12
+… (and each of the other fourteen's)
+did take card 2 out of the fabric
+saw card 0's link to card 2 come up, on port 2
+…
+did leave card 2's ID 0x12 to the program that has the card
+did write card 2's table: to card 0 straight, to card 1 straight, to card 3 straight, …
+did write card 0's table: to card 2 straight, to card 6 through card 2, to card 10 through card 2, to card 14 through card 2
+…
+did mark the fabric ready
+heard every card's worker say its card is well
+did mark generation 2 ready
+```
+
+A chip that is reset has an empty table, which is how the operator knows it at once, and the others go round it while its firmware starts again. Then the operator writes its table, and its ID is its worker's to give, which has the chip open ([step by step](vllm-plugin.md#on-a-grid)). 🎭 The stand-in is back before the operator has looked, so there the links are seen to `go down and come up again`, and nothing is taken out. ⚠️ A Zephyr chip that is reset boots from its ROM, so those boots serve the chips from a process of the simulation's, which gives each its ROM (`serve_in_a_process(..., card_rom=...)`), and the last two of them with [a row of chips on each of four cores](placement.md#a-qemu-guests-cards-on-cores).
+
+What a fault cost, in seconds to answer the request it came to beside the request before it, one run each on this machine with 3 to 12 other programs wanting its cores. ⚠️ Read them for which is larger: a fault in the middle lands where it lands, between two tokens' runs or in one, and only the second kind has a run to do again and sixteen programs of 56 MB to load again.
+
+| What went wrong | The chips | The request before (s) | The request it came to (s) |
+|---|---|---|---|
+| a chip reset between two requests | 🎭 the stand-in, in a process of their own | 4.2 | 4.2 |
+| | Zephyr, in a process of their own | 6.7 | 9.6 |
+| a chip reset in the middle | 🎭 the stand-in, in a process of their own | 4.2 | 4.3 |
+| | Zephyr, in a process of their own | 7.4 | 39.6 |
+| | 🎭 the stand-in, on four cores | 3.8 | 3.7 |
+| | Zephyr, on four cores | 8.3 | 9.7 |
+| a link down between two requests | 🎭 the stand-in, in the test's process | 16.6 | 11.8 |
+| | Zephyr, in the test's process | 16.4 | 14.2 |
+| a link down in the middle | 🎭 the stand-in, in the test's process | 14.4 | 13.4 |
+| | Zephyr, in the test's process | 15.7 | 48.2 |
+
+- **A reset Zephyr chip is waited for**: its firmware boots again, and in the middle of a request that and the loads took half a minute once, and a second or so another time.
+- **The tending itself did not show.** A request with nobody tending was no quicker, in one run of each under the same load (33 s against 13 to 15 s, in the test's process): the operator's 112 register reads a look are few beside what sixteen workers ask their chips. 🚧 It is not measured on a quiet machine.
+- ⚠️ **The rows with the chips in the test's process are several times slower than the rest, fault or not**: there numpy is as it comes, where a process the simulation starts keeps it to one thread ([why that matters](placement.md#does-it-pay)).
+
+⚠️ What is not tried: a chip reset again while it is being mended, two faults at once, a chip that never comes back, and letting a kept link up again, which nothing in the plugin does. And with vLLM's workers in this machine's Python, not in a guest, [nobody can tend a grid](vllm-plugin.md#what-the-grid-leaves-out).
 
 ## The vLLM guest
 

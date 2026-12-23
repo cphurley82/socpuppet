@@ -216,7 +216,7 @@ How to read it: the green boxes are socpuppet's, the orange one is a file, and e
 What differs from the blade is three things, and the worker, the compiling and the step are the same code:
 
 - **The cards add up by rows and then columns.** vLLM's all-reduce is still one operation in the graph, and the lowering still writes it with `sp.Communicator`. The operator's record says how many cards are in a row, each worker hands that to its backend (`CardBackend(columns=4)`), and the cards [add up along each row and then down each column](grid.md#how-the-chips-add-up): a card sends to its six neighbours, and no card passes anything on for another.
-- **The operator keeps nothing.** A grid has no switch to keep: each card's forwarder is in the card, and one client at a time has a card's socket. So `the_grid_up` brings the fabric up with `sp.GridFabricManager`, writes the record, and hangs up. `fabric.traffic()` connects again to read the forwarders' counters, before vLLM starts or once it has ended.
+- **The operator keeps nothing.** A grid has no switch to keep: each card's forwarder is in the card, and one client at a time has a card's socket. So `the_grid_up` brings the fabric up with `sp.GridFabricManager`, writes the record, and hangs up. `fabric.traffic()` connects again to read the forwarders' counters, before vLLM starts or once it has ended. ⚠️ So from this machine's Python nobody tends a grid while vLLM serves, and `fabric.tended()` refuses, saying so. 🐧 On Linux the operator keeps the forwarders and [tends the grid](#on-a-grid).
 - **A worker asks its own card too.** It takes the fabric as ready when the operator's record says so *and* its own card's forwarder is marked [`READY`](models/scale-up-forwarder.md#the-registers). 💡 The record is a file, and a file outlives what it was written about, a simulation started again, say. The mark is the card's own: only a fabric manager that wrote the card's table sets it, and the card's reset clears it. A blade's workers have only the record, since the switch's mark is in the switch, which they cannot reach.
 
 ### What a model needs to be split sixteen ways
@@ -248,7 +248,8 @@ A token sends 22 collectives across the links (an all-reduce after the embedding
 
 ### What the grid leaves out
 
-- 🚧 **Nobody tends a grid's fabric while vLLM serves.** The record's generation stays 1. So a link that goes down in the middle of a request, or a card that is reset, is not mended: by the workers' rules its request ends with `error` once its patience is up, as [a fault nobody mends](#when-a-card-or-a-link-fails) does on the blade, and so does each request after it. 🐧 One fault is played, on Linux in the guest: a link held down between two requests, which the operator sees when it is asked to look, and has the cards go round, so that the next request has the same tokens ([how](vllm-in-the-guest.md#when-a-link-of-the-grid-goes-down)). What the rest needs: something that looks all the while, as the blade's `tended` does; a road to each card's forwarder beside the card's worker, which 🐧 Linux has through sysfs and a vfio-user socket has not; the grid's fabric manager mending with the cards let go, as the blade's does (`let_the_cards_go`), so that a reset card is given its ID by its worker; and `TheFabric` taking either manager, so that the generation and the workers' word of a fault mean on a grid what they mean on the blade.
+- ⚠️ **Over vfio-user nobody tends a grid's fabric.** The forwarders are in the cards, a card's socket takes one client, and that client is the card's worker. So with the workers in this machine's Python a link that goes down or a card that is reset while vLLM serves is not mended: by the workers' rules its request ends with `error` once its patience is up, as [a fault nobody mends](#when-a-card-or-a-link-fails) does on the blade, and so does each request after it. 🐧 On Linux in the guest the operator reaches each forwarder through sysfs, beside the card's driver, and vLLM comes through a link down and a card's reset, between two requests and in the middle of one ([on a grid](#on-a-grid)).
+- **A link that is kept down stays down.** The grid's operator keeps down a link that went down, and nothing in the plugin lets it up again: that is for whoever looked at the link, with the fabric manager's `let_up`, which the operator does not pass on.
 - 🐧 **vLLM on Linux in the QEMU guest**, through the card's driver, serves from the same grid with the same tokens: [on a grid of sixteen](vllm-in-the-guest.md#on-a-grid-of-sixteen) has it, its times, and the operator there, which keeps the forwarders (`socpuppet_vllm.accel.the_grid_up`).
 - **Sixteen cards, since a guest has room for sixteen** ([why](grid.md#-with-linux-as-the-head-node)), and vLLM needs a model whose shape divides by the number of cards.
 - **The simulation is one process**, so the sixteen cards take turns on one core while the sixteen workers each have their own.
@@ -304,6 +305,57 @@ How to read it: time runs down the page, and the open arrowheads into the operat
 
 ⚠️ The switch's own `READY` mark says that the links are up and the routes written, and once the operator has let the cards go it cannot say more: the workers go by the record, not by it.
 
+### On a grid
+
+🐧 A grid of sixteen is tended the same way, by the same code, where the operator has a road to each card's forwarder beside the card's worker: on Linux, through sysfs ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)). `socpuppet_vllm.fabric.Tended` is the look, the generations and the words, and asks five things of a fabric manager, which `sp.FabricManager` and `sp.GridFabricManager` both do: let the cards go, say whether a link has changed, mend, say whether every card reaches every other, and count the traffic. `TheFabric` is the blade's operator and `TheGridUp` the grid's. What differs is what each has in its hands:
+
+| | A blade's operator | A grid's operator |
+|---|---|---|
+| Has | the switch | each card's forwarder: its links, its table, its `READY` mark, its counters |
+| Sees a card's reset | as its link going down and coming up | as the card's table gone empty, at once, and its six links going down |
+| Mends a link that went down | resets the switch's port, which trains it again | **keeps it down**, as one to be looked at, and writes the two cards' tables to go round it ([the detour](grid.md#the-way-round)) |
+| Gives a reset card | its route in the switch | its table, and its `READY` mark once every table is written |
+| Leaves to the card's worker | the card's accelerator ID, its enabling and its program | the same |
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 230, "actorMargin": 100}}}%%
+sequenceDiagram
+    participant n as chip 2's six<br/>neighbours' forwarders
+    participant f as chip 2's forwarder
+    participant op as the operator<br/>(TheGridUp.tended)
+    participant w as chip 2's worker<br/>(Rank)
+    participant c as chip 2
+    participant p as the other<br/>fifteen workers
+    Note over n,p: a token's run is on every chip · generation 1 is ready
+    Note over c,f: reset: its ID and program are gone,<br/>its table is empty, its links are down
+    f-)n: my links went down
+    w->>c: is my run done?
+    c-->>w: the card was reset
+    w-)op: card2.json: generation 1, the card was reset
+    op-)w: fabric.json: generation 2, not ready
+    op-)p: the same file
+    p->>p: abort their runs
+    op->>f: look: the table is empty
+    op->>n: write: nothing goes by chip 2
+    Note over c: its firmware starts again,<br/>and trains its links
+    op->>f: write chip 2's table
+    op->>n: write: by chip 2 again · READY on all sixteen
+    w->>c: enable · IDENTIFY · ASSIGN_ID 0x12
+    w-)op: card2.json: generation 2, well
+    p-)op: fifteen more: generation 2, well
+    op-)w: fabric.json: generation 2, ready
+    op-)p: the same file
+    Note over w,p: every rank loads its program again,<br/>and all run the same token again
+```
+
+How to read it: time runs down, and as [above](#when-a-card-or-a-link-fails) the open arrowheads into the operator and out of it are files. The two columns on the left are registers, which only the operator touches, through sysfs; the worker touches only its chip, through the driver. Nothing goes by a chip that is away, and the others reach each other all the while, but no token is worked out without it: every chip has a share of every layer.
+
+- **Who watches.** The operator, every 20 ms: it reads each forwarder's link status (112 registers for sixteen chips) and the workers' words. 🎓 A real fabric manager is interrupted; a forwarder interrupts nobody here.
+- **Who gives a reset chip its ID.** Its own worker, which has it open: the operator's fabric manager has let the chips go (`GridFabricManager.let_the_cards_go`), writes the chip's table when a link of its is up again, and says `did leave card 2's ID 0x12 to the program that has the card`.
+- **Why a link is kept down.** A mend alone resets a link it finds down, and the link trains again: what broke once would carry the next token. Kept down (`GridFabricManager.keep_down_what_goes_down`), it is gone round, and the forwarders' counters show it: for a token, the two chips' 44 accesses each way are passed on by a chip between. ⚠️ Nothing in the plugin lets it up again.
+- **A worker's two marks.** A worker takes the fabric as ready when the record says so and its own chip's forwarder is marked `READY`. With the chips let go the mark says that the tables are written, and cannot say that a reset chip has its ID yet: the record's generation says that, since the operator calls it ready only once all sixteen workers have said their chips are well.
+- **What a fault costs.** A link down or a reset between two requests costs the next request the mend alone, a few looks: no program was cut short, so only a reset chip's own is loaded again. In the middle of a run it costs that run, done again, and all sixteen programs loaded again, 56 MB each. ([what it found](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails))
+
 ## Where it lives
 
 `plugins/vllm/` is a distribution of its own, `socpuppet-vllm`, beside the package and not in it: vLLM finds a plugin by an entry point, which only an installed distribution has, and the plugin needs vLLM, which socpuppet's wheel must not. The `vllm` group installs it from the repo, editable. 💡 It can be cut as a second distribution as it is, its version and its dependency on socpuppet stated then.
@@ -338,7 +390,7 @@ Starting includes compiling each rank's model for its card (Dynamo, AOT Autograd
 - **One request at a time**, and **greedy sampling alone**: a request for another temperature is refused, saying so.
 - **32-bit floats only.**
 - **A fault as vLLM starts.** From when a worker has joined the fabric until its program is loaded, which is while the model is compiled, a reset or a link down still ends vLLM's start.
-- **On a grid, no tending**: [what the grid leaves out](#what-the-grid-leaves-out).
+- **On a grid over vfio-user, no tending**, and a link kept down is never let up: [what the grid leaves out](#what-the-grid-leaves-out).
 - **A card that does not come back.** The tensor parallelism is of four, and nothing serves with three: every request waits out its patience and ends with `error` until the card is there again.
 - **Tensor parallelism alone**: no pipeline across the cards through vLLM.
 - **The OpenAI-compatible server** is vLLM's, and not tried here.
