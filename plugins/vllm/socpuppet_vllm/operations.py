@@ -76,25 +76,61 @@ def causal_attention(
     many of the queries' (grouped-query attention). Returns the mix as the
     queries are shaped.
     """
-    positions, heads, size = query.shape
-    kv_heads = key.shape[1]
-    shared = heads // kv_heads
-
-    def by_head(x: torch.Tensor) -> torch.Tensor:
-        x = x.transpose(0, 1)
-        if shared > 1:
-            x = (
-                x.unsqueeze(1)
-                .expand(kv_heads, shared, positions, size)
-                .reshape(heads, positions, size)
-            )
-        return x
-
+    positions, heads, _ = query.shape
     queries = query.transpose(0, 1)
-    scores = torch.bmm(queries, by_head(key).transpose(1, 2)) * scale
+    scores = torch.bmm(queries, _by_head(key, heads).transpose(1, 2)) * scale
     mask = torch.full((positions, positions), float("-inf")).triu(1)
     weights = torch.softmax(scores + mask, dim=-1)
-    return torch.bmm(weights, by_head(value)).transpose(0, 1)
+    return torch.bmm(weights, _by_head(value, heads)).transpose(0, 1)
+
+
+def attention_from_a_cache(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    position: torch.Tensor,
+    *,
+    scale: float,
+) -> torch.Tensor:
+    """One position's mix of the values kept up to it, its own among them.
+
+    `query` is the position's, (1, heads, head size), and `key` and
+    `value` its keys and values, (1, their heads, head size). They are
+    written into the row `position` of `keys` and `values`, the cache,
+    each (context, their heads, head size), and the mix is of the rows up
+    to that one: what `causal_attention` of every position so far gives
+    the last. 💡 The rows after it are never read, so a request starts at
+    position 0 with nothing cleared.
+    """
+    keys.index_copy_(0, position, key)
+    values.index_copy_(0, position, value)
+    heads = query.shape[1]
+    queries = query.transpose(0, 1)
+    scores = torch.bmm(queries, _by_head(keys, heads).transpose(1, 2)) * scale
+    seen = torch.arange(keys.shape[0]) <= position
+    weights = torch.softmax(torch.where(seen, scores, float("-inf")), dim=-1)
+    return torch.bmm(weights, _by_head(values, heads)).transpose(0, 1)
+
+
+def _by_head(x: torch.Tensor, heads: int) -> torch.Tensor:
+    """Keys or values, with a row for each of the queries' `heads`.
+
+    `x` is (positions, their heads, head size), and each of their heads
+    is shared by as many of the queries' as it takes to make `heads`:
+    (heads, positions, head size).
+    """
+    positions, kv_heads, size = x.shape
+    shared = heads // kv_heads
+    x = x.transpose(0, 1)
+    if shared > 1:
+        x = (
+            x.unsqueeze(1)
+            .expand(kv_heads, shared, positions, size)
+            .reshape(heads, positions, size)
+        )
+    return x
 
 
 def rms_norm(

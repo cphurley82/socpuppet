@@ -19,6 +19,7 @@ import torch
 import vllm.distributed.parallel_state  # noqa: F401 (registers its collectives)
 from socpuppet_vllm import cards, vfio_user
 from socpuppet_vllm.operations import (
+    attention_from_a_cache,
     causal_attention,
     in_socpuppets_terms,
     rms_norm,
@@ -28,7 +29,9 @@ from vllm import SamplingParams
 from vllm.platforms.interface import Platform
 from vllm.utils.import_utils import resolve_obj_by_qualname
 
+import numpy_card
 from socpuppet.lowering import all_reduce
+from socpuppet.torch_backend import CardBackend
 
 
 class TestTheEntryPoint:
@@ -169,3 +172,141 @@ class TestTheTerms:
             rms_norm(x, weight, 1e-5),
             torch.nn.functional.rms_norm(x, (8,), weight, 1e-5),
         )
+
+
+def a_position_at_a_time(attend, query, key, value):
+    """Each position's mix, `attend` asked for one at a time in order from
+    0, with the position's query, key and value and its number: a row for
+    each."""
+    return torch.cat(
+        [
+            attend(
+                query[at : at + 1],
+                key[at : at + 1],
+                value[at : at + 1],
+                torch.tensor([at]),
+            )
+            for at in range(len(query))
+        ]
+    )
+
+
+def from_a_cache_in(keys, values):
+    """`attention_from_a_cache`, of the cache in `keys` and `values`."""
+
+    def attend(query, key, value, position):
+        return attention_from_a_cache(
+            query, key, value, keys, values, position, scale=0.5
+        )
+
+    return attend
+
+
+class TestAttentionFromACache:
+    def test_gives_each_position_what_causal_attention_of_them_all_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        # A cache for a context of 7 positions, of which the request has 5.
+        attend = from_a_cache_in(torch.zeros(7, 2, 8), torch.zeros(7, 2, 8))
+
+        mixed = a_position_at_a_time(attend, query, key, value)
+
+        torch.testing.assert_close(
+            mixed, causal_attention(query, key, value, scale=0.5)
+        )
+
+    def test_asked_again_from_position_0_reads_nothing_an_earlier_request_left(
+        self,
+    ):
+        torch.manual_seed(0)
+        earlier = [
+            torch.randn(5, 4, 8),
+            torch.randn(5, 2, 8),
+            torch.randn(5, 2, 8),
+        ]
+        query = torch.randn(2, 4, 8)
+        key, value = torch.randn(2, 2, 8), torch.randn(2, 2, 8)
+        attend = from_a_cache_in(torch.zeros(7, 2, 8), torch.zeros(7, 2, 8))
+        a_position_at_a_time(attend, *earlier)
+
+        mixed = a_position_at_a_time(attend, query, key, value)
+
+        torch.testing.assert_close(
+            mixed, causal_attention(query, key, value, scale=0.5)
+        )
+
+
+class KeepsACache(torch.nn.Module):
+    """Attention of a position a call, its cache in two buffers, as the
+    plugin's worker keeps one for each of a model's attention layers."""
+
+    def __init__(self, *, context, kv_heads, head_size):
+        super().__init__()
+        self.register_buffer("keys", torch.zeros(context, kv_heads, head_size))
+        self.register_buffer(
+            "values", torch.zeros(context, kv_heads, head_size)
+        )
+
+    def forward(self, query, key, value, position):
+        return attention_from_a_cache(
+            query, key, value, self.keys, self.values, position, scale=0.5
+        )
+
+
+def compiled_for_a_card(kept):
+    """`kept`, compiled for 🎭 a card in numpy, to be called with no
+    gradients."""
+    compiled = torch.compile(
+        kept,
+        backend=CardBackend(numpy_card.Host(), numpy_card.Card()),
+        dynamic=False,
+        fullgraph=True,
+    )
+
+    def on_a_card(*given):
+        with torch.no_grad():
+            return compiled(*given)
+
+    return on_a_card
+
+
+@pytest.mark.usefixtures("fresh_dynamo")
+class TestAttentionFromACacheOnACard:
+    def test_gives_each_position_what_causal_attention_of_them_all_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        on_a_card = compiled_for_a_card(
+            KeepsACache(context=7, kv_heads=2, head_size=8)
+        )
+
+        mixed = a_position_at_a_time(on_a_card, query, key, value)
+
+        # 💡 The card's sums are numpy's, in another order than PyTorch's:
+        # as near as 32-bit floats come, and no nearer.
+        torch.testing.assert_close(
+            mixed,
+            causal_attention(query, key, value, scale=0.5),
+            rtol=1e-4,
+            atol=1e-5,
+        )
+
+    def test_keeps_the_cache_on_the_card_and_never_writes_the_hosts(self):
+        torch.manual_seed(0)
+        kept = KeepsACache(context=7, kv_heads=2, head_size=8)
+        on_a_card = compiled_for_a_card(kept)
+
+        a_position_at_a_time(
+            on_a_card,
+            torch.randn(5, 4, 8),
+            torch.randn(5, 2, 8),
+            torch.randn(5, 2, 8),
+        )
+
+        assert not kept.keys.any()
+        assert not kept.values.any()
