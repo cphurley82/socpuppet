@@ -136,10 +136,10 @@ Each card but the first waits for the activations from the card before it, runs 
 `blade(..., cache=True)` has the cards keep one, and `transformer.programs(..., cache=True)` writes the programs that do:
 
 ```mermaid
-flowchart LR
+flowchart TB
     input(["a token and<br/>its position"]) --> embed["embedding + the<br/>position's row:<br/>32 numbers"]
     subgraph block["an attention block, with a cache"]
-        direction LR
+        direction TB
         qkv["the token's query,<br/>key and value"]
         cache[("the cache:<br/>a row a position,<br/>kept from<br/>run to run")]
         mix["CACHED_ATTENTION:<br/>the values mixed<br/>by the query"]
@@ -153,7 +153,7 @@ flowchart LR
     class cache kept
 ```
 
-How to read it: one run of a card's program, left to right. The yellow drum is the only thing that outlasts the run: everything else is worked out afresh from the one token that came in.
+How to read it: one run of a card's program, top to bottom. The yellow drum is the only thing that outlasts the run: everything else is worked out afresh from the one token that came in.
 
 - **What state is where.** The cache is a tensor of the card's program, in the card's memory, one for each layer: 32 rows, a position's keys and then its values. Split layer by layer, each card keeps the rows of **its own heads** and no other card's. As a pipeline, each card keeps the caches of **its own layers**. The host keeps only the tokens.
 - **What a run is given**: one token and its position, 8 bytes, where the plain way gives the whole context. The host runs the programs once for each token of the prompt, in order from position 0, which fills the caches, and then once for each token of the answer but the last (`transformer.answer_with`).
@@ -283,7 +283,7 @@ How to read it: three pieces of the host's software take a turn each. The **runt
 Without a cache a card holds nothing between runs, so the cards answer again from the top and nobody can tell. With `cache=True` they hold the request's keys and values, and the scenarios are played harder: the fault comes **part way through a request**, after four of its eight tokens.
 
 ```mermaid
-flowchart LR
+flowchart TB
     before(["the cards have answered<br/>with 4 tokens of 8"]) --> fail["a fault:<br/>a link down, or a card reset"]
     fail --> mend["the runs are aborted,<br/>the fabric mended,<br/>the programs loaded again"]
     mend --> lost{{"the caches are gone<br/>with the programs"}}
