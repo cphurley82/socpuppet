@@ -69,6 +69,9 @@ class Standing(NamedTuple):
     generation: int
     #: Whether every card is well and routed to, in this generation.
     ready: bool
+    #: For cards that are a grid, row by row: how many are in a row. None
+    #: for a blade's, which a switch joins.
+    columns: int | None = None
 
 
 class Word(NamedTuple):
@@ -108,7 +111,12 @@ class FabricRecord:
                 "socpuppet_vllm.vfio_user or socpuppet_vllm.accel), and keep "
                 "it up until vLLM has ended."
             ) from None
-        return Standing(tuple(said["ids"]), said["generation"], said["ready"])
+        return Standing(
+            tuple(said["ids"]),
+            said["generation"],
+            said["ready"],
+            said["columns"],
+        )
 
     def clear(self) -> None:
         """Take the record away, and every worker's word with it."""
@@ -304,16 +312,22 @@ def bring_up(
 
 @contextlib.contextmanager
 def recorded(
-    directory: str | os.PathLike[str], ids: Sequence[int]
+    directory: str | os.PathLike[str],
+    ids: Sequence[int],
+    *,
+    columns: int | None = None,
 ) -> Iterator[FabricRecord]:
     """🧵 The fabric recorded in `directory`, its cards' IDs `ids`: ready.
 
-    The record is taken away at the end. Record it once the operator has
-    let the cards go: a worker opens its card once the record is there.
+    For a grid's cards, `columns` is how many are in a row. The record is
+    taken away at the end. Record it once the operator has let the cards
+    go: a worker opens its card once the record is there.
     """
     record = FabricRecord(directory)
     record.clear()
-    record.stand(Standing(tuple(ids), generation=1, ready=True))
+    record.stand(
+        Standing(tuple(ids), generation=1, ready=True, columns=columns)
+    )
     try:
         yield record
     finally:

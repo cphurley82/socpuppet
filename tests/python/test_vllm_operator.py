@@ -49,7 +49,7 @@ def kept(tmp_path):
 class TestWhenNothingHasGoneWrong:
     def test_a_look_does_nothing(self, kept):
         assert kept.operator.look() == []
-        assert kept.record.standing() == ((A, B), 1, True)
+        assert generation_of(kept.record) == (1, True)
 
 
 class TestWhenALinkGoesDown:
@@ -178,6 +178,17 @@ class TestARecordLeftByAnOperatorBefore:
 
         with recorded(tmp_path, [A, B]) as record:
             assert record.word_of(0) is None
+
+
+class TestTheRecordOfAGrid:
+    def test_says_how_many_cards_are_in_a_row(self, tmp_path):
+        with recorded(tmp_path, [A, B, A + 1, B + 1], columns=2) as record:
+            assert record.standing().columns == 2
+
+
+class TestTheRecordOfABlade:
+    def test_says_its_cards_are_in_no_rows(self, kept):
+        assert kept.record.standing().columns is None
 
 
 def generation_of(record):
