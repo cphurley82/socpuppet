@@ -678,13 +678,17 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
 // and each process looks at them all between any two moments, nearly
 // always to find nothing: at a read of each pipe, 23 million reads for the
 // 107 thousand messages of one prompt. Pipes that can say by a descriptor
-// whether anything has come are asked all at once.
+// whether anything has come are asked all at once, from the look after
+// the one that first hears each say so.
 TEST(WhenNothingHasComeThroughPipesWhoseDescriptorsSaySo, NoneIsLookedAt) {
   socpuppet::ProcessBridges bridges;
   PipeThatCountsItsLooks first_pipe;
   PipeThatCountsItsLooks second_pipe;
   const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
   const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+  bridges.TakeWhatHasCome();
+  first_pipe.looks = 0;
+  second_pipe.looks = 0;
 
   const bool something_came = bridges.TakeWhatHasCome();
 
@@ -699,6 +703,9 @@ TEST(WhenSomethingHasComeThroughOneOfSeveralPipes, ThatOneAloneIsLookedAt) {
   PipeThatCountsItsLooks second_pipe;
   const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
   const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+  bridges.TakeWhatHasCome();
+  first_pipe.looks = 0;
+  second_pipe.looks = 0;
   second_pipe.AGoodbyeComes();
 
   const bool something_came = bridges.TakeWhatHasCome();
@@ -707,6 +714,18 @@ TEST(WhenSomethingHasComeThroughOneOfSeveralPipes, ThatOneAloneIsLookedAt) {
   EXPECT_EQ(first_pipe.looks, 0);
   EXPECT_EQ(second_pipe.looks, 1);
   EXPECT_TRUE(second.FarEndHasSaidGoodbye());
+}
+
+// ⚠️ What has come by the first look of all is taken at it: nothing has
+// asked the system about that pipe's descriptor yet.
+TEST(WhenSomethingHasComeByTheFirstLookOfAll, ItIsTaken) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  const socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+  pipe.AGoodbyeComes();
+
+  EXPECT_TRUE(bridges.TakeWhatHasCome());
+  EXPECT_TRUE(end.FarEndHasSaidGoodbye());
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

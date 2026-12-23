@@ -34,9 +34,11 @@ class ProcessBridgePipe {
 
   // A descriptor that says whether anything has come: while it is not
   // readable, nothing has, and TakeWhatHasCome would give nothing. 💡 So
-  // one question about many pipes' descriptors at once (a poll) spares a
-  // look at each. Nothing, when the pipe cannot promise that now: it is
-  // then looked at itself.
+  // one question to the system about many pipes' descriptors at once
+  // (core/readable_descriptors.h) spares a look at each. Nothing, when the
+  // pipe cannot promise that now: it is then looked at itself. A pipe
+  // names the same descriptor each time it names one, open for as long as
+  // the pipe is.
   virtual std::optional<int> ReadableIfAnythingHasCome() const {
     return std::nullopt;
   }

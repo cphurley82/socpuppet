@@ -25,6 +25,7 @@ add_executable(unit_tests
   unit/process_bridge_frame_test.cpp
   unit/prp_test.cpp
   unit/qbox_fates_test.cpp
+  unit/readable_descriptors_test.cpp
   unit/rtc_logic_test.cpp
   unit/scale_up_atomic_test.cpp
   unit/scale_up_forwarder_logic_test.cpp

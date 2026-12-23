@@ -29,6 +29,7 @@
 
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
+#include "socpuppet/core/readable_descriptors.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/tie_low.h"
 #include "socpuppet/platform/transport.h"
@@ -45,7 +46,10 @@ class ProcessBridgeEnd;
 class ProcessBridges {
  public:
   // For an end: its pipe is read with the others' from now on.
-  void Add(ProcessBridgeEnd& end) { ends_.push_back(&end); }
+  void Add(ProcessBridgeEnd& end) {
+    ends_.push_back(&end);
+    is_watched_.push_back(false);
+  }
 
   // Takes what has come through every pipe: replies are put by for the
   // calls that wait for them, and the far ends' requests for answering; in
@@ -104,9 +108,10 @@ class ProcessBridges {
 
  private:
   std::vector<ProcessBridgeEnd*> ends_;
-  // What a look asks of the pipes' descriptors, one for each end: kept
-  // from one look to the next, so that a look allocates nothing.
-  std::vector<pollfd> asked_;
+  // The descriptors of the pipes that say by one whether anything has
+  // come, and whether each end's is among them yet.
+  ReadableDescriptors watched_;
+  std::vector<bool> is_watched_;
   bool in_step_ = false;
   bool said_goodbye_ = false;
 };
@@ -615,28 +620,22 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 inline bool ProcessBridges::TakeWhatHasCome() {
   // 💡 A look nearly always finds nothing, and a process may have a
   // hundred pipes: the ones that can say by a descriptor whether anything
-  // has come are asked all at once, by one poll, and only those that say
-  // so are read. One such pipe is as cheaply read as asked.
-  asked_.clear();
-  std::size_t can_say = 0;
-  for (const ProcessBridgeEnd* end : ends_) {
-    const std::optional<int> says = end->ReadableIfAnythingHasCome();
-    if (says) ++can_say;
-    // poll() passes over a descriptor below zero, and says nothing of it.
-    asked_.push_back({.fd = says.value_or(-1), .events = POLLIN, .revents = 0});
-  }
-  // If the question fails, every pipe is looked at, as if none could say.
-  const bool answered =
-      can_say > 1 &&
-      ::poll(asked_.data(), static_cast<nfds_t>(asked_.size()), 0) >= 0;
+  // has come are asked all at once, by one call to the system, and only
+  // those that say so are read.
+  const std::span<const int> readable = watched_.Readable();
   bool something_came = false;
   for (std::size_t index = 0; index < ends_.size(); ++index) {
-    // Anything it says of a descriptor is something to look at: that its
-    // far end hung up, too.
-    const bool nothing_has_come =
-        answered && asked_[index].fd >= 0 && asked_[index].revents == 0;
-    if (nothing_has_come) continue;
-    if (ends_[index]->TakeWhatHasCome()) something_came = true;
+    ProcessBridgeEnd& end = *ends_[index];
+    if (const std::optional<int> says = end.ReadableIfAnythingHasCome()) {
+      if (std::ranges::find(readable, *says) == readable.end()) {
+        // Unless it has only now begun to say so: watched from the next
+        // look on, and read at this one.
+        if (is_watched_[index]) continue;
+        watched_.Watch(*says);
+        is_watched_[index] = true;
+      }
+    }
+    if (end.TakeWhatHasCome()) something_came = true;
   }
   return something_came;
 }

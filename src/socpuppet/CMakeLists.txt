@@ -47,6 +47,7 @@ target_sources(socpuppet_core INTERFACE
     core/process_bridge_pipe.h
     core/process_bridge_frame.h
     core/process_bridge_message.h
+    core/readable_descriptors.h
     core/script.h
     core/socket_pipe.h
     core/pin_listener.h
