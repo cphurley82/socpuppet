@@ -27,11 +27,16 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
+from cast import ROM_FOR_A_32_BIT_CPU
 from forwarding import last_refusal
 from grid_talk import (
+    GIVEN_ITS_ID,
+    LATE,
+    RESET,
     THE_DETOUR_OF_2_BY_3,
     how_the_pairs_did,
     how_they_do_with_a_link_down,
+    how_they_do_without_a_chip,
 )
 from socpuppet import tensor_operations, transformer
 from socpuppet.boards.accelerator import card_registers
@@ -42,15 +47,14 @@ from socpuppet.boards.grid import (
     pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import WINDOWS_FOR_EVERY_BUS
-from socpuppet.collectives import finish_together, start_together
-from socpuppet.errors import AcceleratorError, CollectiveError
+from socpuppet.errors import AcceleratorError
 from socpuppet.fabric_manager import IdGiven
 from socpuppet.grid_fabric_manager import (
     CardCutOff,
     TableLost,
     forwarder_of,
 )
-from socpuppet.grid_scenarios import GridFaults, link_down
+from socpuppet.grid_scenarios import SCENARIOS, GridFaults, play
 from socpuppet.regs import accelerator_response, scale_up_forwarder
 from socpuppet.transformer import PROMPT, TOKENS
 
@@ -90,10 +94,19 @@ class Tried(NamedTuple):
 
 @pytest.fixture
 def the_head_node_does(firmware):
-    """Runs a script of this module, by its name, on the head node of a grid,
-    and returns what it returns."""
+    """Runs a script of this module, or a scenario by its name, on the head
+    node of a grid, and returns what it returns."""
 
     def run(script, rows, columns, chips="the stand-in", cores=1):
+        # A chip that is reset starts afresh from its ROM.
+        runs = (
+            {
+                "card_image": str(firmware(IMAGE)),
+                "card_rom": str(firmware(ROM_FOR_A_32_BIT_CPU)),
+            }
+            if chips == "Zephyr"
+            else {}
+        )
         RETURNED.clear()
         sp.run_on_cores(
             grid_with_a_script,
@@ -104,13 +117,33 @@ def the_head_node_does(firmware):
             timeout=STUCK,
             rows=rows,
             columns=columns,
-            card_image=str(firmware(IMAGE)) if chips == "Zephyr" else None,
-            script=script.__name__,
+            **runs,
+            script=script if isinstance(script, str) else script.__name__,
         )
         (returned,) = RETURNED
         return returned
 
     return run
+
+
+@pytest.fixture
+def the_head_node_plays(the_head_node_does):
+    """Plays one of `SCENARIOS` on a grid, and returns what the head node
+    said, a `Heard` for each line."""
+
+    def run(scenario, rows, columns, chips="the stand-in"):
+        assert scenario in SCENARIOS
+        return the_head_node_does(scenario, rows, columns, chips)
+
+    return run
+
+
+@pytest.fixture(scope="module")
+def numpy_s_answer():
+    """The letters plain numpy answers the prompt with."""
+    return transformer.decode(
+        transformer.Transformer().generate(transformer.encode(PROMPT), TOKENS)
+    )
 
 
 @pytest.mark.platform
@@ -145,9 +178,9 @@ class TestALinkHeldDown:
 @pytest.mark.platform
 class TestTheScenarioOfALinkThatGoesDownForAnyHeadNode:
     def test_every_pair_is_reached_at_each_step_and_the_detour_spares_the_link(
-        self, the_head_node_does
+        self, the_head_node_plays
     ):
-        said = the_head_node_does(the_scenario_of_a_link_down, 2, 3)
+        said = lines(the_head_node_plays("link down", 2, 3))
 
         assert how_the_pairs_did(said) == how_they_do_with_a_link_down(2, 3)
         assert THE_DETOUR_OF_2_BY_3 in said
@@ -232,36 +265,88 @@ class TestTwoLinksDownAtOnce:
 
 
 @pytest.mark.platform
-class TestAModelWhoseLinkGoesDownInTheMiddleOfItsJob:
-    def test_is_answered_by_the_detour_and_then_as_before_with_the_same_tokens(
-        self, the_head_node_does
+class TestAChipThatTheManagerKeepsOut:
+    @pytest.mark.parametrize(
+        ("scenario", "whens"), [("chip reset", RESET), ("late chip", LATE)]
+    )
+    def test_is_gone_round_until_it_is_let_in(
+        self, the_head_node_plays, scenario, whens
     ):
-        came_of_it = the_head_node_does(
-            the_first_link_goes_down_in_the_middle_of_a_job, 4, 4
-        )
+        said = lines(the_head_node_plays(scenario, 2, 3))
 
-        letters = transformer.decode(
-            transformer.Transformer().generate(
-                transformer.encode(PROMPT), TOKENS
-            )
+        assert how_the_pairs_did(said) == how_they_do_without_a_chip(
+            2, 3, whens
         )
+        assert GIVEN_ITS_ID in said
+
+
+ON_BOTH = pytest.mark.parametrize("chips", ["the stand-in", "Zephyr"])
+
+
+@pytest.mark.platform
+class TestAModelOnAFourByFourGrid:
+    """Something goes wrong with the grid, and its chips answer the prompt
+    with the same tokens after it."""
+
+    @ON_BOTH
+    def test_answers_by_the_detour_when_a_link_goes_down_in_the_middle(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays("link down mid-job", 4, 4, chips)
+
         # Every chip sends to its neighbours alone. The two whose link is
         # down still send to each other, and chip 2 forwards it.
-        plain = {
-            (chip, neighbour): Carried(ACCESSES_A_JOB, forwarded=0)
-            for chip in range(16)
-            for neighbour in neighbours_of(chip, rows=4, columns=4)
-        }
         first_half = Carried(2 * ACCESSES_A_JOB, forwarded=0)
         second_half = Carried(2 * ACCESSES_A_JOB, forwarded=ACCESSES_A_JOB)
         nothing = Carried(0, forwarded=0)
-        assert came_of_it.by_the_detour == Answered(
-            letters,
-            plain
-            | {(0, 1): nothing, (0, 2): first_half, (2, 1): second_half}
-            | {(1, 0): nothing, (1, 2): first_half, (2, 0): second_half},
+        assert answers(heard) == [
+            Answered(
+                numpy_s_answer,
+                the_plain_way()
+                | {(0, 1): nothing, (0, 2): first_half, (2, 1): second_half}
+                | {(1, 0): nothing, (1, 2): first_half, (2, 0): second_half},
+            ),
+            Answered(numpy_s_answer, the_plain_way()),
+        ]
+
+    @ON_BOTH
+    def test_answers_once_a_chip_reset_in_the_middle_is_back(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays("chip reset mid-job", 4, 4, chips)
+
+        said = lines(heard)
+        assert "saw card 1's run was lost to a reset of its card" in said
+        # While it is away the first chip goes down its own column first to
+        # the chips beneath it.
+        assert said.index(
+            "did write card 0's table: no way to card 1, to card 5 through "
+            "card 4, to card 9 through card 8, to card 13 through card 12"
+        ) < said.index(GIVEN_ITS_ID)
+        assert answers(heard) == [Answered(numpy_s_answer, the_plain_way())]
+
+    @ON_BOTH
+    def test_needs_only_the_reset_chip_s_program_again_between_two_jobs(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays("chip reset between jobs", 4, 4, chips)
+
+        assert [
+            line for line in lines(heard) if line.startswith("did load")
+        ] == ["did load card 1's program again"]
+        assert answers(heard) == [Answered(numpy_s_answer, the_plain_way())] * 2
+
+    @ON_BOTH
+    def test_answers_once_a_late_chip_has_been_brought_in(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays("chip late for a job", 4, 4, chips)
+
+        said = lines(heard)
+        assert said.index("saw card 1 left out of the fabric") < said.index(
+            GIVEN_ITS_ID
         )
-        assert came_of_it.after == Answered(letters, plain)
+        assert answers(heard) == [Answered(numpy_s_answer, the_plain_way())]
 
 
 @pytest.mark.platform
@@ -303,6 +388,87 @@ class Show(NamedTuple):
         yield from self.faults.hold_down(card, self.port(card, neighbour))
 
 
+class Carried(NamedTuple):
+    """What a link carried one way: how many accesses, and how many of them
+    the chip that sent them forwarded for another."""
+
+    accesses: int
+    forwarded: int
+
+
+class Heard(NamedTuple):
+    """A line the head node said in a scenario, and what each link had
+    carried since the line before, by the two chips it joins."""
+
+    line: str
+    carried: dict[tuple[int, int], Carried]
+
+
+class Answered(NamedTuple):
+    """The letters the chips answered the prompt with, and what each link
+    carried meanwhile."""
+
+    letters: str
+    carried: dict[tuple[int, int], Carried]
+
+
+def the_scenario(name, show):
+    """Steps that play the scenario of that name, and return what was
+    `Heard`."""
+    heard = []
+    so_far = {}
+
+    def say(line):
+        nonlocal so_far
+        now = {
+            (sent.card, sent.neighbour): Carried(
+                accesses_of(sent), sent.forwarded
+            )
+            for sent in (yield from show.fabric.traffic())
+        }
+        nothing = Carried(0, 0)
+        carried = {
+            link: Carried(
+                *(
+                    count - before
+                    for count, before in zip(
+                        counts, so_far.get(link, nothing), strict=True
+                    )
+                )
+            )
+            for link, counts in now.items()
+        }
+        heard.append(Heard(line, carried))
+        so_far = now
+
+    yield from play(
+        name, show.cards, show.fabric, show.ids, faults=show.faults, say=say
+    )
+    return heard
+
+
+def lines(heard):
+    return [each.line for each in heard]
+
+
+def answers(heard):
+    return [
+        Answered(each.line.removeprefix("tokens "), each.carried)
+        for each in heard
+        if each.line.startswith("tokens ")
+    ]
+
+
+def the_plain_way():
+    """What the links of a 4 by 4 grid carry while its chips answer the
+    prompt: each chip sends to its neighbours alone."""
+    return {
+        (chip, neighbour): Carried(ACCESSES_A_JOB, forwarded=0)
+        for chip in range(16)
+        for neighbour in neighbours_of(chip, rows=4, columns=4)
+    }
+
+
 class LinkDown(NamedTuple):
     while_down: Tried
     after: Tried
@@ -315,19 +481,6 @@ def the_link_of_the_first_two_goes_down(show):
     while_down = yield from everyone_tries(show)
     yield from show.fabric.mend()
     return LinkDown(while_down, (yield from everyone_tries(show)))
-
-
-def the_scenario_of_a_link_down(show):
-    said = []
-
-    def say(line):
-        yield from ()
-        said.append(line)
-
-    yield from link_down(
-        show.cards, show.fabric, show.ids, faults=show.faults, say=say
-    )
-    return said
 
 
 def the_first_chip_tries_a_link_that_is_down(show):
@@ -410,104 +563,6 @@ def the_first_chip_loses_its_whole_row(show):
     return (yield from everyone_tries(show))
 
 
-class Carried(NamedTuple):
-    """What a link carried one way: how many accesses, and how many of them
-    the chip that sent them forwarded for another."""
-
-    accesses: int
-    forwarded: int
-
-
-class Answered(NamedTuple):
-    """The letters the chips answered the prompt with, and what each link
-    carried meanwhile, by the two chips it joins."""
-
-    letters: str
-    carried: dict[tuple[int, int], Carried]
-
-
-class JobBroken(NamedTuple):
-    by_the_detour: Answered
-    after: Answered
-
-
-def the_first_link_goes_down_in_the_middle_of_a_job(show):
-    yield from show.fabric.bring_up(show.ids)
-    programs = transformer.programs(
-        "tensor parallel",
-        transformer.Transformer(),
-        show.ids,
-        columns=show.columns,
-    )
-    handles = yield from load_the_model(show, programs)
-    yield from the_job_is_broken_by(
-        show.hold_down(0, 1), show, programs, handles
-    )
-    yield from show.fabric.mend(timeout=0)
-    # A run that was aborted leaves its flags half counted, so every chip's
-    # program is loaded afresh.
-    for card, handle in zip(show.cards, handles, strict=True):
-        yield from card.unload(handle)
-    handles = yield from load_the_model(show, programs)
-    by_the_detour = yield from the_chips_answer(show, programs, handles)
-    yield from show.fabric.mend()
-    return JobBroken(
-        by_the_detour, (yield from the_chips_answer(show, programs, handles))
-    )
-
-
-def the_job_is_broken_by(fault, show, programs, handles):
-    """Steps that do `fault` in the middle of the chips' first run.
-
-    The last chip's run is started after the fault. The others wait for its
-    part in the first of the run's eight all-reduces, so none is over when
-    the fault comes.
-    """
-    context = transformer.context(transformer.encode(PROMPT))
-    lengths = [program.output_length for program in programs]
-    jobs = yield from start_together(
-        show.cards[:-1],
-        handles[:-1],
-        [context] * len(handles[:-1]),
-        lengths[:-1],
-    )
-    yield from fault
-    jobs.append(
-        (yield from show.cards[-1].execute(handles[-1], context, lengths[-1]))
-    )
-    with pytest.raises(CollectiveError):
-        yield from finish_together(show.cards, jobs)
-
-
-def load_the_model(show, programs):
-    handles = []
-    for card, program in zip(show.cards, programs, strict=True):
-        handles.append((yield from card.load(program.image())))
-    return handles
-
-
-def the_chips_answer(show, programs, handles):
-    before = yield from show.fabric.traffic()
-    tokens = yield from transformer.answer_with(
-        show.cards,
-        handles,
-        [program.output_length for program in programs],
-        transformer.encode(PROMPT),
-        TOKENS,
-    )
-    after = yield from show.fabric.traffic()
-    return Answered(
-        transformer.decode(tokens),
-        {
-            (now.card, now.neighbour): Carried(
-                accesses_of(now) - accesses_of(then),
-                now.forwarded - then.forwarded,
-            )
-            for then, now in zip(before, after, strict=True)
-        },
-    )
-
-
 def a_link_goes_down_and_is_mended(show):
     yield from show.fabric.bring_up(show.ids)
     yield from show.hold_down(0, 1)
@@ -584,7 +639,8 @@ RETURNED = []
 
 
 def grid_with_a_script(board, *, script, columns, **arguments):
-    """A grid whose head node runs the script of this module of that name."""
+    """A grid whose head node runs the script of this module of that name,
+    or plays the scenario."""
 
     def on_the_head_node(cards, fabric, ids):
         registers = [
@@ -596,7 +652,12 @@ def grid_with_a_script(board, *, script, columns, **arguments):
             forwarders.append((yield from forwarder_of(each)))
         faults = GridFaults(registers, forwarders)
         show = Show(cards, fabric, ids, faults, forwarders, columns)
-        RETURNED.append((yield from globals()[script](show)))
+        steps = (
+            the_scenario(script, show)
+            if script in SCENARIOS
+            else globals()[script](show)
+        )
+        RETURNED.append((yield from steps))
 
     grid(board, columns=columns, script=on_the_head_node, **arguments)
 

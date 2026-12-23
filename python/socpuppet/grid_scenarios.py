@@ -1,20 +1,40 @@
-"""🧵 What goes wrong on the grid, done to it by its head node.
+"""🧵 What goes wrong on the grid, and how its head node mends it.
 
-`GridFaults` is the grid's own of `socpuppet.blade_scenarios.Faults`: behind
-the back of the fabric manager, which is told nothing and has to find out
-(docs/grid.md#when-things-go-wrong). `link_down` is a scenario of one of
-them, the same steps on any head node: the scripted one of the simulation,
-or Linux in a QEMU guest (tools/guest/mend_the_grid.py).
+Seven scenarios (`SCENARIOS`, docs/grid.md#when-things-go-wrong). In three
+of them the chips read and write each other's memory, on a grid of 2 by 2 or
+bigger. In the four that name a job
+they answer the prompt of the small transformer (`socpuppet.transformer`),
+on a grid it can be split across: 2, 4, 8, 16, 32 or 64 chips.
+
+`play` is the head node's steps in a scenario, and `GridFaults` is what
+goes wrong, the grid's own of `socpuppet.blade_scenarios.Faults`: behind the
+back of the fabric manager, which is told nothing and has to find out. The
+steps are the same on any head node: the scripted one of the simulation, or
+Linux in a QEMU guest (tools/guest/mend_the_grid.py).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import contextlib
+from collections.abc import Sequence
+from typing import Literal
 
-from socpuppet.accelerator_host import Card, reset_through_its_register
+from socpuppet import transformer
+from socpuppet.accelerator_host import (
+    Card,
+    Handle,
+    reset_through_its_register,
+)
+from socpuppet.accelerator_program import Program
+from socpuppet.blade_scenarios import break_mid_job
 from socpuppet.boards.accelerator_card import card_name
-from socpuppet.boards.grid import load_every_pair, pairs_that_do_not_reach
-from socpuppet.fabric_manager import FabricRegisters
+from socpuppet.boards.grid import (
+    Say,
+    load_every_pair,
+    pairs_that_do_not_reach,
+)
+from socpuppet.errors import StaleHandle
+from socpuppet.fabric_manager import FabricRegisters, IdGiven
 from socpuppet.grid_fabric_manager import (
     GridFabricManager,
     hold_link_down,
@@ -22,6 +42,35 @@ from socpuppet.grid_fabric_manager import (
 )
 from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
+from socpuppet.transformer import PROMPT, TOKENS
+
+#: What can go wrong on the grid, each a scenario of its own
+#: (docs/grid.md#when-things-go-wrong).
+type Scenario = Literal[
+    "link down",
+    "chip reset",
+    "late chip",
+    "link down mid-job",
+    "chip reset mid-job",
+    "chip reset between jobs",
+    "chip late for a job",
+]
+SCENARIOS: tuple[Scenario, ...] = (
+    "link down",
+    "chip reset",
+    "late chip",
+    "link down mid-job",
+    "chip reset mid-job",
+    "chip reset between jobs",
+    "chip late for a job",
+)
+#: The chip that is reset, or late. The link that goes down is its link to
+#: the first chip.
+UNLUCKY = 1
+#: The chip at the other end of that link.
+FIRST = 0
+#: How often the head node looks for a late chip before it gives up.
+_LOOKS = 10
 
 
 class GridFaults:
@@ -53,68 +102,323 @@ class GridFaults:
         yield from let_link_up(self._forwarders[card], port)
 
 
-def link_down(
+def play(
+    scenario: Scenario,
     cards: Sequence[Card],
     fabric: GridFabricManager,
     ids: Sequence[int],
     *,
     faults: GridFaults,
-    say: Callable[[str], Steps[None]],
+    say: Say,
 ) -> Steps[None]:
-    """🧵 The first two chips' link goes down, and the manager mends it.
+    """🧵 The head node's steps in `scenario`, on any host that is one.
 
-    Then the manager holds the same link down itself, so that the detour
-    stays, and lets it up. At each step every chip reads a word of every
-    other's memory and writes one there, and `say` says how many pairs that
-    reached and how often the link was used: not once, by the detour. It
-    says what the manager saw and did, too. The fabric is not yet up.
-
-    💡 A mend that finds a link down resets it, so the detour round a fault
-    may be gone again before a chip has used it. A link that the manager
-    holds down is left so.
+    The first three arguments after it are what a grid's script is given
+    (`socpuppet.boards.grid.HeadNodeScript`): the fabric is not yet up.
+    `faults` does what goes wrong, and `say` says each line of what the head
+    node saw and did.
     """
-    first, second = 0, 1
-    neighbours = GridShape(len(cards), fabric.columns).neighbours(first)
-    port = neighbours.index(second) + 1
+    show = _Scenarios(cards, fabric, ids, faults=faults, say=say)
+    yield from {
+        "link down": show.link_down,
+        "chip reset": show.chip_reset,
+        "late chip": show.late_chip,
+        "link down mid-job": show.link_down_mid_job,
+        "chip reset mid-job": show.chip_reset_mid_job,
+        "chip reset between jobs": show.chip_reset_between_jobs,
+        "chip late for a job": show.chip_late_for_a_job,
+    }[scenario]()
 
-    def mend() -> Steps[None]:
-        for event in (yield from fabric.mend()):
-            yield from say(str(event))
 
-    def used() -> Steps[int]:
-        [accesses] = [
-            sent.reads + sent.writes + sent.atomics
-            for sent in (yield from fabric.traffic())
-            if (sent.card, sent.neighbour) == (first, second)
-        ]
-        return accesses
+class _Scenarios:
+    """The head node's software in each scenario, and what they share."""
 
-    def try_every_pair(when: str) -> Steps[None]:
-        before = yield from used()
+    def __init__(
+        self,
+        cards: Sequence[Card],
+        fabric: GridFabricManager,
+        ids: Sequence[int],
+        *,
+        faults: GridFaults,
+        say: Say,
+    ) -> None:
+        self._cards = cards
+        self._fabric = fabric
+        self._ids = ids
+        self._faults = faults
+        self._say = say
+        self._shape = GridShape(len(cards), fabric.columns)
+
+    # ---- The chips read and write each other's memory.
+
+    def link_down(self) -> Steps[None]:
+        """The first two chips' link goes down, and the manager mends it.
+
+        Then the manager holds the same link down itself, so that the
+        detour stays, and lets it up. 💡 A mend that finds a link down resets
+        it, so the detour round a fault may be gone again before a chip has
+        used it. A link that the manager holds down is left so.
+        """
+        yield from self._fabric.bring_up(self._ids)
+        yield from self._try_every_pair("brought up")
+        yield from self._take_the_link_down("")
+        yield from self._mend()
+        yield from self._try_every_pair("mended")
+        yield from self._fabric.hold_down(FIRST, UNLUCKY)
+        yield from self._mend()
+        yield from self._try_every_pair("held down")
+        yield from self._fabric.let_up(FIRST, UNLUCKY)
+        yield from self._mend()
+        yield from self._try_every_pair("let up")
+
+    def chip_reset(self) -> Steps[None]:
+        """A chip is reset, kept out while the others go round it, and let in.
+
+        The manager holds the chip's links down, as an operator who wants to
+        look at it first would. 💡 Otherwise the chip may be back before the
+        others have tried to do without it.
+        """
+        yield from self._fabric.bring_up(self._ids)
+        yield from self._try_every_pair("brought up")
+        yield from self._reset_the_chip("")
+        for neighbour in self._shape.neighbours(UNLUCKY):
+            yield from self._fabric.hold_down(UNLUCKY, neighbour)
+        yield from self._mend()
+        yield from self._try_every_pair(
+            f"without {card_name(UNLUCKY)}", but=UNLUCKY
+        )
+        for neighbour in self._shape.neighbours(UNLUCKY):
+            yield from self._fabric.let_up(UNLUCKY, neighbour)
+        yield from self._mend_until_whole()
+        yield from self._try_every_pair("brought back")
+
+    def late_chip(self) -> Steps[None]:
+        """A chip's links are late: the others do without it until it comes."""
+        yield from self._bring_up_without_the_late_chip()
+        yield from self._try_every_pair(
+            f"without {card_name(UNLUCKY)}", but=UNLUCKY
+        )
+        yield from self._bring_the_late_chip_in()
+        yield from self._try_every_pair("brought in")
+
+    # ---- They answer a prompt.
+
+    def link_down_mid_job(self) -> Steps[None]:
+        """The first two chips' link goes down in the middle of a job.
+
+        The manager keeps the link down, as one to be looked at, and the
+        chips answer by the detour. Then it lets the link up, and they
+        answer again with the programs they have.
+        """
+        yield from self._fabric.bring_up(self._ids)
+        handles = yield from self._load()
+        yield from self._break(handles, self._take_the_link_down(", mid-job"))
+        yield from self._fabric.hold_down(FIRST, UNLUCKY)
+        yield from self._mend()
+        handles = yield from self._load_again(handles)
+        yield from self._answer_with(handles)
+        yield from self._fabric.let_up(FIRST, UNLUCKY)
+        yield from self._mend()
+        yield from self._answer_with(handles)
+
+    def chip_reset_mid_job(self) -> Steps[None]:
+        """A chip is reset in the middle of a job.
+
+        Its run is lost, and the others' are aborted, or fail if they send
+        to it. The manager brings the chip back in, every program is loaded
+        again, and the chips answer.
+        """
+        yield from self._fabric.bring_up(self._ids)
+        handles = yield from self._load()
+        yield from self._break(handles, self._reset_the_chip(", mid-job"))
+        yield from self._mend_until_whole()
+        handles = yield from self._load_again(handles)
+        yield from self._answer_with(handles)
+
+    def chip_reset_between_jobs(self) -> Steps[None]:
+        """A chip is reset when no job is running.
+
+        No run was cut short, so the others' programs are as good as they
+        were, and only the chip's own is loaded again.
+        """
+        yield from self._fabric.bring_up(self._ids)
+        handles = yield from self._load()
+        yield from self._answer_with(handles)
+        yield from self._reset_the_chip(", between two jobs")
+        yield from self._mend_until_whole()
+        handles[UNLUCKY] = yield from self._cards[UNLUCKY].load(
+            self._programs()[UNLUCKY].image()
+        )
+        yield from self._say(f"did load card {UNLUCKY}'s program again")
+        yield from self._answer_with(handles)
+
+    def chip_late_for_a_job(self) -> Steps[None]:
+        """A chip's links are late, and there is a job to do.
+
+        Every chip has a share of every layer, so the others cannot answer
+        without it: the job starts once the manager has brought it in.
+        """
+        yield from self._bring_up_without_the_late_chip()
+        yield from self._bring_the_late_chip_in()
+        yield from self._answer_with((yield from self._load()))
+
+    # ---- What goes wrong.
+
+    def _take_the_link_down(self, when: str) -> Steps[None]:
+        """The fault: the first chip's forwarder holds the link down."""
+        yield from self._say(
+            f"fault: {card_name(FIRST)}'s forwarder holds its link to "
+            f"{card_name(UNLUCKY)} down{when}"
+        )
+        yield from self._faults.hold_down(FIRST, self._port(FIRST, UNLUCKY))
+
+    def _reset_the_chip(self, when: str) -> Steps[None]:
+        """The fault: the chip is reset through its register."""
+        yield from self._say(
+            f"fault: {card_name(UNLUCKY)} is reset through its register{when}"
+        )
+        yield from self._faults.reset_card(UNLUCKY)
+
+    def _bring_up_without_the_late_chip(self) -> Steps[None]:
+        """The fault: every link of the chip's is down as the fabric comes up.
+
+        The fabric is made of the others.
+        """
+        yield from self._say(f"fault: {card_name(UNLUCKY)}'s links are late")
+        for neighbour in self._shape.neighbours(UNLUCKY):
+            yield from self._faults.hold_down(
+                UNLUCKY, self._port(UNLUCKY, neighbour)
+            )
+        left_out = yield from self._fabric.bring_up(self._ids, degraded=True)
+        for card in left_out:
+            yield from self._say(f"saw card {card} left out of the fabric")
+
+    def _bring_the_late_chip_in(self) -> Steps[None]:
+        """Its links come up at last, and the manager finds that they have.
+
+        💡 A late chip is not missed, so `mend_until_whole` would not wait
+        for it: whoever wants it watches for it.
+        """
+        for neighbour in self._shape.neighbours(UNLUCKY):
+            yield from self._faults.let_up(
+                UNLUCKY, self._port(UNLUCKY, neighbour)
+            )
+        for _ in range(_LOOKS):
+            yield from self._fabric.watch()
+            events = yield from self._fabric.mend()
+            for event in events:
+                yield from self._say(str(event))
+            if any(
+                isinstance(event, IdGiven) and event.card == UNLUCKY
+                for event in events
+            ):
+                return
+        raise TimeoutError(
+            f"The late chip, card {UNLUCKY}, was not brought into the fabric "
+            f"in {_LOOKS} looks. Is its firmware running?"
+        )
+
+    def _port(self, card: int, neighbour: int) -> int:
+        """Which port of `card`'s forwarder `neighbour` is on, by the board."""
+        return self._shape.neighbours(card).index(neighbour) + 1
+
+    # ---- What the head node does about it.
+
+    def _mend(self) -> Steps[None]:
+        """Mend the fabric once, and say what was seen and done."""
+        for event in (yield from self._fabric.mend()):
+            yield from self._say(str(event))
+
+    def _mend_until_whole(self) -> Steps[None]:
+        """Mend the fabric until no chip is missing, and say what was done."""
+        for event in (yield from self._fabric.mend_until_whole()):
+            yield from self._say(str(event))
+
+    def _try_every_pair(
+        self, when: str, *, but: int | None = None
+    ) -> Steps[None]:
+        """Have every chip `but` one read and write every other's memory.
+
+        It says how many pairs that reached, and how often the first two
+        chips' link was used: not once, if everything went round it.
+        """
+        chips = [chip for chip in range(len(self._cards)) if chip != but]
+        cards = [self._cards[chip] for chip in chips]
+        ids = [self._ids[chip] for chip in chips]
+        before = yield from self._used()
         loaded = yield from load_every_pair(cards, ids)
         wrong = yield from pairs_that_do_not_reach(cards, ids, loaded)
         for handles in loaded:
             for card, handle in zip(cards, handles, strict=True):
                 yield from card.unload(handle)
         pairs = len(cards) * (len(cards) - 1)
-        yield from say(
+        yield from self._say(
             f"{when}: reached {pairs - len(wrong)} of {pairs} pairs, and "
-            f"{card_name(first)} sent {card_name(second)} "
-            f"{(yield from used()) - before} accesses"
+            f"{card_name(FIRST)} sent {card_name(UNLUCKY)} "
+            f"{(yield from self._used()) - before} accesses"
         )
 
-    yield from fabric.bring_up(ids)
-    yield from try_every_pair("brought up")
-    yield from say(
-        f"fault: {card_name(first)}'s forwarder holds its link to "
-        f"{card_name(second)} down"
-    )
-    yield from faults.hold_down(first, port)
-    yield from mend()
-    yield from try_every_pair("mended")
-    yield from fabric.hold_down(first, second)
-    yield from mend()
-    yield from try_every_pair("held down")
-    yield from fabric.let_up(first, second)
-    yield from mend()
-    yield from try_every_pair("let up")
+    def _used(self) -> Steps[int]:
+        """How many accesses the first chip has sent straight to the second."""
+        [accesses] = [
+            sent.reads + sent.writes + sent.atomics
+            for sent in (yield from self._fabric.traffic())
+            if (sent.card, sent.neighbour) == (FIRST, UNLUCKY)
+        ] or [0]
+        return accesses
+
+    def _programs(self) -> list[Program]:
+        """The model's, one for each chip."""
+        return transformer.programs(
+            "tensor parallel",
+            transformer.Transformer(),
+            self._ids,
+            columns=self._fabric.columns,
+        )
+
+    def _load(self) -> Steps[list[Handle]]:
+        """Load each chip's program, and return the handles."""
+        handles = []
+        for card, program in zip(self._cards, self._programs(), strict=True):
+            handles.append((yield from card.load(program.image())))
+        return handles
+
+    def _load_again(self, handles: Sequence[Handle]) -> Steps[list[Handle]]:
+        """Load every chip's program afresh, in place of those it has.
+
+        🎓 A run that was cut short leaves its flags half counted, as
+        `socpuppet.blade_scenarios` has it.
+        """
+        for card, handle in zip(self._cards, handles, strict=True):
+            # A chip that was reset holds its program no more.
+            with contextlib.suppress(StaleHandle):
+                yield from card.unload(handle)
+        yield from self._say("did load every card's program again")
+        return (yield from self._load())
+
+    def _break(
+        self, handles: Sequence[Handle], fault: Steps[None]
+    ) -> Steps[None]:
+        """Do `fault` in the middle of the job, and say how each run ends."""
+        yield from break_mid_job(
+            self._cards, self._programs(), handles, fault, say=self._say
+        )
+
+    def _answer_with(self, handles: Sequence[Handle]) -> Steps[None]:
+        """Answer the prompt, and say the letters.
+
+        Then it says how often the first two chips' link was used.
+        """
+        before = yield from self._used()
+        answer = yield from transformer.answer_with(
+            self._cards,
+            handles,
+            [program.output_length for program in self._programs()],
+            transformer.encode(PROMPT),
+            TOKENS,
+        )
+        yield from self._say(f"tokens {transformer.decode(answer)}")
+        yield from self._say(
+            f"for them {card_name(FIRST)} sent {card_name(UNLUCKY)} "
+            f"{(yield from self._used()) - before} accesses"
+        )

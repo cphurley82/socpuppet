@@ -107,7 +107,8 @@ PLAYED = "guest: blade: "
 #: line of it.
 BRINGS_UP_THE_GRID = REPO / "tools" / "guest" / "bring_up_the_grid.py"
 OF_THE_GRID = "guest: grid: "
-#: And the program that has a link of a grid go down, and mends it.
+#: And the program that plays one of the grid's scenarios, in which
+#: something goes wrong and is mended.
 MENDS_THE_GRID = REPO / "tools" / "guest" / "mend_the_grid.py"
 DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
@@ -370,8 +371,8 @@ def played(firmware, record_property):
 @pytest.fixture
 def the_grid(firmware, record_property):
     """Boots a guest with a grid of cards on the firmware named, whose
-    program brings the grid up and tries every pair, or does what another
-    `program` does. Returns what it said of the grid, a line each, and puts
+    program brings the grid up and tries every pair, or plays the
+    `scenario` it is given. Returns what it said of the grid, a line each, and puts
     it in the test's report. Fails if the program did not get to its end.
     """
 
@@ -379,7 +380,7 @@ def the_grid(firmware, record_property):
         rows: int,
         columns: int,
         cards_run: str,
-        program: Path = BRINGS_UP_THE_GRID,
+        scenario: str | None = None,
     ) -> list[str]:
         cards = rows * columns
         zephyr = cards_run == "Zephyr"
@@ -397,8 +398,9 @@ def the_grid(firmware, record_property):
                 board.platform.load_elf(image, via=card.cpu.socket)
         said = booted(
             board,
-            program=program,
-            kernel_arguments=f"{KERNEL_ARGUMENTS} GRID_COLUMNS={columns}",
+            program=MENDS_THE_GRID if scenario else BRINGS_UP_THE_GRID,
+            kernel_arguments=f"{KERNEL_ARGUMENTS} GRID_COLUMNS={columns}"
+            + (f' SCENARIO="{scenario}"' if scenario else ""),
         )
         lines = [
             line.removeprefix(OF_THE_GRID)
@@ -410,7 +412,8 @@ def the_grid(firmware, record_property):
             "\n".join(
                 [
                     f"🐧 a grid of {rows} by {columns} from Linux in the "
-                    f"guest, cards on {cards_run}:",
+                    f"guest, {scenario or 'brought up'}, cards on "
+                    f"{cards_run}:",
                     *(f"   {line}" for line in lines),
                 ]
             ),
@@ -883,7 +886,7 @@ class TestWhenALinkOfTheGuestsGridGoesDown:
     def test_every_card_reaches_every_other_by_the_detour_and_after_it(
         self, the_grid
     ):
-        said = the_grid(2, 3, "the stand-in", program=MENDS_THE_GRID)
+        said = the_grid(2, 3, "the stand-in", scenario="link down")
 
         assert how_the_pairs_did(said) == how_they_do_with_a_link_down(2, 3)
         assert THE_DETOUR_OF_2_BY_3 in said

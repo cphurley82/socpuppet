@@ -109,7 +109,7 @@ def by_the_rule(rows, columns):
     }
 
 
-# ---- What it says in the scenario of a link that goes down.
+# ---- What it says in the scenarios of socpuppet.grid_scenarios.
 
 #: What the manager says it wrote in the first chip's table, of a grid of 2
 #: rows of 3, once the link of the first two chips is down.
@@ -137,4 +137,29 @@ def how_they_do_with_a_link_down(rows, columns):
             ("held down", 0),
             ("let up", plain),
         )
+    ]
+
+
+#: What the manager says as it brings in the chip that was reset, or late.
+GIVEN_ITS_ID = "did give card 1 its ID 0x101"
+#: When the chips try each other in the scenario of a chip that is reset, and
+#: in that of one that is late.
+RESET = ("brought up", "without card1", "brought back")
+LATE = ("without card1", "brought in")
+
+
+def how_they_do_without_a_chip(rows, columns, whens):
+    """What it says of every pair at each of `whens`, if every pair was
+    reached, but for those of the second chip while it was away, and then
+    nothing went by its link to the first."""
+    [reached] = every_pair(rows, columns)
+    plain = by_the_rule(rows, columns)[card_name(0), card_name(1)].accesses
+    others = rows * columns - 1
+    pairs = others * (others - 1)
+    return [
+        f"{when}: reached {pairs} of {pairs} pairs, and card sent card1 0 "
+        "accesses"
+        if when == "without card1"
+        else f"{when}: {reached}, and card sent card1 {plain} accesses"
+        for when in whens
     ]
