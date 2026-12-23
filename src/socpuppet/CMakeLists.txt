@@ -367,6 +367,7 @@ target_sources(socpuppet_platform PUBLIC
     platform/errors.h
     platform/failure.h
     platform/logging.h
+    platform/main_stack_executor.h
     platform/platform.h
     platform/port.h
     platform/registry.h
