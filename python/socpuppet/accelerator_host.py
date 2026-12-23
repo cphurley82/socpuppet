@@ -148,6 +148,17 @@ class Handle(int):
         return made
 
 
+class Loading(NamedTuple):
+    """A program the card has been sent to load.
+
+    `image` is the buffer its image is in, which is the host's again once
+    the card has answered.
+    """
+
+    id: int
+    image: HostBuffer
+
+
 class Job(NamedTuple):
     """A run of a program the card has been sent, and its two buffers.
 
@@ -230,7 +241,20 @@ class Card:
 
         `image` is the program as `socpuppet.accelerator_program` makes it.
         ⚠️ A program that reaches other cards is refused with
-        FabricNotReady until the card's fabric is ready.
+        FabricNotReady until the card's fabric is ready. It is
+        `start_load` and then `finish_load`.
+        """
+        loading = yield from self.start_load(image)
+        return (yield from self.finish_load(loading))
+
+    def start_load(self, image: bytes) -> Steps[Loading]:
+        """Send the card a program to load. `finish_load` waits for it.
+
+        💡 For a host with several cards: it sends each its program, and
+        then waits for each, so that the cards load at the same time
+        (`socpuppet.collectives.load_together`). ⚠️ As `load`, a program
+        that reaches other cards is refused with FabricNotReady until the
+        card's fabric is ready, and nothing is sent.
         """
         if uses_the_link(image) and not (
             self.fabric is not None and (yield from self.fabric.ready())
@@ -246,13 +270,26 @@ class Card:
         buffer = self._driver.allocate(len(image))
         try:
             yield from self._driver.fill(buffer, image)
-            response = yield from self._ask_expecting_ok(
+            id_ = yield from self.send(
                 Request(
                     opcode=accelerator_request.OPCODE_LOAD, from_host=buffer
                 )
             )
-        finally:
+        except BaseException:
             self._driver.free(buffer)
+            raise
+        return Loading(id_, buffer)
+
+    def finish_load(self, loading: Loading) -> Steps[Handle]:
+        """Wait for the card to have loaded what `start_load` sent it.
+
+        Returns the handle the card knows the program by.
+        """
+        try:
+            response = yield from self.response_to(loading.id)
+        finally:
+            self._driver.free(loading.image)
+        _check(accelerator_request.OPCODE_LOAD, response)
         return Handle(response.handle, self._life)
 
     def assign_id(self, accelerator_id: int) -> Steps[None]:

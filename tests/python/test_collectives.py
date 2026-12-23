@@ -27,8 +27,15 @@ from grid_talk import (
     the_head_node_said,
     what_was_sent,
 )
+from scripts import nothing_on_the_bus, play
 from socpuppet import tensor_operations
-from socpuppet.accelerator_messages import WORD, word
+from socpuppet.accelerator_messages import (
+    WORD,
+    HostBuffer,
+    Request,
+    Response,
+    word,
+)
 from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -45,11 +52,13 @@ from socpuppet.boards.scripted_host import (
 )
 from socpuppet.collectives import (
     finish_together,
+    load_together,
     run_together,
     start_together,
 )
 from socpuppet.regs import (
     accelerator_program,
+    accelerator_request,
     accelerator_response,
     accelerator_rings,
 )
@@ -392,6 +401,38 @@ class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
         assert outputs == [SUMS.tobytes()] * CARDS
 
 
+class TestWhenAGroupsProgramsAreLoadedTogether:
+    def test_every_card_is_sent_its_program_before_any_is_waited_for(self):
+        asked = []
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, asked))
+            for rank in range(CARDS)
+        ]
+
+        play(
+            load_together(cards, [reaching_no_other_card().image()] * CARDS),
+            nothing_on_the_bus,
+        )
+
+        assert asked == [
+            *(f"card {rank} is sent a load" for rank in range(CARDS)),
+            *(f"card {rank} is waited for" for rank in range(CARDS)),
+        ]
+
+    def test_each_cards_handle_is_returned_by_rank(self):
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, []))
+            for rank in range(CARDS)
+        ]
+
+        handles = play(
+            load_together(cards, [reaching_no_other_card().image()] * CARDS),
+            nothing_on_the_bus,
+        )
+
+        assert handles == [handle_of_card(rank) for rank in range(CARDS)]
+
+
 class TestACommunicator:
     def test_told_of_rows_its_cards_do_not_fill_is_refused(self):
         with pytest.raises(ValueError, match=r"4 cards.*rows of 3"):
@@ -436,6 +477,62 @@ class TestACommunicator:
 
         with pytest.raises(ValueError, match=r"32 bytes.*capacity of 16"):
             communicator.receive(32, peer=1)
+
+
+class ADriverThatSaysWhatItIsAsked:
+    """🎭 The driver of a card that does whatever it is sent: it notes in
+    `asked` each request it is sent and each wait for a response, as card
+    `rank`'s, and answers each request in turn with `handle_of_card`."""
+
+    def __init__(self, rank, asked):
+        self._rank = rank
+        self._asked = asked
+        self._unanswered = []
+
+    def enabled(self):
+        yield from ()
+        return True
+
+    def allocate(self, length):
+        return HostBuffer(address=0, length=length)
+
+    def fill(self, buffer, data):
+        yield from ()
+
+    def free(self, buffer):
+        pass
+
+    def send(self, request):
+        yield from ()
+        sent = Request.from_bytes(request)
+        self._unanswered.append(sent.id)
+        self._asked.append(
+            f"card {self._rank} is sent a load"
+            if sent.opcode == accelerator_request.OPCODE_LOAD
+            else f"card {self._rank} is sent opcode {sent.opcode}"
+        )
+
+    def receive(self):
+        yield from ()
+        self._asked.append(f"card {self._rank} is waited for")
+        return Response(
+            id=self._unanswered.pop(0),
+            status=accelerator_response.STATUS_OK,
+            handle=handle_of_card(self._rank),
+        ).to_bytes()
+
+
+def handle_of_card(rank):
+    """The handle ADriverThatSaysWhatItIsAsked's card gives, by its rank:
+    each card another."""
+    return 10 + rank
+
+
+def reaching_no_other_card():
+    """A program that reaches no other card: its output is its input."""
+    program = sp.Program()
+    program.output(program.input(LENGTH))
+    return program
 
 
 def parts_for(cards):

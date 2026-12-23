@@ -46,7 +46,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card, Job, status_name
+from socpuppet.accelerator_host import Card, Handle, Job, status_name
 from socpuppet.accelerator_program import Program, Tensor
 from socpuppet.errors import (
     AcceleratorError,
@@ -248,6 +248,26 @@ class Communicator:
             )
         used[peer] = at + _aligned(length)
         return at
+
+
+def load_together(
+    cards: Sequence[Card], images: Sequence[bytes]
+) -> Steps[list[Handle]]:
+    """🧵 Load a group's programs, one on each card, side by side.
+
+    `images` are the programs, in the cards' order. Every card is sent
+    its program before any is waited for, so the cards load at the same
+    time: 🎓 a card clears and checks what it is given with its own CPU,
+    and a host that waited for each before it sent the next would have
+    all but one stand idle. Returns each card's handle, by rank.
+    """
+    loadings = []
+    for card, image in zip(cards, images, strict=True):
+        loadings.append((yield from card.start_load(image)))
+    handles = []
+    for card, loading in zip(cards, loadings, strict=True):
+        handles.append((yield from card.finish_load(loading)))
+    return handles
 
 
 def run_together(
