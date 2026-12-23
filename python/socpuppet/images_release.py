@@ -7,6 +7,6 @@ python tools/lint.py --fix` writes it again.
 #: Where the sources are, and how the images can be built.
 REPOSITORY = "https://github.com/cphurley82/socpuppet"
 #: The release's tag, which is named for the sources.
-TAG = "images-a3910341b4e0"
+TAG = "images-90b6b21f57ce"
 #: Where the release's files are.
 URL = f"{REPOSITORY}/releases/download/{TAG}"

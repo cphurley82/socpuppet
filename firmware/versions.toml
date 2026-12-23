@@ -47,9 +47,9 @@ sha256 = "57132e6e4f3a4ba9ffdf24e485513ce507e45471e7fd565aeed91c055cd63f7b"
 # repository keeps only the newest build of each: when Alpine rebuilds
 # one, pin the new one.
 [dropbear]
-version = "2026.91-r0"
+version = "2026.95-r0"
 source = "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/dropbear"
-sha256 = "4ffad64d39126c0680a842e7a0c66ee9bf0c7c243e26fbcb55e5fcefdfce4aa1"
+sha256 = "a962ced2cd5deff59510eb1082f5fa555adee37b0d0ed771da709a440581c362"
 
 [utmps-libs]
 version = "0.1.3.3-r0"
@@ -62,6 +62,6 @@ source = "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/s
 sha256 = "e6bbb5dc9913c27e499601bb89c4528b7c604a5fd3d3afc64884ff6776201439"
 
 [openssh-sftp-server]
-version = "10.3_p1-r1"
+version = "10.3_p1-r2"
 source = "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/openssh"
-sha256 = "e89ef2177cf7787a360d27a7178ffebe32b96a8080337d69ce754dc0332c83ad"
+sha256 = "d13fcd06729c2529aa95267a49e983995506cb1a5416b3d44c7dad397dee6f38"
