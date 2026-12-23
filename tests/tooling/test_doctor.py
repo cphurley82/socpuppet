@@ -616,6 +616,44 @@ def test_on_a_machine_that_is_not_linux_the_vfio_user_area_says_so_and_nothing_e
     )
 
 
+LIBVFIO_USER = "libvfio-user's build, for the tests of a QEMU guest's cards"
+
+
+def test_without_json_c_libvfio_users_build_warns_without_failing_and_names_its_package(
+    doctor,
+):
+    result = doctor("libvfio-user", FAIL_ON="json-c")
+
+    assert result.returncode == 0, result.stdout
+    assert marks(result.stdout)[LIBVFIO_USER] == "⚠️"
+    assert problems(result.stdout)[LIBVFIO_USER] == (
+        "pkg-config cannot find json-c"
+    )
+    assert f"{APT} libjson-c-dev" in result.stdout
+
+
+def test_libvfio_users_build_asks_for_nothing_of_the_guest_or_qemu(doctor):
+    # The tests of the blade's Python are QEMU's client themselves.
+    doctor.without(DOCTOR_MODULE.QEMU_SYSTEM[0])
+
+    result = doctor("libvfio-user", FAIL_ON="libelf")
+
+    assert LIBVFIO_USER not in problems(result.stdout)
+
+
+def test_on_a_machine_that_is_not_linux_libvfio_users_build_says_so_and_nothing_else(
+    doctor,
+):
+    doctor.is_not_linux()
+
+    result = doctor("libvfio-user")
+
+    assert result.returncode == 0, result.stdout
+    assert problems(result.stdout)[LIBVFIO_USER] == (
+        "this machine is not Linux, and libvfio-user is Linux's"
+    )
+
+
 CABLE = "a cable to this machine's network, and ssh to Linux"
 
 

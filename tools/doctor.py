@@ -539,6 +539,26 @@ def qemu_too_old(name: str) -> Callable[[], str | None]:
     return problem
 
 
+# 🐧 What libvfio-user's build needs (tools/build_vfio_user.py), by itself:
+# the tests of the blade's Python are QEMU's client themselves, and want
+# no guest. Linux's alone, as the library is.
+LIBVFIO_USER = (
+    Need(
+        "Linux",
+        not_linux("libvfio-user is Linux's"),
+        Fix("nothing here: libvfio-user is a Linux machine's"),
+    ),
+    *(
+        Need(name, on_linux(installed(name)), Fix(apt, APT))
+        for name, apt in BUILD_VFIO_USER.PROGRAMS
+    ),
+    *(
+        Need(name, on_linux(pkg_config_lacks(name)), Fix(apt, APT))
+        for name, apt in BUILD_VFIO_USER.LIBRARIES
+    ),
+)
+
+
 # 🐧 What a QEMU guest of this machine's own, as the host of the puppet's
 # cards, needs: libvfio-user's build (tools/build_vfio_user.py), which
 # serves each card to QEMU over a socket, the guest's build
@@ -671,6 +691,14 @@ AREAS = (
     # Where pciem cannot be loaded, as on CI's runners, the same tests run
     # in a guest of the machine's own, which few need.
     Area("guest", "a QEMU guest, for a real host on CI", GUEST, optional=True),
+    # 🐧 libvfio-user's build alone, which the coverage jobs measure with:
+    # the tests of the blade's Python skip in a build without it.
+    Area(
+        "libvfio-user",
+        "libvfio-user's build, for the tests of a QEMU guest's cards",
+        LIBVFIO_USER,
+        optional=True,
+    ),
     # 🐧 A QEMU guest of this machine's own as the host of the puppet's
     # accelerator cards, each served to it by libvfio-user, which few need.
     Area(

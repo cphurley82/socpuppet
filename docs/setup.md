@@ -297,7 +297,7 @@ uv run python tools/doctor.py vfio-user
 
 💡 For the card's driver on the simulated RISC-V host as well, with the firmware built from source (step 4), `uv run tools/build_host_driver.py --firmware build/firmware` builds it against the firmware's Linux, with Alpine's Python and numpy for riscv64, compiled to bytecode by a Python 3.14 that uv finds or fetches, into `build/host-driver` (seconds, after a download of about 20 MB). [The driver's page](models/card-linux-driver.md#on-the-simulated-risc-v-host) says what runs on it.
 
-✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why.
+✅ You should see the area's needs met. Without them the tests that need libvfio-user or QEMU are skipped, each saying why. 💡 The library's build alone is an area of its own, `uv run python tools/doctor.py libvfio-user`: it is all the coverage jobs need ([development.md](development.md#coverage)), whose tests are QEMU's client themselves and boot no guest.
 
 ⚠️ The Python extension is copied into `python/socpuppet/` by whichever tree built last, as with QBox and pciem: build `vfio-user` again after building `dev`, before the tests that need it.
 
