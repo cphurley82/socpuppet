@@ -190,12 +190,7 @@ class CardWorker(WorkerBase):
             if os.environ.get(WHOLE_CONTEXT) == "1"
             else FromACache(self._model, layers=layers, context=context)
         )
-        self._compiled = compiled(
-            self._step,
-            self._backend,
-            rank=group.rank_in_group,
-            layers=layers,
-        )
+        self._compiled = compiled(self._step, self._backend, layers=layers)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),

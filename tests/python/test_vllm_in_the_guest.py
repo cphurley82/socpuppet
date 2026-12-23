@@ -894,11 +894,13 @@ def assert_the_blade_sent_what_the_step_makes(
 ) -> None:
     """Each card sent each of the other three exactly the parts `step`'s
     runs make for the request, by the switch's counters."""
-    parts, their_bytes = sent_to_each_peer(model, answer(run), step)
+    each_peer = sent_to_each_peer(model, answer(run), step, columns=CARDS)
     (sent,) = sent_across_the_link(run)
-    assert sent == [(parts * (CARDS - 1), their_bytes * (CARDS - 1))] * CARDS, (
-        run.tail()
+    to_three = (
+        each_peer.parts * (CARDS - 1),
+        each_peer.bytes_to_one_of_its_row * (CARDS - 1),
     )
+    assert sent == [to_three] * CARDS, run.tail()
 
 
 def assert_the_grid_sent_what_the_step_makes(
@@ -906,17 +908,22 @@ def assert_the_grid_sent_what_the_step_makes(
 ) -> None:
     """The cards sent each other, in all, exactly the parts `step`'s runs
     make for the request, each card to each of its six neighbours, by the
-    forwarders' counters: a write and an atomic each.
+    forwarders' counters: a write and an atomic each, to the three of its
+    row and the three of its column.
 
     💡 The guest says the sum over every way; test_vllm_on_a_grid.py holds
     each way to its share.
     """
-    parts, their_bytes = sent_to_each_peer(model, answer(run), step)
+    each_peer = sent_to_each_peer(
+        model, answer(run), step, rows=ROWS, columns=COLUMNS
+    )
     sent = sent_on_the_grid(run)
-    ways = ROWS * COLUMNS * (ROWS + COLUMNS - 2)
+    cards = ROWS * COLUMNS
+    ways = cards * (ROWS + COLUMNS - 2)
     assert (sent["accesses"], sent["bytes"]) == (
-        2 * parts * ways,
-        their_bytes * ways,
+        2 * each_peer.parts * ways,
+        each_peer.bytes_to_one_of_its_row * cards * (COLUMNS - 1)
+        + each_peer.bytes_to_one_of_its_column * cards * (ROWS - 1),
     ), run.tail()
 
 

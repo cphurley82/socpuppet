@@ -148,10 +148,13 @@ def test_vllm_serves_the_prompt_from_four_cards_with_its_cpu_tokens(
         report(f"{cards_run}, a step {step}", answered, crossed(sent)),
     )
     assert answered["tokens"] == REFERENCE
-    # 💡 Every card sends each of the other three every part.
-    parts, their_bytes = sent_to_each_peer(model, answered, step)
+    # 💡 Every card sends each of the other three every part of its own.
+    each_peer = sent_to_each_peer(model, answered, step, columns=CARDS)
     assert {(each.writes, each.bytes) for each in sent} == {
-        (parts * (CARDS - 1), their_bytes * (CARDS - 1))
+        (
+            each_peer.parts * (CARDS - 1),
+            each_peer.bytes_to_one_of_its_row * (CARDS - 1),
+        )
     }
 
 

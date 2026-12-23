@@ -111,9 +111,9 @@ class Calls(torch.nn.Module):
         return self.operation(x)
 
 
-def rewritten(operation, *, rank=0):
+def rewritten(operation):
     graph = torch.fx.symbolic_trace(Calls(operation))
-    return in_socpuppets_terms(graph, rank=rank, layers={})
+    return in_socpuppets_terms(graph, layers={})
 
 
 class TestVllmsOperationsInTheCardsTerms:
@@ -125,17 +125,18 @@ class TestVllmsOperationsInTheCardsTerms:
         (called,) = [n for n in graph.graph.nodes if n.op == "call_function"]
         assert called.target is all_reduce
 
-    def test_an_all_gather_puts_this_ranks_part_in_its_place(self):
+    def test_an_all_gather_puts_the_ranks_shares_side_by_side_in_each_row(
+        self,
+    ):
         graph = rewritten(
-            lambda x: torch.ops.vllm.all_gather(x, -1, 4, group_name="tp:0"),
-            rank=1,
+            lambda x: torch.ops.vllm.all_gather(x, -1, 3, group_name="tp:0")
         )
 
-        gathered = graph(torch.tensor([[1.0, 2.0]]))
+        gathered = graph(torch.tensor([[1.0, 2.0], [3.0, 4.0]]))
 
-        # 🎭 Off the cards an all-reduce is of a group of one: the other
-        # ranks' parts are the zeros they start as.
-        assert gathered.tolist() == [[0, 0, 1, 2, 0, 0, 0, 0]]
+        # 🎭 Off the cards there is no other card: this rank's share
+        # stands in each one's place.
+        assert gathered.tolist() == [[1, 2, 1, 2, 1, 2], [3, 4, 3, 4, 3, 4]]
 
     def test_refuses_an_all_gather_along_another_dimension_than_the_last(
         self,
@@ -182,7 +183,7 @@ class AttendsFromACache(Attends):
 def attention_rewritten(model):
     spam = SimpleNamespace(impl=SimpleNamespace(scale=0.5))
     return in_socpuppets_terms(
-        torch.fx.symbolic_trace(model), rank=0, layers={"spam": spam}
+        torch.fx.symbolic_trace(model), layers={"spam": spam}
     )
 
 

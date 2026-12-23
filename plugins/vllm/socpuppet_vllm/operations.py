@@ -10,7 +10,7 @@ each calls instead a function of plain PyTorch and socpuppet's own
 collectives, which the lowering takes (`socpuppet.lowering`):
 
     vllm.all_reduce(x)             ─▶  socpuppet.all_reduce(x)
-    vllm.all_gather(x)             ─▶  x in its place among 0s, all-reduced
+    vllm.all_gather(x)             ─▶  socpuppet.all_gather(x), side by side
     vllm_ir.rms_norm(x, w, eps)    ─▶  x / √(mean(x²) + eps) · w
     vllm.unified_kv_cache_update   ─▶  nothing: the attention writes it
     vllm.unified_attention_...     ─▶  attention from a key-value cache,
@@ -40,7 +40,7 @@ import torch
 from torch.fx import GraphModule, Node
 from vllm.utils.torch_utils import _resolve_layer_name
 
-from socpuppet.lowering import all_reduce
+from socpuppet.lowering import all_gather, all_reduce
 
 
 @torch.library.custom_op("socpuppet::attention_cache", mutates_args=())
@@ -67,15 +67,14 @@ def _(
 
 
 def in_socpuppets_terms(
-    graph: GraphModule, *, rank: int, layers: dict[str, Any]
+    graph: GraphModule, *, layers: dict[str, Any]
 ) -> GraphModule:
     """`graph` with vLLM's operations put in terms the cards can run.
 
-    `rank` is this card's place in the tensor-parallel group, and `layers`
-    vLLM's attention layers by name, for their heads and scale. A call of
-    `attention_cache` is taken out, and the layer it names attends from
-    the keys and values it says. Raises ValueError for an operation of
-    vLLM's that has no such terms here.
+    `layers` is vLLM's attention layers by name, for their heads and
+    scale. A call of `attention_cache` is taken out, and the layer it
+    names attends from the keys and values it says. Raises ValueError for
+    an operation of vLLM's that has no such terms here.
     """
     kept = _caches_said(graph)
     for node in graph.graph.nodes:
@@ -91,7 +90,7 @@ def in_socpuppets_terms(
                 "has no terms for: give socpuppet_vllm.operations a rewrite "
                 "of it, in PyTorch's operations and socpuppet's collectives."
             )
-        rewrite(graph, node, rank=rank, layers=layers, kept=kept)
+        rewrite(graph, node, layers=layers, kept=kept)
     graph.recompile()
     return graph
 
@@ -202,7 +201,7 @@ def _all_reduce(graph: GraphModule, node: Node, **_: Any) -> None:
     node.kwargs = {}
 
 
-def _all_gather(graph: GraphModule, node: Node, *, rank: int, **_: Any) -> None:
+def _all_gather(graph: GraphModule, node: Node, **_: Any) -> None:
     x, dim, size = node.args[:3]
     if dim != -1:
         raise ValueError(
@@ -210,15 +209,20 @@ def _all_gather(graph: GraphModule, node: Node, *, rank: int, **_: Any) -> None:
             "gathers along the last alone."
         )
     node.target = _gathered
-    node.args = (x, rank, size)
+    node.args = (x, size)
     node.kwargs = {}
 
 
-def _gathered(x: torch.Tensor, rank: int, size: int) -> torch.Tensor:
-    """Every rank's `x` side by side: each in its place, among 0s, summed."""
-    parts = [torch.zeros(x.shape)] * size
-    parts[rank] = x
-    return all_reduce(torch.cat(parts, dim=-1))
+def _gathered(x: torch.Tensor, size: int) -> torch.Tensor:
+    """Every rank's `x` side by side along the last dimension, by rank.
+
+    `size` is how many ranks there are. 🎓 The collective gathers along
+    the first dimension, as PyTorch's does, and this moves each rank's
+    share to its place in each row, as vLLM does around PyTorch's.
+    """
+    by_rank = all_gather(x, size).reshape(size, *x.shape)
+    # The ranks go just before the last dimension, and the two are made one.
+    return by_rank.movedim(0, -2).reshape(*x.shape[:-1], -1)
 
 
 def _rms_norm(graph: GraphModule, node: Node, **_: Any) -> None:

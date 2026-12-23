@@ -155,19 +155,15 @@ def compiled(
     step: torch.nn.Module,
     backend: CardBackend,
     *,
-    rank: int,
     layers: dict[str, Any],
 ) -> Callable[..., torch.Tensor]:
     """`step`, compiled for a card by `backend` at its first call.
 
-    `rank` is the card's place in the tensor-parallel group, and `layers`
-    vLLM's attention layers by name.
+    `layers` is vLLM's attention layers by name.
     """
 
     def compiler(graph: GraphModule, inputs: list[Any]) -> Any:
-        return backend(
-            in_socpuppets_terms(graph, rank=rank, layers=layers), inputs
-        )
+        return backend(in_socpuppets_terms(graph, layers=layers), inputs)
 
     made: Callable[..., torch.Tensor] = torch.compile(
         step, backend=compiler, fullgraph=True, dynamic=False

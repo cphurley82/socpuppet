@@ -148,23 +148,42 @@ def generate_on_the_cpu(model, **asked):
     return generate(model, environment={"VLLM_TARGET_DEVICE": "cpu"}, **asked)
 
 
-def sent_to_each_peer(model, answered, step):
-    """What a card sends each card it adds up with for a request, by a
-    step's name in `STEPS`: how many parts, and their bytes.
+class SentToAPeer(NamedTuple):
+    """What a card sends another for a request: how many parts, and their
+    bytes, to a card of its row and to one of its column."""
+
+    parts: int
+    bytes_to_one_of_its_row: int
+    bytes_to_one_of_its_column: int
+
+
+def sent_to_each_peer(model, answered, step, *, rows=1, columns):
+    """What a card sends each card it combines with for a request, by a
+    step's name in `STEPS`, of cards in `rows` of `columns`: the blade's
+    four are one row.
 
     `model` is the model's directory and `answered` what vLLM said of the
     request. 🎓 A run all-reduces the hidden states after the embedding,
     whose table vLLM shares out among the cards, and after each layer's
-    attention and its feed-forward block, and then gathers each card's
-    share of the logits.
+    attention and its feed-forward block, and then all-gathers the logits:
+    each card works out those of its share of the vocabulary, sends them
+    to the cards of its row, and sends its row's down its column.
     """
     config = json.loads((Path(model) / "config.json").read_text())
     of_the_hidden_states = 1 + 2 * config["num_hidden_layers"]
     runs = STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
-    a_run = of_the_hidden_states * _part(
+    hidden_states = of_the_hidden_states * _part(
         STEPS[step].positions * config["hidden_size"]
-    ) + _part(config["vocab_size"])
-    return runs * (of_the_hidden_states + 1), runs * a_run
+    )
+    # 💡 vLLM shares the vocabulary out evenly, once it is a whole number
+    # of 64s: both models' are.
+    share = config["vocab_size"] // (rows * columns)
+    return SentToAPeer(
+        parts=runs * (of_the_hidden_states + 1),
+        bytes_to_one_of_its_row=runs * (hidden_states + _part(share)),
+        bytes_to_one_of_its_column=runs
+        * (hidden_states + _part(columns * share)),
+    )
 
 
 def runs_sent_again(first, second, answered):

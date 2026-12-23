@@ -61,7 +61,6 @@ def answered(a_step, vllm_config, prompt, count):
     compiled = step.compiled(
         a_step,
         CardBackend(numpy_card.Host(), card),
-        rank=0,
         layers=vllm_config.compilation_config.static_forward_context,
     )
     tokens, held = list(prompt), 0

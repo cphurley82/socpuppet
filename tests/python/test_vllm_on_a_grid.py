@@ -124,10 +124,22 @@ def test_vllm_serves_the_prompt_from_a_grid_of_sixteen_with_its_cpu_tokens(
     assert len(sent) == CARDS * (ROWS + COLUMNS - 2)
     assert sum(each.forwarded for each in sent) == 0, sent
     # 💡 Every card sends each of its six neighbours every part: its own
-    # along its row, and its row's sum down its column.
-    parts, their_bytes = sent_to_each_peer(model, answered, step)
-    assert {(each.writes, each.bytes) for each in sent} == {
-        (parts, their_bytes)
+    # along its row, and its row's down its column, their sum or, of the
+    # logits, each one's share.
+    each_peer = sent_to_each_peer(
+        model, answered, step, rows=ROWS, columns=COLUMNS
+    )
+    along_a_row = [
+        each
+        for each in sent
+        if each.card // COLUMNS == each.neighbour // COLUMNS
+    ]
+    down_a_column = [each for each in sent if each not in along_a_row]
+    assert {(each.writes, each.bytes) for each in along_a_row} == {
+        (each_peer.parts, each_peer.bytes_to_one_of_its_row)
+    }
+    assert {(each.writes, each.bytes) for each in down_a_column} == {
+        (each_peer.parts, each_peer.bytes_to_one_of_its_column)
     }
 
 
