@@ -264,14 +264,20 @@ What it says is a list of events, each a small record whose `str()` is a line fo
 
 ### A job comes through it
 
-The chips of a 4 by 4 grid are in the middle of answering [the prompt](#a-model-on-the-grid) when the link between `card` and `card1` goes down:
+The chips of a 4 by 4 grid are answering [the prompt](#a-model-on-the-grid), and something goes wrong. Each time they end with the same eight letters, `em?kkkkk`:
 
-1. **The job breaks.** The two chips cannot send each other their parts, so the all-reduce cannot finish. The head node aborts the other chips' runs, and gets a `CollectiveError` that says how each one ended.
-2. **The manager mends the fabric**, and the detour is in the tables.
-3. **The head node loads every chip's program again**, the same programs as before. An all-reduce that was cut short leaves its count of what has arrived half done, and a fresh load starts it from nothing.
-4. **The chips answer**, `em?kkkkk`, the same eight letters. Once the link is back and the manager has mended again, they answer with them once more, with no load between.
+| What happens | The job | What the head node does | Which programs are loaded again |
+|---|---|---|---|
+| The link between `card` and `card1` goes down in the middle | It breaks: the two cannot send each other their parts | Keeps the link down and mends. The chips answer by the detour, and again once the link is let up | Every chip's |
+| `card1` is reset in the middle | It breaks: its run is lost, and the others wait for its part, or have no way to it | Mends until `card1` is back in | Every chip's |
+| `card1` is reset between two jobs | None was running | Mends until `card1` is back in | `card1`'s alone |
+| `card1` is late, and there is a job to do | It waits | Watches for `card1`, mends to bring it in, and then starts the job | None: they are loaded once it is in |
 
-💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did.
+- **A job that breaks** ends in a `CollectiveError`. The head node aborts the runs that would wait for ever, and the error says how each chip's ended.
+- **Why every program is loaded again** after that: an all-reduce that was cut short leaves its count of what has arrived half done, and a fresh load starts it from nothing. Between two jobs every count is back at nothing, so the others keep theirs.
+- ⚠️ **No job goes on without a chip.** The others go round a chip that is away and reach each other's memory all the while, but every chip has a share of every layer, and nobody else has that share. Start the job without `card1`, and it ends at once with `NO_ROUTE`. 🎓 Going on with 15 chips would mean splitting the model afresh for 15, which this one cannot be.
+
+💡 Adding up by rows and then columns needs every link of every row and column, and a chip's program does not know that one is down. `card` still sends its part to `card1`, and the tables take it by `card2`. The counters show it: by the detour, for the whole answer, the down link carries nothing, and `card2` passes on 128 accesses each way between the two, as many as the link would have carried. Every other link that is not on that detour carries what it always did. After each of the other three, every link carries its 128 again and nothing is forwarded.
 
 ### Make something go wrong
 
@@ -293,6 +299,15 @@ def script(cards, fabric, ids):
 ```
 
 💡 With `timeout=0` a mend writes the detours, resets the link and does not wait for it, so what the chips do next goes by the detours. `tests/python/test_grid_scenarios.py` does this, and has every import.
+
+**A whole scenario.** `play(scenario, cards, fabric, ids, faults=..., say=...)`, from the same module, is the head node's part from bringing the fabric up to the chips at work again, and `say` is told each line of what it saw and did. The same steps run on any head node, the script in the simulation or Linux:
+
+| Scenarios | The chips |
+|---|---|
+| `link down`, `chip reset`, `late chip` | read and write each other's memory, on a grid of 2 by 2 or bigger |
+| `link down mid-job`, `chip reset mid-job`, `chip reset between jobs`, `chip late for a job` | answer the prompt, on a grid of 2, 4, 8, 16, 32 or 64 chips |
+
+⚠️ A chip on Zephyr that is reset has to boot from its ROM, `grid(..., card_image=..., card_rom="…/rom_rv32.elf")`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
 
 ## The hosts that bring a grid up
 
@@ -349,7 +364,7 @@ guest: grid: sent card to card4: 8 accesses, 32 bytes, of which forwarded 6 acce
 guest: grid: after, another program finds ready: 16 of 16 cards
 ```
 
-**A link goes down under Linux.** `tools/guest/mend_the_grid.py` has one chip's forwarder hold a link down, behind the manager's back, and has the manager mend it: `link_down` of `socpuppet.grid_scenarios`, the same steps as in the simulation. A mend resets the link too, so the detour may be gone before a chip has used it. So the manager then holds the link down itself, and the chips go round it until it is let up:
+**Something goes wrong under Linux.** `tools/guest/mend_the_grid.py` plays [a scenario](#make-something-go-wrong), the one Linux is booted with (`SCENARIO="link down"` on its command line): the same steps as in the simulation, with the faults written through sysfs, behind the driver's back and the manager's. In `link down` one chip's forwarder holds a link down, and the manager mends it. A mend resets the link too, so the detour may be gone before a chip has used it. So the manager then holds the link down itself, and the chips go round it until it is let up:
 
 ```text
 guest: grid: fault: card's forwarder holds its link to card1 down
@@ -361,6 +376,23 @@ guest: grid: held down: reached 30 of 30 pairs, and card sent card1 0 accesses
 ...
 guest: grid: let up: reached 30 of 30 pairs, and card sent card1 4 accesses
 ```
+
+In `chip reset mid-job` a 4 by 4 grid is answering the prompt for Linux:
+
+```text
+guest: grid: fault: card1 is reset through its register, mid-job
+guest: grid: saw card 0's run ended NO_ROUTE at step 43
+guest: grid: saw card 1's run was lost to a reset of its card
+...
+guest: grid: saw card 1 with an empty table: it was reset, and has lost its ID too
+...
+guest: grid: did give card 1 its ID 0x101
+...
+guest: grid: did load every card's program again
+guest: grid: tokens em?kkkkk
+```
+
+💡 The chips' clocks run free of Linux's, so a chip that is reset may be back before the manager looks. Then there is nothing to go round: it is given its ID and its table at once. In `chip reset` the manager keeps the chip out by holding its links down, so that the others are seen to do without it.
 
 **Why 16.** Each chip takes a slot of the guest's one PCI bus. The bus has 32, the machine QEMU plays (`q35`) takes two, and a guest wants some for its disks and shares, so `guest_grid` stops at 16. 💡 With nothing else in the guest, 30 were tried and worked (5 by 6), and QEMU refused the 31st: no slot. 🚧 More would need PCI bridges in the guest's machine, as the head node in the simulation has PCIe switches.
 
@@ -474,9 +506,9 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 | Every chip reaching every other, and each link's counts being the rule's: 2 by 2, 2 by 3, 4 by 4 and 8 by 8, in one kernel and placed onto cores | `uv run pytest tests/python/test_grid.py -rA` | the build; the Zephyr firmware for its Zephyr part |
 | The chips answering the prompt with one card's tokens: 2 by 2 to 8 by 8, on the stand-in and on Zephyr, in one kernel and placed onto cores; every chip's logits being the same; and what crossed the links, each way of adding up | `uv run pytest tests/python/test_grid_model.py -rA` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | The all-reduce by rows and then columns alone, on 2 by 3 chips, one row and one column | `uv run pytest tests/python/test_collectives.py -k Grid` | the build and numpy; the Zephyr firmware for its Zephyr part |
-| A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 a link down in the middle of answering the prompt | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
+| A link down, a chip reset, a chip late: every chip that can be reached reaches every other by the detours, and then the plain ways, at 2 by 2, 2 by 3, 3 by 3 and 4 by 4; and at 4 by 4 the chips answering the prompt after each, on the stand-in and on Zephyr | `uv run pytest tests/python/test_grid_scenarios.py` | the build and numpy; the Zephyr firmware for its Zephyr part |
 | 🐧 Linux bringing up a 2 by 2 and a 4 by 4 grid through the card's driver, held to the same counts, and a second program asking whether the fabric is ready | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | libvfio-user, QEMU 10.1, the guest ([setup](setup.md#8-vfio-user-optional)); the Zephyr firmware for its Zephyr half |
-| 🐧 Linux mending a link of a 2 by 3 grid, every chip reaching every other by the detour and after it | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | libvfio-user, QEMU 10.1, the guest |
+| 🐧 Linux mending a link, a chip reset and a chip late: at 2 by 3 every chip reaching every other by the detours and after them, and at 4 by 4 the chips answering the prompt | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | libvfio-user, QEMU 10.1, the guest |
 | The same grid from this machine's Python, with no guest | `uv run pytest tests/python/test_guest_accelerator.py` | libvfio-user |
 | The fabric manager alone: tables, wiring it was not told, links that are not a grid's, the ready marks | `uv run pytest tests/python/test_grid_fabric_manager.py` | the build |
 | Its mending, with each fault coming exactly when the test says: any link, any two links, any chip, any two chips | `uv run pytest tests/python/test_grid_mending.py` | the build |
@@ -487,7 +519,8 @@ Answering the prompt, the same way measured, is the middle one of five runs with
 
 - **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
 - **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
-- 🚧 **A job that comes through a chip's reset, or starts with a chip late.** A model split across the chips has come through a link that went down. After the other two, the chips reach each other's memory again, and no model has been run ([the roadmap](roadmap.md#the-grid-phase-11)).
+- **A job on fewer chips.** A chip that is away is waited for. A model split afresh for the chips that are left would go on without it.
+- **A chip on Zephyr that is reset under Linux.** `guest_grid` cannot give its chips a boot ROM yet, so under Linux the scenarios are on 🎭 the stand-in; in the simulation they are on both.
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
 - 🚧 **vLLM on the grid.** Linux brings the fabric up, and nothing it serves uses it yet. Linux on the simulated RISC-V host has not brought a grid up either.
