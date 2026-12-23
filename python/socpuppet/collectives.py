@@ -260,13 +260,25 @@ def load_together(
     time: 🎓 a card clears and checks what it is given with its own CPU,
     and a host that waited for each before it sent the next would have
     all but one stand idle. Returns each card's handle, by rank.
+
+    ⚠️ If a card will not load its program, the rest are waited for all
+    the same, and then this raises that card's AcceleratorError, the
+    first by rank if there are several. The other cards hold their
+    programs by then, as the ones before it did when a host loaded them
+    one by one.
     """
     loadings = []
     for card, image in zip(cards, images, strict=True):
         loadings.append((yield from card.start_load(image)))
     handles = []
+    refusals = []
     for card, loading in zip(cards, loadings, strict=True):
-        handles.append((yield from card.finish_load(loading)))
+        try:
+            handles.append((yield from card.finish_load(loading)))
+        except AcceleratorError as refusal:
+            refusals.append(refusal)
+    if refusals:
+        raise refusals[0]
     return handles
 
 

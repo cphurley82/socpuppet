@@ -78,9 +78,11 @@ LENGTH = PARTS[0].nbytes
 INPUTS = [part.tobytes() for part in PARTS]
 #: What every card's all-reduce of PARTS gives.
 SUMS = ((PARTS[0] + PARTS[1]) + PARTS[2]) + PARTS[3]
-#: The rank whose program fails, and the rank that is reset.
+#: The rank whose program fails, the rank that is reset, and the rank that
+#: will not load its program.
 FAILING = 2
 RESET_CARD = 2
+REFUSING = 1
 #: An operation the engine's standard table has not.
 NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
 
@@ -433,6 +435,35 @@ class TestWhenAGroupsProgramsAreLoadedTogether:
         assert handles == [handle_of_card(rank) for rank in range(CARDS)]
 
 
+class TestWhenOneCardOfAGroupLoadedTogetherRefusesItsProgram:
+    def test_its_refusal_is_raised_once_every_card_has_been_waited_for(self):
+        asked = []
+        cards = [
+            sp.Card(
+                ADriverThatSaysWhatItIsAsked(
+                    rank, asked, refusing=rank == REFUSING
+                )
+            )
+            for rank in range(CARDS)
+        ]
+
+        with pytest.raises(sp.AcceleratorError) as refusal:
+            play(
+                load_together(
+                    cards, [reaching_no_other_card().image()] * CARDS
+                ),
+                nothing_on_the_bus,
+            )
+
+        # ⚠️ A program's buffer is the host's again only once its card has
+        # answered, and an answer nobody waits for would stay with the
+        # card's runtime for good.
+        assert refusal.value.status == accelerator_response.STATUS_BAD_PROGRAM
+        assert asked[CARDS:] == [
+            f"card {rank} is waited for" for rank in range(CARDS)
+        ]
+
+
 class TestACommunicator:
     def test_told_of_rows_its_cards_do_not_fill_is_refused(self):
         with pytest.raises(ValueError, match=r"4 cards.*rows of 3"):
@@ -482,11 +513,13 @@ class TestACommunicator:
 class ADriverThatSaysWhatItIsAsked:
     """🎭 The driver of a card that does whatever it is sent: it notes in
     `asked` each request it is sent and each wait for a response, as card
-    `rank`'s, and answers each request in turn with `handle_of_card`."""
+    `rank`'s, and answers each request in turn with `handle_of_card`, or,
+    `refusing`, that it is not a program."""
 
-    def __init__(self, rank, asked):
+    def __init__(self, rank, asked, *, refusing=False):
         self._rank = rank
         self._asked = asked
+        self._refusing = refusing
         self._unanswered = []
 
     def enabled(self):
@@ -517,7 +550,11 @@ class ADriverThatSaysWhatItIsAsked:
         self._asked.append(f"card {self._rank} is waited for")
         return Response(
             id=self._unanswered.pop(0),
-            status=accelerator_response.STATUS_OK,
+            status=(
+                accelerator_response.STATUS_BAD_PROGRAM
+                if self._refusing
+                else accelerator_response.STATUS_OK
+            ),
             handle=handle_of_card(self._rank),
         ).to_bytes()
 
