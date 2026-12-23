@@ -28,6 +28,7 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
+from counting_reads import CountingReads
 from forwarding import last_refusal
 from grid_talk import (
     GIVEN_ITS_ID,
@@ -40,7 +41,7 @@ from grid_talk import (
 )
 from socpuppet import tensor_operations, transformer
 from socpuppet.blade_scenarios import BEFORE_THE_FAULT
-from socpuppet.boards.accelerator import card_registers
+from socpuppet.boards.accelerator import card_registers, wait_for_an_interrupt
 from socpuppet.boards.grid import (
     grid,
     load_every_pair,
@@ -402,6 +403,30 @@ class TestAModelWithACacheOnAFourByFourGrid:
 
 
 @pytest.mark.platform
+class TestAManagerThatWaitsForTheForwardersInterrupts:
+    # On a core for each, a chip's message crosses from its process.
+    @pytest.mark.parametrize(
+        "cores",
+        [
+            pytest.param(1, id="on one core"),
+            pytest.param(5, id="a core for each chip and the head node"),
+        ],
+    )
+    def test_reads_nothing_while_no_link_changes_and_sees_a_chip_reset(
+        self, the_head_node_does, cores
+    ):
+        watched = the_head_node_does(
+            a_manager_waits_for_interrupts, 2, 2, cores=cores
+        )
+
+        assert watched == Watched(
+            saw_a_change_while_idle=False,
+            reads_while_idle=0,
+            saw_the_reset=True,
+        )
+
+
+@pytest.mark.platform
 class TestAGridWithACoreForEachChip:
     # Each chip's word that its link went down crosses from its process.
     @pytest.mark.parametrize(
@@ -643,6 +668,31 @@ def a_chip_is_reset(show):
     yield from show.faults.reset_card(UNLUCKY)
     yield from show.fabric.mend_until_whole()
     return (yield from everyone_tries(show))
+
+
+class Watched(NamedTuple):
+    """What a manager's watches said, and how much it read meanwhile."""
+
+    saw_a_change_while_idle: bool
+    reads_while_idle: int
+    saw_the_reset: bool
+
+
+def a_manager_waits_for_interrupts(show):
+    # A manager of its own, so that what it reads is counted.
+    counted = [CountingReads(forwarder) for forwarder in show.forwarders]
+    fabric = sp.GridFabricManager(
+        counted,
+        show.cards,
+        columns=show.columns,
+        interrupt=wait_for_an_interrupt,
+    )
+    yield from fabric.bring_up(show.ids)
+    before = sum(each.reads for each in counted)
+    idle = yield from fabric.watch(timeout=sp.ms(1))
+    reads = sum(each.reads for each in counted) - before
+    yield from show.faults.reset_card(UNLUCKY)
+    return Watched(idle, reads, (yield from fabric.watch()))
 
 
 def everyone_tries(show, but=None):

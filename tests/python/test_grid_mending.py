@@ -37,6 +37,8 @@ from socpuppet.grid_fabric_manager import (
 
 #: Less time than the manager waits for a link in a `mend`.
 A_LITTLE = sp.us(500)
+#: A moment that a manager looking every so often would be late for.
+BETWEEN_TWO_LOOKS = sp.us(30)
 #: The links of the card in the middle of a 3 by 3 grid.
 LINKS_OF_4 = [(1, 4), (3, 4), (4, 5), (4, 7)]
 
@@ -45,6 +47,13 @@ LINKS_OF_4 = [(1, 4), (3, 4), (4, 5), (4, 7)]
 def three_by_three():
     """A grid of 3 by 3 whose fabric is up."""
     return brought_up(3, 3)
+
+
+@pytest.fixture
+def interrupting():
+    """A grid of 3 by 3 whose fabric is up, and whose manager waits for the
+    forwarders' interrupts."""
+    return brought_up(3, 3, interrupts=True)
 
 
 @pytest.fixture
@@ -414,6 +423,69 @@ class TestWatchingForAChange:
 
         assert grid.play(grid.fabric.watch())
         assert grid.now < 2 * A_LITTLE
+
+
+class TestWatchingWithTheForwardersInterrupts:
+    # 💡 Each card's link to its own forwarder has changed as the card
+    # started, and nobody clears that: it must not wake the manager.
+    def test_links_that_do_not_change_are_not_read_at_all(self, interrupting):
+        grid = interrupting
+        before, started = grid.reads(), grid.now
+
+        assert not grid.play(grid.fabric.watch(timeout=A_LITTLE))
+        assert grid.reads() == before
+        assert grid.now == started + A_LITTLE
+
+    def test_a_link_that_changed_before_it_watched_is_seen_at_once(
+        self, interrupting
+    ):
+        grid = interrupting
+        grid.unplug(4, 5)
+        started = grid.now
+
+        assert grid.play(grid.fabric.watch())
+        assert grid.now == started
+
+    def test_two_links_that_go_down_at_once_are_both_mended_after_one_watch(
+        self, interrupting
+    ):
+        grid = interrupting
+        went_down = grid.now + BETWEEN_TWO_LOOKS
+        grid.at(went_down, lambda: grid.unplug(0, 1))
+        grid.at(went_down, lambda: grid.unplug(4, 5))
+        assert grid.play(grid.fabric.watch())
+        assert grid.now == went_down
+
+        said = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert {
+            (event.card, event.neighbour)
+            for event in said
+            if isinstance(event, LinkStayedDown)
+        } == {(0, 1), (4, 5)}
+
+    def test_a_card_that_was_reset_is_seen_as_soon_as_it_is_back(
+        self, interrupting
+    ):
+        grid = interrupting
+        grid.reset(4)
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        back = grid.now + sp.ms(5) + BETWEEN_TWO_LOOKS
+        grid.at(back, lambda: grid.start(4))
+
+        assert grid.play(grid.fabric.watch())
+        assert grid.now == back
+        assert IdGiven(4, grid.ids[4]) in grid.play(grid.fabric.mend())
+
+    def test_between_watches_no_forwarder_interrupts_anybody(
+        self, interrupting
+    ):
+        grid = interrupting
+        grid.play(grid.fabric.watch(timeout=A_LITTLE))
+
+        grid.unplug(4, 5)
+
+        assert grid.messages == 0
 
 
 class TestACardWithAllItsLinksOut:
@@ -1010,9 +1082,9 @@ class TestWhatTheGridsFabricManagerSaysItSawAndDid:
         assert str(event) == line
 
 
-def brought_up(rows, columns):
+def brought_up(rows, columns, *, interrupts=False):
     """A grid of that size whose fabric is up."""
-    grid = Grid(rows, columns)
+    grid = Grid(rows, columns, interrupts=interrupts)
     grid.play(grid.fabric.bring_up(grid.ids))
     return grid
 

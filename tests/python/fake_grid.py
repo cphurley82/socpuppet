@@ -13,18 +13,18 @@ from collections.abc import Collection
 from types import SimpleNamespace
 
 import socpuppet as sp
-from scripts import play
+from fake_host import FakeHost, FakeInterrupt
 from socpuppet.grid_fabric_manager import cards_ready
 from socpuppet.regs import scale_up_forwarder
 
 
-class Grid:
+class Grid(FakeHost):
     """🎭 Fake cards in rows and columns, a clock, and their manager.
 
     Which port of a card's forwarder leads to which neighbour follows no rule
     a manager could guess. `told` is how many columns the manager is told
     there are, if not the truth, and `unplugged` the links whose cables have
-    never been in.
+    never been in. With `interrupts`, the manager waits for the forwarders'.
     """
 
     def __init__(
@@ -33,9 +33,10 @@ class Grid:
         columns: int,
         told: int | None = None,
         unplugged: Collection[tuple[int, int]] = (),
+        *,
+        interrupts: bool = False,
     ):
-        self.now = 0
-        self._then: list[tuple[int, object]] = []
+        super().__init__()
         count = rows * columns
         self.ids = [0x0A + 0x11 * card for card in range(count)]
         self.links = [
@@ -74,7 +75,10 @@ class Grid:
         for link in self.links:
             self.settle(link)
         self.fabric = sp.GridFabricManager(
-            self.forwarders, self.cards, columns=told or columns
+            self.forwarders,
+            self.cards,
+            columns=told or columns,
+            interrupt=self.interrupt if interrupts else None,
         )
 
     # ---- What the tables say.
@@ -166,6 +170,11 @@ class Grid:
             if forwarder.up[port] != up:
                 forwarder.up[port] = up
                 forwarder.changed[port] = True
+                forwarder.interrupt.update()
+
+    def reads(self) -> int:
+        """How many registers of any forwarder's the manager has read."""
+        return sum(forwarder.reads for forwarder in self.forwarders)
 
     def port(self, card: int, neighbour: int) -> int:
         """Which port of `card`'s forwarder `neighbour` is on."""
@@ -175,23 +184,6 @@ class Grid:
         """Settle the link on `port` of `card`'s forwarder."""
         far = self._wiring[card][port - 1]
         self.settle((min(card, far), max(card, far)))
-
-    # ---- The clock.
-
-    def at(self, time: int, news) -> None:
-        """Have `news()` happen once the clock reaches `time`."""
-        self._then.append((time, news))
-
-    def play(self, steps):
-        """Play the manager's steps: a wait moves the clock on."""
-        return play(steps, self._carry_out)
-
-    def _carry_out(self, operation):
-        assert operation.kind == "wait", f"Only waits, not {operation}."
-        self.now += operation.operands[0]
-        for time, news in [each for each in self._then if each[0] <= self.now]:
-            self._then.remove((time, news))
-            news()
 
 
 class FakeCard:
@@ -230,7 +222,7 @@ class FakeForwarder:
     """🎭 A forwarder's registers: its links, and its table, by ID.
 
     `written` counts the entries of its table the manager has written, and
-    `ready` is its mark that the fabric is.
+    `reads` the registers it has read. `ready` is its mark that the fabric is.
     """
 
     def __init__(self, grid: Grid, card: int, far_ends: list[int]) -> None:
@@ -239,13 +231,17 @@ class FakeForwarder:
         # Port 0 is the card's own.
         self.far_ends = [0, *far_ends]
         self.written = 0
+        self.reads = 0
         self.up = [False] * len(self.far_ends)
         self.reset()
 
     def reset(self) -> None:
-        """The forwarder is as at power-on, and says nothing has changed."""
+        """The forwarder is as at power-on, and says no neighbour's link has
+        changed."""
         self.up = [False] * len(self.far_ends)
-        self.changed = [False] * len(self.far_ends)
+        # But for the card's own link, on port 0, which has come up.
+        self.changed = [True] + [False] * (len(self.far_ends) - 1)
+        self.interrupt = FakeInterrupt(self._grid, self.changed)
         self.held: set[int] = set()
         self.table: dict[int, int] = {}
         self.ready = 0
@@ -253,6 +249,7 @@ class FakeForwarder:
 
     def read(self, register: int):
         yield from ()
+        self.reads += 1
         if register == scale_up_forwarder.PORTS:
             return len(self.far_ends)
         if register == scale_up_forwarder.READY:
@@ -291,9 +288,13 @@ class FakeForwarder:
             self._grid.when_written()
         elif register == scale_up_forwarder.READY:
             self.ready = value
+        elif register == scale_up_forwarder.INTERRUPT_ENABLE:
+            self.interrupt.enabled = value
+            self.interrupt.rearm()
         elif first == scale_up_forwarder.PORT_STATUS:
             if value & scale_up_forwarder.PORT_STATUS_CHANGED:
                 self.changed[port] = False
+                self.interrupt.rearm()
         elif first == scale_up_forwarder.PORT_CONTROL:
             if value & scale_up_forwarder.PORT_CONTROL_DOWN:
                 self.held.add(port)

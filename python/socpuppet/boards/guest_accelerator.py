@@ -71,12 +71,13 @@ from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
     MEMORY_SIZE,
-    VECTORS,
     VENDOR_ID,
     AcceleratorCard,
     add_accelerator_function,
     card_group,
     card_name,
+    connect_the_card,
+    interrupt_lines,
     scripted_firmware,
 )
 from socpuppet.boards.boot import Boot, from_rom
@@ -420,12 +421,10 @@ def _add_a_card_and_its_host(
             device_id=DEVICE_ID,
             class_code=ACCELERATOR_CLASS,
             function_size=card.bar0_size,
-            vectors=VECTORS,
+            vectors=len(interrupt_lines(card)),
         ),
     )
-    platform.connect(host.bar0, card.bar0)
-    platform.connect(card.dma.host, host.dma)
-    platform.connect(card.frontend.irq0, host.irq0)
+    connect_the_card(platform, card, host)
     return card, host
 
 

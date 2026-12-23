@@ -19,6 +19,7 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
+from counting_reads import CountingReads
 from socpuppet import tensor_operations
 from socpuppet.accelerator_program import Program
 from socpuppet.boards import boot
@@ -682,21 +683,6 @@ class TestAScaleUpBoard:
     def test_with_more_cards_than_root_ports_left_for_them_is_refused(self):
         with pytest.raises(ValueError, match=r"5 cards.*switch"):
             accelerator(host=idle_host, cards=6, scale_up=True)
-
-
-class CountingReads:
-    """The switch's registers, with a count of the `reads` of them."""
-
-    def __init__(self, switch):
-        self._switch = switch
-        self.reads = 0
-
-    def read(self, register):
-        self.reads += 1
-        return self._switch.read(register)
-
-    def write(self, register, value):
-        return self._switch.write(register, value)
 
 
 def b_s_program():

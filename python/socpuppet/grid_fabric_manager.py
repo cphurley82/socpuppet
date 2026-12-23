@@ -30,7 +30,7 @@ import dataclasses
 from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Card, InterruptWait
 from socpuppet.accelerator_messages import WORD
 from socpuppet.fabric_manager import (
     LOOKS,
@@ -45,6 +45,7 @@ from socpuppet.fabric_manager import (
     look_until,
     mend_until_none_is_missing,
     refuse_unless_one_id_each,
+    watch_for_a_change,
 )
 from socpuppet.grid_routing import (
     GridShape,
@@ -64,6 +65,8 @@ from socpuppet.time import ms
 _MOST_NAMED = 8
 #: A forwarder's port 0 is its own card's.
 _OWN_PORT = 0
+#: A forwarder's ports to its card's neighbours: every other, a bit each.
+_NEIGHBOURS_PORTS = 0xFFFF_FFFF & ~(1 << _OWN_PORT)
 
 
 class NeighbourTraffic(NamedTuple):
@@ -298,6 +301,11 @@ class GridFabricManager:
     💡 The manager remembers which links it holds down itself
     (`hold_down`), and `mend` leaves those down until `let_up`. A link held
     down by anything else is a fault to mend.
+
+    `interrupt` is steps that wait for the host's interrupt, for a host that
+    has the forwarders' sent to it: `watch` then waits for one, and reads
+    nothing while no link changes. Without it, `watch` looks at every link
+    every so often.
     """
 
     def __init__(
@@ -306,6 +314,7 @@ class GridFabricManager:
         cards: Sequence[Card],
         *,
         columns: int,
+        interrupt: InterruptWait | None = None,
     ) -> None:
         if len(cards) % columns:
             raise ValueError(
@@ -315,6 +324,7 @@ class GridFabricManager:
             )
         self._forwarders = tuple(forwarders)
         self._cards = tuple(cards)
+        self._interrupt = interrupt
         self._shape = GridShape(len(cards), columns)
         self._ids: tuple[int, ...] = ()
         #: Each card's place in `cards`, by its serial number.
@@ -523,9 +533,18 @@ class GridFabricManager:
         """Wait for a link to change: whether one did within `timeout`.
 
         A link has changed if a forwarder at either end says it has since
-        the last `mend` looked, which is what to call next.
+        the last `mend` looked, which is what to call next. ⚠️ On a host
+        that takes the forwarders' interrupts, another device's starts the
+        `timeout` again.
         """
-        return (yield from look_until(self._any_has_changed, timeout=timeout))
+        return (
+            yield from watch_for_a_change(
+                self._any_has_changed,
+                interrupt=self._interrupt,
+                enable=self._enable_the_interrupts,
+                timeout=timeout,
+            )
+        )
 
     def hold_down(self, card: int, neighbour: int) -> Steps[None]:
         """Hold the link between two cards down, on purpose, at both ends.
@@ -898,6 +917,19 @@ class GridFabricManager:
                 if status & scale_up_forwarder.PORT_STATUS_UP:
                     up_at.add((card, neighbour))
         return _at_both_ends(up_at)
+
+    def _enable_the_interrupts(self, enabled: bool) -> Steps[None]:
+        """Have every link between two cards interrupt the host, or none.
+
+        💡 Not a card's link to its own forwarder, on port 0: it changes as
+        the card starts, no `mend` clears that, and the fabric has nothing
+        to mend by it.
+        """
+        ports = _NEIGHBOURS_PORTS if enabled else 0
+        for forwarder in self._forwarders:
+            yield from forwarder.write(
+                scale_up_forwarder.INTERRUPT_ENABLE, ports
+            )
 
     def _any_has_changed(self) -> Steps[bool]:
         """Whether a forwarder says any of its links has changed."""

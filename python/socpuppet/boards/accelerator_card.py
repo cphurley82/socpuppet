@@ -46,7 +46,9 @@ DEVICE_ID = 0xACC0
 #: A processing accelerator: class 0x12, subclass 0x00, no programming
 #: interface. It is the class Qualcomm's Cloud AI 100 says it is.
 ACCELERATOR_CLASS = 0x12_00_00
-VECTORS = 1
+#: The most interrupt vectors a card has (`interrupt_lines`): the scripted
+#: host keeps so many of its interrupt numbers for each card.
+MOST_VECTORS = 2
 
 #: Where the host finds a forwarder's registers in the card's BAR0, on a
 #: card that has one: after the frontend's.
@@ -136,7 +138,7 @@ def add_accelerator_function(
 
     What is left to connect is what an endpoint would be connected to:
     `bar0` (the card's registers, which take `bar0_size`), `dma.host` (its
-    way to the host's memory), and `frontend.irq0`.
+    way to the host's memory), and its `interrupt_lines`: `connect_the_card`.
 
     The card's parts go in `group`, or at the top of the platform if there
     is none. `operations` is its tensor engine's table: numpy's standard
@@ -273,6 +275,32 @@ def add_accelerator_function(
     )
 
 
+def interrupt_lines(card: AcceleratorCard) -> list[Port]:
+    """The lines a card's PCIe function interrupts its host for, by vector.
+
+    Vector 0's says there are responses. A card with a forwarder has a
+    vector 1, whose line says a link to a neighbour has changed.
+    """
+    lines = [card.frontend.irq0]
+    if card.forwarder is not None:
+        lines.append(card.forwarder.irq0)
+    return lines
+
+
+def connect_the_card(
+    platform: Platform, card: AcceleratorCard, front: Placed
+) -> None:
+    """Connect a card to the PCIe function in `front` of it.
+
+    `front` is an endpoint, or a real host's end of one, with a vector for
+    each of the card's `interrupt_lines`.
+    """
+    platform.connect(front.bar0, card.bar0)
+    platform.connect(card.dma.host, front.dma)
+    for vector, line in enumerate(interrupt_lines(card)):
+        platform.connect(line, getattr(front, f"irq{vector}"))
+
+
 def add_accelerator_behind_an_endpoint(
     platform: Platform,
     *,
@@ -311,12 +339,10 @@ def add_accelerator_behind_an_endpoint(
             device_id=DEVICE_ID,
             class_code=ACCELERATOR_CLASS,
             function_size=card.bar0_size,
-            vectors=VECTORS,
+            vectors=len(interrupt_lines(card)),
         ),
     )
-    platform.connect(endpoint.bar0, card.bar0)
-    platform.connect(card.dma.host, endpoint.dma)
-    platform.connect(card.frontend.irq0, endpoint.irq0)
+    connect_the_card(platform, card, endpoint)
     return card._replace(endpoint=endpoint)
 
 

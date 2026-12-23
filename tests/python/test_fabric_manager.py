@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import socpuppet as sp
-from scripts import play
+from fake_host import FakeHost, FakeInterrupt
 from socpuppet.fabric_manager import (
     FabricMarked,
     IdGiven,
@@ -223,7 +223,7 @@ class TestWatchingWithTheSwitchsInterrupt:
                 lambda port=port: blade.switch.link_goes_down_and_up(port),
             )
         changed = blade.play(blade.fabric.watch())
-        messages = blade.switch.messages_sent
+        messages = blade.switch.interrupt.sent
         said = blade.play(blade.fabric.mend())
 
         assert {
@@ -239,7 +239,7 @@ class TestWatchingWithTheSwitchsInterrupt:
 
         blade.switch.link_goes_down(PORT)
 
-        assert blade.switch.messages_sent == 0
+        assert blade.switch.interrupt.sent == 0
 
     def test_a_watch_of_no_time_takes_no_interrupt(self):
         blade = Blade(interrupts=True)
@@ -288,59 +288,21 @@ def reads_until_a_link_goes_down(blade, *, after):
     return reads
 
 
-class Blade:
+class Blade(FakeHost):
     """🎭 Two fake cards on a fake switch, a clock, and their manager.
 
-    With `interrupts`, the manager waits for the switch's interrupt:
-    `messages` is how many have come that nobody has taken.
+    With `interrupts`, the manager waits for the switch's interrupt.
     """
 
     def __init__(self, *, interrupts: bool = False) -> None:
-        self.now = 0
-        self.messages = 0
-        self._then: list[tuple[int, object]] = []
+        super().__init__()
         self.cards = [FakeCard(serial, self) for serial in (0x51, 0x52)]
         self.switch = FakeSwitch([card.serial for card in self.cards], self)
         self.fabric = sp.FabricManager(
             self.switch,
             self.cards,
-            interrupt=self._interrupt if interrupts else None,
+            interrupt=self.interrupt if interrupts else None,
         )
-
-    def at(self, time: int, news) -> None:
-        """Have `news()` happen once the clock reaches `time`."""
-        self._then.append((time, news))
-
-    def play(self, steps):
-        """Play the manager's steps: a wait moves the clock on."""
-        return play(steps, self._carry_out)
-
-    def another_device_interrupts(self) -> None:
-        """A message comes that is not the switch's."""
-        self.messages += 1
-
-    def _interrupt(self, *, timeout=None):
-        """The host's interrupt: how many messages came, none if it is
-        `timeout` that did."""
-        yield sp.wait_irq(timeout=timeout)
-        came, self.messages = self.messages, 0
-        return came
-
-    def _carry_out(self, operation):
-        if operation.kind == "wait":
-            self._pass_until(self.now + operation.operands[0])
-            return
-        assert operation.kind == "wait_irq", f"Only waits, not {operation}."
-        until = self.now + operation.operands[0]
-        while not self.messages and self.now < until:
-            self._pass_until(min([until, *(time for time, _ in self._then)]))
-
-    def _pass_until(self, time: int) -> None:
-        """The clock moves on to `time`, and what is due by then happens."""
-        self.now = max(self.now, time)
-        for due, news in [each for each in self._then if each[0] <= self.now]:
-            self._then.remove((due, news))
-            news()
 
 
 class FakeCard:
@@ -382,19 +344,16 @@ class FakeSwitch:
 
     A port's link trains as soon as it is let up, unless its card is not
     ready to: then it stays down until `link_comes_up`. It sends its host a
-    message as a port whose interrupt is enabled changes: `messages_sent`
-    counts them, and `reads` has every register that was read.
+    message as a port whose interrupt is enabled changes (`interrupt`).
+    `reads` has every register that was read.
     """
 
     def __init__(self, far_ends: list[int], blade: Blade) -> None:
         self.reads: list[int] = []
-        self.messages_sent = 0
-        self._blade = blade
-        self._enabled = 0
-        self._line = False
         self.far_ends = far_ends
         self.up = [True] * len(far_ends)
         self.changed = [False] * len(far_ends)
+        self.interrupt = FakeInterrupt(blade, self.changed)
         self.trains = [True] * len(far_ends)
         self.routes: dict[int, int] = {}
         self.ready = False
@@ -404,29 +363,18 @@ class FakeSwitch:
         """The port hears its card's link go down, as when it is reset."""
         self.up[port], self.changed[port] = False, True
         self.trains[port] = False
-        self._drive_the_line()
+        self.interrupt.update()
 
     def link_comes_up(self, port: int) -> None:
         """The card trains its link again."""
         self.trains[port] = True
         self.up[port], self.changed[port] = True, True
-        self._drive_the_line()
+        self.interrupt.update()
 
     def link_goes_down_and_up(self, port: int) -> None:
         """The port hears, all at once, that its link went down and is up."""
         self.up[port], self.changed[port] = True, True
-        self._drive_the_line()
-
-    def _drive_the_line(self) -> None:
-        """A message goes to the host as the line rises, and only then."""
-        line = any(
-            changed and self._enabled >> port & 1
-            for port, changed in enumerate(self.changed)
-        )
-        if line and not self._line:
-            self._blade.messages += 1
-            self.messages_sent += 1
-        self._line = line
+        self.interrupt.update()
 
     def read(self, register: int):
         yield from ()
@@ -448,15 +396,11 @@ class FakeSwitch:
 
     def write(self, register: int, value: int):
         yield from ()
-        # An acknowledgement, or a new mask, lets the line fall first.
-        if register == scale_up_switch.INTERRUPT_ENABLE or _at(
-            register, scale_up_switch.PORT_STATUS
-        ):
-            self._line = False
         if register == scale_up_switch.READY:
             self.ready = bool(value & scale_up_switch.READY_READY)
         elif register == scale_up_switch.INTERRUPT_ENABLE:
-            self._enabled = value
+            self.interrupt.enabled = value
+            self.interrupt.rearm()
         elif register == scale_up_switch.ROUTE_ID:
             self._route_id = value
         elif register == scale_up_switch.ROUTE:
@@ -466,16 +410,18 @@ class FakeSwitch:
                 self.changed[
                     _port_of(register, scale_up_switch.PORT_STATUS)
                 ] = False
+                self.interrupt.rearm()
         elif _at(register, scale_up_switch.PORT_CONTROL):
             port = _port_of(register, scale_up_switch.PORT_CONTROL)
             if value & scale_up_switch.PORT_CONTROL_DOWN:
                 if self.up[port]:
                     self.up[port], self.changed[port] = False, True
+                    self.interrupt.update()
             elif self.trains[port] and not self.up[port]:
                 self.up[port], self.changed[port] = True, True
+                self.interrupt.update()
         else:
             raise AssertionError(f"The fake has no register at {register:#x}.")
-        self._drive_the_line()
 
 
 def _at(register: int, first: int) -> bool:

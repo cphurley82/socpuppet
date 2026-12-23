@@ -97,7 +97,7 @@ def _the_host(platform, *, sockets):
                 device_id=guest.DEVICE_ID,
                 class_code=guest.ACCELERATOR_CLASS,
                 function_size=AcceleratorFrontend.BAR0_SIZE,
-                vectors=guest.VECTORS,
+                vectors=1,
             ),
         )
         for number in range(len(sockets))

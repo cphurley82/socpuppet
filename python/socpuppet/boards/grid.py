@@ -44,10 +44,14 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import NamedTuple
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card, Handle
+from socpuppet.accelerator_host import Card, Handle, InterruptWait
 from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
-from socpuppet.boards.accelerator import bring_up_the_cards, card_registers
+from socpuppet.boards.accelerator import (
+    bring_up_the_cards,
+    card_registers,
+    wait_for_an_interrupt,
+)
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.drive import connect_the_link, pcie_link
 from socpuppet.boards.scale_up import add_card_soc, neighbours_link
@@ -270,7 +274,13 @@ def _open_and_run(
         forwarders.append(
             (yield from forwarder_of(card_registers(number, window=window)))
         )
-    yield from run_script(script, forwarders, cards, columns=columns)
+    yield from run_script(
+        script,
+        forwarders,
+        cards,
+        columns=columns,
+        interrupt=wait_for_an_interrupt,
+    )
 
 
 def run_script(
@@ -280,14 +290,19 @@ def run_script(
     *,
     columns: int,
     say: Say = say,
+    interrupt: InterruptWait | None = None,
 ) -> Steps[None]:
     """🧵 Run a grid's `script`, on any host that is its head node.
 
     The cards are enabled, and come row by row, `columns` to a row, with
-    each one's forwarder's registers in the same order. Then `say` says what
+    each one's forwarder's registers in the same order. `interrupt` is steps
+    that wait for the host's interrupt, for the fabric manager to watch with:
+    without it, the manager looks every so often. Then `say` says what
     crossed each link, and `done`, as the module's docstring has them.
     """
-    fabric = GridFabricManager(forwarders, cards, columns=columns)
+    fabric = GridFabricManager(
+        forwarders, cards, columns=columns, interrupt=interrupt
+    )
     yield from script(cards, fabric, [FIRST_ID + n for n in range(len(cards))])
     for sent in (yield from fabric.traffic()):
         yield from say(
