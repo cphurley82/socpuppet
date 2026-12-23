@@ -109,8 +109,9 @@ class CardPlatform(Platform):
         num_heads: Any = None,
     ) -> str:
         # 🎭 vLLM's layers are built with an attention backend, which keeps
-        # the key-value cache's shape. Its CPU one stands in: the cards'
-        # attention replaces its operation in the graph, and it never runs.
+        # the shape of vLLM's key-value cache. Its CPU one stands in: the
+        # cards' attention, and their cache, replace its operation in the
+        # graph, and it never runs.
         return "vllm.v1.attention.backends.cpu_attn.CPUAttentionBackend"
 
     @classmethod
@@ -184,6 +185,6 @@ class CardPlatform(Platform):
                 scheduler.max_num_batched_tokens, model.max_model_len
             )
 
-        # The cards keep no cache, so no prompt's start is worked out
-        # already: every step reads the whole context.
+        # The cards' cache is of one request, from its first token, and
+        # none of vLLM's pages: no prompt's start is kept for the next.
         vllm_config.cache_config.enable_prefix_caching = False

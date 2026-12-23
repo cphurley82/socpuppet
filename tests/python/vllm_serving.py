@@ -12,7 +12,20 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
+
+from socpuppet.accelerator_messages import WORD
+
+#: What tells a worker to keep no cache, and how many positions the context
+#: has: the plugin's `cards.WHOLE_CONTEXT` and `platform.CONTEXT`. ⚠️ Said
+#: again here, not imported: the guest's tests read this module on a machine
+#: that may have neither vLLM nor the plugin, where they are to be skipped,
+#: not to fail as they are collected. The tests that serve hold both to the
+#: plugin's, by what crosses the link with each step.
+WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
+CONTEXT = 32
 
 #: The model, kept in build/ once fetched, as the other tests' are.
 STORIES42M = Path(__file__).parents[2] / "build" / "models" / "stories42M"
@@ -29,6 +42,29 @@ REFERENCE = [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
 #: this machine's CPU: " with a brief introduction to the puppet".
 SMOL_LLAMA_220M = STORIES42M.parent / "smol_llama-220M-GQA"
 SMOL_LLAMA_220M_REFERENCE = [411, 263, 11473, 18707, 304, 278, 2653, 7988]
+
+
+class Step(NamedTuple):
+    """A step a worker of the plugin's compiles, as the tests know it."""
+
+    #: What a worker is told, to compile this one.
+    told: dict
+    #: How many runs a request is, of a prompt and an answer of so many
+    #: tokens, and how many positions each run is of.
+    runs: Callable[[int, int], int]
+    positions: int
+
+
+#: The steps, by name. From a key-value cache its card keeps, unless a
+#: worker is told otherwise: a run for each token of the prompt and of the
+#: answer but the last, of one position. Or of the whole context afresh: a
+#: run for each token of the answer, of every position.
+STEPS = {
+    "from a cache": Step({}, lambda prompt, answer: prompt + answer - 1, 1),
+    "of the whole context": Step(
+        {WHOLE_CONTEXT: "1"}, lambda prompt, answer: answer, CONTEXT
+    ),
+}
 
 #: What vLLM needs on a machine with no accelerator of its own. ⚠️ On the
 #: CPU it takes most of the machine's memory for its cache unless it is
@@ -110,6 +146,31 @@ def its_environment(more):
 def generate_on_the_cpu(model, **asked):
     """Plain vLLM's answer, on this machine's CPU: as `generate`."""
     return generate(model, environment={"VLLM_TARGET_DEVICE": "cpu"}, **asked)
+
+
+def sent_to_each_peer(model, answered, step):
+    """What a card sends each card it adds up with for a request, by a
+    step's name in `STEPS`: how many parts, and their bytes.
+
+    `model` is the model's directory and `answered` what vLLM said of the
+    request. 🎓 A run all-reduces the hidden states after the embedding,
+    whose table vLLM shares out among the cards, and after each layer's
+    attention and its feed-forward block, and then gathers each card's
+    share of the logits.
+    """
+    config = json.loads((Path(model) / "config.json").read_text())
+    of_the_hidden_states = 1 + 2 * config["num_hidden_layers"]
+    runs = STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
+    a_run = of_the_hidden_states * _part(
+        STEPS[step].positions * config["hidden_size"]
+    ) + _part(config["vocab_size"])
+    return runs * (of_the_hidden_states + 1), runs * a_run
+
+
+def _part(numbers):
+    """The bytes a card sends another for `numbers` numbers: 32-bit floats,
+    and an atomic on a word that says they are there."""
+    return numbers * 4 + WORD.size
 
 
 def _errors_in(said):

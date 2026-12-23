@@ -40,6 +40,9 @@ DEFAULT_SHARED_MEMORY = 64 * 1024 * 1024
 #: which it ends its engine.
 PATIENCE = "SOCPUPPET_PATIENCE"
 DEFAULT_PATIENCE = 120.0
+#: Set to 1, a worker keeps no key-value cache on its card: each token's
+#: run reads the whole context afresh (`socpuppet_vllm.step.WholeContext`).
+WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
 
 
 class OpenCard(NamedTuple):

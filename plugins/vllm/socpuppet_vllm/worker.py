@@ -9,25 +9,37 @@ it as a program on its card:
   by vLLM's loader for this rank: its layers are vLLM's tensor-parallel
   ones, each with this rank's share of the weights, as vLLM shards them.
 - **Warm-up.** The model is compiled once, through the cards' backend
-  (`socpuppet.torch_backend.CardBackend`), for the one shape it will be
-  given: a context of fixed length. vLLM's own operations in its graph
-  are put in terms the cards run first (`socpuppet_vllm.operations`), and
-  its all-reduces become the cards' (`sp.Communicator`), carried out
-  across the scale-up link: every card to every other through a blade's
-  switch, and by rows and then columns on a grid, as the operator's
-  record says the cards are. Every rank loads its program before any runs.
-- **A step.** Once a token: the request's tokens so far, padded to the
-  context, go to the card, and the logits of the last come back, every
-  rank's the whole vocabulary's. The next token is the likeliest.
+  (`socpuppet.torch_backend.CardBackend`), as a step of fixed shapes
+  (`socpuppet_vllm.step`). vLLM's own operations in its graph are put in
+  terms the cards run first (`socpuppet_vllm.operations`), and its
+  all-reduces become the cards' (`sp.Communicator`), carried out across
+  the scale-up link: every card to every other through a blade's switch,
+  and by rows and then columns on a grid, as the operator's record says
+  the cards are. Every rank loads its program before any runs.
+- **A step.** Once a token. The card keeps a **key-value cache**: each
+  token's keys and values, of every attention layer, in its row of
+  tensors the program keeps in the card's memory. So a run is of one
+  token and its position, 8 bytes, and the logits after it come back,
+  every rank's the whole vocabulary's. A new request's first step is a
+  run for each token of its prompt, in order from position 0, and every
+  step after it one run, of the token the step before answered with. The
+  next token is the likeliest.
 - **A fault.** A step in which a card or a link failed is mended and run
   again, with the other ranks (`socpuppet_vllm.rank`), so the request
-  never knows. One that could not be mended in time fails its request
-  alone (`socpuppet_vllm.scheduler`), and vLLM serves the next.
+  never knows. A program loaded again in the mending has lost its cache,
+  so every rank runs the request's tokens again from position 0. A step
+  that could not be mended in time fails its request alone
+  (`socpuppet_vllm.scheduler`), and vLLM serves the next.
 
-⚠️ What it leaves out: there is no key-value cache, so each step reads the
-whole context afresh, which a cache would spare; one request at a time;
-greedy sampling alone; and a prompt and its answer no longer than the
-context (`socpuppet_vllm.platform.CONTEXT`).
+With `SOCPUPPET_WHOLE_CONTEXT=1` the card keeps no cache, as before there
+was one: a step is one run of the request's tokens so far, padded to the
+context, which works every earlier token's keys and values out again.
+
+⚠️ What it leaves out: the cache is the cards' own, a row a position of
+one request, not vLLM's pages, which its scheduler still counts and
+nothing reads; one request at a time; greedy sampling alone; and a prompt
+and its answer no longer than the context
+(`socpuppet_vllm.platform.CONTEXT`).
 """
 
 from __future__ import annotations
@@ -53,15 +65,16 @@ from socpuppet.torch_backend import CardBackend
 from socpuppet_vllm.cards import (
     DEFAULT_PATIENCE,
     PATIENCE,
+    WHOLE_CONTEXT,
     OpenCard,
     open_card,
 )
 from socpuppet_vllm.rank import Rank, StepFailed
 from socpuppet_vllm.scheduler import failed_step
-from socpuppet_vllm.step import WholeContext, compiled
+from socpuppet_vllm.step import FromACache, Step, WholeContext, compiled
 
-#: The memory vLLM is told the key-value cache has, for its scheduler's
-#: sums: the cards keep none (see above).
+#: The memory vLLM is told its key-value cache has, for its scheduler's
+#: sums: the cards keep their own, and none of vLLM's pages (see above).
 _CACHE_BYTES = 64 * 1024 * 1024
 
 #: 💡 Beneath vLLM's own logger, whose handler and level it so has.
@@ -85,12 +98,16 @@ class CardWorker(WorkerBase):
         self._opened: OpenCard | None = None
         self._model: Any = None
         #: The step, and the function torch.compile made of it.
-        self._step: WholeContext | None = None
+        self._step: Step | None = None
         self._compiled: Callable[..., torch.Tensor] | None = None
         self._backend: CardBackend | None = None
         self._rank: Rank | None = None
         #: The tokens of each request, its prompt and its answer so far.
         self._tokens: dict[str, list[int]] = {}
+        #: What each run the cards hold was given, in order: the runs of
+        #: the one request that is being served, a row of the key-value
+        #: cache each.
+        self._held: list[bytes] = []
 
     # ---- Starting.
 
@@ -135,7 +152,7 @@ class CardWorker(WorkerBase):
 
     @override
     def initialize_from_config(self, kv_cache_config: Any) -> None:
-        """Keep no cache: each step reads the context afresh."""
+        """Keep none of vLLM's pages: the cards' cache is the step's own."""
         self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
 
     # ---- Warm-up: the model, compiled for the cards, and loaded.
@@ -167,12 +184,17 @@ class CardWorker(WorkerBase):
         # fault from here until the program is loaded still ends vLLM's
         # start.
         self._rank.join()
-        self._step = WholeContext(self._model, context=context)
+        layers = self.vllm_config.compilation_config.static_forward_context
+        self._step = (
+            WholeContext(self._model, context=context)
+            if os.environ.get(WHOLE_CONTEXT) == "1"
+            else FromACache(self._model, layers=layers, context=context)
+        )
         self._compiled = compiled(
             self._step,
             self._backend,
             rank=group.rank_in_group,
-            layers=self.vllm_config.compilation_config.static_forward_context,
+            layers=layers,
         )
         with (
             set_current_vllm_config(self.vllm_config),
@@ -180,8 +202,7 @@ class CardWorker(WorkerBase):
             torch.no_grad(),
             self._backend.held_back(),
         ):
-            (warm_up,) = self._step.runs([0])
-            self._compiled(*warm_up)
+            self._compiled(*self._step.runs([0])[0])
         # 💡 A card's run writes into its peers' programs' windows: every
         # rank's program is loaded before any rank runs one.
         group.barrier()
@@ -196,6 +217,8 @@ class CardWorker(WorkerBase):
         """Run the step the scheduler handed out: a token, or none."""
         for request in scheduler_output.scheduled_new_reqs:
             self._tokens[request.req_id] = list(request.prompt_token_ids or [])
+            # A request starts at position 0: the cards hold no run of it.
+            self._held = []
         for finished in scheduler_output.finished_req_ids:
             self._tokens.pop(finished, None)
         if scheduler_output.total_num_scheduled_tokens == 0:
@@ -213,15 +236,17 @@ class CardWorker(WorkerBase):
         )
 
     def _next_token(self, tokens: list[int]) -> int:
-        """The likeliest token after `tokens`, from a run on every card.
+        """The likeliest token after `tokens`, the request's so far.
 
-        Raises StepFailed if the cards could not do it.
+        From a run on every card, or as many as the step takes that the
+        cards do not hold. Raises StepFailed if the cards could not do it.
         """
         assert self._backend is not None
         assert self._rank is not None
         assert self._step is not None
         assert self._compiled is not None
-        (given,) = self._step.runs(tokens)
+        given = list(self._held) if self._step.keeps else []
+        held = len(given)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),
@@ -229,11 +254,23 @@ class CardWorker(WorkerBase):
             self._backend.held_back(),
         ):
             # 💡 Held back, the model works out its program's input and runs
-            # nothing: the run is the rank's, in step with the others'.
-            self._compiled(*given)
-        output = self._rank.run([self._backend.held], 0)
+            # nothing: the runs are the rank's, in step with the others'.
+            for inputs in self._step.runs(tokens)[held:]:
+                self._compiled(*inputs)
+                given.append(self._backend.held)
+        output = self._rank.run(given, held)
+        self._held = given
         _, lowered = self._backend.loaded()
         return int(lowered.output_tensor(output)[0].argmax())
+
+    def ran_again(self) -> int:
+        """How many runs this rank has done again, since it started.
+
+        Runs whose keys and values its card had, and lost when a program
+        was loaded again (`socpuppet_vllm.rank.Rank.ran_again`).
+        """
+        assert self._rank is not None
+        return self._rank.ran_again
 
     # ---- Ending.
 

@@ -55,11 +55,13 @@ from vllm_serving import (
     PATIENCE,
     PROMPT,
     REFERENCE,
+    STEPS,
     STORIES42M,
     TOKENS,
     generate,
     generate_on_the_cpu,
     its_environment,
+    sent_to_each_peer,
 )
 
 pytestmark = [
@@ -114,28 +116,42 @@ def the_blade(firmware, cards_run="the stand-in"):
         )
 
 
-def crossed(fabric):
+def crossed(sent):
     """What each card sent across the link, in words."""
     return ", ".join(
         f"card{rank} {each.writes} writes of {each.bytes} bytes"
-        for rank, each in enumerate(fabric.traffic())
+        for rank, each in enumerate(sent)
     )
 
 
+EACH_STEP = pytest.mark.parametrize("step", STEPS)
+
+
+@EACH_STEP
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 def test_vllm_serves_the_prompt_from_four_cards_with_its_cpu_tokens(
-    firmware, cards_run, record_property
+    firmware, cards_run, step, record_property
 ):
     model = stories.fetch_stories42m(STORIES42M)
 
     with the_blade(firmware, cards_run) as blade:
         answered = generate(
-            model, tensor_parallel=CARDS, environment=blade.told
+            model,
+            tensor_parallel=CARDS,
+            environment={**blade.told, **STEPS[step].told},
         )
-        traffic = crossed(blade.fabric)
+        sent = blade.fabric.traffic()
 
-    record_property("report", report(cards_run, answered, traffic))
+    record_property(
+        "report",
+        report(f"{cards_run}, a step {step}", answered, crossed(sent)),
+    )
     assert answered["tokens"] == REFERENCE
+    # 💡 Every card sends each of the other three every part.
+    parts, their_bytes = sent_to_each_peer(model, answered, step)
+    assert {(each.writes, each.bytes) for each in sent} == {
+        (parts * (CARDS - 1), their_bytes * (CARDS - 1))
+    }
 
 
 def reset_the_card(blade):
@@ -320,8 +336,9 @@ def seeded_tiny_llama(into):
     return into
 
 
+@EACH_STEP
 def test_vllm_serves_a_seeded_tiny_llama_from_four_cards_as_on_the_cpu(
-    tmp_path, firmware
+    tmp_path, firmware, step
 ):
     model = seeded_tiny_llama(tmp_path / "tiny")
     prompt = [1, 2, 3, 4, 5]
@@ -331,7 +348,7 @@ def test_vllm_serves_a_seeded_tiny_llama_from_four_cards_as_on_the_cpu(
         on_the_cards = generate(
             model,
             tensor_parallel=CARDS,
-            environment=blade.told,
+            environment={**blade.told, **STEPS[step].told},
             prompt_tokens=prompt,
         )
 
