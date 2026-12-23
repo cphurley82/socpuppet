@@ -673,14 +673,14 @@ struct HostWithAStandInOnEachLink {
 
 // How far ahead of the simulation's clock the host is when it makes an
 // access, as a CPU running ahead in its quantum is.
-const sc_core::sc_time kLead = sc_core::sc_time(7, sc_core::SC_NS);
+sc_core::sc_time Lead() { return {7, sc_core::SC_NS}; }
 
-// A memory write by a host running kLead ahead, at `address`: the start of
+// A memory write by a host running Lead() ahead, at `address`: the start of
 // the memory window unless a test says.
 tlm::tlm_response_status WriteAhead(
     BusDriver& bus, std::uint64_t address = HostWithAnEndpoint::kWindowBase) {
   std::array<std::uint8_t, 4> data{};
-  sc_core::sc_time delay = kLead;
+  sc_core::sc_time delay = Lead();
   return Transport(bus.socket, tlm::TLM_WRITE_COMMAND, address, data, delay);
 }
 
@@ -945,12 +945,15 @@ TEST(APcieLinksExtensions, CrossAsBytesWithTheValuesTheyHad) {
   here.set_extension(&access);
   here.set_extension(&requester);
   const ProcessBridgeExtensions extensions = PcieLinkExtensions();
-  const std::vector<std::uint8_t> bytes = *extensions.BytesOf(here);
+  const std::optional<std::vector<std::uint8_t>> bytes =
+      extensions.BytesOf(here);
   here.clear_extension(&access);
   here.clear_extension(&requester);
 
+  // Not ASSERT_TRUE, which clang-tidy does not take for a check of it.
+  if (!bytes) FAIL() << "the link's extensions gave no bytes for it";
   tlm::tlm_generic_payload there;
-  ASSERT_TRUE(extensions.PutOn(bytes, there));
+  ASSERT_TRUE(extensions.PutOn(*bytes, there));
 
   ASSERT_NE(ConfigurationAccessOf(there), nullptr);
   EXPECT_EQ(ConfigurationAccessOf(there)->to, 0x1234);
@@ -964,11 +967,14 @@ TEST(APcieLinksExtensions, CrossAsBytesWithTheConfigurationAccesssType) {
   tlm::tlm_generic_payload here;
   here.set_extension(&access);
   const ProcessBridgeExtensions extensions = PcieLinkExtensions();
-  const std::vector<std::uint8_t> bytes = *extensions.BytesOf(here);
+  const std::optional<std::vector<std::uint8_t>> bytes =
+      extensions.BytesOf(here);
   here.clear_extension(&access);
 
+  // Not ASSERT_TRUE, which clang-tidy does not take for a check of it.
+  if (!bytes) FAIL() << "the link's extensions gave no bytes for it";
   tlm::tlm_generic_payload there;
-  ASSERT_TRUE(extensions.PutOn(bytes, there));
+  ASSERT_TRUE(extensions.PutOn(*bytes, there));
 
   ASSERT_NE(ConfigurationAccessOf(there), nullptr);
   EXPECT_EQ(ConfigurationAccessOf(there)->type, PcieConfigurationType::kType1);
@@ -1287,7 +1293,7 @@ TEST(WhenTheDeviceBecomesABusMaster, AVectorThatRoseBeforeIsSent) {
 // so a refusal must not make the access later for the next device.
 TEST(WhenAnEndpointRefusesAMemoryAccess, ItTakesNoTimeOverIt) {
   tlm::tlm_response_status response = tlm::TLM_INCOMPLETE_RESPONSE;
-  sc_core::sc_time delay = kLead;
+  sc_core::sc_time delay = Lead();
   AnEndpointOnItsOwn fixture{{
       .link =
           [&](BusDriver& link) {
@@ -1301,7 +1307,7 @@ TEST(WhenAnEndpointRefusesAMemoryAccess, ItTakesNoTimeOverIt) {
   fixture.platform.Run();
 
   ASSERT_EQ(response, tlm::TLM_ADDRESS_ERROR_RESPONSE);
-  EXPECT_EQ(delay, kLead);
+  EXPECT_EQ(delay, Lead());
 }
 
 TEST(WhenTheEndpointIsSentAConfigurationWriteForBus2Device3Function1,

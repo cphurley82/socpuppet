@@ -78,10 +78,11 @@ TEST(WhenARootPortIsMade, ItsOneCapabilityIsPciExpressSayingRootPort) {
   EXPECT_THAT(CapabilitiesOf(registers), ElementsAre(kPciExpress));
   const auto pci_express =
       ReadConfiguration<std::uint8_t>(registers, kFirstCapability);
-  EXPECT_EQ(
-      (ReadConfiguration<std::uint16_t>(registers, pci_express + 2U) >> 4U) &
-          0xFU,
-      kRootPort);
+  EXPECT_EQ((std::uint32_t{ReadConfiguration<std::uint16_t>(
+                 registers, pci_express + 2U)} >>
+             4U) &
+                0xFU,
+            kRootPort);
 }
 
 // 🎓 A bridge has a bus on each side. The host numbers the buses as it

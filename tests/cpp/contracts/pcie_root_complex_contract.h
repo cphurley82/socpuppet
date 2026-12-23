@@ -207,8 +207,9 @@ TYPED_TEST_P(PcieRootComplexContract,
 TYPED_TEST_P(PcieRootComplexContract,
              WhatTheDeviceSendsUpIsMarkedWithWhereTheHostFoundIt) {
   constexpr PciAddress kDevice = TypeParam::kDevice;
-  constexpr std::uint16_t kRequesterId =
-      kDevice.bus << 8U | kDevice.device << 3U | kDevice.function;
+  constexpr auto kRequesterId = static_cast<std::uint16_t>(
+      std::uint32_t{kDevice.bus} << 8U | std::uint32_t{kDevice.device} << 3U |
+      kDevice.function);
 
   this->Run(
       [&](PcieHost& host) {

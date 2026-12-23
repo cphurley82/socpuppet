@@ -464,6 +464,7 @@ TYPED_TEST_P(PcieSwitchContract,
   });
 
   std::vector<std::uint32_t> ids;
+  ids.reserve(places.size());
   for (const std::uint64_t place : places) {
     ids.push_back(this->HostLooksAt(place));
   }

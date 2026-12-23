@@ -680,6 +680,16 @@ Each entry says:
 - **Kind**: bug.
 - **When it lands**: nothing has to change; the loops may be written in place again.
 
+### `bugprone-unchecked-optional-access` does not take googletest's `ASSERT_TRUE` for a check
+
+- **Where**: `clang-tools-extra/clang-tidy/bugprone/UncheckedOptionalAccessCheck.cpp`, and the model of `std::optional` it is built on, `clang/lib/Analysis/FlowSensitive/Models/UncheckedOptionalAccessModel.cpp`.
+- **What is wrong**: after `ASSERT_TRUE(spam.has_value());`, which returns from the test when it is false, `*spam` is still reported as "unchecked access to optional value". 🎓 The macro wraps its condition in a `testing::AssertionResult`, and the analysis does not follow the value through it.
+- **How to see it**: `clang-tidy -checks='-*,bugprone-unchecked-optional-access' r.cpp -- -std=c++20 -I<googletest>/include` on a file with `#include <optional>`, `#include <gtest/gtest.h>`, `std::optional<int> Spam();` and `TEST(Eggs, Bacon) { const std::optional<int> spam = Spam(); ASSERT_TRUE(spam.has_value()); EXPECT_EQ(*spam, 1); }`.
+- **What we do**: no patch. `tests/cpp/platform/pcie_test.cpp` writes `if (!bytes) FAIL() << ...;`, which the check does follow, with a comment saying why.
+- **Upstream fix**: model `testing::AssertionResult`'s constructor from `bool` and its conversion back, so that a condition is followed through the macro.
+- **Kind**: missing feature.
+- **When it lands**: `ASSERT_TRUE(bytes.has_value())` again.
+
 ## LLVM, as Debian and Ubuntu package it
 
 ### LLVM's CMake package uses `pkg_check_modules` without loading it
