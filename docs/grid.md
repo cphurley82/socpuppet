@@ -206,12 +206,12 @@ import tempfile
 
 import socpuppet as sp
 from socpuppet.boards.grid import FIRST_ID
-from socpuppet.boards.served_grid import serve_a_grid_in_a_process
+from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.vfio_user import connect_to_the_grid
 
 with (
     tempfile.TemporaryDirectory(prefix="sp-") as directory,
-    serve_a_grid_in_a_process(directory, rows=4, columns=4) as served,
+    serve_in_a_process(directory, rows=4, columns=4) as served,
     connect_to_the_grid(served.sockets, memory_per_card=4 << 20) as grid,
 ):
     fabric = sp.GridFabricManager(grid.forwarders, grid.cards, columns=4)
@@ -345,7 +345,7 @@ The head node's software is the same steps on every host, a [script](#run-it) th
 | Host | The chips | The grid's board |
 |---|---|---|
 | 🎭 A script in the simulation | beneath the head node's PCIe switches | `grid`, up to 239 chips |
-| A Python program of this machine's, outside the simulation | each at a socket ([vfio-user](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)) | `guest_grid`, up to 16, served by `serve_a_grid_in_a_process` or `python -m socpuppet.boards.served_grid` |
+| A Python program of this machine's, outside the simulation | each at a socket ([vfio-user](models/vfio-user-host.md#a-program-of-this-machines-drives-the-cards)) | `guest_grid`, up to 16, served by `serve_in_a_process(rows=..., columns=...)` or `python -m socpuppet.boards.guest_accelerator --rows 4 --columns 4`, on one core or with `cores=` [on several](placement.md#a-qemu-guests-cards-on-cores) |
 | 🐧 Linux in a QEMU guest | each in a slot of the guest's PCI bus, with the [card's driver](models/card-linux-driver.md) bound to it | `guest_grid`, up to 16: 4 by 4 |
 
 ### 🐧 With Linux as the head node

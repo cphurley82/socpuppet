@@ -4,7 +4,7 @@
      CardGroup(..., columns=4)             sixteen cards, 4 by 4, no switch
 
 The cards are a grid's, served from a process of their own
-(`serve_a_grid_in_a_process`), and this process is their head node, a
+(`serve_in_a_process`), and this process is their head node, a
 vfio-user client (`socpuppet.vfio_user.connect_to_the_grid`), with the
 fabric brought up by `sp.GridFabricManager`. The tiny Llama
 (`socpuppet.llama.tiny`) is split layer by layer across all sixteen and
@@ -31,8 +31,8 @@ torch = pytest.importorskip(
 from greedy import answered, context, pytorchs_answer  # noqa: E402
 from socpuppet import llama  # noqa: E402
 from socpuppet.boards.grid import FIRST_ID  # noqa: E402
-from socpuppet.boards.served_grid import (  # noqa: E402
-    serve_a_grid_in_a_process,
+from socpuppet.boards.guest_accelerator import (  # noqa: E402
+    serve_in_a_process,
 )
 from socpuppet.grid_fabric_manager import GridFabricManager  # noqa: E402
 from socpuppet.torch_backend import CardGroup  # noqa: E402
@@ -88,7 +88,7 @@ def the_grid(firmware, cards_run):
     """The grid's cards, served, connected and their fabric brought up."""
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
-        serve_a_grid_in_a_process(
+        serve_in_a_process(
             directory,
             rows=ROWS,
             columns=COLUMNS,

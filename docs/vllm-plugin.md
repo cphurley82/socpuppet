@@ -156,14 +156,14 @@ import tempfile
 
 from socpuppet import llama
 from socpuppet.boards.grid import FIRST_ID
-from socpuppet.boards.served_grid import serve_a_grid_in_a_process
+from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet_vllm.vfio_user import the_grid_up
 
 model = llama.fetch_smol_llama_220m("build/models/smol_llama-220M-GQA")
 ids = [FIRST_ID + number for number in range(16)]
 with (
     tempfile.TemporaryDirectory(prefix="sp-") as directory,
-    serve_a_grid_in_a_process(directory, rows=4, columns=4, memory_size=128 << 20) as served,
+    serve_in_a_process(directory, rows=4, columns=4, memory_size=128 << 20) as served,
     the_grid_up(served.sockets, ids, columns=4) as fabric,  # the operator's part
 ):
     told = {"SOCPUPPET_CARDS": f"vfio-user:{directory}", "SOCPUPPET_CARD_SHARED_MEMORY": str(64 << 20)}

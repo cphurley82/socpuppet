@@ -416,7 +416,7 @@ def connect_to_the_grid(
 ) -> Iterator[Grid]:
     """🧵 Connect to the card at each of `sockets`, and open the grid.
 
-    The cards are a grid's, row by row (`socpuppet.boards.served_grid`).
+    The cards are a grid's, row by row (`socpuppet.boards.guest_accelerator`).
     Memory is shared with every card, `memory_per_card` bytes for each, and
     each is opened and its forwarder found
     (`socpuppet.user_space.open_the_grid`). Everything is let go of at the

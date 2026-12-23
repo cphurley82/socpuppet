@@ -6,7 +6,7 @@
                                                    and column, no switch
 
 A grid's cards are served from a process of their own
-(`serve_a_grid_in_a_process`). The operator, this process, brings the
+(`serve_in_a_process`). The operator, this process, brings the
 fabric up with the grid's fabric manager and lets the cards go
 (`socpuppet_vllm.vfio_user.the_grid_up`). Then vLLM serves a model split
 sixteen ways, in a process of its own, through the plugin: each of its
@@ -43,7 +43,7 @@ from socpuppet_vllm.vfio_user import the_grid_up
 
 from socpuppet import llama
 from socpuppet.boards.grid import FIRST_ID
-from socpuppet.boards.served_grid import serve_a_grid_in_a_process
+from socpuppet.boards.guest_accelerator import serve_in_a_process
 from vllm_serving import (
     PROMPT,
     SMOL_LLAMA_220M,
@@ -82,7 +82,7 @@ def the_grid(firmware, cards_run):
     """
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
-        serve_a_grid_in_a_process(
+        serve_in_a_process(
             directory,
             rows=ROWS,
             columns=COLUMNS,

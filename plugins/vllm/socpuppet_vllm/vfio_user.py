@@ -2,7 +2,7 @@
 
 The simulation serves the blade's cards and its switch at sockets in a
 directory (`socpuppet.boards.guest_accelerator`), card n at `card<n>.sock`,
-or a grid's cards, with no switch (`socpuppet.boards.served_grid`). Two
+or a grid's cards, with no switch (`socpuppet.boards.guest_accelerator`). Two
 parts reach them, one after the other, as on a real machine:
 
 - **The operator**, before vLLM starts: `the_fabric_up` brings a blade's

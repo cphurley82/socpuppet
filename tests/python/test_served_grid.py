@@ -3,10 +3,11 @@
 A program of this machine's that is the grid's head node, as a client of
 vfio-user, needs the simulation running beside it: the cards in rows and
 columns, joined by their links, a socket listening for each. That is
-`serve_a_grid_in_a_process`, and `connect_to_the_grid` is the client's
-half. Here the client brings the fabric up with `sp.GridFabricManager` and
+`serve_in_a_process` with `rows` and `columns`, and `connect_to_the_grid`
+is the client's half. Here the client brings the fabric up with `sp.GridFabricManager` and
 has every card try every other, on 🎭 the stand-in for the cards' firmware
-and on their Zephyr firmware. These need a build with libvfio-user.
+and on their Zephyr firmware, with the cards in one process and with each
+in a process of its own (`cores=`). These need a build with libvfio-user.
 """
 
 import functools
@@ -24,7 +25,6 @@ from socpuppet.boards.accelerator_card import (
 )
 from socpuppet.boards.grid import run_script, try_every_pair
 from socpuppet.boards.guest_accelerator import serve_in_a_process
-from socpuppet.boards.served_grid import serve_a_grid_in_a_process
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_grid
 
 pytestmark = pytest.mark.skipif(
@@ -45,37 +45,22 @@ class TestWhenAGridIsServedInAProcess:
     def test_a_client_finds_a_card_at_each_socket_and_no_switch(self):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_a_grid_in_a_process(directory, rows=2, columns=3) as served,
+            serve_in_a_process(directory, rows=2, columns=3) as served,
         ):
             found = [identity_at(socket) for socket in served.sockets]
 
         assert found == [(VENDOR_ID, DEVICE_ID, ACCELERATOR_CLASS)] * 6
 
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize(
+        "cores",
+        [
+            pytest.param(1, id="one process"),
+            pytest.param(6, id="a process a card"),
+        ],
+    )
     def test_its_fabric_comes_up_and_every_card_reaches_every_other(
-        self, firmware, cards_run
-    ):
-        rows, columns = 2, 3
-        with (
-            tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_a_grid_in_a_process(
-                directory,
-                rows=rows,
-                columns=columns,
-                card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
-            ) as served,
-            connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,
-        ):
-            said = said_as_every_pair_is_tried(grid, columns=columns)
-
-        assert what_was_reached(said) == every_pair(rows, columns)
-        assert what_was_sent(said) == by_the_rule(rows, columns)
-
-
-class TestWhenAGridIsServedWithEachCardInAProcessOfItsOwn:
-    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
-    def test_its_fabric_comes_up_and_every_card_reaches_every_other(
-        self, firmware, cards_run
+        self, firmware, cards_run, cores
     ):
         rows, columns = 2, 3
         with (
@@ -85,7 +70,7 @@ class TestWhenAGridIsServedWithEachCardInAProcessOfItsOwn:
                 rows=rows,
                 columns=columns,
                 card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
-                cores=rows * columns,
+                cores=cores,
             ) as served,
             connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,
         ):
@@ -99,7 +84,7 @@ class TestWhenAGridsCardsAreServedWithMoreMemory:
     def test_each_says_it_has_more(self):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
-            serve_a_grid_in_a_process(
+            serve_in_a_process(
                 directory, rows=1, columns=2, memory_size=MORE
             ) as served,
             connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,

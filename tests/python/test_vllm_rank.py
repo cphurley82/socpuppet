@@ -39,7 +39,6 @@ from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.guest_accelerator import serve_in_a_process
-from socpuppet.boards.served_grid import serve_a_grid_in_a_process
 from socpuppet.collectives import Communicator
 from socpuppet.errors import FabricNotReady, StaleHandle
 
@@ -174,9 +173,7 @@ def served_grid():
     """The simulation's process: a grid of one row of two cards."""
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
-        serve_a_grid_in_a_process(
-            directory, rows=1, columns=len(IDS)
-        ) as served,
+        serve_in_a_process(directory, rows=1, columns=len(IDS)) as served,
     ):
         yield SimpleNamespace(directory=directory, served=served)
 
