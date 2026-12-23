@@ -49,7 +49,9 @@ class ScaleUpRouting {
   // far ends are to be told that they may train.
   std::vector<std::uint32_t> TakeLetUp();
   // The far end of `port` has taken its link down: its card was reset.
-  void FarEndTookTheLinkDown(std::uint32_t port);
+  // Virtual, because a block that knows more of a port than this does has
+  // more to forget.
+  virtual void FarEndTookTheLinkDown(std::uint32_t port);
 
   // Counts an access of `kind`, carrying `bytes` of data, against `port`.
   void Count(std::uint32_t port, ScaleUpAccess kind, std::uint32_t bytes);

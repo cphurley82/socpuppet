@@ -73,7 +73,7 @@ class ScaleUpForwarderLogic : public ScaleUpRouting {
   // link down: the far end is then to be told that it is down, and the port
   // is to be trained again.
   bool FarEndSaidYes(std::uint32_t port, std::uint32_t serial_number);
-  void FarEndTookTheLinkDown(std::uint32_t port);
+  void FarEndTookTheLinkDown(std::uint32_t port) override;
 
   // ---- Forwarding.
 
