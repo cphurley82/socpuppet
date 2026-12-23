@@ -16,6 +16,8 @@ namespace socpuppet {
 
 namespace {
 
+using testing::ElementsAre;
+using testing::SizeIs;
 using testing::UnorderedElementsAre;
 
 // What a test's executor holds for a job: it counts, in `held`, how many of
@@ -114,6 +116,60 @@ TEST(WhenAThreadHandsTheExecutorAJob, WhatTheJobNeedsIsHeldWhileItRuns) {
   EXPECT_EQ(held_after_it, 0);
 }
 
+TEST(WhenSeveralThreadsHandTheExecutorJobsBeforeTheFirstIsDone,
+     TheJobsRunInTheOrderTheyWereHanded) {
+  std::vector<int> handed;
+  std::vector<int> ran;
+
+  ThreadsWithAnExecutor fixture{3, [&](Executor& executor, int thread) {
+                                  handed.push_back(thread);
+                                  executor.Run([&] { ran.push_back(thread); });
+                                }};
+
+  // 🎓 Were every waiting thread woken after each job to see which goes
+  // next, the order would be whichever the kernel woke them in. Why they
+  // are not: main_stack_executor.h.
+  EXPECT_THAT(handed, SizeIs(3));
+  EXPECT_EQ(ran, handed);
+}
+
+TEST(WhenSeveralThreadsHandTheExecutorJobsBeforeTheFirstIsDone,
+     AThreadGoesOnOnceItsOwnJobIsDone) {
+  int jobs_run = 0;
+  std::vector<int> jobs_run_as_each_went_on;
+
+  ThreadsWithAnExecutor fixture{3, [&](Executor& executor, int) {
+                                  executor.Run([&] { ++jobs_run; });
+                                  jobs_run_as_each_went_on.push_back(jobs_run);
+                                }};
+
+  // 💡 And not once every job handed has run: what a thread does next may
+  // be what another process waits for.
+  EXPECT_THAT(jobs_run_as_each_went_on, ElementsAre(1, 2, 3));
+}
+
+TEST(WhenAThreadHandsOverAnotherJobAsSoonAsItsFirstIsDone,
+     ItRunsBeforeTheWaitingThreadsJobsAndTheyKeepTheirPlaces) {
+  const std::vector<std::string> places = {
+      "the first's",
+      "the second's",
+      "the third's",
+  };
+  std::size_t handed = 0;
+  std::vector<std::string> ran;
+
+  ThreadsWithAnExecutor fixture{
+      3, [&](Executor& executor, int) {
+        const std::size_t place = handed++;
+        const std::string& mine = places[place];
+        executor.Run([&] { ran.push_back(mine); });
+        if (place == 0) executor.Run([&] { ran.push_back(mine + " next"); });
+      }};
+
+  EXPECT_THAT(ran, ElementsAre("the first's", "the first's next",
+                               "the second's", "the third's"));
+}
+
 TEST(WhenAJobThrows, TheThreadIsToldItFailedAndTheRunEndsWithWhatWasThrown) {
   bool succeeded = true;
 
@@ -125,7 +181,7 @@ TEST(WhenAJobThrows, TheThreadIsToldItFailedAndTheRunEndsWithWhatWasThrown) {
   EXPECT_THROW(RethrowParkedFailure(), std::runtime_error);
 }
 
-TEST(WhenAJobThrows, AnotherThreadsJobOfTheSameTurnIsStillRun) {
+TEST(WhenAJobThrows, AnotherThreadsJobThatWaitedForItIsStillRun) {
   std::vector<std::string> ended;
 
   ThreadsWithAnExecutor fixture{
