@@ -15,16 +15,20 @@ parts reach them, one after the other, as on a real machine:
 in its cards. So a blade's operator keeps the switch while vLLM serves,
 and mends with it; a grid's keeps nothing, and comes back for the
 forwarders' counters when no worker has the cards
-(`TheGridLeftUp.traffic`). 🐧 In a Linux of its own a forwarder is reached
-beside the card's driver, which this way of reaching the cards has not.
+(`TheGridLeftUp.traffic`). So nobody tends a grid here, and its operator
+says so when asked (`TheGridLeftUp.tended`): a fault fails its request.
+🐧 In a Linux of its own a forwarder is reached beside the card's driver,
+which this way of reaching the cards has not, and there a grid is tended
+(`socpuppet_vllm.accel`).
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import NoReturn
 
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager
@@ -157,6 +161,25 @@ class TheGridLeftUp:
         finally:
             for card in self._cards:
                 card.hang_up()
+
+    def tended(
+        self, say: Callable[[str], None] = lambda line: None
+    ) -> NoReturn:
+        """Refuse to tend the fabric: there is nothing here to tend it with.
+
+        Asked as a blade's operator is (`socpuppet_vllm.fabric.Tended`).
+        Raises RuntimeError, always, saying why and what does tend a grid.
+        """
+        raise RuntimeError(
+            "Nobody can tend a grid's fabric over vfio-user: each card's "
+            "forwarder is in the card, and a card's socket takes one client "
+            "at a time, the worker that has the card. So a link that goes "
+            "down or a card that is reset while vLLM serves fails its "
+            "request, and those after it. Linux reaches a forwarder beside "
+            "the card's driver: serve the grid to a guest, where "
+            "socpuppet_vllm.accel.the_grid_up tends it (docs/"
+            "vllm-in-the-guest.md)."
+        )
 
 
 @contextlib.contextmanager

@@ -14,6 +14,8 @@ On a grid the two ranks' cards are joined by a link of their own, with no
 switch: its operator brings the fabric up with the grid's fabric manager,
 lets the cards go, and comes back for what crossed the link. A rank there
 goes by the record and by its own card's mark that the fabric is ready.
+Asked to tend the grid meanwhile, that operator refuses: the forwarders
+are in the cards, which the ranks have.
 """
 
 import contextlib
@@ -193,6 +195,20 @@ class TestOnAGridWhoseFabricItsOperatorBroughtUp:
             (1, 0),
         }
         assert all(each.writes > 0 for each in sent), sent
+
+
+class TestOnAGridWhoseOperatorIsAskedToTendItOverVfioUser:
+    def test_it_refuses_and_says_who_has_the_forwarders(self, served_grid):
+        with (
+            the_grid_up(
+                served_grid.served.sockets, IDS, columns=len(IDS)
+            ) as fabric,
+            pytest.raises(
+                RuntimeError,
+                match=r"forwarder is in the card.*the worker that has the card",
+            ),
+        ):
+            fabric.tended()
 
 
 class TestOnAGridThatOnlyTheRecordSaysIsUp:
