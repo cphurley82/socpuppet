@@ -52,7 +52,7 @@ The same four cards, and this time card 2's link goes down, twice, in two differ
 
 Things to try, in the file:
 
-- Take out the `fabric.mend()` of step 2 (put `[]` in its place). The next sum fails, and the error says how each card's run ended: `LINK_DOWN` this time, not `NO_ROUTE`, since the route to card 2 is still there and its link is not.
+- Take out the first `fabric.mend()` in the file, the one that mends the fault of the output's line 2 (put `[]` in its place: `found["mend a fault"] = []`). The next sum fails, and the error says how each card's run ended: `LINK_DOWN` this time, not `NO_ROUTE`, since the route to card 2 is still there and its link is not.
 - Change `UNLUCKY` to 0 or 3, and read the step numbers again: which card is refused where depends on the order each sends in.
 
 ## 4. The whole blade answers a prompt, split two ways

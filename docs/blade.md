@@ -54,7 +54,7 @@ How to read it: three boxes of SoCs, and two kinds of line between them. The thi
 - **switch**: 🎭 the [scale-up switch](models/scale-up-switch.md), and the PCIe function the host manages it through. A real scale-up switch is a chip of its own, so it is a SoC of its own here. It is listed second, after the host, so that on fewer cores than SoCs it shares a process with the host: the host is at the other end of its management link, and the switch is at the end of every scale-up link, so it belongs with neither card more than another.
 - **card** to **card3**: four [accelerator cards](models/accelerator-card.md), each beneath a root port of the host's, card n on the switch's port n. Each runs the Zephyr firmware, or 🎭 the Python stand-in for it.
 
-The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="scale_up"`, so the same board runs as one kernel or as a process for each place.
+The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="scale_up"`, so the same board runs in one process or as a process for each place ([placement](placement.md)).
 
 ## The model
 
@@ -72,6 +72,8 @@ flowchart LR
 ```
 
 How to read it: numbers flow left to right. `x` is the model's working copy, 32 numbers for each of the 32 positions, and each block adds its result to it; the two blocks of a layer are what the cards split between them below.
+
+🎓 Three words the splits below lean on. The **attention** block lets each position look at the ones before it, and is made of **heads**, four here: each head looks in its own way, with *query*, *key* and *value* weights of its own (what it looks for, what each position offers, and what is taken from it), and the heads' contributions are added up. The **feed-forward** block is a wide layer of **units**, 64 here, whose contributions are added up too. Both blocks being sums of separate parts is what lets cards share them. The **activations** are `x` on its way: the numbers one layer hands the next.
 
 - **Its tokens are letters**: a space, `a` to `z` and a little punctuation, 32 in all. Its context is 32 tokens, and 32 numbers stand for each.
 - **Its weights come from a seed**, not from training, so what it says is nonsense. It says the same nonsense every time, which is what a test needs. Asked to carry on "the puppet show begins", it answers `em?kkkkk`, which is no worse than some opening nights.
@@ -227,7 +229,7 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 | [`"route to nobody"`](#a-route-to-nobody) | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE`, and the others are aborted. | Every card's program, the right ones. |
 | [`"late card"`](#a-late-card) | Card 3's link is not in as the fabric comes up. | The fabric manager leaves card 3 out, and later sees its link change. | Nothing: the three keep their programs. |
 
-The three that fail in the middle of a job (a link down, a card reset mid-job, a route to nobody) are mended the same way, 🎓 which is NCCL's and NVIDIA's Fabric Manager's way in miniature: abort the communicator, mend the fabric, make the communicators again. A card reset between jobs aborts nothing, and a late card is no failure at all.
+The three that fail in the middle of a job (a link down, a card reset mid-job, a route to nobody) are mended the same way, 🎓 which is NCCL's and NVIDIA's Fabric Manager's way in miniature: abort the communicator, mend the fabric, make the communicators again. (With a route to nobody the fabric is whole, so its `mend` finds nothing to do; the fault is in a program, and loading the right ones is the mend.) A card reset between jobs aborts nothing, and a late card is no failure at all.
 
 ```mermaid
 flowchart LR
@@ -461,7 +463,7 @@ How to read it: the solid arrows are the software doing its work, and the dotted
 
 `tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
 
-vLLM comes through three of them, in the guest and from this machine's Python: a link down in the middle of a request, a card reset between two, and a card reset in the middle of one ([how](vllm-plugin.md#when-a-card-or-a-link-fails)).
+vLLM comes through a link down and a card's reset, each between two requests and in the middle of one, in the guest and from this machine's Python ([how](vllm-plugin.md#when-a-card-or-a-link-fails)).
 
 ## Run it
 
@@ -631,5 +633,8 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
 - **One request at a time**, with no KV cache and no micro-batches.
-- **The blade's host is a script**, in the simulation or in a plain process of this machine's, vLLM's among them ([vLLM on the cards](vllm-plugin.md)). 🐧 Linux drives the cards, brings the fabric up and has the four answer the prompt, split both ways, from a QEMU guest through the card's driver, and mends the five scenarios, with the same transformer and runtime ([card-linux-driver.md](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)); and vLLM on Linux in that guest serves a model from the four through the driver, calling the same collectives ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)). On the simulated RISC-V host, in one kernel with the cards' firmware, Linux does what the guest's does: the driver, the fabric, and the prompt answered both ways ([how](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
+- **On this page the blade's host is a script**, in the simulation or in a plain process of this machine's. The other hosts have pages of their own, and run the same transformer, runtime and collectives:
+  - vLLM's workers, in this machine's Python: [vLLM on the cards](vllm-plugin.md).
+  - 🐧 Linux in a QEMU guest, through the card's driver: it brings the fabric up, has the four cards answer the prompt, split both ways, and mends the five scenarios ([the card's Linux driver](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)). vLLM on Linux in that guest serves a model from the four ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).
+  - 🐧 Linux on the simulated RISC-V host, in one kernel with the cards' firmware: the driver, the fabric, and the prompt answered both ways ([how](models/card-linux-driver.md#on-the-simulated-risc-v-host)).
 - **Time on the link.** An access crosses at once, as the [scale-up link](models/scale-up-link.md#what-it-leaves-out) does.
