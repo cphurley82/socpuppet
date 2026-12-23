@@ -27,6 +27,15 @@ counted it:
 
     guest: across the grid's links, 96 ways, 96 of them written to: ...
 
+With `--link-down N` too, vLLM is asked twice, and between the two card
+N's forwarder holds its link to the next card of its row down. The
+operator looks, sees it, keeps the link down and has everything go round
+it, and the second answer's cards pass on for each other what went by it:
+
+    guest: fault: card 2's forwarder holds its link to card 3 down, ...
+    guest: saw card 2's link to card 3 go down, on port 3
+    guest: did write card 2's table: to card 3 through card ...
+
 With `--link-down N` or `--reset-card N`, on a blade, vLLM is asked the
 prompt twice, and something goes wrong with card N: between the two
 requests, or with `--mid-request` in the middle of the second, once its
@@ -63,8 +72,11 @@ from socpuppet_vllm.accel import (
 from socpuppet_vllm.conversation import Conversation
 from socpuppet_vllm.fabric import TheFabric
 
+from socpuppet.boards.grid import neighbours_of
+from socpuppet.grid_fabric_manager import forwarder_of, hold_link_down
 from socpuppet.regs import accelerator_rings
 from socpuppet.sysfs import SysfsFunction
+from socpuppet.user_space import UserSpaceHost
 
 #: Where the operator records the fabric, for vLLM's workers.
 RECORD = Path("/run/socpuppet")
@@ -111,13 +123,35 @@ def fault_to_play(
     return None if given.reset_card is None else reset
 
 
-def fault_asked_for(given: argparse.Namespace) -> bool:
-    """Whether the arguments ask for something to go wrong."""
-    return (
-        given.link_down is not None
-        or given.reset_card is not None
-        or given.mid_request
+def a_link_goes_down_and_is_gone_round(
+    grid: TheGridUp, card: int, columns: int
+) -> None:
+    """A grid's fault and its mend: a link down, and the cards go round it.
+
+    Card `card`'s forwarder holds down its link to the next card of its row
+    of `columns`, or to the one before the last: a write to its register
+    through sysfs that the operator did not ask for, as a cable pulled out
+    would look. Then the operator looks, at once, where a blade's tends
+    its fabric all the while: nothing watches a grid's.
+    """
+    neighbour = card + 1 if (card + 1) % columns else card - 1
+    # 💡 Which port the link is on is the board's rule, as a person at the
+    # machine knows which cable is which: the neighbours in the ports'
+    # order, from port 1.
+    neighbours = neighbours_of(
+        card, rows=len(devices()) // columns, columns=columns
     )
+    port = neighbours.index(neighbour) + 1
+    say(
+        f"fault: card {card}'s forwarder holds its link to card {neighbour} "
+        "down, between two requests"
+    )
+    host = UserSpaceHost()
+    with SysfsFunction(function_of(devices()[card])) as function:
+        forwarder = host.carry_out(forwarder_of(host.place(function)))
+        host.carry_out(hold_link_down(forwarder, port))
+    for line in grid.go_round_what_went_down():
+        say(line)
 
 
 def across_the_link(fabric: TheFabric) -> str:
@@ -192,7 +226,8 @@ def main(arguments: Sequence[str]) -> int:
         "--link-down",
         type=int,
         metavar="CARD",
-        help="ask twice, and take this card's link down before the second",
+        help="ask twice, and take this card's link down before the second: "
+        "its link to the switch, or on a grid to the next card of its row",
     )
     faults.add_argument(
         "--reset-card",
@@ -214,15 +249,27 @@ def main(arguments: Sequence[str]) -> int:
     RECORD.mkdir(parents=True, exist_ok=True)
     ids = [FIRST_ID + rank for rank in range(len(devices()))]
     if given.columns is not None:
-        if fault_asked_for(given):
+        if given.reset_card is not None or given.mid_request:
             parser.error(
-                "--link-down, --reset-card and --mid-request are a blade's: "
-                "nobody tends a grid's fabric yet. Leave them out, or leave "
-                "--columns out."
+                "--reset-card and --mid-request are a blade's: nobody tends "
+                "a grid's fabric while vLLM serves, and its operator mends a "
+                "link between two requests alone (--link-down)."
             )
         with the_grid_up(RECORD, ids, columns=given.columns) as grid:
             say(f"grid of {len(ids)} cards up, {given.columns} to a row")
-            return serve(given.prompt, for_vllm, partial(across_the_grid, grid))
+            return serve(
+                given.prompt,
+                for_vllm,
+                partial(across_the_grid, grid),
+                fault=None
+                if given.link_down is None
+                else partial(
+                    a_link_goes_down_and_is_gone_round,
+                    grid,
+                    given.link_down,
+                    given.columns,
+                ),
+            )
     with the_fabric_up(RECORD, ids) as fabric, fabric.tended(say):
         say(f"fabric of {len(ids)} cards up")
         return serve(

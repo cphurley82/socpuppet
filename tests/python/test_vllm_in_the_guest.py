@@ -38,7 +38,10 @@ split sixteen ways, with plain vLLM's tokens for it
 (`vllm_serving.SMOL_LLAMA_220M_REFERENCE`), every card sending each of
 its six neighbours its part and none passing anything on for another, on
 both firmwares; and the same with each row of the cards in a process of
-its own, on four cores.
+its own, on four cores. Asked twice, with a link between two of the
+cards going down before the second, it must answer the second as the
+first, the operator having seen it and had the cards go round the link:
+cards pass on for others what went by it.
 
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
@@ -140,6 +143,9 @@ BLADE = Guest(
 #: smol_llama-220M-GQA, a program of 56 MB, whole.
 ROWS, COLUMNS = 4, 4
 GRID_CARD_MEMORY = 128 * MiB
+#: The card of the grid whose link to the next of its row goes down: card
+#: 2's to card 3, in row 0.
+ITS_LINK_GOES_DOWN = 2
 #: The grid's guest, as vLLM is to serve in it, its program the plugin's
 #: operator and each worker's part without vLLM. vLLM's engine and its
 #: sixteen workers hold about 12 GB between them, and sixteen programs of
@@ -249,6 +255,20 @@ def served_from_a_grid(cards_run, firmware, model_for_sixteen) -> Served:
 def fault(request) -> str:
     """What goes wrong with card `UNLUCKY`, each in turn."""
     return request.param
+
+
+@pytest.fixture(scope="class")
+def served_from_a_grid_with_a_link_down(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM asked twice on a 4 by 4 grid, a link of
+    card `ITS_LINK_GOES_DOWN`'s going down between the two."""
+    return served(
+        a_grid_running(cards_run, firmware),
+        model_for_sixteen,
+        f"--link-down {ITS_LINK_GOES_DOWN}",
+        guest=GRID,
+    )
 
 
 @pytest.fixture(scope="class")
@@ -399,6 +419,30 @@ class TestWhenVllmInTheGuestServesFromAGridWithEachRowOnACoreOfItsOwn:
         self, served_from_a_grid_on_cores
     ):
         assert sent_on_the_grid(served_from_a_grid_on_cores)["passed_on"] == 0
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenALinkOfAGridGoesDownBetweenTwoRequestsToVllmInTheGuest:
+    def test_the_second_is_answered_with_the_cpus_tokens_too(
+        self, served_from_a_grid_with_a_link_down, cards_run, record_property
+    ):
+        run = served_from_a_grid_with_a_link_down
+
+        record_property("report", mending_report(f"a grid, {cards_run}", run))
+        assert [each["tokens"] for each in answers(run)] == [
+            SMOL_LLAMA_220M_REFERENCE,
+            SMOL_LLAMA_220M_REFERENCE,
+        ], run.tail()
+
+    def test_cards_pass_on_what_went_by_the_link_for_the_second_alone(
+        self, served_from_a_grid_with_a_link_down
+    ):
+        run = served_from_a_grid_with_a_link_down
+
+        sent = sent_on_the_grid_by_each_answer(run)
+        assert [each["passed_on"] > 0 for each in sent] == [False, True], (
+            run.tail()
+        )
 
 
 @pytest.mark.platform(scope="class")
@@ -811,15 +855,23 @@ def sent_on_the_grid(run: Served) -> dict[str, int]:
     💡 The forwarders' counters, which say that the cards worked the tokens
     out, and by which ways. Fails unless it said so once.
     """
-    said = [
-        found for line in run.said if (found := SENT_ON_THE_GRID.match(line))
-    ]
+    said = sent_on_the_grid_by_each_answer(run)
     if len(said) != 1:
         pytest.fail(
             f"The guest said {len(said)} times what crossed the grid's "
             "links. It said:\n" + run.tail()
         )
-    return {name: int(count) for name, count in said[0].groupdict().items()}
+    return said[0]
+
+
+def sent_on_the_grid_by_each_answer(run: Served) -> list[dict[str, int]]:
+    """What the guest's program said the grid's cards had sent each other,
+    by each of vLLM's answers."""
+    return [
+        {name: int(count) for name, count in found.groupdict().items()}
+        for line in run.said
+        if (found := SENT_ON_THE_GRID.match(line))
+    ]
 
 
 def mending_report(cards_run: str, run: Served) -> str:

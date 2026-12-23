@@ -32,7 +32,10 @@ A grid has no switch: each card has a forwarder, in the card itself
 (`Standing.columns`), and a worker goes by the record and by its own
 card's forwarder (`OnAGrid`). ⚠️ Nothing here tends a grid yet: its
 generation stays 1, and a worker's word of a fault is answered by nobody,
-so the request it came to fails, alone.
+so the request it came to fails, alone. 🐧 Through the card's driver the
+operator keeps the forwarders, and can have the cards go round a link
+that went down between two requests
+(`socpuppet_vllm.accel.TheGridUp.go_round_what_went_down`).
 """
 
 from __future__ import annotations
