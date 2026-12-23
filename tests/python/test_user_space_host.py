@@ -288,6 +288,19 @@ class TestWhenTheBladesFunctionsAreOpened:
             accelerator_rings.RESET_CARD,
         ]
 
+    def test_the_switchs_interrupt_ends_a_wait_as_a_cards_does(
+        self, host, eventfds
+    ):
+        card = FakeFunction(A_CARD, interrupt=eventfds())
+        switch = FakeFunction(THE_SWITCH, interrupt=eventfds())
+        open_the_blade(host, [card, switch], memory_per_card=SHARE)
+        os.eventfd_write(switch.fileno(), 1)
+
+        came = host.carry_out(host.interrupt(timeout=sp.ms(1)))
+
+        assert came
+        assert (card.taken, switch.taken) == (0, 1)
+
     def test_with_no_switch_among_them_they_are_refused_saying_why(self, host):
         with pytest.raises(ValueError, match="1 switch"):
             open_the_blade(host, [FakeFunction(A_CARD)], memory_per_card=SHARE)
@@ -343,6 +356,13 @@ class TestWhenAScriptWaitsForAnInterrupt:
         host.carry_out(steps_of(sp.wait_irq(timeout=sp.ms(1))))
 
         assert quiet.taken == 0
+
+    def test_its_steps_say_that_none_came_once_the_while_is_over(
+        self, host, eventfds
+    ):
+        host.open_card(FakeFunction(interrupt=eventfds()), memory_size=SHARE)
+
+        assert host.carry_out(host.interrupt(timeout=sp.ms(1))) == 0
 
 
 class TestWhenOneCardOfAGroupFailsWhileTheHostWaitsOnAnother:

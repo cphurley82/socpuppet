@@ -15,6 +15,7 @@ import tempfile
 
 import pytest
 
+from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from grid_talk import by_the_rule, every_pair, what_was_reached, what_was_sent
 from socpuppet import _core
 from socpuppet.boards.accelerator_card import (
@@ -25,6 +26,7 @@ from socpuppet.boards.accelerator_card import (
 )
 from socpuppet.boards.grid import run_script, try_every_pair
 from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.grid_fabric_manager import GridFabricManager
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_grid
 
 pytestmark = pytest.mark.skipif(
@@ -80,6 +82,39 @@ class TestWhenAGridIsServedInAProcess:
         assert what_was_sent(said) == by_the_rule(rows, columns)
 
 
+class TestWhenAGridsManagerWaitsForTheForwardersInterrupts:
+    @pytest.mark.parametrize(
+        "cores",
+        [
+            pytest.param(1, id="one process"),
+            pytest.param(4, id="a process a card"),
+        ],
+    )
+    def test_it_reads_nothing_while_no_link_changes_and_sees_a_card_reset(
+        self, cores
+    ):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, rows=2, columns=2, cores=cores
+            ) as served,
+            connect_to_the_grid(served.sockets, memory_per_card=SHARE) as grid,
+        ):
+            forwarders = [CountingReads(each) for each in grid.forwarders]
+            fabric = GridFabricManager(
+                forwarders,
+                grid.cards,
+                columns=2,
+                interrupt=grid.host.interrupt,
+            )
+            grid.host.carry_out(fabric.bring_up([0x0A, 0x0B, 0x0C, 0x0D]))
+            watched = grid.host.carry_out(
+                idle_then_reset(fabric, forwarders, grid.cards[1].reset())
+            )
+
+        assert watched == ONLY_THE_RESET
+
+
 class TestWhenAGridsCardsAreServedWithMoreMemory:
     def test_each_says_it_has_more(self):
         with (
@@ -119,6 +154,7 @@ def said_as_every_pair_is_tried(grid, *, columns) -> list[str]:
             grid.cards,
             columns=columns,
             say=say,
+            interrupt=grid.host.interrupt,
         )
     )
     return said

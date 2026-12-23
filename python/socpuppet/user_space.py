@@ -12,7 +12,8 @@ steps against them:
     host = UserSpaceHost(memory)
     cards = [host.open_card(function, memory_size=...) for function in ...]
     switch = host.open_switch(switch_function)
-    fabric = sp.FabricManager(switch, cards)
+    host.take_interrupts_of(switch_function)
+    fabric = sp.FabricManager(switch, cards, interrupt=host.interrupt)
     host.carry_out(fabric.bring_up(ids))
     tokens = host.carry_out(transformer.answer(cards, programs, prompt, count))
 
@@ -24,13 +25,14 @@ steps against them:
   address they reach it by: each card's driver is given a share of it for
   its rings and buffers, and a read or a write there is the memory's.
 - **Waits.** A wait for simulated time is a sleep as long on the wall. A
-  wait for an interrupt is a wait for any card's, as the scripted host's
-  is for any device's: each card's function says it has interrupted on an
-  eventfd, and the host waits on all of them at once. So a runtime waiting
+  wait for an interrupt is a wait for any card's, or the switch's, as the
+  scripted host's is for any device's: each function says it has interrupted
+  on an eventfd, and the host waits on all of them at once. So a runtime waiting
   for one card sees another's, and looks at that card too: a collective
   does not wait on one card while another has failed. ⚠️ A timeout counted
-  in waits, as the drivers' and the fabric manager's are, lasts longer
-  than it says: each look between waits crosses to the card.
+  in waits, as the drivers' are, and the fabric manager's but when it
+  watches by interrupt, lasts longer than it says: each look between waits
+  crosses to the card.
 
 💡 Why a host that carries out steps, rather than a driver of its own for
 each kind of host: the steps are the host's software, written once, and
@@ -81,25 +83,28 @@ class PciFunction(Protocol):
         ...
 
 
-class CardFunction(PciFunction, Protocol):
-    """The card's PCI function: its registers, and its interrupt."""
+class InterruptingFunction(PciFunction, Protocol):
+    """A PCI function whose interrupt a program can wait for.
+
+    A card's, or the switch's.
+    """
 
     def fileno(self) -> int:
-        """The eventfd the card's interrupt triggers.
+        """The eventfd the function's interrupt triggers.
 
         It is readable once an interrupt has come, until it is taken.
         """
         ...
 
     def wait_for_interrupt(self) -> None:
-        """Take the card's interrupt, its response ring's.
+        """Take the function's interrupt.
 
         The host calls it once `fileno` is readable, so it need not wait.
         """
         ...
 
 
-class IdentifiedFunction(CardFunction, Protocol):
+class IdentifiedFunction(InterruptingFunction, Protocol):
     """A function that has said who it is, as its configuration space does."""
 
     #: Its vendor ID, device ID and class code.
@@ -144,9 +149,12 @@ class UserSpaceHost:
         self._shares = Arena(self._memory.address, len(self._memory.view))
         self._sleep = sleep
         self._functions: list[PciFunction] = []
-        self._cards: list[CardFunction] = []
+        #: The functions whose interrupts end a wait for one.
+        self._interrupting: list[InterruptingFunction] = []
 
-    def open_card(self, function: CardFunction, *, memory_size: int) -> Card:
+    def open_card(
+        self, function: InterruptingFunction, *, memory_size: int
+    ) -> Card:
         """Enable the card at `function`, and return its `Card`.
 
         Its driver has `memory_size` bytes of the memory for its rings and
@@ -167,17 +175,12 @@ class UserSpaceHost:
                 f"bytes left, and a card was to be given {memory_size}. "
                 "Give the host more memory, or each card less."
             )
-
-        def interrupt(*, timeout: int | None = None) -> Steps[int]:
-            yield wait_irq(timeout=timeout)
-            return 0
-
-        self._cards.append(function)
+        self.take_interrupts_of(function)
         driver = PcieCardDriver(
             registers=self.place(function),
             memory=share,
             memory_size=memory_size,
-            interrupt=interrupt,
+            interrupt=self.interrupt,
         )
         self.carry_out(driver.enable())
         return Card(driver)
@@ -185,6 +188,25 @@ class UserSpaceHost:
     def open_switch(self, function: PciFunction) -> MappedFabricRegisters:
         """The driver the fabric manager reaches the switch at `function` by."""
         return MappedFabricRegisters(registers=self.place(function))
+
+    def take_interrupts_of(self, function: InterruptingFunction) -> None:
+        """Have `function`'s interrupt end a wait for one, as a card's does.
+
+        For the switch's: ⚠️ without it, a fabric manager given `interrupt`
+        never hears that a link has changed. `open_card` does it for a card.
+        """
+        self._interrupting.append(function)
+
+    def interrupt(self, *, timeout: int | None = None) -> Steps[int]:
+        """Wait for any function's interrupt, and take each that has come.
+
+        Steps for this host to carry out, and what a fabric manager on it is
+        given to wait with (`interrupt=host.interrupt`). With `timeout`, they
+        wait no longer than that. They return how many functions had
+        interrupted: 0, if none did.
+        """
+        came: int = yield wait_irq(timeout=timeout)
+        return came
 
     def carry_out[Result](self, steps: Steps[Result]) -> Result:
         """Carry out `steps`, each operation in turn: what they return."""
@@ -222,11 +244,9 @@ class UserSpaceHost:
                 self._sleep(duration / s(1))
                 return None
             case "wait_irq", ():
-                self._take_an_interrupt(None)
-                return None
+                return self._take_the_interrupts(None)
             case "wait_irq", (int() as timeout,):
-                self._take_an_interrupt(timeout / s(1))
-                return None
+                return self._take_the_interrupts(timeout / s(1))
             case "read32", (int() as address,) if address >= _REGISTERS:
                 return self._function_at(address).read32(_offset_of(address))
             case "write32", (int() as address, int() as value) if (
@@ -249,23 +269,29 @@ class UserSpaceHost:
             "interrupt: no more."
         )
 
-    def _take_an_interrupt(self, seconds: float | None) -> None:
-        """Wait for any card's interrupt, and take each that has come.
+    def _take_the_interrupts(self, seconds: float | None) -> int:
+        """Wait for any function's interrupt, and take each that has come.
 
         No longer than `seconds`, then carry on. With None, raise
-        TimeoutError once `_PATIENCE` is up.
+        TimeoutError once `_PATIENCE` is up. Returns how many functions had
+        interrupted.
         """
         ready, _, _ = select.select(
-            self._cards, [], [], _PATIENCE if seconds is None else seconds
+            self._interrupting,
+            [],
+            [],
+            _PATIENCE if seconds is None else seconds,
         )
         if not ready and seconds is None:
             raise TimeoutError(
-                f"No interrupt came from any of the {len(self._cards)} cards "
-                f"opened in {_PATIENCE} s. Is each card's firmware running, "
+                f"None of the {len(self._interrupting)} functions this host "
+                f"takes interrupts from sent one in {_PATIENCE} s. Is each "
+                "card's firmware running, "
                 "and was it sent something to answer?"
             )
         for function in ready:
             function.wait_for_interrupt()
+        return len(ready)
 
     def _function_at(self, address: int) -> PciFunction:
         """The function whose registers' window `address` is in."""
@@ -321,8 +347,9 @@ def open_the_blade(
     driver given `memory_per_card` bytes of `host`'s memory, and the
     scale-up switch is opened for the fabric manager: as the scripted
     host's `bring_up_the_cards` and `bring_up_the_switch` do
-    (`socpuppet.boards.accelerator`). ⚠️ Raises ValueError unless there is
-    a card and exactly one switch.
+    (`socpuppet.boards.accelerator`). The host takes the switch's interrupt
+    as it does the cards', for a fabric manager given `host.interrupt`.
+    ⚠️ Raises ValueError unless there is a card and exactly one switch.
     """
     cards = [each for each in functions if _is(each, DEVICE_ID)]
     switches = [each for each in functions if _is(each, SWITCH_DEVICE_ID)]
@@ -334,6 +361,7 @@ def open_the_blade(
             "Serve the cards with their switch: "
             "guest_accelerator(cards=..., scale_up=True)."
         )
+    host.take_interrupts_of(switches[0])
     return Blade(
         host,
         [host.open_card(card, memory_size=memory_per_card) for card in cards],
@@ -356,7 +384,7 @@ class Grid(NamedTuple):
 
 def open_the_grid(
     host: UserSpaceHost,
-    functions: Sequence[CardFunction],
+    functions: Sequence[InterruptingFunction],
     *,
     memory_per_card: int,
 ) -> Grid:

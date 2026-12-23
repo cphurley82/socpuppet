@@ -7,9 +7,9 @@ VFIO's no-IOMMU mode gives the program the function all the same, and its
 DMA reaches physical memory unchecked: the program hands the card physical
 addresses, of memory that stays put, as DPDK does without an IOMMU.
 
-A `VfioFunction` is the card's function (`CardFunction`) and a `HugePage`
-memory its DMA reaches (`DmaMemory`), so a program drives the card with
-the runtime's `Card`, as a script in the simulation does, through
+A `VfioFunction` is the card's function (`InterruptingFunction`) and a
+`HugePage` memory its DMA reaches (`DmaMemory`), so a program drives the
+card with the runtime's `Card`, as a script in the simulation does, through
 `socpuppet.user_space.UserSpaceHost`:
 
     with VfioFunction("0000:00:01.0") as function, HugePage() as memory:
@@ -79,8 +79,11 @@ class VfioFunction:
     taken from the driver it has, if it has one, and given to VFIO's
     driver for PCI, `vfio-pci`, and the program then
     reaches its BAR0's registers and its first MSI-X vector, which is the
-    card's response ring's, as an eventfd. It needs root, and Linux booted
-    with `vfio.enable_unsafe_noiommu_mode=1`. 💡 The function stays bound
+    card's response ring's, as an eventfd. 🚧 A card's second, its
+    forwarder's, is not taken. ⚠️ So give a grid's fabric manager on such
+    functions no `interrupt`: it would wait for one that never comes, and
+    without it looks at the links every so often. It needs root, and Linux
+    booted with `vfio.enable_unsafe_noiommu_mode=1`. 💡 The function stays bound
     to `vfio-pci` after `close`, for the next program that takes it.
     """
 

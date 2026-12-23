@@ -8,7 +8,7 @@ be a client as QEMU is, and then a program here reaches a simulated card's
 registers, its DMA and its interrupts through the same socket a guest's
 would, with no guest to boot.
 
-A `VfioUserFunction` is a card's function (`CardFunction`), and
+A `VfioUserFunction` is a card's function (`InterruptingFunction`), and
 `SharedMemory` memory its DMA reaches (`DmaMemory`), and they are all a
 program needs to drive the cards with the runtime's `Card` and the fabric
 manager, as a script in the simulation does, the steps carried out by
@@ -17,16 +17,19 @@ each socket, shares memory with each function, and opens the cards and
 the switch among them (`open_the_blade`):
 
     with connect_to_the_blade(sockets, memory_per_card=size) as blade:
-        fabric = sp.FabricManager(blade.switch, blade.cards)
+        fabric = sp.FabricManager(
+            blade.switch, blade.cards, interrupt=blade.host.interrupt
+        )
         blade.host.carry_out(fabric.bring_up(ids))
 
 `VfioUserClient` under them speaks the messages a client sends that a
 function's host answers, one at a time, waiting for each reply: VERSION,
-DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, DEVICE_SET_IRQS (eventfds for
-MSI-X), DMA_MAP (memory shared by a descriptor), REGION_READ and
-REGION_WRITE. 🎓 The messages are those of QEMU's vfio-user protocol
-(docs/devel/vfio-user.rst in QEMU's tree), each a 16-byte header and a body
-whose layout is Linux's VFIO ioctl's for the same thing.
+DEVICE_GET_INFO, DEVICE_GET_REGION_INFO, DEVICE_GET_IRQ_INFO,
+DEVICE_SET_IRQS (eventfds for MSI-X), DMA_MAP (memory shared by a
+descriptor), REGION_READ and REGION_WRITE. 🎓 The messages are those of
+QEMU's vfio-user protocol (docs/devel/vfio-user.rst in QEMU's tree), each a
+16-byte header and a body whose layout is Linux's VFIO ioctl's for the same
+thing.
 """
 
 from __future__ import annotations
@@ -58,6 +61,7 @@ VERSION = 1
 DMA_MAP = 2
 DEVICE_GET_INFO = 4
 DEVICE_GET_REGION_INFO = 5
+DEVICE_GET_IRQ_INFO = 7
 DEVICE_SET_IRQS = 8
 REGION_READ = 9
 REGION_WRITE = 10
@@ -166,6 +170,14 @@ class VfioUserClient:
         )
         _, flags, _, _, size, _ = struct.unpack_from("<IIIIQQ", reply)
         return RegionInfo(flags=flags, size=size)
+
+    def irq_count(self, index: int) -> int:
+        """How many interrupts of kind `index` the function has."""
+        reply = self._call(
+            DEVICE_GET_IRQ_INFO, struct.pack("<IIII", 16, 0, index, 0)
+        )
+        _, _, _, count = struct.unpack_from("<IIII", reply)
+        return int(count)
 
     def read(self, region: int, offset: int, count: int) -> bytes:
         """Read `count` bytes at `offset` in `region`."""
@@ -318,8 +330,10 @@ class VfioUserFunction:
 
     It connects, and says who it is (`identity`: its vendor, device and
     class). Its BAR0's registers are read and written through the
-    socket, and its first MSI-X vector, which is a card's response
-    ring's, comes on an eventfd of this process's.
+    socket, and every MSI-X vector it has comes on one eventfd of this
+    process's: a card's response ring's, and its forwarder's if it has one, or
+    the switch's. 💡 One for them all is enough: whoever waits looks at what
+    it waits for, once anything has come.
     """
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
@@ -329,7 +343,8 @@ class VfioUserFunction:
         try:
             self.identity = self._client.identity()
             self._eventfd = os.eventfd(0, os.EFD_NONBLOCK)
-            self._client.set_irqs(MSIX, [self._eventfd])
+            vectors = self._client.irq_count(MSIX)
+            self._client.set_irqs(MSIX, [self._eventfd] * vectors)
         except BaseException:
             self.close()
             raise
@@ -358,11 +373,11 @@ class VfioUserFunction:
         self._client.write(BAR0, offset, value.to_bytes(4, "little"))
 
     def fileno(self) -> int:
-        """The eventfd the function's interrupt triggers: for select()."""
+        """The eventfd the function's interrupts trigger: for select()."""
         return self._eventfd
 
     def wait_for_interrupt(self) -> None:
-        """Wait for the function's first MSI-X vector."""
+        """Wait for any of the function's MSI-X vectors."""
         ready, _, _ = select.select([self._eventfd], [], [], PATIENCE)
         if not ready:
             raise TimeoutError(
@@ -372,7 +387,7 @@ class VfioUserFunction:
         self._interrupts += os.eventfd_read(self._eventfd)
 
     def interrupts(self) -> int:
-        """How many times the function's first MSI-X vector has come."""
+        """How many times any of the function's MSI-X vectors has come."""
         with contextlib.suppress(BlockingIOError):
             self._interrupts += os.eventfd_read(self._eventfd)
         return self._interrupts

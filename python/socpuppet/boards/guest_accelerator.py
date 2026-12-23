@@ -3,13 +3,14 @@
     QEMU's guest ══ socket ══ host ── bar0 ──▶ frontend ◀─ ... card
        (Linux)                     ◀── dma ─── dma
                                    ◀── irq0 ── frontend
+                                   ◀── irq1 ── forwarder, on a grid
 
 Each card is `socpuppet.boards.accelerator`'s, a function with no PCIe
 around it (`add_accelerator_function`), and in front of each is an
 `sp.VfioUserHost`, which serves it to a QEMU virtual machine over a UNIX
 socket of its own. Linux in the guest finds each card on its PCI bus, as
 vendor 0x5350's device 0xACC0, and reaches it as it would a card in a slot:
-its registers, its DMA into the guest's memory and its interrupt all cross
+its registers, its DMA into the guest's memory and its interrupts all cross
 to the simulation and back. The guest is QEMU's, built by
 tools/build_guest.py, and QEMU 10.1 or later is its client.
 
@@ -450,11 +451,12 @@ def _add_a_switch_and_its_host(
             device_id=SWITCH_DEVICE_ID,
             class_code=SWITCH_CLASS,
             function_size=scale_up_switch.SIZE,
-            # The switch interrupts nobody: the manager asks.
+            # For the switch's `irq0`: a port's link has changed.
             vectors=1,
         ),
     )
     platform.connect(host.bar0, switch.host)
+    platform.connect(switch.irq0, host.irq0)
     return GuestSwitch(switch, host)
 
 

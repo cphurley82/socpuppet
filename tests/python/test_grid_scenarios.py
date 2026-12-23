@@ -28,7 +28,7 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
-from counting_reads import CountingReads
+from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from forwarding import last_refusal
 from grid_talk import (
     GIVEN_ITS_ID,
@@ -419,11 +419,7 @@ class TestAManagerThatWaitsForTheForwardersInterrupts:
             a_manager_waits_for_interrupts, 2, 2, cores=cores
         )
 
-        assert watched == Watched(
-            saw_a_change_while_idle=False,
-            reads_while_idle=0,
-            saw_the_reset=True,
-        )
+        assert watched == ONLY_THE_RESET
 
 
 @pytest.mark.platform
@@ -670,14 +666,6 @@ def a_chip_is_reset(show):
     return (yield from everyone_tries(show))
 
 
-class Watched(NamedTuple):
-    """What a manager's watches said, and how much it read meanwhile."""
-
-    saw_a_change_while_idle: bool
-    reads_while_idle: int
-    saw_the_reset: bool
-
-
 def a_manager_waits_for_interrupts(show):
     # A manager of its own, so that what it reads is counted.
     counted = [CountingReads(forwarder) for forwarder in show.forwarders]
@@ -688,11 +676,11 @@ def a_manager_waits_for_interrupts(show):
         interrupt=wait_for_an_interrupt,
     )
     yield from fabric.bring_up(show.ids)
-    before = sum(each.reads for each in counted)
-    idle = yield from fabric.watch(timeout=sp.ms(1))
-    reads = sum(each.reads for each in counted) - before
-    yield from show.faults.reset_card(UNLUCKY)
-    return Watched(idle, reads, (yield from fabric.watch()))
+    return (
+        yield from idle_then_reset(
+            fabric, counted, show.faults.reset_card(UNLUCKY)
+        )
+    )
 
 
 def everyone_tries(show, but=None):

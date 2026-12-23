@@ -23,10 +23,11 @@ asserts on a wall time. They need a build with libvfio-user.
 The blade's scenarios run from here too, each with the same host's steps
 as in the simulation (`socpuppet.blade_scenarios.play`): the faults are
 writes to the cards' and the switch's registers, and a wait for an
-interrupt is a wait for any card's. 💡 Here the cards' clocks run free of
-the host's, so where each run is when a fault comes depends on the moment
-more than it does in one kernel: the tests assert only what is so
-whatever the moment, and what the host said goes into the report.
+interrupt is a wait for any card's or the switch's. 💡 Here the cards'
+clocks run free of the host's, so where each run is when a fault comes
+depends on the moment more than it does in one kernel: the tests assert
+only what is so whatever the moment, and what the host said goes into the
+report.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import time
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
+from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from socpuppet import _core, transformer
 from socpuppet.blade_scenarios import LATE, UNLUCKY, Faults, play
 from socpuppet.boards.blade import CARDS, IDS
@@ -96,6 +98,38 @@ class TestTheBladeFromThisMachinesPython:
             "report", report(split, cards_run, cores, seconds, tokens, sent)
         )
         assert tokens == numpy_s_answer
+
+
+class TestWhenTheBladesManagerWaitsForTheSwitchsInterrupt:
+    @pytest.mark.parametrize(
+        "cores",
+        [
+            pytest.param(1, id="one process"),
+            pytest.param(1 + CARDS, id="a process a card and the switch"),
+        ],
+    )
+    def test_it_reads_nothing_while_no_link_changes_and_sees_a_card_reset(
+        self, cores
+    ):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, cards=CARDS, scale_up=True, cores=cores
+            ) as served,
+            connect_to_the_blade(
+                served.sockets, memory_per_card=SHARE
+            ) as blade,
+        ):
+            switch = CountingReads(blade.switch)
+            fabric = FabricManager(
+                switch, blade.cards, interrupt=blade.host.interrupt
+            )
+            blade.host.carry_out(fabric.bring_up(IDS))
+            watched = blade.host.carry_out(
+                idle_then_reset(fabric, [switch], blade.cards[UNLUCKY].reset())
+            )
+
+        assert watched == ONLY_THE_RESET
 
 
 class TestTheBladeFromThisMachinesPythonWhenThingsGoWrong:
@@ -204,7 +238,11 @@ def play_from_here(firmware, record_property):
                 play(
                     scenario,
                     blade.cards,
-                    FabricManager(blade.switch, blade.cards),
+                    FabricManager(
+                        blade.switch,
+                        blade.cards,
+                        interrupt=blade.host.interrupt,
+                    ),
                     Faults(blade.registers, blade.switch),
                     ids=IDS,
                     split="tensor parallel",
