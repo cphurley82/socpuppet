@@ -1,16 +1,17 @@
 """🧵 PyTorch on a grid of simulated cards: one model, split sixteen ways.
 
     this process: PyTorch ══ vfio-user ══ the simulation's process:
-     CardGroup(host, cards, ids)           sixteen cards, 4 by 4, no switch
+     CardGroup(..., columns=4)             sixteen cards, 4 by 4, no switch
 
 The cards are a grid's, served from a process of their own
 (`serve_a_grid_in_a_process`), and this process is their head node, a
 vfio-user client (`socpuppet.vfio_user.connect_to_the_grid`), with the
 fabric brought up by `sp.GridFabricManager`. The tiny Llama
 (`socpuppet.llama.tiny`) is split layer by layer across all sixteen and
-compiled with `socpuppet.torch_backend`. Every card sends its part to every
-other, which the cards between pass on, and they must answer with the
-tokens PyTorch gives on the CPU. On 🎭 the stand-in for the cards'
+compiled with `socpuppet.torch_backend`. Told how many cards are in a row,
+the cards add their parts up along each row and then down each column, so
+they must answer with the tokens PyTorch gives on the CPU, and no card
+must pass on anything for another. On 🎭 the stand-in for the cards'
 firmware and on their Zephyr firmware; what crossed the links goes into
 the test report. They need PyTorch and a build with libvfio-user.
 """
@@ -59,7 +60,7 @@ SHARE = 4 * 1024 * 1024
 
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 class TestAModelSplitAcrossAGridOfFourByFour:
-    def test_answers_the_prompt_with_pytorchs_tokens(
+    def test_answers_with_pytorchs_tokens_and_no_card_passes_anything_on(
         self, firmware, cards_run, record_property
     ):
         model, prompt = llama.tiny(), llama.encode(llama.PROMPT)
@@ -70,13 +71,16 @@ class TestAModelSplitAcrossAGridOfFourByFour:
 
         with (
             the_grid(firmware, cards_run) as (grid, fabric),
-            on_every_card(grid, parts) as logits_of,
+            on_every_card(grid, parts, columns=fabric.columns) as logits_of,
         ):
             answer, differences = answered(model, prompt, logits_of)
             sent = grid.host.carry_out(fabric.traffic())
 
         record_property("report", report(cards_run, answer, differences, sent))
         assert answer == pytorchs_answer(model, prompt)
+        assert len(sent) == CARDS * (ROWS + COLUMNS - 2)
+        assert sum(each.forwarded for each in sent) == 0
+        assert all(each.writes > 0 for each in sent)
 
 
 @contextlib.contextmanager
@@ -98,10 +102,10 @@ def the_grid(firmware, cards_run):
 
 
 @contextlib.contextmanager
-def on_every_card(grid, parts):
+def on_every_card(grid, parts, *, columns):
     """The logits of a model split into `parts`, one on each card: the
     last card's."""
-    group = CardGroup(grid.host, grid.cards, IDS)
+    group = CardGroup(grid.host, grid.cards, IDS, columns=columns)
     group.compile(parts, context())
     try:
         yield lambda tokens: group(tokens)[-1]

@@ -98,7 +98,10 @@ class CardBackend:
 
     `host` carries out the card's steps. For a model split across a group
     of cards, `rank` is this card's place in it and `ids` the group's
-    accelerator IDs, by rank; `CardGroup` makes them so.
+    accelerator IDs, by rank; `CardGroup` makes them so. For a group that
+    is a whole grid, `columns` is how many cards are in a row, and the
+    cards add up along each row and then down each column
+    (`sp.Communicator`).
     """
 
     def __init__(
@@ -108,11 +111,13 @@ class CardBackend:
         *,
         rank: int = 0,
         ids: Sequence[int] = (),
+        columns: int | None = None,
     ) -> None:
         self._host = host
         self._card = card
         self._rank = rank
         self._ids = tuple(ids)
+        self._columns = columns
         self._held_back = False
         #: The program it loaded, and the card's handle for it.
         self.lowered: Lowered | None = None
@@ -126,11 +131,15 @@ class CardBackend:
         """Compile `graph`, as torch.compile asks of a backend."""
         collectives: Collectives = None
         if self._ids:
-            rank, ids = self._rank, self._ids
+            rank, ids, columns = self._rank, self._ids, self._columns
 
             def collectives(program: Program, capacity: int) -> Communicator:
                 return Communicator(
-                    program, rank=rank, ids=ids, capacity=capacity
+                    program,
+                    rank=rank,
+                    ids=ids,
+                    capacity=capacity,
+                    columns=columns,
                 )
 
         return _Backend(self._load, collectives)(graph, example_inputs)
@@ -215,7 +224,10 @@ class CardGroup:
     """🧵 A model split across `cards`, a part on each, run together.
 
     `ids` are the cards' accelerator IDs, by rank, as the fabric manager
-    gave them, and `host` carries out their steps.
+    gave them, and `host` carries out their steps. `columns` is for cards
+    that are a whole grid, row by row: how many are in a row
+    (`GridFabricManager.columns`), so that an all-reduce goes by rows and
+    then columns and no card passes anything on.
 
         group = CardGroup(host, cards, ids)
         group.compile(parts, tokens)      # a part of the model for each card
@@ -223,12 +235,17 @@ class CardGroup:
     """
 
     def __init__(
-        self, host: UserSpaceHost, cards: Sequence[Card], ids: Sequence[int]
+        self,
+        host: UserSpaceHost,
+        cards: Sequence[Card],
+        ids: Sequence[int],
+        *,
+        columns: int | None = None,
     ) -> None:
         self._host = host
         self._cards = list(cards)
         self.backends = [
-            CardBackend(host, card, rank=rank, ids=ids)
+            CardBackend(host, card, rank=rank, ids=ids, columns=columns)
             for rank, card in enumerate(cards)
         ]
         self._compiled: list[Callable[..., Any]] = []
