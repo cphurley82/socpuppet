@@ -23,6 +23,7 @@ import time
 import pytest
 
 import socpuppet as sp
+from fake_card import ADriverThatSaysWhatItIsAsked, AReadyFabric
 from grid_talk import (
     BYTES_AN_ACCESS,
     by_the_rule,
@@ -32,9 +33,15 @@ from grid_talk import (
     what_was_reached,
     what_was_sent,
 )
+from scripts import nothing_on_the_bus, play
 from socpuppet import tensor_operations
 from socpuppet.boards.accelerator_card import card_name
-from socpuppet.boards.grid import MOST_CHIPS, grid, neighbours_of
+from socpuppet.boards.grid import (
+    MOST_CHIPS,
+    grid,
+    load_every_pair,
+    neighbours_of,
+)
 from socpuppet.boards.scripted_host import say
 
 #: The chips' firmware, built for their board.
@@ -142,6 +149,42 @@ class TestAGridWhoseHeadNodeIsGivenAScript:
             "refused",
             "loaded",
             "done",
+        ]
+
+
+class TestWhenAHeadNodeLoadsWhatLetsEveryChipReachEveryOther:
+    def test_each_of_the_two_programs_is_sent_to_every_chip_before_any_is_waited_for(
+        self,
+    ):
+        chips = 6
+        asked = []
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(chip, asked, running=True))
+            for chip in range(chips)
+        ]
+        for card in cards:
+            card.fabric = AReadyFabric()
+
+        play(load_every_pair(cards, range(chips)), nothing_on_the_bus)
+
+        every_chip_loads = [
+            *(f"card {chip} is sent a load" for chip in range(chips)),
+            *(f"card {chip} is waited for" for chip in range(chips)),
+        ]
+        assert asked == [
+            # The program that lets the others in,
+            *every_chip_loads,
+            # which each chip runs, to open its window,
+            *(
+                line
+                for chip in range(chips)
+                for line in (
+                    f"card {chip} is sent a run",
+                    f"card {chip} is waited for",
+                )
+            ),
+            # and then the program that reaches the others.
+            *every_chip_loads,
         ]
 
 

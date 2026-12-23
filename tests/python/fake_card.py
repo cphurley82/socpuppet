@@ -15,12 +15,15 @@ class ADriverThatSaysWhatItIsAsked:
     `asked` each load it is sent and each wait for a response, as card
     `rank`'s, and answers each load in turn with `handle_of_card`, or,
     `refusing`, that it is not a program. Sent anything but a load, it
-    raises OnlyLoads: a scene with these cards ends there."""
+    raises OnlyLoads: a scene with these cards ends there. Unless it is
+    `running` too: then a run is noted as a load is, and answered with an
+    output of zeros."""
 
-    def __init__(self, rank, asked, *, refusing=False):
+    def __init__(self, rank, asked, *, refusing=False, running=False):
         self._rank = rank
         self._asked = asked
         self._refusing = refusing
+        self._running = running
         self._unanswered = []
 
     def enabled(self):
@@ -39,13 +42,27 @@ class ADriverThatSaysWhatItIsAsked:
     def send(self, request):
         yield from ()
         sent = Request.from_bytes(request)
-        if sent.opcode != accelerator_request.OPCODE_LOAD:
+        if sent.opcode == accelerator_request.OPCODE_LOAD:
+            self._asked.append(f"card {self._rank} is sent a load")
+        elif (
+            self._running and sent.opcode == accelerator_request.OPCODE_EXECUTE
+        ):
+            self._asked.append(f"card {self._rank} is sent a run")
+        else:
             raise OnlyLoads(
                 f"Card {self._rank} was sent opcode {sent.opcode}, and "
                 "this driver's card only loads."
             )
         self._unanswered.append(sent.id)
-        self._asked.append(f"card {self._rank} is sent a load")
+
+    def poll(self):
+        """A run's response: it has always finished by the time it is asked
+        after."""
+        return (yield from self.receive())
+
+    def contents(self, buffer):
+        yield from ()
+        return bytes(buffer.length)
 
     def receive(self):
         yield from ()

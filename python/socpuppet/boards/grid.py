@@ -57,6 +57,7 @@ from socpuppet.boards.scripted_host import (
     add_scripted_host,
     say,
 )
+from socpuppet.collectives import load_together
 from socpuppet.components import PcieRootComplex, PcieSwitch, ScaleUpForwarder
 from socpuppet.fabric_manager import FabricRegisters
 from socpuppet.grid_fabric_manager import GridFabricManager, forwarder_of
@@ -315,18 +316,18 @@ def load_every_pair(
     """Load what `pairs_that_do_not_reach` runs, and let every chip in.
 
     Each chip lets the others into a word of its own, with its ID in it,
-    and a slot for each of them to write their ID to.
+    and a slot for each of them to write their ID to. The chips load
+    each of their two programs at the same time (`load_together`).
     """
     letting_in = _letting_in(len(cards))
-    loaded = EveryPair([], [])
-    for number, (card, id_) in enumerate(zip(cards, ids, strict=True)):
-        opened = yield from card.load(letting_in.image())
-        yield from card.run(opened, _word(id_), letting_in.output_length)
-        loaded.letting_in.append(opened)
-        loaded.reaching.append(
-            (yield from card.load(_reaching(number, ids).image()))
-        )
-    return loaded
+    opened = yield from load_together(cards, [letting_in.image()] * len(cards))
+    for card, handle, id_ in zip(cards, opened, ids, strict=True):
+        yield from card.run(handle, _word(id_), letting_in.output_length)
+    reaching = yield from load_together(
+        cards,
+        [_reaching(number, ids).image() for number in range(len(cards))],
+    )
+    return EveryPair(letting_in=opened, reaching=reaching)
 
 
 def pairs_that_do_not_reach(
