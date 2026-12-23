@@ -124,6 +124,19 @@ class TestMendingUntilTheFabricIsWhole:
         assert said[-1] == FabricMarked(ready=True)
         assert IdGiven(card=CARD, id=B) in said
 
+    def test_a_card_that_takes_five_seconds_to_come_back_is_waited_for(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down(PORT)
+        blade.at(
+            blade.now + sp.ms(5000), lambda: blade.switch.link_comes_up(PORT)
+        )
+
+        said = blade.play(blade.fabric.mend_until_whole())
+
+        assert said[-1] == FabricMarked(ready=True)
+
     def test_a_card_that_never_comes_back_is_given_up_on_saying_which(self):
         blade = Blade()
         blade.play(blade.fabric.bring_up([A, B]))
@@ -132,6 +145,19 @@ class TestMendingUntilTheFabricIsWhole:
 
         with pytest.raises(TimeoutError, match=f"card {CARD}"):
             blade.play(blade.fabric.mend_until_whole(looks=3, timeout=A_LITTLE))
+
+    def test_giving_up_says_once_what_it_saw_at_every_look(self):
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down(PORT)
+
+        with pytest.raises(TimeoutError) as gave_up:
+            blade.play(blade.fabric.mend_until_whole(looks=4, timeout=A_LITTLE))
+
+        stayed_down = str(LinkStayedDown(card=CARD, port=PORT))
+        assert f"{stayed_down}, 4 times" in str(gave_up.value)
+        assert str(gave_up.value).count(stayed_down) == 1
 
 
 class TestWhenAMendHasBroughtACardBack:

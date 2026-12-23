@@ -33,6 +33,7 @@ from typing import NamedTuple
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import WORD
 from socpuppet.fabric_manager import (
+    LOOKS,
     CardTakenOut,
     FabricMarked,
     FabricRegisters,
@@ -438,7 +439,7 @@ class GridFabricManager:
         return events
 
     def mend_until_whole(
-        self, *, looks: int = 10, timeout: int = ms(100)
+        self, *, looks: int = LOOKS, timeout: int = ms(100)
     ) -> Steps[list[GridEvent]]:
         """Mend, and watch and mend again, until no card is missing.
 

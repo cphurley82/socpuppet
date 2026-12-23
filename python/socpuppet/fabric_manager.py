@@ -12,6 +12,7 @@ management function.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from collections.abc import Callable, Collection, Sequence
 from typing import NamedTuple, Protocol
 
@@ -24,6 +25,12 @@ from socpuppet.time import ms, us
 #: How long the manager waits between looks at the links: training takes
 #: a microsecond or so, and booting the cards' firmware milliseconds.
 _A_MOMENT = us(100)
+
+#: How many times `mend_until_whole` looks before it gives a card up: ten
+#: seconds' worth, at its `timeout`. 🎓 A card that was reset boots and
+#: trains its link again, and placed in a process of its own on a busy
+#: machine it may be seconds about it, while this one's clock runs on.
+LOOKS = 50
 
 
 class LinkTraffic(NamedTuple):
@@ -324,9 +331,18 @@ def mend_until_none_is_missing[Event](
         f"The fabric manager looked {looks} times, and cards "
         f"{sorted(missing())} are still not back in the fabric. Is each "
         "card's firmware running, and its port let up? What it saw and did: "
-        + "; ".join(str(event) for event in events)
+        + "; ".join(_each_said_once(events))
         + "."
     )
+
+
+def _each_said_once(events: Sequence[object]) -> list[str]:
+    """What each event says, one that comes several times running said once."""
+    said = []
+    for event, run in itertools.groupby(str(event) for event in events):
+        times = len(list(run))
+        said.append(event if times == 1 else f"{event}, {times} times")
+    return said
 
 
 class FabricManager:
@@ -520,7 +536,7 @@ class FabricManager:
         return events
 
     def mend_until_whole(
-        self, *, looks: int = 10, timeout: int = ms(100)
+        self, *, looks: int = LOOKS, timeout: int = ms(100)
     ) -> Steps[list[FabricEvent]]:
         """Mend, and watch and mend again, until no card is missing.
 

@@ -392,6 +392,18 @@ class TestACardWithAllItsLinksOut:
         assert grid.ways() == plain
         assert grid.play(grid.fabric.ready())
 
+    def test_that_takes_five_seconds_to_be_plugged_in_is_waited_for(
+        self, three_by_three
+    ):
+        grid = three_by_three
+        unplug_all_of(grid, 4)
+        for link in grid.links_of(4):
+            grid.at(sp.ms(5000), lambda link=link: grid.plug_in(*link))
+
+        said = grid.play(grid.fabric.mend_until_whole())
+
+        assert FabricMarked(ready=True) in said
+
     def test_that_the_manager_holds_out_is_not_missed(self, three_by_three):
         grid = three_by_three
         for link in grid.links_of(4):
