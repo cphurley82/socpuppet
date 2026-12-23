@@ -43,7 +43,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from socpuppet_vllm import cards
-from socpuppet_vllm.accel import devices, the_fabric_up
+from socpuppet_vllm.accel import devices, function_of, the_fabric_up
 from socpuppet_vllm.conversation import Conversation
 from socpuppet_vllm.fabric import TheFabric
 
@@ -67,9 +67,7 @@ def say(line: str) -> None:
 
 def reset_the_card(number: int) -> None:
     """Reset card `number` behind the back of its driver and its worker."""
-    # 🐧 The card's PCI function, by its name in sysfs.
-    function = Path("/sys/class/accel", devices()[number].name, "device")
-    with SysfsFunction(function.resolve().name) as card:
+    with SysfsFunction(function_of(devices()[number])) as card:
         card.write32(accelerator_rings.RESET, accelerator_rings.RESET_CARD)
 
 

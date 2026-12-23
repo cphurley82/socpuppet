@@ -26,6 +26,14 @@ on several cores, it must answer the same, and come through a card's reset.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
+A grid of sixteen cards, 4 by 4 with no switch (`guest_grid`), is served
+to the same guest, with more memory. The plugin's operator must bring its
+fabric up there, each card through its driver and each card's forwarder
+through sysfs (`socpuppet_vllm.accel.the_grid_up`), and each worker's card
+must find the fabric ready by the operator's record and its own
+forwarder's mark, both: a program without vLLM plays the two parts
+(tools/vllm_guest/bring_up_a_grid_by_the_plugin.py).
+
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
 Each that is missing skips them, saying how to get it.
@@ -50,10 +58,11 @@ from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
+    guest_grid,
     listen,
     serve_in_a_process,
 )
-from test_qemu_guest import DRIVER_BUILT, run_the_guest
+from test_qemu_guest import BOUND, DRIVER_BUILT, run_the_guest
 from test_qemu_guest import what_is_missing as what_the_guest_is_missing
 from vllm_serving import PROMPT, REFERENCE, STORIES42M, TOKENS
 
@@ -79,25 +88,59 @@ IMAGE = "accelerator_socpuppet_accelerator.elf"
 MiB = 1024 * 1024
 #: Each card's memory: room for its quarter of stories42M, 40 MB, whole.
 CARD_MEMORY = 256 * MiB
-#: The guest's memory and its CPUs: vLLM's engine and its four workers each
-#: import PyTorch and vLLM, and each worker compiles its rank's model.
-MEMORY_MIB = 8192
-CPUS = 8
 #: How long, on the wall, the guest is given to boot, serve and power off:
 #: about five minutes under QEMU's translation on a 24-core machine with
 #: other work running, so this is room for a slower one.
 PATIENCE = 1800.0
 #: What the guest's program says each card sent across the scale-up link.
 SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of \d+ bytes")
-#: What Linux is told as it boots: its console, to stop at a panic, its
-#: root, read-only, and room set aside for the driver's buffers in one
-#: piece (CMA), which each card's program is loaded from whole. After `--`,
-#: the arguments of the program its init runs.
-KERNEL_ARGUMENTS = (
-    "console=ttyS0 panic=-1 quiet root=/dev/vda ro cma=512M -- "
-    f'/{MODEL_TAG} --prompt "{PROMPT}" --tokens {TOKENS} '
-    f"--tensor-parallel {CARDS}"
+#: What Linux is told as it boots: its console, to stop at a panic, and
+#: its root, read-only.
+LINUX_ARGUMENTS = "console=ttyS0 panic=-1 quiet root=/dev/vda ro"
+
+
+class Guest(NamedTuple):
+    """What a boot of the vLLM guest is given, and what its program is."""
+
+    #: The guest's memory, in MiB, and its CPUs.
+    memory_mib: int
+    cpus: int
+    #: Room Linux sets aside for the driver's buffers in one piece (CMA),
+    #: in MiB: each card's program is loaded from one, whole.
+    cma_mib: int
+    #: The program its init runs, and the arguments every run gives it.
+    program: Path
+    arguments: str
+
+
+#: The blade's guest: vLLM's engine and its four workers each import
+#: PyTorch and vLLM, and each worker compiles its rank's model.
+BLADE = Guest(
+    memory_mib=8192,
+    cpus=8,
+    cma_mib=512,
+    program=PROGRAM,
+    arguments=f'/{MODEL_TAG} --prompt "{PROMPT}" --tokens {TOKENS} '
+    f"--tensor-parallel {CARDS}",
 )
+#: A grid of sixteen cards, 4 by 4, each with room for its sixteenth of
+#: smol_llama-220M-GQA, a program of 56 MB, whole.
+ROWS, COLUMNS = 4, 4
+GRID_CARD_MEMORY = 128 * MiB
+#: The grid's guest, as vLLM is to serve in it, its program the plugin's
+#: operator and each worker's part without vLLM. vLLM's engine and its
+#: sixteen workers hold about 12 GB between them, and sixteen programs of
+#: 56 MB, each loaded from a buffer in one piece, are 896 MB of them at
+#: once, so half as much again is set aside.
+GRID_BROUGHT_UP = Guest(
+    memory_mib=16384,
+    cpus=16,
+    cma_mib=1536,
+    program=REPO / "tools" / "vllm_guest" / "bring_up_a_grid_by_the_plugin.py",
+    arguments=f"--columns {COLUMNS}",
+)
+#: What that program says, each line after this.
+OF_THE_GRID = "guest: grid: "
 
 
 def what_is_missing() -> str | None:
@@ -154,12 +197,6 @@ def cards_run(request) -> str:
     return request.param
 
 
-@pytest.fixture(scope="class", params=["--reset-card", "--link-down"])
-def fault(request) -> str:
-    """What goes wrong with card `UNLUCKY`, each in turn."""
-    return request.param
-
-
 @pytest.fixture(scope="class")
 def served_from_cards_on_cores(cards_run, firmware, model) -> Served:
     """What the guest said, with the switch and each card in a process of
@@ -198,6 +235,57 @@ def served_with_a_fault_mid_request(
         model,
         f"{fault} {UNLUCKY} --mid-request",
     )
+
+
+@pytest.fixture(scope="class")
+def brought_up_on_a_grid(firmware) -> Served:
+    """What the guest said, its program playing the plugin's two parts on a
+    4 by 4 grid without vLLM: a worker's with a record of a fabric nobody
+    made, then the operator's, and each worker's again."""
+    return served(
+        a_grid_running("the stand-in", firmware), None, guest=GRID_BROUGHT_UP
+    )
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenThePluginsOperatorInTheGuestBringsUpAGridOfSixteen:
+    def test_the_cards_driver_has_bound_each_of_the_sixteen(
+        self, brought_up_on_a_grid
+    ):
+        run = brought_up_on_a_grid
+
+        bound = {
+            found["device"] for line in run.said if (found := BOUND.match(line))
+        }
+        assert bound == {
+            f"accel{number}" for number in range(ROWS * COLUMNS)
+        }, run.tail()
+
+    def test_its_record_says_sixteen_cards_four_to_a_row_and_ready(
+        self, brought_up_on_a_grid
+    ):
+        assert "the record: 16 cards, 4 to a row, ready" in said_of_the_grid(
+            brought_up_on_a_grid
+        )
+
+    def test_each_workers_card_is_told_the_rows_and_finds_the_fabric_ready(
+        self, brought_up_on_a_grid
+    ):
+        said = said_of_the_grid(brought_up_on_a_grid)
+
+        assert "brought up: 16 of 16 workers' cards find the fabric ready" in (
+            said
+        )
+        assert "each worker's card is told: 4 to a row" in said
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenTheGuestHasARecordOfAGridsFabricThatNobodyMade:
+    def test_no_workers_card_finds_the_fabric_ready(self, brought_up_on_a_grid):
+        assert (
+            "a record alone: 0 of 16 workers' cards find the fabric ready"
+            in said_of_the_grid(brought_up_on_a_grid)
+        )
 
 
 @pytest.mark.platform(scope="class")
@@ -378,16 +466,48 @@ def cards_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
     return board
 
 
+def a_grid_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
+    """The grid's board, built: sixteen cards, 4 by 4, with no switch.
+
+    The cards run their Zephyr firmware, or 🎭 the stand-in for it.
+    """
+    zephyr = cards_run == "Zephyr"
+    board = guest_grid(
+        rows=ROWS,
+        columns=COLUMNS,
+        firmware=None
+        if zephyr
+        else [scripted_firmware().script for _ in range(ROWS * COLUMNS)],
+        memory_size=GRID_CARD_MEMORY,
+    )
+    board.platform.build()
+    if zephyr:
+        image = firmware(IMAGE)
+        for card in board.cards:
+            load_firmware(board.platform, image, via=card.cpu.socket)
+    return board
+
+
 def served(
-    board: GuestAcceleratorBoard, model: Path, arguments: str = ""
+    board: GuestAcceleratorBoard,
+    model: Path | None,
+    arguments: str = "",
+    *,
+    guest: Guest = BLADE,
 ) -> Served:
     """The vLLM guest's run, booted with `board`'s cards.
 
-    `arguments` are the program's, after those every run gives it.
+    `arguments` are the program's, after those every run gives it, and
+    `model` and `guest` are `run_the_vllm_guest`'s.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         return run_the_vllm_guest(
-            board, listen(board, directory), directory, model, arguments
+            board,
+            listen(board, directory),
+            directory,
+            model,
+            arguments,
+            guest=guest,
         )
 
 
@@ -421,27 +541,35 @@ def run_the_vllm_guest(
     board: GuestAcceleratorBoard | None,
     sockets: list[Path],
     directory: str,
-    model: Path,
+    model: Path | None,
     arguments: str = "",
+    *,
+    guest: Guest = BLADE,
 ) -> Served:
-    """The vLLM guest's run, its program laid out in `directory`.
+    """The vLLM guest's run, `guest`'s program laid out in `directory`.
 
     `board` and `sockets` are `run_the_guest`'s, and `arguments` as
-    `served` has them.
+    `served` has them. The guest is given `model` on a share, unless it is
+    None. 🐧 After `--` on the kernel's command line are the arguments of
+    the program the guest's init runs.
     """
     program = Path(directory) / PROGRAM_TAG
-    lay_out_the_program(program)
+    lay_out_the_program(program, guest.program)
     said, wall = run_the_guest(
         board,
         sockets,
         [
-            *("-smp", str(CPUS)),
+            *("-smp", str(guest.cpus)),
             *("-drive", f"file={DISK},format=raw,if=virtio,readonly=on"),
             *shared(program, PROGRAM_TAG),
-            *shared(model, MODEL_TAG),
-            *("-append", f"{KERNEL_ARGUMENTS} {arguments}"),
+            *(shared(model, MODEL_TAG) if model else ()),
+            *(
+                "-append",
+                f"{LINUX_ARGUMENTS} cma={guest.cma_mib}M -- "
+                f"{guest.arguments} {arguments}",
+            ),
         ],
-        memory_mib=MEMORY_MIB,
+        memory_mib=guest.memory_mib,
         patience=PATIENCE,
     )
     return Served(said, wall)
@@ -455,17 +583,17 @@ def shared(folder: Path, tag: str) -> list[str]:
     ]
 
 
-def lay_out_the_program(program: Path) -> None:
+def lay_out_the_program(program: Path, main: Path) -> None:
     """The program for the guest, with what it imports, in `program`.
 
-    `__main__.py` is the program; beside it are the package's pure Python
+    `__main__.py` is the program, `main`; beside it are the package's pure Python
     and the plugin's, as they are in the checkout, with what vLLM finds
     the plugin by, its entry point, written as an installed package has
     it; and the card's driver, built for the guest's kernel. The
     simulator's extension stays here.
     """
     program.mkdir()
-    (program / "__main__.py").write_bytes(PROGRAM.read_bytes())
+    (program / "__main__.py").write_bytes(main.read_bytes())
     for source in (PACKAGE, PLUGIN / "socpuppet_vllm"):
         for path in source.rglob("*.py"):
             copy = program / source.name / path.relative_to(source)
@@ -520,6 +648,24 @@ def writes_across_the_link(run: Served) -> list[list[int]]:
         for line in run.said
         if "across the link" in line
     ]
+
+
+def said_of_the_grid(run: Served) -> list[str]:
+    """What the guest's program said of the grid, a line each.
+
+    Fails, with what the guest said, if it said nothing of it.
+    """
+    said = [
+        line.removeprefix(OF_THE_GRID)
+        for line in run.said
+        if line.startswith(OF_THE_GRID)
+    ]
+    if not said:
+        pytest.fail(
+            "The guest's program said nothing of the grid. The guest said:\n"
+            + run.tail()
+        )
+    return said
 
 
 def mending_report(cards_run: str, run: Served) -> str:
