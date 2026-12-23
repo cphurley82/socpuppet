@@ -154,8 +154,8 @@ cmake.version = ">=3.28"
 wheel.packages = ["python/socpuppet"]
 # What a source distribution leaves behind: build trees, the write-ups,
 # and experiments that nothing in the package depends on. tools/ stays
-# in: tools/ci.py builds this machine's wheel from an sdist, and the Linux
-# wheel's before-all (below) runs a script from there.
+# in: tools/ci.py builds this machine's wheel from an sdist, and each
+# system's before-all (below) runs a script from there.
 sdist.exclude = ["build", "dist", "docs", "spikes", "wheelhouse"]
 # One build tree, whichever Python the wheel is for. It is not what saves
 # compiling SystemC and the rest again: scikit-build-core starts every
@@ -217,12 +217,16 @@ CMAKE_C_COMPILER_LAUNCHER = "ccache"
 CMAKE_CXX_COMPILER_LAUNCHER = "ccache"
 
 [tool.cibuildwheel.macos]
-before-all = "HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache"
+# ccache, into ~/.local/bin, where this Mac has none; the script says why it
+# is not Homebrew's.
+before-all = "sh {package}/tools/macos_ccache.sh"
 
 [tool.cibuildwheel.macos.environment]
 # The oldest macOS the wheel runs on. C++20's std::format for floating-point
 # numbers, which the code uses, arrived in the system's C++ library with 13.3.
 MACOSX_DEPLOYMENT_TARGET = "13.3"
+# Where the script above puts ccache, last: cibuildwheel's Python is first.
+PATH = "$PATH:$HOME/.local/bin"
 CMAKE_C_COMPILER_LAUNCHER = "ccache"
 CMAKE_CXX_COMPILER_LAUNCHER = "ccache"
 

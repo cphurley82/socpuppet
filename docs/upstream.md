@@ -1466,6 +1466,20 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: build.
 - **When it lands**: nothing to delete; a cold install on Arm stops reaching GitHub.
 
+## Homebrew
+
+[Homebrew](https://brew.sh), macOS's missing package manager, version `7.0.21` on GitHub's `macos-26-intel` runner on 2026-12-22. Not part of socpuppet: CI's Macs, and a developer's, take the system's packages from it.
+
+### An Intel Mac gets no new bottles, so a package is hours of compiling
+
+- **Where**: homebrew-core's bottles, the compiled packages `brew install` downloads. Since September 2026 an Intel Mac is in Homebrew's [Tier 3](https://docs.brew.sh/Support-Tiers#tier-3): a formula whose version has changed since has no bottle for one, and `brew install` compiles it, and whatever it needs that has changed too.
+- **What is wrong**: nothing Homebrew has not announced. But `brew install ccache`, one small program, compiles OpenSSL, CMake, Python, Z3 and LLVM first.
+- **How to see it**: `brew install --dry-run ccache` on an Intel Mac lists them with no size beside them. On 2026-12-22 the nightly's wheel job on `macos-26-intel` had been compiling LLVM for four and a half hours when GitHub's limit of six for a job ended it; until 2026-12-10 the whole job took two to three hours.
+- **What we do**: the wheels' build takes ccache's own build for macOS from its GitHub release, one program for both processors, by its SHA-256 (`tools/macos_ccache.sh`). QBox's libraries have no such build, so `QBox in one command` on `macos-26-intel` compiles glib and what it needs for about an hour.
+- **Upstream fix**: none to propose. GitHub's own Intel runners go in 2027.
+- **Kind**: build.
+- **When it lands**: with the last Intel Mac of CI's, `tools/macos_ccache.sh` can be `brew install ccache` again.
+
 ## setup-uv
 
 [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv), version `v10.3.3`, the GitHub Action that puts uv on a runner. Not part of socpuppet: every job of CI's takes uv from it (`.github/actions/setup`).

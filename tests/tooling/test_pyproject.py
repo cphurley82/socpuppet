@@ -50,11 +50,12 @@ def test_the_wheels_tests_get_the_packages_of_each_of_the_wheels_extras():
         assert set(packages) <= required, extra
 
 
-def test_what_a_linux_wheel_runs_first_is_in_the_source_distribution():
+@pytest.mark.parametrize("system", ["linux", "macos"])
+def test_what_a_wheels_build_runs_first_is_in_the_source_distribution(system):
     # tools/ci.py builds this machine's wheel from an sdist, which
     # cibuildwheel unpacks as {package}, so the script before-all names has
     # to be in it: in the repo, and under no directory the sdist leaves out.
-    before_all = PYPROJECT["tool"]["cibuildwheel"]["linux"]["before-all"]
+    before_all = PYPROJECT["tool"]["cibuildwheel"][system]["before-all"]
     script = Path(before_all.split("{package}/")[1].split()[0])
     left_out = PYPROJECT["tool"]["scikit-build"]["sdist"]["exclude"]
 
