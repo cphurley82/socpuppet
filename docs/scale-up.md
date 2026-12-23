@@ -174,6 +174,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 | **all-reduce** | Every card contributes a tensor, and every card ends with the sum of them all. Through a switch every card sends to every other; on a grid the cards add up along each row, and then down each column | [the collectives](blade.md#the-collectives), [on a grid](grid.md#how-the-chips-add-up) |
 | **tensor parallel** | A way to split a model: every card holds a slice of every layer, and they all-reduce at every layer | [split layer by layer](blade.md#split-layer-by-layer) |
 | **pipeline parallel** | The other way: each card holds whole layers, and passes its result to the next | [split as a pipeline](blade.md#split-as-a-pipeline) |
+| **key-value cache** | What a card keeps of the tokens it has seen, in its own memory, so that the next token is one position's work and not the whole context's. Also *KV cache* | [the key-value cache](blade.md#the-key-value-cache) |
 | **stand-in** 🎭 | A simplified model that holds a real part's place, and answers as it does | [stand-ins and contracts](architecture.md#stand-ins-and-contracts) |
 | **placement** | Which of this machine's processes each chip of the blade is simulated in. It changes the speed, never the result | [a board on a budget of cores](placement.md) |
 
@@ -230,6 +231,7 @@ Every row is a thing the software must get right, and a command that runs the te
 | The collectives: send, receive and all-reduce on four cards, all-reduce on a grid by rows and then columns, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr too |
 | The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
 | The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr too |
+| A key-value cache on the cards: the same tokens from a run a token, on the blade and on a grid, a thirty-second of the bytes in each part sent, and a fault that costs the cache | `uv run pytest tests/python/test_transformer.py tests/python/test_blade.py tests/python/test_grid_model.py tests/python/test_grid_scenarios.py -k "cache or Cache" -rA` | Nothing; Zephyr too |
 | A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
 | The blade with its cards on another machine, and an 8 by 8 grid with four of its rows there: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
 | The blade driven from a plain Python program outside the simulation, the five scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
@@ -354,6 +356,7 @@ What is built and tested, by who plays the host. ✅ is done and held by a test,
 | The blade's five scenarios, mended | ✅ | ✅ | ✅ | 🚧 |
 | [PyTorch's compiler](torch-backend.md) and [vLLM](vllm-plugin.md) serving from the blade's four cards | – | ✅ | ✅ [end to end](vllm-in-the-guest.md) | – ([too slow](history/blade-software-spike.md)) |
 | vLLM coming through a card's reset or a link down, between two requests and [in the middle of one](vllm-plugin.md#when-a-card-or-a-link-fails) | – | ✅ | ✅ | – |
+| A [key-value cache](blade.md#the-key-value-cache) on the cards, a run a token, and a fault that costs the cache | ✅ the small transformer on the blade and on a grid, their scenarios with it, and a Llama [compiled by PyTorch](torch-backend.md#a-key-value-cache) across the blade's four | 🚧 | 🚧 | 🚧 |
 | **[The grid](grid.md)**: the fabric up, at any number of rows and columns, and every chip reaching every other | ✅ up to 239 chips | ✅ up to 16 chips | ✅ up to 16 chips | 🚧 |
 | [The blade's small transformer](grid.md#a-model-on-the-grid) shared across the grid's chips | ✅ up to 64 chips: in one process, with a row of an 8 by 8 grid on each of eight cores, and with half of those rows [on another machine](grid.md#on-two-machines) | – (PyTorch's and vLLM's models, below) | ✅ at 4 by 4, in its scenarios | 🚧 |
 | A link down, a chip reset and a chip late on the grid, mended, with the model answering as before | ✅ | 🚧 | ✅ on 🎭 the stand-in firmware | 🚧 |

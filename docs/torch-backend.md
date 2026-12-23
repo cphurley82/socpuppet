@@ -127,7 +127,28 @@ The tokens are PyTorch's, every one: the tests compare them with what transforme
 - **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape is refused, as a backend loads one program: pad the inputs to the one shape, as `llama.answer` does, or compile with a backend for each.
 - **The weights stay on the card** from the first call: change the model's, and compile it again.
 - **The host talks to a card once a token**: one run, the tokens in and the logits out.
-- 💡 **Each token is worked out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does. A **KV cache** keeps the keys and values of the tokens seen so far, so each new token is one position's work. One here needs a program with state that outlives a run (the cache's tensors in the card's memory), the position as an input, and attention that reads the cache; vLLM's pages of it are more again. [vLLM's plugin](vllm-plugin.md#no-kv-cache) does without one too.
+- 💡 **Compiled as it is, a model works each token out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does without its cache. With [a key-value cache](#a-key-value-cache) the one shape is one token.
+
+## A key-value cache
+
+🎓 A **key-value cache** (KV cache) keeps the keys and values of the tokens seen so far, so each new token is one position's work ([what that means, on the blade's small model](blade.md#the-key-value-cache)). `llama.WithACache(model)` is a model that keeps one, and it compiles for a card as any other does:
+
+```python
+a_token_a_call = llama.WithACache(model)  # or of a card's part: WithACache(llama.tensor_parallel(...))
+compiled = torch.compile(a_token_a_call, backend=backend, dynamic=False, fullgraph=True)
+answer = llama.answer_from_a_cache(compiled, prompt, 8)  # PyTorch's own tokens
+```
+
+- **The cache is transformers' own**, `StaticCache`: tensors of a fixed size, a row for each of the context's 32 positions, written in place. It is the cache transformers has for compilers, and nothing of it is ours but where it lives.
+- **It lives on the card.** In PyTorch's graph the cache's tensors are buffers that the graph writes to. The lowering makes each a tensor of the program, in the card's memory, which starts as the buffer was when the model was compiled, all zeros, and stays from run to run: a `copy_` into a buffer is a `COPY` into that tensor, the last thing a run does, and an `index_put`, how a position's keys and values go in, is a [`SCATTER`](models/tensor-engine.md#a-key-value-cache). The host's copy of the buffers is never written. A model that writes to one of its inputs is refused: an input is given afresh each run, and only a buffer is kept.
+- **A call is one token and its position**, 8 bytes, and answers with that position's logits. `llama.answer_from_a_cache` calls it once for each token of the prompt, from position 0, and then once for each token of the answer but the last.
+- **The caller says the position.** transformers' cache counts the tokens it has taken, in a counter of its own; `WithACache` sets the counter from the position it is given, each call. So a new request starts at position 0 with nothing to reset on the card, and a request can be taken up again from any position.
+- **The rotary positions are a table.** transformers works a position's rotations out with a cosine and a sine of its number, which the card has no step for. A model of one shape knows every position it will be given, so `WithACache` works the 32 rows out once and a run looks its row up.
+- ⚠️ **`backend.load_again()` loses the cache**, as a card's reset does: the caller runs the tokens so far through the cards again, `llama.answer_from_a_cache(compiled, so_far, 0)`, and then goes on from them, with `cached=len(so_far) - 1`.
+
+The tiny Llama with a cache answers with PyTorch's tokens on one card, and its logits at each position of the prompt are within 1.7×10⁻⁵ of PyTorch's for the whole prompt (`tests/python/test_llama.py`, on 🎭 a card in numpy). Split layer by layer across the blade's four cards, each card keeps the cache of its own heads, and the four answer with PyTorch's tokens on 🎭 the stand-in for the cards' firmware and on Zephyr (`tests/python/test_torch_cache_on_the_blade.py`). Each part sent is one position's, 288 bytes where the whole context's is 9,216.
+
+🚧 **Not built**: a pipeline's stages with a cache, a cache on the grid's sixteen cards and SmolLM2 with one have not been tried; and [vLLM's plugin](vllm-plugin.md#no-kv-cache) compiles the model without a cache still. ⚠️ Every run copies each cache whole a few times (the `SCATTER`, the rearranging around it and the `COPY` back), since the engine writes a result whole; a real card writes one row.
 
 ## Big tensors
 
@@ -149,6 +170,6 @@ On this machine, a 24-core x86-64 with other work at low priority, its test took
 
 - **Inference only**: no gradients, no training.
 - **32-bit floats only.** SmolLM2's bf16 weights are made 32-bit when it is loaded.
-- **One shape, and one output**: the logits, with no cache or hidden states beside them.
-- **No KV cache**, as above.
+- **One shape, and one output**: the logits, with no hidden states beside them.
+- **Of a [key-value cache](#a-key-value-cache)**: one request's, a token a run, with no prefill of a whole prompt in one run and none of vLLM's pages.
 - **Time.** The cards' arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card.
