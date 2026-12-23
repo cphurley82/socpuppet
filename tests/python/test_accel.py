@@ -39,6 +39,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_its_ioctls_are_the_ones_the_drivers_header_says(tmp_path):
+    if not UAPI.is_dir():
+        pytest.skip(f"There is no {UAPI} here: it is not in the package.")
     source = tmp_path / "ioctls.c"
     source.write_text(
         "#include <stdio.h>\n"

@@ -53,6 +53,11 @@ needs_the_cable = pytest.mark.skipif(
     reason="this machine lacks libslirp, ssh or scp",
 )
 
+needs_the_drm_headers = pytest.mark.skipif(
+    shutil.which("cc") is None or not Path("/usr/include/drm/drm.h").exists(),
+    reason="this machine lacks a C compiler or Linux's DRM headers",
+)
+
 
 class TestWhenTheExt4TestRunsFromACopyOfTestsPythonAlone:
     def test_it_skips_saying_the_checkouts_inittab_is_not_there(self, tmp_path):
@@ -76,6 +81,20 @@ class TestWhenTheFrontDoorTestRunsFromACopyOfTestsPythonAlone:
         assert run.exit_code == pytest.ExitCode.NO_TESTS_COLLECTED, run.output
         (reason,) = run.skip_reasons
         assert "README.md here" in reason
+
+
+class TestWhenTheCardDriversTestsRunFromACopyOfTestsPythonAlone:
+    @needs_the_drm_headers
+    def test_the_header_it_compiles_is_not_there_and_it_skips_saying_so(
+        self, tmp_path
+    ):
+        shutil.copytree(REPO / "tests" / "python", tmp_path / "tests")
+
+        run = run_pytest(tmp_path, "tests/test_accel.py")
+
+        assert run.passed, run.output
+        (reason,) = run.skip_reasons
+        assert "drivers/accel/socpuppet/uapi" in reason
 
 
 class TestWhenTheCablesTestsRunFromACopyOfTestsPythonAlone:
