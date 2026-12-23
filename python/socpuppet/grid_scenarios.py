@@ -4,7 +4,11 @@ Seven scenarios (`SCENARIOS`, docs/grid.md#when-things-go-wrong). In three
 of them the chips read and write each other's memory, on a grid of 2 by 2 or
 bigger. In the four that name a job
 they answer the prompt of the small transformer (`socpuppet.transformer`),
-on a grid it can be split across: 2, 4, 8, 16, 32 or 64 chips.
+on a grid it can be split across: 2, 4, 8, 16, 32 or 64 chips. With a
+key-value cache on the chips (`cache`), the fault of a job comes part way
+through its answer, and the head node runs the tokens so far through the
+chips again before it goes on, as the blade's host does
+(`socpuppet.blade_scenarios.take_up_again`).
 
 `play` is the head node's steps in a scenario, and `GridFaults` is what
 goes wrong, the grid's own of `socpuppet.blade_scenarios.Faults`: behind the
@@ -26,7 +30,11 @@ from socpuppet.accelerator_host import (
     reset_through_its_register,
 )
 from socpuppet.accelerator_program import Program
-from socpuppet.blade_scenarios import break_mid_job
+from socpuppet.blade_scenarios import (
+    answer_before_the_fault,
+    break_mid_job,
+    take_up_again,
+)
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.grid import (
     Say,
@@ -42,7 +50,6 @@ from socpuppet.grid_fabric_manager import (
 )
 from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
-from socpuppet.transformer import PROMPT, TOKENS
 
 #: What can go wrong on the grid, each a scenario of its own
 #: (docs/grid.md#when-things-go-wrong).
@@ -110,15 +117,16 @@ def play(
     *,
     faults: GridFaults,
     say: Say,
+    cache: bool = False,
 ) -> Steps[None]:
     """🧵 The head node's steps in `scenario`, on any host that is one.
 
     The first three arguments after it are what a grid's script is given
     (`socpuppet.boards.grid.HeadNodeScript`): the fabric is not yet up.
     `faults` does what goes wrong, and `say` says each line of what the head
-    node saw and did.
+    node saw and did. With `cache`, the chips keep a key-value cache.
     """
-    show = _Scenarios(cards, fabric, ids, faults=faults, say=say)
+    show = _Scenarios(cards, fabric, ids, faults=faults, say=say, cache=cache)
     yield from {
         "link down": show.link_down,
         "chip reset": show.chip_reset,
@@ -141,12 +149,14 @@ class _Scenarios:
         *,
         faults: GridFaults,
         say: Say,
+        cache: bool,
     ) -> None:
         self._cards = cards
         self._fabric = fabric
         self._ids = ids
         self._faults = faults
         self._say = say
+        self._cache = cache
         self._shape = GridShape(len(cards), fabric.columns)
 
     # ---- The chips read and write each other's memory.
@@ -212,11 +222,13 @@ class _Scenarios:
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load()
-        yield from self._break(handles, self._take_the_link_down(", mid-job"))
+        before = yield from self._break(
+            handles, self._take_the_link_down(", mid-job")
+        )
         yield from self._fabric.hold_down(FIRST, UNLUCKY)
         yield from self._mend()
         handles = yield from self._load_again(handles)
-        yield from self._answer_with(handles)
+        yield from self._answer_with(handles, before)
         yield from self._fabric.let_up(FIRST, UNLUCKY)
         yield from self._mend()
         yield from self._answer_with(handles)
@@ -230,27 +242,40 @@ class _Scenarios:
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load()
-        yield from self._break(handles, self._reset_the_chip(", mid-job"))
+        before = yield from self._break(
+            handles, self._reset_the_chip(", mid-job")
+        )
         yield from self._mend_until_whole()
         handles = yield from self._load_again(handles)
-        yield from self._answer_with(handles)
+        yield from self._answer_with(handles, before)
 
     def chip_reset_between_jobs(self) -> Steps[None]:
         """A chip is reset when no job is running.
 
         No run was cut short, so the others' programs are as good as they
         were, and only the chip's own is loaded again.
+
+        With a cache, the reset comes between two tokens of one job: still
+        no run was cut short and only the chip's program is loaded again,
+        but its cache went with it, and every chip takes part in putting
+        it back.
         """
         yield from self._fabric.bring_up(self._ids)
         handles = yield from self._load()
-        yield from self._answer_with(handles)
+        before: list[int] = []
+        if self._cache:
+            before = yield from answer_before_the_fault(
+                self._cards, handles, self._output_lengths(), say=self._say
+            )
+        else:
+            yield from self._answer_with(handles)
         yield from self._reset_the_chip(", between two jobs")
         yield from self._mend_until_whole()
         handles[UNLUCKY] = yield from self._cards[UNLUCKY].load(
             self._programs()[UNLUCKY].image()
         )
         yield from self._say(f"did load card {UNLUCKY}'s program again")
-        yield from self._answer_with(handles)
+        yield from self._answer_with(handles, before)
 
     def chip_late_for_a_job(self) -> Steps[None]:
         """A chip's links are late, and there is a job to do.
@@ -374,7 +399,12 @@ class _Scenarios:
             transformer.Transformer(),
             self._ids,
             columns=self._fabric.columns,
+            cache=self._cache,
         )
+
+    def _output_lengths(self) -> list[int]:
+        """How long each chip's program's output is."""
+        return [program.output_length for program in self._programs()]
 
     def _load(self) -> Steps[list[Handle]]:
         """Load each chip's program, and return the handles."""
@@ -398,27 +428,42 @@ class _Scenarios:
 
     def _break(
         self, handles: Sequence[Handle], fault: Steps[None]
-    ) -> Steps[None]:
-        """Do `fault` in the middle of the job, and say how each run ends."""
-        yield from break_mid_job(
-            self._cards, self._programs(), handles, fault, say=self._say
+    ) -> Steps[list[int]]:
+        """Do `fault` in the middle of the job, and say how each run ends.
+
+        Returns the tokens answered before it: none without a cache.
+        """
+        return (
+            yield from break_mid_job(
+                self._cards,
+                self._programs(),
+                handles,
+                fault,
+                say=self._say,
+                cache=self._cache,
+            )
         )
 
-    def _answer_with(self, handles: Sequence[Handle]) -> Steps[None]:
+    def _answer_with(
+        self, handles: Sequence[Handle], before: Sequence[int] = ()
+    ) -> Steps[None]:
         """Answer the prompt, and say the letters.
 
-        Then it says how often the first two chips' link was used.
+        `before` is the tokens a fault left the answer at, whose cache is
+        lost (`take_up_again`). Then it says how often the first two
+        chips' link was used.
         """
-        before = yield from self._used()
-        answer = yield from transformer.answer_with(
+        used = yield from self._used()
+        answer = yield from take_up_again(
             self._cards,
             handles,
-            [program.output_length for program in self._programs()],
-            transformer.encode(PROMPT),
-            TOKENS,
+            self._output_lengths(),
+            before,
+            say=self._say,
+            cache=self._cache,
         )
         yield from self._say(f"tokens {transformer.decode(answer)}")
         yield from self._say(
             f"for them {card_name(FIRST)} sent {card_name(UNLUCKY)} "
-            f"{(yield from self._used()) - before} accesses"
+            f"{(yield from self._used()) - used} accesses"
         )

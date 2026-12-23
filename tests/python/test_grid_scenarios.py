@@ -39,6 +39,7 @@ from grid_talk import (
     how_they_do_without_a_chip,
 )
 from socpuppet import tensor_operations, transformer
+from socpuppet.blade_scenarios import BEFORE_THE_FAULT
 from socpuppet.boards.accelerator import card_registers
 from socpuppet.boards.grid import (
     grid,
@@ -97,7 +98,7 @@ def the_head_node_does(firmware):
     """Runs a script of this module, or a scenario by its name, on the head
     node of a grid, and returns what it returns."""
 
-    def run(script, rows, columns, chips="the stand-in", cores=1):
+    def run(script, rows, columns, chips="the stand-in", cores=1, cache=False):
         # A chip that is reset starts afresh from its ROM.
         runs = (
             {
@@ -119,6 +120,7 @@ def the_head_node_does(firmware):
             columns=columns,
             **runs,
             script=script if isinstance(script, str) else script.__name__,
+            cache=cache,
         )
         (returned,) = RETURNED
         return returned
@@ -131,9 +133,9 @@ def the_head_node_plays(the_head_node_does):
     """Plays one of `SCENARIOS` on a grid, and returns what the head node
     said, a `Heard` for each line."""
 
-    def run(scenario, rows, columns, chips="the stand-in"):
+    def run(scenario, rows, columns, chips="the stand-in", cache=False):
         assert scenario in SCENARIOS
-        return the_head_node_does(scenario, rows, columns, chips)
+        return the_head_node_does(scenario, rows, columns, chips, cache=cache)
 
     return run
 
@@ -350,6 +352,56 @@ class TestAModelOnAFourByFourGrid:
 
 
 @pytest.mark.platform
+class TestAModelWithACacheOnAFourByFourGrid:
+    """A fault part way through an answer, with a key-value cache on the
+    chips: what went with it is put back, and the answer is numpy's."""
+
+    @ON_BOTH
+    @pytest.mark.parametrize(
+        ("scenario", "loaded_again"),
+        [
+            ("link down mid-job", "did load every card's program again"),
+            ("chip reset mid-job", "did load every card's program again"),
+            ("chip reset between jobs", "did load card 1's program again"),
+        ],
+    )
+    def test_the_tokens_so_far_are_run_through_the_chips_again_and_it_answers(
+        self, the_head_node_plays, numpy_s_answer, chips, scenario, loaded_again
+    ):
+        heard = the_head_node_plays(scenario, 4, 4, chips, cache=True)
+
+        assert what_was_done_about_the_cache(heard) == [
+            f"did answer with {BEFORE_THE_FAULT} of {TOKENS} tokens, "
+            f"{numpy_s_answer[:BEFORE_THE_FAULT]}",
+            loaded_again,
+            f"did run {len(PROMPT) + BEFORE_THE_FAULT - 1} tokens through the "
+            "cards again, for their caches",
+        ]
+        # 💡 The link that went down is let up after, and they answer again.
+        assert {each.letters for each in answers(heard)} == {numpy_s_answer}
+
+    def test_putting_the_cache_back_costs_a_link_a_run_for_each_token_before_the_last(
+        self, the_head_node_plays
+    ):
+        heard = the_head_node_plays("chip reset between jobs", 4, 4, cache=True)
+
+        # A run sends each neighbour a part and an atomic for each block of
+        # each layer. The rest of the answer takes a run for each of its
+        # tokens, as it would have; what the reset cost is the runs before
+        # them, of tokens the chips had worked out once already.
+        a_run = transformer.LAYERS * 2 * 2
+        again = len(PROMPT) + BEFORE_THE_FAULT - 1
+        (put_back,) = [
+            each.carried for each in heard if each.line.startswith("did run")
+        ]
+        (answered,) = answers(heard)
+        assert put_back[0, 2] == Carried(again * a_run, forwarded=0)
+        assert answered.carried[0, 2] == Carried(
+            (TOKENS - BEFORE_THE_FAULT) * a_run, forwarded=0
+        )
+
+
+@pytest.mark.platform
 class TestAGridWithACoreForEachChip:
     # Each chip's word that its link went down crosses from its process.
     @pytest.mark.parametrize(
@@ -412,7 +464,7 @@ class Answered(NamedTuple):
     carried: dict[tuple[int, int], Carried]
 
 
-def the_scenario(name, show):
+def the_scenario(name, show, cache):
     """Steps that play the scenario of that name, and return what was
     `Heard`."""
     heard = []
@@ -442,9 +494,25 @@ def the_scenario(name, show):
         so_far = now
 
     yield from play(
-        name, show.cards, show.fabric, show.ids, faults=show.faults, say=say
+        name,
+        show.cards,
+        show.fabric,
+        show.ids,
+        faults=show.faults,
+        say=say,
+        cache=cache,
     )
     return heard
+
+
+def what_was_done_about_the_cache(heard):
+    """What the head node says it did about a cache that was lost: how far
+    the answer had got, what it loaded again, and what it ran again."""
+    return [
+        line
+        for line in lines(heard)
+        if line.startswith(("did answer", "did load", "did run"))
+    ]
 
 
 def lines(heard):
@@ -638,9 +706,9 @@ def accesses_of(sent):
 RETURNED = []
 
 
-def grid_with_a_script(board, *, script, columns, **arguments):
+def grid_with_a_script(board, *, script, columns, cache, **arguments):
     """A grid whose head node runs the script of this module of that name,
-    or plays the scenario."""
+    or plays the scenario, with a key-value cache on the chips or without."""
 
     def on_the_head_node(cards, fabric, ids):
         registers = [
@@ -653,7 +721,7 @@ def grid_with_a_script(board, *, script, columns, **arguments):
         faults = GridFaults(registers, forwarders)
         show = Show(cards, fabric, ids, faults, forwarders, columns)
         steps = (
-            the_scenario(script, show)
+            the_scenario(script, show, cache)
             if script in SCENARIOS
             else globals()[script](show)
         )
