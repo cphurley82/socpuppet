@@ -4,7 +4,7 @@
 
 ## What it stands for
 
-🎭 A stand-in for the switch of a [scale-up link](scale-up-link.md): a simplified model where the cards' [ports](scale-up-port.md) meet, which passes each access on to the port of the accelerator it is for.
+🎭 A stand-in for the switch of a [scale-up link](scale-up-link.md): a simplified model where the cards' [ports](scale-up-port.md) meet, which *routes* each access: it sends it out of the port of the accelerator it is for.
 
 🎓 A real scale-up switch, UALink's or NVIDIA's NVSwitch, is a chip of its own with many ports, a processor beside it running a management agent, routing tables, partitions and a great deal of buffering. This one has `port_count` ports, a table from accelerator ID to port, counters of what passes through it, and nothing else. It is written from the UALink consortium's public material alone and claims no compliance.
 
@@ -14,7 +14,7 @@ flowchart LR
     c1["card 1's<br/>scale-up port"]
     subgraph sw["🎭 sp.ScaleUpSwitch(port_count=2)"]
         direction LR
-        route["pass each access on<br/>to the port its ID's route names"]
+        route["route each access:<br/>send it to the port its ID's route names"]
         subgraph regs["its registers"]
             direction TB
             table["the routes: ID → port<br/>ROUTE_ID · ROUTE"]
@@ -68,7 +68,7 @@ How to read it: the thick arrows are the cards' links, each of them two of the s
 
 **Counting.**
 
-- The switch counts what it passes on, by the port each access came in on: so a port's counters say what the card on it has sent across the link.
+- The switch counts what it routes, by the port each access came in on: so a port's counters say what the card on it has sent across the link. (The register table below says "passed on" for the same thing.)
 - Reads, writes and atomics are counted apart (`PORT_READS`, `PORT_WRITES`, `PORT_ATOMICS`), and `PORT_BYTES` is the data they carried, either way.
 - An access the switch refuses is not counted; one a peer's port refuses, outside its window, is.
 - 🎓 A real switch counts its ports' traffic for the fabric's software to read: NVIDIA's DCGM reports each NVSwitch port's. 🧵 The fabric manager reads them as `fabric.traffic()`, one `sp.LinkTraffic` for each card.

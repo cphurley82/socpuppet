@@ -217,9 +217,15 @@ flowchart TB
     class sw standin
 ```
 
-How to read it: the large box is one simulation, in one process. Linux reaches the cards and the switch beneath root ports, by PCIe (thin lines), and the cards reach each other across the switch (the thick line), with the host on no part of that road. The dotted line is the one thing from outside: the share, a directory Linux mounts by 9p.
+How to read it: the large box is one simulation, in one process. Linux reaches the cards and the switch beneath root ports, by PCIe (thin lines), and the cards reach each other across the switch (the thick line), with the host on no part of that road. The dotted line is the one thing from outside: the share, a directory of this machine's that Linux mounts (by 9p, a protocol for serving files, over virtio).
 
-**Building it.** The firmware's Linux for the host board leaves the accelerator subsystem out, and builds DRM as a module. `uv run tools/build_host_driver.py` builds that module again with the subsystem in, and this driver beside it, against the firmware's own build of Linux and with its LLVM, so both load into the released kernel unchanged. It lays them out in the share with Alpine's Python and numpy for riscv64. 🎓 PyPI has no riscv64 wheel of numpy for musl, the C library Alpine is built on, as it has for x86-64, so numpy comes from Alpine with the three libraries it links to: OpenBLAS, `libstdc++` and `libgcc`. The tool compiles all of it to bytecode on this machine, which saves the host about three minutes of doing so on the interpreter.
+**Building it.** `uv run tools/build_host_driver.py` builds what the host needs and lays it out in the share. Three things go in:
+
+- **The kernel's accelerator subsystem.** The Linux that socpuppet's firmware builds for the simulated RISC-V host leaves it out, and builds DRM, the kernel's graphics subsystem that the accelerator one is part of, as a module. The tool builds that module again with the subsystem in.
+- **This driver**, beside it. Both are built against the firmware's own build of Linux and with the same compiler (LLVM), so both load into the released kernel unchanged.
+- **Python and numpy for riscv64**, from Alpine, the small Linux distribution the host's root filesystem is. 🎓 Python's package index has numpy built for x86-64 on Alpine's C library (musl) and not for riscv64, so numpy comes from Alpine itself, with the three libraries it links to: OpenBLAS, `libstdc++` and `libgcc`.
+
+The tool compiles all the Python to bytecode on this machine, which saves the host about three minutes of doing so on the interpreter.
 
 **Running it.** On QBox's hart (QEMU's CPU inside SystemC, [its page](qbox-cpu.md)), in a build with it, or on the interpreter in any build, where the test takes over half as long again:
 
