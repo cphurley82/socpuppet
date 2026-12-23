@@ -60,7 +60,8 @@ far = resource.getrusage(resource.RUSAGE_CHILDREN)
 print(json.dumps({"wall": wall, "tokens": tokens,
                   "user": mine.ru_utime + far.ru_utime,
                   "system": mine.ru_stime + far.ru_stime,
-                  "switches": mine.ru_nvcsw + far.ru_nvcsw}))
+                  "switches": mine.ru_nvcsw + far.ru_nvcsw,
+                  "preempted": mine.ru_nivcsw + far.ru_nivcsw}))
 """
 
 
@@ -127,14 +128,16 @@ if __name__ == "__main__":
     print(f"{arguments.runs} runs each, in turn; load average {load:.1f}")
     print(
         f"{'layout':28} {'wall s (low to high)':>26} {'cpu s':>7} "
-        f"{'switches':>9}"
+        f"{'switches':>9} {'preempted':>9}"
     )
     for name, runs in results.items():
         walls = sorted(run["wall"] for run in runs)
         cpu = statistics.median(run["user"] + run["system"] for run in runs)
         switches = statistics.median(run["switches"] for run in runs)
+        preempted = statistics.median(run["preempted"] for run in runs)
         assert len({tuple(run["tokens"]) for run in runs}) == 1
         print(
             f"{name:28} {statistics.median(walls):8.3f} "
-            f"({walls[0]:.3f} to {walls[-1]:.3f}) {cpu:7.2f} {switches:9.0f}"
+            f"({walls[0]:.3f} to {walls[-1]:.3f}) {cpu:7.2f} {switches:9.0f} "
+            f"{preempted:9.0f}"
         )

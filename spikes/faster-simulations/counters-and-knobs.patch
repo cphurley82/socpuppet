@@ -43,7 +43,7 @@ index 4109ea95..c0eb4bd7 100644
  
  // What the accelerator card's tensor engine does, with no simulator
 diff --git a/src/socpuppet/models/process_bridge_end.h b/src/socpuppet/models/process_bridge_end.h
-index 4b6529fd..e3da73a1 100644
+index b627a681..69b8425a 100644
 --- a/src/socpuppet/models/process_bridge_end.h
 +++ b/src/socpuppet/models/process_bridge_end.h
 @@ -2,12 +2,16 @@
@@ -63,7 +63,7 @@ index 4b6529fd..e3da73a1 100644
  #include <cstring>
  #include <deque>
  #include <format>
-@@ -36,6 +40,59 @@
+@@ -37,6 +41,59 @@
  
  namespace socpuppet {
  
@@ -123,33 +123,38 @@ index 4b6529fd..e3da73a1 100644
  class ProcessBridgeEnd;
  
  // Every process bridge end in this process. 💡 A process is one thread,
-@@ -389,8 +446,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
-         .extensions = std::move(*extensions),
-     });
-     if (bridges_.InStep() && !debug) return ReplyInStep(id);
+@@ -402,10 +459,14 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+     // machine whose cores are wanted: with more processes than cores, the
+     // core it would spin on is the one its answer needs
+     // (core/spin_before_sleeping.h).
+-    const bool spins = bridges_.SpinPolicy().ShouldSpin();
 +    const std::uint64_t crossed_at = BridgeCounts::Now();
 +    ++Counts().crossings;
 +    Counts().cross_bytes += length;
 +    std::uint64_t answering_ns = 0;
++    const bool spins = SpikeSpins(bridges_.SpinPolicy().ShouldSpin());
      const auto stop_spinning =
--        std::chrono::steady_clock::now() + kSpinBeforeSleeping;
-+        std::chrono::steady_clock::now() + SpinBeforeSleeping();
+         std::chrono::steady_clock::now() +
+-        (spins ? kLongestSpin : std::chrono::microseconds::zero());
++        (spins ? LongestSpin() : std::chrono::microseconds::zero());
+     bool slept = false;
      for (;;) {
        const bool something_came = bridges_.TakeWhatHasCome();
-       // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
-@@ -399,17 +460,39 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -415,12 +476,28 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        // ⚠️ Debug transport may not wait in simulated time, and an ordinary
        // transaction may: a debug access answers only the far ends' debug
        // accesses, and theirs wait for the kernel.
 +      const std::uint64_t before_answering = BridgeCounts::Now();
        const bool answered =
            bridges_.AnswerWhatWasAsked(/*debuggers_only=*/debug);
--      if (std::optional<Message> reply = TakeReply(id)) return reply;
 +      if (answered) {
 +        answering_ns += BridgeCounts::Now() - before_answering;
 +        ++Counts().answered_on_the_stack;
 +      }
-+      if (std::optional<Message> reply = TakeReply(id)) {
+       if (std::optional<Message> reply = TakeReply(id)) {
+         if (spins) {
+           bridges_.SpinPolicy().Spun(/*the_reply_came_meanwhile=*/!slept);
+         }
 +        // The wait for the reply, less what was spent answering others.
 +        const std::uint64_t waited =
 +            BridgeCounts::Now() - crossed_at - answering_ns;
@@ -161,11 +166,10 @@ index 4b6529fd..e3da73a1 100644
 +                           : waited < 10'000'000 ? 4
 +                                                 : 5;
 +        ++Counts().waited[bucket];
-+        return reply;
-+      }
+         return reply;
+       }
        if (pipe_.FarEndHasGone()) {
-         // Nothing more will come: the run ends with the error, by name
-         // (ProcessBridges::ThrowWhatWentWrong).
+@@ -429,9 +506,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          a_crossing_found_it_gone_ = true;
          return std::nullopt;
        }
@@ -174,11 +178,12 @@ index 4b6529fd..e3da73a1 100644
 +      if (yields && !something_came && !answered) ::sched_yield();
        if (!something_came && !answered &&
            std::chrono::steady_clock::now() >= stop_spinning) {
+         slept = true;
 +        ++Counts().cross_sleeps;
          bridges_.WaitForWhatComes();
        }
      }
-@@ -489,6 +572,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -511,6 +592,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          wire_out[message.address].write(message.data[0] != 0);
          wait(sc_core::SC_ZERO_TIME);
        } else {
@@ -186,7 +191,7 @@ index 4b6529fd..e3da73a1 100644
          Answer(message);
        }
      }
-@@ -564,7 +648,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -586,7 +668,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        return;
      }
      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
@@ -196,23 +201,29 @@ index 4b6529fd..e3da73a1 100644
      Reply(request, transaction.get_response_status(),
            read ? std::move(data) : std::vector<std::uint8_t>{});
    }
-@@ -586,6 +672,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
-   // How long a call waiting for its reply spins before it sleeps: the blade
-   // spike's figure, at which one thread a process was as fast as three.
-   static constexpr std::chrono::microseconds kSpinBeforeSleeping{50};
+@@ -609,6 +693,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+   // spins: the blade spike's figure, at which one thread a process was as
+   // fast as three.
+   static constexpr std::chrono::microseconds kLongestSpin{50};
 +  // SPIKE: $SOCPUPPET_SPIN_US, if set.
-+  static std::chrono::microseconds SpinBeforeSleeping() {
++  static std::chrono::microseconds LongestSpin() {
 +    static const std::chrono::microseconds spin = [] {
 +      const char* us = std::getenv("SOCPUPPET_SPIN_US");
 +      return us != nullptr ? std::chrono::microseconds{std::atol(us)}
-+                           : kSpinBeforeSleeping;
++                           : kLongestSpin;
 +    }();
 +    return spin;
++  }
++  // SPIKE: $SOCPUPPET_SPIN is `always` or `never`, in the policy's place.
++  static bool SpikeSpins(bool as_the_policy_says) {
++    static const char* always_or_never = std::getenv("SOCPUPPET_SPIN");
++    if (always_or_never == nullptr) return as_the_policy_says;
++    return always_or_never[0] == 'a';
 +  }
  
    ProcessBridgePipe& pipe_;
    ProcessBridges& bridges_;
-@@ -623,6 +718,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -646,6 +745,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
    // hundred pipes: the ones that can say by a descriptor whether anything
    // has come are asked all at once, by one call to the system, and only
    // those that say so are read.
@@ -221,7 +232,7 @@ index 4b6529fd..e3da73a1 100644
    const std::span<const int> readable = watched_.Readable();
    bool something_came = false;
    for (std::size_t index = 0; index < ends_.size(); ++index) {
-@@ -638,6 +735,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -661,6 +762,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
      }
      if (end.TakeWhatHasCome()) something_came = true;
    }
@@ -230,7 +241,7 @@ index 4b6529fd..e3da73a1 100644
    return something_came;
  }
  
-@@ -751,6 +850,11 @@ inline void ProcessBridges::WaitForWhatComes(
+@@ -774,6 +877,11 @@ inline void ProcessBridges::WaitForWhatComes(
    };
    // ⚠️ nfds_t is narrower than a size on macOS.
    const auto count = static_cast<nfds_t>(pipes.size());

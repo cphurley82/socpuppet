@@ -557,29 +557,33 @@ What crossed each link is said after it, and then `done`, whatever the script do
 | Grid | Firmware | 1 core | 8 cores | A core for each chip and the head node, or 12 |
 |---|---|---|---|---|
 | 2 by 2 | 🎭 stand-in | 0.02 s | | 0.10 s (5) |
-| 4 by 4 | 🎭 stand-in | 0.08 s | 0.19 s | 0.28 s (17) |
-| 8 by 8 | 🎭 stand-in | 0.47 s | 1.1 s | 1.2 s (12) |
+| 4 by 4 | 🎭 stand-in | 0.07 s | 0.18 s | 0.27 s (17) |
+| 8 by 8 | 🎭 stand-in | 0.47 s | 1.0 s | 1.2 s (12) |
 | 15 by 15 | 🎭 stand-in | 3.5 s | | |
 | 2 by 2 | Zephyr | 0.04 s | | 0.10 s (5) |
-| 4 by 4 | Zephyr | 0.16 s | 0.23 s | 0.30 s (17) |
-| 8 by 8 | Zephyr | 0.86 s | 1.2 s | 1.4 s (12) |
+| 4 by 4 | Zephyr | 0.15 s | 0.21 s | 0.29 s (17) |
+| 8 by 8 | Zephyr | 0.78 s | 1.1 s | 1.2 s (12) |
 
 ⚠️ **More cores do not make this faster.** The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message: about 10 µs for a word, where an access within one kernel costs 1 µs ([what a crossing costs](../spikes/faster-simulations/README.md#what-a-crossing-costs)). In one process an 8 by 8 grid takes 1.1 GB of memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in, as measured on another machine.
 
-**Answering the prompt**, measured the same way, three runs for the 8 by 8 grid on Zephyr:
+**Answering the prompt**, measured the same way:
 
 | Grid | Firmware | 1 core | 2 cores | 8 cores | A core for each chip and the head node, or 12 |
 |---|---|---|---|---|---|
 | 2 by 2 | 🎭 stand-in | 0.09 s | | | 0.20 s (5) |
-| 4 by 4 | 🎭 stand-in | 0.27 s | 0.38 s | 0.54 s | 0.75 s (17) |
-| 8 by 8 | 🎭 stand-in | 1.6 s | 2.1 s | 1.9 s | 2.1 s (12) |
-| 2 by 2 | Zephyr | 0.24 s | | | 0.32 s (5) |
-| 4 by 4 | Zephyr | 1.5 s | 1.6 s | 1.6 s | 1.8 s (17) |
-| 8 by 8 | Zephyr | 11.7 s | | 12.1 s | 12.3 s (12) |
+| 4 by 4 | 🎭 stand-in | 0.29 s | 0.40 s | 0.54 s | 0.60 s (17) |
+| 8 by 8 | 🎭 stand-in | 1.8 s | 2.2 s | 1.9 s | 2.0 s (12) |
+| 2 by 2 | Zephyr | 0.13 s | | | 0.21 s (5) |
+| 4 by 4 | Zephyr | 0.49 s | 0.52 s | 0.44 s | 0.63 s (17) |
+| 8 by 8 | Zephyr | 3.2 s | 3.4 s | 2.5 s | 2.5 s (12) |
 
-⚠️ **More cores do not make this faster either**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. The 8 by 8 grid on the stand-in took 2.4 s of processor time on one core and 7.1 s spread over eight. With 17 processes on 12 threads it is worse again: a process waiting for a reply spins for a moment on a core that the one answering needs. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
+⚠️ **More cores make little of this faster**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. The 8 by 8 grid on the stand-in took 2.5 s of processor time on one core and 7.3 s spread over eight. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
 
-⚠️ **On Zephyr, the tables' times are mostly loading the programs**, not answering: 10 s of the 8 by 8 grid's 11.7 s, where each token takes the 0.12 s it takes on the stand-in. They were measured with the chips' firmware built for size, whose C library clears the megabyte a program exports a byte at a time, on a CPU that is itself simulated. 💡 The firmware is built for speed now, and the same grid answers in 3.1 s in one kernel and 3.3 s on eight cores ([the spike](../spikes/faster-simulations/README.md#the-firmware-clears-a-megabyte-a-byte-at-a-time) has both, layout by layout).
+💡 **What cores do speed up is loading the programs on Zephyr**, which is why its 8 by 8 grid answers in 2.5 s on eight cores and 3.2 s on one. The head node sends every chip its program before it waits for any ([`load_together`](blade.md#the-collectives)), and each chip's firmware checks its program and clears what it exports with its own CPU: on one core the 64 take turns, and on eight they work side by side. Each token then takes the 0.12 s it takes on the stand-in.
+
+- **Loading was once nearly all of it**: 10 s of 11.7 s for the 8 by 8 grid, when the chips' firmware was built for size, whose C library clears the megabyte a program exports a byte at a time, on a CPU that is itself simulated. Built for speed it clears by words, and the grid answered in 3.1 s in one kernel.
+- **With 17 processes on 12 threads, a process that waits for a reply no longer holds a core the one answering needs.** A wait spins for a moment before it sleeps, which pays while every process has a core; a process whose spins bring nothing while the system keeps taking its core for others stops spinning ([how](models/process-bridge.md#what-it-does)). That column of the 4 by 4 grid was 0.75 s on the stand-in and is 0.60 s.
+- ⚠️ **Two builds of the same code differ by a twentieth or so**, by where the compiler happens to put things, so read a difference of that size between two rows for nothing. [The spike](../spikes/faster-simulations/README.md) has each of these changes measured against what it changed.
 
 ### On two machines
 
@@ -598,7 +602,7 @@ The 64 chips answer with the same eight letters, `em?kkkkk`, each sends each of 
 
 **What crosses.** A row's links stay inside its process. Every link of a column joins two processes, 224 of the 448, and so does the PCIe link of each of the 56 chips outside the head node's process: 280 process bridges. Between the two machines there are 160 of them: each of the 32 chips here has a link to each of the 4 chips of its column there, which is 128, and the head node has a PCIe link to each of the 32 chips there. For one answer this machine's network card counted about 47 MB each way.
 
-The seconds an 8 by 8 grid took to answer, the middle one of three runs with the quickest in brackets. It was run from two machines in turn, a desktop and a Mac, each with the same other machine:
+The seconds an 8 by 8 grid took to answer, the middle one of three runs with the quickest in brackets. It was run from two machines in turn, a desktop and a Mac, each with the same other machine. ⚠️ The Zephyr columns are from when the chips' firmware was built for size and the head node loaded one chip at a time, both changed since ([above](#how-long-it-takes)), and have not been measured again:
 
 | Where the chips are | 🎭 stand-in, from the desktop | Zephyr, from the desktop | 🎭 stand-in, from the Mac | Zephyr, from the Mac |
 |---|---|---|---|---|
