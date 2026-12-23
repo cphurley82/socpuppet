@@ -37,7 +37,8 @@ Then vLLM must serve the prompt from the sixteen, smol_llama-220M-GQA
 split sixteen ways, with plain vLLM's tokens for it
 (`vllm_serving.SMOL_LLAMA_220M_REFERENCE`), every card sending each of
 its six neighbours its part and none passing anything on for another, on
-both firmwares.
+both firmwares; and the same with each row of the cards in a process of
+its own, on four cores.
 
 They run only where this machine has all of it: what test_qemu_guest.py
 asks for, the vLLM guest's disk, and PyTorch here, to fetch the model.
@@ -251,6 +252,17 @@ def fault(request) -> str:
 
 
 @pytest.fixture(scope="class")
+def served_from_a_grid_on_cores(
+    cards_run, firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM serving from a 4 by 4 grid's cards, each
+    row of them in a process of its own."""
+    return served_from_a_grid_on_cores_of(
+        ROWS, cards_run, firmware, model_for_sixteen
+    )
+
+
+@pytest.fixture(scope="class")
 def served_from_cards_on_cores(cards_run, firmware, model) -> Served:
     """What the guest said, with the switch and each card in a process of
     its own."""
@@ -361,6 +373,32 @@ class TestWhenVllmInTheGuestServesFromAGridOfSixteen:
 
     def test_no_card_passes_anything_on_for_another(self, served_from_a_grid):
         assert sent_on_the_grid(served_from_a_grid)["passed_on"] == 0
+
+
+class TestWhenVllmInTheGuestServesFromAGridWithEachRowOnACoreOfItsOwn:
+    def test_it_answers_with_the_tokens_vllm_gives_on_the_cpu(
+        self, served_from_a_grid_on_cores, cards_run, record_property
+    ):
+        run = served_from_a_grid_on_cores
+
+        assert answer(run)["tokens"] == SMOL_LLAMA_220M_REFERENCE, run.tail()
+        record_property(
+            "report",
+            report(f"a grid, {cards_run}, on {ROWS} cores", run),
+        )
+
+    def test_every_card_sends_each_of_its_six_neighbours_its_part(
+        self, served_from_a_grid_on_cores
+    ):
+        sent = sent_on_the_grid(served_from_a_grid_on_cores)
+
+        ways = ROWS * COLUMNS * (ROWS + COLUMNS - 2)
+        assert (sent["ways"], sent["written_to"]) == (ways, ways)
+
+    def test_no_card_passes_anything_on_for_another(
+        self, served_from_a_grid_on_cores
+    ):
+        assert sent_on_the_grid(served_from_a_grid_on_cores)["passed_on"] == 0
 
 
 @pytest.mark.platform(scope="class")
@@ -610,6 +648,29 @@ def served_from_cores(
     ):
         return run_the_vllm_guest(
             None, simulation.sockets, directory, model, arguments
+        )
+
+
+def served_from_a_grid_on_cores_of(
+    cores: int, cards_run: str, firmware, model: Path
+) -> Served:
+    """The vLLM guest's run, with the grid's cards placed onto `cores` cores.
+
+    The cards run what `a_grid_running` has them run.
+    """
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory,
+            rows=ROWS,
+            columns=COLUMNS,
+            card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+            memory_size=GRID_CARD_MEMORY,
+            cores=cores,
+        ) as simulation,
+    ):
+        return run_the_vllm_guest(
+            None, simulation.sockets, directory, model, guest=GRID
         )
 
 
