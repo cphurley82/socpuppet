@@ -55,6 +55,7 @@ from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import MappedFabricRegisters
+from socpuppet.grid_fabric_manager import forwarder_of
 from socpuppet.ops import Operation, Steps, wait_irq
 from socpuppet.time import s
 
@@ -339,6 +340,42 @@ def open_the_blade(
         host.open_switch(switches[0]),
         [host.registers_of(card) for card in cards],
     )
+
+
+class Grid(NamedTuple):
+    """🧵 A grid's cards, opened, and the host that is their head node."""
+
+    #: What carries out the cards' drivers' steps.
+    host: UserSpaceHost
+    #: The cards, in the order their functions were given: row by row.
+    cards: list[Card]
+    #: Each card's forwarder's registers, which the grid's fabric manager
+    #: reaches it by, in the same order.
+    forwarders: list[MappedFabricRegisters]
+
+
+def open_the_grid(
+    host: UserSpaceHost,
+    functions: Sequence[CardFunction],
+    *,
+    memory_per_card: int,
+) -> Grid:
+    """Open the cards at `functions`, and find each one's forwarder.
+
+    Each card is opened and enabled, its driver given `memory_per_card`
+    bytes of `host`'s memory, as a grid's scripted head node does
+    (`socpuppet.boards.grid`). ⚠️ Raises LookupError for a card with no
+    forwarder, which is no card of a grid.
+    """
+    cards = [
+        host.open_card(function, memory_size=memory_per_card)
+        for function in functions
+    ]
+    forwarders = [
+        host.carry_out(forwarder_of(host.registers_of(function)))
+        for function in functions
+    ]
+    return Grid(host, cards, forwarders)
 
 
 def _is(function: IdentifiedFunction, device_id: int) -> bool:

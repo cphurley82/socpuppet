@@ -45,7 +45,13 @@ from collections.abc import Iterator, Sequence
 from types import TracebackType
 from typing import Self
 
-from socpuppet.user_space import Blade, UserSpaceHost, open_the_blade
+from socpuppet.user_space import (
+    Blade,
+    Grid,
+    UserSpaceHost,
+    open_the_blade,
+    open_the_grid,
+)
 
 #: The commands, as the protocol numbers them.
 VERSION = 1
@@ -400,5 +406,31 @@ def connect_to_the_blade(
         for function in functions:
             function.share(memory)
         yield open_the_blade(
+            UserSpaceHost(memory), functions, memory_per_card=memory_per_card
+        )
+
+
+@contextlib.contextmanager
+def connect_to_the_grid(
+    sockets: Sequence[str | os.PathLike[str]], *, memory_per_card: int
+) -> Iterator[Grid]:
+    """🧵 Connect to the card at each of `sockets`, and open the grid.
+
+    The cards are a grid's, row by row (`socpuppet.boards.served_grid`).
+    Memory is shared with every card, `memory_per_card` bytes for each, and
+    each is opened and its forwarder found
+    (`socpuppet.user_space.open_the_grid`). Everything is let go of at the
+    end of the `with`.
+    """
+    with contextlib.ExitStack() as stack:
+        functions = [
+            stack.enter_context(VfioUserFunction(socket)) for socket in sockets
+        ]
+        memory = stack.enter_context(
+            SharedMemory(len(functions) * memory_per_card)
+        )
+        for function in functions:
+            function.share(memory)
+        yield open_the_grid(
             UserSpaceHost(memory), functions, memory_per_card=memory_per_card
         )

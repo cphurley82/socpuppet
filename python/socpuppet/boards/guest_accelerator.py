@@ -213,13 +213,15 @@ def guest_grid(
     rows: int,
     columns: int,
     firmware: Sequence[Script] | None = None,
+    memory_size: int = MEMORY_SIZE,
 ) -> GuestAcceleratorBoard:
     """🧦 Describe a grid of `rows` by `columns` cards, served to a QEMU guest.
 
     The cards come row by row, each with a forwarder, joined to every card
     of its row and of its column by the grid's one rule
     (`socpuppet.boards.grid.links_of`), and served by a host of its own as
-    `guest_accelerator`'s are. `firmware` is as it has it. The guest is the
+    `guest_accelerator`'s are. `firmware` and `memory_size` are as it has
+    them. The guest is the
     grid's head node: its fabric manager reaches each forwarder in its own
     card's BAR0. A grid need not be square, and has at most `MOST_CARDS`.
     """
@@ -227,6 +229,7 @@ def guest_grid(
     board = guest_accelerator(
         cards=rows * columns,
         firmware=firmware,
+        memory_size=memory_size,
         neighbours=rows + columns - 2,
     )
     for (card, port), (other, far_port) in links_of(rows=rows, columns=columns):
