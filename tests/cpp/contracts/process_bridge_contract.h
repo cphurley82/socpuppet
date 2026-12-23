@@ -513,11 +513,13 @@ TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
 TYPED_TEST_P(ProcessBridgeBetweenProcessesContract,
              ASideLeftWaitingOnAFarSideThatHasGoneEndsSayingWhich) {
   const std::string error = ErrorEndingTheRun([] {
-    RunTheScene<TypeParam>({[](BusDriver& /*a*/) {
-                              const sc_core::sc_event never;
-                              sc_core::wait(never);
-                            },
-                            SayGoodbyeThenLeave});
+    // Not in a's script: its process is still waiting when the run ends, and
+    // SystemC never unwinds a process's stack, so an event there would never
+    // be destroyed.
+    const sc_core::sc_event never;
+    RunTheScene<TypeParam>(
+        {[&never](BusDriver& /*a*/) { sc_core::wait(never); },
+         SayGoodbyeThenLeave});
   });
 
   EXPECT_THAT(error, ::testing::HasSubstr("`a.to_b`"));
