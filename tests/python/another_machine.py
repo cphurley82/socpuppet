@@ -11,6 +11,7 @@ machine's would.
 """
 
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -56,6 +57,22 @@ class AStandInMachine:
             sys.executable,
             *arguments,
         ]
+
+    def cores_it_has(self) -> int:
+        """How many cores its Python says it has.
+
+        ⚠️ Not always what this one says: its Python starts with an
+        environment of its own, so a PYTHON_CPU_COUNT given to this one
+        is not there.
+        """
+        asked = subprocess.run(
+            self.command(["-c", "import os; print(os.cpu_count())"]),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return int(asked.stdout)
 
     def reaches_this_one_at(self) -> str:
         """The address it reaches this machine at: its own, here."""

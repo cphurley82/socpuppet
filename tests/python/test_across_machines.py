@@ -9,7 +9,6 @@ stand-in, processes of this one that share nothing with the run's but the
 network (`another_machine.py`).
 """
 
-import os
 from pathlib import Path
 
 import pytest
@@ -200,12 +199,12 @@ class TestAMachineThatCannotHoldItsPart:
             )
 
     def test_given_more_cores_than_it_has_is_refused(self, tmp_path):
-        cores = os.cpu_count() + 1
-        there = AStandInMachine(cores=cores, directory=tmp_path)
+        it_has = AStandInMachine(cores=1, directory=tmp_path).cores_it_has()
+        there = AStandInMachine(cores=it_has + 1, directory=tmp_path)
 
         with pytest.raises(
             RuntimeError,
-            match=rf"has {os.cpu_count()} cores, and was given {cores}",
+            match=rf"has {it_has} cores, and was given {it_has + 1}",
         ):
             run_the_script_and_the_ram_on(there)
 
