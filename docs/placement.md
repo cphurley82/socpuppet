@@ -197,7 +197,7 @@ How to read it: two of the four cards, for room, and a box for each process. QEM
 
 ### Does it pay?
 
-Yes, by about a third for vLLM's answer, once numpy is told to keep to its core; and it is nothing beside what telling numpy that saves. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. Set `OPENBLAS_NUM_THREADS=1` before you start the cards, placed or not.
+Yes, by about a third for vLLM's answer, once numpy is told to keep to its core; and it is nothing beside what telling numpy that saves. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. So every process the simulation starts, a placed one or the one that serves the cards, is started with `OPENBLAS_NUM_THREADS=1`, unless you have set it yourself, which is kept. ⚠️ The process you run yourself is yours: a simulation in that one process has numpy as it comes, and so have vLLM's workers.
 
 The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest.
 

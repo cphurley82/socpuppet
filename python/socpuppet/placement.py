@@ -44,6 +44,7 @@ from socpuppet.components import BridgeExtensions, ProcessBridgeEnd
 from socpuppet.far_process import (
     FarProcess,
     as_a_far_process,
+    environment_of_a_started_process,
     import_path_of,
     imported,
     say_it_is_loaded,
@@ -517,7 +518,7 @@ def _start(
     return FarProcess.start(
         [sys.executable, *program],
         keep=keep,
-        environment={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        environment=environment_of_a_started_process(os.environ),
     )
 
 

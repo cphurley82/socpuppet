@@ -30,6 +30,8 @@ from pathlib import Path
 from types import FrameType, TracebackType
 from typing import Self
 
+from socpuppet.far_process import environment_of_a_started_process
+
 #: How many seconds, on the wall, a simulation's process is given to end
 #: once it is told to: far longer than the moment it takes.
 ENDS_WITHIN = 30.0
@@ -75,7 +77,7 @@ class ServingProcess:
                 stdin=subprocess.PIPE,
                 pass_fds=(tell,),
                 # It imports the package this process did, from where it did.
-                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                env=environment_of_a_started_process(os.environ),
             )
         finally:
             os.close(tell)

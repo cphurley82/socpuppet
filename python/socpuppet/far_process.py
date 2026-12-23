@@ -189,6 +189,28 @@ def imported(where: str) -> Callable[..., object]:
     return found
 
 
+def environment_of_a_started_process(
+    environment: Mapping[str, str],
+) -> dict[str, str]:
+    """What a process this one starts for the simulation is started with.
+
+    It is `environment`, with two things said. It finds the modules this
+    process finds. And numpy is kept to one thread, unless `environment`
+    says how many (`OPENBLAS_NUM_THREADS`).
+
+    🎓 A card's arithmetic is numpy's, whose OpenBLAS starts a thread for
+    every core of the machine in every process that uses it. A simulation
+    in several processes then has many times more threads than cores, and
+    they get in each other's way far more than they help with matrices as
+    small as these.
+    """
+    return {
+        "OPENBLAS_NUM_THREADS": "1",
+        **environment,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+    }
+
+
 def say_it_is_loaded(said: TextIO) -> None:
     """Tell the process that started this one that its SoCs are loaded.
 
