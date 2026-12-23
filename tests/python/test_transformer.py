@@ -17,6 +17,8 @@ import numpy as np
 import pytest
 
 import socpuppet as sp
+from fake_card import ADriverThatSaysWhatItIsAsked, AReadyFabric, OnlyLoads
+from scripts import nothing_on_the_bus, play
 from socpuppet import transformer
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -128,6 +130,37 @@ class TestFourCardsSplitLayerByLayer:
             assert as_logits(output) == pytest.approx(
                 numpy_s, rel=1e-4, abs=1e-4
             )
+
+
+class TestWhenAHostAnswersWithFourCards:
+    def test_every_card_is_sent_its_program_before_any_is_waited_for(
+        self, model
+    ):
+        asked = []
+        cards = [
+            sp.Card(ADriverThatSaysWhatItIsAsked(rank, asked))
+            for rank in range(CARDS)
+        ]
+        for card in cards:
+            card.fabric = AReadyFabric()
+
+        # These cards load and do nothing else: the scene ends where the
+        # host goes on to run what it loaded.
+        with pytest.raises(OnlyLoads):
+            play(
+                transformer.answer(
+                    cards,
+                    [layer_by_layer(model, rank) for rank in range(CARDS)],
+                    transformer.encode(PROMPT),
+                    TOKENS,
+                ),
+                nothing_on_the_bus,
+            )
+
+        assert asked == [
+            *(f"card {rank} is sent a load" for rank in range(CARDS)),
+            *(f"card {rank} is waited for" for rank in range(CARDS)),
+        ]
 
 
 @pytest.mark.platform

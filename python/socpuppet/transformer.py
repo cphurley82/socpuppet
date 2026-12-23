@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program, Tensor
-from socpuppet.collectives import Communicator, run_together
+from socpuppet.collectives import Communicator, load_together, run_together
 from socpuppet.ops import Steps
 
 if TYPE_CHECKING:
@@ -398,13 +398,14 @@ def answer(
 ) -> Steps[list[int]]:
     """🧵 A host's steps: the `count` tokens the cards answer `prompt` with.
 
-    It loads `programs`, one on each of `cards`, answers with them
-    (`answer_with`), and unloads them. `cache` says whether the programs
+    It loads `programs`, one on each of `cards` and all at the same time
+    (`load_together`), answers with them (`answer_with`), and unloads
+    them. `cache` says whether the programs
     keep a key-value cache, as they were made.
     """
-    handles = []
-    for card, program in zip(cards, programs, strict=True):
-        handles.append((yield from card.load(program.image())))
+    handles = yield from load_together(
+        cards, [program.image() for program in programs]
+    )
     tokens = yield from answer_with(
         cards,
         handles,

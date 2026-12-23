@@ -36,6 +36,7 @@ from socpuppet.collectives import (
     Communicator,
     finish_together,
     how_it_ended,
+    load_together,
     run_together,
     start_together,
 )
@@ -437,12 +438,12 @@ class _Scenarios:
 
         Onto `cards`, or every card.
         """
-        handles = []
-        for card, program in zip(
-            self._cards if cards is None else cards, loading, strict=True
-        ):
-            handles.append((yield from card.load(program.image())))
-        return handles
+        return (
+            yield from load_together(
+                self._cards if cards is None else cards,
+                [program.image() for program in loading],
+            )
+        )
 
     def _answer_with(
         self,

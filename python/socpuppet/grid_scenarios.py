@@ -41,6 +41,7 @@ from socpuppet.boards.grid import (
     load_every_pair,
     pairs_that_do_not_reach,
 )
+from socpuppet.collectives import load_together
 from socpuppet.errors import StaleHandle
 from socpuppet.fabric_manager import FabricRegisters, IdGiven
 from socpuppet.grid_fabric_manager import (
@@ -408,10 +409,11 @@ class _Scenarios:
 
     def _load(self) -> Steps[list[Handle]]:
         """Load each chip's program, and return the handles."""
-        handles = []
-        for card, program in zip(self._cards, self._programs(), strict=True):
-            handles.append((yield from card.load(program.image())))
-        return handles
+        return (
+            yield from load_together(
+                self._cards, [program.image() for program in self._programs()]
+            )
+        )
 
     def _load_again(self, handles: Sequence[Handle]) -> Steps[list[Handle]]:
         """Load every chip's program afresh, in place of those it has.
