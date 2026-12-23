@@ -23,6 +23,7 @@
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
+#include "socpuppet/core/spin_before_sleeping.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/run_free.h"
@@ -42,7 +43,11 @@
 namespace {
 
 using socpuppet::ProcessBridgeMessage;
+using socpuppet::SpinBeforeSleeping;
+using ::testing::Contains;
 using ::testing::Each;
+using ::testing::ElementsAre;
+using ::testing::Gt;
 using Kind = ProcessBridgeMessage::Kind;
 using Command = ProcessBridgeMessage::Command;
 
@@ -52,9 +57,24 @@ using Command = ProcessBridgeMessage::Command;
 // `goes_away_when_asked`, it goes away instead of answering a request, and
 // hears nothing more; given `answers_a_take_late`, each answer comes a take
 // after the request, so that a call is still waiting when what was asked
-// comes.
+// comes; given `answers_only_a_call_that_sleeps`, each answer comes once
+// the call has gone to sleep for it, as one does from a process that is
+// waiting for the caller's core.
 class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
  public:
+  StandInFarEnd() {
+    std::array<int, 2> sockets{};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets.data()) != 0) {
+      throw std::runtime_error("no pair of sockets");
+    }
+    // A socket whose far end has closed is readable from then on.
+    ::close(sockets[1]);
+    always_readable_ = sockets[0];
+  }
+  ~StandInFarEnd() override { ::close(always_readable_); }
+  StandInFarEnd(const StandInFarEnd&) = delete;
+  StandInFarEnd& operator=(const StandInFarEnd&) = delete;
+
   // A request succeeds, with a read's bytes, unless a test says otherwise.
   std::function<ProcessBridgeMessage(const ProcessBridgeMessage&)> answer =
       [](const ProcessBridgeMessage& request) {
@@ -75,14 +95,21 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
   std::vector<ProcessBridgeMessage> requests;
   bool goes_away_when_asked = false;
   bool answers_a_take_late = false;
+  bool answers_only_a_call_that_sleeps = false;
+  // For each request whose call slept for its answer, how many times this
+  // end had been looked at since the request when it did.
+  mutable std::vector<int> looks_before_sleeping;
 
   void Send(const ProcessBridgeMessage& message) override {
     if (gone_) return;
     switch (message.kind) {
       case Kind::kRequest:
         requests.push_back(message);
+        looks_since_the_request_ = 0;
         if (goes_away_when_asked) {
           gone_ = true;
+        } else if (answers_only_a_call_that_sleeps) {
+          for_a_sleeper_.push_back(answer(message));
         } else {
           (answers_a_take_late ? late_ : coming_).push_back(answer(message));
         }
@@ -101,6 +128,7 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
   }
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    ++looks_since_the_request_;
     for (ProcessBridgeMessage& request : std::exchange(ask, {})) {
       coming_.push_back(std::move(request));
     }
@@ -109,14 +137,31 @@ class StandInFarEnd final : public socpuppet::ProcessBridgePipe {
     return taken;
   }
 
-  std::optional<int> Descriptor() const override { return std::nullopt; }
+  // 💡 A process that sleeps for what comes asks each pipe for the
+  // descriptor to wait on, which is how this one hears that the call has
+  // gone to sleep: the answer it kept for a sleeper has then come.
+  std::optional<int> Descriptor() const override {
+    if (!answers_only_a_call_that_sleeps) return std::nullopt;
+    if (!for_a_sleeper_.empty()) {
+      looks_before_sleeping.push_back(looks_since_the_request_);
+      for (ProcessBridgeMessage& reply : std::exchange(for_a_sleeper_, {})) {
+        coming_.push_back(std::move(reply));
+      }
+    }
+    return always_readable_;
+  }
 
   bool FarEndHasGone() const override { return gone_; }
 
  private:
-  std::vector<ProcessBridgeMessage> coming_;
+  // What comes is told by a const call, when a sleeper asks what to wait on.
+  mutable std::vector<ProcessBridgeMessage> coming_;
   // Answers for the take after next.
   std::vector<ProcessBridgeMessage> late_;
+  // Answers kept until the call has gone to sleep for them.
+  mutable std::vector<ProcessBridgeMessage> for_a_sleeper_;
+  int looks_since_the_request_ = 0;
+  int always_readable_ = -1;
   bool gone_ = false;
 };
 
@@ -136,6 +181,9 @@ class AnEndAndAStandInFarEnd {
   // says otherwise.
   socpuppet::ProcessBridgeExtensions extensions;
   std::size_t wires = 0;
+  // How often the process has been preempted so far, for a test of when
+  // its calls spin: the system's own count, unless a test gives one.
+  std::function<std::int64_t()> preemptions;
 
   // Runs the end free until `script` is done and the far end's requests
   // answered, `before_running` having had the platform once it is built.
@@ -150,7 +198,8 @@ class AnEndAndAStandInFarEnd {
       done = true;
     });
     AddRecordingTarget(registry, "recording_target", made);
-    socpuppet::ProcessBridges bridges;
+    socpuppet::ProcessBridges bridges{
+        preemptions ? SpinBeforeSleeping(preemptions) : SpinBeforeSleeping()};
     registry.Add("process_bridge_end_on_a_test_pipe",
                  [&](const char* name, socpuppet::Parameters&) {
                    auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
@@ -233,6 +282,12 @@ ProcessBridgeMessage FarEndWrite(std::uint32_t length,
 }
 
 constexpr std::uint8_t kUntouched = 0xAA;
+
+// 🎭 The count of a process on a machine whose cores are wanted: it has
+// been preempted again whenever it is asked.
+std::function<std::int64_t()> PreemptedAgainEachTimeItIsAsked() {
+  return [preemptions = std::int64_t{0}]() mutable { return ++preemptions; };
+}
 
 struct ReadAcrossResult {
   tlm::tlm_response_status status;
@@ -580,6 +635,92 @@ TEST(WhenTheFarEndGoesAwayWhileACallWaitsForItsReply,
 
   EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
   EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
+
+// 🎓 A call spins a little before it sleeps for its reply, which pays
+// while the process that answers has a core of its own. Where processes
+// outnumber cores, the reply comes only once the call has slept and given
+// up its core, and the spin was that much time lost: a process whose
+// replies keep coming so, while the system keeps taking its core for
+// other programs, stops spinning (core/spin_before_sleeping.h).
+TEST(WhenRepliesHaveComeOnlyToCallsThatSleptWhileTheProcesssCoreWasWanted,
+     TheNextCallSleepsAfterOneLook) {
+  AnEndAndAStandInFarEnd scene;
+  scene.preemptions = PreemptedAgainEachTimeItIsAsked();
+  scene.far_end.answers_only_a_call_that_sleeps = true;
+
+  scene.Run([&](BusDriver& bus) {
+    for (int call = 0; call < SpinBeforeSleeping::kInVainBeforeResting;
+         ++call) {
+      ReadAcross(bus, 4);
+    }
+    scene.far_end.looks_before_sleeping.clear();
+    ReadAcross(bus, 4);
+  });
+
+  EXPECT_THAT(scene.far_end.looks_before_sleeping, ElementsAre(1));
+}
+
+// ⚠️ That a call spins shows only in how often it looks before it sleeps,
+// and a spin is 50 µs of the wall, of which a busy machine may give one
+// call none. So the two tests below ask that some call of many looked more
+// than once, where a process that had stopped spinning would have looked
+// once each time.
+
+// A reply that is there at a call's first look came while it would have
+// spun, so the spins in vain before it no longer count.
+TEST(WhenRepliesThatAreThereAtOnceComeBetweenOnesThatComeToASleeper,
+     TheCallsGoOnSpinning) {
+  constexpr int kPairs = 10;
+  static_assert(2 * kPairs < SpinBeforeSleeping::kRest);
+  AnEndAndAStandInFarEnd scene;
+  scene.preemptions = PreemptedAgainEachTimeItIsAsked();
+
+  scene.Run([&](BusDriver& bus) {
+    const auto a_call_that_sleeps_and_one_answered_at_once = [&] {
+      scene.far_end.answers_only_a_call_that_sleeps = true;
+      ReadAcross(bus, 4);
+      scene.far_end.answers_only_a_call_that_sleeps = false;
+      ReadAcross(bus, 4);
+    };
+    // As many sleepers as would stop a process whose replies came to
+    // sleepers alone: each of these spins whatever comes between them.
+    for (int pair = 0; pair < SpinBeforeSleeping::kInVainBeforeResting;
+         ++pair) {
+      a_call_that_sleeps_and_one_answered_at_once();
+    }
+    scene.far_end.looks_before_sleeping.clear();
+    for (int pair = 0; pair < kPairs; ++pair) {
+      a_call_that_sleeps_and_one_answered_at_once();
+    }
+  });
+
+  EXPECT_THAT(scene.far_end.looks_before_sleeping, Contains(Gt(1)));
+}
+
+// With cores to spare, a reply that comes late comes from a process that
+// was busy, and the spin held nobody up.
+TEST(WhenRepliesComeOnlyToCallsThatSleepAndTheProcessIsNeverPreempted,
+     TheCallsGoOnSpinning) {
+  constexpr int kCalls = 10;
+  static_assert(kCalls < SpinBeforeSleeping::kRest);
+  AnEndAndAStandInFarEnd scene;
+  scene.preemptions = [] { return std::int64_t{0}; };
+  scene.far_end.answers_only_a_call_that_sleeps = true;
+
+  scene.Run([&](BusDriver& bus) {
+    // As many as would stop a process whose core was wanted.
+    for (int call = 0; call < SpinBeforeSleeping::kInVainBeforeResting;
+         ++call) {
+      ReadAcross(bus, 4);
+    }
+    scene.far_end.looks_before_sleeping.clear();
+    for (int call = 0; call < kCalls; ++call) {
+      ReadAcross(bus, 4);
+    }
+  });
+
+  EXPECT_THAT(scene.far_end.looks_before_sleeping, Contains(Gt(1)));
 }
 
 // ⚠️ Debug transport may not wait in simulated time, and an ordinary

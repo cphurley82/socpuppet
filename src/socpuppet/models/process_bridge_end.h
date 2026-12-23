@@ -30,6 +30,7 @@
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/core/readable_descriptors.h"
+#include "socpuppet/core/spin_before_sleeping.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/tie_low.h"
 #include "socpuppet/platform/transport.h"
@@ -45,6 +46,12 @@ class ProcessBridgeEnd;
 // loop reads them, at each step's end (models/run_in_step.h).
 class ProcessBridges {
  public:
+  // `spin_policy` says whether this process's calls spin before they
+  // sleep for a reply: the system's own count of preemptions tells it,
+  // unless it is given one that is told otherwise.
+  explicit ProcessBridges(SpinBeforeSleeping spin_policy = SpinBeforeSleeping())
+      : spin_policy_(std::move(spin_policy)) {}
+
   // For an end: its pipe is read with the others' from now on.
   void Add(ProcessBridgeEnd& end) {
     ends_.push_back(&end);
@@ -106,12 +113,17 @@ class ProcessBridges {
       std::optional<std::chrono::steady_clock::time_point> until = {},
       std::span<const int> others = {}) const;
 
+  // What says whether a call of this process spins before it waits so, as
+  // its calls' spins have gone: one for the process, since its cores are.
+  SpinBeforeSleeping& SpinPolicy() { return spin_policy_; }
+
  private:
   std::vector<ProcessBridgeEnd*> ends_;
   // The descriptors of the pipes that say by one whether anything has
   // come, and whether each end's is among them yet.
   ReadableDescriptors watched_;
   std::vector<bool> is_watched_;
+  SpinBeforeSleeping spin_policy_;
   bool in_step_ = false;
   bool said_goodbye_ = false;
 };
@@ -307,7 +319,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // the pipes, and answers the far ends' requests, until the reply has
   // come. It spins a little, as a reply often comes within microseconds,
   // then sleeps until something comes, so that a process sharing a core
-  // gives it back. In step, it waits in the kernel (ReplyInStep).
+  // gives it back; and it does not spin while its process's spins have
+  // been bringing no replies (core/spin_before_sleeping.h). In step, it
+  // waits in the kernel (ReplyInStep).
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& /*delay*/) {
     // 🚧 A pointer into another process's memory means nothing here: no
@@ -389,8 +403,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         .extensions = std::move(*extensions),
     });
     if (bridges_.InStep() && !debug) return ReplyInStep(id);
+    // 💡 It spins unless its process's spins have been for nothing on a
+    // machine whose cores are wanted: with more processes than cores, the
+    // core it would spin on is the one its answer needs
+    // (core/spin_before_sleeping.h).
+    const bool spins = bridges_.SpinPolicy().ShouldSpin();
     const auto stop_spinning =
-        std::chrono::steady_clock::now() + kSpinBeforeSleeping;
+        std::chrono::steady_clock::now() +
+        (spins ? kLongestSpin : std::chrono::microseconds::zero());
+    bool slept = false;
     for (;;) {
       const bool something_came = bridges_.TakeWhatHasCome();
       // ⚠️ An answer's send may have taken what came meanwhile (the pipe's
@@ -401,7 +422,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       // accesses, and theirs wait for the kernel.
       const bool answered =
           bridges_.AnswerWhatWasAsked(/*debuggers_only=*/debug);
-      if (std::optional<Message> reply = TakeReply(id)) return reply;
+      if (std::optional<Message> reply = TakeReply(id)) {
+        if (spins) {
+          bridges_.SpinPolicy().Spun(/*the_reply_came_meanwhile=*/!slept);
+        }
+        return reply;
+      }
       if (pipe_.FarEndHasGone()) {
         // Nothing more will come: the run ends with the error, by name
         // (ProcessBridges::ThrowWhatWentWrong).
@@ -410,6 +436,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       }
       if (!something_came && !answered &&
           std::chrono::steady_clock::now() >= stop_spinning) {
+        slept = true;
         bridges_.WaitForWhatComes();
       }
     }
@@ -583,9 +610,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     });
   }
 
-  // How long a call waiting for its reply spins before it sleeps: the blade
-  // spike's figure, at which one thread a process was as fast as three.
-  static constexpr std::chrono::microseconds kSpinBeforeSleeping{50};
+  // How long a call waiting for its reply spins before it sleeps, if it
+  // spins: the blade spike's figure, at which one thread a process was as
+  // fast as three.
+  static constexpr std::chrono::microseconds kLongestSpin{50};
 
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
