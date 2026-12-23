@@ -86,7 +86,7 @@ How to read it: the same board twice. On one core the link is a plain connection
 - **Within a process, a link is connected directly**, as in one kernel today: a transaction crosses it as a function call, at no cost.
 - **Between two, it is a [process bridge](models/process-bridge.md)**: each process has an end where its SoC's port was, carrying the link's extensions.
 - **On one core** it is one kernel, with no bridge and no far process, and the run is the one kernel's (`Transcript.run_until`). On more, each process runs free (`Platform.run_free`).
-- **A run ends from this process outward.** When `until` is true this process says goodbye across its bridges, a promise that nothing here will cross one again, and each far process says goodbye once the far ends nearer this one have: so the goodbyes pass along a chain of processes, and every process ends. ⚠️ So the first process's goodbye ends the board's traffic: a far SoC that asks something of a nearer one after it, a drive's DMA through a switch on another SoC say, may find a nearer process gone.
+- **A run ends from this process outward.** When `until` is true, this process says goodbye across each of its bridges: a promise that nothing here will cross that bridge again. A far process says its own goodbyes once every bridge that leads from it towards this process has carried one, so the goodbyes pass along the chain of processes, and every process ends. ⚠️ So the first goodbye ends the board's traffic, and `until` should be true only once the board has gone quiet: a far SoC that still asks something of a nearer one afterwards, a drive's DMA through a switch on another SoC say, may find that process gone.
 - **Each process asks for the descriptors it may have.** 🎓 A descriptor is the number a process knows an open file or socket by, and the system lets a process have only so many at once until it asks for more: 256 on macOS, often 1,024 on Linux. A link between two processes takes one or two in each, and [a grid of 64 chips](grid.md#on-two-machines) on eight cores has 280 such links. So `sp.run_on_cores` raises this process's limit as far as it is allowed, up to 10,240, and leaves it there, and each far process does the same, since on another machine it starts with that machine's. ⚠️ Past descriptor 1,023 the wait for far ends outside the simulation, which is Python's `select`, refuses: no board here is near it.
 
 ## The rule
@@ -192,13 +192,13 @@ How to read it: two of the four cards, for room, and a box for each process. QEM
 - 🧵 **A SoC can be told a line as it runs.** `sp.Soc(hear=...)` is what a SoC does about one, and `once_loaded` is handed `tell`, which tells any SoC of the board a line by its name: `tell("card2", "reset")`. It is how a line `reset 2` on the served simulation's standard input resets card 2, whichever process the card is in, for what a hand on the hardware would do. A far process hears it on its own standard input, a pipe only the process that started it holds the other end of, so nothing listens for whoever connects.
 - **It runs free.** `in_step=True` with far ends outside is refused, and so is telling a SoC a line in step: they keep to the wall, and what comes from them comes at no step's end.
 - **More than one core needs the scale-up links.** The goodbyes that end a run pass along the links, so a board whose SoCs have no link between them is refused on more than one core. Cards with no switch are served by a process each, run once for each.
-- ⚠️ **A card's process answers QEMU when it gives its kernel back**, and a long computation does not: with a language model on a busy machine, seconds. QEMU hangs up on a device that has not answered in 5 s, for good, so `qemu_arguments` has it wait a minute (`x-msg-timeout`). A guest started some other way should be given the same.
+- ⚠️ **A card's process cannot answer QEMU in the middle of a computation.** It looks at QEMU's socket between two steps of its simulation, and a card's long computation is one step: with a language model on a busy machine, seconds. QEMU hangs up on a device that has not answered in 5 s, for good, so `qemu_arguments` has it wait a minute (`x-msg-timeout`). A guest started some other way should be given the same.
 - ⚠️ **Stop it when the cards are idle.** Told to stop in the middle of a job, a card's crossing may find the switch's process gone, and the run ends with an error. Nothing is left running either way.
 - **On this machine only.** `other_machines=` cannot place these cards on another machine: QEMU reaches a card by a UNIX socket and shares the guest's memory by a descriptor, and neither leaves the machine. It would take a layout whose servers stay beside QEMU and whose cards are beyond a bridge, or vfio-user over a network with its DMA sent by message, which `sp.VfioUserHost` does not do.
 
 ### Does it pay?
 
-Yes, by about a third for vLLM's answer, once numpy is told to keep to its core; and it is nothing beside what telling numpy that saves. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. So every process the simulation starts, a placed one or the one that serves the cards, is started with `OPENBLAS_NUM_THREADS=1`, unless you have set it yourself, which is kept. ⚠️ The process you run yourself is yours: a simulation in that one process has numpy as it comes, and so have vLLM's workers.
+Yes: with the cards on five cores, vLLM's answer comes about a third sooner than on one. But only once numpy is told to keep to one thread, and that one setting saves far more than any placement does: ten times and more, in the first table below. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. So every process the simulation starts, a placed one or the one that serves the cards, is started with `OPENBLAS_NUM_THREADS=1`, unless you have set it yourself, which is kept. ⚠️ The process you run yourself is yours: a simulation in that one process has numpy as it comes, and so have vLLM's workers.
 
 The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest. ⚠️ Both tables are older than a change that made a guest's answers several times quicker, a simulation that looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and the layouts have not been measured again.
 
@@ -209,11 +209,11 @@ The seconds vLLM took to answer with eight tokens, from its cards in the guest: 
 | on five | 2.3 (1.6 to 5.6) | 1.8 (1.5 to 6.1) | 28.9 (28.7 to 35.0) | 32.4 (27.6 to 34.5) |
 | on five, one process serving every socket | 1.0 (0.9 to 1.1) | 1.5 (1.3 to 5.3) | | |
 
-And the small guest's first answer, M45's prompt split layer by layer, from the fabric up to the tokens, with one numpy thread:
+And the small guest's first answer, [the blade's prompt](blade.md#the-model) split layer by layer, from the fabric up to the tokens, with one numpy thread:
 
 | The cards | 🎭 the stand-in | Zephyr |
 |---|---|---|
-| in one process, pumped | 0.82 (0.65 to 0.84) | 0.94 (0.79 to 1.12) |
+| in one process, by [the pump](models/vfio-user-host.md#a-program-in-the-guest-drives-a-card), with no placement | 0.82 (0.65 to 0.84) | 0.94 (0.79 to 1.12) |
 | on one core | 0.77 (0.67 to 0.80) | 0.72 (0.63 to 0.91) |
 | on two | 0.47 (0.45 to 0.85) | 0.65 (0.62 to 0.77) |
 | on three | 0.35 (0.32 to 0.82) | 0.52 (0.46 to 1.02) |

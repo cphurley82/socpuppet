@@ -2,7 +2,7 @@
 
 This page is about the whole of the blade's software at work at once: vLLM, as it is, on Linux in a QEMU guest, serving a prompt from a model split across the four simulated [accelerator cards](models/accelerator-card.md), through socpuppet's [platform plugin](vllm-plugin.md), the card's [Linux driver](models/card-linux-driver.md) and the runtime, with the fabric brought up first by the fabric manager through the [scale-up switch](models/scale-up-switch.md). It says what runs where, follows one request from vLLM down to a register write and across the scale-up link, and says how the guest is made. The same guest, with more memory, serves from the sixteen chips of [a 4 by 4 grid](#on-a-grid-of-sixteen) too, which have no switch.
 
-🎓 On a real AI server, this is the stack a request goes through: a serving program (vLLM here), a framework (PyTorch), a vendor's plugin and compiler, a runtime library, a kernel driver, the card's firmware, and the fabric between the cards. The [M49 spike](history/blade-software-spike.md) chose each layer; this page is where they meet.
+🎓 On a real AI server, this is the stack a request goes through: a serving program (vLLM here), a framework (PyTorch), a vendor's plugin and compiler, a runtime library, a kernel driver, the card's firmware, and the fabric between the cards. A [spike](history/blade-software-spike.md) chose each layer; this page is where they meet.
 
 ## Run it
 
@@ -14,7 +14,13 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest fourteen times with the blade's four cards, and then with [a grid's sixteen](#on-a-grid-of-sixteen). Two of the fourteen serve one request, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware, and each time vLLM must answer M54's prompt with the tokens plain vLLM gives on this machine's CPU ([ten more](#when-a-card-or-a-link-fails) have something go wrong, and two of those and the last two have [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)):
+The test boots the guest fourteen times with the blade's four cards, and then with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the fourteen:
+
+- **Two serve one request**, once with 🎭 the stand-in for the cards' firmware and once with their Zephyr firmware.
+- **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
+- **Ten have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores.
+
+What one of the first two prints:
 
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
@@ -91,7 +97,7 @@ Before any of it, the operator brings the fabric up, as a blade's fabric manager
 3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters and to tend the fabric with while vLLM serves.
 4. vLLM starts, told `SOCPUPPET_CARDS=accel:/run/socpuppet`. Each of its four workers opens the card of its rank through the driver, reads the IDs, compiles its share of the model into a program of 40 MB, and loads it into a buffer the driver set aside (`cma=512M` on the kernel's command line gives the driver room for four).
 
-From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the driver where M54 went over vfio-user from this machine's Python.
+From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the driver where that page's workers go over vfio-user from this machine's Python.
 
 ## When a card or a link fails
 
@@ -198,7 +204,7 @@ On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show be
 
 - **It answers as fast as with the workers in this machine's Python**, 4 s for the stand-in, where [vLLM on a grid](vllm-plugin.md#what-it-found-on-the-grid) took 4 to 8 s: Linux, the driver and QEMU cost nothing that shows.
 - **Cores more than halve Zephyr's start**, where sixteen firmwares each take in a 56 MB program: in one process they take turns on a core, and on several they work side by side.
-- **Four cores answer quickest, and eight and sixteen are several times slower** than one. 🚧 Why is not measured. With a row a process the row's links stay inside a process and only the column links cross; past that every chip's process, the guest's sixteen CPUs and vLLM's workers want more than the machine's 24 threads between them. The test places the chips on four.
+- **Two and four cores answer quickest** (within a few tenths of a second of each other, which one run cannot tell apart), **and eight and sixteen are several times slower** than one. 🚧 Why is not measured. With a row a process the row's links stay inside a process and only the column links cross; past that every chip's process, the guest's sixteen CPUs and vLLM's workers want more than the machine's 24 threads between them. The test places the chips on four.
 - **Memory**: the guest touched 12.0 GB of its 16 GiB with the stand-in and 13.3 GB with Zephyr, as QEMU's resident size says, and with the simulation beside it the machine's free memory fell by 17 GB at the most.
 
 ### A register at a time
@@ -237,7 +243,7 @@ The vLLM guest is the QEMU guest of [the guest's page](models/vfio-user-host.md)
 |---|---|---|
 | Ubuntu 24.04's base: glibc 2.39, and what a Linux userland needs | Ubuntu's own tarball of it, pinned by SHA-256 | vLLM's wheel asks for glibc 2.39 or later, and Ubuntu's base is the smallest pinned root that has it, 84 MB |
 | CPython 3.13, at `/usr/local` | the standalone build uv installs for the checkout, pinned by SHA-256 | the interpreter of the checkout's own environment, so the guest runs what this machine's tests of the plugin run; it is built to be moved |
-| PyTorch, vLLM and 151 more packages | the `vllm` dependency group, as `uv.lock` pins each, installed by its hash with nothing resolved | the same versions as M54's tests, file for file |
+| PyTorch, vLLM and 151 more packages | the `vllm` dependency group, as `uv.lock` pins each, installed by its hash with nothing resolved | the same versions as [vLLM's tests on this machine](vllm-plugin.md#run-it), file for file |
 | libnuma | Ubuntu's package | vLLM's C++ for the CPU links it |
 | the init, `tools/vllm_guest/init` | the repo | the guest's first program |
 
@@ -278,7 +284,7 @@ Under KVM each is one run on a quiet machine, and the two boots take about a min
 
 Answering is about a third quicker on five cores by the medians, and the ranges overlap; the guest's whole run is not quicker, since most of it is the guest's own. 💡 One numpy thread is worth more than four more cores: on a quiet machine the 7 to 8 s of the first table, with numpy as it comes, are more than twice what one thread took on a busy one ([the comparison](placement.md#does-it-pay)).
 
-Under translation, starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crossed it in M54: each card 432 writes, 29.8 MB, for the eight tokens. 💡 Answering takes the same seven seconds either way: that part is the simulation's work, the cards' firmware and engines, which KVM does not touch. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
+Under translation, starting is most of it: five processes each import PyTorch and vLLM, every instruction translated, and each worker compiles its rank's model for its card and loads its 40 MB program. The tokens are plain vLLM's on the CPU, and what crossed the link is what crosses it with vLLM in this machine's Python: each card 432 writes, 29.8 MB, for the eight tokens. 💡 Answering takes the same seven seconds either way: that part is the simulation's work, the cards' firmware and engines, which KVM does not touch. ⚠️ The cards' arithmetic takes no simulated time, so these are this machine's times, and say nothing of a real card's.
 
 ## What it leaves out
 

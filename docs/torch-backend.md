@@ -52,7 +52,7 @@ flowchart TB
     class fold,rules,program ours
 ```
 
-How to read it: left to right, what the first call of the compiled model sets off. The blue boxes are PyTorch's own, and the green ones socpuppet's. Each arrow's label is what is handed on.
+How to read it: top to bottom, what the first call of the compiled model sets off. The blue boxes are PyTorch's own, and the green ones socpuppet's. Each arrow's label is what is handed on.
 
 - **Dynamo**, `torch.compile`'s front, reads the model's Python and hands a backend a graph of it (an FX graph), with the weights among its inputs.
 - **AOT Autograd** breaks the graph down into PyTorch's core ATen operations, about 180 of them, which every backend of PyTorch's own understands. SmolLM2's 30 layers come to 1569 of them.
@@ -105,7 +105,7 @@ flowchart TB
 
 How to read it: the model is cut into a part for each card before anything is compiled, and each part is an ordinary PyTorch model that happens to call a collective where it needs the others. The thick lines are those collectives, on the scale-up link; the host reads the logits from the last card.
 
-- **`llama.tensor_parallel`** shares every layer out: the attention heads by the key and value heads, each with the query heads that share it, and the feed-forward block's units, with an all-reduce after the output projection and after the down projection. ⚠️ SmolLM2 has 3 key and value heads, so among four cards the fourth has no heads, only feed-forward units, and adds zeros. vLLM would refuse to split it four ways.
+- **`llama.tensor_parallel`** shares every layer out, as [the blade's split layer by layer](blade.md#split-layer-by-layer) does: each card has some of the attention heads and some of the feed-forward block's units, and the cards all-reduce after each block (after attention's output projection and after the feed-forward block's down projection). 🎓 These Llamas have fewer key and value heads than query heads, each shared by several query heads (*grouped-query attention*), so a card takes whole key and value heads, each with the query heads that use it. ⚠️ SmolLM2 has 3 key and value heads, so among four cards the fourth has no heads, only feed-forward units, and adds zeros. vLLM would refuse to split it four ways.
 - **`llama.pipeline_stage`** shares the layers out in order: the first card looks the tokens up, each card receives the activations from the card before and sends its own on, and the last works out the logits.
 - **`CardGroup`** compiles each card's part in turn, then runs the four together. It refuses parts whose collectives would cut the cards' windows differently.
 
