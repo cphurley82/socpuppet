@@ -17,9 +17,18 @@ import pytest
 import socpuppet as sp
 from another_machine import AStandInMachine
 from boards_of_several_socs import WRITTEN, a_script_and_a_ram
+from grid_talk import (
+    A_GRID_IS_STUCK,
+    EACH_WAY,
+    the_answer,
+    the_head_node_is_done,
+    the_head_node_said,
+    what_was_sent,
+)
 from processes import children_of_this_process
 from socpuppet import _core, transformer
 from socpuppet.boards.blade import blade
+from socpuppet.boards.grid_model import grid_model
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
 needs_silkit = pytest.mark.skipif(
@@ -99,6 +108,41 @@ class TestTheBladeWithItsCardsOnAnotherMachine:
         )
 
         assert the_host_said(run.transcript, "tokens") == [numpy_s_answer()]
+
+
+@needs_silkit
+@pytest.mark.platform
+@pytest.mark.long
+class TestAnEightByEightGridWithFourOfItsRowsOnAnotherMachine:
+    # 🎓 Sixty-five SoCs on eight cores are the head node and row 0, and
+    # then a row to a process: four here and four there. Every chip here
+    # has a link to each of the four chips of its column there, so 128
+    # scale-up links cross to the other machine, and 32 PCIe links, from
+    # the head node to each chip there.
+    @pytest.mark.parametrize("chips_run", ["the stand-in", "Zephyr"])
+    def test_answers_the_prompt_with_numpy_s_tokens_and_no_chip_forwards(
+        self, tmp_path, firmware, chips_run
+    ):
+        card_image = (
+            str(firmware(CARD_IMAGE)) if chips_run == "Zephyr" else None
+        )
+
+        run = sp.run_on_cores(
+            grid_model,
+            cores=4,
+            other_machines=[AStandInMachine(cores=4, directory=tmp_path)],
+            until=the_head_node_is_done,
+            timeout=A_GRID_IS_STUCK,
+            rows=8,
+            columns=8,
+            card_image=card_image,
+        )
+
+        said = the_head_node_said(run.transcript)
+        assert the_answer(said) == [numpy_s_answer()]
+        # Sixty-four chips with seven neighbours along the row and seven
+        # along the column.
+        assert list(what_was_sent(said).values()) == [EACH_WAY] * (64 * 14)
 
 
 @needs_silkit
