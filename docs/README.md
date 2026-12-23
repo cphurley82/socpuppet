@@ -19,13 +19,14 @@ Start with [Your first show](first-show.md): a chip that answers when you type a
 
 - 🌱 [Scale-up, from the start](scale-up.md): what a scale-up link is, the whole cast in one picture, every word defined, an order to read the pages in, and what you can test, with the command for each.
 - 🧪 [Lab: the blade and its scale-up link](labs/blade.md): bring four cards up on the link, add a tensor across it, break a link and watch it mended, and answer a prompt two ways on one core and on five.
+- 🧪 [Lab: the grid](labs/grid.md): chips joined in rows and columns with no switch; watch one reach another through the chip between, share a model among sixteen, take a link down and follow the detour.
 - [The scale-up link](models/scale-up-link.md), with its [switch](models/scale-up-switch.md), its [port](models/scale-up-port.md), and the [forwarder](models/scale-up-forwarder.md) that joins cards with no switch: how a fabric comes up, one access end to end, the refusals, and what the fabric manager does when a link changes.
 - [The accelerator card](models/accelerator-card.md): what a card is, how a host loads and runs a program, and the hosts that can drive it, a script, a Python program on this machine, or 🐧 Linux with [its driver](models/card-linux-driver.md) in [a QEMU guest](models/vfio-user-host.md).
 - 🧦 [The blade](blade.md): a host and four accelerator cards on a scale-up link share a small transformer, split layer by layer or as a pipeline, with collectives of our own, in one kernel or placed onto cores.
-- 🧦 [The grid](grid.md): accelerator chips in rows and columns with no switch, each forwarding for the others, from 2 by 2 to 8 by 8 and past it, with the fabric manager that finds the wiring out and writes every chip's table, and a small transformer the chips share.
+- 🧦 [The grid](grid.md): accelerator chips in rows and columns with no switch, each forwarding for the others, from 2 by 2 to 8 by 8 and past it, with the fabric manager that finds the wiring out and writes every chip's table, a small transformer the chips share, the way round a link that is down or a chip that is reset, and 🐧 Linux, PyTorch and vLLM on top.
 - 🧵 [PyTorch on the cards](torch-backend.md): a backend for `torch.compile` turns a PyTorch model into the cards' programs, and SmolLM2-135M answers on one card or four with PyTorch's tokens.
-- 🧵 [vLLM on the cards](vllm-plugin.md): a platform plugin of ours, and vLLM serves a model from four cards through its own Python API, with the tokens it gives on the CPU.
-- 🐧 [vLLM on Linux, driving the blade](vllm-in-the-guest.md): vLLM on Linux in a QEMU guest, through the plugin, the card's driver and the runtime, serves the same from the four cards, and one request is followed from vLLM down to a register and across the scale-up link.
+- 🧵 [vLLM on the cards](vllm-plugin.md): a platform plugin of ours, and vLLM serves a model from the blade's four cards or a 4 by 4 grid's sixteen through its own Python API, with the tokens it gives on the CPU, and comes through a card's reset.
+- 🐧 [vLLM on Linux, driving the blade](vllm-in-the-guest.md): vLLM on Linux in a QEMU guest, through the plugin, the card's driver and the runtime, serves the same from the four cards and from the grid's sixteen, and one request is followed from vLLM down to a register and across the scale-up link.
 
 ## 🧵 Bringing your own firmware
 

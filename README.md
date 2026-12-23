@@ -127,17 +127,18 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 
 ## A show with accelerators in it
 
-🎓 An AI server has a host CPU and several accelerators, and a model too big for one is split across them. The accelerators then pass each other their work over a link of their own, the *scale-up* link, with software on the host to set it up and mend it. socpuppet has that server, a blade: a host, four accelerator cards on PCIe, and 🎭 a stand-in for the switch that joins the cards.
+🎓 An AI server has a host CPU and several accelerators, and a model too big for one is split across them. The accelerators then pass each other their work over a link of their own, the *scale-up* link, with software on the host to set it up and mend it. socpuppet has that server twice over. The **blade** is a host, four accelerator cards on PCIe, and 🎭 a stand-in (a simplified model) for the switch that joins the cards. The **grid** has no switch: its chips are in rows and columns, as many as you ask for, each joined straight to the others of its row and its column.
 
 | Example | What it shows |
 |---|---|
 | `examples/blade_fabric.py` | The host gives each card an address and the switch its routes, and the four cards add a tensor up between them with the host out of the way |
 | `examples/blade_mend.py` | A card's link goes down, and the host's fabric manager says what it saw and what it did to mend it |
-| `examples/grid_show.py` | The other way to join accelerators, with no switch: chips in rows and columns, as many as you ask for, each reaching every other through one between at most |
-| `examples/grid_answers.py` | The grid at work: its chips share a small transformer and answer a prompt, adding their parts up along each row and then down each column |
 | `examples/blade_show.py` | The whole blade answers a prompt with a small transformer split across the four cards, two ways, on as many of this machine's cores as you give it, with something going wrong if you ask |
+| `examples/grid_show.py` | The grid: chips in rows and columns, each reaching every other through one between at most |
+| `examples/grid_answers.py` | The grid at work: its chips share a small transformer and answer a prompt, adding their parts up along each row and then down each column |
+| `examples/grid_mend.py` | A link of the grid goes down, or a chip is reset, and the head node's fabric manager has everything go round it and says what it saw and did |
 
-🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 [the lab](docs/labs/blade.md) walks through the three blade examples; [the grid](docs/grid.md) has a page of its own. From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
+🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 two labs walk through the examples, [the blade's](docs/labs/blade.md) and [the grid's](docs/labs/grid.md). From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
 
 ## Try it
 

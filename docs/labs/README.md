@@ -6,6 +6,7 @@ A lab is a session at the keyboard: a short page of commands to run, in order, w
 |---|---|
 | [Linux, end to end](linux-tour.md) | 🐧 Boot a stock Linux kernel on the whole cast, type at its shell and `ssh` into it, swap the CPU for QEMU's, swap 🎭 stand-ins (simplified models that hold a block's place) for the real models and watch what changes, and poke at the logs, the traces and a debugger |
 | [The blade and its scale-up link](blade.md) | 🧦 Bring four AI accelerator cards up on a scale-up link, have them add a tensor up between them, break a link and watch the host's software mend it, and have the whole blade answer a prompt, split two ways, on one core and on five. On stand-ins, so it needs nothing but the build |
+| [The grid](grid.md) | 🧦 Join accelerator chips in rows and columns with no switch, watch one reach another through the chip between, have sixteen share a model, take a link down and follow the detour, and reset a chip in the middle of a job. On stand-ins too |
 
 ## How a lab is kept
 
