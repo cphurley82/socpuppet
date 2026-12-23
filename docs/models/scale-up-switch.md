@@ -21,6 +21,7 @@ flowchart LR
             ports["each port's link<br/>PORT_STATUS · PORT_FAR_END · PORT_CONTROL"]
             counters["what each port's card sent<br/>PORT_READS · PORT_WRITES · PORT_ATOMICS · PORT_BYTES"]
             ready["the fabric manager's mark<br/>READY"]
+            enable["which ports interrupt<br/>INTERRUPT_ENABLE"]
         end
         route -. "looks up, and counts" .- regs
     end
@@ -30,15 +31,17 @@ flowchart LR
     c1 <== "from_port1 · to_port1" ==> route
     host -- "PCIe" --> ep
     ep -- "host" --> regs
+    enable -. "irq0" .-> ep
+    ep -. "an MSI-X message:<br/>a link has changed" .-> host
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
     classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
-    class route,table,ports,counters,ready standin
+    class route,table,ports,counters,ready,enable standin
     class c0,c1 link
     class ep pcie
 ```
 
-How to read it: the thick arrows are the cards' links, each of them two of the switch's sockets, `from_port` n for what comes in and `to_port` n for what goes out. An access comes in from one card, the routes say which port it leaves by, and the counters note it. The thin arrows are the host's way in: a PCIe function whose BAR0 is the four groups of registers in the inner box, through the switch's `host` socket.
+How to read it: the thick arrows are the cards' links, each of them two of the switch's sockets, `from_port` n for what comes in and `to_port` n for what goes out. An access comes in from one card, the routes say which port it leaves by, and the counters note it. The thin arrows are the host's way in: a PCIe function whose BAR0 is the five groups of registers in the inner box, through the switch's `host` socket. The dotted arrows out of the box are the way back: the switch's interrupt.
 
 ## What it does
 
@@ -66,6 +69,7 @@ How to read it: the thick arrows are the cards' links, each of them two of the s
 - A port whose link the far end asks to train comes up unless the host holds it down (`PORT_CONTROL`), and the switch remembers what the far end said it was: the card's serial number, in `PORT_FAR_END`.
 - Holding a port that is up down takes its link down, and the far end is told; letting it up again tells the far end that too, and the far end's port trains the link again.
 - `PORT_STATUS`'s `CHANGED` says a port's link has come up or gone down since the host last cleared it, so that a link that went down and came straight back, as a card's does when the card is reset, is not missed between two looks. 🎓 A PCIe root port's slot status has the same kind of bit, its data link layer state changed.
+- `CHANGED` also interrupts the host, if the host has set the port's bit of `INTERRUPT_ENABLE`: `irq0` rises, and the switch's PCIe function sends one MSI-X message, PCIe's kind of interrupt. It rises once however many ports have changed, and again if the host clears one port's `CHANGED` and another's is still set. A change while the bit is clear waits, and interrupts when the bit is set. 🧵 The fabric manager [waits for it](scale-up-link.md#waiting-for-a-change-fabricwatch).
 
 **Counting.**
 
@@ -113,13 +117,14 @@ How to read it: the two questions the switch asks of every access, in order, and
 
 ## Test it
 
-`uv run ctest --preset fast -R ScaleUpLinkContract` runs the link's contract, which holds the switch to what a port relies on: each link coming up with each end knowing the other, routing by ID, the refusal of an ID with no route, a port held down, and the atomics. `uv run pytest tests/python/test_scale_up_link.py` reads its registers and counters from a host's script, and has the refusal of a step across a link that is down. 🧪 [The blade's lab](../labs/blade.md) reads `PORT_STATUS` and the counters by hand.
+`uv run ctest --preset fast -R ScaleUpLinkContract` runs the link's contract, which holds the switch to what a port relies on: each link coming up with each end knowing the other, routing by ID, the refusal of an ID with no route, a port held down, the atomics, and the interrupt. `uv run pytest tests/python/test_scale_up_link.py` reads its registers and counters from a host's script, and has the refusal of a step across a link that is down. 🧪 [The blade's lab](../labs/blade.md) reads `PORT_STATUS` and the counters by hand.
 
 ## What it leaves out
 
 - **Partitions.** Every port may reach every other that has a route; a real switch splits its ports into groups.
 - **Buffering and arbitration.** An access passes straight through, in no time.
 - **Its own processor.** The host writes the routes itself.
+- **Any other event.** Only a link's change interrupts. A real switch has errors and temperatures to report too, and more than one vector to do it with.
 - **More than one switch.** One switch joins every card; a real fabric has several, and routes across them.
 
 ## Under the hood

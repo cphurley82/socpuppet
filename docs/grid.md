@@ -240,7 +240,7 @@ It needs a build with libvfio-user ([getting it](models/vfio-user-host.md#gettin
 
 ## When things go wrong
 
-A link goes down, a chip is reset, a chip is late: the fabric manager has everything go another way, brings back what went, and says what it saw and did. The verbs are [the blade's](models/scale-up-link.md#when-a-link-changes): `mend` looks at every link and mends what changed, `watch` waits for a change, and `mend_until_whole` does both in turn until no chip is missing.
+A link goes down, a chip is reset, a chip is late: the fabric manager has everything go another way, brings back what went, and says what it saw and did. The verbs are [the blade's](models/scale-up-link.md#when-a-link-changes): `mend` looks at every link and mends what changed, `watch` waits for a change, which [a chip's forwarder interrupts the head node](models/scale-up-forwarder.md#each-neighbours-link) to say, and `mend_until_whole` does both in turn until no chip is missing.
 
 ### The way round
 
@@ -296,7 +296,13 @@ sequenceDiagram
     participant m as 🧵 sp.GridFabricManager,<br/>on the head node
     participant e as the forwarders of<br/>card and card1
     participant o as every other chip's<br/>forwarder
+    m->>e: watch: INTERRUPT_ENABLE, every port but the chip's own
+    m->>o: watch: the same
+    Note over m: waits, and reads nothing
     Note over e: ✂️ the link between<br/>card and card1 goes down
+    e-)m: an MSI-X message from each: look
+    m->>e: watch is over: INTERRUPT_ENABLE = 0
+    m->>o: the same
     m->>e: 1 · look: PORT_STATUS
     e-->>m: our link is down
     m->>o: 1 · look
@@ -314,7 +320,7 @@ sequenceDiagram
     m->>o: 7 · the same
 ```
 
-How to read it: the seven steps for one link that went down, time running down the page, with the name of the forwarder's register each step reads or writes ([the registers](models/scale-up-forwarder.md#the-registers)). The solid arrows are the manager's reads and writes, over PCIe, and the dashed ones are what it reads back. The middle column is the two chips at the ends of the link, whose tables are the only ones that change.
+How to read it: the manager waits to be told, and then come the seven steps for one link that went down, time running down the page, with the name of the forwarder's register each step reads or writes ([the registers](models/scale-up-forwarder.md#the-registers)). The solid arrows are the manager's reads and writes, over PCIe, the dashed ones are what it reads back, and the open arrowhead is the interrupt, which nobody asked for. Before it looks, `watch` also reads the links until it finds one that changed, which the picture leaves out. The middle column is the two chips at the ends of the link, whose tables are the only ones that change.
 
 | What happens | While it lasts | Afterwards |
 |---|---|---|
@@ -390,7 +396,7 @@ def script(cards, fabric, ids):
 
 ## The hosts that bring a grid up
 
-The head node's software is the same steps on every host, a [script](#run-it) that `run_script` of `socpuppet.boards.grid` runs, and the manager is one class. What differs is how a read or a write reaches a chip's registers.
+The head node's software is the same steps on every host, a [script](#run-it) that `run_script` of `socpuppet.boards.grid` runs, and the manager is one class. What differs is how a read or a write reaches a chip's registers, and whether a chip's word that a link changed reaches the manager: 🚧 under Linux it does not yet, and the manager looks every so often ([who waits for what](models/scale-up-link.md#waiting-for-a-change-fabricwatch)).
 
 | Host | The chips | The grid's board |
 |---|---|---|
@@ -659,4 +665,4 @@ How to read it: the desktop has 24 cores, and its other machine is 2 ms away as 
 - `python/socpuppet/boards/grid.py` is the board, one SoC for each chip and one for the head node. The PCIe switches are in the head node's SoC: on a real machine they are chips of their own, and here that leaves one process to cross on the way to a chip and not two.
 - `python/socpuppet/grid_fabric_manager.py` is the fabric manager, and `python/socpuppet/grid_routing.py` the rule its tables are made by.
 - `python/socpuppet/boards/grid_model.py` is the grid with a model to answer with, `python/socpuppet/transformer.py` the model and its splits, and `python/socpuppet/collectives.py` the all-reduce.
-- The head node's PCIe windows are bigger than the other boards', with room for all 256 buses (`WINDOWS_FOR_EVERY_BUS`), at the addresses QEMU's `virt` machine has its own. Its [MSI receiver](models/msi-receiver.md), which takes the chips' interrupts, has 32 numbers, so on a big grid chips share them, and the driver of each looks at its own chip before it waits.
+- The head node's PCIe windows are bigger than the other boards', with room for all 256 buses (`WINDOWS_FOR_EVERY_BUS`), at the addresses QEMU's `virt` machine has its own. Its [MSI receiver](models/msi-receiver.md), which takes the chips' interrupts, has 32 numbers and keeps two for each chip, so past 16 chips they share them, and the driver of each looks at its own chip before it waits.

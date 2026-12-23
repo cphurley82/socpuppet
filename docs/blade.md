@@ -473,7 +473,7 @@ sequenceDiagram
     f->>sw: PORT_CONTROL[3] = 0
     sw-)c3: port 3 is let up
     c3->>sw: its port trains the link
-    fm->>sw: watch: a port says CHANGED
+    sw-)fm: an interrupt: a link has changed, and watch says yes
     fm->>c3: mend: ASSIGN_ID 0x4D
     fm->>sw: ROUTE 0x4D → port 3
     rt->>co: all-reduce again, with the programs they kept
@@ -545,7 +545,7 @@ How to read it: the solid arrows are the software doing its work, and the dotted
 | `"route to nobody"` | A wrong ID in the program, as on any host | Nothing: the driver checks a request's buffers, not what a program for the card says |
 | `"late card"` | The switch holds the port down before `bring_up`, through sysfs | The driver binds the card and enables it all the same: a card is on PCIe whether or not its scale-up link is up |
 
-💡 Linux tells nobody that a link changed. The fabric manager finds out by looking (`watch`), as it does on the other hosts; a real switch would interrupt a driver of its own, which would wake the manager.
+💡 Linux tells nobody that a link changed. 🚧 In the guest the fabric manager finds out by looking every so often, where on the other hosts it [waits for the switch's interrupt](models/scale-up-link.md#waiting-for-a-change-fabricwatch): sysfs gives a program the switch's registers and not its interrupt. A real switch has a driver of its own in the kernel, which takes the interrupt and wakes the manager.
 
 `tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
 
@@ -685,17 +685,17 @@ flowchart TB
     end
     ush -- "card0.sock … card3.sock, switch.sock:<br/>a register access is a message" --> v
     ush <-. "a memfd both map:<br/>the memory the cards' DMA reaches" .-> v
-    v -. "an eventfd for each card:<br/>its interrupt" .-> ush
+    v -. "an eventfd for each card and the switch:<br/>its interrupt" .-> ush
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
     class sw standin
     class cards link
 ```
 
-How to read it: the top box is an ordinary Python program, and the bottom one is the simulator. Three things join them: sockets for register accesses, shared memory for the cards' rings and buffers (a memfd, which is memory with a file descriptor, so that two programs can map the same bytes), and an eventfd for each card's interrupt (a descriptor that one program writes to wake another). The scale-up link is wholly inside the bottom box, as it is wholly inside a real blade.
+How to read it: the top box is an ordinary Python program, and the bottom one is the simulator. Three things join them: sockets for register accesses, shared memory for the cards' rings and buffers (a memfd, which is memory with a file descriptor, so that two programs can map the same bytes), and an eventfd for each card's interrupt, and the switch's (a descriptor that one program writes to wake another). The scale-up link is wholly inside the bottom box, as it is wholly inside a real blade.
 
 - **The same steps, another host.** The program finds the cards and the switch by who each says it is, brings the fabric up with the same `sp.FabricManager`, and has the cards answer with the same `transformer.answer`, every step carried out by `UserSpaceHost`.
-- **What each step becomes**: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd at once, as the scripted host's is for any device's.
+- **What each step becomes**: a register access is a message on a socket, the cards' memory is a memfd they share, a wait is a sleep, and a wait for an interrupt is a select on every card's eventfd and the switch's at once, as the scripted host's is for any device's.
 - **The test** is `tests/python/test_blade_from_this_machine.py`, which runs both splits, on the stand-in and on Zephyr, and checks each answer against numpy's, in a build with libvfio-user ([getting it](models/vfio-user-host.md#getting-it)).
 
 Its report says the same tokens, and the same traffic on the link, as the blade's:

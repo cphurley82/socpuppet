@@ -47,7 +47,7 @@ The same four cards, and this time card 2's link goes down, twice, in two differ
 | No `did give card 2 its ID` | The card itself was never reset, so it still has its ID. Only the route needed putting back |
 | `did keep port 2 down, as the fabric manager holds it` | The second way: `fabric.hold_down(2)` is the manager taking a card out on purpose, as an operator does for service. `mend()` leaves such a port alone, and marks the fabric ready without the card |
 | `card 0's run ended NO_ROUTE at step 2` … `card 2's run ended LINK_DOWN at step 0` | The four try to add up anyway. Cards 0, 1 and 3 are refused by the switch, which has no route to card 2's ID; card 2 is refused by its own port, whose link is down. No run hangs: each ends, and says why and at which step of its program ([how an access is refused](../models/scale-up-link.md#how-an-access-is-refused)) |
-| `4. The port is let up. A link changed: True.` | `fabric.watch()` waits until the switch says a link has changed, which is the manager's cue to `mend()` again |
+| `4. The port is let up. A link changed: True.` | `fabric.watch()` waits until the switch interrupts the host to say a link has changed, which is the manager's cue to `mend()` again |
 | `saw card 2's link come up, on port 2` and `did route ID 0x3c to port 2` | The card is brought back in, and the four add up again |
 
 Things to try, in the file:

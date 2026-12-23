@@ -86,6 +86,7 @@ The card's firmware needs no change, and does not know that the forwarder is the
 - **`PORT_FAR_END` says who is there**: the serial number of the card at the other end, which is how a host finds out how the cards are wired.
 - **The host may hold a link down** with `PORT_CONTROL`, and let it up again. The far end is told each time, and trains the link again by itself.
 - **After a card's reset** its links stay down until its firmware asks again, and its table is empty, and its `READY` clear, until the host writes them again. 💡 An empty table is how a grid's fabric manager knows a reset card, and it [has everything go round it](../grid.md#when-things-go-wrong) until it is back.
+- **A link's change interrupts the host**, if the host has set the port's bit of `INTERRUPT_ENABLE`, by the [switch's](scale-up-switch.md#what-it-does) rules: once however many links changed, and never lost. It is the card's second MSI-X vector, beside the one for its responses, and only a card with neighbours has it. A reset clears the bits, so a reset card tells nobody of its own links until they are set again; its neighbours see the same links change, and say so. 💡 Port 0's `CHANGED` is set as the card starts and nobody clears it, so a host leaves port 0's bit alone, as `sp.GridFabricManager` does.
 
 ⚠️ The card's identity has a `LINK` word and a `SWITCH_PORT` word, and its scale-up port has a `STATUS`. On a card with a forwarder these speak of the short link between the port and the forwarder, which is up whenever the firmware has asked. To know about a neighbour's link, read the forwarder's `PORT_STATUS`.
 
@@ -157,7 +158,7 @@ With each card a SoC of its own on a board placed onto cores ([placement.md](../
 
 | To see | Run | It needs |
 |---|---|---|
-| The contract: each link's training, holding down and reset, the ready mark, what is forwarded, counted and refused, over direct links, slow ones and process bridges | `uv run ctest --preset fast -R ScaleUpForwarderContract` | the build |
+| The contract: each link's training, holding down and reset, the interrupt, the ready mark, what is forwarded, counted and refused, over direct links, slow ones and process bridges | `uv run ctest --preset fast -R ScaleUpForwarderContract` | the build |
 | Three cards in an L: the first reads, writes and adds to the third's memory, and is refused with either link down; and the same with a process for each card | `uv run pytest tests/python/test_scale_up_forwarder.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

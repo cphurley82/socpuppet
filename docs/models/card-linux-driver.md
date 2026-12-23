@@ -182,10 +182,10 @@ with SysfsFunction("0000:00:01.0") as function:
     forwarder = host.carry_out(forwarder_of(host.place(function)))
 ```
 
-It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and nothing in a forwarder interrupts or does DMA. It is one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
+It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and a forwarder does no DMA and interrupts nobody unless its `INTERRUPT_ENABLE` is written, which no manager under Linux does yet 🚧. It is one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
 
 - ⚠️ **It needs root, and a kernel built without `CONFIG_IO_STRICT_DEVMEM`**, which keeps every program out of registers a driver has. It is off by default, a distribution's kernel may have it on, and `tools/guest/linux.config` holds the guest's kernel to having it off.
-- 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step and telling the manager when a link changes. That is worth having once the kernel has something to add, which is an interrupt from the forwarder or a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
+- 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step and telling the manager when a link changes. That is worth having once the kernel has something to add, which is taking the [forwarder's interrupt](scale-up-forwarder.md#each-neighbours-link) or a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
 
 ### On the simulated RISC-V host
 

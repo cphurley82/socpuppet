@@ -125,11 +125,11 @@ stateDiagram-v2
     Up --> Down: the switch holds the port down,<br/>or the card is reset
 ```
 
-How to read it: a link is in one of three states, and each arrow is something that moves it. Every arrival at **Up** and every departure from it sets `CHANGED` at both ends, in the port's `STATUS` and the switch's `PORT_STATUS`, and it stays set until someone clears it: so a link that went down and straight back up, as a reset card's does, is not missed by a host that looks only now and then. ⚠️ After a reset the port has forgotten that it was ever asked to train, so the second cause of **Down → Training** does not apply until the firmware has written `TRAIN` again.
+How to read it: a link is in one of three states, and each arrow is something that moves it. Every arrival at **Up** and every departure from it sets `CHANGED` at both ends, in the port's `STATUS` and the switch's `PORT_STATUS`, and it stays set until someone clears it: so a link that went down and straight back up, as a reset card's does, is not missed by a host that was busy at the time. ⚠️ After a reset the port has forgotten that it was ever asked to train, so the second cause of **Down → Training** does not apply until the firmware has written `TRAIN` again.
 
 ### Mending: `fabric.mend()`
 
-`fabric.mend()` looks at every port, as a fabric manager does when the switch tells it of a change, mends what it can, and returns what it saw and did. One call does this, in order:
+`fabric.mend()` looks at every port, as a fabric manager does when the switch [tells it of a change](#waiting-for-a-change-fabricwatch), mends what it can, and returns what it saw and did. One call does this, in order:
 
 1. **Look.** Read every port's `PORT_STATUS` and clear its `CHANGED`.
 2. **Find the cards that are out.** A card whose link is down, or has changed since the last look, is out. So is a card whose link looks untouched but which no longer has its ID when asked (`IDENTIFY`): it was reset, and the switch has not heard yet.
@@ -194,9 +194,57 @@ did route ID 0x3c to port 2
 did mark the fabric ready
 ```
 
+### Waiting for a change: `fabric.watch()`
+
+`fabric.watch()` waits until a link changes, and says whether one did within its `timeout`. `mend` is what to call next. The manager does not look for the change: the switch **interrupts** it, which is how a device tells its host "look now" without being asked. Until then the manager reads nothing at all.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 220}}}%%
+sequenceDiagram
+    participant c as cards 1 and 2
+    participant sw as 🎭 the switch
+    participant h as the host's<br/>interrupt
+    participant fm as 🧵 sp.FabricManager
+    fm->>sw: watch: INTERRUPT_ENABLE = every port
+    Note over fm: waits, and reads nothing
+    c-)sw: card 2's link goes down
+    Note over sw: PORT_STATUS[2]: CHANGED, and irq0 rises
+    sw-)h: one MSI-X message
+    c-)sw: card 1's link goes down
+    Note over sw: PORT_STATUS[1]: CHANGED.<br/>irq0 is high already:<br/>no second message
+    h-)fm: something interrupted
+    fm->>sw: read PORT_STATUS, port by port, until one says CHANGED
+    fm->>sw: INTERRUPT_ENABLE = 0
+    Note over fm: watch says yes
+    fm->>sw: mend: read every PORT_STATUS, clear each CHANGED
+    Note over fm: cards 1 and 2 are both out,<br/>and both are mended
+```
+
+How to read it: time runs down the page, and an open arrowhead is something nobody waits for. Two links change, one message is sent, and the one `mend` after it finds both, because the message only says "look" and `CHANGED` says where.
+
+- **A change is never lost.** The manager has the interrupt on only while it watches. A link that changes in between sets its port's `CHANGED`, which stays, and interrupts at once when the next `watch` enables it.
+- **Two changes are one interrupt, and what is left is another.** A manager that clears one port's `CHANGED` while another's is set is interrupted again for the other.
+- 🎓 **The real hardware it stands for** is a port event of a PCIe switch: each port has a bit that says its link's state changed, cleared by writing a one, and a bit that enables an interrupt for it, and the port sends its message when the two are first both set. What this leaves out: only a link's change interrupts, where a real switch has errors, temperatures and more to report; there is one vector for every port; and nothing slows a link down that changes thousands of times a second, which a real driver has to guard against.
+- ⚠️ **Mending still looks every so often.** While a `mend` or a `bring_up` waits for a link to train, it reads the ports every 100 µs until the link is up. Something is changing then, and it is over in a moment; it is the watching, which goes on for ever, that the interrupt saves.
+- ⚠️ **Another device's interrupt starts the `timeout` again.** The host has one wait for all its devices, so a card's answer may wake the manager: it looks once, finds nothing, and waits again.
+
+What it saves, for two cards whose links do not change for a millisecond of simulated time: 33 reads of the switch's registers without the interrupt, and none with it.
+
+A manager is told how its host waits, as a card's driver is, and without that it looks at every port every 100 µs:
+
+```python
+fabric = sp.FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
+```
+
+| Host | Its fabric manager |
+|---|---|
+| 🎭 The scripted host, of [the blade](../blade.md) and of [the grid](../grid.md) | waits for the interrupt, with `wait_for_an_interrupt` of `socpuppet.boards.accelerator` |
+| 🧵 This machine's Python, [over vfio-user](vfio-user-host.md#a-program-of-this-machines-drives-the-cards) | waits for the interrupt, with `blade.host.interrupt` |
+| 🐧 Linux in the QEMU guest | 🚧 looks every so often. The manager reaches the switch through sysfs, which gives a program a device's registers and not its interrupt |
+| [vLLM's operator](../vllm-plugin.md#the-operators-part-and-the-plugins), wherever it runs | 🚧 looks every 20 ms |
+
 ### What else the manager does about change
 
-- **`fabric.watch()` waits for the next change**: it reads the ports' `CHANGED` every 100 µs and says whether one was set within its `timeout`. 🎓 A real switch would interrupt its manager; this one is looked at every so often.
 - **`fabric.mend_until_whole()` mends, watches and mends again**, as a fabric manager's daemon would, until no card is missing. A card that is not back within one `mend`, `LinkStayedDown`, leaves the fabric not ready; its link coming up is a change, which the next `mend` brings in. It gives up with a `TimeoutError` naming the cards still missing after fifty looks, which is ten seconds: a card that was reset boots and trains again, and in a process of its own on a busy machine it can be seconds about it.
 - **`fabric.bring_up(ids, degraded=True)` makes the fabric without the cards that are late**: of the cards whose links are up within its timeout, 🎓 as NVIDIA's Fabric Manager can run degraded. It returns the ones it left out, and a later `mend` brings each in once its link is up.
 - **`fabric.hold_down(port)` holds a port down on purpose**, to keep a card out, and `fabric.let_up(port)` lets it up again. 💡 The manager remembers the ports it holds, and `mend` leaves those down and their cards out (`PortKeptDown`), and makes the fabric ready without them.
@@ -301,6 +349,7 @@ A refusal crosses as a TLM response status of its own, since that is all a proce
 |---|---|---|
 | What a port relies on of the switch and its peers, wired straight and across a process bridge | `uv run ctest --preset fast -R ScaleUpLinkContract` | the build |
 | A fabric brought up, refusals, atomics and waits, from Python | `uv run pytest tests/python/test_scale_up_link.py` | the build, numpy |
+| A manager that reads nothing until the switch interrupts it | `uv run pytest tests/python/test_scale_up_link.py -k Interrupt` | the build, numpy |
 | `mend`, event by event, against a fake switch and fake cards, with no simulator | `uv run pytest tests/python/test_fabric_manager.py` | the build |
 | The whole of it under a model, with five things going wrong | `uv run pytest tests/python/test_blade.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
 
