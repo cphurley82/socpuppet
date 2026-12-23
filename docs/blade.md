@@ -46,7 +46,7 @@ flowchart TB
     class c0,c1,c2,c3 link
 ```
 
-How to read it: three boxes of SoCs, and two kinds of line between them. The thin lines are PCIe, by which the host loads programs onto the cards, starts their runs and manages the switch. The thick lines are the scale-up links, by which the cards reach each other's memory, and the host is on none of them. Each line's label is the link's name on the board.
+How to read it: three boxes of SoCs, and two kinds of line between them. The thin lines that cross from one box to another are PCIe, by which the host loads programs onto the cards, starts their runs and manages the switch. The thick lines are the scale-up links, by which the cards reach each other's memory, and the host is on none of them. Each of those lines' labels is the link's name on the board. A thin arrow with no label, inside a box, is one part of an SoC driving another.
 
 `socpuppet.boards.blade` describes the board once, as six SoCs and the links between them ([placement.md](placement.md)):
 
@@ -54,7 +54,7 @@ How to read it: three boxes of SoCs, and two kinds of line between them. The thi
 - **switch**: 🎭 the [scale-up switch](models/scale-up-switch.md), and the PCIe function the host manages it through. A real scale-up switch is a chip of its own, so it is a SoC of its own here. It is listed second, after the host, so that on fewer cores than SoCs it shares a process with the host: the host is at the other end of its management link, and the switch is at the end of every scale-up link, so it belongs with neither card more than another.
 - **card** to **card3**: four [accelerator cards](models/accelerator-card.md), each beneath a root port of the host's, card n on the switch's port n. Each runs the Zephyr firmware, or 🎭 the Python stand-in for it.
 
-The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="scale_up"`, so the same board runs in one process or as a process for each place ([placement](placement.md)).
+The PCIe links carry `extensions="pcie"` and the scale-up links `extensions="scale_up"`. A link's *extensions* are what each access on it carries beyond an address and bytes (on the scale-up link, which card it is for), and naming them is what lets a link be cut in two between processes. So the same board runs in one process or as a process for each place ([placement](placement.md)).
 
 ## The model
 
@@ -73,11 +73,19 @@ flowchart LR
 
 How to read it: numbers flow left to right. `x` is the model's working copy, 32 numbers for each of the 32 positions, and each block adds its result to it; the two blocks of a layer are what the cards split between them below.
 
-🎓 Three words the splits below lean on. The **attention** block lets each position look at the ones before it, and is made of **heads**, four here: each head looks in its own way, with *query*, *key* and *value* weights of its own (what it looks for, what each position offers, and what is taken from it), and the heads' contributions are added up. The **feed-forward** block is a wide layer of **units**, 64 here, whose contributions are added up too. Both blocks being sums of separate parts is what lets cards share them. The **activations** are `x` on its way: the numbers one layer hands the next.
+🎓 The picture's words, which the splits below lean on:
+
+- The **embedding** is a table that turns each token into 32 numbers, and **positions** is a second table that adds 32 more for the token's place in the run.
+- **norm** scales a position's 32 numbers to a steady size before a block reads them (a *root mean square normalization*).
+- The **attention** block lets each position look at the ones before it and no later one (that is what *causal* means). It is made of **heads**, four here: each head looks in its own way, with *query*, *key* and *value* weights of its own (what it looks for, what each position offers, and what is taken from it) and *output* weights that turn what it took back into 32 numbers. The heads' contributions are added up.
+- The **feed-forward** block is a wide layer of **units**, 64 here: one multiply makes 64 numbers of a position's 32, a unit each, anything below zero is made zero (a *ReLU*), and a second multiply makes 32 of them again. The units' contributions are added up too.
+- The **activations** are `x` on its way: the numbers one layer hands the next.
+
+💡 Both blocks being sums of separate parts is what lets cards share them.
 
 - **Its tokens are letters**: a space, `a` to `z` and a little punctuation, 32 in all. Its context is 32 tokens, and 32 numbers stand for each.
 - **Its weights come from a seed**, not from training, so what it says is nonsense. It says the same nonsense every time, which is what a test needs. Asked to carry on "the puppet show begins", it answers `em?kkkkk`, which is no worse than some opening nights.
-- **The tensor engine has an operation for each piece**: a matrix multiply, an add, a ReLU, a copy, a gather to look the tokens up, a root mean square normalization, and causal attention ([tensor engine](models/tensor-engine.md)).
+- **The tensor engine has an operation for each piece**: a matrix multiply, an add, a ReLU, a copy, a *gather* (which looks rows up in a table, here the tokens' in the embedding), a root mean square normalization, and causal attention ([tensor engine](models/tensor-engine.md)).
 
 It is here three ways, and each must answer a prompt with the same tokens: plain numpy with no simulator at all (`Transformer.generate`), one card alone (`Transformer.one_card`), and the four cards split one way or the other.
 
@@ -249,7 +257,7 @@ How to read it: one all-reduce on four cards, drawn from rank 0's side; the othe
 
 ## The fabric, and its refusals
 
-The host brings the fabric up before the cards trade anything: `sp.FabricManager` waits for every card's link, gives each card its accelerator ID, writes the switch's routes and marks the fabric ready ([how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up)). Two things are refused, and the run shows both:
+The host brings the fabric up before the cards trade anything: `sp.FabricManager` waits for every card's link, gives each card its accelerator ID, writes the switch's routes and marks the fabric ready ([how a fabric comes up](models/scale-up-link.md#how-a-fabric-comes-up)). Two things are refused. Every run shows the first, and a run that asks for it shows the second:
 
 - **A program that uses the link, loaded before the fabric is ready**: the host tries it first, and the runtime refuses with `sp.FabricNotReady`. The host prints `refused` and the reason.
 - **A card whose link is down**: with `held_down=n` the host holds the switch's port n down first, and the fabric manager's `TimeoutError` names the card by its serial number. Nothing is answered.
@@ -264,7 +272,7 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 | [`"card reset"`](#a-card-reset-between-jobs) | Card 2 is reset through its own register, between two jobs. | The runtime refuses to start the next run: card 2's handle is stale. | Card 2's program alone. |
 | [`"card reset mid-job"`](#a-card-reset-mid-job) | Card 2 is reset through its own register, once the runs of cards 0, 1 and 2 have started. | Card 2's run is lost (`sp.CardWasReset`), and the others fail or are aborted. | Every card's program. |
 | [`"route to nobody"`](#a-route-to-nobody) | Card 2's program names an accelerator ID with no route. | Card 2's run ends `NO_ROUTE`, and the others are aborted. | Every card's program, the right ones. |
-| [`"late card"`](#a-late-card) | Card 3's link is not in as the fabric comes up. | The fabric manager leaves card 3 out, and later sees its link change. | Nothing: the three keep their programs. |
+| [`"late card"`](#a-late-card) | Card 3's link is not in as the fabric comes up. | The fabric manager leaves card 3 out, and later sees its link change. | Nothing, to mend it: the three keep their programs while card 3 is brought in. Only then is the model loaded for four. |
 
 The three that fail in the middle of a job (a link down, a card reset mid-job, a route to nobody) are mended the same way, 🎓 which is NCCL's and NVIDIA's Fabric Manager's way in miniature: abort the communicator, mend the fabric, make the communicators again. (With a route to nobody the fabric is whole, so its `mend` finds nothing to do; the fault is in a program, and loading the right ones is the mend.) A card reset between jobs aborts nothing, and a late card is no failure at all.
 
@@ -480,12 +488,12 @@ What the host said goes into the test report, so a reader sees the mending line 
    tokens em?kkkkk
 ```
 
-- 💡 **No run is over when a mid-job fault comes**, on any host: the last card's run, which the other three wait for, is started after it. Where each run is by then does depend on the moment, so in the simulation `"link down"` and `"card reset mid-job"` run in one kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
+- 💡 **No run is over when a mid-job fault comes**, on any host: the last card's run, which the other three wait for, is started after it. Where each run is by then does depend on the moment, so in the simulation `"link down"` and `"card reset mid-job"` run in one process, under one SystemC kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
 - ⚠️ **A Zephyr card that is reset boots from its ROM**, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
 
 ### 🐧 With Linux as the host
 
-The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch through sysfs. What is new is that the fault has a kernel to get around, and that the kernel has something to say about it.
+The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch through sysfs. 🎓 **sysfs** is the files under `/sys` in which Linux shows a program its devices; a PCI device's `resource0` there is its registers, which a program may map into its own memory and write. What is new is that the fault has Linux's kernel to get around, and that the kernel has something to say about it.
 
 ```mermaid
 flowchart TB
@@ -512,7 +520,7 @@ flowchart TB
     class sw standin
 ```
 
-How to read it: the solid arrows are the software doing its work, and the dotted ones are the fault. A reset goes from the program to card 2 by the lower road, past the driver, so neither the driver nor the runtime is told, as neither is when a real card crashes. The switch has no driver to get past.
+How to read it: the solid arrows are the software doing its work, and the dotted ones are the fault. The fabric manager reaches the cards through the runtime, to give each its ID, and the switch through sysfs. A reset goes from the program to card 2 through sysfs too, the box on the right, and not through the driver on the left: so neither the driver nor the runtime is told, as neither is when a real card crashes. The switch has no driver to get past.
 
 | Scenario | How it is made from Linux | What Linux adds to the story |
 |---|---|---|
@@ -544,6 +552,7 @@ for line in run.transcript.lines:
 
 - **`split`** is `"tensor parallel"` or `"pipeline parallel"`.
 - **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
+- **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 
@@ -590,7 +599,7 @@ flowchart TB
 
 How to read it: the same six SoCs three times, grouped by the process each runs in. A link between two SoCs in one box is a direct connection; a link between two boxes is carried by a [process bridge](models/process-bridge.md). The tokens and the traffic on the link are the same in all three.
 
-- **`other_machines=[sp.Machine(...)]`** puts the cards on another machine: with `cores=2` here and `cores=4` there, the host and the switch are here and a card is on each core there, every link crossing the network over SIL Kit ([across machines](placement.md#across-machines)). The tokens are the same again.
+- **`other_machines=[sp.Machine(...)]`** puts the cards on another machine: with `cores=2` here and `cores=4` there, the host and the switch are here and a card is on each core there, every link crossing the network over SIL Kit, an open library for joining simulations over a network ([across machines](placement.md#across-machines)). The tokens are the same again.
 
 The host says:
 
@@ -700,7 +709,7 @@ The cards take a PyTorch model too: `torch.compile` with socpuppet's backend tur
 
 ## Free, or in step
 
-Every run in `test_blade.py` is free-running ([placement.md](placement.md#free-or-in-step)): the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step is for a run that must repeat line for line, a trace of the link compared with the last run's say. Across machines the blade runs both ways (`test_across_machines.py`, `test_on_two_machines.py`), and in step its host says the same lines at the same simulated times on two machines as on six processes of one.
+On more than one core each process runs *free* unless told otherwise, as fast as it can and on a clock of its own; *in step*, every process stops at the same simulated moments and waits for the others ([placement.md](placement.md#free-or-in-step)). Every run in `test_blade.py` is free-running: the test asks for the same tokens, not the same nanoseconds, and the tokens are the same whatever the clocks do, since each card waits for its peers' data before it reads it. In step is for a run that must repeat line for line, a trace of the link compared with the last run's say. Across machines the blade runs both ways (`test_across_machines.py`, `test_on_two_machines.py`), and in step its host says the same lines at the same simulated times on two machines as on six processes of one.
 
 ## Floating point
 
