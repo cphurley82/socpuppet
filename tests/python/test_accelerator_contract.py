@@ -32,6 +32,7 @@ from accelerator_mlp import (
     from_floats,
 )
 from cast import ROM_FOR_A_32_BIT_CPU
+from fake_card import AReadyFabric
 from socpuppet import tensor_operations
 from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
@@ -934,16 +935,6 @@ def exporting(length=16):
     program.step(tensor_operations.RELU, [x], x)
     program.output(x)
     return program
-
-
-class AReadyFabric:
-    """🎭 A fabric that says it is ready, so that the runtime lets a
-    program that uses the link through to the card: here the card's
-    firmware is what is being held to the contract, not the runtime."""
-
-    def ready(self):
-        return True
-        yield
 
 
 def failure_of(steps, kind=AcceleratorError):

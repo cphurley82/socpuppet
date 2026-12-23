@@ -21,6 +21,7 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
+from fake_card import ADriverThatSaysWhatItIsAsked, handle_of_card
 from grid_talk import (
     Sent,
     the_head_node_is_done,
@@ -29,13 +30,7 @@ from grid_talk import (
 )
 from scripts import nothing_on_the_bus, play
 from socpuppet import tensor_operations
-from socpuppet.accelerator_messages import (
-    WORD,
-    HostBuffer,
-    Request,
-    Response,
-    word,
-)
+from socpuppet.accelerator_messages import WORD, word
 from socpuppet.boards import boot
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -58,7 +53,6 @@ from socpuppet.collectives import (
 )
 from socpuppet.regs import (
     accelerator_program,
-    accelerator_request,
     accelerator_response,
     accelerator_rings,
 )
@@ -534,61 +528,6 @@ class TestACommunicator:
 
         with pytest.raises(ValueError, match=r"32 bytes.*capacity of 16"):
             communicator.receive(32, peer=1)
-
-
-class ADriverThatSaysWhatItIsAsked:
-    """🎭 The driver of a card that does whatever it is sent: it notes in
-    `asked` each request it is sent and each wait for a response, as card
-    `rank`'s, and answers each request in turn with `handle_of_card`, or,
-    `refusing`, that it is not a program."""
-
-    def __init__(self, rank, asked, *, refusing=False):
-        self._rank = rank
-        self._asked = asked
-        self._refusing = refusing
-        self._unanswered = []
-
-    def enabled(self):
-        yield from ()
-        return True
-
-    def allocate(self, length):
-        return HostBuffer(address=0, length=length)
-
-    def fill(self, buffer, data):
-        yield from ()
-
-    def free(self, buffer):
-        pass
-
-    def send(self, request):
-        yield from ()
-        sent = Request.from_bytes(request)
-        self._unanswered.append(sent.id)
-        self._asked.append(
-            f"card {self._rank} is sent a load"
-            if sent.opcode == accelerator_request.OPCODE_LOAD
-            else f"card {self._rank} is sent opcode {sent.opcode}"
-        )
-
-    def receive(self):
-        yield from ()
-        self._asked.append(f"card {self._rank} is waited for")
-        return Response(
-            id=self._unanswered.pop(0),
-            status=(
-                accelerator_response.STATUS_BAD_PROGRAM
-                if self._refusing
-                else accelerator_response.STATUS_OK
-            ),
-            handle=handle_of_card(self._rank),
-        ).to_bytes()
-
-
-def handle_of_card(rank):
-    """The handle ADriverThatSaysWhatItIsAsked's card gives, by its rank:
-    each card another."""
-    return 10 + rank
 
 
 def reaching_no_other_card():
