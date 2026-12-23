@@ -709,6 +709,19 @@ class TestWhatAProgramExports:
 
 
 @pytest.mark.platform
+class TestWhatAProgramKeepsInItsMemory:
+    def test_is_there_for_its_next_run(self, what_the_host_gets):
+        def steps(card):
+            handle = yield from card.load(answering_with_its_last_input())
+            yield from card.run(handle, ONES, len(ONES))
+            return (yield from card.run(handle, bytes(len(ONES)), len(ONES)))
+
+        output = what_the_host_gets(steps)
+
+        assert output == ONES
+
+
+@pytest.mark.platform
 class TestWhenTheHostResetsTheCard:
     def test_it_forgets_its_programs_and_its_id(self, what_the_host_gets):
         image = a_small_mlp().program.image()
@@ -853,6 +866,19 @@ def exporting_what_it_has():
     exported = program.export(len(ONES))
     program.step(tensor_operations.COPY, [exported], exported)
     program.output(exported)
+    return program.image()
+
+
+def answering_with_its_last_input():
+    """The image of a program that outputs the input of its run before,
+    which it kept in a tensor of its own."""
+    program = Program()
+    x = program.input(len(ONES))
+    kept = program.scratch(len(ONES))
+    last = program.scratch(len(ONES))
+    program.step(tensor_operations.COPY, [kept], last)
+    program.step(tensor_operations.COPY, [x], kept)
+    program.output(last)
     return program.image()
 
 

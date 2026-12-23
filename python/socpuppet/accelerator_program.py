@@ -157,7 +157,14 @@ class Program:
         return tensor
 
     def scratch(self, length: int) -> Tensor:
-        """A tensor of `length` bytes for the steps to work in."""
+        """A tensor of `length` bytes for the steps to work in.
+
+        💡 It is the program's from its load to its unload, and nothing
+        clears it between runs: what a step wrote there in one run is
+        there for the next, which is how a program keeps something, a
+        key-value cache say. ⚠️ Before the program has written it, it
+        holds whatever that memory held before.
+        """
         tensor = Tensor(length)
         self._uncarried.append(tensor)
         return tensor
