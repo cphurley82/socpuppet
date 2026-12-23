@@ -231,7 +231,7 @@ class WithACache(torch.nn.Module):
         self.model = copy.deepcopy(model)
         config = self.model.config
         head = config.hidden_size // config.num_attention_heads
-        self.model.model.rotary_emb = _RotaryTable(
+        self.model.model.rotary_emb = RotaryTable(
             self.model.model.rotary_emb, context
         )
         self.cache = StaticCache(config=config, max_cache_len=context)
@@ -314,8 +314,12 @@ def answer_from_a_cache(
     return tokens[len(prompt) :]
 
 
-class _RotaryTable(torch.nn.Module):
-    """A model's rotary positions, as a table with a row for each position.
+class RotaryTable(torch.nn.Module):
+    """🧵 A model's rotary positions, as a table with a row for each position.
+
+    `rotary` is transformers' module that works them out
+    (`LlamaRotaryEmbedding`), which this one stands in the place of, and
+    `context` how many positions the table has.
 
     🎓 transformers works a position's rotations out from its number, with
     a cosine and a sine. A run of fixed shapes knows every position it
@@ -335,6 +339,10 @@ class _RotaryTable(torch.nn.Module):
     def forward(
         self, x: torch.Tensor, position_ids: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The cosines and the sines of the positions `position_ids`.
+
+        As transformers' module answers; `x` is its, and is not read.
+        """
         # 💡 A row looked up as an embedding is, not by indexing: that is
         # the card's GATHER, which the lowering has a rule for.
         embedding = torch.nn.functional.embedding

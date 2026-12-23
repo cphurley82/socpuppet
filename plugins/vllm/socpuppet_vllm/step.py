@@ -8,6 +8,8 @@ request's tokens take (`runs`):
 
     WholeContext   one run a token, of every token so far, padded to
                    the context: the card keeps nothing between two
+    FromACache     one run a token, of that token and its position: the
+                   card keeps every earlier token's keys and values
 
 The model is vLLM's own, loaded by vLLM for the worker's rank, and its
 graph has vLLM's operations in it, which `compiled` puts in the cards'
@@ -22,8 +24,9 @@ from typing import Any, Protocol
 import torch
 from torch.fx import GraphModule
 
+from socpuppet.llama import RotaryTable
 from socpuppet.torch_backend import CardBackend
-from socpuppet_vllm.operations import in_socpuppets_terms
+from socpuppet_vllm.operations import attention_cache, in_socpuppets_terms
 
 
 class Step(Protocol):
@@ -79,6 +82,73 @@ class WholeContext(torch.nn.Module):
         """One run: of every token so far."""
         padded = [*tokens, *[0] * (self._context - len(tokens))]
         return [(torch.tensor(padded), torch.tensor([len(tokens) - 1]))]
+
+
+class FromACache(torch.nn.Module):
+    """🧵 A step of one token and its position, from a key-value cache.
+
+    `model` is vLLM's, `layers` its attention layers by name, and
+    `context` how many positions the cache has. A run is given a token
+    and its position, and answers with the logits after it: each
+    attention layer writes the token's keys and values into its row of
+    the layer's cache, and attends to the rows up to it
+    (`socpuppet_vllm.operations.attention_from_a_cache`). Compiled for a
+    card, the cache is in the card's memory, and stays there from run to
+    run. So a request's tokens are run in order from position 0, each
+    once. Nothing is cleared for the next request: the rows after a
+    position are never read.
+
+    ⚠️ It changes `model`: its rotary positions become a table
+    (`socpuppet.llama.RotaryTable`), since a run's position is not known
+    until the run, and the card has no cosine.
+    """
+
+    keeps = True
+
+    def __init__(
+        self, model: torch.nn.Module, *, layers: dict[str, Any], context: int
+    ) -> None:
+        super().__init__()
+        self.model = model
+        # 🎓 vLLM's model for a Llama is transformers' own, its attention
+        # and its linear layers replaced by vLLM's: the rotary positions
+        # are still transformers' to work out.
+        model.model.rotary_emb = RotaryTable(model.model.rotary_emb, context)
+        self._layers = list(layers)
+        self.caches = torch.nn.ModuleList(
+            _Cache(layer, context) for layer in layers.values()
+        )
+
+    def forward(
+        self, token: torch.Tensor, position: torch.Tensor
+    ) -> torch.Tensor:
+        """The logits after `token`, the one at `position`."""
+        for name, cache in zip(self._layers, self.caches, strict=True):
+            attention_cache(cache.keys, cache.values, position, name)
+        logits: torch.Tensor = self.model.compute_logits(
+            self.model(token, position)
+        )
+        return logits
+
+    def runs(self, tokens: Sequence[int]) -> list[tuple[torch.Tensor, ...]]:
+        """A run for each token, in order: the token and its position."""
+        return [
+            (torch.tensor([token]), torch.tensor([position]))
+            for position, token in enumerate(tokens)
+        ]
+
+
+class _Cache(torch.nn.Module):
+    """One attention layer's keys and values, a row a position."""
+
+    keys: torch.Tensor
+    values: torch.Tensor
+
+    def __init__(self, layer: Any, context: int) -> None:
+        super().__init__()
+        shape = (context, layer.num_kv_heads, layer.head_size)
+        self.register_buffer("keys", torch.zeros(shape))
+        self.register_buffer("values", torch.zeros(shape))
 
 
 def compiled(

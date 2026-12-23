@@ -81,3 +81,25 @@ class TestAStepOfTheWholeContext:
         model, said = stepped
 
         assert said["whole_context"]["tokens"] == pytorchs_answer(model, PROMPT)
+
+
+class TestAStepFromACache:
+    def test_answers_with_pytorchs_tokens(self, stepped):
+        model, said = stepped
+
+        assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
+
+    def test_says_a_prompt_is_a_run_for_each_token_and_its_position(
+        self, stepped
+    ):
+        _, said = stepped
+
+        assert said["from_a_cache"]["runs_of_the_prompt"] == [
+            [[token], [position]] for position, token in enumerate(PROMPT)
+        ]
+
+    def test_gives_a_run_a_token_and_its_position_and_no_more(self, stepped):
+        _, said = stepped
+
+        two_integers = 2 * 4
+        assert set(said["from_a_cache"]["given"]) == {two_integers}

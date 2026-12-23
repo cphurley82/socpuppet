@@ -110,7 +110,19 @@ def main(model, prompt, count):
         prompt,
         int(count),
     )
-    print(json.dumps({"whole_context": whole}))
+    # 💡 After the whole context's: a cache makes the model's positions a
+    # table, for good.
+    cached = answered(
+        step.FromACache(
+            vllms,
+            layers=vllm_config.compilation_config.static_forward_context,
+            context=CONTEXT,
+        ),
+        vllm_config,
+        prompt,
+        int(count),
+    )
+    print(json.dumps({"whole_context": whole, "from_a_cache": cached}))
 
 
 if __name__ == "__main__":
