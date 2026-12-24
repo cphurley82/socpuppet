@@ -219,31 +219,23 @@ class CardWorker(WorkerBase):
         # ⚠️ Each worker reads what shapes a run for itself, and a run of
         # one rank's program writes into the others': the ranks must have
         # been told one thing, so they say what, and check.
-        told: dict[str, Any] = {"the context": context}
         if os.environ.get(WHOLE_CONTEXT) == "1":
-            told["the step"] = "of the whole context"
-            self._rank.told_alike(told)
+            self._rank.told_alike(WholeContext.told(context=context))
             self._step = WholeContext(self._model, context=context)
         else:
-            shapes = shapes_of(
-                buckets_told(os.environ.get(PREFILL), context=context),
-                requests=self.vllm_config.scheduler_config.max_num_seqs,
-            )
-            block_size = self.cache_config.block_size
-            blocks = self.cache_config.num_gpu_blocks
-            told["the step"] = "from pages"
-            told["the shapes"] = [tuple(shape) for shape in shapes]
-            told["a block's positions"] = block_size
-            told["the pool's blocks"] = blocks
-            self._rank.told_alike(told)
-            self._step = FromPages(
-                self._model,
-                layers=layers,
-                context=context,
-                block_size=block_size,
-                blocks=blocks,
-                shapes=shapes,
-            )
+            # 💡 The same to both: what the ranks check is what the step
+            # is made of.
+            given: dict[str, Any] = {
+                "context": context,
+                "block_size": self.cache_config.block_size,
+                "blocks": self.cache_config.num_gpu_blocks,
+                "shapes": shapes_of(
+                    buckets_told(os.environ.get(PREFILL), context=context),
+                    requests=self.vllm_config.scheduler_config.max_num_seqs,
+                ),
+            }
+            self._rank.told_alike(FromPages.told(**given))
+            self._step = FromPages(self._model, layers=layers, **given)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),

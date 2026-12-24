@@ -29,6 +29,7 @@ from socpuppet_vllm.requests import Requests
 from socpuppet_vllm.scheduled import New, Scheduled, scheduled
 from socpuppet_vllm.step import (
     Asked,
+    FromPages,
     Shape,
     WholeContext,
     laid_out,
@@ -568,6 +569,53 @@ class TestAStepOfTheWholeContextsRuns:
 
         with pytest.raises(ValueError, match="max_num_batched_tokens"):
             step.runs([asked])
+
+
+#: What a worker is given that shapes the runs of a step from pages.
+SHAPING = {
+    "context": 32,
+    "block_size": 8,
+    "blocks": 17,
+    "shapes": [Shape(1, 1), Shape(8, 4)],
+}
+
+
+class TestWhatAWorkerSaysShapesItsRuns:
+    """🎓 Every rank says it to the others at warm-up, and they refuse
+    to serve unless it is the same (`Rank.told_alike`): a run of one
+    rank's program writes into the others'."""
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            {"context": 16},
+            {"block_size": 4},
+            {"blocks": 9},
+            {"shapes": [Shape(1, 1), Shape(8, 1)]},
+        ],
+        ids=lambda other: f"another {next(iter(other))}",
+    )
+    def test_of_a_step_from_pages_differs_for_one_given_otherwise(self, other):
+        told = FromPages.told(**SHAPING)
+
+        assert FromPages.told(**{**SHAPING, **other}) != told
+
+    def test_of_a_step_of_the_whole_context_differs_for_another_context(self):
+        assert WholeContext.told(context=16) != WholeContext.told(context=32)
+
+    def test_differs_between_the_two_steps(self):
+        told = FromPages.told(**SHAPING)
+
+        assert WholeContext.told(context=SHAPING["context"]) != told
+
+    def test_is_in_plain_words_for_the_refusal_to_say(self):
+        assert FromPages.told(**SHAPING) == {
+            "the step": "from pages",
+            "the context": 32,
+            "the shapes": [(1, 1), (8, 4)],
+            "a block's positions": 8,
+            "the pool's blocks": 17,
+        }
 
 
 def a_new_request(name, tokens, *, blocks, computed=0, answered=()):

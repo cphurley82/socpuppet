@@ -120,6 +120,15 @@ class WholeContext(torch.nn.Module):
         self.model = model
         self._context = context
 
+    @staticmethod
+    def told(*, context: int) -> dict[str, Any]:
+        """What a worker given these was told that shapes a run, by name.
+
+        For `Rank.told_alike`: everything two ranks' programs must have
+        alike, in plain words for its refusal to say.
+        """
+        return {"the step": "of the whole context", "the context": context}
+
     def forward(self, tokens: torch.Tensor, last: torch.Tensor) -> torch.Tensor:
         """The logits after the token at `last` of `tokens`."""
         # 💡 The positions are made within, so that the compiler knows
@@ -229,6 +238,23 @@ class FromPages(torch.nn.Module):
         self.pools = torch.nn.ModuleList(
             _Pool(layer, blocks * block_size) for layer in layers.values()
         )
+
+    @staticmethod
+    def told(
+        *, context: int, block_size: int, blocks: int, shapes: Sequence[Shape]
+    ) -> dict[str, Any]:
+        """What a worker given these was told that shapes a run, by name.
+
+        For `Rank.told_alike`: everything two ranks' programs must have
+        alike, in plain words for its refusal to say.
+        """
+        return {
+            "the step": "from pages",
+            "the context": context,
+            "the shapes": [tuple(shape) for shape in shapes],
+            "a block's positions": block_size,
+            "the pool's blocks": blocks,
+        }
 
     def forward(
         self,
