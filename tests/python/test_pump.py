@@ -14,6 +14,7 @@ also be due: it has something to do at a moment on the wall, such as a
 timer of its own, and the pump looks at it by then.
 """
 
+import itertools
 import os
 import threading
 import time
@@ -270,7 +271,7 @@ class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuWorks:
 
 class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
     @in_either_run
-    def test_it_is_looked_at_far_more_often_than_a_quiet_one(self, run, pipe):
+    def test_it_is_looked_at_sooner_than_a_quiet_one_ever_is(self, run, pipe):
         platform = a_platform_whose_cpu(works)
         pipe.write_after(WRITTEN_AFTER)
         pipe.ask_again(times=ASKS_AGAIN, after=ASKS_AGAIN_AFTER)
@@ -282,19 +283,30 @@ class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
             run=run,
         )
         # 💡 Looks at a quiet far end are never less than LOOK_EVERY apart,
-        # on any machine: so in the time the asks took, a quiet one would
-        # have been looked at so many times at most, or twice that as
-        # `looked_at` counts, since a free run refreshes a far end again
-        # once it has serviced it. This one was looked at 40 to 90 times as
-        # often, on a busy machine too, and eight times is asked.
+        # on any machine, but for the one a free run takes at once after it
+        # has serviced a far end: one for each ask, at most. So more looks
+        # than asks that came sooner than LOOK_EVERY after the look before
+        # are looks only a far end that talks is given: 240 of them here,
+        # and 580 with six busy programs on the run's one core, where the
+        # asks took twenty times as long.
+        # ⚠️ Not how many looks there were for the time the asks took: the
+        # looks come between the CPU's steps, so a run that is given little
+        # of a core, or stalls once, has few for its time, though the ones
+        # that came early are still there.
+        # ⚠️ A machine so starved that the far end's thread cannot ask
+        # within LOOK_EVERY of its answer leaves no far end that talks, and
+        # fails this.
         # ⚠️ Not how soon each ask was answered: that is as much the far
         # end's own thread, a timer's here. A quiet machine answers in 1.2
         # ms, and CI's busy Macs took 9 ms over the quickest quarter of the
         # asks, which is nearly LOOK_EVERY.
         first, last = pipe.serviced_times[0], pipe.serviced_times[-1]
-        looks = sum(first <= at <= last for at in pipe.looked_at)
-        at_a_quiet_one = (last - first) / LOOK_EVERY + 1
-        assert looks > 8 * at_a_quiet_one
+        looks = [at for at in pipe.looked_at if first <= at <= last]
+        sooner = sum(
+            later - earlier < LOOK_EVERY
+            for earlier, later in itertools.pairwise(looks)
+        )
+        assert sooner > ASKS_AGAIN
 
 
 class TestWhenAFarEndHasBeenServiced:
