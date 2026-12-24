@@ -14,11 +14,12 @@ namespace socpuppet {
 // known. So each end says hello, and sends nothing of the bridge's until
 // the far end's hello says it has heard this end's. A publisher keeps its
 // last message for a subscriber that comes later, so the last hello reaches
-// a far end however late it listens: each hello says all the earlier ones
-// did, whether this end has heard the far end.
+// a far end however late it listens: the last an end has said has to say
+// all the earlier ones did, whether this end has heard the far end.
 //
 // Two threads say an end's hellos: the one that makes the pipe says the
-// first, and SIL Kit's, which hears the far end, answers.
+// first, and SIL Kit's, which hears the far end, answers. No lock is held
+// while one is said: SIL Kit's thread may be the one that sends it.
 class SilKitHellos {
  public:
   // `say` publishes a hello, which says whether this end has heard the far
@@ -27,7 +28,17 @@ class SilKitHellos {
       : say_(std::move(say)) {}
 
   // This end is listening: says its first hello.
-  void Listening() { say_(false); }
+  //
+  // ⚠️ The far end's hello may come meanwhile, on SIL Kit's thread, and its
+  // answer be said before this one: then a far end that listens late would
+  // get this one alone, never learn that it was heard, and wait for good.
+  // So this end says hello again if it has heard the far end by the time
+  // its first is said, and the last hello it says is one that says so.
+  void Listening() {
+    const bool heard = heard_;
+    say_(heard);
+    if (!heard && heard_) say_(true);
+  }
 
   // A hello has come from the far end, which says whether it has heard this
   // end, and this returns that. It is answered while the far end has not

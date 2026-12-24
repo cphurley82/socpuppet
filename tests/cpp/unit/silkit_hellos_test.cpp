@@ -1,5 +1,6 @@
 #include "socpuppet/core/silkit_hellos.h"
 
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -41,6 +42,41 @@ TEST(WhenAnEndStartsListening, ItSaysHelloHavingHeardNothing) {
   end.hellos.Listening();
 
   EXPECT_THAT(end.said, ElementsAre(kNotHeard));
+}
+
+// ⚠️ SIL Kit's thread can hear the far end before the thread that makes the
+// pipe has said this end's first hello. A far end that listens late gets
+// the last hello alone: one that said nothing was heard would leave it
+// waiting for good, since this end, once heard, answers no more.
+TEST(WhenTheFarEndsHelloCameBeforeAnEndStartsListening,
+     ItsFirstHelloSaysItWasHeard) {
+  AnEnd end;
+  end.hellos.Came(kNotHeard);
+  end.said.clear();
+
+  end.hellos.Listening();
+
+  EXPECT_THAT(end.said, ElementsAre(kHeard));
+}
+
+// The same, a moment later: the far end's hello comes, and is answered,
+// while this end is saying its first.
+TEST(WhenTheFarEndsHelloComesWhileAnEndSaysItsFirst,
+     TheLastHelloSaidSaysItWasHeard) {
+  std::vector<bool> said;
+  SilKitHellos* its_hellos = nullptr;
+  bool the_far_ends_has_come = false;
+  SilKitHellos hellos{[&](bool heard) {
+    if (!std::exchange(the_far_ends_has_come, true)) {
+      its_hellos->Came(kNotHeard);
+    }
+    said.push_back(heard);
+  }};
+  its_hellos = &hellos;
+
+  hellos.Listening();
+
+  EXPECT_EQ(said.back(), kHeard);
 }
 
 TEST(WhenTheFarEndsFirstHelloComes, ItIsAnsweredWithOneThatSaysItWasHeard) {
