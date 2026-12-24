@@ -161,10 +161,14 @@ def test_vllm_serves_five_prompts_asked_at_once_from_a_grid_of_sixteen_in_fewer_
         f"{sum(each.bytes for each in sent)} bytes",
     )
     assert [each["tokens"] for each in answered] == list(asked.values())
-    # 💡 Fewer runs than one request after another takes, a run for a
-    # prompt and one for each token after it but the last: how many
-    # depends on when vLLM's scheduler came to hear of each request.
-    assert len(runs) < len(asked) * len(SMOL_LLAMA_220M_REFERENCE)
+    # 💡 One after another, each request is a run for its prompt and one
+    # for each token after it but the last: 40 runs. Together it is the
+    # first's eight steps and the fifth's eight after them, a run each,
+    # and two more at most for a step of more slots than a run's eight:
+    # the prompts are of 6, 5, 4, 8 and 4 tokens to this model too, so
+    # the count is the blade's (`test_vllm_on_cards.py`), whichever of
+    # them vLLM's scheduler had heard of by its first step.
+    assert len(runs) <= 2 * len(SMOL_LLAMA_220M_REFERENCE) + 2
     # And nothing crossed the links but what those runs send.
     assert_each_card_sent_its_six_neighbours(
         sent, sent_to_each_peer(model, runs, rows=ROWS, columns=COLUMNS)
