@@ -1,0 +1,323 @@
+"""🧵 Attention through a block table: several requests' keys and values in
+one pool of blocks, as vLLM's scheduler hands the blocks out.
+
+🎓 vLLM keeps a key-value cache in **blocks** (pages) of a few positions
+each, and gives a request blocks as it grows, any that are free: so a
+request's rows are wherever its blocks are, and a table of its blocks
+says where. These hold the plugin's attention to that, with no cards and
+then on 🎭 a card in numpy; vLLM serving several requests at once from it
+is test_vllm_on_cards.py.
+"""
+
+from typing import NamedTuple
+
+import pytest
+
+pytest.importorskip(
+    "vllm",
+    reason="🧵 vLLM is not installed: `uv sync --group vllm` brings it",
+    exc_type=ImportError,
+)
+
+import torch
+from socpuppet_vllm.operations import (
+    attention_from_pages,
+    causal_attention,
+    rows_of,
+)
+
+import numpy_card
+from socpuppet.torch_backend import CardBackend
+
+#: Positions to a block, and blocks to a request, in these tests: a context
+#: of 8 positions. The pool has 6 blocks, of which block 0 is nobody's.
+BLOCK = 4
+BLOCKS_A_REQUEST = 2
+POOL = 6
+
+
+class Asked(NamedTuple):
+    """A request: its positions' queries, keys and values, and its blocks
+    in order, with 0 for one it has not been given yet."""
+
+    query: torch.Tensor
+    key: torch.Tensor
+    value: torch.Tensor
+    blocks: list[int]
+
+
+def a_request(positions, *, blocks, heads=4):
+    """A request of `positions` positions, of 4 heads that share 2 heads of
+    keys and values, or of as many `heads` as those, with the blocks
+    `blocks`."""
+    assert len(blocks) == BLOCKS_A_REQUEST
+    return Asked(
+        torch.randn(positions, heads, 8),
+        torch.randn(positions, 2, 8),
+        torch.randn(positions, 2, 8),
+        blocks,
+    )
+
+
+def a_pool():
+    """A pool's keys and values, a row for each position of each block:
+    full of numbers nobody wrote, as a card's memory is of what requests
+    before left there."""
+    return torch.randn(POOL * BLOCK, 2, 8), torch.randn(POOL * BLOCK, 2, 8)
+
+
+def from_pages_in(keys, values):
+    """`attention_from_pages`, of the pool in `keys` and `values`."""
+
+    def attend(query, key, value, positions, slot_mapping, block_table):
+        return attention_from_pages(
+            query,
+            key,
+            value,
+            keys,
+            values,
+            positions,
+            slot_mapping,
+            rows_of(block_table, BLOCK),
+            scale=0.5,
+        )
+
+    return attend
+
+
+def in_runs(attend, requests, runs):
+    """Each request's positions' mixes, by its name: `attend` asked run by
+    run. A run is its slots, each a request's name and one of its
+    positions, and is given the slots' queries, keys and values, their
+    positions, the pool's row each writes (`slot_mapping`) and each one's
+    request's blocks (`block_table`)."""
+    mixed = {name: {} for name in requests}
+    for run in runs:
+        slots = [(requests[name], at) for name, at in run]
+        out = attend(
+            torch.stack([request.query[at] for request, at in slots]),
+            torch.stack([request.key[at] for request, at in slots]),
+            torch.stack([request.value[at] for request, at in slots]),
+            torch.tensor([at for _, at in slots]),
+            torch.tensor(
+                [
+                    request.blocks[at // BLOCK] * BLOCK + at % BLOCK
+                    for request, at in slots
+                ]
+            ),
+            torch.tensor([request.blocks for request, _ in slots]),
+        )
+        for slot, (name, at) in enumerate(run):
+            mixed[name][at] = out[slot]
+    return {
+        name: torch.stack([its[at] for at in sorted(its)])
+        for name, its in mixed.items()
+    }
+
+
+def alone(request):
+    """What causal attention of the request's own positions gives each."""
+    return causal_attention(
+        request.query, request.key, request.value, scale=0.5
+    )
+
+
+class TestAttentionFromPages:
+    def test_gives_each_of_two_requests_what_causal_attention_of_its_own_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        # Their blocks are neither in order nor side by side.
+        requests = {
+            "spam": a_request(6, blocks=[3, 1]),
+            "eggs": a_request(5, blocks=[2, 5]),
+        }
+        attend = from_pages_in(*a_pool())
+
+        mixed = in_runs(
+            attend,
+            requests,
+            [
+                [("spam", 0), ("spam", 1), ("spam", 2), ("eggs", 0)],
+                [("eggs", 1), ("spam", 3), ("eggs", 2), ("eggs", 3)],
+                [("spam", 4), ("eggs", 4), ("spam", 5)],
+            ],
+        )
+
+        torch.testing.assert_close(mixed["spam"], alone(requests["spam"]))
+        torch.testing.assert_close(mixed["eggs"], alone(requests["eggs"]))
+
+    def test_gives_the_same_where_each_head_has_keys_and_values_of_its_own(
+        self,
+    ):
+        torch.manual_seed(0)
+        requests = {
+            "spam": a_request(6, blocks=[3, 1], heads=2),
+            "eggs": a_request(5, blocks=[2, 5], heads=2),
+        }
+        attend = from_pages_in(*a_pool())
+
+        mixed = in_runs(
+            attend,
+            requests,
+            [
+                [("spam", 0), ("spam", 1), ("spam", 2), ("eggs", 0)],
+                [("eggs", 1), ("spam", 3), ("eggs", 2), ("eggs", 3)],
+                [("spam", 4), ("eggs", 4), ("spam", 5)],
+            ],
+        )
+
+        torch.testing.assert_close(mixed["spam"], alone(requests["spam"]))
+        torch.testing.assert_close(mixed["eggs"], alone(requests["eggs"]))
+
+    def test_of_a_request_without_all_its_blocks_yet_reads_nothing_of_block_0(
+        self,
+    ):
+        torch.manual_seed(0)
+        # 🎓 Block 0 is vLLM's null block: no request is given it, and a
+        # table has it where a request has no block yet.
+        requests = {"spam": a_request(3, blocks=[4, 0])}
+        attend = from_pages_in(*a_pool())
+
+        mixed = in_runs(
+            attend, requests, [[("spam", 0), ("spam", 1)], [("spam", 2)]]
+        )
+
+        torch.testing.assert_close(mixed["spam"], alone(requests["spam"]))
+
+    def test_of_a_request_given_blocks_another_left_reads_nothing_the_other_wrote(
+        self,
+    ):
+        torch.manual_seed(0)
+        earlier = {"spam": a_request(8, blocks=[1, 2])}
+        requests = {"eggs": a_request(5, blocks=[2, 1])}
+        attend = from_pages_in(*a_pool())
+        in_runs(attend, earlier, [[("spam", at) for at in range(8)]])
+
+        mixed = in_runs(
+            attend,
+            requests,
+            [
+                [("eggs", 0), ("eggs", 1), ("eggs", 2)],
+                [("eggs", 3)],
+                [("eggs", 4)],
+            ],
+        )
+
+        torch.testing.assert_close(mixed["eggs"], alone(requests["eggs"]))
+
+    def test_given_a_slot_twice_gives_both_what_causal_attention_gives_it(self):
+        torch.manual_seed(0)
+        request = a_request(2, blocks=[3, 0])
+        keys, values = a_pool()
+
+        mixed = attention_from_pages(
+            request.query[[0, 1, 1]],
+            request.key[[0, 1, 1]],
+            request.value[[0, 1, 1]],
+            keys,
+            values,
+            torch.tensor([0, 1, 1]),
+            torch.tensor([3 * BLOCK, 3 * BLOCK + 1, 3 * BLOCK + 1]),
+            rows_of(torch.tensor([request.blocks] * 3), BLOCK),
+            scale=0.5,
+        )
+
+        torch.testing.assert_close(mixed[[0, 1]], alone(request))
+        torch.testing.assert_close(mixed[2], mixed[1])
+
+
+class TestTheRowsOfABlockTable:
+    def test_are_each_blocks_rows_in_the_order_of_the_tables_blocks(self):
+        rows = rows_of(torch.tensor([[3, 1], [2, 0]]), 4)
+
+        assert rows.tolist() == [
+            [12, 13, 14, 15, 4, 5, 6, 7],
+            [8, 9, 10, 11, 0, 1, 2, 3],
+        ]
+
+
+class KeepsAPool(torch.nn.Module):
+    """Attention of a run's slots, its pool in two buffers, as the plugin's
+    worker keeps one for each of a model's attention layers."""
+
+    def __init__(self):
+        super().__init__()
+        keys, values = a_pool()
+        self.register_buffer("keys", keys)
+        self.register_buffer("values", values)
+
+    def forward(self, query, key, value, positions, slot_mapping, block_table):
+        return attention_from_pages(
+            query,
+            key,
+            value,
+            self.keys,
+            self.values,
+            positions,
+            slot_mapping,
+            rows_of(block_table, BLOCK),
+            scale=0.5,
+        )
+
+
+def compiled_for_a_card(kept):
+    """`kept`, compiled for a card in numpy, to be called with no gradients."""
+    compiled = torch.compile(
+        kept,
+        backend=CardBackend(numpy_card.Host(), numpy_card.Card()),
+        dynamic=False,
+        fullgraph=True,
+    )
+
+    def on_a_card(*given):
+        with torch.no_grad():
+            return compiled(*given)
+
+    return on_a_card
+
+
+#: Two requests' slots in three runs of four slots each, the last one's
+#: fourth its third again. 💡 One shape, so one entry of the card's
+#: program, which a second shape would load again, emptying the pool.
+RUNS_OF_FOUR = [
+    [("spam", 0), ("spam", 1), ("spam", 2), ("eggs", 0)],
+    [("eggs", 1), ("spam", 3), ("eggs", 2), ("eggs", 3)],
+    [("spam", 4), ("eggs", 4), ("spam", 5), ("spam", 5)],
+]
+
+
+@pytest.mark.usefixtures("fresh_dynamo")
+class TestAttentionFromPagesOnACard:
+    @pytest.fixture
+    def requests(self):
+        torch.manual_seed(0)
+        return {
+            "spam": a_request(6, blocks=[3, 1]),
+            "eggs": a_request(5, blocks=[2, 5]),
+        }
+
+    def test_gives_each_of_two_requests_what_causal_attention_of_its_own_gives_it(
+        self, requests
+    ):
+        on_a_card = compiled_for_a_card(KeepsAPool())
+
+        mixed = in_runs(on_a_card, requests, RUNS_OF_FOUR)
+
+        # 💡 The card's sums are numpy's, in another order than PyTorch's:
+        # as near as 32-bit floats come, and no nearer.
+        for name, request in requests.items():
+            torch.testing.assert_close(
+                mixed[name], alone(request), rtol=1e-4, atol=1e-5
+            )
+
+    def test_keeps_the_pool_on_the_card_and_never_writes_the_hosts(
+        self, requests
+    ):
+        kept = KeepsAPool()
+        keys, values = kept.keys.clone(), kept.values.clone()
+
+        in_runs(compiled_for_a_card(kept), requests, RUNS_OF_FOUR)
+
+        torch.testing.assert_close(kept.keys, keys, rtol=0, atol=0)
+        torch.testing.assert_close(kept.values, values, rtol=0, atol=0)

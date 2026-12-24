@@ -176,6 +176,92 @@ def attention_from_a_cache(
     return torch.bmm(weights, _by_head(values, heads)).transpose(0, 1)
 
 
+def rows_of(block_table: torch.Tensor, block_size: int) -> torch.Tensor:
+    """The pool's row of each position of each slot's request.
+
+    `block_table` is (slots, blocks a request): the blocks of each slot's
+    request, in the order of its positions, each `block_size` rows of the
+    pool, block 0 from row 0. Returns (slots, the positions of a
+    request's blocks): the row of the request's position 0, of its
+    position 1, and so on, to the end of its last block.
+    """
+    slots = block_table.shape[0]
+    first = block_table.unsqueeze(2) * block_size
+    return (first + torch.arange(block_size)).reshape(slots, -1)
+
+
+def attention_from_pages(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    rows: torch.Tensor,
+    *,
+    scale: float,
+) -> torch.Tensor:
+    """Each slot's mix of the values its own request keeps, up to its own.
+
+    🎓 A run's **slots** are tokens of any requests: `query` is theirs,
+    (slots, heads, head size), `key` and `value` their keys and values,
+    (slots, their heads, head size), and `positions` each one's position
+    in its own request. `keys` and `values` are a pool that the requests
+    share, (rows, their heads, head size). Each slot's key and value are
+    written to the pool's row `slot_mapping` says, and its mix is of the
+    rows `rows` gives its request, (slots, context), up to its position:
+    what `causal_attention` of its request's tokens alone gives it. The
+    names are vLLM's, whose scheduler says which rows are whose
+    (`rows_of` its block table).
+
+    💡 A slot reads nothing past its own position, so what a request's
+    rows held before it, and the rows of a block it has not been given,
+    are no part of an answer. ⚠️ A row given twice in a run must come
+    with the same key and value each time.
+    """
+    keys.index_copy_(0, slot_mapping, key)
+    values.index_copy_(0, slot_mapping, value)
+    slots, heads, size = query.shape
+    context = rows.shape[1]
+    scores = torch.bmm(
+        query.reshape(slots * heads, 1, size),
+        _of_each_slot(keys, rows, heads).transpose(1, 2),
+    )
+    # A row of truths for each slot: its request's positions up to its own,
+    # and the same for each of its heads.
+    seen = (torch.arange(context) <= positions.unsqueeze(1)).unsqueeze(1)
+    seen = seen.expand(slots, heads, context).reshape(slots * heads, 1, context)
+    weights = torch.softmax(
+        torch.where(seen, scores * scale, float("-inf")), dim=-1
+    )
+    mixed = torch.bmm(weights, _of_each_slot(values, rows, heads))
+    return mixed.reshape(slots, heads, size)
+
+
+def _of_each_slot(
+    pool: torch.Tensor, rows: torch.Tensor, heads: int
+) -> torch.Tensor:
+    """A pool's keys or values at each slot's `rows`, for each query head.
+
+    `pool` is (rows, their heads, head size) and `rows` (slots, context).
+    Each of their heads is shared by as many of the queries' as it takes
+    to make `heads`: (slots times heads, context, head size).
+    """
+    slots, context = rows.shape
+    _, kv_heads, size = pool.shape
+    # 💡 A lookup of rows by their numbers, as a table of embeddings is
+    # read: the card's GATHER.
+    its = torch.nn.functional.embedding(
+        rows.reshape(-1), pool.reshape(pool.shape[0], kv_heads * size)
+    )
+    its = its.reshape(slots, context, kv_heads, size).permute(0, 2, 1, 3)
+    shared = heads // kv_heads
+    if shared > 1:
+        its = its.unsqueeze(2).expand(slots, kv_heads, shared, context, size)
+    return its.reshape(slots * heads, context, size)
+
+
 def _by_head(x: torch.Tensor, heads: int) -> torch.Tensor:
     """Keys or values, with a row for each of the queries' `heads`.
 
