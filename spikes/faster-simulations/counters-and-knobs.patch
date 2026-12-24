@@ -43,7 +43,7 @@ index e0bc7680..9b3815b0 100644
  
  // What the accelerator card's tensor engine does, with no simulator
 diff --git a/src/socpuppet/models/process_bridge_end.h b/src/socpuppet/models/process_bridge_end.h
-index 4dc1bde1..eb291429 100644
+index 112c903a..4ba4a0f1 100644
 --- a/src/socpuppet/models/process_bridge_end.h
 +++ b/src/socpuppet/models/process_bridge_end.h
 @@ -2,12 +2,16 @@
@@ -172,16 +172,7 @@ index 4dc1bde1..eb291429 100644
  class ProcessBridgeEnd;
  
  // Every process bridge end in this process. 💡 A process is one thread,
-@@ -71,6 +177,8 @@ class ProcessBridges {
-     is_read_at_each_look_[place] = true;
-     read_at_each_look_.push_back(place);
-   }
-+  // SPIKE: how many requests and wires wait to be done, in every end.
-+  void ToDo(std::ptrdiff_t more) { to_do_ += more; }
- 
-   // Takes what has come through every pipe: replies are put by for the
-   // calls that wait for them, and the far ends' requests for answering; in
-@@ -123,7 +231,8 @@ class ProcessBridges {
+@@ -123,7 +229,8 @@ class ProcessBridges {
    // descriptors of far ends that are not bridges', becoming readable ends the
    // wait too. ⚠️ Without `until`, throws if every far end is in this process or
    // has gone, as nothing can come; with it, it waits out the time.
@@ -191,24 +182,7 @@ index 4dc1bde1..eb291429 100644
        std::optional<std::chrono::steady_clock::time_point> until = {},
        std::span<const int> others = {});
  
-@@ -157,6 +266,8 @@ class ProcessBridges {
-   // (SIL Kit's).
-   ReadableDescriptors waited_on_;
-   std::vector<std::optional<int>> end_waits_on_;
-+  // SPIKE: how many requests the ends have to answer, all told.
-+  std::ptrdiff_t to_do_ = 0;
-   SpinBeforeSleeping spin_policy_;
-   bool in_step_ = false;
-   bool said_goodbye_ = false;
-@@ -321,6 +432,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
-       }
-     }
-     to_do_ = std::move(left);
-+    bridges_.ToDo(-static_cast<std::ptrdiff_t>(asked.size()));
-     for (Message& request : asked) Answer(request);
-     return !asked.empty();
-   }
-@@ -421,6 +533,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -431,6 +538,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
      const bool read = transaction.is_read();
      const std::uint32_t length = transaction.get_data_length();
      const std::uint64_t id = ++last_id_;
@@ -216,7 +190,7 @@ index 4dc1bde1..eb291429 100644
      Send({
          .kind = Message::Kind::kRequest,
          .command = read ? Message::Command::kRead : Message::Command::kWrite,
-@@ -434,15 +547,22 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -444,15 +552,22 @@ class ProcessBridgeEnd : public sc_core::sc_module {
                             transaction.get_data_ptr() + length),
          .extensions = std::move(*extensions),
      });
@@ -241,7 +215,7 @@ index 4dc1bde1..eb291429 100644
      bool slept = false;
      for (;;) {
        const bool something_came = bridges_.TakeWhatHasCome();
-@@ -452,12 +572,30 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -462,12 +577,30 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        // ⚠️ Debug transport may not wait in simulated time, and an ordinary
        // transaction may: a debug access answers only the far ends' debug
        // accesses, and theirs wait for the kernel.
@@ -272,7 +246,7 @@ index 4dc1bde1..eb291429 100644
          return reply;
        }
        if (pipe_.FarEndHasGone()) {
-@@ -466,9 +604,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -476,9 +609,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          a_crossing_found_it_gone_ = true;
          return std::nullopt;
        }
@@ -286,7 +260,7 @@ index 4dc1bde1..eb291429 100644
          bridges_.WaitForWhatComes();
        }
      }
-@@ -504,7 +646,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -514,6 +651,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        // Dropped: the run ends with the error, by name, between moments
        // (ProcessBridges::ThrowWhatWentWrong).
      } else {
@@ -294,16 +268,9 @@ index 4dc1bde1..eb291429 100644
 +        Times().Add('T', BridgeCounts::Now(), message.id);
 +      }
        to_do_.push_back(std::move(message));
-+      bridges_.ToDo(1);
+       bridges_.MoreToDo(1);
        asked_.notify(sc_core::SC_ZERO_TIME);
-     }
-   }
-@@ -544,10 +690,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
-       while (to_do_.empty()) wait(asked_);
-       Message message = std::move(to_do_.front());
-       to_do_.pop_front();
-+      bridges_.ToDo(-1);
-       if (message.kind == Message::Kind::kWire) {
+@@ -560,6 +700,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          wire_out[message.address].write(message.data[0] != 0);
          wait(sc_core::SC_ZERO_TIME);
        } else {
@@ -311,7 +278,7 @@ index 4dc1bde1..eb291429 100644
          Answer(message);
        }
      }
-@@ -595,6 +743,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -607,6 +748,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
    // more than the largest transaction, or a write whose bytes are not as
    // many as it says, is refused and not made.
    void Answer(Message& request) {
@@ -323,7 +290,7 @@ index 4dc1bde1..eb291429 100644
      const bool read = request.command == Message::Command::kRead;
      if (request.length > kLargestProcessBridgeTransaction) {
        Reply(request, tlm::TLM_BURST_ERROR_RESPONSE, {});
-@@ -623,7 +776,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -635,7 +781,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        return;
      }
      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
@@ -334,7 +301,7 @@ index 4dc1bde1..eb291429 100644
      Reply(request, transaction.get_response_status(),
            read ? std::move(data) : std::vector<std::uint8_t>{});
    }
-@@ -632,6 +788,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -644,6 +793,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
    // debugger's with how many bytes the target gave, `given`.
    void Reply(const Message& request, tlm::tlm_response_status status,
               std::vector<std::uint8_t> data, unsigned given = 0) {
@@ -342,7 +309,7 @@ index 4dc1bde1..eb291429 100644
      Send({
          .kind = Message::Kind::kReply,
          .length = given,
-@@ -655,6 +812,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -667,6 +817,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
    // spins: the blade spike's figure, at which one thread a process was as
    // fast as three.
    static constexpr std::chrono::microseconds kLongestSpin{50};
@@ -364,7 +331,7 @@ index 4dc1bde1..eb291429 100644
  
    ProcessBridgePipe& pipe_;
    ProcessBridges& bridges_;
-@@ -696,6 +868,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -708,6 +873,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
    // those it names are read. Those it does not name cost the look
    // nothing: a watched pipe stops saying so only in a send, and its end
    // tells of that then (ReadAtEachLook).
@@ -373,7 +340,7 @@ index 4dc1bde1..eb291429 100644
    bool something_came = false;
    for (const int descriptor : watched_.Readable()) {
      const std::size_t place =
-@@ -726,10 +900,19 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -738,6 +905,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
      read_at_each_look_[index] = read_at_each_look_.back();
      read_at_each_look_.pop_back();
    }
@@ -382,18 +349,7 @@ index 4dc1bde1..eb291429 100644
    return something_came;
  }
  
- inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
-+  // SPIKE: with $SOCPUPPET_ANSWER=counted, no end is asked while none has
-+  // anything to do.
-+  static const bool counted = [] {
-+    const char* how = std::getenv("SOCPUPPET_ANSWER");
-+    return how != nullptr && how[0] == 'c';
-+  }();
-+  if (counted && to_do_ == 0) return false;
-   bool answered = false;
-   for (ProcessBridgeEnd* end : ends_) {
-     if (end->AnswerWhatWasAsked(debuggers_only)) answered = true;
-@@ -811,7 +994,7 @@ inline std::span<const int> ProcessBridges::WhatToWaitOn() {
+@@ -829,7 +998,7 @@ inline std::span<const int> ProcessBridges::WhatToWaitOn() {
    return waited_on_.ToWaitOn();
  }
  
@@ -402,7 +358,7 @@ index 4dc1bde1..eb291429 100644
      std::optional<std::chrono::steady_clock::time_point> until,
      std::span<const int> others) {
    std::vector<pollfd> waited_on;
-@@ -823,7 +1006,7 @@ inline void ProcessBridges::WaitForWhatComes(
+@@ -841,7 +1010,7 @@ inline void ProcessBridges::WaitForWhatComes(
    }
    if (waited_on.empty() && until) {
      std::this_thread::sleep_until(*until);
@@ -411,7 +367,7 @@ index 4dc1bde1..eb291429 100644
    }
    if (waited_on.empty()) {
      for (const ProcessBridgeEnd* end : ends_) {
-@@ -850,12 +1033,26 @@ inline void ProcessBridges::WaitForWhatComes(
+@@ -868,12 +1037,26 @@ inline void ProcessBridges::WaitForWhatComes(
    };
    // ⚠️ nfds_t is narrower than a size on macOS.
    const auto count = static_cast<nfds_t>(waited_on.size());

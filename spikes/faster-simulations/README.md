@@ -17,7 +17,7 @@ This spike asks where a simulation's time on the wall clock goes, and what would
 | `counts.py` | Sums what each process's bridges counted (it needs `counters-and-knobs.patch` built). |
 | `timeline.py` | A crossing stage by stage across the two processes it is between: sent, taken, answered, the reply seen (it needs the same patch built, and `$SOCPUPPET_TIMELINE`). |
 | `steps.py` | What one step of the tensor engine costs, for a Python function that does nothing, `ADD` and `REARRANGE`. |
-| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits, and a timer by name around any part), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`; what each process's bridges did and when, written to `$SOCPUPPET_TIMELINE.<pid>`; and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_ANSWER=counted`, `SOCPUPPET_OUTSIDE=lazy`, `SOCPUPPET_IDLE_SPIN_US` and `SOCPUPPET_IDLE_SPIN_POLICY` ([what each is](#a-crossing-part-by-part)), `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
+| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits, and a timer by name around any part), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`; what each process's bridges did and when, written to `$SOCPUPPET_TIMELINE.<pid>`; and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_OUTSIDE=lazy`, `SOCPUPPET_IDLE_SPIN_US` and `SOCPUPPET_IDLE_SPIN_POLICY` ([what each is](#a-crossing-part-by-part)), `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
 | `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn: the way that was measured and not taken. |
 
 ## Running it
@@ -301,24 +301,24 @@ The two sends are 2.3 µs of it and the transaction a quarter of one. The rest i
 
 ✅ **A look asks nothing of a pipe that has nothing.** The system names the pipes that have something in one call, but a look walked all 800 ends to ask each first whether its pipe could still tell by its descriptor, which was the 6.5 µs: 12 s of the 24 s of processor time that bringing the 15 by 15 grid up still took. Now a look reads the pipes the system names and the few that cannot tell just now, which the bridges keep a list of: 0.6 µs a look for either grid, and a crossing of the 15 by 15 grid waits 15 µs where it waited 128. ⚠️ For this a pipe promises one thing more: that it stops telling by its descriptor only in a send (`core/process_bridge_pipe.h`).
 
-🚧 **A call that waits still asks every end whether it has a request to answer**, each turn of its spin. With `SOCPUPPET_ANSWER=counted` no end is asked while none has one: 6.07 s to 4.90 s for the 15 by 15 grid, and nothing to see for 8 by 8.
+✅ **A call that waits asks no end to answer while none has anything to do.** It asked every end each turn of its spin, 800 of them for nothing. The bridges now count what their ends have to do: 6.27 s to 4.82 s for the 15 by 15 grid, and 0.69 s to 0.63 s for the 8 by 8 grid brought up. ⚠️ A count and not a flag that a pass clears: an answer may make a crossing of its own, and its wait must still see what the ends after it have to do. A review found that before any run did.
 
-The builds against `main`, taking turns (`measure.py --trees`), each the middle of five:
+The builds against `main`, taking turns (`measure.py --trees`), each the middle of five; the last column is from a second sitting, in which the column before it came out within a hundredth part of what it is here:
 
-| Layout | Firmware | `main` | Waits by `epoll` | And reads once | And a look asks nothing |
-|---|---|---|---|---|---|
-| 15 by 15 brought up, 8 cores | 🎭 stand-in | 36.73 s | 10.75 s | 10.57 s | 6.25 s |
-| 8 by 8 brought up, 8 cores | 🎭 stand-in | 0.896 s | 0.784 s | 0.769 s | 0.678 s |
-| 4 by 4 brought up, 8 cores | 🎭 stand-in | 0.181 s | 0.179 s | 0.175 s | 0.174 s |
-| 8 by 8, 2 cores | 🎭 stand-in | 2.003 s | 1.826 s | 1.810 s | 1.658 s |
-| 8 by 8, 8 cores | 🎭 stand-in | 1.685 s | 1.583 s | 1.545 s | 1.453 s |
-| 8 by 8, 12 cores | 🎭 stand-in | 1.756 s | 1.676 s | 1.648 s | 1.538 s |
-| 8 by 8, 8 cores | Zephyr | 2.069 s | 1.980 s | 1.947 s | 1.857 s |
-| 4 by 4, 8 cores | Zephyr | 0.437 s | 0.440 s | 0.420 s | 0.411 s |
-| 4 by 4, 17 cores | 🎭 stand-in | 0.606 s | 0.577 s | 0.600 s | 0.582 s |
-| Blade, 6 cores | 🎭 stand-in | 0.205 s | 0.207 s | 0.202 s | 0.201 s |
-| 8 by 8, 1 core | 🎭 stand-in | 1.489 s | 1.474 s | 1.460 s | 1.466 s |
-| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.589 s | 3.519 s | 3.503 s | 3.531 s |
+| Layout | Firmware | `main` | Waits by `epoll` | And reads once | And a look asks nothing | And a waiting call asks none |
+|---|---|---|---|---|---|---|
+| 15 by 15 brought up, 8 cores | 🎭 stand-in | 36.73 s | 10.75 s | 10.57 s | 6.25 s | 4.82 s |
+| 8 by 8 brought up, 8 cores | 🎭 stand-in | 0.896 s | 0.784 s | 0.769 s | 0.678 s | 0.631 s |
+| 4 by 4 brought up, 8 cores | 🎭 stand-in | 0.181 s | 0.179 s | 0.175 s | 0.174 s | |
+| 8 by 8, 2 cores | 🎭 stand-in | 2.003 s | 1.826 s | 1.810 s | 1.658 s | 1.596 s |
+| 8 by 8, 8 cores | 🎭 stand-in | 1.685 s | 1.583 s | 1.545 s | 1.453 s | 1.407 s |
+| 8 by 8, 12 cores | 🎭 stand-in | 1.756 s | 1.676 s | 1.648 s | 1.538 s | 1.490 s |
+| 8 by 8, 8 cores | Zephyr | 2.069 s | 1.980 s | 1.947 s | 1.857 s | 1.802 s |
+| 4 by 4, 8 cores | Zephyr | 0.437 s | 0.440 s | 0.420 s | 0.411 s | |
+| 4 by 4, 17 cores | 🎭 stand-in | 0.606 s | 0.577 s | 0.600 s | 0.582 s | 0.597 s |
+| Blade, 6 cores | 🎭 stand-in | 0.205 s | 0.207 s | 0.202 s | 0.201 s | 0.201 s |
+| 8 by 8, 1 core | 🎭 stand-in | 1.489 s | 1.474 s | 1.460 s | 1.466 s | 1.463 s |
+| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.589 s | 3.519 s | 3.503 s | 3.531 s | 3.577 s |
 
 ## What was tried and not landed
 

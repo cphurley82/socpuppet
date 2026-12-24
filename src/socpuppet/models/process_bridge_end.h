@@ -127,6 +127,12 @@ class ProcessBridges {
       std::optional<std::chrono::steady_clock::time_point> until = {},
       std::span<const int> others = {});
 
+  // For an end: it has `more` to do, which a call that waits may be able
+  // to answer (AnswerWhatWasAsked), or that many `fewer`, taken to be
+  // done.
+  void MoreToDo(std::size_t more) { to_do_ += more; }
+  void FewerToDo(std::size_t fewer) { to_do_ -= fewer; }
+
   // What says whether a call of this process spins before it waits so, as
   // its calls' spins have gone: one for the process, since its cores are.
   SpinBeforeSleeping& SpinPolicy() { return spin_policy_; }
@@ -157,6 +163,9 @@ class ProcessBridges {
   // (SIL Kit's).
   ReadableDescriptors waited_on_;
   std::vector<std::optional<int>> end_waits_on_;
+  // How many things the ends have to do, all told: each end counts one in
+  // as it puts it by, and out as it takes it to do it.
+  std::size_t to_do_ = 0;
   SpinBeforeSleeping spin_policy_;
   bool in_step_ = false;
   bool said_goodbye_ = false;
@@ -321,6 +330,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       }
     }
     to_do_ = std::move(left);
+    bridges_.FewerToDo(asked.size());
     for (Message& request : asked) Answer(request);
     return !asked.empty();
   }
@@ -505,6 +515,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       // (ProcessBridges::ThrowWhatWentWrong).
     } else {
       to_do_.push_back(std::move(message));
+      bridges_.MoreToDo(1);
       asked_.notify(sc_core::SC_ZERO_TIME);
     }
   }
@@ -544,6 +555,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       while (to_do_.empty()) wait(asked_);
       Message message = std::move(to_do_.front());
       to_do_.pop_front();
+      bridges_.FewerToDo(1);
       if (message.kind == Message::Kind::kWire) {
         wire_out[message.address].write(message.data[0] != 0);
         wait(sc_core::SC_ZERO_TIME);
@@ -730,6 +742,12 @@ inline bool ProcessBridges::TakeWhatHasCome() {
 }
 
 inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
+  // 💡 Nearly always no end has anything to do: a call that waits asks
+  // each turn of its spin, and a process may have hundreds of ends. ⚠️ A
+  // count, and not a flag this pass would clear: an answer may make a
+  // crossing of its own, whose wait must still see what the ends this
+  // pass has not reached have to do.
+  if (to_do_ == 0) return false;
   bool answered = false;
   for (ProcessBridgeEnd* end : ends_) {
     if (end->AnswerWhatWasAsked(debuggers_only)) answered = true;
