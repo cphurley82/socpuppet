@@ -25,10 +25,10 @@ call the model with every shape it will be given before the runs that
 matter: a warm-up, as vLLM's is.
 
 A model split across cards is a model for each card, each of which calls
-the collectives (`socpuppet.lowering.all_reduce`, `send` and `receive`)
-where its part meets the others', as vLLM's tensor-parallel layers do
-(`socpuppet.llama` splits a Llama so). A `CardGroup` compiles each card's,
-and runs them together.
+the collectives (`socpuppet.lowering.all_reduce`, `all_gather`, `send` and
+`receive`) where its part meets the others', as vLLM's tensor-parallel
+layers do (`socpuppet.llama` splits a Llama so). A `CardGroup` compiles
+each card's, and runs them together.
 
 ⚠️ PyTorch is not one of socpuppet's own dependencies: `uv sync --group
 pytorch`, or `pip install torch`.
