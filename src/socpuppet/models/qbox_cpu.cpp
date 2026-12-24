@@ -175,6 +175,13 @@ struct QboxCpu::Core {
   void KeepTheKernelWaiting() { held_.async_attach_suspending(); }
   void LetTheKernelGo() { held_.async_detach_suspending(); }
 
+  // For a CPU with a GDB server. 🎓 QEMU stops for a debugger on a thread
+  // of its own, and tells SystemC's by a request the kernel takes as it
+  // next runs: a run that waits is told not to wait long.
+  void CountAmongTheCpusADebuggerMayStop() {
+    a_debugger_may_stop_it_.emplace();
+  }
+
   // Has QBox tell `told` on SystemC's thread, as QEMU's machine stops for
   // the debugger and runs again (a patch: docs/upstream.md).
   void HearWhenTheMachineStopsOrRuns(std::function<void(bool stopped)> told) {
@@ -267,6 +274,8 @@ struct QboxCpu::Core {
   tlm_utils::simple_target_socket<Core> from_core_{"from_core"};
   // What keeps the kernel waiting while the CPU is held for a debugger.
   gs::async_event held_{/*start_attached=*/false};
+  // Counts the CPU among those a debugger may stop, if it has a GDB server.
+  std::optional<ACpuADebuggerMayStop> a_debugger_may_stop_it_;
   QemuInstanceManager manager_{"qemu_manager"};
   QemuInstance instance_{"qemu", &manager_, QemuInstance::Target::RISCV64};
   cpu_riscv64 core_{"core", instance_, /*hartid=*/0};
@@ -282,6 +291,7 @@ QboxCpu::QboxCpu(const sc_core::sc_module_name& name, std::uint64_t xlen,
   // Once, in the first delta cycle, before QBox's thread runs the CPU; and
   // the rest once the board has settled.
   if (gdb_port != 0) {
+    core_->CountAmongTheCpusADebuggerMayStop();
     core_->HearWhenTheMachineStopsOrRuns(
         [this](bool stopped) { OnTheMachineStoppedOrRunning(stopped); });
     SC_METHOD(HoldForTheDebugger);

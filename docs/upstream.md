@@ -121,6 +121,16 @@ Each entry says:
 - **Kind**: build.
 - **When it lands**: delete the stub and its library in `src/socpuppet/CMakeLists.txt`.
 
+### A request from another thread cannot wake a program that waits outside the kernel
+
+- **Where**: `src/sysc/communication/sc_prim_channel.cpp`, `sc_prim_channel_registry::async_update_list`: `append()`, which `async_request_update()` comes to, and the semaphore that `suspend()` waits on.
+- **What is wrong**: `async_request_update()` is how another thread asks for SystemC's thread, and the only wait it can end is the kernel's own, inside `sc_start`, on a semaphore private to the registry (`async_attach_suspending`). A program that runs the kernel a step at a time and waits in between on descriptors of its own has nothing to add to its `poll()`: no descriptor, and no callback. socpuppet's free run and its pump wait so, to let idle time pass at the wall's pace and to hear their far ends meanwhile. What a debugger says to a sleeping CPU is such a request, on QBox's CPU (QEMU's thread kicks the CPU through `gs::async_event`, which offers no hook either), so it was heard at the firmware's next timer: a read of a device's register after Ctrl-C took 3.5 s beside a timer 4 s ahead.
+- **How to see it**: `tests/cpp/platform/run_free_test.cpp`'s `WhenADebuggerSpeaksToACpuWhileTheRunWaitsOutIdleTime`, with `Platform::LongestWaitOnTheWall` made to return nothing: the run lasts the side's ten seconds. And `tests/python/test_gdb.py`'s `TestWhenADebuggerInterruptsACpuAsleepWhileTheRunWaitsForItsNextTimer` under `ctest --preset qbox`.
+- **What we do**: no patch. While a CPU has a GDB server (`CpusADebuggerMayStop` in `src/socpuppet/platform/debugged_cpus.h`), a wait on the wall is 10 ms at most (`Platform::LongestWaitOnTheWall`), after which the run goes round and the kernel takes the request: a hundred rounds a second while idle, in a run with a `gdb_port` only.
+- **Upstream fix**: a callback the registry calls from `append()`, set by the program that embeds the kernel, or a descriptor that becomes readable there. Either lets an embedder end its own wait.
+- **Kind**: missing feature.
+- **When it lands**: have the callback write to a descriptor that the free run and the pump wait on, and, once DBT-RISE's break asks with `async_request_update()` too ([its entry](#a-debuggers-break-wakes-a-sleeping-core-from-the-gdb-servers-thread)), delete `LongestWaitOnTheWall` and the count.
+
 ## SystemC CCI
 
 [accellera-official/cci](https://github.com/accellera-official/cci), SystemC's configuration library (CCI), whose parameters a model reads as it is built. socpuppet gets it as the copy SCC bundles in `third_party/cci-1.0.1`, so the fix belongs to Accellera, and SCC would pick it up from there.
@@ -385,6 +395,16 @@ Each entry says:
 - **Upstream fix**: hand register accesses to the simulation's thread, as memory accesses are.
 - **Kind**: bug.
 - **When it lands**: delete `wait_for_the_cpu_to_stop`, and the debugger may attach whenever it likes.
+
+### A debugger's break wakes a sleeping core from the GDB server's thread
+
+- **Where**: `src/sysc/core2sc_adapter.h`, `cancel_wait()`, which `riscv_target_adapter<ARCH>::trigger_debugger_stop_event` in `src/iss/debugger/riscv_target_adapter.h` calls, and DBT-RISE-Core's `gdb_session` calls that as it receives a break.
+- **What is wrong**: `cancel_wait()` calls `debugger_stop_evt.notify(sc_core::SC_ZERO_TIME)` on the GDB server's thread. `sc_event::notify` is for SystemC's thread alone: from another it changes the kernel's list of events with no lock, while the kernel may be running, and it wakes no kernel that is waiting. `sc_prim_channel::async_request_update()` is what SystemC has for this.
+- **How to see it**: read the three places. Under socpuppet's free run, which waits outside the kernel while the firmware sleeps, the stop was heard at the firmware's next timer: Ctrl-C was answered after 3.5 s beside a timer 4 s ahead (`tests/python/test_gdb.py`, `TestWhenADebuggerInterruptsACpuAsleepWhileTheRunWaitsForItsNextTimer`).
+- **What we do**: nothing about the unlocked call. For the wait, a run with a GDB server waits 10 ms at most at a time, as for QBox's CPU (the entry under SystemC).
+- **Upstream fix**: a primitive channel in the adapter whose `update()` notifies the event, asked for with `async_request_update()` from the server's thread.
+- **Kind**: bug.
+- **When it lands**: nothing to delete.
 
 ### Every core adds its `sysc` command to core 0's debug adapter
 

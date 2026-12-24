@@ -20,6 +20,7 @@
 #include "socpuppet/models/hart_adapter.h"
 #include "socpuppet/models/hart_registers.h"
 #include "socpuppet/models/tie_low.h"
+#include "socpuppet/platform/debugged_cpus.h"
 
 namespace socpuppet {
 
@@ -149,6 +150,10 @@ struct DbtRiseCpu::Core {
     // The GDB server is DBT-RISE's own, and each CPU that asks has one of
     // its own, on its own port. Zero means none.
     complex_.gdb_server_port.set_value(gdb_port);
+    // 🎓 The server tells the core to stop on a thread of its own, and the
+    // core finds out as the kernel next runs it: a run that waits is told
+    // not to wait long.
+    if (gdb_port != 0) a_debugger_may_stop_it_.emplace();
 
     for (auto* from_core : {&from_fetch_, &from_data_}) {
       from_core->register_b_transport(this, &Core::b_transport);
@@ -319,6 +324,8 @@ struct DbtRiseCpu::Core {
   DbtRiseCpu& cpu_;
   std::uint64_t xlen_;
   bool has_supervisor_mode_;
+  // Counts the CPU among those a debugger may stop, if it has a GDB server.
+  std::optional<ACpuADebuggerMayStop> a_debugger_may_stop_it_;
   // What firmware last wrote to each of the two selecting registers.
   std::uint32_t miselect_ = 0;
   std::uint32_t siselect_ = 0;

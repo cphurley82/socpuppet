@@ -375,6 +375,102 @@ class TestWhenADebuggerInterruptsACpuAsleepInWfi:
         assert moved == 0
 
 
+#: Where the bus has the UART, and its line status register there.
+UART_BASE = 0x1000_0000
+UART_LINE_STATUS = 5
+#: How far ahead the next thing due is while the CPU sleeps, in seconds of
+#: simulated time, which a free run lets pass at the wall's pace. A
+#: debugger is to be answered within half of it: free, this machine answers
+#: in a tenth of a second, and a CI runner with a test on every core has
+#: taken longer than ten to answer anything, so it never fails when it
+#: should pass. A run that hears the debugger ends as it hangs up, however
+#: far ahead the timer is.
+NEXT_TIMER_IN = 60
+#: By when, in seconds of the wall, the short program is taken to be done
+#: and asleep. ⚠️ A CPU still at work hears the debugger at once, so a test
+#: can pass that should fail: it never fails when it should pass.
+ASLEEP_BY = 0.3
+
+
+def a_cpu_asleep_until_a_timer_far_ahead(port):
+    """A CPU waiting for a debugger, a UART on its bus, and a far timer.
+
+    🎓 Firmware that has nothing to do sleeps until its next timer, which
+    may be seconds away, or minutes: a tickless kernel sets it as far ahead
+    as it can. A 🎭 stand-in plays the timer here, with one wait.
+
+    Returns the platform, built, with the short program loaded.
+    """
+
+    def waits_once():
+        yield sp.wait(sp.s(NEXT_TIMER_IN))
+
+    platform = sp.Platform()
+    cpu = platform.add("cpu", a_cpu(reset_vector=RESET_VECTOR, gdb_port=port))
+    bus = platform.add("bus", sp.Router())
+    ram = platform.add("ram", sp.Memory(size=0x1000))
+    uart = platform.add("uart", sp.Ns16550())
+    timer = platform.add("timer", sp.ScriptedBusMaster(waits_once))
+    timers_ram = platform.add("timers_ram", sp.Memory(size=0x1000))
+    platform.connect(cpu.socket, bus.target)
+    bus.map(ram.socket, base=0)
+    bus.map(uart.socket, base=UART_BASE)
+    platform.connect(timer.socket, timers_ram.socket)
+    platform.build()
+    platform.poke(RESET_VECTOR, STORE_0X5A_THEN_SLEEP, via=cpu.socket)
+    return platform
+
+
+def how_long_a_debugger_waits_for_a_sleeping_cpu(platform, port, run):
+    """Seconds from a debugger's interrupt to its read of a device.
+
+    The debugger lets the CPU go, waits until the short program is done
+    and asleep, interrupts it and reads a register of the UART. `run` runs
+    the platform meanwhile, until what it is called with is true.
+
+    🎓 A read of a device's register is answered on the simulation's
+    thread, where a read of memory may not be, so that is what is read.
+    """
+    over = threading.Event()
+
+    def session(debugger):
+        debugger.continue_()
+        time.sleep(ASLEEP_BY)
+        asked = time.monotonic()
+        debugger.interrupt()
+        debugger.read_memory(UART_BASE + UART_LINE_STATUS, 1)
+        return time.monotonic() - asked
+
+    def hang_up_and_end_the_run(debugger):
+        debugger.close()
+        over.set()
+
+    return run_with_a_debugger(
+        platform,
+        port,
+        session,
+        hang_up=hang_up_and_end_the_run,
+        run=lambda: run(over.is_set),
+    )
+
+
+@pytest.mark.platform
+class TestWhenADebuggerInterruptsACpuAsleepWhileTheRunWaitsForItsNextTimer:
+    """🎓 Idle time passes at the wall's pace in a free run and under the
+    pump: the run waits, outside the kernel, and a debugger is heard only
+    as the kernel runs. Firmware is debugged while it sleeps."""
+
+    def test_a_free_run_has_it_answered_long_before_the_timer_is_due(self):
+        port = free_port()
+        platform = a_cpu_asleep_until_a_timer_far_ahead(port)
+
+        answered_in = how_long_a_debugger_waits_for_a_sleeping_cpu(
+            platform, port, platform.run_free
+        )
+
+        assert answered_in < NEXT_TIMER_IN / 2
+
+
 def wait_for_simulated_time(platform, moment, timeout=10):
     """Wait until a platform running on another thread is at `moment`.
 
