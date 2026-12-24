@@ -152,14 +152,16 @@ class Rank:
         """
         self._join(time.monotonic() + self._patience)
 
-    def run(self, runs: Sequence[Run], held: int) -> bytes:
-        """Do each of `runs` of the group's program in turn: the last's output.
+    def run(self, runs: Sequence[Run], held: int) -> list[bytes]:
+        """Do each of `runs` of the group's program in turn.
 
         The cards hold what the first `held` of them left there, fewer
         than there are, and those are not run again; unless any rank's
         program was loaded again since, which loses it, and then every
-        rank runs them all from the first. Every rank calls it together.
-        Raises StepFailed, in every rank, if it could not be done.
+        rank runs them all from the first. Returns the output of each
+        run after the first `held`, in order. Every rank calls it
+        together. Raises StepFailed, in every rank, if it could not be
+        done.
         """
         deadline = time.monotonic() + self._patience
         failures = []
@@ -174,13 +176,16 @@ class Rank:
                 # 💡 A try that failed has every rank load again, so only
                 # the first try can start past the runs the cards hold.
                 first = 0 if any(self._everyone(loaded)) else held
+                outputs = []
                 for at in range(first, len(runs)):
                     output = self._together(
                         partial(self._run, runs[at], deadline)
                     )
                     self.ran_again += at < done
                     done = max(done, at + 1)
-                return output
+                    if at >= held:
+                        outputs.append(output)
+                return outputs
             except _NotTogether as failure:
                 failures.append(str(failure))
             except StepFailed as late:

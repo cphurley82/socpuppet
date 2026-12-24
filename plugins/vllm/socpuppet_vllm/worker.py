@@ -274,7 +274,7 @@ class CardWorker(WorkerBase):
             for inputs in self._step.runs(tokens, self._kept):
                 run, entry = self._held_back(inputs)
                 runs.append(run)
-        output = self._rank.run(runs, held)
+        *_, output = self._rank.run(runs, held)
         self._held, self._kept = runs, len(tokens)
         # The last run's entry says what its output is.
         return int(entry.output_tensor(output)[0].argmax())

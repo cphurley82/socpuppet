@@ -198,6 +198,25 @@ class TestAStepOfThreeRunsOfWhichTheCardsHoldTheFirstTwo:
             assert_every_rank_ran_all_three_again(group)
 
 
+class TestAStepOfThreeRunsOfWhichTheCardsHoldTheFirst:
+    def test_answers_with_the_sums_of_the_other_two_in_order(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:1])
+
+            answered = group.adds_up_each_of(THREE_RUNS, held=1)
+
+            assert answered == [[7, 11], [7, 11]]
+
+    def test_with_a_fault_in_the_middle_answers_with_the_same_two(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:1])
+            group.as_the_unlucky_run_starts(lambda: take_the_link_down(blade))
+
+            answered = group.adds_up_each_of(THREE_RUNS, held=1)
+
+            assert answered == [[7, 11], [7, 11]]
+
+
 class TestAStepWhoseRunsAreOfDifferentEntriesOfTheProgram:
     def test_runs_each_from_its_own_entry(self, blade):
         with blade.fabric.tended(), a_group(blade) as group:
@@ -355,9 +374,18 @@ class Group:
         return self.adds_up_the_last_of([numbers], entries=[entry])
 
     def adds_up_the_last_of(self, runs, *, held=0, entries=None):
+        """A step of `runs`, as `adds_up_each_of` does it: the last one's
+        sum, as each rank has it."""
+        return [
+            sums[-1]
+            for sums in self.adds_up_each_of(runs, held=held, entries=entries)
+        ]
+
+    def adds_up_each_of(self, runs, *, held=0, entries=None):
         """A step of `runs`, each the numbers its ranks give it, of which
-        the cards hold the first `held`: the last one's sum, as each rank
-        has it. Each run is of the entry `entries` says, `ONCE` if None.
+        the cards hold the first `held`: the sum of each of the others, in
+        order, as each rank has them. Each run is of the entry `entries`
+        says, `ONCE` if None.
 
         Raises what a rank's step raised, once every rank's has ended.
         """
@@ -375,7 +403,10 @@ class Group:
         ]
         failures = [step.exception() for step in steps]
         self.ended = [type(failure).__name__ for failure in failures]
-        return [struct.unpack("<4f", step.result())[0] for step in steps]
+        return [
+            [struct.unpack("<4f", output)[0] for output in step.result()]
+            for step in steps
+        ]
 
     def ran_again(self):
         """How many runs each rank has done again, by rank."""
