@@ -23,7 +23,7 @@ layer's name, in pages a GPU's kernel knows how to read. The cards' cache
 is plainer: two tensors a layer, a row a position, which the program
 keeps in the card's memory from run to run (`attention_from_a_cache`). A
 step says where each layer's are with `attention_cache`, and a run is
-then of one token and its position.
+then of one token and its position, or of several of a prompt's.
 
 A graph that names no cache reads the whole context afresh at each run,
 as `socpuppet.llama.answer` does: attention is of the queries, keys and
@@ -45,13 +45,16 @@ from socpuppet.lowering import all_gather, all_reduce
 
 @torch.library.custom_op("socpuppet::attention_cache", mutates_args=())
 def attention_cache(
-    keys: torch.Tensor, values: torch.Tensor, position: torch.Tensor, layer: str
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    layer: str,
 ) -> None:
     """Say where an attention layer keeps its keys and values, in a graph.
 
     The layer of vLLM's named `layer` keeps them in `keys` and `values`,
     each (context, its heads of keys and values, head size), and this run
-    is of the one position `position`. 🎓 It computes nothing. A model's
+    is of the positions `positions`. 🎓 It computes nothing. A model's
     step calls it so that the two tensors are in the graph torch.compile
     makes of the step, where `in_socpuppets_terms` finds them and hands
     them to the layer's attention: vLLM's own attention is handed its
@@ -61,7 +64,10 @@ def attention_cache(
 
 @attention_cache.register_fake
 def _(
-    keys: torch.Tensor, values: torch.Tensor, position: torch.Tensor, layer: str
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    layer: str,
 ) -> None:
     return None
 
@@ -98,7 +104,7 @@ def in_socpuppets_terms(
 def _caches_said(graph: GraphModule) -> dict[str, tuple[Node, Node, Node]]:
     """Where `graph` says its attention layers keep their keys and values.
 
-    By the layer's name: its keys, its values and the run's position, as
+    By the layer's name: its keys, its values and the run's positions, as
     `attention_cache` was called with them. The calls are taken out of the
     graph: they have said what they had to.
     """
@@ -108,8 +114,8 @@ def _caches_said(graph: GraphModule) -> dict[str, tuple[Node, Node, Node]]:
             node.op == "call_function"
             and _name_of(node.target) == "socpuppet::attention_cache"
         ):
-            keys, values, position, layer = node.args
-            kept[layer] = (keys, values, position)
+            keys, values, positions, layer = node.args
+            kept[layer] = (keys, values, positions)
             graph.graph.erase_node(node)
     return kept
 
@@ -142,26 +148,30 @@ def attention_from_a_cache(
     value: torch.Tensor,
     keys: torch.Tensor,
     values: torch.Tensor,
-    position: torch.Tensor,
+    positions: torch.Tensor,
     *,
     scale: float,
 ) -> torch.Tensor:
-    """One position's mix of the values kept up to it, its own among them.
+    """Each position's mix of the values kept up to it, its own among them.
 
-    `query` is the position's, (1, heads, head size), and `key` and
-    `value` its keys and values, (1, their heads, head size). They are
-    written into the row `position` of `keys` and `values`, the cache,
-    each (context, their heads, head size), and the mix is of the rows up
-    to that one: what `causal_attention` of every position so far gives
-    the last. 💡 The rows after it are never read, so a request starts at
-    position 0 with nothing cleared.
+    `query` is the positions', (positions, heads, head size), and `key`
+    and `value` their keys and values, (positions, their heads, head
+    size): one position's, or several that follow one another. They are
+    written into the rows `positions` of `keys` and `values`, the cache,
+    each (context, their heads, head size), and each position's mix is of
+    the rows up to its own: what `causal_attention` of every position so
+    far gives it. 💡 The rows after a position are never read, so a
+    request starts at position 0 with nothing cleared. ⚠️ A position
+    given twice must come with the same key and value each time: which of
+    two that differ its row keeps is not said.
     """
-    keys.index_copy_(0, position, key)
-    values.index_copy_(0, position, value)
+    keys.index_copy_(0, positions, key)
+    values.index_copy_(0, positions, value)
     heads = query.shape[1]
     queries = query.transpose(0, 1)
     scores = torch.bmm(queries, _by_head(keys, heads).transpose(1, 2)) * scale
-    seen = torch.arange(keys.shape[0]) <= position
+    # A row of truths for each position: the rows of the cache up to it.
+    seen = torch.arange(keys.shape[0]) <= positions.unsqueeze(1)
     weights = torch.softmax(torch.where(seen, scores, float("-inf")), dim=-1)
     return torch.bmm(weights, _by_head(values, heads)).transpose(0, 1)
 
@@ -281,13 +291,13 @@ def _attend_from_a_cache_into(
     output: torch.Tensor,
     keys: torch.Tensor,
     values: torch.Tensor,
-    position: torch.Tensor,
+    positions: torch.Tensor,
     scale: float,
 ) -> None:
-    """The same, of one position, from the keys and values kept so far."""
+    """The same, of the run's positions, from the keys and values kept."""
     output.copy_(
         attention_from_a_cache(
-            query, key, value, keys, values, position, scale=scale
+            query, key, value, keys, values, positions, scale=scale
         )
     )
 

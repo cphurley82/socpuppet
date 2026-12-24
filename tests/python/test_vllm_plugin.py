@@ -267,6 +267,25 @@ def a_position_at_a_time(attend, query, key, value):
     )
 
 
+def some_positions_at_a_time(attend, query, key, value, *, counts):
+    """Each position's mix, `attend` asked for `counts[0]` positions at
+    once, from 0, then for the next `counts[1]`, and so on, with their
+    queries, keys and values and their numbers: a row for each."""
+    mixed, first = [], 0
+    for count in counts:
+        these = slice(first, first + count)
+        mixed.append(
+            attend(
+                query[these],
+                key[these],
+                value[these],
+                torch.arange(first, first + count),
+            )
+        )
+        first += count
+    return torch.cat(mixed)
+
+
 def from_a_cache_in(keys, values):
     """`attention_from_a_cache`, of the cache in `keys` and `values`."""
 
@@ -294,6 +313,22 @@ class TestAttentionFromACache:
             mixed, causal_attention(query, key, value, scale=0.5)
         )
 
+    def test_asked_for_several_positions_at_once_gives_each_what_causal_attention_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        attend = from_a_cache_in(torch.zeros(7, 2, 8), torch.zeros(7, 2, 8))
+
+        mixed = some_positions_at_a_time(
+            attend, query, key, value, counts=[3, 2]
+        )
+
+        torch.testing.assert_close(
+            mixed, causal_attention(query, key, value, scale=0.5)
+        )
+
     def test_asked_again_from_position_0_reads_nothing_an_earlier_request_left(
         self,
     ):
@@ -316,7 +351,7 @@ class TestAttentionFromACache:
 
 
 class KeepsACache(torch.nn.Module):
-    """Attention of a position a call, its cache in two buffers, as the
+    """Attention of a call's positions, its cache in two buffers, as the
     plugin's worker keeps one for each of a model's attention layers."""
 
     def __init__(self, *, context, kv_heads, head_size):
@@ -368,6 +403,58 @@ class TestAttentionFromACacheOnACard:
         torch.testing.assert_close(
             mixed,
             causal_attention(query, key, value, scale=0.5),
+            rtol=1e-4,
+            atol=1e-5,
+        )
+
+    def test_asked_for_several_positions_at_once_gives_each_what_causal_attention_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(5, 4, 8)
+        key, value = torch.randn(5, 2, 8), torch.randn(5, 2, 8)
+        on_a_card = compiled_for_a_card(
+            KeepsACache(context=7, kv_heads=2, head_size=8)
+        )
+        # ⚠️ Each count of positions is another entry of the card's
+        # program, and the program is loaded again with each, which
+        # empties the cache: so both are compiled before the request, with
+        # other numbers than the request's.
+        some_positions_at_a_time(
+            on_a_card,
+            torch.randn(5, 4, 8),
+            torch.randn(5, 2, 8),
+            torch.randn(5, 2, 8),
+            counts=[3, 2],
+        )
+
+        mixed = some_positions_at_a_time(
+            on_a_card, query, key, value, counts=[3, 2]
+        )
+
+        torch.testing.assert_close(
+            mixed,
+            causal_attention(query, key, value, scale=0.5),
+            rtol=1e-4,
+            atol=1e-5,
+        )
+
+    def test_given_its_last_position_twice_gives_both_what_causal_attention_gives_it(
+        self,
+    ):
+        torch.manual_seed(0)
+        query = torch.randn(3, 4, 8)
+        key, value = torch.randn(3, 2, 8), torch.randn(3, 2, 8)
+        on_a_card = compiled_for_a_card(
+            KeepsACache(context=7, kv_heads=2, head_size=8)
+        )
+        twice = torch.tensor([0, 1, 2, 2])
+
+        mixed = on_a_card(query[twice], key[twice], value[twice], twice)
+
+        torch.testing.assert_close(
+            mixed,
+            causal_attention(query, key, value, scale=0.5)[twice],
             rtol=1e-4,
             atol=1e-5,
         )
