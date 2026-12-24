@@ -886,8 +886,11 @@ inline void ProcessBridges::WaitForMarks(
   const auto give_up = std::chrono::steady_clock::now() + timeout;
   for (;;) {
     TakeWhatHasCome();
-    AnswerWhatWasAsked(/*debuggers_only=*/true);
+    const bool answered = AnswerWhatWasAsked(/*debuggers_only=*/true);
     ThrowWhatWentWrong();
+    // ⚠️ An answer's send may have read what this waits for, which no
+    // descriptor then shows: a round that answered looks again, not waits.
+    if (answered) continue;
     const auto waited_for =
         std::ranges::find_if(ends_, [&](const ProcessBridgeEnd* end) {
           return !end->HasReachedMark(count) &&

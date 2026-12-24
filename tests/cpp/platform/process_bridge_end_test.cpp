@@ -1149,6 +1149,57 @@ TEST(WhenAFarEndSaidGoodbyeThroughASocketAndLeft, TheNextLookFindsItGone) {
   EXPECT_TRUE(end.FarEndHasGone());
 }
 
+// 🎭 A far end in step, whose debugger asks for more than a transaction
+// may carry, which this end refuses with a reply of its own, so that the
+// scene needs nothing for the request to be made on. Its mark for the step
+// comes as that reply is sent: the send reads it, as a socket's does when
+// it would wait for room, so nothing shows that it has come. It gives no
+// descriptor: a wait on it lasts as long as the wait is given.
+class FarEndWhoseMarkComesAsItsDebuggerIsAnswered final
+    : public socpuppet::ProcessBridgePipe {
+ public:
+  void Send(const ProcessBridgeMessage& message) override {
+    if (message.kind != Kind::kReply) return;
+    coming_.push_back({.kind = Kind::kMark, .id = 1, .data = {}});
+  }
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    return std::exchange(coming_, {});
+  }
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+  bool FarEndHasGone() const override { return false; }
+
+ private:
+  std::vector<ProcessBridgeMessage> coming_{
+      {
+          .kind = Kind::kRequest,
+          .command = Command::kRead,
+          .address = 0x40,
+          .length = socpuppet::kLargestProcessBridgeTransaction + 1,
+          .id = 1,
+          .debug = true,
+          .data = {},
+      },
+  };
+};
+
+// ⚠️ In step, a process waiting for the far ends' marks answers their
+// debuggers meanwhile, and an answer's send may read the very mark it
+// waits for: a round that answered looks again before it waits.
+TEST(WhenAnAnswerToADebuggerReadTheMarkAProcessWaitsFor,
+     TheWaitForMarksEndsWithoutWaitingOutItsTime) {
+  socpuppet::ProcessBridges bridges;
+  FarEndWhoseMarkComesAsItsDebuggerIsAnswered far_end;
+  const socpuppet::ProcessBridgeEnd end{"end", far_end, bridges};
+  bridges.KeepInStep();
+
+  const auto began = std::chrono::steady_clock::now();
+  bridges.WaitForMarks(1, kFarLongerThanAWaitThatEnds,
+                       sc_core::sc_time(1, sc_core::SC_US));
+  const auto waited = std::chrono::steady_clock::now() - began;
+
+  EXPECT_LT(waited, kFarLongerThanAWaitThatEnds);
+}
+
 // 🎓 A link's list is fixed when it is built, so what cannot cross is
 // found then, not when a transaction comes to need it.
 TEST(AListOfALinksExtensions,
