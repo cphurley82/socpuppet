@@ -54,7 +54,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 - **The interrupt is for a ring that was empty.** The host is interrupted when the firmware moves `RESPONSE_TAIL` on from `RESPONSE_HEAD`, and not again until the host has written `RESPONSE_HEAD`, which is the acknowledgement.
 - ⚠️ **Read the tail again after writing the head.** A response the card wrote while the head lagged behind raises no interrupt of its own: the ring was never empty. `qaic`'s driver does the same.
 - **Enabling is a reset.** Both rings start again from slot 0. Disabling takes `READY` away at once, and the firmware forgets every program.
-- **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the tensor engine and the scale-up port. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does).
+- **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the CPU's interrupt controller, the tensor engine, the scale-up port, and the [forwarder](scale-up-forwarder.md) of a card that has one. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does).
 - **`ABORT` stops runs.** The host writes a request's ID, and the firmware, which reads it as its own `ABORT`, stops that run and every run sent before it ([the card's page](accelerator-card.md#when-a-run-is-stopped)). Enabling the card sets it to zero.
 
 #### The host's registers
@@ -118,7 +118,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 ## What it leaves out
 
-- **More than one vector.** One interrupt for every response, where `qaic` has one per channel.
+- **More than one vector.** One interrupt for every response, where `qaic` has one per channel. (A card with a [forwarder](scale-up-forwarder.md#each-neighbours-link) has a second vector, and it is the forwarder's, for its links, and not the frontend's.)
 - **Doorbells per channel.** One pair of rings; a real card has several, one for each user of it.
 - **Checking the host.** The rings' sizes and places are taken as read: a ring of 0 or 1 slots holds nothing, and the firmware leaves it alone.
 - **Time.** Nothing takes simulated time but the firmware's own work.

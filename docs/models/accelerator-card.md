@@ -199,7 +199,7 @@ In the image, each address in a step counts from the image's first byte. A LOAD 
 
 **A program may also use the [scale-up link](scale-up-link.md#a-program-that-uses-the-link)**: a step's tensor may be another card's, and the program may *export* a piece of its own memory, which is to say let the other cards reach it.
 
-- Such a program is in the header's second layout. A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports.
+- A program that exports is in the header's second layout, or its third if it has [several entries](#a-program-of-several-entries). A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports.
 - The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it.
 - `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
 
@@ -383,7 +383,7 @@ How to read it: the top box is the software a test of scale-up exercises, and it
 
 Where that Linux is:
 
-- 🐧 **On the simulated RISC-V host.** socpuppet's host board, the simulated server whose RISC-V CPU boots Linux ([linux.md](../linux.md)), carries cards beside or instead of its drives: `host(cards=4, root_ports=True)`, from `socpuppet.boards.host`, has four cards with 🎭 the stand-in for their firmware on the links after the drives', and `board.cards` has them. Linux finds each on a bus of its own, places its registers in its port's window and sees its MSI-X capability. The kernel socpuppet's released Linux image has was built with no driver for the card; [the card's Linux driver](card-linux-driver.md#on-the-simulated-risc-v-host) is built beside it, and with `scale_up=True` Linux brings the fabric up across the cards too.
+- 🐧 **On the simulated RISC-V host.** socpuppet's host board, the simulated server whose RISC-V CPU boots Linux ([linux.md](../linux.md)), carries cards beside or instead of its drives: `host(cards=4, root_ports=True)`, from `socpuppet.boards.host`, has four cards with 🎭 the stand-in for their firmware on the links after the drives', and `board.cards` has them; with `card=add_accelerator`, from `socpuppet.boards.accelerator_card`, each has a CPU of its own to load the Zephyr firmware into. Linux finds each on a bus of its own, places its registers in its port's window and sees its MSI-X capability. The kernel socpuppet's released Linux image has was built with no driver for the card; [the card's Linux driver](card-linux-driver.md#on-the-simulated-risc-v-host) is built beside it, and with `scale_up=True` Linux brings the fabric up across the cards too.
 - 🐧 **In a QEMU guest**, a virtual machine of this machine's own: `guest_accelerator(cards=4)`, from `socpuppet.boards.guest_accelerator`, puts an [`sp.VfioUserHost`](vfio-user-host.md) in front of each card, which serves it to the guest over a socket of its own, and the guest's Linux finds each on its PCI bus. It takes a build with libvfio-user, QEMU 10.1 or later, and the guest `tools/build_guest.py` builds ([setup.md](../setup.md#8-vfio-user-optional)). A program in the guest drives each card with the runtime's `Card`, through VFIO (`socpuppet.vfio` and `socpuppet.user_space`, [vfio-user-host.md](vfio-user-host.md#a-program-in-the-guest-drives-a-card)) or through the kernel driver.
 
 ### When a run is stopped
@@ -401,7 +401,7 @@ Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the s
 
 `card.reset()` resets the whole card, as at power-on, through the frontend's `RESET` register.
 
-- **What the card forgets**: its CPU starts its firmware again, and its frontend, tensor engine, scale-up port and the CPU's interrupt controller forget everything. So its programs are gone, and so is its accelerator ID (its address on the scale-up link), and its link goes down until the firmware trains it again.
+- **What the card forgets**: its CPU starts its firmware again, and its frontend, tensor engine, scale-up port and the CPU's interrupt controller forget everything. So its programs are gone, and so is its accelerator ID (its address on the scale-up link), and its link goes down until the firmware trains it again. A card's [forwarder](scale-up-forwarder.md#each-neighbours-link), if it has one, forgets as well: its table, its ready mark and its links to its neighbours.
 - **What the runtime does next**: it enables the card again, as `bring_up_the_card()` did, and waits for the firmware to say it is ready.
 - **Handles from before are stale.** One is refused with `sp.StaleHandle`, before anything is sent, because the card gives handles from 1 again and the same number may now be another program's. A plain number, which says nothing of when it was given, is sent as it is.
 - 🎓 **What it stands for**: a card's own reset, a register in its first register block, which is the smallest reset a real card gives its host (Qualcomm's AI 100 has one, in the interface its host manages it through). It needs none of PCIe's own resets, which are bigger and which this model does not have, and the PCIe link stays up.
@@ -556,13 +556,13 @@ Every request carries an `ID`, which its response echoes, and every response a `
 - **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
 - **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when the host has no [IOMMU](iommu.md), the part of a host that confines a device's DMA to the memory it was given. A request for host memory where nothing answers gets `HOST_MEMORY`.
-- **A real compiler.** A program is written by hand with `sp.Program`, and its steps are the tensor engine's own.
-- **Data types.** The standard operations know 32-bit floats only.
+- **A real compiler.** A program is written by hand with `sp.Program`, or made from a PyTorch model's graph by [the backend for `torch.compile`](../torch-backend.md), and either way its steps are the tensor engine's own.
+- **Data types.** The standard operations know 32-bit floats, and 32-bit integers where one takes indices or works on whole numbers ([the list](tensor-engine.md)). A real card also has the narrower types a network is shrunk to: 16-bit floats and 8-bit integers.
 
 ## Under the hood
 
 - `python/socpuppet/boards/accelerator_card.py` describes the card: its devices, where each is on its CPU's bus, and the PCIe function the host sees. `python/socpuppet/boards/accelerator.py` puts cards beneath 🎭 a scripted host and brings them up, and `python/socpuppet/boards/host.py` puts them in the host board's slots.
 - `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
 - `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
-- `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl` and `accelerator_program.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
+- `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl`, `accelerator_program.rdl` and `accelerator_entry.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
 - `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, `tests/python/test_scale_up_forwarder.py` three joined with no switch, `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board, and `tests/python/test_linux_card_driver.py` has its driver bind them ([card-linux-driver.md](card-linux-driver.md)). `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
