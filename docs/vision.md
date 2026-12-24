@@ -6,7 +6,7 @@ socpuppet is a whole system-on-chip simulated on a laptop, with Python pulling t
 
 A system-on-chip (SoC) is a chip with a whole computer on it: processors, memory, the blocks that talk to the outside world, and the wiring between them. A virtual platform (VP) is a simulation of one, good enough that the chip's firmware runs on it without knowing the difference, so that the software can be written and tested before the silicon exists. Chip companies build them with commercial tools. socpuppet builds one with open ones, in the spirit of Raspberry Pi: real, friendly and free.
 
-Real is what makes it good to learn on. The firmware is the real firmware (Zephyr, OpenSBI, UEFI, and next Linux), the protocols are the real protocols, the CPU is a real instruction-set simulator, and the 🎭 stand-ins are the scaffolding around whichever part you are studying, so that one block can be real while everything around it stays simple. Every page explains as it goes, because a chip is learned one block at a time, and the people building this learned each block as they built it.
+Real is what makes it good to learn on. The firmware is the real firmware (Zephyr, OpenSBI, UEFI and Linux), the protocols are the real protocols, the CPU is a real instruction-set simulator, and the 🎭 stand-ins are the scaffolding around whichever part you are studying, so that one block can be real while everything around it stays simple. Every page explains as it goes, because a chip is learned one block at a time, and the people building this learned each block as they built it.
 
 ## Who it is for
 
