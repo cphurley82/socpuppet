@@ -43,6 +43,12 @@ namespace run_free_detail {
 
 using Clock = std::chrono::steady_clock;
 
+// The sooner of `until`, if there is one, and `latest`.
+inline Clock::time_point Sooner(std::optional<Clock::time_point> until,
+                                Clock::time_point latest) {
+  return until ? std::min(*until, latest) : latest;
+}
+
 // The far ends outside the simulation, if a run has any: when it looks at
 // them, and how it waits for what comes from them or from a bridge.
 class OutsideLooks {
@@ -79,8 +85,7 @@ class OutsideLooks {
     if (looked_) {
       const auto [descriptors, at_most] = outside_->what_to_wait_on();
       const Clock::time_point latest = Clock::now() + at_most;
-      bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
-                               descriptors);
+      bridges.WaitForWhatComes(Sooner(until, latest), descriptors);
     }
     look_again_ = {};
   }
@@ -131,6 +136,16 @@ class IdleTime {
   std::optional<Moment> waited_for_;
 };
 
+// When a wait that begins now is over at the latest: at `until`, if given,
+// and no later than `platform` lets a run wait without running the kernel
+// (Platform::LongestWaitOnTheWall). Nothing, if it may last for ever.
+inline std::optional<Clock::time_point> NoLaterThanThePlatformAllows(
+    const Platform& platform, std::optional<Clock::time_point> until = {}) {
+  const auto longest = platform.LongestWaitOnTheWall();
+  if (!longest) return until;
+  return Sooner(until, Clock::now() + *longest);
+}
+
 }  // namespace run_free_detail
 
 // Runs `platform` free: as fast as it can while it works, with no regard
@@ -176,6 +191,16 @@ class IdleTime {
 // each register it reads, asks again as soon as it is answered: so while one
 // is talking, the looks come every `look_every_while_talking`.
 //
+// 🎓 A debugger comes through no pipe: what it says to a CPU's GDB server is
+// heard as the kernel next runs. So while a debugger may stop a CPU, the run
+// waits only as long at a time as the platform allows
+// (Platform::LongestWaitOnTheWall), and goes round again: Ctrl-C in GDB is
+// answered while the firmware sleeps, not at its next timer. ⚠️ Such a run
+// with nothing scheduled and nothing that can come through a pipe waits
+// for the debugger, going round as often, where one without a debugger
+// throws, as nothing will come (ProcessBridges::WaitForWhatComes). Nothing
+// here is called on a debugger's thread: the wait is short, not woken.
+//
 // ⚠️ Neither `done()` nor a look at the far ends outside may schedule
 // something in the kernel every time it is called: a round that finished a
 // moment does not wait (below), so an idle run would go round without sleeping
@@ -201,7 +226,10 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
     // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
     // which nothing else will come after: it is looked at before waiting.
     if (!platform.HasActivity()) {
-      if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
+      if (!something_came) {
+        far_ends_outside.WaitForWhatComes(
+            bridges, run_free_detail::NoLaterThanThePlatformAllows(platform));
+      }
       continue;
     }
     // ⚠️ What finishing this moment does may be what `done()` waits for
@@ -212,7 +240,9 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
     const bool finished_a_moment = platform.FinishThisMoment();
     if (const auto due = idle.DueOnTheWall(platform)) {
       if (!something_came && !finished_a_moment) {
-        far_ends_outside.WaitForWhatComes(bridges, due);
+        far_ends_outside.WaitForWhatComes(
+            bridges,
+            run_free_detail::NoLaterThanThePlatformAllows(platform, due));
       }
       continue;
     }

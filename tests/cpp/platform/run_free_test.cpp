@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "socpuppet/core/process_bridge_pipe.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_end.h"
+#include "socpuppet/platform/debugged_cpus.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
 #include "socpuppet/platform/registry.h"
@@ -354,6 +356,90 @@ TEST(WhenADebugReadFromWhatTheRunIsUntilTookAFarEndsRequest,
   // Half: the side is a microsecond into its sleep already, so a run that
   // waited it out lasts a little under the whole.
   EXPECT_LT(ran_for, scene.kIdleForOnTheWall / 2);
+}
+
+// 🎭 A stand-in for a CPU with a GDB server, in what matters to a run that
+// waits: it counts as one a debugger may stop, and its debugger speaks on a
+// thread of its own. What the debugger says is a request for SystemC's
+// thread, which the kernel takes when it next runs: as QBox's CPU makes one
+// when QEMU stops for a debugger, or reads a device's register for it.
+class CpuItsDebuggerSpeaksTo : public sc_core::sc_prim_channel {
+ public:
+  // From the debugger's thread: says something, once the run has had
+  // `after` to start waiting.
+  void HearFromItsDebugger(std::chrono::milliseconds after) {
+    debugger_ = std::jthread([this, after] {
+      std::this_thread::sleep_for(after);
+      async_request_update();
+    });
+  }
+
+  // On SystemC's thread: whether the kernel has taken what it said.
+  bool WasHeard() const { return was_heard_; }
+
+ private:
+  void update() override { was_heard_ = true; }
+
+  socpuppet::ACpuADebuggerMayStop counted_;
+  bool was_heard_ = false;
+  std::jthread debugger_;
+};
+
+// The side that is idle for ten seconds, with such a CPU on it.
+struct ASideIdleForLongWithACpuADebuggerMayStop {
+  // Before the side: a channel is made before the platform is elaborated.
+  CpuItsDebuggerSpeaksTo cpu;
+  ASideIdleForLongAndABridge side;
+};
+
+// How long after a run begins it is taken to be waiting. ⚠️ If the run is
+// not waiting yet, the kernel hears the debugger at once, so a test can
+// pass that should fail: it never fails when it should pass.
+constexpr std::chrono::milliseconds kWaitingBy{100};
+
+// 🎓 Idle time passes at the wall's pace: the run waits, outside the
+// kernel, for what comes through a pipe or for the next thing due. A
+// debugger comes through neither, and firmware is debugged while it sleeps:
+// a run that waited the idle time out would leave Ctrl-C in GDB unanswered
+// for as long.
+TEST(WhenADebuggerSpeaksToACpuWhileTheRunWaitsOutIdleTime,
+     TheKernelHearsItLongBeforeTheIdleTimeHasPassed) {
+  ASideIdleForLongWithACpuADebuggerMayStop scene;
+  scene.side.platform.Run(sc_core::sc_time(1, sc_core::SC_US));  // asleep
+  scene.cpu.HearFromItsDebugger(kWaitingBy);
+
+  const auto began = std::chrono::steady_clock::now();
+  socpuppet::RunFree(scene.side.platform, scene.side.bridges,
+                     [&] { return scene.cpu.WasHeard(); });
+  const auto ran_for = std::chrono::steady_clock::now() - began;
+
+  EXPECT_LT(ran_for, scene.side.kIdleForOnTheWall / 2);
+}
+
+// The side with nothing behind its bridge, with such a CPU on it.
+struct AnIdleSideWithACpuADebuggerMayStop {
+  CpuItsDebuggerSpeaksTo cpu;
+  AnIdleSideAndABridge side;
+};
+
+// 🎓 Firmware that sleeps until its far end rings has no timer ahead, so
+// the kernel has nothing scheduled and the run waits for the pipes alone.
+// Here the far end is in this process, whose pipe gives nothing to wait
+// on: without the CPU, such a run says nothing will come and gives up. A
+// debugger may come, so it waits for one.
+TEST(WhenADebuggerSpeaksToACpuWhileTheRunHasNothingScheduled,
+     TheKernelHearsItThoughNothingCouldComeThroughAPipe) {
+  AnIdleSideWithACpuADebuggerMayStop scene;
+  scene.side.platform.Run();  // to where nothing is due
+  // The far end has said goodbye already, so the run ends as it is heard.
+  scene.side.far_process->Send(
+      {.kind = ProcessBridgeMessage::Kind::kGoodbye, .data = {}});
+  scene.cpu.HearFromItsDebugger(kWaitingBy);
+
+  socpuppet::RunFree(scene.side.platform, scene.side.bridges,
+                     [&] { return scene.cpu.WasHeard(); });
+
+  EXPECT_TRUE(scene.cpu.WasHeard());
 }
 
 }  // namespace

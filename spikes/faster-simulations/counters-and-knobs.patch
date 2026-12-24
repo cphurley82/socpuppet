@@ -43,7 +43,7 @@ index e0bc7680..9b3815b0 100644
  
  // What the accelerator card's tensor engine does, with no simulator
 diff --git a/src/socpuppet/models/process_bridge_end.h b/src/socpuppet/models/process_bridge_end.h
-index 112c903a..4ba4a0f1 100644
+index c3a963f5..8555694f 100644
 --- a/src/socpuppet/models/process_bridge_end.h
 +++ b/src/socpuppet/models/process_bridge_end.h
 @@ -2,12 +2,16 @@
@@ -309,7 +309,7 @@ index 112c903a..4ba4a0f1 100644
      Send({
          .kind = Message::Kind::kReply,
          .length = given,
-@@ -667,6 +817,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -679,6 +829,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
    // spins: the blade spike's figure, at which one thread a process was as
    // fast as three.
    static constexpr std::chrono::microseconds kLongestSpin{50};
@@ -331,7 +331,7 @@ index 112c903a..4ba4a0f1 100644
  
    ProcessBridgePipe& pipe_;
    ProcessBridges& bridges_;
-@@ -708,6 +873,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -720,6 +885,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
    // those it names are read. Those it does not name cost the look
    // nothing: a watched pipe stops saying so only in a send, and its end
    // tells of that then (ReadAtEachLook).
@@ -340,7 +340,7 @@ index 112c903a..4ba4a0f1 100644
    bool something_came = false;
    for (const int descriptor : watched_.Readable()) {
      const std::size_t place =
-@@ -738,6 +905,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+@@ -750,6 +917,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
      read_at_each_look_[index] = read_at_each_look_.back();
      read_at_each_look_.pop_back();
    }
@@ -349,7 +349,7 @@ index 112c903a..4ba4a0f1 100644
    return something_came;
  }
  
-@@ -829,7 +998,7 @@ inline std::span<const int> ProcessBridges::WhatToWaitOn() {
+@@ -841,7 +1010,7 @@ inline std::span<const int> ProcessBridges::WhatToWaitOn() {
    return waited_on_.ToWaitOn();
  }
  
@@ -358,7 +358,7 @@ index 112c903a..4ba4a0f1 100644
      std::optional<std::chrono::steady_clock::time_point> until,
      std::span<const int> others) {
    std::vector<pollfd> waited_on;
-@@ -841,7 +1010,7 @@ inline void ProcessBridges::WaitForWhatComes(
+@@ -853,7 +1022,7 @@ inline void ProcessBridges::WaitForWhatComes(
    }
    if (waited_on.empty() && until) {
      std::this_thread::sleep_until(*until);
@@ -367,7 +367,7 @@ index 112c903a..4ba4a0f1 100644
    }
    if (waited_on.empty()) {
      for (const ProcessBridgeEnd* end : ends_) {
-@@ -868,12 +1037,26 @@ inline void ProcessBridges::WaitForWhatComes(
+@@ -880,12 +1049,26 @@ inline void ProcessBridges::WaitForWhatComes(
    };
    // ⚠️ nfds_t is narrower than a size on macOS.
    const auto count = static_cast<nfds_t>(waited_on.size());
@@ -396,10 +396,10 @@ index 112c903a..4ba4a0f1 100644
  
  inline void ProcessBridges::SendMark(std::uint64_t count) {
 diff --git a/src/socpuppet/models/run_free.h b/src/socpuppet/models/run_free.h
-index b9b393a1..575b88e0 100644
+index 5a128f66..e6c1a571 100644
 --- a/src/socpuppet/models/run_free.h
 +++ b/src/socpuppet/models/run_free.h
-@@ -55,7 +55,10 @@ class OutsideLooks {
+@@ -61,7 +61,10 @@ class OutsideLooks {
    bool Look() {
      looked_ = outside_ && Clock::now() >= look_again_;
      if (!looked_) return false;
@@ -410,7 +410,7 @@ index b9b393a1..575b88e0 100644
      const Clock::time_point now = Clock::now();
      if (something_came) talking_until_ = now + outside_->look_every;
      // What came is not all: the platform's answer to it is to be put out.
-@@ -70,17 +73,52 @@ class OutsideLooks {
+@@ -76,16 +79,52 @@ class OutsideLooks {
    // Waits for what comes, from a bridge or from outside, until `until` at the
    // latest if given. ⚠️ What the platform did since the last look is put out
    // before a wait: if this time round had no look, the next has, and waits.
@@ -457,15 +457,14 @@ index b9b393a1..575b88e0 100644
 +      ++Counts().more["what_to_wait_on"].first;
 +      Counts().more["what_to_wait_on"].second += BridgeCounts::Now() - asked_at;
        const Clock::time_point latest = Clock::now() + at_most;
--      bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
--                               descriptors);
-+      const bool outside_or_time = bridges.WaitForWhatComes(
-+          until ? std::min(*until, latest) : latest, descriptors);
+-      bridges.WaitForWhatComes(Sooner(until, latest), descriptors);
++      const bool outside_or_time =
++          bridges.WaitForWhatComes(Sooner(until, latest), descriptors);
 +      if (lazy && !outside_or_time) return;
      }
      look_again_ = {};
    }
-@@ -186,7 +224,13 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+@@ -215,7 +254,13 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
    bool said_goodbye = false;
    for (;;) {
      const bool came_from_outside = far_ends_outside.Look();
@@ -480,21 +479,23 @@ index b9b393a1..575b88e0 100644
        bridges.SayGoodbye();
        said_goodbye = true;
      }
-@@ -196,6 +240,7 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+@@ -225,6 +270,7 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
      // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
      // which nothing else will come after: it is looked at before waiting.
      if (!platform.HasActivity()) {
 +      const BridgeCounts::Timed timed(something_came ? "nothing_to_do_but_came" : "nothing_to_do_wait");
-       if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
-       continue;
-     }
-@@ -207,11 +252,18 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+       if (!something_came) {
+         far_ends_outside.WaitForWhatComes(
+             bridges, run_free_detail::NoLaterThanThePlatformAllows(platform));
+@@ -239,13 +285,20 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
      const bool finished_a_moment = platform.FinishThisMoment();
      if (const auto due = idle.DueOnTheWall(platform)) {
        if (!something_came && !finished_a_moment) {
 +        ++Counts().idle_waits;
 +        const std::uint64_t from = BridgeCounts::Now();
-         far_ends_outside.WaitForWhatComes(bridges, due);
+         far_ends_outside.WaitForWhatComes(
+             bridges,
+             run_free_detail::NoLaterThanThePlatformAllows(platform, due));
 +        Counts().idle_wait_ns += BridgeCounts::Now() - from;
        }
        continue;

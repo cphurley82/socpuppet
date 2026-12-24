@@ -1,6 +1,7 @@
 #include "socpuppet/platform/platform.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -26,6 +27,12 @@
 namespace socpuppet {
 
 namespace {
+
+// How long what a debugger says may wait for a run that is waiting on the
+// wall: too short for a person at GDB to notice, and long enough that an
+// idle run goes round a hundred times a second, as often as a working
+// run looks at its far ends outside.
+constexpr std::chrono::milliseconds kADebuggerIsHeardWithin{10};
 
 // Lets std::visit pick a lambda by the types a variant holds.
 template <typename... Lambdas>
@@ -208,6 +215,12 @@ std::optional<sc_core::sc_time> Platform::TimeToNextActivity() {
 
 bool Platform::HasActivity() const {
   return sc_core::sc_pending_activity() || CpusHoldingTheClock() > 0;
+}
+
+std::optional<std::chrono::steady_clock::duration>
+Platform::LongestWaitOnTheWall() const {
+  if (CpusADebuggerMayStop() == 0) return std::nullopt;
+  return kADebuggerIsHeardWithin;
 }
 
 sc_core::sc_time Platform::Time() const { return sc_core::sc_time_stamp(); }

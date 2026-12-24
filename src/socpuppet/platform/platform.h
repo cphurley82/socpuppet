@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_PLATFORM_PLATFORM_H_
 #define SOCPUPPET_PLATFORM_PLATFORM_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -93,6 +94,15 @@ class Platform {
   // or a CPU stopped in its debugger with the clock held, which a run waits
   // for. Before the first run, the processes about to start are due.
   bool HasActivity() const;
+
+  // The longest a run may wait on the wall without running the kernel, if
+  // there is a limit. 🎓 While a debugger may stop a CPU there is one: what
+  // a debugger says comes on a thread of its own and is heard as the
+  // kernel next runs, so a run that waited long would leave it unanswered
+  // for as long (CpusADebuggerMayStop, platform/debugged_cpus.h). A free
+  // run heeds it, which lets idle time pass on the wall.
+  std::optional<std::chrono::steady_clock::duration> LongestWaitOnTheWall()
+      const;
 
   // Everything recorded on traced connections so far.
   const Trace& RecordedTrace() const { return trace_; }
