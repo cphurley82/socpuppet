@@ -25,10 +25,10 @@ What the second prints:
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
 '. It was a very special show.', the engine started in 13.0 s and answered in 2.5 s; the guest took 24 s on the wall;
-guest: across the link card0 702 writes of 6352632 bytes, card1 702 writes of 6352632 bytes, …
+guest: across the link card0 702 writes of 2608632 bytes, card1 702 writes of 2608632 bytes, …
 ```
 
-The tokens first, and the text they spell. Then how long vLLM's engine took to start, and to answer, as it measures them in the guest, and the guest's whole run, from QEMU's start to its power-off. Last, what each card sent across the scale-up link, as the switch counted it: 13 runs of a token each, from [the cards' key-value cache](vllm-plugin.md#what-crosses-the-link), where the boot with no cache sends 432 writes of 29,812,416 bytes a card. The test holds both to the byte.
+The tokens first, and the text they spell. Then how long vLLM's engine took to start, and to answer, as it measures them in the guest, and the guest's whole run, from QEMU's start to its power-off. Last, what each card sent across the scale-up link, as the switch counted it: 13 runs of a token each, from [the cards' key-value cache](vllm-plugin.md#what-crosses-the-link), where the boot with no cache sends 432 writes of 27,508,416 bytes a card. The test holds both to the byte.
 
 ## What runs where
 
@@ -122,7 +122,7 @@ vLLM is never told, and one program at a time has a card, so the work is shared:
 ```text
 fault: card 2 is reset, in the middle of the second request
 {"prompt": [1, 450, …], "tokens": [29889, 739, …], …, "answered": 3.5, "ran_again": [4, 4, 4, 4]}
-across the link card0 1622 writes of 14664020 bytes, card1 1622 writes of 14664020 bytes, …
+across the link card0 1622 writes of 6024020 bytes, card1 1622 writes of 6024020 bytes, …
 ```
 
 The counters are of both requests: 702 writes a card for the first, and 920 for the second, which is 17 runs of 54 writes, the four before the fault and the request's thirteen from position 0, and two writes of the run that was cut short. 💡 A link that goes down between two runs and is mended before the next cuts nothing short: then nothing is loaded or run again, and the second request is 702 writes too.
@@ -140,10 +140,10 @@ uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA
 ```text
 🐧 vLLM in the guest on a grid, Zephyr: 'The puppet show begins' → [411, 263, 11473, 18707, 304, 278, 2653, 7988]
 ' with a brief introduction to the puppet', the engine started in 18.4 s and answered in 15.3 s; the guest took 44 s on the wall;
-guest: across the grid's links, 96 ways, 96 of them written to: 54912 accesses of 267840768 bytes, of which passed on 0
+guest: across the grid's links, 96 ways, 96 of them written to: 54912 accesses of 132517632 bytes, of which passed on 0
 ```
 
-A way is a link in one of its directions, a chip to a neighbour: sixteen chips with six neighbours each make 96. Every one was written to, and nothing was passed on by a chip between, since the chips add up [along each row and then down each column](grid.md#how-the-chips-add-up). The boot with no cache sends 33,792 accesses of 2,212,694,016 bytes: fewer runs, and eight times the bytes.
+A way is a link in one of its directions, a chip to a neighbour: sixteen chips with six neighbours each make 96. Every one was written to, and nothing was passed on by a chip between, since the chips add up [along each row and then down each column](grid.md#how-the-chips-add-up). The boot with no cache sends 33,792 accesses of 2,129,418,240 bytes: fewer runs, and sixteen times the bytes.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
@@ -248,10 +248,10 @@ did keep the link between cards 2 and 3 down, as the fabric manager holds it
 did mark the fabric ready
 heard every card's worker say its card is well
 did mark generation 2 ready
-across the grid's links, 96 ways, 96 of them written to: 127980 accesses of 623911896 bytes, of which passed on 1144
+across the grid's links, 96 ways, 96 of them written to: 127984 accesses of 308503456 bytes, of which passed on 1146
 ```
 
-The operator keeps the link down, as one to be looked at, and everything that went by it goes round: what chips 2 and 3 send each other by way of chip 0, and what either sent down the other's column by its own column first. 💡 The counters, which are of both requests, show it. A whole request by the detour has 1,144 accesses passed on by a chip between: 2 for each of a run's 22 collectives, each way, for 13 runs. Here there are exactly that many. The fault cut the request's fifth run short, the mend loaded all sixteen programs again, and with their caches gone the ranks ran the request again from its first token, every run of it by the detour: `ran_again` is 4 on each of the sixteen, and the cards' own accesses are four runs' more than two requests'.
+The operator keeps the link down, as one to be looked at, and everything that went by it goes round: what chips 2 and 3 send each other by way of chip 0, and what either sent down the other's column by its own column first. 💡 The counters, which are of both requests, show it. A whole request by the detour has 1,144 accesses passed on by a chip between: 2 for each of a run's 22 collectives, each way, for 13 runs. Here there are 1,146: those, and a write and an atomic more, one part of the run that was cut short. The fault cut the request's fifth run short, the mend loaded all sixteen programs again, and with their caches gone the ranks ran the request again from its first token, every run of it by the detour: `ran_again` is 4 on each of the sixteen, and the cards' own accesses are four runs' more than two requests'.
 
 ```text
 fault: card 2 is reset, in the middle of the second request
@@ -331,7 +331,7 @@ On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens
 | 🎭 the stand-in | on five cores | from the cache | 13.0 | 1.7 | 23 |
 | Zephyr | on five cores | from the cache | 12.9 | 1.4 | 23 |
 
-In the test's process, where numpy is as it comes, the cache answers in under half the whole context's time: there the context's arithmetic is what takes long, and the cache has a thirty-second of it. ⚠️ With numpy kept to one thread it does not, [13 runs taking longer than 8](vllm-plugin.md#what-it-found). Each card sent 702 writes of 6,352,632 bytes from the cache, and 432 of 29,812,416 with the whole context.
+In the test's process, where numpy is as it comes, the cache answers in under half the whole context's time: there the context's arithmetic is what takes long, and the cache has a thirty-second of it. ⚠️ With numpy kept to one thread it does not, [13 runs taking longer than 8](vllm-plugin.md#what-it-found). Each card sent 702 writes of 2,608,632 bytes from the cache, and 432 of 27,508,416 with the whole context.
 
 **The tables below are older than the cache**, so theirs is the whole context. The test takes KVM where `/dev/kvm` opens to its user (🎓 KVM is Linux's way of running a guest's instructions on the machine's own CPU), and QEMU's translation of every instruction where it does not:
 

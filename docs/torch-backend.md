@@ -66,7 +66,7 @@ The choice of AOT Autograd's graph over `torch.export` and ONNX was settled by a
 
 ## Split across four cards
 
-A model split across cards is a part for each card, each of which calls the collectives where it meets the others: three operations of socpuppet's own in the graph, `socpuppet.lowering.all_reduce`, `send` and `receive`, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives). 🎓 vLLM does the same: when its platform asks, it puts each all-reduce in the graph as one operation, `torch.ops.vllm.all_reduce`, for the backend to see.
+A model split across cards is a part for each card, each of which calls the collectives where it meets the others: four operations of socpuppet's own in the graph, `socpuppet.lowering.all_reduce`, `all_gather`, `send` and `receive`, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives). 🎓 vLLM does the same: when its platform asks, it puts each all-reduce in the graph as one operation, `torch.ops.vllm.all_reduce`, for the backend to see.
 
 ```python
 parts = [llama.tensor_parallel(model, rank=rank, ranks=4) for rank in range(4)]
@@ -89,7 +89,7 @@ flowchart TB
         g1["card 1's<br/>program"]
         g2["card 2's<br/>program"]
         g3["card 3's<br/>program"]
-        link{{"the scale-up link:<br/>all_reduce · send · receive"}}
+        link{{"the scale-up link:<br/>all_reduce · all_gather · send · receive"}}
         g0 <==> link
         g1 <==> link
         g2 <==> link

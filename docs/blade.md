@@ -182,7 +182,7 @@ How to read it: one run of a card's program, top to bottom. The yellow drum is t
 
 ## The collectives
 
-When a model is split, the cards have to combine their parts. A **collective** is an operation the cards of a group do together: an all-reduce adds up a tensor that every card has a part of, and leaves the sum on every card; a send and a receive hand a tensor from one card to another. 🎓 NCCL is NVIDIA's library of them, and PyTorch's `torch.distributed` calls it, and vLLM calls that.
+When a model is split, the cards have to combine their parts. A **collective** is an operation the cards of a group do together: an all-reduce adds up a tensor that every card has a part of, and leaves the sum on every card; an all-gather puts every card's tensor side by side, and leaves them all on every card; a send and a receive hand a tensor from one card to another. 🎓 NCCL is NVIDIA's library of them, and PyTorch's `torch.distributed` calls it, and vLLM calls that.
 
 `socpuppet.collectives` is socpuppet's, and it knows nothing of transformers: [vLLM's plugin](vllm-plugin.md) calls the same library. A `sp.Communicator` writes one card's share of the collectives into its program, told its rank, which is its place in the group, and the group's accelerator IDs:
 
@@ -247,6 +247,7 @@ sequenceDiagram
 How to read it: the write and the atomic are the two accesses that cross the link, and they are what the switch counts. The receiver's three steps are all on its own memory. The order of the first two lines does not matter: if the sender gets there first, the receiver's wait finds the word already 1 and goes straight on.
 
 - **An all-reduce** sends the card's part to each of the other three, receives theirs, and adds the four up in the order of their ranks. Every card adds the same numbers in the same order, so every card's sum is the same to the last bit, and the layers after it agree on every card. 🎓 It is the one-shot all-reduce vLLM uses for small tensors, which pulls every peer's part where this one pushes.
+- **An all-gather** sends the card's tensor to each of the other three, receives theirs, and puts the four one after another in the order of their ranks: `communicator.all_gather(tensor)`. It is the same twelve writes and twelve atomics as an all-reduce, with nothing added up. A model calls it where each card has worked out a share of a result, and an all-reduce where each has a part of every number: [vLLM's plugin](vllm-plugin.md#what-crosses-the-link) gathers the logits with it, each card's being those of its share of the vocabulary. 🎓 It is NCCL's `ncclAllGather`, which PyTorch calls for `torch.distributed.all_gather_into_tensor`.
 - **The flag word** is the scale-up link's way of saying "your data is there": an atomic add at the far end, which the far card's engine waits for with a `WAIT` step ([tensor engine](models/tensor-engine.md#another-cards-tensors-atomics-and-waiting)). 🎓 GPUs' collectives use flags in each other's memory the same way, and Tenstorrent's chips have semaphores in the same shape.
 - **Every call has room of its own** in the receiver's window, 64 KiB from each peer in a run unless the communicator is told otherwise (`sp.Communicator(..., capacity=...)`), so nothing is written over before it is read. The host starts the next runs only when all four have finished, so a run starts with empty rooms.
 
@@ -268,7 +269,7 @@ sequenceDiagram
 
 How to read it: one all-reduce on four cards, drawn from rank 0's side; the other three ranks send and receive in the same way at the same time.
 
-💡 On [the grid](grid.md#how-the-chips-add-up) there is no switch to make every card as near as the next, and the same `Communicator`, told how many cards are in a row, adds up along each row and then down each column.
+💡 On [the grid](grid.md#how-the-chips-add-up) there is no switch to make every card as near as the next, and the same `Communicator`, told how many cards are in a row, adds up along each row and then down each column, and gathers the same way.
 
 ## The fabric, and its refusals
 

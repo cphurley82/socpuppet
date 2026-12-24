@@ -128,7 +128,7 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 
 - **The platform**, `CardPlatform`: vLLM's tensors are this machine's CPU's (the card's memory is the programs'), its processes speak to each other by gloo, and the worker is the cards'. Where vLLM assumes a GPU it answers as a plugin for a card without CUDA does: no pinned memory, no CUDA graphs, no streams, and vLLM's own compilation off, since the worker compiles for the cards itself. It asks vLLM to put each all-reduce and each attention in the model's graph as one operation of vLLM's, `torch.ops.vllm.all_reduce` and `torch.ops.vllm.unified_attention_with_output`, so that the compiler sees them.
 - **Loading** is vLLM's: its own Llama, built for the rank, its weights loaded from the model's files and sharded by vLLM's loader, each layer's share of the heads and of the feed-forward units.
-- **Warm-up** compiles a step of the model once through `CardBackend`, for one shape: one token, with room on the card for the keys and values of a context of 32 (`socpuppet_vllm.step.FromACache`). First `socpuppet_vllm.operations` puts vLLM's own operations in terms the cards run: vLLM's all-reduce becomes socpuppet's, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives); its all-gather of the logits, each rank's quarter in its place among zeros, all-reduced; its RMSNorm the formula; its attention [attention of one position, from the card's cache](#the-key-value-cache). Every rank loads its program before any rank runs one, since a card's run writes into its peers' windows.
+- **Warm-up** compiles a step of the model once through `CardBackend`, for one shape: one token, with room on the card for the keys and values of a context of 32 (`socpuppet_vllm.step.FromACache`). First `socpuppet_vllm.operations` puts vLLM's own operations in terms the cards run: vLLM's all-reduce becomes socpuppet's, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives); its all-gather of the logits becomes socpuppet's too, each rank sending its own quarter and no more; its RMSNorm the formula; its attention [attention of one position, from the card's cache](#the-key-value-cache). Every rank loads its program before any rank runs one, since a card's run writes into its peers' windows.
 - **A step** is vLLM's word for the work of one token of an answer, and here it is the runs that token rests on and the cards have not done. A request's first step is a run for each token of its prompt, in order from position 0; each step after it is one run, of the newest token. A token and its position go in, and the logits after it come back, every rank's the whole vocabulary's. The likeliest after the step's last run is the next token. The ranks wait for each other after every run, by gloo, so that no card writes into a peer's window what it has not read yet.
 
 ## vLLM's, and ours
@@ -266,7 +266,7 @@ From the cache the answer is 13 runs where the whole context is 8, and was no qu
 
 ⚠️ In the first table each range is what a handful of runs gave, so read the times for which is larger, not for how large: once, with 40 programs wanting the cores, the stand-in's whole test took three minutes and not one. The memory is what the processes held at once, shared pages counted once: the simulation 2.6 GB, with 128 MiB a card, and vLLM's eighteen processes 11.2 GB, about 0.64 GB a worker. Each card's program is 56 MB, its sixteenth of the weights among its constants.
 
-A run sends 22 collectives across the links (an all-reduce after the embedding and two in each of the 10 layers, and the logits' all-gather), and each is one write and one atomic from every card to each of its six neighbours. From the cache the request is 13 runs, a token each: 54,912 accesses of 268 MB, and none passed on. [Without the cache](#the-whole-context-behind-an-option) it is 8 runs of the whole context: 33,792 accesses of 2.2 GB, eight times the bytes. ⚠️ The next figures are from before the cache, with the whole context: without `columns` the same grid answers with the same tokens, every card sending to all fifteen others, 135,168 accesses of 8.9 GB, 50,688 of them passed on by a card between.
+A run sends 22 collectives across the links (an all-reduce after the embedding and two in each of the 10 layers, and the logits' all-gather), and each is one write and one atomic from every card to each of its six neighbours. From the cache the request is 13 runs, a token each: 54,912 accesses of 133 MB, and none passed on. [Without the cache](#the-whole-context-behind-an-option) it is 8 runs of the whole context: 33,792 accesses of 2.1 GB, sixteen times the bytes. ⚠️ The next figures are from before the cache, with the whole context: without `columns` the same grid answers with the same tokens, every card sending to all fifteen others, 135,168 accesses of 8.9 GB, 50,688 of them passed on by a card between.
 
 ### What the grid leaves out
 
@@ -421,21 +421,21 @@ How to read it: the green boxes are socpuppet's code, the white one is what PyTo
 
 ### What crosses the link
 
-A run all-reduces the hidden states 17 times for stories42M (after the embedding, whose table vLLM shares out among the cards, and after each of the 8 layers' attention and feed-forward block) and gathers the logits once: 18 parts from each card to each of the other three. With the cache each part of hidden states is one position's, where it was the context's 32. For "The puppet show begins", six tokens, and eight tokens of answer, by the switch's counters, which `tests/python/test_vllm_on_cards.py` holds to these numbers exactly:
+A run all-reduces the hidden states 17 times for stories42M (after the embedding, whose table vLLM shares out among the cards, and after each of the 8 layers' attention and feed-forward block) and all-gathers the logits once: 18 parts from each card to each of the other three. With the cache each part of hidden states is one position's, where it was the context's 32. For "The puppet show begins", six tokens, and eight tokens of answer, by the switch's counters, which `tests/python/test_vllm_on_cards.py` holds to these numbers exactly:
 
 | What a card sends | From the cache | The whole context | Times fewer |
 |---|---|---|---|
 | Runs in the request | 13: six of the prompt, seven after | 8: one a token of the answer | |
 | A part of hidden states, to one peer | 2,052 bytes | 65,540 bytes | 32 |
-| The logits' gather, to one peer | 128,004 bytes | 128,004 bytes | 1 |
-| A run, to one peer | 162,888 bytes | 1,242,184 bytes | 7.6 |
+| The logits' all-gather, to one peer | 32,004 bytes | 32,004 bytes | 1 |
+| A run, to one peer | 66,888 bytes | 1,146,184 bytes | 17 |
 | The request, to all three: writes | 702 | 432 | |
-| The request, to all three: bytes | 6,352,632 | 29,812,416 | 4.7 |
+| The request, to all three: bytes | 2,608,632 | 27,508,416 | 10.5 |
 
 - **The parts of hidden states are a thirty-second**, as [the small transformer's](blade.md#the-key-value-cache) are: 512 numbers of 4 bytes and a word that says they are there, where the context's were 32 times 512.
-- **The logits are now most of a run**, 79% of its bytes: every card sends its quarter of the 32,000 tokens' logits in its place among zeros, whatever the step. 🚧 An all-gather that sends only a card's own share would make a run 34,884 bytes of hidden states and 32,004 of logits to a peer.
+- **The logits are nearly half of a run**, 32,004 bytes beside 34,884 of hidden states: every card works out the logits of its quarter of the 32,000 tokens and sends those 8,000 numbers to each of the others, whatever the step, with [the collectives' all-gather](blade.md#the-collectives). 💡 A card used to send its quarter in its place among zeros, for an all-reduce to add up: 128,004 bytes, four fifths of a run.
 - **The prompt costs more runs than it did.** Six runs where the whole context took one, and five of them work out and gather logits that nobody reads: what follows each of a prompt's tokens but the last is the prompt's next token. 🚧 A program for the prompt's runs that stops before the logits, or the prompt in one run (prefill), is not built.
-- **On the grid**, for smol_llama-220M-GQA: 54,912 accesses of 267,840,768 bytes from the cache, against 33,792 of 2,212,694,016, 8.3 times fewer bytes ([what it found on the grid](#what-it-found-on-the-grid)).
+- **On the grid**, for smol_llama-220M-GQA: 54,912 accesses of 132,517,632 bytes from the cache, against 33,792 of 2,129,418,240, 16 times fewer bytes ([what it found on the grid](#what-it-found-on-the-grid)). There a card's share of the logits is a sixteenth, 8,036 bytes to each card of its row, and it sends its row's four shares down its column, 32,132 bytes ([an all-gather on a grid](grid.md#how-the-chips-add-up)).
 
 ### The whole context, behind an option
 

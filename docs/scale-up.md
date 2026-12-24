@@ -55,7 +55,7 @@ flowchart TB
     subgraph host["the host · software"]
         direction TB
         app["a workload<br/>a script · PyTorch · vLLM"]
-        col["🧵 the collectives<br/>all_reduce · send · receive"]
+        col["🧵 the collectives<br/>all_reduce · all_gather · send · receive"]
         rt["🧵 the runtime: sp.Card<br/>load · run · abort · reset"]
         fm["🧵 the fabric manager: sp.FabricManager<br/>bring_up · mend · watch"]
         app --> col --> rt
@@ -175,6 +175,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 | **rank** | A card's place in a group that shares a job, from 0 | [the collectives](blade.md#the-collectives) |
 | **collective** | A step several cards take together, such as an all-reduce | [the collectives](blade.md#the-collectives) |
 | **all-reduce** | Every card contributes a tensor, and every card ends with the sum of them all. Through a switch every card sends to every other; on a grid the cards add up along each row, and then down each column | [the collectives](blade.md#the-collectives), [on a grid](grid.md#how-the-chips-add-up) |
+| **all-gather** | Every card contributes a tensor, and every card ends with all of them, one after another in the order of their ranks. Each card sends its own and nothing else; on a grid, along its row, and then its row's down its column | [the collectives](blade.md#the-collectives), [on a grid](grid.md#how-the-chips-add-up) |
 | **tensor parallel** | A way to split a model: every card holds a slice of every layer, and they all-reduce at every layer | [split layer by layer](blade.md#split-layer-by-layer) |
 | **pipeline parallel** | The other way: each card holds whole layers, and passes its result to the next | [split as a pipeline](blade.md#split-as-a-pipeline) |
 | **key-value cache** | What a card keeps of the tokens it has seen, in its own memory, so that the next token is one position's work and not the whole context's. Also *KV cache* | [the key-value cache](blade.md#the-key-value-cache) |
@@ -231,7 +232,7 @@ Every row is a thing the software must get right, and a command that runs the te
 
 | To test | Run | Needs |
 |---|---|---|
-| The collectives: send, receive and all-reduce on four cards, all-reduce on a grid by rows and then columns, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr too |
+| The collectives: send, receive, all-reduce and all-gather on four cards, all-reduce and all-gather on a grid by rows and then columns, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr too |
 | The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
 | The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr too |
 | A key-value cache on the cards: the same tokens from a run a token, on the blade and on a grid, a thirty-second of the bytes in each part sent, and a fault that costs the cache | `uv run pytest tests/python/test_transformer.py tests/python/test_blade.py tests/python/test_grid_model.py tests/python/test_grid_scenarios.py -k "cache or Cache" -rA` | Nothing; Zephyr too |
