@@ -341,9 +341,9 @@ class RecordingWhatItIsGiven(numpy_card.Card):
         super().__init__()
         self.given = []
 
-    def run(self, handle, given, output_length):
+    def run(self, handle, given, output_length, **which):
         self.given.append(given)
-        return super().run(handle, given, output_length)
+        return super().run(handle, given, output_length, **which)
 
 
 def a_backend(card=None):

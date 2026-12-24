@@ -31,6 +31,8 @@ pytestmark = [
 
 #: What every card is given: two rows of three numbers.
 GIVEN = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+#: An input of another shape, and less of it.
+FEWER = torch.tensor([[7.0, 8.0, 9.0]])
 
 
 @pytest.fixture(params=["the stand-in", "Zephyr"])
@@ -68,6 +70,26 @@ class TestAnAllGatherInAGraph:
             reads=0, writes=3, atomics=3, bytes=3 * (6 * 4 + WORD.size)
         )
         assert host.carry_out(fabric.traffic()) == [to_three_peers] * CARDS
+
+
+class TestAGroupCalledWithOtherShapesThanItCompiled:
+    def test_runs_them_as_another_entry_of_every_cards_program(self, the_blade):
+        host, cards, _ = the_blade
+        group = CardGroup(host, cards, IDS)
+        group.compile([GatheringItsOwn(rank) for rank in range(CARDS)], GIVEN)
+
+        fewer = group(FEWER)
+        again = group(GIVEN)
+
+        assert [each.tolist() for each in fewer] == [
+            torch.cat([FEWER + rank for rank in range(CARDS)]).tolist()
+        ] * CARDS
+        assert [each.tolist() for each in again] == [
+            torch.cat([GIVEN + rank for rank in range(CARDS)]).tolist()
+        ] * CARDS
+        assert [
+            backend.lowered.program.entries for backend in group.backends
+        ] == ([2] * CARDS)
 
 
 class GatheringItsOwn(torch.nn.Module):
