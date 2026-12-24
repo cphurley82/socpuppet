@@ -25,7 +25,8 @@ from socpuppet_vllm.operations import (
     causal_attention,
     rows_of,
 )
-from socpuppet_vllm.scheduled import New, scheduled
+from socpuppet_vllm.requests import Requests
+from socpuppet_vllm.scheduled import New, Scheduled, scheduled
 from socpuppet_vllm.step import (
     Asked,
     Shape,
@@ -624,3 +625,156 @@ class TestWhatVllmsSchedulerHandsOutForAStep:
 
         with pytest.raises(ValueError, match="2 groups of layers"):
             scheduled(a_step_of(new=[of_two], tokens={"spam": 3}))
+
+
+def handed(*, new=(), more_blocks=None, counts, finished=()):
+    """A step as vLLM's scheduler hands it out, in the plugin's terms."""
+    return Scheduled(list(new), more_blocks or {}, counts, set(finished))
+
+
+class TestTheRequestsAWorkerServes:
+    def test_asks_a_new_request_its_prompt_from_its_first_token(self):
+        requests = Requests()
+
+        asked = requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+
+        assert asked == [Asked([1, 2, 3], done=0, scheduled=3, blocks=[4])]
+
+    def test_asks_a_request_it_answered_the_token_it_was_answered_with(self):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+
+        sampled = requests.answered([], {0: 7})
+        asked = requests.step(handed(counts={"spam": 1}))
+
+        assert sampled == [[7]]
+        assert asked == [Asked([1, 2, 3, 7], done=3, scheduled=1, blocks=[4])]
+
+    def test_gives_no_token_to_a_request_whose_prompt_is_not_all_run(self):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 2})
+        )
+
+        sampled = requests.answered([], {})
+        asked = requests.step(handed(counts={"spam": 1}))
+
+        assert sampled == [[]]
+        assert asked == [Asked([1, 2, 3], done=2, scheduled=1, blocks=[4])]
+
+    def test_asks_a_request_through_the_blocks_it_is_handed_besides(self):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+        requests.answered([], {0: 7})
+
+        (asked,) = requests.step(
+            handed(more_blocks={"spam": [9]}, counts={"spam": 1})
+        )
+
+        assert asked.blocks == [4, 9]
+
+    def test_answers_a_steps_requests_in_the_schedulers_order(self):
+        requests = Requests()
+        requests.step(
+            handed(
+                new=[New("spam", [1, 2], [4]), New("eggs", [5], [6])],
+                counts={"eggs": 1, "spam": 2},
+            )
+        )
+
+        sampled = requests.answered([], {0: 8, 1: 7})
+
+        assert requests.names == ["eggs", "spam"]
+        assert sampled == [[8], [7]]
+
+    def test_starts_a_request_over_that_comes_again_under_its_name(self):
+        # 🎓 vLLM stopped it for want of blocks, and now starts it again:
+        # from its first token, in other blocks, with what it was
+        # answered so far among its tokens.
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+        requests.answered([], {0: 7})
+
+        asked = requests.step(
+            handed(new=[New("spam", [1, 2, 3, 7], [5])], counts={"spam": 4})
+        )
+
+        assert asked == [Asked([1, 2, 3, 7], done=0, scheduled=4, blocks=[5])]
+
+    def test_holds_a_steps_runs_once_the_cards_have_done_them(self):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+        held_before = requests.held
+
+        requests.answered(["the prompt's run"], {0: 7})
+        requests.step(handed(counts={"spam": 1}))
+        requests.answered(["a token's run"], {0: 8})
+
+        assert held_before == []
+        assert requests.held == ["the prompt's run", "a token's run"]
+
+    def test_holds_a_run_while_any_request_of_its_step_is_served(self):
+        requests = Requests()
+        requests.step(
+            handed(
+                new=[New("spam", [1, 2], [4]), New("eggs", [5], [6])],
+                counts={"spam": 2, "eggs": 1},
+            )
+        )
+        requests.answered(["both prompts' run"], {0: 7, 1: 8})
+
+        requests.step(handed(counts={"eggs": 1}, finished=["spam"]))
+
+        assert requests.held == ["both prompts' run"]
+
+    def test_lets_a_run_go_once_no_request_of_its_step_is_served(self):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2], [4])], counts={"spam": 2})
+        )
+        requests.answered(["spam's run"], {0: 7})
+        requests.step(
+            handed(
+                new=[New("eggs", [5], [4])],
+                counts={"eggs": 1},
+                finished=["spam"],
+            )
+        )
+        requests.answered(["eggs's run"], {0: 8})
+
+        assert requests.held == ["eggs's run"]
+
+    def test_a_step_the_cards_did_not_do_leaves_its_requests_where_they_were(
+        self,
+    ):
+        requests = Requests()
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3], [4])], counts={"spam": 3})
+        )
+        requests.answered(["the prompt's run"], {0: 7})
+
+        # A step that failed: nothing is answered. vLLM asks it again.
+        requests.step(handed(counts={"spam": 1}))
+        asked = requests.step(handed(counts={"spam": 1}))
+
+        assert asked == [Asked([1, 2, 3, 7], done=3, scheduled=1, blocks=[4])]
+        assert requests.held == ["the prompt's run"]
+
+    def test_knows_nothing_of_a_request_that_ended_before_it_was_handed_out(
+        self,
+    ):
+        requests = Requests()
+
+        asked = requests.step(handed(counts={}, finished=["spam"]))
+
+        assert asked == []

@@ -31,6 +31,8 @@ os.environ[cards.WHERE] = "vfio-user:/nowhere"
 
 import torch
 from socpuppet_vllm import step
+from socpuppet_vllm.requests import Requests
+from socpuppet_vllm.scheduled import New, Scheduled
 from vllm.config import set_current_vllm_config
 from vllm.engine.arg_utils import EngineArgs
 from vllm.forward_context import set_forward_context
@@ -108,15 +110,18 @@ def answered(a_step, vllm_config, prompt, count):
     }
 
 
-def answered_from_pages(a_step, vllm_config, asked, count):
+def answered_from_pages(a_step, vllm_config, asked):
     """What `a_step`, from pages, answers several requests with on a card:
-    by a request's name, its `count` tokens; and the length of each run's
-    input. `asked` says the requests' prompts and blocks by name, and the
-    steps, each a request's name and how many of its tokens the step runs,
-    as vLLM's scheduler would hand them out."""
+    by a request's name, its tokens; and the length of each run's input.
+    `asked` says the requests' prompts and blocks by name, and the steps,
+    each a request's name and how many of its tokens the step runs, as
+    vLLM's scheduler would hand them out. A request is new in its first
+    step and has ended after its last, and the plugin's own `Requests`
+    keeps them from step to step, as a worker's does."""
     card = RecordingWhatItIsGiven()
-    tokens = {name: list(prompt) for name, prompt in asked["prompts"].items()}
-    done = dict.fromkeys(tokens, 0)
+    requests = Requests()
+    answered = {name: [] for name in asked["prompts"]}
+    steps = asked["steps"]
     with (
         set_current_vllm_config(vllm_config),
         set_forward_context(None, vllm_config),
@@ -127,31 +132,32 @@ def answered_from_pages(a_step, vllm_config, asked, count):
             CardBackend(numpy_card.Host(), card),
             layers=vllm_config.compilation_config.static_forward_context,
         )
-        for scheduled in asked["steps"]:
-            names = list(scheduled)
-            for laid in a_step.runs(
-                [
-                    step.Asked(
-                        tokens[name],
-                        done[name],
-                        scheduled[name],
-                        asked["blocks_of"][name],
-                    )
-                    for name in names
-                ]
-            ):
+        for at, counts in enumerate(steps):
+            before = {name for earlier in steps[:at] for name in earlier}
+            ahead = {name for later in steps[at:] for name in later}
+            handed = Scheduled(
+                new=[
+                    New(name, asked["prompts"][name], asked["blocks_of"][name])
+                    for name in counts
+                    if name not in before
+                ],
+                more_blocks={},
+                counts=counts,
+                # 💡 Said again at every step after, where vLLM says it
+                # once: a request that is gone already is no trouble.
+                finished=before - ahead,
+            )
+            runs = a_step.runs(requests.step(handed))
+            answers = {}
+            for laid in runs:
                 logits = compiled(*laid.given)
                 for row, which in enumerate(laid.answers):
-                    tokens[names[which]].append(int(logits[row].argmax()))
-            for name in names:
-                done[name] += scheduled[name]
-    return {
-        "tokens": {
-            name: its[len(asked["prompts"][name]) :][:count]
-            for name, its in tokens.items()
-        },
-        "given": card.given,
-    }
+                    answers[which] = int(logits[row].argmax())
+            for name, tokens in zip(
+                requests.names, requests.answered(runs, answers), strict=True
+            ):
+                answered[name].extend(tokens)
+    return {"tokens": answered, "given": card.given}
 
 
 def main(model, prompt, count, buckets, pages=None):
@@ -184,11 +190,7 @@ def main(model, prompt, count, buckets, pages=None):
         )
         print(
             json.dumps(
-                {
-                    "from_pages": answered_from_pages(
-                        a_step, vllm_config, asked, int(count)
-                    )
-                }
+                {"from_pages": answered_from_pages(a_step, vllm_config, asked)}
             )
         )
         return

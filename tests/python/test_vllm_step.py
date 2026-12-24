@@ -81,13 +81,13 @@ def stepping(directory, prompt, *, buckets):
     )
 
 
-def stepping_from_pages(directory, asked, *, count):
+def stepping_from_pages(directory, asked):
     """What the step from pages of vLLM's model of the Llama in `directory`
-    answered several requests with on a card in numpy, `count` tokens
-    each: `asked` is vllm_stepping.py's, the requests and the steps."""
-    return said_by_vllm_stepping(
-        directory, "-", str(count), "-", json.dumps(asked)
-    )["from_pages"]
+    answered several requests with on a card in numpy: `asked` is
+    vllm_stepping.py's, the requests and the steps."""
+    return said_by_vllm_stepping(directory, "-", "-", "-", json.dumps(asked))[
+        "from_pages"
+    ]
 
 
 def said_by_vllm_stepping(directory, *arguments):
@@ -269,7 +269,7 @@ class TestAStepFromPagesOfRequestsWhoseTokensShareItsRuns:
         """The tiny Llama, and what the step from pages answered
         `TOGETHER`'s requests with, four tokens each."""
         model, directory = tiny
-        return model, stepping_from_pages(directory, TOGETHER, count=4)
+        return model, stepping_from_pages(directory, TOGETHER)
 
     @pytest.mark.parametrize("name", ["spam", "eggs", "ham"])
     def test_answers_each_with_pytorchs_tokens_for_its_prompt_alone(

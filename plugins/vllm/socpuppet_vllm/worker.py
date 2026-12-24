@@ -52,7 +52,6 @@ context (`socpuppet_vllm.platform.CONTEXT`).
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import logging
 import os
 import time
@@ -81,6 +80,7 @@ from socpuppet_vllm.cards import (
     open_card,
 )
 from socpuppet_vllm.rank import Rank, Run, StepFailed
+from socpuppet_vllm.requests import Requests
 from socpuppet_vllm.scheduled import scheduled
 from socpuppet_vllm.scheduler import failed_step
 from socpuppet_vllm.step import (
@@ -112,24 +112,14 @@ def _what_every_rank_said(mine: Any) -> list[Any]:
     return said
 
 
-@dataclasses.dataclass
-class _Serving:
-    """A request the worker serves."""
-
-    #: Its tokens so far: its prompt, and what it was answered.
-    tokens: list[int]
-    #: Its blocks of the pool, in the order of its positions.
-    blocks: list[int]
-    #: How many of its tokens the cards have run.
-    done: int = 0
-
-
-class _Held(NamedTuple):
-    """A run the cards hold: what it left is in their pool."""
+class _Ready(NamedTuple):
+    """A run of a step, made ready and not run."""
 
     run: Run
-    #: The requests whose step it was of, by name.
-    requests: frozenset[str]
+    #: The entry of the card's program it is of.
+    entry: Lowered
+    #: How the step's tokens were laid out in it.
+    laid: Laid
 
 
 class CardWorker(WorkerBase):
@@ -145,10 +135,8 @@ class CardWorker(WorkerBase):
         self._compiled: Callable[..., torch.Tensor] | None = None
         self._backend: CardBackend | None = None
         self._rank: Rank | None = None
-        #: The requests being served, by vLLM's name for each.
-        self._requests: dict[str, _Serving] = {}
-        #: The runs the cards hold, in the order they were run in.
-        self._held: list[_Held] = []
+        #: The requests being served, and the runs the cards hold for them.
+        self._requests: Requests[Run] = Requests()
         #: How many runs the cards have done, by shape, each counted once.
         self._ran: Counter[Shape] = Counter()
 
@@ -278,103 +266,54 @@ class CardWorker(WorkerBase):
         A token comes back for each request it answers, or the step has
         no tokens to run at all.
         """
-        handed = scheduled(scheduler_output)
-        for name in handed.finished:
-            self._requests.pop(name, None)
-        for new in handed.new:
-            # 💡 Under a name the worker knows, it is that request from its
-            # first token again, in other blocks: vLLM preempted it.
-            self._requests[new.name] = _Serving(new.tokens, new.blocks)
-        for name, more in handed.more_blocks.items():
-            self._requests[name].blocks.extend(more)
-        self._let_go_of_what_nobody_needs()
-        if not handed.counts:
+        asked = self._requests.step(scheduled(scheduler_output))
+        if not asked:
             return EMPTY_MODEL_RUNNER_OUTPUT
-        names = list(handed.counts)
-        serving = [self._requests[name] for name in names]
-        asked = [
-            Asked(each.tokens, each.done, handed.counts[name], each.blocks)
-            for name, each in zip(names, serving, strict=True)
-        ]
+        names = self._requests.names
         try:
-            answers = self._next_tokens(names, asked)
+            runs, answers = self._next_tokens(asked)
         except StepFailed as failure:
             _log.error("Requests %s failed: %s", ", ".join(names), failure)
             return failed_step(names, str(failure))
-        sampled: list[list[int]] = []
-        for which, (each, its) in enumerate(zip(serving, asked, strict=True)):
-            each.done += its.scheduled
-            # 🎓 A request whose prompt is not all run yet is answered with
-            # no token, as vLLM's own workers answer it.
-            sampled.append([answers[which]] if which in answers else [])
-            each.tokens.extend(sampled[-1])
-        return ModelRunnerOutput(req_ids=names, sampled_token_ids=sampled)
-
-    def _let_go_of_what_nobody_needs(self) -> None:
-        """Forget the held runs that were of no request still served.
-
-        After a fault the ranks do the held runs again, in their order, to
-        put back the rows of the pool that the requests they serve read.
-        A request reads rows of its own blocks alone, and wrote each in a
-        run of its own, which is held as long as the request is served.
-
-        💡 Forgetting a run cannot leave a row with an earlier request's
-        numbers where a later one's belong. vLLM gives a block to one
-        request at a time, so whoever wrote a row before its last owner
-        did so before that owner's first run; forgetting runs takes
-        writes away and never changes their order; so the last write of
-        a row a served request reads is still its own. ⚠️ That is so
-        only while no request starts from blocks another filled, which
-        `socpuppet_vllm.scheduled` refuses.
-        """
-        self._held = [
-            each
-            for each in self._held
-            if not each.requests.isdisjoint(self._requests)
-        ]
+        return ModelRunnerOutput(
+            req_ids=names,
+            sampled_token_ids=self._requests.answered(runs, answers),
+        )
 
     def _next_tokens(
-        self, names: list[str], asked: list[Asked]
-    ) -> dict[int, int]:
-        """The likeliest next token of each request a step answers.
+        self, asked: list[Asked]
+    ) -> tuple[list[Run], dict[int, int]]:
+        """Do a step that asks `asked` of its requests, on every card.
 
-        By its number among `asked`, what the step asks of the requests
-        `names`. From as many runs on every card as the step takes.
-        Raises StepFailed if the cards could not do it.
+        Returns the runs it took that the cards now hold something of,
+        and the likeliest next token of each request the step answers, by
+        its number among `asked`. Raises StepFailed if the cards could
+        not do it.
         """
         assert self._rank is not None
         assert self._step is not None
         # 💡 Every rank together: one that could not make its runs ready
         # would leave the others waiting for its part of the first.
         ready = self._rank.each(lambda: self._made_ready(asked))
-        held = self._held if self._step.keeps else []
+        held = self._requests.held
         outputs = self._rank.run(
-            [*[each.run for each in held], *[run for run, _, _ in ready]],
-            len(held),
+            [*held, *[each.run for each in ready]], len(held)
         )
-        if self._step.keeps:
-            # 💡 After a mend the ranks do these again as they were, not
-            # the tokens laid out afresh: fewer runs would do, and this
-            # keeps a run done again the run it was.
-            self._held = [
-                *held,
-                *[_Held(run, frozenset(names)) for run, _, _ in ready],
-            ]
         answers = {}
-        for (_, entry, laid), output in zip(ready, outputs, strict=True):
-            self._ran[laid.shape] += 1
-            logits = entry.output_tensor(output)
-            for row, which in enumerate(laid.answers):
+        for each, output in zip(ready, outputs, strict=True):
+            self._ran[each.laid.shape] += 1
+            logits = each.entry.output_tensor(output)
+            for row, which in enumerate(each.laid.answers):
                 answers[which] = int(logits[row].argmax())
-        return answers
+        # 💡 After a mend the ranks do the held runs again as they were,
+        # not the tokens laid out afresh: fewer runs would do, and this
+        # keeps a run done again the run it was. A step that keeps
+        # nothing on the cards has none to hold.
+        kept = [each.run for each in ready] if self._step.keeps else []
+        return kept, answers
 
-    def _made_ready(
-        self, asked: list[Asked]
-    ) -> list[tuple[Run, Lowered, Laid]]:
-        """Each run of a step that asks `asked`, with nothing run.
-
-        The run, its entry of the program, and how it was laid out.
-        """
+    def _made_ready(self, asked: list[Asked]) -> list[_Ready]:
+        """Each run of a step that asks `asked`, with nothing run."""
         assert self._backend is not None
         assert self._step is not None
         assert self._compiled is not None
@@ -392,7 +331,7 @@ class CardWorker(WorkerBase):
                 entry = self._backend.held_entry
                 assert entry is not None
                 run = Run(entry.entry, self._backend.held, entry.output_length)
-                ready.append((run, entry, laid))
+                ready.append(_Ready(run, entry, laid))
         return ready
 
     def ran(self) -> list[tuple[int, int, int]]:
