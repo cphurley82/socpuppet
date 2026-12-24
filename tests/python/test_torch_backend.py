@@ -146,6 +146,51 @@ class TestACardBackendWhoseModelKeepsSomething:
         assert total.tolist() == [10.0, 10.0, 10.0]
 
 
+class TestACardBackendThatIsSealed:
+    def test_refuses_a_shape_it_has_not_compiled(self):
+        backend = CardBackend(Host(), Card())
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        model(torch.ones(3))
+        backend.seal()
+
+        with pytest.raises(Exception, match="sealed"):
+            model(torch.ones(4))
+
+    def test_refuses_to_compile_again_for_a_model_that_has_changed(self):
+        backend = CardBackend(Host(), Card())
+        times = Times(2)
+        model = compiled_by(backend, times)
+        model(torch.ones(3))
+        backend.seal()
+        times.number = 3
+
+        with pytest.raises(Exception, match="sealed"):
+            model(torch.ones(3))
+
+    def test_that_refuses_a_shape_keeps_what_its_program_kept_on_the_card(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, AddedUp())
+        with torch.no_grad():
+            model(torch.tensor([1.0, 2.0, 3.0]))
+            backend.seal()
+            with pytest.raises(Exception, match="sealed"):
+                model(torch.tensor([10.0]))
+
+            total = model(torch.tensor([1.0, 1.0, 1.0]))
+
+        assert total.tolist() == [2.0, 3.0, 4.0]
+
+    def test_runs_a_shape_it_compiled_before(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, DoublingThreeAndAddingOneToFour())
+        with torch.no_grad():
+            model(torch.ones(3))
+            model(torch.ones(4))
+            backend.seal()
+
+            assert model(torch.ones(3)).tolist() == [2.0, 2.0, 2.0]
+
+
 class TestACardGroup:
     def test_refuses_other_shapes_whose_collectives_pass_different_amounts(
         self,
@@ -206,6 +251,17 @@ class DoublingThreeAndAddingOneToFour(torch.nn.Module):
 
     def forward(self, x):
         return x * 2 if x.shape[0] == 3 else x + 1
+
+
+class Times(torch.nn.Module):
+    """Its input times `number`, a plain attribute of the module."""
+
+    def __init__(self, number):
+        super().__init__()
+        self.number = number
+
+    def forward(self, x):
+        return x * self.number
 
 
 class WithRoomForOneEntry(numpy_card.Card):

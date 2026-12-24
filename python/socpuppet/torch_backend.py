@@ -60,6 +60,14 @@ _NOTHING_LOADED = (
     "The backend has loaded nothing on its card yet: call the model "
     "torch.compile made with it once first."
 )
+_SEALED = (
+    "torch.compile asked the cards' backend to compile the model again, and "
+    "the backend is sealed: that would load the card's program again, and "
+    "lose what it kept there. The model was called with shapes it was not "
+    "compiled for, or something torch.compile assumed of it has changed "
+    "since (an attribute of the model, say). Call it with every shape "
+    "before sealing the backend, and change nothing of the model after."
+)
 
 
 def capture(
@@ -131,6 +139,7 @@ class CardBackend:
         self._ids = tuple(ids)
         self._columns = columns
         self._held_back = False
+        self._sealed = False
         #: Each graph it lowered, one for each set of shapes the model was
         #: called with, in order: the entries of its program.
         self.entries: list[Lowered] = []
@@ -152,7 +161,12 @@ class CardBackend:
     def __call__(
         self, graph: GraphModule, example_inputs: list[torch.Tensor]
     ) -> _Compiled:
-        """Compile `graph`, as torch.compile asks of a backend."""
+        """Compile `graph`, as torch.compile asks of a backend.
+
+        Raises RuntimeError if the backend is sealed.
+        """
+        if self._sealed:
+            raise RuntimeError(_SEALED)
         collectives: Collectives = None
         if self._ids:
             rank, ids, columns = self._rank, self._ids, self._columns
@@ -186,6 +200,19 @@ class CardBackend:
             yield
         finally:
             self._held_back = False
+
+    def seal(self) -> None:
+        """Compile nothing more: from now on, being asked to is an error.
+
+        🎓 torch.compile compiles a model again whenever a call does not
+        fit what it compiled: other shapes, or anything else it assumed
+        of the model then (PyTorch calls them guards), an attribute that
+        has changed, say. Each time is another entry, and the program is
+        loaded again, so what it kept on the card is lost, with nothing
+        to say so. A caller whose program keeps something it cannot lose
+        calls the model with every shape first, and then seals.
+        """
+        self._sealed = True
 
     def loaded(self) -> tuple[int, Lowered]:
         """The card's handle for the program it loaded, and the program.
