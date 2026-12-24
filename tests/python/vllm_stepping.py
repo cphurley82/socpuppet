@@ -117,9 +117,20 @@ def answered_from_pages(a_step, vllm_config, asked):
     each a request's name and how many of its tokens the step runs, as
     vLLM's scheduler would hand them out. A request is new in its first
     step and has ended after its last, and the plugin's own `Requests`
-    keeps them from step to step, as a worker's does."""
+    keeps them from step to step, as a worker's does.
+
+    `asked` may say two things more, as vLLM and a fault would have them.
+    `starts_over`: a step's number, a request and its blocks from then on,
+    for each request that step starts over, new again with what it was
+    answered among its tokens, as vLLM hands out one it had stopped for
+    want of blocks. And `forgets_before`: the steps before which the card
+    forgets its program's memory, the pools with it, and is given the
+    program again and then the runs held, in their order, as the ranks do
+    after a fault's mending: how many those were is `ran_again`."""
     card = RecordingWhatItIsGiven()
+    backend = CardBackend(numpy_card.Host(), card)
     requests = Requests()
+    ran_again = []
     answered = {name: [] for name in asked["prompts"]}
     steps = asked["steps"]
     with (
@@ -129,10 +140,15 @@ def answered_from_pages(a_step, vllm_config, asked):
     ):
         compiled = step.warmed_up(
             a_step,
-            CardBackend(numpy_card.Host(), card),
+            backend,
             layers=vllm_config.compilation_config.static_forward_context,
         )
         for at, counts in enumerate(steps):
+            if at in asked.get("forgets_before", ()):
+                backend.load_again()
+                for laid in requests.held:
+                    compiled(*laid.given)
+                ran_again.append(len(requests.held))
             before = {name for earlier in steps[:at] for name in earlier}
             ahead = {name for later in steps[at:] for name in later}
             handed = Scheduled(
@@ -140,6 +156,16 @@ def answered_from_pages(a_step, vllm_config, asked):
                     New(name, asked["prompts"][name], asked["blocks_of"][name])
                     for name in counts
                     if name not in before
+                ]
+                + [
+                    New(
+                        over["request"],
+                        asked["prompts"][over["request"]]
+                        + answered[over["request"]],
+                        over["blocks"],
+                    )
+                    for over in asked.get("starts_over", ())
+                    if over["step"] == at
                 ],
                 more_blocks={},
                 counts=counts,
@@ -157,7 +183,7 @@ def answered_from_pages(a_step, vllm_config, asked):
                 requests.names, requests.answered(runs, answers), strict=True
             ):
                 answered[name].extend(tokens)
-    return {"tokens": answered, "given": card.given}
+    return {"tokens": answered, "given": card.given, "ran_again": ran_again}
 
 
 def main(model, prompt, count, buckets, pages=None):

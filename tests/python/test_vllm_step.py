@@ -262,6 +262,138 @@ TOGETHER = {
 }
 
 
+#: What a run of those shapes is given, in bytes: of four slots with two
+#: answers, and of one slot.
+OF_FOUR = 4 * A_SLOT + 2 * AN_ANSWER
+OF_ONE = A_SLOT + AN_ANSWER
+
+#: A block handed on, and then the card forgets: spam ends while eggs goes
+#: on, ham is given the blocks that were spam's, and the pools are lost.
+#: 💡 Eggs was in every step of spam's, so the runs done again are both
+#: owners': spam's rows of block 3, and then ham's over them. And they
+#: are of both entries: a step of eggs alone is a run of one slot.
+HANDED_ON = {
+    "block_size": 8,
+    "blocks": 9,
+    "shapes": [[1, 1], [4, 2]],
+    "prompts": {"spam": [1, 2, 3, 4, 5], "eggs": [9, 8, 7], "ham": [5, 4]},
+    "blocks_of": {
+        "spam": [3, 1, 5, 7],
+        "eggs": [4, 2, 8, 6],
+        "ham": [3, 1, 7, 5],
+    },
+    "steps": [
+        {"spam": 5, "eggs": 3},
+        {"spam": 1, "eggs": 1},
+        {"eggs": 1},
+        {"eggs": 1, "ham": 2},
+        # The card forgets here, with ham at its third position.
+        *[{"eggs": 1, "ham": 1}] * 3,
+    ],
+    "forgets_before": [4],
+}
+#: What each of its requests is answered with: so many tokens.
+HANDED_ON_ANSWERS = {"spam": 2, "eggs": 7, "ham": 4}
+#: What its runs are given, in bytes: those before the card forgets, the
+#: same again, and those after.
+HANDED_ON_GIVEN = [
+    *[*[OF_FOUR] * 3, OF_ONE, OF_FOUR] * 2,
+    *[OF_FOUR] * 3,
+]
+
+#: A request started over, and then the card forgets: vLLM stops eggs for
+#: want of blocks and gives them to ham, starts eggs over once spam has
+#: ended, in the blocks that were spam's, and the pools are lost.
+#: 💡 The runs done again are of eggs's first start, of ham over its
+#: rows, of spam, and of eggs's second start over spam's rows.
+STARTED_OVER = {
+    "block_size": 8,
+    "blocks": 9,
+    "shapes": [[1, 1], [4, 2]],
+    "prompts": {"spam": [1, 2, 3, 4, 5], "eggs": [9, 8, 7], "ham": [5, 4]},
+    "blocks_of": {
+        "spam": [3, 1, 5, 7],
+        "eggs": [4, 2, 8, 6],
+        "ham": [4, 6, 2, 8],
+    },
+    "steps": [
+        {"spam": 5, "eggs": 3},
+        {"spam": 1, "eggs": 1},
+        # Eggs is stopped, two tokens into its answer.
+        *[{"spam": 1, "ham": 2}, {"spam": 1, "ham": 1}],
+        # And started over: its prompt and those two tokens.
+        {"ham": 1, "eggs": 5},
+        # The card forgets here.
+        *[{"ham": 1, "eggs": 1}] * 2,
+    ],
+    "starts_over": [{"step": 4, "request": "eggs", "blocks": [3, 1, 5, 7]}],
+    "forgets_before": [5],
+}
+STARTED_OVER_ANSWERS = {"spam": 4, "eggs": 5, "ham": 5}
+
+
+def pytorchs_tokens(model, asked, answers):
+    """What PyTorch answers each of `asked`'s prompts with, asked alone:
+    as many tokens as `answers` says by its name."""
+    return {
+        name: pytorchs_answer(model, asked["prompts"][name])[:count]
+        for name, count in answers.items()
+    }
+
+
+class TestWhenACardForgetsWithABlockHandedOn:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def stepped(tiny):
+        """The tiny Llama, and what the step from pages answered
+        `HANDED_ON`'s requests with."""
+        model, directory = tiny
+        return model, stepping_from_pages(directory, HANDED_ON)
+
+    def test_it_is_given_the_runs_held_again_of_both_entries_in_their_order(
+        self, stepped
+    ):
+        _, said = stepped
+
+        assert said["ran_again"] == [5]
+        assert said["given"] == HANDED_ON_GIVEN
+
+    def test_each_request_has_pytorchs_tokens_for_its_prompt_alone(
+        self, stepped
+    ):
+        model, said = stepped
+
+        assert said["tokens"] == pytorchs_tokens(
+            model, HANDED_ON, HANDED_ON_ANSWERS
+        )
+
+
+class TestWhenACardForgetsAfterARequestWasStartedOver:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def stepped(tiny):
+        """The tiny Llama, and what the step from pages answered
+        `STARTED_OVER`'s requests with."""
+        model, directory = tiny
+        return model, stepping_from_pages(directory, STARTED_OVER)
+
+    def test_it_is_given_the_runs_of_both_starts_again(self, stepped):
+        _, said = stepped
+
+        # Two of the prompts, a step's, two steps' of spam and ham, and
+        # two of ham's token with eggs's five.
+        assert said["ran_again"] == [7]
+
+    def test_each_request_has_pytorchs_tokens_for_its_prompt_alone(
+        self, stepped
+    ):
+        model, said = stepped
+
+        assert said["tokens"] == pytorchs_tokens(
+            model, STARTED_OVER, STARTED_OVER_ANSWERS
+        )
+
+
 class TestAStepFromPagesOfRequestsWhoseTokensShareItsRuns:
     @pytest.fixture(scope="class")
     @staticmethod
@@ -287,6 +419,4 @@ class TestAStepFromPagesOfRequestsWhoseTokensShareItsRuns:
     ):
         _, said = stepped
 
-        of_four = 4 * A_SLOT + 2 * AN_ANSWER
-        of_one = A_SLOT + AN_ANSWER
-        assert said["given"] == [*[of_four] * 6, *[of_one] * 3]
+        assert said["given"] == [*[OF_FOUR] * 6, *[OF_ONE] * 3]
