@@ -30,10 +30,11 @@ A step, then, in each rank, is:
    told the operator at once, which is what stops the others' runs.
 
 🎓 A program may keep something on its card from run to run: a key-value
-cache keeps each token's keys and values, so that a request is a run a
-token (`socpuppet_vllm.step.FromACache`). A step's runs are then every
-run its answer rests on, the request's from its first token, and the
-caller says how many of them the cards **hold** from its earlier steps.
+cache keeps each token's keys and values, so that a run is of the tokens
+that are new and no others (`socpuppet_vllm.step`). A step's runs are
+then every run its answer rests on, from the first that left something
+the cards still need, and the caller says how many of them the cards
+**hold** from its earlier steps.
 A program loaded again starts with nothing kept, and every rank's part of
 the cache is needed, so once any rank loads, every rank runs them all
 again from the first: `ran_again` counts them. 💡 A step that keeps
@@ -41,7 +42,10 @@ nothing is one run, and running it again gives what the first would have.
 
 ⚠️ The ranks stay in step because each calls `everyone` the same number of
 times. So whatever goes wrong in one between two calls is caught, and
-pooled at the next: nothing may be raised there.
+pooled at the next: nothing may be raised there. What a rank does on its
+own before a run, such as working out what the run is given, goes through
+`each` for the same reason, and what every rank must have been told alike
+is checked once, with `told_alike`.
 
 A step that is not done in the time it is given, or after `ATTEMPTS`,
 is `StepFailed`, in every rank together, and the next step starts at 1.
@@ -51,7 +55,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -151,6 +155,56 @@ class Rank:
         Raises StepFailed, in every rank, if they are not in time.
         """
         self._join(time.monotonic() + self._patience)
+
+    def told_alike(self, told: Mapping[str, Any]) -> None:
+        """Check that every rank was told the same of what shapes a run.
+
+        `told` is what this rank was, by name: the shapes its program is
+        compiled for, the size of a block, and whatever else must be one
+        thing on every rank for their runs to fit each other. Every rank
+        calls it together. Raises RuntimeError, in every rank, with what
+        each was told, unless they are the same.
+        """
+        everyone = self._everyone(dict(told))
+        if any(each != everyone[0] for each in everyone):
+            raise RuntimeError(
+                "vLLM's workers were not told the same of what shapes a "
+                "run, so their cards' programs would not fit each other: "
+                + "; ".join(
+                    f"rank {rank}: {each}" for rank, each in enumerate(everyone)
+                )
+                + ". Give every worker the same environment and the same "
+                "configuration of vLLM's."
+            )
+
+    def each[Result](self, part: Callable[[], Result]) -> Result:
+        """Do `part`, which runs nothing on a card, as every rank does its own.
+
+        Returns what this rank's returned. Every rank calls it together.
+        If any rank's raised, every rank's call raises: this rank's own
+        error as it is, and a RuntimeError that says whose it was in the
+        others. 💡 So no rank goes on to a run that a peer will not
+        start, and waits for it for ever.
+        """
+        result: Result | None = None
+        raised: Exception | None = None
+        try:
+            result = part()
+        except Exception as error:
+            raised = error
+        ended = self._everyone(None if raised is None else _in_words(raised))
+        if raised is not None:
+            raise raised
+        failed = [
+            f"rank {rank}: {words}"
+            for rank, words in enumerate(ended)
+            if words is not None
+        ]
+        if failed:
+            raise RuntimeError(
+                "A step was not made ready on every rank: " + "; ".join(failed)
+            )
+        return cast("Result", result)
 
     def run(self, runs: Sequence[Run], held: int) -> list[bytes]:
         """Do each of `runs` of the group's program in turn.

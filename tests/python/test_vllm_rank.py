@@ -11,8 +11,8 @@ already waiting for it. They need a build with libvfio-user and the
 plugin; vLLM through the same faults is test_vllm_on_cards.py's.
 
 A step may be of several runs, of which the cards hold the earlier ones:
-what a key-value cache makes of a request, a run a token. The ranks then
-run the rest, and once any rank's program is loaded again, which loses
+what a key-value cache makes of a request, whose runs are of its new
+tokens alone. The ranks then run the rest, and once any rank's program is loaded again, which loses
 what its card held, every rank runs them all again from the first. And
 each run names the entry of the program it is of: the second entry of the
 program here all-reduces twice its input.
@@ -265,6 +265,45 @@ class TestWhenAnErrorThatIsNoFaultEndsOneRanksRun:
             assert group.ended == ["RuntimeError", "IndexError"]
 
 
+class TestWhatEveryRankDoesOfItsOwnBeforeARun:
+    def test_gives_each_rank_what_its_own_returned(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            did = group.each_does([lambda: "spam", lambda: "eggs"])
+
+            assert did == ["spam", "eggs"]
+
+    def test_raises_on_every_rank_when_one_ranks_raised_and_none_waits(
+        self, blade
+    ):
+        def refuses():
+            raise RuntimeError("the backend is sealed")
+
+        with blade.fabric.tended(), a_group(blade) as group:
+            did = group.each_does([lambda: "spam", refuses])
+
+            assert [type(each) for each in did] == [RuntimeError] * 2
+            assert f"rank {UNLUCKY}: the backend is sealed" in str(did[0])
+            assert str(did[UNLUCKY]) == "the backend is sealed"
+
+
+class TestWhatTheRanksWereToldThatShapesARun:
+    def test_is_taken_when_every_rank_was_told_the_same(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            alike = group.each_is_told([{"shapes": [(1, 1), (8, 1)]}] * 2)
+
+            assert alike == [None, None]
+
+    def test_is_refused_on_every_rank_when_one_was_told_otherwise(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            alike = group.each_is_told(
+                [{"shapes": [(1, 1), (8, 1)]}, {"shapes": [(1, 1)]}]
+            )
+
+            assert [type(each) for each in alike] == [RuntimeError] * 2
+            assert "rank 0: {'shapes': [(1, 1), (8, 1)]}" in str(alike[0])
+            assert "rank 1: {'shapes': [(1, 1)]}" in str(alike[0])
+
+
 class TestWhenAFaultSaysNothingOfItself:
     def test_the_step_is_tried_again_all_the_same(self, blade):
         def time_out():
@@ -407,6 +446,25 @@ class Group:
             [struct.unpack("<4f", output)[0] for output in step.result()]
             for step in steps
         ]
+
+    def each_does(self, parts):
+        """What `Rank.each` gave each rank for its own of `parts`, by rank:
+        what it returned, or the error it raised."""
+        return self._of_each(lambda rank, part: rank.each(part), parts)
+
+    def each_is_told(self, told):
+        """What `Rank.told_alike` gave each rank for its own of `told`, by rank:
+        None, or the error it raised."""
+        return self._of_each(lambda rank, its: rank.told_alike(its), told)
+
+    def _of_each(self, call, given):
+        """`call(rank, its)` for each rank and its own of `given`, at once:
+        what each returned, or the error it raised, by rank."""
+        calls = [
+            self._threads.submit(call, rank, its)
+            for rank, its in zip(self._ranks, given, strict=True)
+        ]
+        return [each.exception() or each.result() for each in calls]
 
     def ran_again(self):
         """How many runs each rank has done again, by rank."""
