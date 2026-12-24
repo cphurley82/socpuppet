@@ -23,7 +23,12 @@ from typing import TYPE_CHECKING, Any, override
 import torch
 from vllm.platforms.interface import Platform, PlatformEnum
 
-from socpuppet_vllm.cards import BLOCK_SIZE
+from socpuppet_vllm.cards import (
+    BLOCK_SIZE,
+    REQUESTS,
+    WHOLE_CONTEXT,
+    requests_told,
+)
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -145,9 +150,10 @@ class CardPlatform(Platform):
         """Make vLLM's configuration one the cards can serve.
 
         The worker is the cards'; vLLM's own compilation and CUDA graphs
-        are off, the worker compiling for the cards itself; and one
-        request at a time is scheduled, its prompt whole, within the
-        context a card's program reads.
+        are off, the worker compiling for the cards itself; a few
+        requests at a time are scheduled, each within the context a
+        card's program reads; and the key-value cache is as many blocks
+        as those requests can fill, none of them shared.
         """
         from vllm.config import CompilationMode, CUDAGraphMode
 
@@ -172,7 +178,14 @@ class CardPlatform(Platform):
         # vLLM's own, which also fails a request alone when the cards could
         # not do its step.
         scheduler.scheduler_cls = "socpuppet_vllm.scheduler.CardScheduler"
-        scheduler.max_num_seqs = 1
+        # 🎓 As many requests at a time as the cards have blocks for: a
+        # step of the whole context keeps no blocks, and is of one.
+        scheduler.max_num_seqs = min(
+            scheduler.max_num_seqs,
+            1
+            if os.environ.get(WHOLE_CONTEXT) == "1"
+            else requests_told(os.environ.get(REQUESTS)),
+        )
         scheduler.async_scheduling = False
         model = vllm_config.model_config
         if model is not None:

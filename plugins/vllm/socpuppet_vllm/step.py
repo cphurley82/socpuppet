@@ -52,13 +52,30 @@ class Asked(NamedTuple):
     blocks: Sequence[int]
 
 
+class Shape(NamedTuple):
+    """A shape a run comes in: an entry of the card's program."""
+
+    #: How many tokens it is of, of any requests.
+    slots: int
+    #: How many of them it gives the logits after.
+    answers: int
+
+
 class Laid(NamedTuple):
     """A run laid out: what it is given, and whom it answers."""
 
+    #: What the step's module is called with: the run's tokens first, and
+    #: last where among them the logits are wanted.
     given: tuple[torch.Tensor, ...]
     #: Which of the step's requests each row of the run's output is for,
-    #: in the output's order: its number among the `Asked`.
+    #: in the output's order: its number among the `Asked`. 💡 Fewer than
+    #: the output's rows, where the run was filled to its shape.
     answers: list[int]
+
+    @property
+    def shape(self) -> Shape:
+        """The shape the run is in, filled."""
+        return Shape(len(self.given[0]), len(self.given[-1]))
 
 
 class Step(Protocol):
@@ -148,15 +165,6 @@ class WholeContext(torch.nn.Module):
         """A run of `tokens` is given them, padded, and where the last is."""
         padded = [*tokens, *[0] * (self._context - len(tokens))]
         return (torch.tensor(padded), torch.tensor([len(tokens) - 1]))
-
-
-class Shape(NamedTuple):
-    """A shape a run from pages comes in: an entry of the card's program."""
-
-    #: How many tokens it is of, of any requests.
-    slots: int
-    #: How many of them it gives the logits after.
-    answers: int
 
 
 class FromPages(torch.nn.Module):

@@ -56,6 +56,7 @@ import dataclasses
 import logging
 import os
 import time
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, NamedTuple, override
 
@@ -86,6 +87,7 @@ from socpuppet_vllm.step import (
     Asked,
     FromPages,
     Laid,
+    Shape,
     Step,
     WholeContext,
     buckets_told,
@@ -147,6 +149,8 @@ class CardWorker(WorkerBase):
         self._requests: dict[str, _Serving] = {}
         #: The runs the cards hold, in the order they were run in.
         self._held: list[_Held] = []
+        #: How many runs the cards have done, by shape, each counted once.
+        self._ran: Counter[Shape] = Counter()
 
     # ---- Starting.
 
@@ -358,6 +362,7 @@ class CardWorker(WorkerBase):
             ]
         answers = {}
         for (_, entry, laid), output in zip(ready, outputs, strict=True):
+            self._ran[laid.shape] += 1
             logits = entry.output_tensor(output)
             for row, which in enumerate(laid.answers):
                 answers[which] = int(logits[row].argmax())
@@ -389,6 +394,18 @@ class CardWorker(WorkerBase):
                 run = Run(entry.entry, self._backend.held, entry.output_length)
                 ready.append((run, entry, laid))
         return ready
+
+    def ran(self) -> list[tuple[int, int, int]]:
+        """The runs this rank has done since it started, by their shape.
+
+        How many tokens a run was of, how many it gave the logits after,
+        and how many such runs there were, a run done again counted once
+        (`ran_again` counts those): the largest shape first.
+        """
+        return sorted(
+            ((*shape, count) for shape, count in self._ran.items()),
+            reverse=True,
+        )
 
     def ran_again(self) -> int:
         """How many runs this rank has done again, since it started.

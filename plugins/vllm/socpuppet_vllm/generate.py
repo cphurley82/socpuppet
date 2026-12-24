@@ -8,12 +8,17 @@ JSON: the prompt's tokens, the answer's, the answer's text, why it ended
 ("length", or "error" for a request that failed), and the seconds vLLM
 took to start and to answer. Whichever platform vLLM picks
 serves it: plain vLLM on the CPU with VLLM_TARGET_DEVICE=cpu. Served from
-socpuppet's cards, the line also says how many runs each rank's worker did
-again for the request (`ran_again`): runs whose keys and values its card
-had, and lost to a fault's mending (`socpuppet_vllm.rank`). For a model
+socpuppet's cards, the line also says the runs the cards did for the
+request (`runs`: how many tokens a run was of, how many it answered, and
+how many such runs there were), and how many of them each rank's worker
+did again (`ran_again`): runs whose keys and values its card had, and
+lost to a fault's mending (`socpuppet_vllm.rank`). For a model
 with no tokenizer, give the prompt's tokens instead (--prompt-tokens 1,2,3).
 With --prompt -, it answers each line of its standard input in turn, until
 the input ends, so whoever writes the lines has it wait between two.
+Given --prompt several times, it asks vLLM all of them at once, and prints
+a line for each, in the order given: the seconds and the runs are then
+of them all together.
 """
 
 from __future__ import annotations
@@ -22,7 +27,9 @@ import argparse
 import json
 import sys
 import time
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 
 def main(arguments: Sequence[str]) -> int:
@@ -35,7 +42,9 @@ def main(arguments: Sequence[str]) -> int:
     one_of = parser.add_mutually_exclusive_group(required=True)
     one_of.add_argument(
         "--prompt",
-        help="the prompt, as text, or - to answer each line of standard input",
+        action="append",
+        help="the prompt, as text, or - to answer each line of standard "
+        "input; given several times, the prompts are asked at once",
     )
     one_of.add_argument(
         "--prompt-tokens",
@@ -65,19 +74,23 @@ def main(arguments: Sequence[str]) -> int:
         skip_tokenizer_init=given.prompt is None,
     )
     ready = time.monotonic()
-    prompts = (
-        (line.rstrip("\n") for line in sys.stdin)
-        if given.prompt == "-"
-        else [given.prompt or {"prompt_token_ids": given.prompt_tokens}]
+    # Each is asked at once: a line of the input, or every prompt given.
+    at_once: Iterable[list[Any]] = (
+        ([line.rstrip("\n")] for line in sys.stdin)
+        if given.prompt == ["-"]
+        else [given.prompt or [{"prompt_token_ids": given.prompt_tokens}]]
     )
     on_the_cards = _serves_from_the_cards()
     ran_again: list[int] = (
         llm.collective_rpc("ran_again") if on_the_cards else []
     )
-    for prompt in prompts:
+    ran: Counter[tuple[int, int]] = (
+        _runs_of_the_first_rank(llm) if on_the_cards else Counter()
+    )
+    for prompts in at_once:
         asked = time.monotonic()
-        (answer,) = llm.generate(
-            prompt,
+        answers = llm.generate(
+            prompts,
             SamplingParams(
                 temperature=0,
                 max_tokens=given.tokens,
@@ -85,21 +98,40 @@ def main(arguments: Sequence[str]) -> int:
             ),
         )
         done = time.monotonic()
-        said = {
-            "prompt": list(answer.prompt_token_ids or []),
-            "tokens": list(answer.outputs[0].token_ids),
-            "text": answer.outputs[0].text or "",
-            "ended": answer.outputs[0].finish_reason,
-            "started": ready - started,
-            "answered": done - asked,
-        }
         if on_the_cards:
             before, ran_again = ran_again, llm.collective_rpc("ran_again")
-            said["ran_again"] = [
-                now - was for now, was in zip(ran_again, before, strict=True)
-            ]
-        print(json.dumps(said), flush=True)
+            ran_before, ran = ran, _runs_of_the_first_rank(llm)
+        for answer in answers:
+            said = {
+                "prompt": list(answer.prompt_token_ids or []),
+                "tokens": list(answer.outputs[0].token_ids),
+                "text": answer.outputs[0].text or "",
+                "ended": answer.outputs[0].finish_reason,
+                "started": ready - started,
+                "answered": done - asked,
+            }
+            if on_the_cards:
+                said["ran_again"] = [
+                    now - was
+                    for now, was in zip(ran_again, before, strict=True)
+                ]
+                said["runs"] = [
+                    [*shape, count]
+                    for shape, count in sorted(
+                        (ran - ran_before).items(), reverse=True
+                    )
+                ]
+            print(json.dumps(said), flush=True)
     return 0
+
+
+def _runs_of_the_first_rank(llm: Any) -> Counter[tuple[int, int]]:
+    """How many runs the first rank's worker has done, by their shape.
+
+    Every rank does the same runs: a run is of them all together.
+    """
+    first, *_ = llm.collective_rpc("ran")
+    return Counter({(slots, answers): count for slots, answers, count in first})
 
 
 def _serves_from_the_cards() -> bool:

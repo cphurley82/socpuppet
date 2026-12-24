@@ -31,6 +31,9 @@ WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
 CONTEXT = 32
 PREFILL = "SOCPUPPET_PREFILL"
 BUCKETS = (1, 8)
+#: How many requests the cards run at a time, told nothing: the plugin's
+#: `cards.DEFAULT_REQUESTS`.
+REQUESTS = 4
 
 #: The model, kept in build/ once fetched, as the other tests' are.
 STORIES42M = Path(__file__).parents[2] / "build" / "models" / "stories42M"
@@ -42,11 +45,38 @@ TOKENS = 8
 #: than asked of plain vLLM beside each run on the cards, to spare a run;
 #: test_vllm_reference.py keeps it true of the vLLM pinned.
 REFERENCE = [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
+#: Five prompts to ask at once, of 6, 5, 4, 8 and 4 tokens, and plain
+#: vLLM's answer to each on this machine's CPU: what it says to each asked
+#: alone, and to them all asked at once.
+AT_ONCE = {
+    PROMPT: REFERENCE,
+    "Once upon a time": [29892, 727, 471, 263, 2217, 7826, 4257, 365],
+    "The parrot": [471, 1407, 24173, 29889, 940, 471, 1048, 304],
+    "A sketch about spam and eggs": (
+        [29889, 2296, 471, 1407, 24173, 304, 1018, 372]
+    ),
+    "Nobody expects": [3926, 1476, 372, 29889, 7569, 2462, 29892, 1183],
+}
 #: The model for sixteen cards, whose 32 heads split sixteen ways as
 #: stories42M's 8 do not, and plain vLLM's answer to the same prompt on
 #: this machine's CPU: " with a brief introduction to the puppet".
 SMOL_LLAMA_220M = STORIES42M.parent / "smol_llama-220M-GQA"
 SMOL_LLAMA_220M_REFERENCE = [411, 263, 11473, 18707, 304, 278, 2653, 7988]
+#: And its answers to the five prompts asked at once: to the last,
+#: " a man to be a hero."
+SMOL_LLAMA_220M_AT_ONCE = dict(
+    zip(
+        AT_ONCE,
+        [
+            SMOL_LLAMA_220M_REFERENCE,
+            [29892, 727, 471, 263, 767, 4257, 379, 3019],
+            [338, 263, 1407, 5972, 11199, 297, 278, 3186],
+            [29889, 13, 13, 6295, 306, 29915, 29885, 2675],
+            [263, 767, 304, 367, 263, 13444, 29889, 13],
+        ],
+        strict=True,
+    )
+)
 
 
 class Step(NamedTuple):
@@ -54,9 +84,10 @@ class Step(NamedTuple):
 
     #: What a worker is told, to compile this one.
     told: dict
-    #: How many positions each run of a request is of, in order: of a
+    #: The runs of a request asked alone, in order, each as how many
+    #: positions it is of and how many it gives the logits after: of a
     #: prompt and an answer of so many tokens.
-    runs: Callable[[int, int], list[int]]
+    runs: Callable[[int, int], list[tuple[int, int]]]
 
 
 def _from_pages(buckets):
@@ -64,7 +95,9 @@ def _from_pages(buckets):
     as one of `buckets`: the prompt's, as many tokens to a run as fit (the
     largest bucket while more are left than it holds, then the smallest
     that holds the rest), and one of a position for each token of the
-    answer but the last."""
+    answer but the last. 💡 A run gives the logits after as many positions
+    as the cards run requests at a time, `REQUESTS`, or as it has: asked
+    alone, a request reads the first's."""
 
     def runs(prompt, answer):
         of_the_prompt = []
@@ -76,7 +109,10 @@ def _from_pages(buckets):
                 )
             )
             prompt -= of_the_prompt[-1]
-        return [*of_the_prompt, *[1] * (answer - 1)]
+        return [
+            (each, min(each, REQUESTS))
+            for each in [*of_the_prompt, *[1] * (answer - 1)]
+        ]
 
     return runs
 
@@ -93,7 +129,7 @@ STEPS = {
     "from pages": Step({}, _from_pages(BUCKETS)),
     IN_SEVERAL_RUNS: Step({PREFILL: "2"}, _from_pages((1, 2))),
     "of the whole context": Step(
-        {WHOLE_CONTEXT: "1"}, lambda prompt, answer: [CONTEXT] * answer
+        {WHOLE_CONTEXT: "1"}, lambda prompt, answer: [(CONTEXT, 1)] * answer
     ),
 }
 
@@ -108,14 +144,7 @@ _REPO = Path(__file__).parents[2]
 PATIENCE = 600
 
 
-def generate(
-    model,
-    *,
-    tensor_parallel=1,
-    environment=None,
-    timeout=PATIENCE,
-    prompt_tokens=None,
-):
+def generate(model, **asked):
     """vLLM's answer to `PROMPT`, `TOKENS` greedy tokens of `model`.
 
     Or to `prompt_tokens`, for a model with no tokenizer. `environment` is
@@ -124,6 +153,21 @@ def generate(
     process said: the prompt's tokens, the answer's, its text, and the
     seconds the engine took to start and to answer.
     """
+    (answer,) = generate_at_once(model, [PROMPT], **asked)
+    return answer
+
+
+def generate_at_once(
+    model,
+    prompts,
+    *,
+    tensor_parallel=1,
+    environment=None,
+    timeout=PATIENCE,
+    prompt_tokens=None,
+):
+    """vLLM's answers to `prompts`, asked at once: as `generate`, of each,
+    in their order. The seconds are of them all together."""
     run = subprocess.run(
         [
             sys.executable,
@@ -133,7 +177,7 @@ def generate(
             "--tensor-parallel",
             str(tensor_parallel),
             *(
-                ["--prompt", PROMPT]
+                [part for each in prompts for part in ("--prompt", each)]
                 if prompt_tokens is None
                 else ["--prompt-tokens", ",".join(map(str, prompt_tokens))]
             ),
@@ -155,11 +199,12 @@ def generate(
             + "\nand it ended with:\n"
             + run.stderr[-3000:]
         )
-    # vLLM logs to standard output too: the answer is the line of JSON.
-    (answer,) = [
-        line for line in run.stdout.splitlines() if line.startswith("{")
+    # vLLM logs to standard output too: an answer is a line of JSON.
+    return [
+        json.loads(line)
+        for line in run.stdout.splitlines()
+        if line.startswith("{")
     ]
-    return json.loads(answer)
 
 
 def its_environment(more):
@@ -188,34 +233,52 @@ class SentToAPeer(NamedTuple):
     bytes_to_one_of_its_column: int
 
 
-def sent_to_each_peer(model, answered, step, *, rows=1, columns):
-    """What a card sends each card it combines with for a request, by a
-    step's name in `STEPS`, of cards in `rows` of `columns`: the blade's
-    four are one row.
+def runs_of_one_request(answered, step):
+    """The runs the cards do for a request asked alone, by a step's name
+    in `STEPS`, each as how many positions it is of and how many it gives
+    the logits after. `answered` is what vLLM said of the request."""
+    return STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
 
-    `model` is the model's directory and `answered` what vLLM said of the
-    request. 🎓 A run all-reduces the hidden states after the embedding,
-    whose table vLLM shares out among the cards, and after each layer's
-    attention and its feed-forward block, and then all-gathers the logits:
-    each card works out those of its share of the vocabulary, sends them
-    to the cards of its row, and sends its row's down its column.
+
+def runs_the_cards_said(answered):
+    """The runs the cards said they did for requests asked at once, as
+    `runs_of_one_request` gives them, the largest first. `answered` is
+    what vLLM said of the requests: each says the runs of them all."""
+    return [
+        (slots, answers)
+        for slots, answers, count in answered[0]["runs"]
+        for _ in range(count)
+    ]
+
+
+def sent_to_each_peer(model, runs, *, rows=1, columns):
+    """What a card sends each card it combines with for `runs`, of cards in
+    `rows` of `columns`: the blade's four are one row.
+
+    `model` is the model's directory, and each run is how many positions
+    it is of and how many it gives the logits after. 🎓 A run all-reduces the hidden
+    states after the embedding, whose table vLLM shares out among the
+    cards, and after each layer's attention and its feed-forward block,
+    and then all-gathers the logits: each card works out those of its
+    share of the vocabulary, sends them to the cards of its row, and
+    sends its row's down its column.
     """
     config = json.loads((Path(model) / "config.json").read_text())
     of_the_hidden_states = 1 + 2 * config["num_hidden_layers"]
-    runs = STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
     hidden_states = sum(
         of_the_hidden_states * _part(positions * config["hidden_size"])
-        for positions in runs
+        for positions, _ in runs
     )
     # 💡 vLLM shares the vocabulary out evenly, once it is a whole number
-    # of 64s: both models' are. A run gathers the logits of one position,
-    # its last, however many it is of.
+    # of 64s: both models' are. A run gathers the logits after each
+    # position it answers, however many it is of.
     share = config["vocab_size"] // (rows * columns)
     return SentToAPeer(
         parts=len(runs) * (of_the_hidden_states + 1),
-        bytes_to_one_of_its_row=hidden_states + len(runs) * _part(share),
+        bytes_to_one_of_its_row=hidden_states
+        + sum(_part(answers * share) for _, answers in runs),
         bytes_to_one_of_its_column=hidden_states
-        + len(runs) * _part(columns * share),
+        + sum(_part(answers * columns * share) for _, answers in runs),
     )
 
 

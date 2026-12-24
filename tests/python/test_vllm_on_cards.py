@@ -52,6 +52,7 @@ from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.blade import CARDS, IDS
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from vllm_serving import (
+    AT_ONCE,
     IN_SEVERAL_RUNS,
     PATIENCE,
     PROMPT,
@@ -60,9 +61,12 @@ from vllm_serving import (
     STORIES42M,
     TOKENS,
     generate,
+    generate_at_once,
     generate_on_the_cpu,
     its_environment,
+    runs_of_one_request,
     runs_sent_again,
+    runs_the_cards_said,
     sent_to_each_peer,
 )
 
@@ -149,8 +153,54 @@ def test_vllm_serves_the_prompt_from_four_cards_with_its_cpu_tokens(
         report(f"{cards_run}, a step {step}", answered, crossed(sent)),
     )
     assert answered["tokens"] == REFERENCE
+    runs = runs_of_one_request(answered, step)
+    assert runs_the_cards_said([answered]) == sorted(runs, reverse=True)
     # 💡 Every card sends each of the other three every part of its own.
-    each_peer = sent_to_each_peer(model, answered, step, columns=CARDS)
+    each_peer = sent_to_each_peer(model, runs, columns=CARDS)
+    assert {(each.writes, each.bytes) for each in sent} == {
+        (
+            each_peer.parts * (CARDS - 1),
+            each_peer.bytes_to_one_of_its_row * (CARDS - 1),
+        )
+    }
+
+
+@pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+def test_vllm_serves_five_prompts_asked_at_once_from_four_cards_in_fewer_runs_than_one_after_another(
+    firmware, cards_run, record_property
+):
+    model = stories.fetch_stories42m(STORIES42M)
+
+    with the_blade(firmware, cards_run) as blade:
+        answered = generate_at_once(
+            model,
+            list(AT_ONCE),
+            tensor_parallel=CARDS,
+            environment=blade.told,
+        )
+        sent = blade.fabric.traffic()
+
+    runs = runs_the_cards_said(answered)
+    record_property(
+        "report",
+        f"🧦 vLLM on four cards, {cards_run}, {len(AT_ONCE)} prompts at "
+        f"once: answered in {answered[0]['answered']:.1f} s, in "
+        f"{len(runs)} runs, {answered[0]['runs']} as positions, answers "
+        f"and how many; across the link {crossed(sent)}",
+    )
+    assert [each["tokens"] for each in answered] == list(AT_ONCE.values())
+    # 💡 One after another, each request is a run for its prompt and one
+    # for each token after it but the last: 40 runs. Together, a step is
+    # of a token of each of the four being served, and the fifth waits
+    # for the first to end: the first's eight steps and the fifth's
+    # eight after them, a run each. A step of more slots than a run's
+    # eight is a run more, and of these prompts, of 6, 5, 4 and 8 tokens
+    # before the fifth's, that comes to two more at most, whichever of
+    # them vLLM's scheduler had heard of by its first step. Two requests
+    # at a time would be 24 steps.
+    assert len(runs) <= 2 * TOKENS + 2
+    # And nothing crossed the link but what those runs send.
+    each_peer = sent_to_each_peer(model, runs, columns=CARDS)
     assert {(each.writes, each.bytes) for each in sent} == {
         (
             each_peer.parts * (CARDS - 1),

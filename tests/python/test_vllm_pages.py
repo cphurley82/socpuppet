@@ -26,7 +26,13 @@ from socpuppet_vllm.operations import (
     rows_of,
 )
 from socpuppet_vllm.scheduled import New, scheduled
-from socpuppet_vllm.step import Asked, Shape, WholeContext, laid_out
+from socpuppet_vllm.step import (
+    Asked,
+    Shape,
+    WholeContext,
+    laid_out,
+    shapes_of,
+)
 from vllm.v1.core.sched.output import (
     CachedRequestData,
     NewRequestData,
@@ -356,6 +362,19 @@ def runs_of(asked, *, shapes):
     ]
 
 
+class TestTheShapesOfAStepFromPages:
+    def test_are_one_a_bucket_each_answering_as_many_requests_as_run_at_a_time(
+        self,
+    ):
+        assert shapes_of([1, 8], requests=4) == [Shape(1, 1), Shape(8, 4)]
+
+    def test_answer_one_request_when_one_runs_at_a_time(self):
+        assert shapes_of([1, 8], requests=1) == [Shape(1, 1), Shape(8, 1)]
+
+    def test_answer_no_more_requests_than_a_bucket_has_slots(self):
+        assert shapes_of([1, 2], requests=4) == [Shape(1, 1), Shape(2, 2)]
+
+
 class TestAStepsTokensLaidOutInRuns:
     def test_a_prompt_shorter_than_its_shape_is_filled_with_its_last_slot_again(
         self,
@@ -369,6 +388,18 @@ class TestAStepsTokensLaidOutInRuns:
         assert run.slot_mapping == [3 * BLOCK + 0, 3 * BLOCK + 1, 14, 14]
         assert run.block_table == [[3, 0]] * 4
         assert run.logits_indices == [2]
+
+    def test_a_run_says_the_shape_it_was_filled_to(self):
+        prompt = Asked([11, 12, 13], done=0, scheduled=3, blocks=[3])
+
+        (laid,) = laid_out(
+            [prompt],
+            shapes=[Shape(1, 1), Shape(4, 2)],
+            block_size=BLOCK,
+            blocks_a_request=BLOCKS_A_REQUEST,
+        )
+
+        assert laid.shape == Shape(slots=4, answers=2)
 
     def test_a_token_past_a_requests_first_block_is_written_to_its_second(self):
         # Its sixth token, of which the cards have run five.
@@ -470,6 +501,7 @@ class TestAStepOfTheWholeContextsRuns:
         assert tokens.tolist() == [11, 12, 13, 0]
         assert last.tolist() == [2]
         assert run.answers == [0]
+        assert run.shape == Shape(slots=4, answers=1)
 
     def test_refuse_a_step_of_several_requests(self, step):
         asked = [Asked([11], done=0, scheduled=1, blocks=[1])] * 2

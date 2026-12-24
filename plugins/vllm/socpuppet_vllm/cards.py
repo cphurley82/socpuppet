@@ -49,6 +49,11 @@ WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
 #: Told nothing, a worker has a bucket of 8 and the bucket of 1.
 PREFILL = "SOCPUPPET_PREFILL"
 DEFAULT_BUCKETS = (1, 8)
+#: How many requests the cards run at a time, each with blocks of its own
+#: in every card's memory: 4, told nothing. vLLM's scheduler is given no
+#: more, and fewer if vLLM itself is asked for fewer (`max_num_seqs`).
+REQUESTS = "SOCPUPPET_REQUESTS"
+DEFAULT_REQUESTS = 4
 
 #: How many positions a block of the cards' key-value cache has. 🎓 vLLM
 #: keeps a cache in blocks, and gives a request blocks as it grows; its
@@ -105,3 +110,19 @@ def open_card(rank: int) -> Iterator[OpenCard]:
         "where their driver has bound them, as `accel:<directory>`, the "
         "directory where the fabric's operator records it."
     )
+
+
+def requests_told(told: str | None) -> int:
+    """How many requests the cards are told to run at a time.
+
+    `REQUESTS`'s value, or None for `DEFAULT_REQUESTS`. Raises ValueError
+    for what is no number of requests.
+    """
+    if told is None:
+        return DEFAULT_REQUESTS
+    if not told.isdecimal() or int(told) < 1:
+        raise ValueError(
+            f"{REQUESTS} is {told!r}, and should be how many requests the "
+            f"cards run at a time, 1 or more, as in {REQUESTS}=8."
+        )
+    return int(told)

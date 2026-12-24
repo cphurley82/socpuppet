@@ -92,6 +92,7 @@ from vllm_serving import (
     SMOL_LLAMA_220M_REFERENCE,
     STORIES42M,
     TOKENS,
+    runs_of_one_request,
     runs_sent_again,
     sent_to_each_peer,
 )
@@ -919,7 +920,9 @@ def assert_the_blade_sent_what_the_step_makes(
 ) -> None:
     """Each card sent each of the other three exactly the parts `step`'s
     runs make for the request, by the switch's counters."""
-    each_peer = sent_to_each_peer(model, answer(run), step, columns=CARDS)
+    each_peer = sent_to_each_peer(
+        model, runs_of_one_request(answer(run), step), columns=CARDS
+    )
     (sent,) = sent_across_the_link(run)
     to_three = (
         each_peer.parts * (CARDS - 1),
@@ -940,7 +943,10 @@ def assert_the_grid_sent_what_the_step_makes(
     each way to its share.
     """
     each_peer = sent_to_each_peer(
-        model, answer(run), step, rows=ROWS, columns=COLUMNS
+        model,
+        runs_of_one_request(answer(run), step),
+        rows=ROWS,
+        columns=COLUMNS,
     )
     sent = sent_on_the_grid(run)
     cards = ROWS * COLUMNS

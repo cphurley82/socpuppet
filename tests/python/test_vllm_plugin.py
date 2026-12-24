@@ -85,16 +85,68 @@ def configured(*, asked=None, context=32):
 
 
 class TestVllmsConfigurationForTheCards:
-    def test_has_a_block_for_each_position_of_a_request_and_vllms_null_block(
+    @pytest.fixture(autouse=True)
+    def told_nothing(self, monkeypatch):
+        monkeypatch.delenv(cards.REQUESTS, raising=False)
+        monkeypatch.delenv(cards.WHOLE_CONTEXT, raising=False)
+
+    def test_schedules_4_requests_at_a_time_where_vllms_own_is_more(self):
+        assert VllmConfig().scheduler_config.max_num_seqs > 4
+
+        assert configured().scheduler_config.max_num_seqs == 4
+
+    def test_schedules_fewer_at_a_time_when_vllm_is_asked_for_fewer(self):
+        def for_two(config):
+            config.scheduler_config.max_num_seqs = 2
+
+        assert configured(asked=for_two).scheduler_config.max_num_seqs == 2
+
+    def test_schedules_as_many_at_a_time_as_the_cards_are_told_to_run(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv(cards.REQUESTS, "8")
+
+        assert configured().scheduler_config.max_num_seqs == 8
+
+    def test_schedules_one_at_a_time_for_a_step_of_the_whole_context(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv(cards.WHOLE_CONTEXT, "1")
+
+        assert configured().scheduler_config.max_num_seqs == 1
+
+    @pytest.mark.parametrize("told", ["0", "four", ""])
+    def test_refuses_what_is_no_number_of_requests(self, monkeypatch, told):
+        monkeypatch.setenv(cards.REQUESTS, told)
+
+        with pytest.raises(ValueError, match=rf"{cards.REQUESTS} is {told!r}"):
+            configured()
+
+    def test_has_a_block_for_each_position_of_each_request_at_a_time_and_vllms_null_block(
         self,
     ):
-        # A context of 32 is 4 blocks of 8 positions.
-        assert configured().cache_config.num_gpu_blocks_override == 4 + 1
+        # A context of 32 is 4 blocks of 8 positions, and 4 requests fill 16.
+        assert configured().cache_config.num_gpu_blocks_override == 16 + 1
 
     def test_has_a_whole_block_for_the_positions_past_the_last_whole_one(self):
         blocks = configured(context=12).cache_config.num_gpu_blocks_override
 
-        assert blocks == 2 + 1
+        assert blocks == 4 * 2 + 1
+
+    def test_has_blocks_for_as_many_requests_as_the_cards_are_told_to_run(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv(cards.REQUESTS, "8")
+
+        assert configured().cache_config.num_gpu_blocks_override == 8 * 4 + 1
+
+    def test_has_blocks_for_fewer_requests_when_vllm_is_asked_for_fewer(self):
+        def for_two(config):
+            config.scheduler_config.max_num_seqs = 2
+
+        cache = configured(asked=for_two).cache_config
+
+        assert cache.num_gpu_blocks_override == 2 * 4 + 1
 
     def test_has_as_many_blocks_as_vllm_is_asked_for(self):
         def for_a_small_pool(config):

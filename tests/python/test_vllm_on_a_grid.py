@@ -47,9 +47,13 @@ from socpuppet.boards.guest_accelerator import serve_in_a_process
 from vllm_serving import (
     PROMPT,
     SMOL_LLAMA_220M,
+    SMOL_LLAMA_220M_AT_ONCE,
     SMOL_LLAMA_220M_REFERENCE,
     STEPS,
     generate,
+    generate_at_once,
+    runs_of_one_request,
+    runs_the_cards_said,
     sent_to_each_peer,
 )
 
@@ -123,14 +127,57 @@ def test_vllm_serves_the_prompt_from_a_grid_of_sixteen_with_its_cpu_tokens(
         "report", report(f"{cards_run}, a step {step}", answered, sent)
     )
     assert answered["tokens"] == SMOL_LLAMA_220M_REFERENCE
+    assert_each_card_sent_its_six_neighbours(
+        sent,
+        sent_to_each_peer(
+            model,
+            runs_of_one_request(answered, step),
+            rows=ROWS,
+            columns=COLUMNS,
+        ),
+    )
+
+
+@pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+def test_vllm_serves_five_prompts_asked_at_once_from_a_grid_of_sixteen_in_fewer_runs_than_one_after_another(
+    firmware, cards_run, record_property
+):
+    model = llama.fetch_smol_llama_220m(SMOL_LLAMA_220M)
+    asked = SMOL_LLAMA_220M_AT_ONCE
+
+    with the_grid(firmware, cards_run) as grid:
+        answered = generate_at_once(
+            model, list(asked), tensor_parallel=CARDS, environment=grid.told
+        )
+        sent = grid.fabric.traffic()
+
+    runs = runs_the_cards_said(answered)
+    record_property(
+        "report",
+        f"🧦 vLLM on a {ROWS} by {COLUMNS} grid, {cards_run}, {len(asked)} "
+        f"prompts at once: answered in {answered[0]['answered']:.1f} s, in "
+        f"{len(runs)} runs, {answered[0]['runs']} as positions, answers "
+        f"and how many; across the links "
+        f"{sum(each.bytes for each in sent)} bytes",
+    )
+    assert [each["tokens"] for each in answered] == list(asked.values())
+    # 💡 Fewer runs than one request after another takes, a run for a
+    # prompt and one for each token after it but the last: how many
+    # depends on when vLLM's scheduler came to hear of each request.
+    assert len(runs) < len(asked) * len(SMOL_LLAMA_220M_REFERENCE)
+    # And nothing crossed the links but what those runs send.
+    assert_each_card_sent_its_six_neighbours(
+        sent, sent_to_each_peer(model, runs, rows=ROWS, columns=COLUMNS)
+    )
+
+
+def assert_each_card_sent_its_six_neighbours(sent, each_peer):
+    """Every card sent each of its six neighbours every part, and passed
+    none on: its own along its row, and its row's down its column, their
+    sum or, of the logits, each one's share. `each_peer` is what a card
+    sends one (`sent_to_each_peer`)."""
     assert len(sent) == CARDS * (ROWS + COLUMNS - 2)
     assert sum(each.forwarded for each in sent) == 0, sent
-    # 💡 Every card sends each of its six neighbours every part: its own
-    # along its row, and its row's down its column, their sum or, of the
-    # logits, each one's share.
-    each_peer = sent_to_each_peer(
-        model, answered, step, rows=ROWS, columns=COLUMNS
-    )
     along_a_row = [
         each
         for each in sent
