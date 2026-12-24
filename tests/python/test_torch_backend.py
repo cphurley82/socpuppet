@@ -14,26 +14,81 @@ torch = pytest.importorskip(
     reason="🧵 PyTorch is not installed: `uv sync --group pytorch` brings it",
 )
 
-from socpuppet.errors import StaleHandle  # noqa: E402
+import numpy_card  # noqa: E402
+from socpuppet.errors import AcceleratorError, StaleHandle  # noqa: E402
 from socpuppet.lowering import LoweringError, receive, send  # noqa: E402
+from socpuppet.regs import accelerator_program, accelerator_response  # noqa: E402
 from socpuppet.torch_backend import CardBackend, CardGroup  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("fresh_dynamo")
 
 
 class TestACardBackend:
-    def test_given_a_second_shape_refuses_it_as_it_runs_one_program(self):
-        backend = CardBackend(Host(), Card())
-        model = torch.compile(
-            Function(lambda x: x * 2),
-            backend=backend,
-            dynamic=False,
-            fullgraph=True,
-        )
+    def test_given_a_second_shape_has_one_program_of_two_entries(self):
+        card = Card()
+        backend = CardBackend(Host(), card)
+        model = compiled_by(backend, Function(lambda x: x * 2))
         model(torch.ones(3))
 
-        with pytest.raises(Exception, match="one program"):
+        model(torch.ones(4))
+
+        assert backend.lowered.program.entries == 2
+        assert len(card.loaded) == 1
+
+    def test_runs_each_shape_from_its_own_entry_of_the_program(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, DoublingThreeAndAddingOneToFour())
+        with torch.no_grad():
+            model(torch.ones(3))
             model(torch.ones(4))
+
+            four = model(torch.tensor([1.0, 2.0, 3.0, 4.0]))
+            three = model(torch.tensor([1.0, 2.0, 3.0]))
+
+        assert four.tolist() == [2.0, 3.0, 4.0, 5.0]
+        assert three.tolist() == [2.0, 4.0, 6.0]
+
+    def test_held_back_says_which_entry_the_call_was_of(self):
+        backend = CardBackend(Host(), Card())
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        model(torch.ones(3))
+        model(torch.ones(4))
+
+        with backend.held_back():
+            model(torch.ones(3))
+
+        assert backend.held_entry is backend.entries[ENTRY_OF_THREE]
+
+    def test_given_a_shape_the_card_cannot_run_keeps_the_program_it_had(self):
+        card = numpy_card.Card()
+        backend = CardBackend(numpy_card.Host(), card)
+        model = compiled_by(
+            backend,
+            Function(lambda x: torch.sin(x) if x.shape[0] == 4 else x * 2),
+        )
+        with torch.no_grad():
+            model(torch.ones(3))
+            had = set(card.loaded)
+
+            with pytest.raises(Exception, match="no step for"):
+                model(torch.ones(4))
+
+            assert set(card.loaded) == had
+            assert model(torch.ones(3)).tolist() == [2.0, 2.0, 2.0]
+
+    def test_whose_card_will_not_load_a_second_shape_runs_the_first_still(self):
+        card = WithRoomForOneEntry()
+        backend = CardBackend(numpy_card.Host(), card)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        with torch.no_grad():
+            model(torch.ones(3))
+
+            with pytest.raises(Exception, match="no room"):
+                model(torch.ones(4))
+
+            assert len(card.loaded) == 1
+            assert len(backend.entries) == 1
+            assert model(torch.ones(3)).tolist() == [2.0, 2.0, 2.0]
 
     def test_when_its_card_was_reset_loads_the_program_again_and_runs_it(self):
         card = Card()
@@ -67,7 +122,45 @@ class TestACardBackend:
         assert len(card.loaded) == 1
 
 
+class TestACardBackendWhoseModelKeepsSomething:
+    def test_has_one_shapes_run_read_what_anothers_left(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, AddedUp())
+        with torch.no_grad():
+            model(torch.zeros(3))
+            model(torch.zeros(1))
+
+            model(torch.tensor([1.0, 2.0, 3.0]))
+            total = model(torch.tensor([10.0]))
+
+        assert total.tolist() == [11.0, 12.0, 13.0]
+
+    def test_starts_what_it_keeps_afresh_when_a_new_shape_is_compiled(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, AddedUp())
+        with torch.no_grad():
+            model(torch.tensor([1.0, 2.0, 3.0]))
+
+            total = model(torch.tensor([10.0]))
+
+        assert total.tolist() == [10.0, 10.0, 10.0]
+
+
 class TestACardGroup:
+    def test_refuses_other_shapes_whose_collectives_pass_different_amounts(
+        self,
+    ):
+        cards = [Card(), Card()]
+        group = CardGroup(Host(), cards, ids=(0x0A, 0x2B))
+        parts = [
+            Function(lambda x: send(x, 1)),
+            Function(lambda x: receive([8], 0)[: x.shape[0]] + x),
+        ]
+        group.compile(parts, torch.ones(8))
+
+        with pytest.raises(LoweringError, match="cut alike"):
+            group(torch.ones(4))
+
     def test_refuses_parts_whose_collectives_pass_different_amounts(self):
         cards = [Card(), Card()]
         group = CardGroup(Host(), cards, ids=(0x0A, 0x2B))
@@ -91,6 +184,57 @@ class TestACardGroup:
             group.compile(parts, torch.ones(4))
 
         assert [card.loaded for card in cards] == [set(), set()]
+
+
+class DoublingThreeAndAddingOneToFour(torch.nn.Module):
+    """Twice its input of three numbers, or one more than its input of
+    any other length: a model that does something else for each shape."""
+
+    def forward(self, x):
+        return x * 2 if x.shape[0] == 3 else x + 1
+
+
+class WithRoomForOneEntry(numpy_card.Card):
+    """🎭 A card in numpy that will not load a program of several entries."""
+
+    def load(self, image):
+        version = int.from_bytes(
+            image[accelerator_program.VERSION :][:4], "little"
+        )
+        if version == accelerator_program.VERSION_THIRD:
+            raise AcceleratorError(
+                "The card has no room for the program.",
+                status=accelerator_response.STATUS_NO_ROOM,
+                detail=0,
+            )
+        return super().load(image)
+
+
+class AddedUp(torch.nn.Module):
+    """A buffer of three numbers that each call adds its input to, and
+    answers with a copy of: an input of one number is added to all three.
+
+    💡 A copy, as PyTorch answers a call that returns the buffer itself
+    with this machine's buffer, which the card's runs do not keep up.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("total", torch.zeros(3))
+
+    def forward(self, x):
+        self.total.add_(x)
+        return self.total.clone()
+
+
+def compiled_by(backend, model):
+    """`model`, as torch.compile makes it with `backend` for fixed shapes."""
+    return torch.compile(model, backend=backend, dynamic=False, fullgraph=True)
+
+
+#: The entry of the first shape of a model compiled for three numbers and
+#: then for four.
+ENTRY_OF_THREE = 0
 
 
 class Function(torch.nn.Module):
@@ -126,7 +270,7 @@ class Card:
         self._refuse_unless_loaded(handle)
         self.loaded.discard(handle)
 
-    def run(self, handle, given, output_length):
+    def run(self, handle, given, output_length, *, entry=0):
         self._refuse_unless_loaded(handle)
         return bytes(output_length)
 

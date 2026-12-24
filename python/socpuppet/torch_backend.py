@@ -16,8 +16,13 @@ lowers it to the card's steps, with the model's weights as the program's
 constants, and loads it on the card: once. Each call after is one run of
 it on the card, through `host` (`socpuppet.user_space.UserSpaceHost`),
 with the tokens in and the logits out. ⚠️ The weights are the card's from
-then on: change the model's, and compile it again. And the shapes are
-fixed: a backend loads one program, and a call with others is refused.
+then on: change the model's, and compile it again. And each program's
+shapes are fixed: a call with others compiles the model for them too, as
+another **entry** of the one program (`sp.Program.entry`), which shares
+the weights and what the model keeps, and loads the program again with
+it. ⚠️ What the program kept on the card starts again at each load, so
+call the model with every shape it will be given before the runs that
+matter: a warm-up, as vLLM's is.
 
 A model split across cards is a model for each card, each of which calls
 the collectives (`socpuppet.lowering.all_reduce`, `send` and `receive`)
@@ -122,11 +127,23 @@ class CardBackend:
         self._ids = tuple(ids)
         self._columns = columns
         self._held_back = False
-        #: The program it loaded, and the card's handle for it.
-        self.lowered: Lowered | None = None
+        #: Each graph it lowered, one for each set of shapes the model was
+        #: called with, in order: the entries of its program.
+        self.entries: list[Lowered] = []
+        #: The card's handle for the program.
         self.handle: int | None = None
-        #: The input of the last call held back: the program's, in bytes.
+        #: The input of the last call held back: the program's, in bytes;
+        #: and which entry that call was of.
         self.held = b""
+        self.held_entry: Lowered | None = None
+
+    @property
+    def lowered(self) -> Lowered | None:
+        """The last graph it lowered, whose program has every entry.
+
+        That program is the one on the card.
+        """
+        return self.entries[-1] if self.entries else None
 
     def __call__(
         self, graph: GraphModule, example_inputs: list[torch.Tensor]
@@ -145,7 +162,7 @@ class CardBackend:
                     columns=columns,
                 )
 
-        return _Backend(self._load, collectives, lambda: None)(
+        return _Backend(self._load, collectives, lambda: self.lowered)(
             graph, example_inputs
         )
 
@@ -153,7 +170,8 @@ class CardBackend:
     def held_back(self) -> Iterator[None]:
         """Within it, a call runs nothing: it keeps the run's input, `held`.
 
-        The first call still compiles and loads the model. 🎓 A group's
+        A call with shapes that are new to it still compiles the model
+        for them, and loads it. 🎓 A group's
         cards must be started together: so each card's model is called
         held back, one by one, and the cards run together after, each on
         the input it kept (`CardGroup`). vLLM warms a model up so too,
@@ -166,7 +184,10 @@ class CardBackend:
             self._held_back = False
 
     def loaded(self) -> tuple[int, Lowered]:
-        """The card's handle for the program it loaded, and the program."""
+        """The card's handle for the program it loaded, and the program.
+
+        The program is `lowered`'s: the last graph's, with every entry.
+        """
         if self.lowered is None or self.handle is None:
             raise RuntimeError(_NOTHING_LOADED)
         return self.handle, self.lowered
@@ -198,28 +219,34 @@ class CardBackend:
         )
 
     def _load(self, lowered: Lowered) -> _Compiled:
-        if self.lowered is not None:
-            raise LoweringError(
-                "The model was called with inputs of other shapes than it "
-                f"was compiled for ({self.lowered.output_shape} out), and a "
-                "backend loads one program on its card: compile it with a "
-                "backend for each shape, or pad the inputs to one."
-            )
-        self.lowered = lowered
-        self.handle = self._host.carry_out(
-            self._card.load(lowered.program.image())
-        )
+        """Load the program that has `lowered` as its newest entry.
+
+        In place of the one the card has, if it has one: so what that one
+        kept is gone. If the card will not load it, the one it had is
+        loaded again, and the backend is as it was but for that.
+        """
+        self.entries.append(lowered)
+        try:
+            self.load_again()
+        except Exception:
+            self.entries.pop()
+            if self.entries:
+                self.load_again()
+            raise
 
         def compiled(*args: torch.Tensor) -> tuple[torch.Tensor]:
             given = lowered.input_bytes(
                 [args[index] for index in lowered.given]
             )
             if self._held_back:
-                self.held = given
+                self.held, self.held_entry = given, lowered
                 return (torch.zeros(lowered.output_shape),)
             output = self._host.carry_out(
                 self._card.run(
-                    self.loaded()[0], given, lowered.program.output_length
+                    self.loaded()[0],
+                    given,
+                    lowered.output_length,
+                    entry=lowered.entry,
                 )
             )
             return (lowered.output_tensor(output),)
@@ -239,6 +266,12 @@ class CardGroup:
         group = CardGroup(host, cards, ids)
         group.compile(parts, tokens)      # a part of the model for each card
         outputs = group(tokens)           # each card's answer, by rank
+
+    A call with inputs of other shapes compiles every part for them too,
+    as another entry of each card's program (`CardBackend`), and runs the
+    cards' entries for them together. ⚠️ The programs are loaded again
+    with it, so what they kept starts again: call the group with every
+    shape first.
     """
 
     def __init__(
@@ -265,21 +298,7 @@ class CardGroup:
             torch.compile(part, backend=backend, dynamic=False, fullgraph=True)
             for part, backend in zip(parts, self.backends, strict=True)
         ]
-        # 💡 The parts are one model's, so their code is the same, and
-        # Dynamo keeps what it compiled of one piece of code for 8 models
-        # unless it is told: here, one for each card.
-        limit = max(torch._dynamo.config.recompile_limit, len(parts))
-        with torch._dynamo.config.patch(recompile_limit=limit):
-            self._held(*inputs)
-        capacities = [lowered.capacity for _, lowered in self._loaded()]
-        if len(set(capacities)) > 1:
-            self.unload()
-            raise LoweringError(
-                "The parts pass different amounts between their cards in a "
-                f"run ({capacities} bytes with any one peer, by rank), and "
-                "every card's window must be cut alike: give every part's "
-                "collectives tensors of the same sizes."
-            )
+        self._held(*inputs)
 
     def __call__(self, *inputs: torch.Tensor) -> list[torch.Tensor]:
         """One run of every card's part on `inputs`: each one's answer."""
@@ -289,18 +308,19 @@ class CardGroup:
                 "compile(parts, *inputs) first."
             )
         held = self._held(*inputs)
-        loaded = self._loaded()
+        entries = self._held_entries()
         outputs = self._host.carry_out(
             run_together(
                 self._cards,
-                [handle for handle, _ in loaded],
+                [handle for handle, _ in self._loaded()],
                 held,
-                [lowered.program.output_length for _, lowered in loaded],
+                [lowered.output_length for lowered in entries],
+                entries=[lowered.entry for lowered in entries],
             )
         )
         return [
             lowered.output_tensor(output)
-            for (_, lowered), output in zip(loaded, outputs, strict=True)
+            for lowered, output in zip(entries, outputs, strict=True)
         ]
 
     def _held(self, *inputs: torch.Tensor) -> list[bytes]:
@@ -309,15 +329,42 @@ class CardGroup:
         💡 Each part's program takes what its graph takes of the inputs,
         and that is the graph's to say: a pipeline's later stages, say,
         take none of the tokens.
+
+        Inputs of shapes that are new to the parts are compiled, each
+        part's as another entry of its card's program, and loaded.
         """
         held = []
-        for compiled, backend in zip(
-            self._compiled, self.backends, strict=True
-        ):
-            with torch.no_grad(), backend.held_back():
-                compiled(*inputs)
-            held.append(backend.held)
+        # 💡 The parts are one model's, so their code is the same, and
+        # Dynamo keeps what it compiled of one piece of code for 8 models
+        # unless it is told: here, each card's, for each set of shapes.
+        compiled_so_far = sum(len(each.entries) for each in self.backends)
+        limit = max(
+            torch._dynamo.config.recompile_limit,
+            compiled_so_far + len(self.backends),
+        )
+        with torch._dynamo.config.patch(recompile_limit=limit):
+            for compiled, backend in zip(
+                self._compiled, self.backends, strict=True
+            ):
+                with torch.no_grad(), backend.held_back():
+                    compiled(*inputs)
+                held.append(backend.held)
+        capacities = [lowered.capacity for lowered in self._held_entries()]
+        if len(set(capacities)) > 1:
+            self.unload()
+            raise LoweringError(
+                "The parts pass different amounts between their cards in a "
+                f"run ({capacities} bytes with any one peer, by rank), and "
+                "every card's window must be cut alike: give every part's "
+                "collectives tensors of the same sizes."
+            )
         return held
+
+    def _held_entries(self) -> list[Lowered]:
+        """Which entry of its program each card's last call was of."""
+        entries = [backend.held_entry for backend in self.backends]
+        assert all(each is not None for each in entries)
+        return [each for each in entries if each is not None]
 
     def _loaded(self) -> list[tuple[int, Lowered]]:
         return [backend.loaded() for backend in self.backends]
