@@ -162,7 +162,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 - **Time.** A list is carried out in no simulated time at all, however big its tensors, but for the time a `WAIT` waits. 🚧 A timing model comes later.
 - **Its own memory.** A real NPU has on-chip SRAM it fills and drains with DMA of its own, and tiles a big matrix to fit. This one reads its operands straight from the card's memory, whole.
-- **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know only 32-bit floats.
+- **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know 32-bit floats, and 32-bit integers where one takes indices or works on whole numbers (`GATHER`, `REARRANGE`, `INTEGER`, `SELECT`, `SCATTER`, `CACHED_ATTENTION`'s position).
 - **More than one list at a time.** A `RUN` is refused while a list is being carried out; only an `ABORT` is taken then.
 - **A debugger's hands.** A debugger can read the registers and cannot write them.
 - **Atomics from the card's CPU.** The engine's atomics are atomic against each other's, here and across the link, but the card's CPU reads and writes its memory as it likes: a word that peers add to is the engine's to touch.
