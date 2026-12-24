@@ -15,7 +15,7 @@ enum accelerator_response_status_e {
     OK = 0 { desc = "Done as asked."; };
     UNKNOWN_OPCODE = 1 { desc = "The request's opcode is not one the card knows."; };
     BAD_HANDLE = 2 { desc = "No program the card holds has the request's handle."; };
-    BAD_LENGTH = 3 { desc = "A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program says, and an `IDENTIFY`'s has room for the card's identity."; };
+    BAD_LENGTH = 3 { desc = "A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program's entry says, and an `IDENTIFY`'s has room for the card's identity."; };
     BAD_PROGRAM = 4 { desc = "What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own."; };
     NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window."; };
     HOST_MEMORY = 6 { desc = "The card could not read or write a buffer in the host's memory."; };
@@ -25,6 +25,7 @@ enum accelerator_response_status_e {
     LINK_DOWN = 10 { desc = "A link on the way to the card a step named is down, or this card's own scale-up link went down while a step waited. `DETAIL` says which step."; };
     BAD_ID = 11 { desc = "An `ASSIGN_ID`'s ID does not fit in ten bits."; };
     ABORTED = 12 { desc = "An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had started."; };
+    BAD_ENTRY = 13 { desc = "An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer entries, or no table of them and so only entry 0."; };
 };
 
 addrmap accelerator_response {

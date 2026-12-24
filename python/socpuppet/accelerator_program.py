@@ -40,7 +40,11 @@ from collections.abc import Buffer, Sequence
 from dataclasses import dataclass
 
 from socpuppet.accelerator_messages import WORD, word, words
-from socpuppet.regs import accelerator_program, tensor_descriptor
+from socpuppet.regs import (
+    accelerator_entry,
+    accelerator_program,
+    tensor_descriptor,
+)
 
 #: The most operands a step has, and the most parameters: as many as a
 #: descriptor has room for.
@@ -91,21 +95,37 @@ class _Step:
     peer: int | None
 
 
+@dataclass
+class _Entry:
+    """One way into a program: some of its steps, their input and output.
+
+    The steps are those from `first_step` to the next entry's first.
+    """
+
+    first_step: int
+    input: Tensor | None = None
+    output: Tensor | None = None
+
+
 class _Layout:
     """Where everything of a program goes.
 
-    In order: the header, the steps, the constants (which end the image),
-    then the input and the scratch tensors.
+    In order: the header, the table of entries if it has more than one,
+    the steps, the constants (which end the image), then the inputs and
+    the scratch tensors.
     """
 
     def __init__(
         self,
+        entries: int,
         steps: int,
         carried: list[Tensor],
         uncarried: list[Tensor],
         parts: dict[Tensor, tuple[Tensor, int]],
     ) -> None:
-        self.steps_offset = _aligned(accelerator_program.SIZE)
+        self.entries_offset = _aligned(accelerator_program.SIZE)
+        table = entries * accelerator_entry.SIZE if entries > 1 else 0
+        self.steps_offset = _aligned(self.entries_offset + table)
         end = self.steps_offset + steps * tensor_descriptor.SIZE
         self.at: dict[Tensor, int] = {}
         for tensor in carried:
@@ -130,8 +150,8 @@ class Program:
         #: for.
         self._uncarried: list[Tensor] = []
         self._steps: list[_Step] = []
-        self._input: Tensor | None = None
-        self._output: Tensor | None = None
+        #: Its entries, in order: the last is the one being written.
+        self._entries = [_Entry(first_step=0)]
         self._export: Tensor | None = None
         #: Each part of another tensor: its whole, and how far into it.
         self._parts: dict[Tensor, tuple[Tensor, int]] = {}
@@ -139,15 +159,40 @@ class Program:
     def input(self, length: int) -> Tensor:
         """The program's input: `length` bytes, which each `EXECUTE` gives.
 
-        A program has one.
+        A program has one, or one for each of its entries (`entry`).
         """
-        if self._input is not None:
+        entry = self._entries[-1]
+        if entry.input is not None:
             raise ValueError(
                 "This program has an input already, and a program has one. "
-                "Make one input, and lay out what goes in it yourself."
+                "Make one input, and lay out what goes in it yourself; or "
+                "begin another entry, which has an input of its own."
             )
-        self._input = self.scratch(length)
-        return self._input
+        entry.input = self.scratch(length)
+        return entry.input
+
+    def entry(self) -> int:
+        """Begin another entry, and return its number: the first is 0.
+
+        🎓 An **entry** is one way into a program: the steps written from
+        here to the next `entry`, with an input and an output of their
+        own, which an `EXECUTE` runs by its number (`Card.run(...,
+        entry=)`). Entries share everything else the program has: its
+        constants, its scratch tensors, which keep what a run leaves in
+        them, and what it exports. It is how one model is compiled for
+        several shapes that share its weights and its state: a prompt's
+        tokens together, say, and then a token at a time.
+        """
+        if len(self._entries) == accelerator_program.ENTRIES_MOST:
+            raise ValueError(
+                "This program has "
+                f"{accelerator_program.ENTRIES_MOST} entries already, and a "
+                f"card keeps {accelerator_program.ENTRIES_MOST} of a "
+                "program: put the rest in another program, or have fewer "
+                "shapes."
+            )
+        self._entries.append(_Entry(first_step=len(self._steps)))
+        return len(self._entries) - 1
 
     def constant(self, data: Buffer) -> Tensor:
         """A tensor the program carries, such as a layer's weights."""
@@ -313,18 +358,25 @@ class Program:
         )
 
     def output(self, tensor: Tensor) -> None:
-        """Which tensor the program's output is, once its steps are done."""
-        self._output = tensor
+        """Which tensor the program's output is, once its steps are done.
+
+        Or its entry's, for a program of several: the one being written.
+        """
+        self._entries[-1].output = tensor
 
     @property
     def output_length(self) -> int:
-        """How many bytes its output is: what a host asks a run for."""
-        if self._output is None:
+        """How many bytes its output is: what a host asks a run for.
+
+        Of a program of several entries, the one being written.
+        """
+        output = self._entries[-1].output
+        if output is None:
             raise ValueError(
                 "This program has no output yet: say which tensor it is "
                 "with `program.output(tensor)`."
             )
-        return self._output.length
+        return output.length
 
     @property
     def memory(self) -> int:
@@ -333,16 +385,25 @@ class Program:
 
     def image(self) -> bytes:
         """The program, as the bytes a `LOAD` hands the card."""
-        if self._input is None or self._output is None:
-            raise ValueError(
-                "A program needs an input and an output: give it one with "
-                "`program.input(length)` and say which tensor its output is "
-                "with `program.output(tensor)`."
-            )
         layout = self._layout()
         image = bytearray(layout.image_length)
+        ends = [entry.first_step for entry in self._entries[1:]]
+        table = [
+            self._entry_words(entry, end, layout)
+            for entry, end in zip(
+                self._entries, [*ends, len(self._steps)], strict=True
+            )
+        ]
+        for number, entry in enumerate(table):
+            if len(table) > 1 and entry[accelerator_entry.STEPS] == 0:
+                raise ValueError(
+                    f"The program's entry {number} has no steps, and a card "
+                    "runs at least one: give it a step, a COPY of its input "
+                    "to its output if it does nothing else."
+                )
         # 💡 A program that knows nothing of the link is in the first
-        # layout, which every card takes.
+        # layout, and one of a single entry in the first or the second:
+        # every card takes those.
         export = (
             {}
             if self._export is None
@@ -351,23 +412,48 @@ class Program:
                 accelerator_program.EXPORT_LENGTH: self._export.length,
             }
         )
+        if len(table) > 1:
+            version = accelerator_program.VERSION_THIRD
+            entries = {
+                accelerator_program.ENTRIES_OFFSET: layout.entries_offset,
+                accelerator_program.ENTRIES: len(table),
+            }
+            for number, entry in enumerate(table):
+                at = layout.entries_offset + number * accelerator_entry.SIZE
+                image[at : at + accelerator_entry.SIZE] = words(
+                    accelerator_entry.SIZE, entry
+                )
+        else:
+            version = (
+                accelerator_program.VERSION_SECOND
+                if export
+                else accelerator_program.VERSION_FIRST
+            )
+            (only,) = table
+            entries = {
+                accelerator_program.INPUT_OFFSET: only[
+                    accelerator_entry.INPUT_OFFSET
+                ],
+                accelerator_program.INPUT_LENGTH: only[
+                    accelerator_entry.INPUT_LENGTH
+                ],
+                accelerator_program.OUTPUT_OFFSET: only[
+                    accelerator_entry.OUTPUT_OFFSET
+                ],
+                accelerator_program.OUTPUT_LENGTH: only[
+                    accelerator_entry.OUTPUT_LENGTH
+                ],
+            }
         image[: accelerator_program.SIZE] = words(
             accelerator_program.SIZE,
             {
                 accelerator_program.MAGIC: accelerator_program.MAGIC_NUMBER,
-                accelerator_program.VERSION: (
-                    accelerator_program.VERSION_SECOND
-                    if export
-                    else accelerator_program.VERSION_FIRST
-                ),
+                accelerator_program.VERSION: version,
                 **export,
+                **entries,
                 accelerator_program.MEMORY: layout.memory,
                 accelerator_program.STEPS_OFFSET: layout.steps_offset,
                 accelerator_program.STEPS: len(self._steps),
-                accelerator_program.INPUT_OFFSET: layout.at[self._input],
-                accelerator_program.INPUT_LENGTH: self._input.length,
-                accelerator_program.OUTPUT_OFFSET: layout.at[self._output],
-                accelerator_program.OUTPUT_LENGTH: self._output.length,
                 accelerator_program.IMAGE_LENGTH: layout.image_length,
             },
         )
@@ -382,9 +468,33 @@ class Program:
             image[at : at + constant.length] = constant.data
         return bytes(image)
 
+    def _entry_words(
+        self, entry: _Entry, end: int, layout: _Layout
+    ) -> dict[int, int]:
+        """`entry` as the words of the table, its steps up to step `end`."""
+        if entry.input is None or entry.output is None:
+            raise ValueError(
+                "A program needs an input and an output, and so does each "
+                "of its entries: give it one with `program.input(length)` "
+                "and say which tensor its output is with "
+                "`program.output(tensor)`."
+            )
+        return {
+            accelerator_entry.FIRST_STEP: entry.first_step,
+            accelerator_entry.STEPS: end - entry.first_step,
+            accelerator_entry.INPUT_OFFSET: layout.at[entry.input],
+            accelerator_entry.INPUT_LENGTH: entry.input.length,
+            accelerator_entry.OUTPUT_OFFSET: layout.at[entry.output],
+            accelerator_entry.OUTPUT_LENGTH: entry.output.length,
+        }
+
     def _layout(self) -> _Layout:
         return _Layout(
-            len(self._steps), self._constants, self._uncarried, self._parts
+            len(self._entries),
+            len(self._steps),
+            self._constants,
+            self._uncarried,
+            self._parts,
         )
 
 

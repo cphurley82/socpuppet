@@ -20,8 +20,9 @@ OPCODE_IDENTIFY = 1
 OPCODE_LOAD = 2
 #: Forget the program `HANDLE` names, and give its memory back.
 OPCODE_UNLOAD = 3
-#: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST`
-#: says, and put its output in the buffer `TO_HOST` says.
+#: Run the program `HANDLE` names once, from its entry `ENTRY`, on the input
+#: in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST`
+#: says.
 OPCODE_EXECUTE = 4
 #: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
 #: by on the scale-up link from now on: the host's fabric manager sends it.
@@ -45,6 +46,11 @@ FROM_HOST_HIGH = 0x14
 
 #: How many bytes the buffer the card reads is.
 FROM_HOST_LENGTH = 0x18
+
+#: Which of the program's entries an `EXECUTE` runs, counted from 0. A request
+#: that says nothing of entries says 0, and a program with no table of entries
+#: has that one.
+ENTRY = 0x1C
 
 #: Where in the host's memory the buffer the card writes is, the low 32 bits:
 #: an `EXECUTE`'s output, an `IDENTIFY`'s identity.

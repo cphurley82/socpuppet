@@ -34,6 +34,7 @@ from socpuppet.accelerator_messages import (
 from socpuppet.arena import Arena
 from socpuppet.ops import Steps, read, read32, wait, wait_irq, write, write32
 from socpuppet.regs import (
+    accelerator_entry,
     accelerator_frontend,
     accelerator_identity,
     accelerator_program,
@@ -86,7 +87,31 @@ _STATUS_OF_FAULT = {
 _VERSIONS = (
     accelerator_program.VERSION_FIRST,
     accelerator_program.VERSION_SECOND,
+    accelerator_program.VERSION_THIRD,
 )
+
+
+class _Entry(NamedTuple):
+    """One way into a program: some of its steps, their input and output."""
+
+    first_step: int
+    steps: int
+    input_offset: int
+    input_length: int
+    output_offset: int
+    output_length: int
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> _Entry:
+        """An entry from its place in a program's table."""
+        return cls(
+            first_step=word(data, accelerator_entry.FIRST_STEP),
+            steps=word(data, accelerator_entry.STEPS),
+            input_offset=word(data, accelerator_entry.INPUT_OFFSET),
+            input_length=word(data, accelerator_entry.INPUT_LENGTH),
+            output_offset=word(data, accelerator_entry.OUTPUT_OFFSET),
+            output_length=word(data, accelerator_entry.OUTPUT_LENGTH),
+        )
 
 
 class _Program(NamedTuple):
@@ -95,10 +120,8 @@ class _Program(NamedTuple):
     at: int
     steps_offset: int
     steps: int
-    input_offset: int
-    input_length: int
-    output_offset: int
-    output_length: int
+    #: Its entries: one, all its steps, unless its image has a table.
+    entries: tuple[_Entry, ...] = ()
     #: The piece of its memory other cards may reach: none if 0 long.
     export_offset: int = 0
     export_length: int = 0
@@ -267,9 +290,7 @@ class AcceleratorFirmware:
                 request.id, (yield from self._unload(request.handle))
             )
         if request.opcode == accelerator_request.OPCODE_EXECUTE:
-            status, detail = yield from self._execute(
-                request.id, request.handle, request.from_host, request.to_host
-            )
+            status, detail = yield from self._execute(request)
             return Response(request.id, status, detail=detail)
         if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
             status = yield from self._assign_id(request.accelerator_id)
@@ -304,7 +325,7 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_THIRD,
+            interface_version=accelerator_identity.INTERFACE_VERSION_FOURTH,
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
@@ -354,16 +375,43 @@ class AcceleratorFirmware:
             at=0,
             steps_offset=word(header, accelerator_program.STEPS_OFFSET),
             steps=word(header, accelerator_program.STEPS),
-            input_offset=word(header, accelerator_program.INPUT_OFFSET),
-            input_length=word(header, accelerator_program.INPUT_LENGTH),
-            output_offset=word(header, accelerator_program.OUTPUT_OFFSET),
-            output_length=word(header, accelerator_program.OUTPUT_LENGTH),
         )
         # The first layout has no export: those words are not its.
         if version != accelerator_program.VERSION_FIRST:
             program = program._replace(
                 export_offset=word(header, accelerator_program.EXPORT_OFFSET),
                 export_length=word(header, accelerator_program.EXPORT_LENGTH),
+            )
+        # Where the image's table of entries is: nowhere, for a program
+        # of the layouts before the third.
+        entries_offset = entries_in_table = 0
+        if version == accelerator_program.VERSION_THIRD:
+            entries_offset = word(header, accelerator_program.ENTRIES_OFFSET)
+            entries_in_table = word(header, accelerator_program.ENTRIES)
+            if not 0 < entries_in_table <= accelerator_program.ENTRIES_MOST:
+                return accelerator_response.STATUS_BAD_PROGRAM, 0
+        else:
+            # A program with no table of entries is one entry: all its
+            # steps, on the header's input and output.
+            program = program._replace(
+                entries=(
+                    _Entry(
+                        first_step=0,
+                        steps=program.steps,
+                        input_offset=word(
+                            header, accelerator_program.INPUT_OFFSET
+                        ),
+                        input_length=word(
+                            header, accelerator_program.INPUT_LENGTH
+                        ),
+                        output_offset=word(
+                            header, accelerator_program.OUTPUT_OFFSET
+                        ),
+                        output_length=word(
+                            header, accelerator_program.OUTPUT_LENGTH
+                        ),
+                    ),
+                )
             )
         if (
             memory < image.length
@@ -373,9 +421,17 @@ class AcceleratorFirmware:
                 program.steps * tensor_descriptor.SIZE,
                 image.length,
             )
-            or not _inside(program.input_offset, program.input_length, memory)
-            or not _inside(program.output_offset, program.output_length, memory)
+            or not _inside(
+                entries_offset,
+                entries_in_table * accelerator_entry.SIZE,
+                image.length,
+            )
             or not _inside(program.export_offset, program.export_length, memory)
+            # The entry a header gives is checked here, as it always was:
+            # before the program is given room.
+            or not all(
+                _is_within(entry, program, memory) for entry in program.entries
+            )
         ):
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         if program.export_length and self._exporter is not None:
@@ -392,7 +448,21 @@ class AcceleratorFirmware:
         if not (yield from self._copy(dma_engine.COMMAND_FROM_HOST, image, at)):
             self._arena.release(at)
             return accelerator_response.STATUS_HOST_MEMORY, 0
-        if not (yield from self._relocate(program, memory)):
+        if entries_in_table:
+            table = yield read(
+                at + entries_offset, entries_in_table * accelerator_entry.SIZE
+            )
+            program = program._replace(
+                entries=tuple(
+                    _Entry.from_bytes(
+                        table[each : each + accelerator_entry.SIZE]
+                    )
+                    for each in range(0, len(table), accelerator_entry.SIZE)
+                )
+            )
+        if not all(
+            _is_within(entry, program, memory) for entry in program.entries
+        ) or not (yield from self._relocate(program, memory)):
             self._arena.release(at)
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
@@ -474,34 +544,38 @@ class AcceleratorFirmware:
         self._arena.release(program.at)
         return accelerator_response.STATUS_OK
 
-    def _execute(
-        self, id_: int, handle: int, input_: HostBuffer, output: HostBuffer
-    ) -> Steps[tuple[int, int]]:
-        """Run a program once, for request `id_`: its status and detail."""
+    def _execute(self, request: Request) -> Steps[tuple[int, int]]:
+        """Run one entry of a program once: its status and detail."""
+        id_, input_, output = request.id, request.from_host, request.to_host
         if (yield from self._host_stops(id_)):
             return accelerator_response.STATUS_ABORTED, 0
-        program = self._programs.get(handle)
+        program = self._programs.get(request.handle)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE, 0
+        if request.entry >= len(program.entries):
+            return accelerator_response.STATUS_BAD_ENTRY, 0
+        entry = program.entries[request.entry]
         if (
-            input_.length != program.input_length
-            or output.length != program.output_length
+            input_.length != entry.input_length
+            or output.length != entry.output_length
         ):
             return accelerator_response.STATUS_BAD_LENGTH, 0
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_FROM_HOST,
                 input_,
-                program.at + program.input_offset,
+                program.at + entry.input_offset,
             )
         ):
             return accelerator_response.STATUS_HOST_MEMORY, 0
         engine = self._engine
         yield write32(
             engine + tensor_engine.LIST_ADDRESS,
-            program.at + program.steps_offset,
+            program.at
+            + program.steps_offset
+            + entry.first_step * tensor_descriptor.SIZE,
         )
-        yield write32(engine + tensor_engine.LIST_LENGTH, program.steps)
+        yield write32(engine + tensor_engine.LIST_LENGTH, entry.steps)
         stopped_for = yield from self._run_the_engine(id_)
         if stopped_for is not None:
             failed_at = yield read32(engine + tensor_engine.FAILED_AT)
@@ -518,7 +592,7 @@ class AcceleratorFirmware:
             yield from self._copy(
                 dma_engine.COMMAND_TO_HOST,
                 output,
-                program.at + program.output_offset,
+                program.at + entry.output_offset,
             )
         ):
             return accelerator_response.STATUS_HOST_MEMORY, 0
@@ -649,6 +723,20 @@ def _not_after(id_: int, last: int) -> bool:
     IDs before it. A `last` of 0 is none.
     """
     return last != 0 and (last - id_) % 0x1_0000_0000 < 0x8000_0000
+
+
+def _is_within(entry: _Entry, program: _Program, memory: int) -> bool:
+    """Whether `entry` is one `program` can have, in `memory` bytes.
+
+    Its steps are the program's, at least one of them, and its input and
+    its output are within the program's memory.
+    """
+    return (
+        entry.steps > 0
+        and entry.first_step + entry.steps <= program.steps
+        and _inside(entry.input_offset, entry.input_length, memory)
+        and _inside(entry.output_offset, entry.output_length, memory)
+    )
 
 
 def _inside(offset: int, length: int, size: int) -> bool:

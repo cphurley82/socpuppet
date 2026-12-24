@@ -8,7 +8,9 @@ card: the ones the image's format sets.
 import pytest
 
 from socpuppet import tensor_operations
+from socpuppet.accelerator_messages import word
 from socpuppet.accelerator_program import Program, uses_the_link
+from socpuppet.regs import accelerator_entry, accelerator_program
 
 
 class TestAProgramThatUsesTheScaleUpLink:
@@ -58,6 +60,92 @@ class TestAProgramsOutput:
         program.output(program.scratch(24))
 
         assert program.output_length == 24
+
+
+class TestAProgramOfOneEntry:
+    def test_is_in_the_first_layout_which_every_card_takes(self):
+        image = reading_from(None).image()
+
+        assert word(image, accelerator_program.VERSION) == (
+            accelerator_program.VERSION_FIRST
+        )
+
+    def test_that_exports_is_in_the_second(self):
+        program = reading_from(None)
+        program.export(16)
+
+        assert word(program.image(), accelerator_program.VERSION) == (
+            accelerator_program.VERSION_SECOND
+        )
+
+
+class TestAProgramOfSeveralEntries:
+    def test_is_in_the_third_layout_with_a_table_of_them(self):
+        image = of_two_entries().image()
+
+        assert word(image, accelerator_program.VERSION) == (
+            accelerator_program.VERSION_THIRD
+        )
+        assert word(image, accelerator_program.ENTRIES) == 2
+
+    def test_numbers_its_entries_from_0_in_the_order_they_begin(self):
+        program = reading_from(None)
+
+        assert [program.entry(), program.entry()] == [1, 2]
+
+    def test_gives_each_entry_the_steps_written_since_it_began(self):
+        image = of_two_entries().image()
+
+        assert [
+            (
+                entry_word(image, entry, accelerator_entry.FIRST_STEP),
+                entry_word(image, entry, accelerator_entry.STEPS),
+            )
+            for entry in range(2)
+        ] == [(0, 1), (1, 2)]
+
+    def test_has_an_output_as_long_as_its_last_entrys(self):
+        assert of_two_entries().output_length == 32
+
+    def test_is_refused_while_an_entry_has_neither_input_nor_output(self):
+        program = reading_from(None)
+        program.entry()
+
+        with pytest.raises(ValueError, match="each of its entries"):
+            program.image()
+
+    def test_has_no_more_entries_than_a_card_keeps(self):
+        program = Program()
+        for _ in range(accelerator_program.ENTRIES_MOST - 1):
+            program.entry()
+
+        with pytest.raises(ValueError, match="a card keeps 16"):
+            program.entry()
+
+    def test_is_refused_while_an_entry_has_no_steps(self):
+        program = reading_from(None)
+        program.entry()
+        program.output(program.input(16))
+
+        with pytest.raises(ValueError, match="entry 1 has no steps"):
+            program.image()
+
+
+def of_two_entries():
+    """A program of two entries: one step on 16 bytes, then two on 32."""
+    program = reading_from(None)
+    program.entry()
+    y = program.input(32)
+    program.step(tensor_operations.RELU, [y], y)
+    program.step(tensor_operations.RELU, [y], y)
+    program.output(y)
+    return program
+
+
+def entry_word(image, entry, offset):
+    """The word at `offset` of entry number `entry` in an image's table."""
+    table = word(image, accelerator_program.ENTRIES_OFFSET)
+    return word(image, table + entry * accelerator_entry.SIZE + offset)
 
 
 def reading_from(tensor):

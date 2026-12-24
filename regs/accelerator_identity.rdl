@@ -17,6 +17,7 @@ enum accelerator_identity_interface_e {
     FIRST = 1 { desc = "The requests, responses, identity and program image these maps lay out, before the scale-up link."; };
     SECOND = 2 { desc = "The first's, and the scale-up link: `ASSIGN_ID`, the identity's `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the link's three refusals."; };
     THIRD = 3 { desc = "The second's, and what a fault in the middle of a job needs: a program's step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status `ABORTED`, and an export that starts as zeros."; };
+    FOURTH = 4 { desc = "The third's, and a program's entries: the image's third layout with its table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`."; };
 };
 
 addrmap accelerator_identity {

@@ -27,8 +27,8 @@
 #define ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE     2U
 /*
  * A buffer is not the length the request needs: a `LOAD`'s is its image's
- * `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program
- * says, and an `IDENTIFY`'s has room for the card's identity.
+ * `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its
+ * program's entry says, and an `IDENTIFY`'s has room for the card's identity.
  */
 #define ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH     3U
 /*
@@ -73,6 +73,11 @@
  * started.
  */
 #define ACCELERATOR_RESPONSE_STATUS_ABORTED        12U
+/*
+ * An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer
+ * entries, or no table of them and so only entry 0.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_BAD_ENTRY      13U
 
 /*
  * A `LOAD`'s answer: the handle the program is known by from now on. Never 0.

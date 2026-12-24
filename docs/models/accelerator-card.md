@@ -167,7 +167,7 @@ The answer is the same, and the host's code does not change: the two firmwares a
 
 **What else a `Card` has:**
 
-- `card.execute` starts a run and returns a `Job`, and `card.wait(job)` waits for it, so several can be in flight at once. `card.run` is the two together, and `program.output_length` says how long the output is.
+- `card.execute` starts a run and returns a `Job`, and `card.wait(job)` waits for it, so several can be in flight at once. `card.run` is the two together, and `program.output_length` says how long the output is. Both take `entry=`, for [a program of several entries](#a-program-of-several-entries).
 - `card.start_load` sends a program and `card.finish_load` waits for the card to have loaded it, the same way: `card.load` is the two together, and a host with several cards sends each its program before it waits for any ([`load_together`](../blade.md#the-collectives)).
 - A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail.
 - `card.identify()` gives the card's `sp.Identity`: how much memory it has and has free, how many programs it holds, its serial number, which version of this interface it speaks, and which firmware it runs (`"socpuppet zephyr"`, or `"socpuppet script"` for the stand-in).
@@ -193,7 +193,7 @@ flowchart LR
 
 How to read it: a program's bytes in order, from its first on the left. The inner box travels from the host; the room after it exists only on the card, and is where each run's input, working tensors and output live.
 
-In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish.
+In the image, each address in a step counts from the image's first byte. A LOAD copies the image whole into a piece of the card's memory `MEMORY` bytes long, the first that fits, and adds where it went to each address. An EXECUTE copies the input to `INPUT_OFFSET`, has the tensor engine carry out the steps, and copies the output from `OUTPUT_OFFSET` back to the host. One execute is one run of the steps, start to finish. (A program may have [several lists of steps to choose from](#a-program-of-several-entries); most have one.)
 
 💡 **A program's memory is its own from its LOAD to its UNLOAD**, and nothing clears it between runs: what a step wrote in one run is there for the next. That is how a program keeps something from run to run, a language model's [key-value cache](tensor-engine.md#a-key-value-cache) say. ⚠️ Nothing clears it before the first run either. The room after the image starts with whatever that memory last held, so a program reads only what it has written. The one exception is the piece that other cards may write to (what the program *exports*, below), which starts as zeros. A reset, or an UNLOAD, and it is gone.
 
@@ -202,6 +202,111 @@ In the image, each address in a step counts from the image's first byte. A LOAD 
 - Such a program is in the header's second layout. A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports.
 - The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it.
 - `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
+
+### A program of several entries
+
+A program's steps are one list with no branches, and each tensor in it has one size. That is a poor fit for a network that is run in more than one shape: a language model takes a prompt's tokens together, then one token at a time, and both runs read the same weights and write the same [key-value cache](tensor-engine.md#a-key-value-cache). Two programs cannot do it, because a program's memory is its own.
+
+So a program may have several **entries**. An entry is one way into the program: some of its steps, in a row, with an input and an output of their own. The entries share everything else the program has: its weights, the tensors it keeps from run to run, and what it exports. An `EXECUTE` says which entry it runs in its `ENTRY` word, counted from 0.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TB
+    host["the host: an EXECUTE says which entry"]
+    subgraph program["one program"]
+        direction TB
+        subgraph e1["entry 1"]
+            direction TB
+            i1["its input"] --> s1["its steps"] --> o1["its output"]
+        end
+        subgraph e0["entry 0"]
+            direction TB
+            i0["its input"] --> s0["its steps"] --> o0["its output"]
+        end
+        shared["what both use:<br/>the weights · what the program keeps from run to run · what it exports"]
+        s0 <--> shared
+        s1 <--> shared
+    end
+    host -- "ENTRY = 0" --> e0
+    host -- "ENTRY = 1" --> e1
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    classDef entry fill:#bfdbfe,stroke:#1d4ed8,color:#000
+    class shared memory
+    class i0,s0,o0,i1,s1,o1 entry
+```
+
+How to read it: the host is at the top and the card's memory below. A run goes down one blue column, the one its `EXECUTE` names, and the green box is the memory both columns read and write, which is how one entry's run finds what another's left.
+
+`program.entry()` begins another entry and hands back its number, and what is written after it (`input`, the steps, `output`) is that entry's. `card.run(..., entry=)` runs it. The example is the one above with a program of two entries: entry 1 starts a sum from two pairs of numbers, and entry 0 adds one pair more to it.
+
+```python
+import numpy as np
+import socpuppet as sp
+from socpuppet import tensor_operations as ops
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    scripted_firmware,
+)
+
+FLOAT = 4
+
+
+program = sp.Program()
+total = program.scratch(2 * FLOAT)               # kept from run to run
+
+x = program.input(2 * FLOAT)                     # entry 0: one pair more
+program.step(ops.ADD, [total, x], total, parameters=(1, 2))
+program.output(total)
+
+two_pairs = program.entry()                      # entry 1: start with two
+pairs = program.input(4 * FLOAT)
+first = program.part(pairs, 0, 2 * FLOAT)
+second = program.part(pairs, 2 * FLOAT, 2 * FLOAT)
+program.step(ops.ADD, [first, second], total, parameters=(1, 2))
+program.output(total)
+
+answers = []
+
+def host():
+    card = yield from bring_up_the_card()
+    handle = yield from card.load(program.image())
+    spam = np.array([1, 2, 3, 4], dtype="<f4").tobytes()
+    eggs = np.array([10, 20], dtype="<f4").tobytes()
+    yield from card.run(handle, spam, 2 * FLOAT, entry=two_pairs)
+    answers.append((yield from card.run(handle, eggs, 2 * FLOAT)))
+    yield from card.close()
+
+board = accelerator(host=host, firmware=scripted_firmware().script)
+board.platform.build()
+board.platform.run_until(lambda: answers, timeout=sp.ms(100))
+print(np.frombuffer(answers[0], dtype="<f4"))
+```
+
+It prints what the two runs summed between them, `[14. 26.]`: 1 + 3 + 10, and 2 + 4 + 20.
+
+- **A program of one entry is the program of before.** `sp.Program` writes it in the layout it always had, with no table, and every card takes it. An `EXECUTE` that says nothing of entries has a 0 in `ENTRY`, and runs it.
+- **An entry the program has not is refused, and nothing runs.** The status is `BAD_ENTRY`, which is not a fault: the card and the program are as they were, and the next request is answered as usual. The input and the output of an `EXECUTE` are the lengths its entry says, or it is `BAD_LENGTH`.
+- **A `LOAD` checks every entry.** Each step is checked whichever entry it is in, so a step that names memory outside the program is `BAD_PROGRAM` at the load, as it always was; and so is an entry whose steps are not the program's, or whose input or output is outside its memory. The card keeps the table for itself at the load, so a program that wrote over its image could not change where its entries go.
+- **A card keeps 16 entries of a program at most.** A table of more is `BAD_PROGRAM`, and `sp.Program` will not begin a seventeenth.
+- **A step that fails is counted from its entry's first**, in the response's `DETAIL`.
+
+🎓 **What it stands for.** Real runtimes for accelerators have the same thing under other names, because a compiled network has fixed shapes and a language model needs two of them.
+
+| Where | What it calls it | What is shared |
+|---|---|---|
+| Google's LiteRT (TensorFlow Lite) | A model's **signatures**: named ways in, each with its own inputs and outputs. Its converter for language models writes one signature that decodes a token, and one for each length of prompt it is asked for. | The weights, which the file holds once. |
+| Apple's Core ML | A **multifunction model**: several functions in one package, one chosen by name when the model is loaded. | The weights, which the package holds once. |
+| Qualcomm's AI Engine Direct (QNN) | Several **graphs** in one context binary: for a language model, one that takes a prompt of 128 tokens and one that takes a single token. | The weights, by what it calls weight sharing. |
+
+⚠️ What those say they share is the weights. Their public examples hand the key-value cache in and out of each run as a tensor (LiteRT's converter, Qualcomm's models), or keep it in a state the host makes and passes along (Core ML). Ours keeps it on the card, in the program's memory, where every entry finds it: the cache never crosses to the host, which is the point of a card that keeps one, and it is this model's choice and not something those three are known to do.
+
+What ours leaves out:
+
+- **Names.** An entry is a number, and what each is for is the host's to know. The real ones are found by name.
+- **Named inputs and outputs.** An entry has one input and one output, each a run of bytes the host lays out, as a program always had.
+- **A check that the entries agree.** Nothing says which tensors the entries share or that they read them the same way: that is the compiler's work, here `sp.Program`'s and [the lowering](../torch-backend.md)'s.
+- **Shapes that change.** Each entry's shapes are still fixed. A prompt of a length no entry has is the host's to fit: pad it to an entry's, or give it in several runs.
 
 ### Four cards
 
@@ -342,7 +447,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `IDENTIFY` | What the card has. | The card's identity, written to `TO_HOST`. |
 | `LOAD` | Load the program whose image is `FROM_HOST`. | Its handle, which is never 0. |
 | `UNLOAD` | Forget the program `HANDLE`. | Nothing. |
-| `EXECUTE` | Run the program `HANDLE` on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
+| `EXECUTE` | Run the program `HANDLE`, from its entry `ENTRY`, on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
 | `ASSIGN_ID` | Be known on the scale-up link by the accelerator ID the request carries. The host's [fabric manager](scale-up-link.md#how-a-fabric-comes-up) sends it. | Nothing. |
 
 ⚠️ A request the card does not understand still gets a response: an opcode it does not know is `UNKNOWN_OPCODE`, a handle it does not hold `BAD_HANDLE`, and so on through the statuses below. The card never stays silent and never stops. The one exception is a request it cannot read at all, from a ring where nothing answers, which has no ID to answer with: it is passed over.
@@ -353,13 +458,14 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `OPCODE` | read, write | What the host asks for. 1 `IDENTIFY`: Write the card's identity (regs/accelerator_identity.rdl) into the buffer `TO_HOST` says. 2 `LOAD`: Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it. 3 `UNLOAD`: Forget the program `HANDLE` names, and give its memory back. 4 `EXECUTE`: Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says. 5 `ASSIGN_ID`: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it. |
+| `0x00` | `OPCODE` | read, write | What the host asks for. 1 `IDENTIFY`: Write the card's identity (regs/accelerator_identity.rdl) into the buffer `TO_HOST` says. 2 `LOAD`: Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it. 3 `UNLOAD`: Forget the program `HANDLE` names, and give its memory back. 4 `EXECUTE`: Run the program `HANDLE` names once, from its entry `ENTRY`, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says. 5 `ASSIGN_ID`: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it. |
 | `0x04` | `ID` | read, write | The host's own number for the request, which the response to it has too. |
 | `0x08` | `HANDLE` | read, write | Which program: the handle the card answered a `LOAD` with. |
 | `0x0C` | `ACCELERATOR_ID` | read, write | An `ASSIGN_ID`'s accelerator ID, ten bits. |
 | `0x10` | `FROM_HOST_LOW` | read, write | Where in the host's memory the buffer the card reads is, the low 32 bits: a `LOAD`'s program, an `EXECUTE`'s input. |
 | `0x14` | `FROM_HOST_HIGH` | read, write | The high 32 bits of where it is. |
 | `0x18` | `FROM_HOST_LENGTH` | read, write | How many bytes the buffer the card reads is. |
+| `0x1C` | `ENTRY` | read, write | Which of the program's entries an `EXECUTE` runs, counted from 0. A request that says nothing of entries says 0, and a program with no table of entries has that one. |
 | `0x20` | `TO_HOST_LOW` | read, write | Where in the host's memory the buffer the card writes is, the low 32 bits: an `EXECUTE`'s output, an `IDENTIFY`'s identity. |
 | `0x24` | `TO_HOST_HIGH` | read, write | The high 32 bits of where it is. |
 | `0x28` | `TO_HOST_LENGTH` | read, write | How many bytes the buffer the card writes is. |
@@ -373,7 +479,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
 | `0x00` | `ID` | read, write | The `ID` of the request this answers. |
-| `0x04` | `STATUS` | read, write | How the request went. 0 `OK`: Done as asked. 1 `UNKNOWN_OPCODE`: The request's opcode is not one the card knows. 2 `BAD_HANDLE`: No program the card holds has the request's handle. 3 `BAD_LENGTH`: A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program says, and an `IDENTIFY`'s has room for the card's identity. 4 `BAD_PROGRAM`: What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own. 5 `NO_ROOM`: The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window. 6 `HOST_MEMORY`: The card could not read or write a buffer in the host's memory. 7 `ENGINE_FAULT`: The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0. 8 `OUTSIDE_WINDOW`: Another card refused a step's access across the scale-up link: it reached outside the window that card's program exported, or that card exports none. `DETAIL` says which step. 9 `NO_ROUTE`: The scale-up link has no route to the card a step named, or this card has no accelerator ID yet. `DETAIL` says which step. 10 `LINK_DOWN`: A link on the way to the card a step named is down, or this card's own scale-up link went down while a step waited. `DETAIL` says which step. 11 `BAD_ID`: An `ASSIGN_ID`'s ID does not fit in ten bits. 12 `ABORTED`: An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had started. |
+| `0x04` | `STATUS` | read, write | How the request went. 0 `OK`: Done as asked. 1 `UNKNOWN_OPCODE`: The request's opcode is not one the card knows. 2 `BAD_HANDLE`: No program the card holds has the request's handle. 3 `BAD_LENGTH`: A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program's entry says, and an `IDENTIFY`'s has room for the card's identity. 4 `BAD_PROGRAM`: What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own. 5 `NO_ROOM`: The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window. 6 `HOST_MEMORY`: The card could not read or write a buffer in the host's memory. 7 `ENGINE_FAULT`: The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0. 8 `OUTSIDE_WINDOW`: Another card refused a step's access across the scale-up link: it reached outside the window that card's program exported, or that card exports none. `DETAIL` says which step. 9 `NO_ROUTE`: The scale-up link has no route to the card a step named, or this card has no accelerator ID yet. `DETAIL` says which step. 10 `LINK_DOWN`: A link on the way to the card a step named is down, or this card's own scale-up link went down while a step waited. `DETAIL` says which step. 11 `BAD_ID`: An `ASSIGN_ID`'s ID does not fit in ten bits. 12 `ABORTED`: An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had started. 13 `BAD_ENTRY`: An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer entries, or no table of them and so only entry 0. |
 | `0x08` | `HANDLE` | read, write | A `LOAD`'s answer: the handle the program is known by from now on. Never 0. |
 | `0x0C` | `DETAIL` | read, write | More about a failure, where `STATUS` says what. |
 
@@ -390,7 +496,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `0x08` | `PROGRAMS` | read, write | How many programs the card holds. |
 | `0x0C` | `MOST_PROGRAMS` | read, write | The most programs it can hold at once. |
 | `0x10` | `SERIAL_NUMBER` | read, write | Which card it is: no other card on the host says the same number. |
-| `0x14` | `INTERFACE_VERSION` | read, write | Which version of the host interface it speaks: of its requests, responses, identity and program image. 1 `FIRST`: The requests, responses, identity and program image these maps lay out, before the scale-up link. 2 `SECOND`: The first's, and the scale-up link: `ASSIGN_ID`, the identity's `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the link's three refusals. 3 `THIRD`: The second's, and what a fault in the middle of a job needs: a program's step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status `ABORTED`, and an export that starts as zeros. |
+| `0x14` | `INTERFACE_VERSION` | read, write | Which version of the host interface it speaks: of its requests, responses, identity and program image. 1 `FIRST`: The requests, responses, identity and program image these maps lay out, before the scale-up link. 2 `SECOND`: The first's, and the scale-up link: `ASSIGN_ID`, the identity's `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the link's three refusals. 3 `THIRD`: The second's, and what a fault in the middle of a job needs: a program's step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status `ABORTED`, and an export that starts as zeros. 4 `FOURTH`: The third's, and a program's entries: the image's third layout with its table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`. |
 | `0x18` | `FIRMWARE_VERSION` | read, write | Which version of its firmware it runs, as the firmware numbers them. |
 | `0x20` | `FIRMWARE_NAME[4]` | read, write | Which firmware it runs: its name, in up to 16 bytes of ASCII, with zeros after it if it is shorter. |
 | `0x30` | `ACCELERATOR_ID` | read, write | The card's accelerator ID on the scale-up link, as its port has it. Bits 9 to 0 `ID`: The ID, ten bits. Bit 31 `ASSIGNED`: The host has given the card an ID: until then it has none. |
@@ -406,7 +512,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
 | `0x00` | `MAGIC` | read, write | What says this is a program at all. 1296519251 `NUMBER`: The four bytes `SPGM`, which as a little-endian number is 0x4D475053. |
-| `0x04` | `VERSION` | read, write | Which layout the image is in. 1 `FIRST`: The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights. 2 `SECOND`: The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its memory the program lets other cards reach across the scale-up link. |
+| `0x04` | `VERSION` | read, write | Which layout the image is in. 1 `FIRST`: The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights. 2 `SECOND`: The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its memory the program lets other cards reach across the scale-up link. 3 `THIRD`: The second's, and `ENTRIES_OFFSET` and `ENTRIES`: a table of the program's entries (regs/accelerator_entry.rdl), each some of its steps in a row with an input and an output of its own, which an `EXECUTE` names one of. The header's `INPUT_*` and `OUTPUT_*` words are not used: each entry has its own. |
 | `0x08` | `MEMORY` | read, write | How many bytes of the card's memory the program takes: its image, and the room after it for its input, its output and what it works out on the way. No less than `IMAGE_LENGTH`. |
 | `0x0C` | `STEPS_OFFSET` | read, write | Where its steps start, counted from the image's first byte: a list of tensor descriptors, each 64 bytes. |
 | `0x10` | `STEPS` | read, write | How many steps it has. |
@@ -417,8 +523,25 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `0x24` | `IMAGE_LENGTH` | read, write | How many bytes the image is, this header among them: what a `LOAD` copies, and the length of its buffer. |
 | `0x28` | `EXPORT_OFFSET` | read, write | Where the piece of the program's memory that other cards may reach starts, counted from the image's first byte. A card's remote addresses count from here. `SECOND` and after. |
 | `0x2C` | `EXPORT_LENGTH` | read, write | How many bytes of it other cards may reach. 0: the program exports nothing. `SECOND` and after. |
+| `0x30` | `ENTRIES_OFFSET` | read, write | Where the table of its entries starts, counted from the image's first byte: each entry 24 bytes, one after another. `THIRD` and after. |
+| `0x34` | `ENTRIES` | read, write | How many entries the table has: at least one. `THIRD` and after. 💡 A program of an earlier layout has no table, and is one entry: all its steps, on the header's input and output. 16 `MOST`: As many entries as a card keeps of a program: a table of more is refused. |
 
 <!-- regs:accelerator_program end -->
+
+### A program's entry
+
+<!-- regs:accelerator_entry start -->
+
+| Offset | Name | Access | What it is |
+| --- | --- | --- | --- |
+| `0x00` | `FIRST_STEP` | read, write | Which of the program's steps is the entry's first, counted from 0 among them all. |
+| `0x04` | `STEPS` | read, write | How many steps the entry is, from that one on: at least one, and none past the program's last. |
+| `0x08` | `INPUT_OFFSET` | read, write | Where an `EXECUTE` of the entry puts its input, counted from the image's first byte. |
+| `0x0C` | `INPUT_LENGTH` | read, write | How many bytes the entry's input is. |
+| `0x10` | `OUTPUT_OFFSET` | read, write | Where the entry's output is once its steps are done, counted from the image's first byte. |
+| `0x14` | `OUTPUT_LENGTH` | read, write | How many bytes the entry's output is. |
+
+<!-- regs:accelerator_entry end -->
 
 ## Test it
 

@@ -66,6 +66,7 @@ static bool take(uint32_t slot, struct request *request)
 				   word_at(at, ACCELERATOR_REQUEST_TO_HOST_LOW);
 	request->to_host.length = word_at(at, ACCELERATOR_REQUEST_TO_HOST_LENGTH);
 	request->accelerator_id = word_at(at, ACCELERATOR_REQUEST_ACCELERATOR_ID);
+	request->entry = word_at(at, ACCELERATOR_REQUEST_ENTRY);
 	return true;
 }
 

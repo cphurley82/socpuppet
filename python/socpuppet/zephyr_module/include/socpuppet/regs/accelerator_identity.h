@@ -50,6 +50,11 @@
  * `ABORTED`, and an export that starts as zeros.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD  3U
+/*
+ * The third's, and a program's entries: the image's third layout with its
+ * table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH 4U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U

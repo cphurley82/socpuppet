@@ -22,8 +22,8 @@ STATUS_UNKNOWN_OPCODE = 1
 #: No program the card holds has the request's handle.
 STATUS_BAD_HANDLE = 2
 #: A buffer is not the length the request needs: a `LOAD`'s is its image's
-#: `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program
-#: says, and an `IDENTIFY`'s has room for the card's identity.
+#: `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its
+#: program's entry says, and an `IDENTIFY`'s has room for the card's identity.
 STATUS_BAD_LENGTH = 3
 #: What a `LOAD` was given is not a program the card can run: its header is
 #: not one, or it names memory outside its own.
@@ -53,6 +53,9 @@ STATUS_BAD_ID = 11
 #: `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had
 #: started.
 STATUS_ABORTED = 12
+#: An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer
+#: entries, or no table of them and so only entry 0.
+STATUS_BAD_ENTRY = 13
 
 #: A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
 HANDLE = 0x08
