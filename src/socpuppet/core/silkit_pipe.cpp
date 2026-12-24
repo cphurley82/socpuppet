@@ -27,6 +27,7 @@
 #include "silkit/services/pubsub/all.hpp"
 #include "socpuppet/core/process_bridge_frame.h"
 #include "socpuppet/core/process_bridge_message.h"
+#include "socpuppet/core/silkit_hellos.h"
 
 namespace socpuppet {
 namespace {
@@ -91,13 +92,6 @@ class Mailbox {
       come_.emplace_back(frame.begin(), frame.end());
     }
     Wake();
-  }
-
-  // From SIL Kit's thread: notes that a hello has come from the far end.
-  // Whether it is the first.
-  bool NoteHello() {
-    const std::scoped_lock lock(mutex_);
-    return !std::exchange(heard_, true);
   }
 
   // From SIL Kit's thread: the far end has heard this end.
@@ -172,7 +166,6 @@ class Mailbox {
   std::mutex mutex_;
   std::condition_variable changed_;
   std::vector<std::vector<std::uint8_t>> come_;
-  bool heard_ = false;
   bool goodbye_came_ = false;
   bool answered_ = false;
   bool gone_ = false;
@@ -218,10 +211,10 @@ namespace {
 // A pipe carried by SIL Kit: a publisher each way, on topics named for the
 // link and its two ends. 🎓 SIL Kit drops what is published before the far
 // end's subscriber is known, so each end says hello, and sends nothing of the
-// bridge's until the far end's hello says it has heard this end's. Its
-// publisher keeps its last message for a subscriber that comes later, so the
-// last hello reaches a far end however late it listens: each hello says all
-// the earlier ones did, whether this end has heard the far end.
+// bridge's until the far end's hello says it has heard this end's
+// (core/silkit_hellos.h). Its publisher keeps its last message for a
+// subscriber that comes later, so the last hello reaches a far end however
+// late it listens.
 class SilKitPipe final : public ProcessBridgePipe {
  public:
   SilKitPipe(std::shared_ptr<silkit_pipe_detail::Joined> joined,
@@ -234,10 +227,15 @@ class SilKitPipe final : public ProcessBridgePipe {
         there, pubsub::PubSubSpec{there, "application/octet-stream"},
         /*history=*/1);
     pubsub::IDataPublisher* answer = publisher_;
+    // Shared with SIL Kit's thread, as the mailbox is, and for as long.
+    const auto hellos = std::make_shared<SilKitHellos>([answer](bool heard) {
+      Publish(*answer, Tag::kHello, heard ? kHeard : kNotHeard);
+    });
     joined_->participant->CreateDataSubscriber(
         back, pubsub::PubSubSpec{back, "application/octet-stream"},
-        [mailbox = mailbox_, answer](pubsub::IDataSubscriber* /*subscriber*/,
-                                     const pubsub::DataMessageEvent& event) {
+        [mailbox = mailbox_, hellos, answer](
+            pubsub::IDataSubscriber* /*subscriber*/,
+            const pubsub::DataMessageEvent& event) {
           const std::span<const std::uint8_t> data{event.data.begin(),
                                                    event.data.end()};
           if (data.empty()) return;
@@ -252,21 +250,15 @@ class SilKitPipe final : public ProcessBridgePipe {
             case Tag::kGoodbyeCame:
               mailbox->GoodbyeCame();
               break;
-            case Tag::kHello: {
-              const bool heard_here = data.size() > 1 && data[1] != 0;
-              const bool first = mailbox->NoteHello();
-              if (heard_here) mailbox->HelloAnswered();
-              // Said again while the far end has not heard this one, and
-              // once when it first has: then each end has heard the other.
-              if (first || !heard_here) {
-                Publish(*answer, Tag::kHello, kHeard);
+            case Tag::kHello:
+              if (hellos->Came(data.size() > 1 && data[1] != 0)) {
+                mailbox->HelloAnswered();
               }
               break;
-            }
           }
         });
     joined_->roster->Listen(far, mailbox_);
-    Publish(*publisher_, Tag::kHello, kNotHeard);
+    hellos->Listening();
   }
 
   // ⚠️ Waits, the first time, until the far end is listening. Throws

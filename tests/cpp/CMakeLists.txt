@@ -32,6 +32,7 @@ add_executable(unit_tests
   unit/scale_up_port_logic_test.cpp
   unit/scale_up_switch_logic_test.cpp
   unit/script_test.cpp
+  unit/silkit_hellos_test.cpp
   unit/socket_pipe_test.cpp
   unit/spi_nor_chip_test.cpp
   unit/spin_before_sleeping_test.cpp
