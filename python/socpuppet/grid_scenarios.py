@@ -43,7 +43,7 @@ from socpuppet.boards.grid import (
 )
 from socpuppet.collectives import load_together
 from socpuppet.errors import StaleHandle
-from socpuppet.fabric_manager import FabricRegisters, IdGiven
+from socpuppet.fabric_manager import LOOKS, FabricRegisters, IdGiven
 from socpuppet.grid_fabric_manager import (
     GridFabricManager,
     hold_link_down,
@@ -77,8 +77,6 @@ SCENARIOS: tuple[Scenario, ...] = (
 UNLUCKY = 1
 #: The chip at the other end of that link.
 FIRST = 0
-#: How often the head node looks for a late chip before it gives up.
-_LOOKS = 10
 
 
 class GridFaults:
@@ -329,7 +327,7 @@ class _Scenarios:
             yield from self._faults.let_up(
                 UNLUCKY, self._port(UNLUCKY, neighbour)
             )
-        for _ in range(_LOOKS):
+        for _ in range(LOOKS):
             yield from self._fabric.watch()
             events = yield from self._fabric.mend()
             for event in events:
@@ -341,7 +339,7 @@ class _Scenarios:
                 return
         raise TimeoutError(
             f"The late chip, card {UNLUCKY}, was not brought into the fabric "
-            f"in {_LOOKS} looks. Is its firmware running?"
+            f"in {LOOKS} looks. Is its firmware running?"
         )
 
     def _port(self, card: int, neighbour: int) -> int:
