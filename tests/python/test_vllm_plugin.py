@@ -24,7 +24,7 @@ import torch
 import vllm.distributed.parallel_state
 import vllm.model_executor.layers.attention.attention  # noqa: F401
 from socpuppet_vllm import cards, vfio_user
-from socpuppet_vllm.attention import BLOCK_SIZE, CardAttentionBackend
+from socpuppet_vllm.attention import CardAttentionBackend
 from socpuppet_vllm.operations import (
     attention_cache,
     attention_from_a_cache,
@@ -35,6 +35,7 @@ from socpuppet_vllm.operations import (
 from socpuppet_vllm.platform import CardPlatform
 from socpuppet_vllm.step import buckets_told
 from vllm import SamplingParams
+from vllm.config import CacheConfig, VllmConfig
 from vllm.platforms.interface import Platform
 from vllm.utils.import_utils import resolve_obj_by_qualname
 from vllm.utils.torch_utils import LayerName
@@ -71,6 +72,59 @@ class TestThePlatform:
         CardPlatform.validate_request(None, SamplingParams(temperature=0))
 
 
+def configured(*, asked=None, context=32):
+    """vLLM's configuration once the cards' platform has seen to it, for
+    a model asked for `context` positions; `asked` changes vLLM's own
+    first, as whoever starts vLLM may."""
+    config = VllmConfig()
+    config.model_config = SimpleNamespace(
+        max_model_len=context, enforce_eager=False
+    )
+    if asked is not None:
+        asked(config)
+    CardPlatform.check_and_update_config(config)
+    return config
+
+
+class TestVllmsConfigurationForTheCards:
+    def test_has_a_block_for_each_position_of_a_request_and_vllms_null_block(
+        self,
+    ):
+        # A context of 32 is 4 blocks of 8 positions.
+        assert configured().cache_config.num_gpu_blocks_override == 4 + 1
+
+    def test_has_a_whole_block_for_the_positions_past_the_last_whole_one(self):
+        blocks = configured(context=12).cache_config.num_gpu_blocks_override
+
+        assert blocks == 2 + 1
+
+    def test_has_as_many_blocks_as_vllm_is_asked_for(self):
+        def for_a_small_pool(config):
+            config.cache_config.num_gpu_blocks_override = 7
+
+        cache = configured(asked=for_a_small_pool).cache_config
+
+        assert cache.num_gpu_blocks_override == 7
+
+    def test_refuses_blocks_of_another_size_than_a_cards_pool_is_in(self):
+        def for_blocks_of_16(config):
+            config.cache_config = CacheConfig(block_size=16)
+
+        with pytest.raises(ValueError, match="--block-size"):
+            configured(asked=for_blocks_of_16)
+
+    def test_takes_being_asked_for_blocks_of_the_size_a_cards_pool_is_in(self):
+        def for_blocks_of_8(config):
+            config.cache_config = CacheConfig(block_size=cards.BLOCK_SIZE)
+
+        assert configured(asked=for_blocks_of_8).cache_config.block_size == 8
+
+    def test_starts_no_request_from_blocks_another_filled(self):
+        assert VllmConfig().cache_config.enable_prefix_caching
+
+        assert not configured().cache_config.enable_prefix_caching
+
+
 class TestTheCardsAttentionBackend:
     def test_is_the_one_the_platform_gives_vllms_layers(self):
         named = CardPlatform.get_attn_backend_cls(None, None)
@@ -85,8 +139,7 @@ class TestTheCardsAttentionBackend:
         assert named.get_class() is CardAttentionBackend
 
     def test_asks_for_blocks_of_8_positions_where_vllms_own_are_64(self):
-        assert CardAttentionBackend.get_preferred_block_size(64) == BLOCK_SIZE
-        assert BLOCK_SIZE == 8
+        assert CardAttentionBackend.get_preferred_block_size(64) == 8
 
     def test_has_no_metadata_of_its_own_for_vllms_model_runner_to_build(self):
         # 🎓 vLLM's own model runner builds a backend's metadata for each

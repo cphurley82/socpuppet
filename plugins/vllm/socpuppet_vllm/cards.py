@@ -43,12 +43,18 @@ DEFAULT_PATIENCE = 120.0
 #: Set to 1, a worker keeps no key-value cache on its card: each token's
 #: run reads the whole context afresh (`socpuppet_vllm.step.WholeContext`).
 WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
-#: How many positions a run of a prompt's tokens may be of, the numbers
-#: with commas between: the buckets of the worker's step
-#: (`socpuppet_vllm.step.FromACache`). `1` alone is a run for each token.
+#: How many tokens a run may be of, the numbers with commas between: the
+#: buckets of the worker's step (`socpuppet_vllm.step.FromPages`). `1`
+#: alone is a run for each token.
 #: Told nothing, a worker has a bucket of 8 and the bucket of 1.
 PREFILL = "SOCPUPPET_PREFILL"
 DEFAULT_BUCKETS = (1, 8)
+
+#: How many positions a block of the cards' key-value cache has. 🎓 vLLM
+#: keeps a cache in blocks, and gives a request blocks as it grows; its
+#: own default is 64. With 8, a request of a card's context of 32 has
+#: four, and which four is the scheduler's to say.
+BLOCK_SIZE = 8
 
 
 class OpenCard(NamedTuple):

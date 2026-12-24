@@ -25,7 +25,13 @@ from socpuppet_vllm.operations import (
     causal_attention,
     rows_of,
 )
-from socpuppet_vllm.step import Asked, Shape, laid_out
+from socpuppet_vllm.scheduled import New, scheduled
+from socpuppet_vllm.step import Asked, Shape, WholeContext, laid_out
+from vllm.v1.core.sched.output import (
+    CachedRequestData,
+    NewRequestData,
+    SchedulerOutput,
+)
 
 import numpy_card
 from socpuppet.torch_backend import CardBackend
@@ -446,3 +452,143 @@ class TestAStepsTokensLaidOutInRuns:
 
         with pytest.raises(ValueError, match="no block for position 4"):
             runs_of([short], shapes=[(4, 1)])
+
+
+class TestAStepOfTheWholeContextsRuns:
+    @pytest.fixture
+    def step(self):
+        """A step of a context of 4 tokens: its model is not called here."""
+        return WholeContext(torch.nn.Identity(), context=4)
+
+    def test_are_one_of_every_token_so_far_padded_to_the_context(self, step):
+        # Its third token, of which the cards have run two before.
+        asked = Asked([11, 12, 13], done=2, scheduled=1, blocks=[1])
+
+        (run,) = step.runs([asked])
+
+        tokens, last = run.given
+        assert tokens.tolist() == [11, 12, 13, 0]
+        assert last.tolist() == [2]
+        assert run.answers == [0]
+
+    def test_refuse_a_step_of_several_requests(self, step):
+        asked = [Asked([11], done=0, scheduled=1, blocks=[1])] * 2
+
+        with pytest.raises(ValueError, match="max_num_seqs"):
+            step.runs(asked)
+
+    def test_refuse_a_step_of_some_of_a_requests_tokens(self, step):
+        asked = Asked([11, 12, 13], done=0, scheduled=2, blocks=[1])
+
+        with pytest.raises(ValueError, match="max_num_batched_tokens"):
+            step.runs([asked])
+
+
+def a_new_request(name, tokens, *, blocks, computed=0, answered=()):
+    """vLLM's word to its workers of a request they have not been told of:
+    or of one it stopped for want of blocks and starts again, with what
+    it was `answered` so far."""
+    return NewRequestData(
+        req_id=name,
+        prompt_token_ids=tokens,
+        mm_features=[],
+        sampling_params=None,
+        pooling_params=None,
+        block_ids=(blocks,),
+        num_computed_tokens=computed,
+        lora_request=None,
+        prefill_token_ids=[*tokens, *answered],
+    )
+
+
+def a_step_of(*, new=(), running=None, tokens, finished=()):
+    """What vLLM's scheduler hands its workers for a step: the requests
+    `new`, the blocks each of the `running` ones is given besides, by its
+    name (None for none), how many `tokens` of each the step runs, and the
+    ones `finished` since the step before."""
+    running = running or {}
+    return SchedulerOutput(
+        scheduled_new_reqs=list(new),
+        scheduled_cached_reqs=CachedRequestData(
+            req_ids=list(running),
+            new_token_ids=[],
+            new_block_ids=[
+                None if more is None else (more,) for more in running.values()
+            ],
+            num_computed_tokens=[0] * len(running),
+            num_output_tokens=[0] * len(running),
+        ),
+        num_scheduled_tokens=tokens,
+        total_num_scheduled_tokens=sum(tokens.values()),
+        scheduled_spec_decode_tokens={},
+        scheduled_encoder_inputs={},
+        finished_req_ids=set(finished),
+        free_encoder_mm_hashes=[],
+    )
+
+
+class TestWhatVllmsSchedulerHandsOutForAStep:
+    def test_names_a_new_requests_tokens_and_its_blocks(self):
+        handed = scheduled(
+            a_step_of(
+                new=[a_new_request("spam", [1, 2, 3], blocks=[4])],
+                tokens={"spam": 3},
+            )
+        )
+
+        assert handed.new == [New("spam", [1, 2, 3], [4])]
+        assert handed.counts == {"spam": 3}
+
+    def test_names_a_request_vllm_starts_again_with_its_answer_so_far_among_its_tokens(
+        self,
+    ):
+        again = a_new_request("spam", [1, 2, 3], answered=[7, 8], blocks=[5])
+
+        handed = scheduled(a_step_of(new=[again], tokens={"spam": 5}))
+
+        assert handed.new == [New("spam", [1, 2, 3, 7, 8], [5])]
+
+    def test_names_how_many_tokens_of_each_request_to_run_in_the_schedulers_order(
+        self,
+    ):
+        handed = scheduled(
+            a_step_of(
+                running={"spam": None, "eggs": None},
+                tokens={"eggs": 1, "spam": 1},
+            )
+        )
+
+        assert list(handed.counts.items()) == [("eggs", 1), ("spam", 1)]
+
+    def test_names_the_blocks_a_running_request_is_given_besides(self):
+        handed = scheduled(
+            a_step_of(
+                running={"spam": [7], "eggs": None},
+                tokens={"spam": 1, "eggs": 1},
+            )
+        )
+
+        assert handed.more_blocks == {"spam": [7]}
+
+    def test_names_the_requests_that_finished_since_the_step_before(self):
+        handed = scheduled(a_step_of(tokens={}, finished=["spam"]))
+
+        assert handed.finished == {"spam"}
+
+    def test_refuses_a_new_request_with_tokens_vllm_counts_as_computed(self):
+        # 🎓 With prefix caching, vLLM gives a new request the blocks an
+        # earlier one filled, where their prompts start alike.
+        shared = a_new_request("eggs", [1, 2, 3], blocks=[4], computed=2)
+
+        with pytest.raises(ValueError, match="enable_prefix_caching"):
+            scheduled(a_step_of(new=[shared], tokens={"eggs": 1}))
+
+    def test_refuses_a_request_whose_blocks_are_of_two_groups_of_layers(self):
+        # 🎓 vLLM lists a request's blocks once for each group of layers
+        # that share a cache: a model whose layers keep caches of two
+        # kinds has two groups.
+        of_two = a_new_request("spam", [1, 2, 3], blocks=[4])
+        of_two.block_ids = ([4], [5])
+
+        with pytest.raises(ValueError, match="2 groups of layers"):
+            scheduled(a_step_of(new=[of_two], tokens={"spam": 3}))

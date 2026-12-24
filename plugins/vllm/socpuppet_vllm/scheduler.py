@@ -9,9 +9,9 @@ did not come: the request ends with the reason `error`, and the engine goes
 on. It may say too that asking again is worth it (`RequestError.retryable`),
 as a card's fault does: the operator may have mended it by then.
 
-So the cards' worker hands back a step's output that names the request
-and what went wrong (`failed_step`), and this scheduler, which is vLLM's
-in all else, ends that request as vLLM ends its own. vLLM takes a
+So the cards' worker hands back a step's output that names the step's
+requests and what went wrong (`failed_step`), and this scheduler, which
+is vLLM's in all else, ends those requests as vLLM ends its own. vLLM takes a
 scheduler by name (`SchedulerConfig.scheduler_cls`), which is how a
 plugin brings one. ⚠️ vLLM warns that what a scheduler is may change from
 one version to the next.
@@ -20,6 +20,7 @@ one version to the next.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from typing import override
 
 from vllm.outputs import RequestError
@@ -38,9 +39,13 @@ class FailedStep(ModelRunnerOutput):
     why: str = ""
 
 
-def failed_step(request_id: str, why: str) -> FailedStep:
-    """🧵 The answer to a step of `request_id` that failed: no token."""
-    return FailedStep(req_ids=[request_id], sampled_token_ids=[[]], why=why)
+def failed_step(requests: Sequence[str], why: str) -> FailedStep:
+    """🧵 The answer to a step of `requests` that failed: no token for any."""
+    return FailedStep(
+        req_ids=list(requests),
+        sampled_token_ids=[[] for _ in requests],
+        why=why,
+    )
 
 
 class CardScheduler(Scheduler):
@@ -52,7 +57,7 @@ class CardScheduler(Scheduler):
         scheduler_output: SchedulerOutput,
         model_runner_output: ModelRunnerOutput,
     ) -> dict[int, EngineCoreOutputs]:
-        """Take a step's output; end its request if it is a FailedStep."""
+        """Take a step's output; end its requests if it is a FailedStep."""
         outputs = super().update_from_output(
             scheduler_output, model_runner_output
         )

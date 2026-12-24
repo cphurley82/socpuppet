@@ -1,16 +1,17 @@
 """🧵 A step of vLLM's model, as a worker compiles it for its card.
 
-A **step** is what a worker does for one token of an answer: the model,
-run on its card for the request's tokens so far, gives the logits of the
-token that comes next. Here a step is a module that `warmed_up` hands
-torch.compile, with the cards' backend, and that says which runs a
-request's tokens take (`runs`):
+A **step** is what vLLM's scheduler hands its workers at once: tokens of
+one request or of several, to be run on the cards, and for each request
+whose tokens so far are then all run, the logits of the token that comes
+next. Here a step is a module that `warmed_up` hands torch.compile, with
+the cards' backend, and that says which runs a step's tokens take
+(`runs`):
 
-    WholeContext   one run a token, of every token so far, padded to
-                   the context: the card keeps nothing between two
-    FromACache     one run a token, of that token and its position: the
-                   card keeps every earlier token's keys and values. A
-                   prompt's tokens may go several to a run (prefill)
+    WholeContext   one run, of every token so far of one request, padded
+                   to the context: the card keeps nothing between two
+    FromPages      runs of the tokens that are new, of any requests: the
+                   card keeps every earlier token's keys and values, in
+                   the blocks vLLM's scheduler gives each request
 
 The model is vLLM's own, loaded by vLLM for the worker's rank, and its
 graph has vLLM's operations in it, which `warmed_up` puts in the cards'
@@ -30,11 +31,34 @@ from socpuppet.regs import accelerator_program
 from socpuppet.torch_backend import CardBackend, keeping_as_many_shapes_as
 from socpuppet_vllm.cards import DEFAULT_BUCKETS, PREFILL
 from socpuppet_vllm.operations import (
-    attention_cache,
     attention_pages,
     in_socpuppets_terms,
     rows_of,
 )
+
+
+class Asked(NamedTuple):
+    """What a step asks of one request."""
+
+    #: The request's tokens so far, its prompt and what it was answered.
+    tokens: Sequence[int]
+    #: How many of them the cards have run, from the first.
+    done: int
+    #: How many more this step runs. The request is answered if they are
+    #: all the rest: with the token that follows its last.
+    scheduled: int
+    #: The request's blocks of the pool, in the order of its positions:
+    #: as many as the tokens to run need, or more.
+    blocks: Sequence[int]
+
+
+class Laid(NamedTuple):
+    """A run laid out: what it is given, and whom it answers."""
+
+    given: tuple[torch.Tensor, ...]
+    #: Which of the step's requests each row of the run's output is for,
+    #: in the output's order: its number among the `Asked`.
+    answers: list[int]
 
 
 class Step(Protocol):
@@ -44,8 +68,8 @@ class Step(Protocol):
     def keeps(self) -> bool:
         """Whether a card keeps what a run leaves it.
 
-        If so, a request's next step rests on the runs before it, which
-        are not done again while the card has what they left.
+        If so, a step rests on the runs before it, which are not done
+        again while the card has what they left.
         """
         ...
 
@@ -58,15 +82,8 @@ class Step(Protocol):
         """
         ...
 
-    def runs(
-        self, tokens: Sequence[int], kept: int
-    ) -> list[tuple[torch.Tensor, ...]]:
-        """What each run is given that the token after `tokens` waits for.
-
-        In the order they are run in. The cards have kept what the runs
-        of the first `kept` of `tokens` left them, if the step keeps
-        anything.
-        """
+    def runs(self, asked: Sequence[Asked]) -> list[Laid]:
+        """The runs of a step that asks `asked` of its requests, in order."""
         ...
 
 
@@ -101,143 +118,36 @@ class WholeContext(torch.nn.Module):
 
     def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
         """One shape: the context's."""
-        return self.runs([0], 0)
+        return [self._given([0])]
 
-    def runs(
-        self, tokens: Sequence[int], kept: int
-    ) -> list[tuple[torch.Tensor, ...]]:
-        """One run: of every token so far, whatever the cards ran before."""
+    def runs(self, asked: Sequence[Asked]) -> list[Laid]:
+        """One run, of every token so far of the step's one request.
+
+        Whatever the cards ran before. Raises ValueError for a step of
+        several requests, or of some of a request's tokens and not all:
+        the cards' platform has vLLM's scheduler hand out neither.
+        """
+        if len(asked) != 1:
+            raise ValueError(
+                f"A step of the whole context is of one request, and vLLM's "
+                f"scheduler handed out {len(asked)}: leave max_num_seqs at "
+                "1, as the cards' platform sets it for this step."
+            )
+        (one,) = asked
+        if one.done + one.scheduled < len(one.tokens):
+            raise ValueError(
+                f"A step of the whole context runs a request's tokens so "
+                f"far, {len(one.tokens)}, and vLLM's scheduler handed out "
+                f"{one.done + one.scheduled} of them: leave "
+                "max_num_batched_tokens at the context or more, as the "
+                "cards' platform sets it."
+            )
+        return [Laid(self._given(one.tokens), [0])]
+
+    def _given(self, tokens: Sequence[int]) -> tuple[torch.Tensor, ...]:
+        """A run of `tokens` is given them, padded, and where the last is."""
         padded = [*tokens, *[0] * (self._context - len(tokens))]
-        return [(torch.tensor(padded), torch.tensor([len(tokens) - 1]))]
-
-
-class FromACache(torch.nn.Module):
-    """🧵 A step of tokens and their positions, from a key-value cache.
-
-    `model` is vLLM's, `layers` its attention layers by name, and
-    `context` how many positions the cache has. A run is given tokens
-    and their positions, and answers with the logits after the last:
-    each attention layer writes each token's keys and values into its
-    row of the layer's cache, and attends to the rows up to it
-    (`socpuppet_vllm.operations.attention_from_a_cache`). Compiled for a
-    card, the cache is in the card's memory, and stays there from run to
-    run. So a request's tokens are run in order from position 0, each
-    once. Nothing is cleared for the next request: the rows after a
-    position are never read.
-
-    🎓 A card's program is of fixed shapes, so a run is of a number of
-    positions fixed when it was compiled: a **bucket**. `buckets` are
-    the ones there are, 1 among them, each an entry of the card's
-    program. A token of the answer is a run of the bucket of 1. A
-    prompt's tokens go as many to a run as fit (**prefill**): in runs of
-    the largest bucket while more are left than it holds, and then the
-    rest in the smallest bucket that holds them. A run of fewer tokens
-    than its bucket is filled with its last token, at that token's
-    position, again: the same row is written with the same keys and
-    values, and the last slot's logits are the last token's.
-
-    ⚠️ It changes `model`: its rotary positions become a table
-    (`socpuppet.llama.RotaryTable`), since a run's position is not known
-    until the run, and the card has no cosine.
-    """
-
-    keeps = True
-
-    def __init__(
-        self,
-        model: torch.nn.Module,
-        *,
-        layers: dict[str, Any],
-        context: int,
-        buckets: Sequence[int],
-    ) -> None:
-        super().__init__()
-        self.model = model
-        self._buckets = sorted(buckets)
-        # 🎓 vLLM's model for a Llama is transformers' own, its attention
-        # and its linear layers replaced by vLLM's: the rotary positions
-        # are still transformers' to work out.
-        model.model.rotary_emb = RotaryTable(model.model.rotary_emb, context)
-        self._layers = list(layers)
-        self.caches = torch.nn.ModuleList(
-            _Cache(layer, context) for layer in layers.values()
-        )
-
-    def forward(
-        self, tokens: torch.Tensor, positions: torch.Tensor
-    ) -> torch.Tensor:
-        """The logits after the last of `tokens`, which are at `positions`."""
-        for name, cache in zip(self._layers, self.caches, strict=True):
-            attention_cache(cache.keys, cache.values, positions, name)
-        hidden = self.model(tokens, positions)
-        logits: torch.Tensor = self.model.compute_logits(hidden[-1:])
-        return logits
-
-    def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
-        """A run of each bucket, of position 0 alone.
-
-        The largest first, which passes the most.
-        """
-        # ⚠️ Two tensors: given one twice, torch.compile would compile for
-        # tokens that are their own positions, and again at the first run.
-        return [
-            (
-                torch.zeros(bucket, dtype=torch.int64),
-                torch.zeros(bucket, dtype=torch.int64),
-            )
-            for bucket in reversed(self._buckets)
-        ]
-
-    def runs(
-        self, tokens: Sequence[int], kept: int
-    ) -> list[tuple[torch.Tensor, ...]]:
-        """The runs of the tokens after the first `kept`, in order.
-
-        Each is given a bucket of tokens and their positions.
-        """
-        runs = []
-        first = kept
-        while first < len(tokens):
-            left = len(tokens) - first
-            bucket = next(
-                (each for each in self._buckets if each >= left),
-                self._buckets[-1],
-            )
-            last = min(len(tokens), first + bucket) - 1
-            # Past the last token, that token and its position again.
-            positions = [min(first + slot, last) for slot in range(bucket)]
-            runs.append(
-                (
-                    torch.tensor([tokens[at] for at in positions]),
-                    torch.tensor(positions),
-                )
-            )
-            first = last + 1
-        return runs
-
-
-class Asked(NamedTuple):
-    """What a step asks of one request."""
-
-    #: The request's tokens so far, its prompt and what it was answered.
-    tokens: Sequence[int]
-    #: How many of them the cards have run, from the first.
-    done: int
-    #: How many more this step runs. The request is answered if they are
-    #: all the rest: with the token that follows its last.
-    scheduled: int
-    #: The request's blocks of the pool, in the order of its positions:
-    #: as many as its tokens so far need, or more.
-    blocks: Sequence[int]
-
-
-class Laid(NamedTuple):
-    """A run laid out: what it is given, and whom it answers."""
-
-    given: tuple[torch.Tensor, ...]
-    #: Which of the step's requests each row of the run's output is for,
-    #: in the output's order: its number among the `Asked`.
-    answers: list[int]
+        return (torch.tensor(padded), torch.tensor([len(tokens) - 1]))
 
 
 class Shape(NamedTuple):
@@ -309,7 +219,7 @@ class FromPages(torch.nn.Module):
         model.model.rotary_emb = RotaryTable(model.model.rotary_emb, context)
         self._layers = list(layers)
         self.pools = torch.nn.ModuleList(
-            _Cache(layer, blocks * block_size) for layer in layers.values()
+            _Pool(layer, blocks * block_size) for layer in layers.values()
         )
 
     def forward(
@@ -456,17 +366,26 @@ def laid_out(
     return runs
 
 
-class _Cache(torch.nn.Module):
-    """One attention layer's keys and values, a row a position."""
+class _Pool(torch.nn.Module):
+    """One attention layer's keys and values, a row a position of a block."""
 
     keys: torch.Tensor
     values: torch.Tensor
 
-    def __init__(self, layer: Any, context: int) -> None:
+    def __init__(self, layer: Any, rows: int) -> None:
         super().__init__()
-        shape = (context, layer.num_kv_heads, layer.head_size)
+        shape = (rows, layer.num_kv_heads, layer.head_size)
         self.register_buffer("keys", torch.zeros(shape))
         self.register_buffer("values", torch.zeros(shape))
+
+
+def shapes_of(buckets: Sequence[int], *, requests: int) -> list[Shape]:
+    """The shapes of a step from pages whose runs are of `buckets` slots.
+
+    A run answers as many requests as vLLM's scheduler has running at a
+    time, `requests`, or as it has slots if those are fewer.
+    """
+    return [Shape(bucket, min(bucket, requests)) for bucket in buckets]
 
 
 def buckets_told(told: str | None, *, context: int) -> list[int]:

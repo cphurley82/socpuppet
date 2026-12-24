@@ -7,15 +7,16 @@ It has vLLM load MODEL (a directory of transformers' files) as one of its
 workers does, for the cards' platform and a tensor-parallel group of one,
 compiles each of the plugin's steps for it (`socpuppet_vllm.step`) for a
 card in numpy (numpy_card.py), and answers the prompt's tokens greedily
-with each, eight of them: the step from a cache with runs of 1 position
-or of 4, its buckets. It prints a line of JSON: by the step's name, the
-tokens it answered with, how many bytes each of its runs was given, what
-the step says the prompt's runs are given, and what it said to a run of a
-shape it was not compiled for. With a fifth argument, JSON, it answers
-several requests at once with the step from pages, as the argument says
-(`answered_from_pages`). 💡 A process
-of its own, as `vllm_serving.generate` is, because vLLM picks its platform
-once in a process, and sets up PyTorch's distributed state.
+with each, eight of them: the step from pages with runs of 1 slot or of
+4, its buckets, the request's blocks the pool's first four. It prints a
+line of JSON: by the step's name, the tokens it answered with, how many
+bytes each of its runs was given, the tokens and positions the step says
+the prompt's runs are given, and what it said to a run of a shape it was
+not compiled for. With a fifth argument, JSON, it answers several
+requests at once with the step from pages, as the argument says
+(`answered_from_pages`). 💡 A process of its own, as
+`vllm_serving.generate` is, because vLLM picks its platform once in a
+process, and sets up PyTorch's distributed state.
 """
 
 import json
@@ -59,12 +60,18 @@ class RecordingWhatItIsGiven(numpy_card.Card):
         return super().run(handle, given, output_length, **which)
 
 
+#: The blocks of the one request `answered` asks of a step: the pool's
+#: first four after block 0, which is nobody's.
+ITS_BLOCKS = [1, 2, 3, 4]
+BLOCK_SIZE = CONTEXT // len(ITS_BLOCKS)
+
+
 def answered(a_step, vllm_config, prompt, count):
     """What `a_step` answers `prompt` with on a card, `count` tokens, and
     the length of each run's input, once it is warmed up; and what it then
-    says to a run of a position more than any it was compiled for."""
+    says to a run of a slot more than any it was compiled for."""
     card = RecordingWhatItIsGiven()
-    tokens, kept = list(prompt), 0
+    tokens, done = list(prompt), 0
     with (
         set_current_vllm_config(vllm_config),
         set_forward_context(None, vllm_config),
@@ -76,9 +83,11 @@ def answered(a_step, vllm_config, prompt, count):
             layers=vllm_config.compilation_config.static_forward_context,
         )
         for _ in range(count):
-            for given in a_step.runs(tokens, kept):
-                logits = compiled(*given)
-            kept = len(tokens)
+            for laid in a_step.runs(
+                [step.Asked(tokens, done, len(tokens) - done, ITS_BLOCKS)]
+            ):
+                logits = compiled(*laid.given)
+            done = len(tokens)
             tokens.append(int(logits[0].argmax()))
         longest = a_step.a_run_of_each_shape()[0]
         refused = None
@@ -90,8 +99,10 @@ def answered(a_step, vllm_config, prompt, count):
         "tokens": tokens[len(prompt) :],
         "given": card.given,
         "runs_of_the_prompt": [
-            [each.tolist() for each in given]
-            for given in a_step.runs(prompt, 0)
+            [each.tolist() for each in laid.given[:2]]
+            for laid in a_step.runs(
+                [step.Asked(prompt, 0, len(prompt), ITS_BLOCKS)]
+            )
         ],
         "refused": refused,
     }
@@ -190,18 +201,22 @@ def main(model, prompt, count, buckets, pages=None):
     )
     # 💡 After the whole context's: a cache makes the model's positions a
     # table, for good.
-    cached = answered(
-        step.FromACache(
+    paged = answered(
+        step.FromPages(
             vllms,
             layers=vllm_config.compilation_config.static_forward_context,
             context=CONTEXT,
-            buckets=[int(each) for each in buckets.split(",")],
+            block_size=BLOCK_SIZE,
+            blocks=1 + len(ITS_BLOCKS),
+            shapes=step.shapes_of(
+                [int(each) for each in buckets.split(",")], requests=1
+            ),
         ),
         vllm_config,
         prompt,
         int(count),
     )
-    print(json.dumps({"whole_context": whole, "from_a_cache": cached}))
+    print(json.dumps({"whole_context": whole, "from_pages": paged}))
 
 
 if __name__ == "__main__":

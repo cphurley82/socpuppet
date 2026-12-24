@@ -1,12 +1,13 @@
 """🧵 The plugin's steps of vLLM's own model, on 🎭 a card in numpy.
 
 A step is what a worker of the plugin's compiles for its card and runs
-for a token (`socpuppet_vllm.step`): of the whole context, read afresh,
-or of one token and its position, from a key-value cache the card keeps,
-a prompt's tokens as many to a run as one of the step's buckets holds.
-Here vLLM loads a seeded tiny Llama as a worker does, in a process of its
-own (vllm_stepping.py), each step is compiled for a card in numpy, with
-no simulator, and both must answer a prompt with the tokens PyTorch's own
+for the tokens vLLM's scheduler hands out (`socpuppet_vllm.step`): of
+the whole context, read afresh, or of the new tokens alone, from a
+key-value cache the card keeps in vLLM's blocks, as many tokens to a run
+as one of the step's buckets holds, of one request or of several. Here
+vLLM loads a seeded tiny Llama as a worker does, in a process of its own
+(vllm_stepping.py), each step is compiled for a card in numpy, with no
+simulator, and each must answer a prompt with the tokens PyTorch's own
 greedy search gives. vLLM serving from the simulated cards with each is
 test_vllm_on_cards.py's.
 """
@@ -34,10 +35,14 @@ from vllm_serving import PATIENCE, its_environment
 pytestmark = pytest.mark.long
 
 PROMPT = [1, 2, 3, 4, 5]
-#: The bytes a run is given for a token and its position, two integers,
-#: and for eight of each.
-A_TOKEN = 2 * 4
-EIGHT_TOKENS = 8 * A_TOKEN
+#: The bytes a run from pages is given for a slot: its token, its position,
+#: the pool's row it writes and its request's four blocks, integers; and
+#: for a slot whose logits are wanted, its number.
+A_SLOT = (3 + 4) * 4
+AN_ANSWER = 4
+#: A run of one token that is answered, and of eight with one answered.
+A_TOKEN = A_SLOT + AN_ANSWER
+EIGHT_TOKENS = 8 * A_SLOT + AN_ANSWER
 
 
 @pytest.fixture(scope="module")
@@ -66,7 +71,7 @@ def tiny(tmp_path_factory):
 
 def stepping(directory, prompt, *, buckets):
     """What each step of vLLM's model of the Llama in `directory` answered
-    `prompt` with on a card in numpy, the step from a cache with runs of
+    `prompt` with on a card in numpy, the step from pages with runs of
     as many positions as `buckets` says."""
     return said_by_vllm_stepping(
         directory,
@@ -108,7 +113,7 @@ def said_by_vllm_stepping(directory, *arguments):
 @pytest.fixture(scope="module")
 def stepped(tiny):
     """The tiny Llama, and what each step answered `PROMPT` with, the
-    step from a cache a token at a time."""
+    step from pages a token at a time."""
     model, directory = tiny
     return model, stepping(directory, PROMPT, buckets=[1])
 
@@ -120,18 +125,18 @@ class TestAStepOfTheWholeContext:
         assert said["whole_context"]["tokens"] == pytorchs_answer(model, PROMPT)
 
 
-class TestAStepFromACache:
+class TestAStepFromPages:
     def test_answers_with_pytorchs_tokens(self, stepped):
         model, said = stepped
 
-        assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
+        assert said["from_pages"]["tokens"] == pytorchs_answer(model, PROMPT)
 
     def test_says_a_prompt_is_a_run_for_each_token_and_its_position(
         self, stepped
     ):
         _, said = stepped
 
-        assert said["from_a_cache"]["runs_of_the_prompt"] == [
+        assert said["from_pages"]["runs_of_the_prompt"] == [
             [[token], [position]] for position, token in enumerate(PROMPT)
         ]
 
@@ -140,21 +145,21 @@ class TestAStepFromACache:
 
         # 💡 Compiling for it then would load the card's program again, and
         # empty the cache in the middle of a request.
-        assert "the backend is sealed" in said["from_a_cache"]["refused"]
+        assert "the backend is sealed" in said["from_pages"]["refused"]
 
     def test_gives_a_run_of_one_token_one_slot_and_one_answer_and_no_more(
         self, stepped
     ):
         _, said = stepped
 
-        assert set(said["from_a_cache"]["given"]) == {A_TOKEN}
+        assert set(said["from_pages"]["given"]) == {A_TOKEN}
 
 
-class TestAStepFromACacheWithABucketThatHoldsThePrompt:
+class TestAStepFromPagesWithABucketThatHoldsThePrompt:
     @pytest.fixture(scope="class")
     @staticmethod
     def stepped(tiny):
-        """The tiny Llama, and what the step from a cache answered `PROMPT`
+        """The tiny Llama, and what the step from pages answered `PROMPT`
         with, its runs of 1, 8 or 16 positions."""
         model, directory = tiny
         return model, stepping(directory, PROMPT, buckets=[1, 8, 16])
@@ -162,14 +167,14 @@ class TestAStepFromACacheWithABucketThatHoldsThePrompt:
     def test_answers_with_pytorchs_tokens(self, stepped):
         model, said = stepped
 
-        assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
+        assert said["from_pages"]["tokens"] == pytorchs_answer(model, PROMPT)
 
     def test_says_the_prompt_is_one_run_of_the_smallest_bucket_that_holds_it_filled_with_its_last_token(
         self, stepped
     ):
         _, said = stepped
 
-        assert said["from_a_cache"]["runs_of_the_prompt"] == [
+        assert said["from_pages"]["runs_of_the_prompt"] == [
             [[1, 2, 3, 4, 5, 5, 5, 5], [0, 1, 2, 3, 4, 4, 4, 4]]
         ]
 
@@ -178,7 +183,7 @@ class TestAStepFromACacheWithABucketThatHoldsThePrompt:
     ):
         _, said = stepped
 
-        assert said["from_a_cache"]["given"] == [
+        assert said["from_pages"]["given"] == [
             EIGHT_TOKENS,
             *[A_TOKEN] * (llama.TOKENS - 1),
         ]
@@ -186,14 +191,14 @@ class TestAStepFromACacheWithABucketThatHoldsThePrompt:
 
 #: A prompt of more tokens than the largest of the buckets 1, 2 and 4.
 A_LONG_PROMPT = [1, 2, 3, 4, 5, 6, 7]
-FOUR_TOKENS = 4 * A_TOKEN
+FOUR_TOKENS = 4 * A_SLOT + AN_ANSWER
 
 
-class TestAStepFromACacheOfAPromptLongerThanItsLargestBucket:
+class TestAStepFromPagesOfAPromptLongerThanItsLargestBucket:
     @pytest.fixture(scope="class")
     @staticmethod
     def stepped(tiny):
-        """The tiny Llama, and what the step from a cache answered
+        """The tiny Llama, and what the step from pages answered
         `A_LONG_PROMPT` with, its runs of 1, 2 or 4 positions."""
         model, directory = tiny
         return model, stepping(directory, A_LONG_PROMPT, buckets=[1, 2, 4])
@@ -201,7 +206,7 @@ class TestAStepFromACacheOfAPromptLongerThanItsLargestBucket:
     def test_answers_with_pytorchs_tokens(self, stepped):
         model, said = stepped
 
-        assert said["from_a_cache"]["tokens"] == pytorchs_answer(
+        assert said["from_pages"]["tokens"] == pytorchs_answer(
             model, A_LONG_PROMPT
         )
 
@@ -210,7 +215,7 @@ class TestAStepFromACacheOfAPromptLongerThanItsLargestBucket:
     ):
         _, said = stepped
 
-        assert said["from_a_cache"]["runs_of_the_prompt"] == [
+        assert said["from_pages"]["runs_of_the_prompt"] == [
             [[1, 2, 3, 4], [0, 1, 2, 3]],
             [[5, 6, 7, 7], [4, 5, 6, 6]],
         ]
@@ -218,10 +223,10 @@ class TestAStepFromACacheOfAPromptLongerThanItsLargestBucket:
     def test_gives_the_prompts_two_runs_four_tokens_each(self, stepped):
         _, said = stepped
 
-        assert said["from_a_cache"]["given"][:2] == [FOUR_TOKENS, FOUR_TOKENS]
+        assert said["from_pages"]["given"][:2] == [FOUR_TOKENS, FOUR_TOKENS]
 
 
-class TestAStepFromACacheOfMoreBucketsThanPyTorchKeepsShapesOfAModel:
+class TestAStepFromPagesOfMoreBucketsThanPyTorchKeepsShapesOfAModel:
     def test_answers_with_pytorchs_tokens(self, tiny):
         model, directory = tiny
         # 💡 torch.compile keeps what it compiled of a model for 8 sets
@@ -230,14 +235,8 @@ class TestAStepFromACacheOfMoreBucketsThanPyTorchKeepsShapesOfAModel:
 
         said = stepping(directory, PROMPT, buckets=range(1, one_more + 1))
 
-        assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
+        assert said["from_pages"]["tokens"] == pytorchs_answer(model, PROMPT)
 
-
-#: The bytes a run from pages is given for a slot: its token, its position,
-#: the pool's row it writes and its request's four blocks, integers; and
-#: for a slot whose logits are wanted, its number.
-A_SLOT = (3 + 4) * 4
-AN_ANSWER = 4
 
 #: Three requests, of which spam and eggs are answered together, and ham
 #: once they are done, in blocks that were spam's.

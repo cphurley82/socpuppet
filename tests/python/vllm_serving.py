@@ -59,8 +59,8 @@ class Step(NamedTuple):
     runs: Callable[[int, int], list[int]]
 
 
-def _from_a_cache(buckets):
-    """The runs of a step from a cache whose runs are of as many positions
+def _from_pages(buckets):
+    """The runs of a step from pages whose runs are of as many positions
     as one of `buckets`: the prompt's, as many tokens to a run as fit (the
     largest bucket while more are left than it holds, then the smallest
     that holds the rest), and one of a position for each token of the
@@ -83,15 +83,15 @@ def _from_a_cache(buckets):
 
 #: The step of a worker told a largest bucket of 2, which holds no prompt
 #: here: so the prompt is several runs, one straight after another.
-IN_SEVERAL_RUNS = "from a cache, the prompt in several runs"
-#: The steps, by name. From a key-value cache its card keeps, unless a
+IN_SEVERAL_RUNS = "from pages, the prompt in several runs"
+#: The steps, by name. From pages, the cache its card keeps, unless a
 #: worker is told otherwise: the prompt in a run of a bucket that holds it,
 #: or in several of a bucket that does not, as a worker is told its
 #: buckets. Or of the whole context afresh: a run for each token of the
 #: answer, of every position.
 STEPS = {
-    "from a cache": Step({}, _from_a_cache(BUCKETS)),
-    IN_SEVERAL_RUNS: Step({PREFILL: "2"}, _from_a_cache((1, 2))),
+    "from pages": Step({}, _from_pages(BUCKETS)),
+    IN_SEVERAL_RUNS: Step({PREFILL: "2"}, _from_pages((1, 2))),
     "of the whole context": Step(
         {WHOLE_CONTEXT: "1"}, lambda prompt, answer: [CONTEXT] * answer
     ),

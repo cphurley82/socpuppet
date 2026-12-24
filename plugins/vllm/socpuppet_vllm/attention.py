@@ -29,8 +29,7 @@ from vllm.v1.attention.backends.registry import (
     register_backend,
 )
 
-#: How many positions a block of the cards' key-value cache has.
-BLOCK_SIZE = 8
+from socpuppet_vllm.cards import BLOCK_SIZE
 
 
 class CardAttention(AttentionImpl[Any]):

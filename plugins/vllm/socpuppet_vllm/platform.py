@@ -12,7 +12,7 @@ the cards as programs, compiled once at warm-up for the shapes they will
 be given (as IBM's Spyre's plugin does). So it answers as such a plugin
 does: CPU tensors and the CPU's dispatch, no pinned memory, no CUDA
 graphs, gloo for the messages between vLLM's processes, and a worker of
-its own (`socpuppet_vllm.worker`), which talks to a card once a token.
+its own (`socpuppet_vllm.worker`), which talks to a card once a run.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, override
 
 import torch
 from vllm.platforms.interface import Platform, PlatformEnum
+
+from socpuppet_vllm.cards import BLOCK_SIZE
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -183,6 +185,23 @@ class CardPlatform(Platform):
                 scheduler.max_num_batched_tokens, model.max_model_len
             )
 
-        # The cards' cache is of one request, from its first token, and
-        # none of vLLM's pages: no prompt's start is kept for the next.
-        vllm_config.cache_config.enable_prefix_caching = False
+        cache = vllm_config.cache_config
+        # ⚠️ No request starts from blocks another filled: after a fault
+        # the worker could not put those back
+        # (`socpuppet_vllm.scheduled`).
+        cache.enable_prefix_caching = False
+        if cache.user_specified_block_size and cache.block_size != BLOCK_SIZE:
+            raise ValueError(
+                f"A card's pool is in blocks of {BLOCK_SIZE} positions, and "
+                f"vLLM was asked for blocks of {cache.block_size}: leave "
+                "--block-size (block_size) unset. Blocks of another size "
+                "were not tried on the cards."
+            )
+        if model is not None and cache.num_gpu_blocks_override is None:
+            # 💡 As many blocks as the requests at a time can fill, and
+            # vLLM's null block: the pool is in each card's memory, beside
+            # its program, and vLLM would size it for a GPU's.
+            a_request = -(-model.max_model_len // BLOCK_SIZE)
+            cache.num_gpu_blocks_override = (
+                scheduler.max_num_seqs * a_request + 1
+            )

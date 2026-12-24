@@ -494,7 +494,7 @@ class TestWhenVllmInTheGuestServesFromAGridOfSixteen:
         self, served_from_a_grid, model_for_sixteen
     ):
         assert_the_grid_sent_what_the_step_makes(
-            served_from_a_grid, model_for_sixteen, "from a cache"
+            served_from_a_grid, model_for_sixteen, "from pages"
         )
 
 
@@ -594,9 +594,11 @@ class TestWhenALinkOfAGridGoesDownInTheMiddleOfARequestToVllmInTheGuest:
             run.tail()
         )
 
-    def test_every_rank_runs_again_as_many_runs_as_cross_the_links_again(
+    def test_every_rank_runs_again_no_more_than_crosses_the_links_again(
         self, served_from_a_grid_with_a_link_down_mid_request
     ):
+        """⚠️ When the link falls is a race, and none done again passes:
+        see `assert_the_ranks_ran_again_what_the_grid_sent_again`."""
         assert_the_ranks_ran_again_what_the_grid_sent_again(
             served_from_a_grid_with_a_link_down_mid_request
         )
@@ -707,7 +709,7 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
         self, served_on_the_stand_in, model
     ):
         assert_the_blade_sent_what_the_step_makes(
-            served_on_the_stand_in, model, "from a cache"
+            served_on_the_stand_in, model, "from pages"
         )
 
 
@@ -867,28 +869,47 @@ def assert_the_ranks_ran_again_what_the_blade_sent_again(run: Served) -> None:
 def assert_the_ranks_ran_again_what_the_grid_sent_again(run: Served) -> None:
     """Every rank ran again, for the second request, as many runs as
     crossed the grid's links a second time, by the forwarders' counters
-    of the cards' own accesses."""
+    of the cards' own accesses.
+
+    ⚠️ Which may be none: when the link falls is a race. The guest's
+    operator sees how much the chips have sent once they go quiet, so
+    the link goes down between two steps or inside one, as the machine
+    has it. Between two, the ranks find the new generation when they
+    look at the record, at the start of the next step's runs
+    (`Rank.run`), join it there, and no run is cut short: nothing is
+    done again, and nothing crosses a second time. Inside one, the runs
+    going are stopped, and every rank does again the ones before them,
+    as on the blade. Both are right and both were seen, so this holds
+    the runs done again to what crossed again, whichever came.
+
+    💡 Meeting before a step's runs (`Rank.each`) is not what joins the
+    ranks to the new generation: it gives the operator a moment more to
+    open one before they look.
+    """
     first, both = (
         each["accesses"] - each["passed_on"]
         for each in sent_on_the_grid_by_each_answer(run)
     )
-    assert_the_ranks_ran_again(run, first, both - first)
+    assert_the_ranks_ran_again(run, first, both - first, at_least=0)
 
 
-def assert_the_ranks_ran_again(run: Served, first: int, second: int) -> None:
+def assert_the_ranks_ran_again(
+    run: Served, first: int, second: int, *, at_least: int = 1
+) -> None:
     """Every rank ran again, for the second request, as many runs as the
-    cards sent again, and none for the first.
+    cards sent again, `at_least` so many, and none for the first.
 
     `first` and `second` are what the cards sent for each request, the
     prompt in several runs (`--mid-request`). 💡 A fault that cuts a run
     short has every program loaded again, which empties the caches, so
-    every rank runs the request's tokens again from position 0. ⚠️ One run more may have crossed than the ranks ran
-    again: two runs cut short can have sent a whole run's between them.
+    every rank runs the request's tokens again from position 0. ⚠️ One
+    run more may have crossed than the ranks ran again: two runs cut
+    short can have sent a whole run's between them.
     """
     before, answered = answers(run)
     assert set(before["ran_again"]) == {0}, run.tail()
     assert len(set(answered["ran_again"])) == 1, run.tail()
-    assert answered["ran_again"][0] >= 1, run.tail()
+    assert answered["ran_again"][0] >= at_least, run.tail()
     sent_again = runs_sent_again(first, second, before, IN_SEVERAL_RUNS)
     assert 0 <= sent_again - answered["ran_again"][0] <= 1, run.tail()
 
