@@ -1,8 +1,11 @@
 #include "socpuppet/models/run_free.h"
 
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -234,6 +237,123 @@ TEST(WhenASideRunsUntilEveryFarEndHasSaidGoodbye,
       scene.far_process->TakeWhatHasCome();
   ASSERT_EQ(said.size(), 1U);
   EXPECT_EQ(said.front().kind, ProcessBridgeMessage::Kind::kGoodbye);
+}
+
+// 🎭 A far process that answers a debugger's read from this side at once,
+// and asks something of its own at the same moment, so that the two come
+// together. It answers a goodbye with a goodbye. It gives no descriptor: a
+// wait on it lasts as long as the wait is given.
+class FarEndThatAsksAsItAnswersADebugger final
+    : public socpuppet::ProcessBridgePipe {
+ public:
+  void Send(const ProcessBridgeMessage& message) override {
+    if (message.kind == ProcessBridgeMessage::Kind::kGoodbye) {
+      coming_.push_back(
+          {.kind = ProcessBridgeMessage::Kind::kGoodbye, .data = {}});
+    }
+    if (message.kind != ProcessBridgeMessage::Kind::kRequest) return;
+    coming_.push_back({
+        .kind = ProcessBridgeMessage::Kind::kReply,
+        .length = message.length,
+        .status = static_cast<std::int8_t>(tlm::TLM_OK_RESPONSE),
+        .id = message.id,
+        .data = std::vector<std::uint8_t>(message.length),
+    });
+    coming_.push_back({
+        .kind = ProcessBridgeMessage::Kind::kRequest,
+        .command = ProcessBridgeMessage::Command::kRead,
+        .address = 0x40,
+        .length = 4,
+        .id = 1,
+        .data = {},
+    });
+  }
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    return std::exchange(coming_, {});
+  }
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+  bool FarEndHasGone() const override { return false; }
+
+ private:
+  std::vector<ProcessBridgeMessage> coming_;
+};
+
+// A side that answers its far end on a recording target, and has nothing
+// else to do for ten seconds of its own time: as a card's does whose
+// processor sleeps until its timer.
+//
+//   sleeper ─▶ end ══ the stand-in far process
+//   end.initiator ─▶ made
+struct ASideIdleForLongAndABridge {
+  ASideIdleForLongAndABridge() : platform{Components()} {
+    platform.Add("sleeper", "sleeper");
+    platform.Add("end", "process_bridge_end_on_a_test_pipe");
+    platform.Add("made", "recording_target");
+    platform.Bind("sleeper.socket", "end.target");
+    platform.Bind("end.initiator", "made.socket");
+    platform.Elaborate();
+  }
+
+  socpuppet::Registry Components() {
+    socpuppet::Registry registry = socpuppet::BuiltinComponents();
+    AddBusDriver(registry, "sleeper", [](BusDriver&) {
+      sc_core::wait(static_cast<double>(kIdleForOnTheWall.count()),
+                    sc_core::SC_SEC);
+    });
+    AddRecordingTarget(registry, "recording_target", made);
+    registry.Add("process_bridge_end_on_a_test_pipe",
+                 [this](const char* name, socpuppet::Parameters&) {
+                   auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+                       name, far_process, bridges);
+                   std::vector<socpuppet::Port> ports{
+                       socpuppet::TargetPort("target", module->target),
+                       socpuppet::InitiatorPort("initiator", module->initiator),
+                   };
+                   return socpuppet::Instance{
+                       .module = std::move(module),
+                       .ports = std::move(ports),
+                   };
+                 });
+    return registry;
+  }
+
+  // Idle time passes at the wall's pace, so the side's sleep is as long on
+  // the wall: far longer than a run that ends at once.
+  static constexpr std::chrono::seconds kIdleForOnTheWall{10};
+  std::vector<RecordedAccess> made;
+  FarEndThatAsksAsItAnswersADebugger far_process;
+  socpuppet::ProcessBridges bridges;
+  socpuppet::Platform platform;
+};
+
+// ⚠️ A far end's request may be taken by other than the run's own look: a
+// debugger's access across a bridge takes whatever comes while it waits
+// for its reply, and leaves the request for the kernel. The run then finds
+// this moment still to finish, and what finishing it does may be what the
+// run is until: it looks at that before it waits for the side's idle time
+// to pass. Here what the run is until looks at the far side's memory
+// first, as a script that watches a far chip does.
+TEST(WhenADebugReadFromWhatTheRunIsUntilTookAFarEndsRequest,
+     TheRunSeesItAnsweredWithoutWaitingForTheSidesIdleTimeToPass) {
+  ASideIdleForLongAndABridge scene;
+  scene.platform.Run(sc_core::sc_time(1, sc_core::SC_US));  // asleep by now
+  bool has_looked_across = false;
+  const auto the_far_ends_request_is_answered = [&] {
+    if (!std::exchange(has_looked_across, true)) {
+      std::array<std::byte, 4> bytes{};
+      scene.platform.DebugRead("sleeper.socket", 0x40, bytes);
+    }
+    return !scene.made.empty();
+  };
+
+  const auto began = std::chrono::steady_clock::now();
+  socpuppet::RunFree(scene.platform, scene.bridges,
+                     the_far_ends_request_is_answered);
+  const auto ran_for = std::chrono::steady_clock::now() - began;
+
+  // Half: the side is a microsecond into its sleep already, so a run that
+  // waited it out lasts a little under the whole.
+  EXPECT_LT(ran_for, scene.kIdleForOnTheWall / 2);
 }
 
 }  // namespace

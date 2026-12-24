@@ -199,8 +199,16 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
       if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
       continue;
     }
+    // ⚠️ What finishing this moment does may be what `done()` waits for
+    // too: a round that finished one does not wait. 🎓 One is left when
+    // something other than this loop's look took what came: a debugger's
+    // access across a bridge takes all that comes while it waits for its
+    // reply, and leaves a far end's request for the kernel.
+    const bool finished_a_moment = platform.FinishThisMoment();
     if (const auto due = idle.DueOnTheWall(platform)) {
-      if (!something_came) far_ends_outside.WaitForWhatComes(bridges, due);
+      if (!something_came && !finished_a_moment) {
+        far_ends_outside.WaitForWhatComes(bridges, due);
+      }
       continue;
     }
     platform.Step();

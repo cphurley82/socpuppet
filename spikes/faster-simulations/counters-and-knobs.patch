@@ -396,7 +396,7 @@ index 112c903a..4ba4a0f1 100644
  
  inline void ProcessBridges::SendMark(std::uint64_t count) {
 diff --git a/src/socpuppet/models/run_free.h b/src/socpuppet/models/run_free.h
-index cdbc4dae..ea683286 100644
+index b9b393a1..575b88e0 100644
 --- a/src/socpuppet/models/run_free.h
 +++ b/src/socpuppet/models/run_free.h
 @@ -55,7 +55,10 @@ class OutsideLooks {
@@ -480,7 +480,7 @@ index cdbc4dae..ea683286 100644
        bridges.SayGoodbye();
        said_goodbye = true;
      }
-@@ -196,14 +240,24 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+@@ -196,6 +240,7 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
      // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
      // which nothing else will come after: it is looked at before waiting.
      if (!platform.HasActivity()) {
@@ -488,14 +488,15 @@ index cdbc4dae..ea683286 100644
        if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
        continue;
      }
+@@ -207,11 +252,18 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+     const bool finished_a_moment = platform.FinishThisMoment();
      if (const auto due = idle.DueOnTheWall(platform)) {
--      if (!something_came) far_ends_outside.WaitForWhatComes(bridges, due);
-+      if (!something_came) {
+       if (!something_came && !finished_a_moment) {
 +        ++Counts().idle_waits;
 +        const std::uint64_t from = BridgeCounts::Now();
-+        far_ends_outside.WaitForWhatComes(bridges, due);
+         far_ends_outside.WaitForWhatComes(bridges, due);
 +        Counts().idle_wait_ns += BridgeCounts::Now() - from;
-+      }
+       }
        continue;
      }
 +    ++Counts().steps;

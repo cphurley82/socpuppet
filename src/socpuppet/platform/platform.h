@@ -82,7 +82,8 @@ class Platform {
   bool Step();
 
   // Runs delta cycles until nothing more is scheduled for the current time.
-  void FinishThisMoment();
+  // Whether anything was.
+  bool FinishThisMoment();
 
   // How far away the next scheduled activity is, once everything scheduled
   // for the current moment has happened. Nothing, if nothing is scheduled.

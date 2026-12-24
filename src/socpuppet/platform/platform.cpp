@@ -274,10 +274,12 @@ void Platform::TieOffUnconnectedPorts() {
   }
 }
 
-void Platform::FinishThisMoment() {
+bool Platform::FinishThisMoment() {
+  const bool had_anything = sc_core::sc_pending_activity_at_current_time();
   while (sc_core::sc_pending_activity_at_current_time()) {
     Run(sc_core::SC_ZERO_TIME);
   }
+  return had_anything;
 }
 
 void Platform::CheckWiring() const {
