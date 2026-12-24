@@ -70,6 +70,19 @@ _SEALED = (
 )
 
 
+@contextlib.contextmanager
+def keeping_as_many_shapes_as(count: int) -> Iterator[None]:
+    """Within it, torch.compile compiles one model for `count` sets of shapes.
+
+    🎓 Dynamo keeps what it compiled of one piece of code for 8 sets of
+    shapes (its `recompile_limit`), and with `fullgraph=True` fails at
+    the next. This raises that to `count` while it lasts, if it is more.
+    """
+    limit = max(torch._dynamo.config.recompile_limit, count)
+    with torch._dynamo.config.patch(recompile_limit=limit):
+        yield
+
+
 def capture(
     model: torch.nn.Module,
     *inputs: torch.Tensor,
@@ -120,8 +133,11 @@ class CardBackend:
     (`sp.Communicator`).
 
     Each set of shapes the model is called with is an entry of the one
-    program, and a card keeps 16. ⚠️ Dynamo stops at 8 of one model unless
-    `torch._dynamo.config.recompile_limit` is raised; `CardGroup` raises it.
+    program, and a card keeps 16. ⚠️ Each is also a load of the program,
+    which starts what it kept on the card afresh: `seal` once every shape
+    is compiled, and a later one is refused. ⚠️ Dynamo stops at 8 of one
+    model unless it is told to keep more (`keeping_as_many_shapes_as`);
+    `CardGroup` tells it.
     """
 
     def __init__(
@@ -373,14 +389,9 @@ class CardGroup:
         """
         held = []
         # 💡 The parts are one model's, so their code is the same, and
-        # Dynamo keeps what it compiled of one piece of code for 8 models
-        # unless it is told: here, each card's, for each set of shapes.
+        # Dynamo counts them as one: each card's, for each set of shapes.
         compiled_so_far = sum(len(each.entries) for each in self.backends)
-        limit = max(
-            torch._dynamo.config.recompile_limit,
-            compiled_so_far + len(self.backends),
-        )
-        with torch._dynamo.config.patch(recompile_limit=limit):
+        with keeping_as_many_shapes_as(compiled_so_far + len(self.backends)):
             for compiled, backend in zip(
                 self._compiled, self.backends, strict=True
             ):

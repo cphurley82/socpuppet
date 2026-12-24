@@ -27,7 +27,7 @@ from torch.fx import GraphModule
 
 from socpuppet.llama import RotaryTable
 from socpuppet.regs import accelerator_program
-from socpuppet.torch_backend import CardBackend
+from socpuppet.torch_backend import CardBackend, keeping_as_many_shapes_as
 from socpuppet_vllm.cards import DEFAULT_BUCKETS, PREFILL
 from socpuppet_vllm.operations import attention_cache, in_socpuppets_terms
 
@@ -284,10 +284,7 @@ def warmed_up(
         step, backend=compiler, fullgraph=True, dynamic=False
     )
     shapes = step.a_run_of_each_shape()
-    # 💡 torch.compile keeps what it compiled of one model for 8 sets of
-    # shapes, and fails at the next, unless it is told to keep more.
-    limit = max(torch._dynamo.config.recompile_limit, len(shapes))
-    with torch._dynamo.config.patch(recompile_limit=limit), backend.held_back():
+    with keeping_as_many_shapes_as(len(shapes)), backend.held_back():
         for inputs in shapes:
             made(*inputs)
     backend.seal()
