@@ -46,6 +46,7 @@ _VFIO_GROUP_GET_STATUS = 0x3B67
 _VFIO_GROUP_SET_CONTAINER = 0x3B68
 _VFIO_GROUP_GET_DEVICE_FD = 0x3B6A
 _VFIO_DEVICE_GET_REGION_INFO = 0x3B6C
+_VFIO_DEVICE_GET_IRQ_INFO = 0x3B6D
 _VFIO_DEVICE_SET_IRQS = 0x3B6E
 _VFIO_API_VERSION = 0
 _VFIO_NOIOMMU_IOMMU = 8
@@ -58,6 +59,8 @@ _IRQ_SET_DATA_EVENTFD = 1 << 2
 _IRQ_SET_ACTION_TRIGGER = 1 << 5
 #: struct vfio_region_info: argsz, flags, index, cap_offset, size, offset.
 _REGION_INFO = struct.Struct("<IIIIQQ")
+#: struct vfio_irq_info: argsz, flags, index, count.
+_IRQ_INFO = struct.Struct("<IIII")
 #: struct vfio_irq_set: argsz, flags, index, start, count, then the data.
 _IRQ_SET = struct.Struct("<IIIII")
 #: The command register in a function's configuration space, and its bits
@@ -78,13 +81,13 @@ class VfioFunction:
     `address` is the function's, as Linux names it (`0000:00:01.0`). It is
     taken from the driver it has, if it has one, and given to VFIO's
     driver for PCI, `vfio-pci`, and the program then
-    reaches its BAR0's registers and its first MSI-X vector, which is the
-    card's response ring's, as an eventfd. 🚧 A card's second, its
-    forwarder's, is not taken. ⚠️ So give a grid's fabric manager on such
-    functions no `interrupt`: it would wait for one that never comes, and
-    without it looks at the links every so often. It needs root, and Linux
-    booted with `vfio.enable_unsafe_noiommu_mode=1`. 💡 The function stays bound
-    to `vfio-pci` after `close`, for the next program that takes it.
+    reaches its BAR0's registers, and its interrupts as one eventfd: every
+    MSI-X vector it has, a card's response ring's and, with neighbours, its
+    forwarder's. 💡 The program does not learn which vector came, and need
+    not: whoever waits looks at its own registers or ring. It needs root,
+    and Linux booted with `vfio.enable_unsafe_noiommu_mode=1`. 💡 The
+    function stays bound to `vfio-pci` after `close`, for the next program
+    that takes it.
     """
 
     def __init__(self, address: str) -> None:
@@ -132,7 +135,7 @@ class VfioFunction:
         return self._eventfd
 
     def wait_for_interrupt(self) -> None:
-        """Wait for the function's first MSI-X vector."""
+        """Wait for any of the function's MSI-X vectors."""
         ready, _, _ = select.select([self._eventfd], [], [], _PATIENCE)
         if not ready:
             raise TimeoutError(
@@ -142,7 +145,7 @@ class VfioFunction:
         self._interrupts += os.eventfd_read(self._eventfd)
 
     def interrupts(self) -> int:
-        """How many times the function's first MSI-X vector has come."""
+        """How many times any of the function's MSI-X vectors has come."""
         with contextlib.suppress(BlockingIOError):
             self._interrupts += os.eventfd_read(self._eventfd)
         return self._interrupts
@@ -200,15 +203,18 @@ class VfioFunction:
             config + _COMMAND,
         )
         self._eventfd = os.eventfd(0, os.EFD_NONBLOCK)
+        info = bytearray(_IRQ_INFO.pack(_IRQ_INFO.size, 0, _MSIX, 0))
+        fcntl.ioctl(self._device, _VFIO_DEVICE_GET_IRQ_INFO, info)
+        vectors: int = _IRQ_INFO.unpack(info)[3]
         irqs = bytearray(
             _IRQ_SET.pack(
-                _IRQ_SET.size + 4,
+                _IRQ_SET.size + 4 * vectors,
                 _IRQ_SET_DATA_EVENTFD | _IRQ_SET_ACTION_TRIGGER,
                 _MSIX,
                 0,
-                1,
+                vectors,
             )
-            + struct.pack("<i", self._eventfd)
+            + struct.pack("<i", self._eventfd) * vectors
         )
         fcntl.ioctl(self._device, _VFIO_DEVICE_SET_IRQS, irqs)
 

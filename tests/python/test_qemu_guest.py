@@ -433,32 +433,31 @@ def played(firmware, record_property):
 @pytest.fixture(
     scope="class",
     params=[
-        pytest.param(None, id="the blade"),
-        pytest.param(2, id="a grid of 2 by 2"),
+        pytest.param("", id="the blade"),
+        pytest.param(" GRID_COLUMNS=2", id="a grid of 2 by 2"),
+        pytest.param(
+            " GRID_COLUMNS=2 BY_VFIO=1", id="a grid of 2 by 2 by VFIO"
+        ),
     ],
 )
 def guest_watching_a_fabric_said(request) -> list[str]:
     """What the guest said, its program watching a fabric's links by
-    interrupt: the switch's, or each forwarder's of a grid with so many
-    cards in a row.
+    interrupt: the switch's, or each forwarder's of a grid, which it has
+    by the cards' driver or by VFIO, as the kernel's arguments tell it.
 
     🎭 Each card's firmware is the stand-in.
     """
     firmware = [scripted_firmware().script for _ in range(CARDS)]
-    columns = request.param
     board = (
         guest_accelerator(cards=CARDS, firmware=firmware, scale_up=True)
-        if columns is None
-        else guest_grid(
-            rows=CARDS // columns, columns=columns, firmware=firmware
-        )
+        if not request.param
+        else guest_grid(rows=2, columns=2, firmware=firmware)
     )
     board.platform.build()
     return booted(
         board,
         program=WATCHES_THE_FABRIC,
-        kernel_arguments=KERNEL_ARGUMENTS
-        + ("" if columns is None else f" GRID_COLUMNS={columns}"),
+        kernel_arguments=KERNEL_ARGUMENTS + request.param,
     )
 
 
