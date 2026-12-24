@@ -22,7 +22,7 @@ from socpuppet.accelerator_messages import WORD
 #: has: the plugin's `cards.WHOLE_CONTEXT` and `platform.CONTEXT`. And what
 #: tells it its buckets, the numbers of positions a run of a prompt's
 #: tokens may be of, and the ones it has when told none: `cards.PREFILL`
-#: and `step.DEFAULT_BUCKETS`. ⚠️ Said again here, not imported: the
+#: and `cards.DEFAULT_BUCKETS`. ⚠️ Said again here, not imported: the
 #: guest's tests read this module on a machine that may have neither vLLM
 #: nor the plugin, where they are to be skipped, not to fail as they are
 #: collected. The tests that serve hold them to the plugin's, by what

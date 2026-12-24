@@ -274,8 +274,8 @@ class Tended[Sent: Counted]:
     def wait_for_traffic(self, *, timeout: float, writes: int = 1) -> None:
         """Wait until the cards have sent `writes` more writes across the link.
 
-        One more is a run crossing it: a token's middle. A quarter as many
-        as a request sent is a quarter of the way through one like it.
+        One more is a run crossing it: a run's middle. An eighth as many
+        as a request sent is an eighth of the way through one like it.
         Raises TimeoutError if they do not within `timeout` seconds.
         """
         enough = self.written() + writes
