@@ -12,17 +12,20 @@ which the lowering takes (`socpuppet.lowering`):
     vllm.all_reduce(x)             ─▶  socpuppet.all_reduce(x)
     vllm.all_gather(x)             ─▶  socpuppet.all_gather(x), side by side
     vllm_ir.rms_norm(x, w, eps)    ─▶  x / √(mean(x²) + eps) · w
-    vllm.unified_attention_...     ─▶  attention from a key-value cache,
-                                       or causal attention of the context
+    vllm.unified_attention_...     ─▶  attention from a key-value cache
+                                       in pages, or causal attention of
+                                       the context
 
 🎓 A **key-value cache** keeps each position's keys and values once they
 are worked out, so that the next token's run works out its own alone and
-reads the rest. vLLM's attention finds its cache outside the graph, by its
-layer's name, in pages a GPU's kernel knows how to read. The cards' cache
-is plainer: two tensors a layer, a row a position, which the program
-keeps in the card's memory from run to run (`attention_from_a_cache`). A
-step says where each layer's are with `attention_cache`, and a run is
-then of one token and its position, or of several of a prompt's.
+reads the rest. vLLM keeps one in **blocks** (pages) of a few positions,
+which its scheduler hands to the requests as they grow, and its attention
+finds the cache outside the graph, by its layer's name, where a GPU's
+kernel reads it. The cards' cache is the same blocks in two tensors a
+layer, a **pool**, which the program keeps in the card's memory from run
+to run (`attention_from_pages`). A step says where each layer's are with
+`attention_pages`, and a run is then of tokens of any requests, each with
+its position and where its request's blocks are.
 
 A graph that names no cache reads the whole context afresh at each run,
 as `socpuppet.llama.answer` does: attention is of the queries, keys and
@@ -42,35 +45,6 @@ from vllm.utils.torch_utils import _resolve_layer_name
 from socpuppet.lowering import all_gather, all_reduce
 
 
-@torch.library.custom_op("socpuppet::attention_cache", mutates_args=())
-def attention_cache(
-    keys: torch.Tensor,
-    values: torch.Tensor,
-    positions: torch.Tensor,
-    layer: str,
-) -> None:
-    """Say where an attention layer keeps its keys and values, in a graph.
-
-    The layer of vLLM's named `layer` keeps them in `keys` and `values`,
-    each (context, its heads of keys and values, head size), and this run
-    is of the positions `positions`. 🎓 It computes nothing. A model's
-    step calls it so that the two tensors are in the graph torch.compile
-    makes of the step, where `in_socpuppets_terms` finds them and hands
-    them to the layer's attention: vLLM's own attention is handed its
-    layer's name alone, and finds its cache outside the graph.
-    """
-
-
-@attention_cache.register_fake
-def _(
-    keys: torch.Tensor,
-    values: torch.Tensor,
-    positions: torch.Tensor,
-    layer: str,
-) -> None:
-    return None
-
-
 @torch.library.custom_op("socpuppet::attention_pages", mutates_args=())
 def attention_pages(
     keys: torch.Tensor,
@@ -80,12 +54,16 @@ def attention_pages(
     rows: torch.Tensor,
     layer: str,
 ) -> None:
-    """Say where an attention layer keeps several requests' keys and values.
+    """Say where an attention layer keeps its keys and values, in a graph.
 
-    As `attention_cache` does for one request's: the layer of vLLM's named
-    `layer` keeps them in `keys` and `values`, a pool the requests share,
-    and this run's slots are at `positions` of their requests, write the
-    rows `slot_mapping` and read the rows `rows` (`attention_from_pages`).
+    The layer of vLLM's named `layer` keeps them in `keys` and `values`,
+    a pool the requests share, and this run's slots are at `positions`
+    of their requests, write the rows `slot_mapping` and read the rows
+    `rows` (`attention_from_pages`). 🎓 It computes nothing. A model's
+    step calls it so that the tensors are in the graph torch.compile
+    makes of the step, where `in_socpuppets_terms` finds them and hands
+    them to the layer's attention: vLLM's own attention is handed its
+    layer's name alone, and finds its cache outside the graph.
     """
 
 
@@ -107,7 +85,7 @@ def in_socpuppets_terms(
     """`graph` with vLLM's operations put in terms the cards can run.
 
     `layers` is vLLM's attention layers by name, for their heads and
-    scale. A call of `attention_cache` is taken out, and the layer it
+    scale. A call of `attention_pages` is taken out, and the layer it
     names attends from the keys and values it says. Raises ValueError for
     an operation of vLLM's that has no such terms here.
     """
@@ -130,29 +108,21 @@ def in_socpuppets_terms(
     return graph
 
 
-#: The operations a step says its layers' caches with, and what attends
-#: from what each says.
-_CACHES: dict[str, Callable[..., None]] = {}
-
-
-def _caches_said(
-    graph: GraphModule,
-) -> dict[str, tuple[Callable[..., None], tuple[Node, ...]]]:
+def _caches_said(graph: GraphModule) -> dict[str, tuple[Node, ...]]:
     """Where `graph` says its attention layers keep their keys and values.
 
-    By the layer's name: what attends from such a cache, and what the
-    cache's operation was called with before the layer's name
-    (`attention_cache`, or `attention_pages`). The calls are taken out of
-    the graph: they have said what they had to.
+    By the layer's name: what `attention_pages` was called with before
+    the name. The calls are taken out of the graph: they have said what
+    they had to.
     """
     kept = {}
     for node in list(graph.graph.nodes):
-        if node.op != "call_function":
-            continue
-        attend = _CACHES.get(_name_of(node.target) or "")
-        if attend is not None:
+        if (
+            node.op == "call_function"
+            and _name_of(node.target) == "socpuppet::attention_pages"
+        ):
             *said, layer = node.args
-            kept[layer] = (attend, tuple(said))
+            kept[layer] = tuple(said)
             graph.graph.erase_node(node)
     return kept
 
@@ -177,40 +147,6 @@ def causal_attention(
     mask = torch.full((positions, positions), float("-inf")).triu(1)
     weights = torch.softmax(scores + mask, dim=-1)
     return torch.bmm(weights, _by_head(value, heads)).transpose(0, 1)
-
-
-def attention_from_a_cache(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    keys: torch.Tensor,
-    values: torch.Tensor,
-    positions: torch.Tensor,
-    *,
-    scale: float,
-) -> torch.Tensor:
-    """Each position's mix of the values kept up to it, its own among them.
-
-    `query` is the positions', (positions, heads, head size), and `key`
-    and `value` their keys and values, (positions, their heads, head
-    size): one position's, or several that follow one another. They are
-    written into the rows `positions` of `keys` and `values`, the cache,
-    each (context, their heads, head size), and each position's mix is of
-    the rows up to its own: what `causal_attention` of every position so
-    far gives it. 💡 The rows after a position are never read, so a
-    request starts at position 0 with nothing cleared. ⚠️ A position
-    given twice must come with the same key and value each time: which of
-    two that differ its row keeps is not said.
-    """
-    keys.index_copy_(0, positions, key)
-    values.index_copy_(0, positions, value)
-    heads = query.shape[1]
-    queries = query.transpose(0, 1)
-    scores = torch.bmm(queries, _by_head(keys, heads).transpose(1, 2)) * scale
-    # A row of truths for each position: the rows of the cache up to it.
-    seen = torch.arange(keys.shape[0]) <= positions.unsqueeze(1)
-    weights = torch.softmax(torch.where(seen, scores, float("-inf")), dim=-1)
-    return torch.bmm(weights, _by_head(values, heads)).transpose(0, 1)
 
 
 def rows_of(block_table: torch.Tensor, block_size: int) -> torch.Tensor:
@@ -370,15 +306,15 @@ def _attention(
     node: Node,
     *,
     layers: dict[str, Any],
-    kept: dict[str, tuple[Callable[..., None], tuple[Node, ...]]],
+    kept: dict[str, tuple[Node, ...]],
     **_: Any,
 ) -> None:
     query, key, value, output, name = node.args[:5]
     layer = _layer_name(name)
     scale = float(layers[layer].impl.scale)
     if layer in kept:
-        node.target, said = kept[layer]
-        node.args = (query, key, value, output, *said, scale)
+        node.target = _attend_from_pages_into
+        node.args = (query, key, value, output, *kept[layer], scale)
     else:
         node.target = _attend_into
         node.args = (query, key, value, output, scale)
@@ -394,24 +330,6 @@ def _attend_into(
 ) -> None:
     """VLLM's attention writes into `output`: so does this."""
     output.copy_(causal_attention(query, key, value, scale=scale))
-
-
-def _attend_from_a_cache_into(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    output: torch.Tensor,
-    keys: torch.Tensor,
-    values: torch.Tensor,
-    positions: torch.Tensor,
-    scale: float,
-) -> None:
-    """The same, of the run's positions, from the keys and values kept."""
-    output.copy_(
-        attention_from_a_cache(
-            query, key, value, keys, values, positions, scale=scale
-        )
-    )
 
 
 def _attend_from_pages_into(
@@ -441,9 +359,6 @@ def _attend_from_pages_into(
         )
     )
 
-
-_CACHES["socpuppet::attention_cache"] = _attend_from_a_cache_into
-_CACHES["socpuppet::attention_pages"] = _attend_from_pages_into
 
 _REWRITES: dict[str, Callable[..., None]] = {
     "vllm::all_reduce": _all_reduce,
