@@ -93,6 +93,13 @@ class TestAProgramOfSeveralEntries:
 
         assert [program.entry(), program.entry()] == [1, 2]
 
+    def test_says_how_many_entries_it_has_so_far(self):
+        program = reading_from(None)
+        one = program.entries
+        program.entry()
+
+        assert (one, program.entries) == (1, 2)
+
     def test_gives_each_entry_the_steps_written_since_it_began(self):
         image = of_two_entries().image()
 

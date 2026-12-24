@@ -75,6 +75,8 @@ PARTS = [
 FLOATS = len(PARTS[0])
 LENGTH = PARTS[0].nbytes
 INPUTS = [part.tobytes() for part in PARTS]
+#: The second entry of `all_reducing_once_or_twice`.
+TWICE = 1
 #: What every card's all-reduce of PARTS gives.
 SUMS = ((PARTS[0] + PARTS[1]) + PARTS[2]) + PARTS[3]
 #: The rank whose program fails, the rank that is reset, and the rank that
@@ -188,6 +190,53 @@ class TestAnAllReduceAcrossFourCards:
         twice = [part + part for part in PARTS]
         twice = ((twice[0] + twice[1]) + twice[2]) + twice[3]
         assert outputs == [once.tobytes() + twice.tobytes()] * CARDS
+
+
+@pytest.mark.platform
+class TestAnAllReduceInEachOfAProgramsEntries:
+    def test_each_entrys_run_gives_that_entrys_sum(self, four_cards_steps):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing_once_or_twice)
+            twice = yield from run_together(
+                cards,
+                handles,
+                INPUTS,
+                [LENGTH] * CARDS,
+                entries=[TWICE] * CARDS,
+            )
+            once = yield from run_together(
+                cards, handles, INPUTS, [LENGTH] * CARDS
+            )
+            return once, twice
+
+        once, twice = four_cards_steps(steps)
+
+        doubled = [part + part for part in PARTS]
+        doubled = ((doubled[0] + doubled[1]) + doubled[2]) + doubled[3]
+        assert once == [SUMS.tobytes()] * CARDS
+        assert twice == [doubled.tobytes()] * CARDS
+
+    def test_each_card_runs_the_entry_it_is_told_whatever_its_number_there(
+        self, four_cards_steps
+    ):
+        def program_of(rank):
+            return all_reducing_once_or_twice(rank, twice_first=rank % 2 == 1)
+
+        def steps(cards, fabric):
+            handles = yield from loading(cards, program_of)
+            return (
+                yield from run_together(
+                    cards,
+                    handles,
+                    INPUTS,
+                    [LENGTH] * CARDS,
+                    entries=[rank % 2 for rank in range(CARDS)],
+                )
+            )
+
+        once = four_cards_steps(steps)
+
+        assert once == [SUMS.tobytes()] * CARDS
 
 
 @pytest.mark.platform
@@ -642,6 +691,16 @@ class TestACommunicator:
         with pytest.raises(ValueError, match=r"32 bytes.*capacity of 16"):
             communicator.send(program.scratch(32), peer=1)
 
+    def test_has_its_whole_capacity_for_each_entry_of_its_program(self):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
+        communicator.send(program.scratch(16), peer=1)
+        communicator.receive(16, peer=1)
+        program.entry()
+
+        communicator.send(program.scratch(16), peer=1)
+        communicator.receive(16, peer=1)
+
     def test_receiving_more_than_its_capacity_from_one_peer_is_refused(self):
         program = sp.Program()
         communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
@@ -803,6 +862,32 @@ def all_reducing(rank, ids=IDS, columns=None):
     part = program.input(LENGTH)
     communicator = sp.Communicator(program, rank=rank, ids=ids, columns=columns)
     program.output(communicator.all_reduce(part))
+    return program
+
+
+def all_reducing_once_or_twice(rank, twice_first=False):
+    """A program of two entries: the first's output is the all-reduce of
+    its input, and the second's, `TWICE`, the all-reduce of twice its
+    input; or the other way about, with `twice_first`. Its communicator
+    has room for one of them in a run."""
+    program = sp.Program()
+    communicator = sp.Communicator(program, rank=rank, ids=IDS, capacity=LENGTH)
+
+    def once():
+        program.output(communicator.all_reduce(program.input(LENGTH)))
+
+    def twice():
+        part = program.input(LENGTH)
+        doubled = program.scratch(LENGTH)
+        program.step(
+            tensor_operations.ADD, [part, part], doubled, parameters=(1, FLOATS)
+        )
+        program.output(communicator.all_reduce(doubled))
+
+    first, second = (twice, once) if twice_first else (once, twice)
+    first()
+    program.entry()
+    second()
     return program
 
 
