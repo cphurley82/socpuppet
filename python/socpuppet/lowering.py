@@ -953,7 +953,12 @@ def _where(
         )
     columns = shape[-1] if shape else 1
     rows = math.prod(shape) // columns
-    if _count_of(condition) not in (rows * columns, rows):
+    # ⚠️ By its shape, and not by how many it has: a truth for each column
+    # is as many as one for each row where there are as many of each, as
+    # of a cache's positions and the heads that attend to them.
+    mine = _shape_of(condition)
+    of_each_row = (1,) * (len(shape) - len(mine)) + mine == (*shape[:-1], 1)
+    if _count_of(condition) != rows * columns and not of_each_row:
         condition = _broadcast(lowering, condition, shape)
     choices = [
         each
