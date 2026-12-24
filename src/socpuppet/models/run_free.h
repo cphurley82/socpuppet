@@ -175,6 +175,11 @@ class IdleTime {
 // allow. 🎓 One that asks and waits for its answer, as a QEMU guest does with
 // each register it reads, asks again as soon as it is answered: so while one
 // is talking, the looks come every `look_every_while_talking`.
+//
+// ⚠️ Neither `done()` nor a look at the far ends outside may schedule
+// something in the kernel every time it is called: a round that finished a
+// moment does not wait (below), so an idle run would go round without sleeping
+// until its next timer.
 inline void RunFree(Platform& platform, ProcessBridges& bridges,
                     const std::function<bool()>& done,
                     const std::optional<FarEndsOutside>& outside = {}) {

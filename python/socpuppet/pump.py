@@ -89,6 +89,10 @@ class PumpedFarEnd(Protocol):
         has come due (`due_in`). Before this returns, what it hands over is
         scheduled in the platform, as what `service` takes in is. After
         this, `due_in` says when the next thing is, or None.
+
+        ⚠️ It must not hand the platform something at every call: a free
+        run (`Platform.run_free`) that has just let that happen looks again
+        and does not wait, so an idle one would never sleep.
         """
         ...
 
