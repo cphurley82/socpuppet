@@ -15,7 +15,7 @@ enum accelerator_request_opcode_e {
     IDENTIFY = 1 { desc = "Write the card's identity (regs/accelerator_identity.rdl) into the buffer `TO_HOST` says."; };
     LOAD = 2 { desc = "Copy the program in the buffer `FROM_HOST` says into the card's memory, and answer with a handle for it."; };
     UNLOAD = 3 { desc = "Forget the program `HANDLE` names, and give its memory back."; };
-    EXECUTE = 4 { desc = "Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says."; };
+    EXECUTE = 4 { desc = "Run the program `HANDLE` names once, from its entry `ENTRY`, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says."; };
     ASSIGN_ID = 5 { desc = "Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it."; };
 };
 
@@ -59,6 +59,11 @@ addrmap accelerator_request {
         desc = "How many bytes the buffer the card reads is.";
         field { sw = rw; } VALUE[31:0] = 0;
     } FROM_HOST_LENGTH @ 0x18;
+
+    reg {
+        desc = "Which of the program's entries an `EXECUTE` runs, counted from 0. A request that says nothing of entries says 0, and a program with no table of entries has that one.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ENTRY @ 0x1C;
 
     reg {
         desc = "Where in the host's memory the buffer the card writes is, the low 32 bits: an `EXECUTE`'s output, an `IDENTIFY`'s identity.";

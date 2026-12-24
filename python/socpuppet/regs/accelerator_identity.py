@@ -38,6 +38,9 @@ INTERFACE_VERSION_SECOND = 2
 #: step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status
 #: `ABORTED`, and an export that starts as zeros.
 INTERFACE_VERSION_THIRD = 3
+#: The third's, and a program's entries: the image's third layout with its
+#: table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`.
+INTERFACE_VERSION_FOURTH = 4
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18

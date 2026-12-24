@@ -13,7 +13,7 @@
 #define SOCPUPPET_REGS_ACCELERATOR_PROGRAM_H_
 
 /* How many bytes of address space the block takes. */
-#define ACCELERATOR_PROGRAM_SIZE 0x30U
+#define ACCELERATOR_PROGRAM_SIZE 0x38U
 
 /* What says this is a program at all. */
 #define ACCELERATOR_PROGRAM_MAGIC        0x00U
@@ -32,6 +32,14 @@
  * memory the program lets other cards reach across the scale-up link.
  */
 #define ACCELERATOR_PROGRAM_VERSION_SECOND 2U
+/*
+ * The second's, and `ENTRIES_OFFSET` and `ENTRIES`: a table of the program's
+ * entries (regs/accelerator_entry.rdl), each some of its steps in a row with
+ * an input and an output of its own, which an `EXECUTE` names one of. The
+ * header's `INPUT_*` and `OUTPUT_*` words are not used: each entry has its
+ * own.
+ */
+#define ACCELERATOR_PROGRAM_VERSION_THIRD  3U
 
 /*
  * How many bytes of the card's memory the program takes: its image, and the
@@ -82,5 +90,22 @@
  * `SECOND` and after.
  */
 #define ACCELERATOR_PROGRAM_EXPORT_LENGTH 0x2CU
+
+/*
+ * Where the table of its entries starts, counted from the image's first byte:
+ * each entry 24 bytes, one after another. `THIRD` and after.
+ */
+#define ACCELERATOR_PROGRAM_ENTRIES_OFFSET 0x30U
+
+/*
+ * How many entries the table has: at least one. `THIRD` and after. 💡 A
+ * program of an earlier layout has no table, and is one entry: all its steps,
+ * on the header's input and output.
+ */
+#define ACCELERATOR_PROGRAM_ENTRIES      0x34U
+/*
+ * As many entries as a card keeps of a program: a table of more is refused.
+ */
+#define ACCELERATOR_PROGRAM_ENTRIES_MOST 16U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_PROGRAM_H_ */

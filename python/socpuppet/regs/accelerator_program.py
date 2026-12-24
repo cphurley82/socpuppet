@@ -9,7 +9,7 @@ change the register map and run `uv run python tools/lint.py --fix`.
 """
 
 #: How many bytes of address space the block takes.
-SIZE = 0x30
+SIZE = 0x38
 
 #: What says this is a program at all.
 MAGIC = 0x00
@@ -24,6 +24,12 @@ VERSION_FIRST = 1
 #: The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its
 #: memory the program lets other cards reach across the scale-up link.
 VERSION_SECOND = 2
+#: The second's, and `ENTRIES_OFFSET` and `ENTRIES`: a table of the program's
+#: entries (regs/accelerator_entry.rdl), each some of its steps in a row with
+#: an input and an output of its own, which an `EXECUTE` names one of. The
+#: header's `INPUT_*` and `OUTPUT_*` words are not used: each entry has its
+#: own.
+VERSION_THIRD = 3
 
 #: How many bytes of the card's memory the program takes: its image, and the
 #: room after it for its input, its output and what it works out on the way.
@@ -62,3 +68,14 @@ EXPORT_OFFSET = 0x28
 #: How many bytes of it other cards may reach. 0: the program exports nothing.
 #: `SECOND` and after.
 EXPORT_LENGTH = 0x2C
+
+#: Where the table of its entries starts, counted from the image's first byte:
+#: each entry 24 bytes, one after another. `THIRD` and after.
+ENTRIES_OFFSET = 0x30
+
+#: How many entries the table has: at least one. `THIRD` and after. 💡 A
+#: program of an earlier layout has no table, and is one entry: all its steps,
+#: on the header's input and output.
+ENTRIES = 0x34
+#: As many entries as a card keeps of a program: a table of more is refused.
+ENTRIES_MOST = 16

@@ -29,8 +29,9 @@
 /* Forget the program `HANDLE` names, and give its memory back. */
 #define ACCELERATOR_REQUEST_OPCODE_UNLOAD    3U
 /*
- * Run the program `HANDLE` names once, on the input in the buffer `FROM_HOST`
- * says, and put its output in the buffer `TO_HOST` says.
+ * Run the program `HANDLE` names once, from its entry `ENTRY`, on the input
+ * in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST`
+ * says.
  */
 #define ACCELERATOR_REQUEST_OPCODE_EXECUTE   4U
 /*
@@ -59,6 +60,13 @@
 
 /* How many bytes the buffer the card reads is. */
 #define ACCELERATOR_REQUEST_FROM_HOST_LENGTH 0x18U
+
+/*
+ * Which of the program's entries an `EXECUTE` runs, counted from 0. A request
+ * that says nothing of entries says 0, and a program with no table of entries
+ * has that one.
+ */
+#define ACCELERATOR_REQUEST_ENTRY 0x1CU
 
 /*
  * Where in the host's memory the buffer the card writes is, the low 32 bits:

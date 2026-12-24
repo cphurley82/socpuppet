@@ -9,6 +9,13 @@
  * byte. An EXECUTE copies the input in, has the tensor engine carry the
  * steps out, and copies the output back.
  *
+ * A program of the third layout has a table of entries
+ * (regs/accelerator_entry.rdl): each is some of its steps in a row, with
+ * an input and an output of its own, and an EXECUTE says which it runs.
+ * A program with no table is one entry, all its steps on the header's
+ * input and output. The entries share the rest: a LOAD checks every step
+ * whichever entry it is in, and keeps the table.
+ *
  * A program of the second layout may also export a piece of its memory:
  * other cards on the scale-up link may reach it while it is loaded. The
  * scale-up port has one window, so one program at a time may export, and
@@ -26,6 +33,7 @@
 #include <socpuppet/drivers/dma_engine.h>
 #include <socpuppet/drivers/scale_up_port.h>
 #include <socpuppet/drivers/tensor_engine.h>
+#include <socpuppet/regs/accelerator_entry.h>
 #include <socpuppet/regs/accelerator_identity.h>
 #include <socpuppet/regs/accelerator_program.h>
 #include <socpuppet/regs/accelerator_request.h>
@@ -40,6 +48,11 @@ BUILD_ASSERT(sizeof(FIRMWARE_NAME) - 1 <= ACCELERATOR_IDENTITY_FIRMWARE_NAME_SIZ
 
 /* The most programs the card holds at once. */
 #define MOST_PROGRAMS 16
+/* The most entries of a program the card keeps. */
+#define MOST_ENTRIES  ACCELERATOR_PROGRAM_ENTRIES_MOST
+/* A header passes through CARD_HEADER_AT, which the identity's place ends. */
+BUILD_ASSERT(ACCELERATOR_PROGRAM_SIZE <= CARD_IDENTITY_AT - CARD_HEADER_AT,
+	     "A program's header is bigger than the firmware's room for one.");
 /* The most operands a step has, as many as a descriptor has room for. */
 #define MOST_OPERANDS (TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / sizeof(uint32_t))
 /* Where each program starts: at a multiple of this, so that a tensor of
@@ -47,6 +60,16 @@ BUILD_ASSERT(sizeof(FIRMWARE_NAME) - 1 <= ACCELERATOR_IDENTITY_FIRMWARE_NAME_SIZ
 #define ALIGNMENT     16U
 /* The memory for programs: all the card's but what the firmware keeps. */
 #define ARENA_BASE    (CARD_MEMORY_BASE + CARD_OWN)
+
+/* One way into a program, as regs/accelerator_entry.rdl lays it out. */
+struct entry {
+	uint32_t first_step;
+	uint32_t steps;
+	uint32_t input_offset;
+	uint32_t input_length;
+	uint32_t output_offset;
+	uint32_t output_length;
+};
 
 struct program {
 	/* The handle the host knows it by: 0 for a slot with no program. */
@@ -58,10 +81,9 @@ struct program {
 	uint32_t allocated;
 	uint32_t steps_offset;
 	uint32_t steps;
-	uint32_t input_offset;
-	uint32_t input_length;
-	uint32_t output_offset;
-	uint32_t output_length;
+	/* Its entries: one, all its steps, unless its image has a table. */
+	uint32_t entries;
+	struct entry entry[MOST_ENTRIES];
 	/* The piece of its memory other cards may reach: none if 0 long. */
 	uint32_t export_offset;
 	uint32_t export_length;
@@ -203,7 +225,7 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
@@ -275,6 +297,38 @@ static bool relocate(const struct program *program)
 	return true;
 }
 
+/*
+ * Whether an entry is one the program can have: its steps are the
+ * program's, at least one of them, and its input and its output are within
+ * the program's memory.
+ */
+static bool entry_is_within(const struct entry *entry, const struct program *program)
+{
+	return entry->steps != 0 && (uint64_t)entry->first_step + entry->steps <= program->steps &&
+	       inside(entry->input_offset, entry->input_length, program->memory) &&
+	       inside(entry->output_offset, entry->output_length, program->memory);
+}
+
+/*
+ * Takes the program's entries from the table at `table` of its image, now
+ * in the card's memory.
+ */
+static void keep_the_entries(struct program *program, uintptr_t table)
+{
+	for (uint32_t number = 0; number < program->entries; number++) {
+		uintptr_t at = table + number * ACCELERATOR_ENTRY_SIZE;
+
+		program->entry[number] = (struct entry){
+			.first_step = word_at(at, ACCELERATOR_ENTRY_FIRST_STEP),
+			.steps = word_at(at, ACCELERATOR_ENTRY_STEPS),
+			.input_offset = word_at(at, ACCELERATOR_ENTRY_INPUT_OFFSET),
+			.input_length = word_at(at, ACCELERATOR_ENTRY_INPUT_LENGTH),
+			.output_offset = word_at(at, ACCELERATOR_ENTRY_OUTPUT_OFFSET),
+			.output_length = word_at(at, ACCELERATOR_ENTRY_OUTPUT_LENGTH),
+		};
+	}
+}
+
 static struct response load(const struct request *request)
 {
 	struct response response = {.id = request->id};
@@ -294,7 +348,8 @@ static struct response load(const struct request *request)
 
 	if (word_at(header, ACCELERATOR_PROGRAM_MAGIC) != ACCELERATOR_PROGRAM_MAGIC_NUMBER ||
 	    (version != ACCELERATOR_PROGRAM_VERSION_FIRST &&
-	     version != ACCELERATOR_PROGRAM_VERSION_SECOND)) {
+	     version != ACCELERATOR_PROGRAM_VERSION_SECOND &&
+	     version != ACCELERATOR_PROGRAM_VERSION_THIRD)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
 		return response;
 	}
@@ -302,28 +357,56 @@ static struct response load(const struct request *request)
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
 		return response;
 	}
-	struct program program = {
-		.memory = word_at(header, ACCELERATOR_PROGRAM_MEMORY),
-		.steps_offset = word_at(header, ACCELERATOR_PROGRAM_STEPS_OFFSET),
-		.steps = word_at(header, ACCELERATOR_PROGRAM_STEPS),
-		.input_offset = word_at(header, ACCELERATOR_PROGRAM_INPUT_OFFSET),
-		.input_length = word_at(header, ACCELERATOR_PROGRAM_INPUT_LENGTH),
-		.output_offset = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_OFFSET),
-		.output_length = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_LENGTH),
-	};
+	/* The program while it is worked out, before it has a slot. It is
+	 * kept off the stack: with its entries it is some 400 bytes, and the
+	 * thread that answers has a kilobyte of stack. */
+	static struct program program;
+
+	memset(&program, 0, sizeof(program));
+	program.memory = word_at(header, ACCELERATOR_PROGRAM_MEMORY);
+	program.steps_offset = word_at(header, ACCELERATOR_PROGRAM_STEPS_OFFSET);
+	program.steps = word_at(header, ACCELERATOR_PROGRAM_STEPS);
+	/* Where the image's table of entries is: nowhere, for a program of
+	 * the layouts before the third. */
+	uint32_t entries_offset = 0;
+	uint32_t entries_in_table = 0;
 
 	/* The first layout has no export: those words are not its. */
 	if (version != ACCELERATOR_PROGRAM_VERSION_FIRST) {
 		program.export_offset = word_at(header, ACCELERATOR_PROGRAM_EXPORT_OFFSET);
 		program.export_length = word_at(header, ACCELERATOR_PROGRAM_EXPORT_LENGTH);
 	}
+	if (version == ACCELERATOR_PROGRAM_VERSION_THIRD) {
+		entries_offset = word_at(header, ACCELERATOR_PROGRAM_ENTRIES_OFFSET);
+		entries_in_table = word_at(header, ACCELERATOR_PROGRAM_ENTRIES);
+		program.entries = entries_in_table;
+		if (entries_in_table == 0 || entries_in_table > MOST_ENTRIES) {
+			response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+			return response;
+		}
+	} else {
+		/* A program with no table of entries is one entry: all its
+		 * steps, on the header's input and output. */
+		program.entries = 1;
+		program.entry[0] = (struct entry){
+			.first_step = 0,
+			.steps = program.steps,
+			.input_offset = word_at(header, ACCELERATOR_PROGRAM_INPUT_OFFSET),
+			.input_length = word_at(header, ACCELERATOR_PROGRAM_INPUT_LENGTH),
+			.output_offset = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_OFFSET),
+			.output_length = word_at(header, ACCELERATOR_PROGRAM_OUTPUT_LENGTH),
+		};
+	}
 
 	if (program.memory < image->length || program.steps == 0 ||
 	    !inside(program.steps_offset, (uint64_t)program.steps * TENSOR_DESCRIPTOR_SIZE,
 		    image->length) ||
-	    !inside(program.input_offset, program.input_length, program.memory) ||
-	    !inside(program.output_offset, program.output_length, program.memory) ||
-	    !inside(program.export_offset, program.export_length, program.memory)) {
+	    !inside(entries_offset, (uint64_t)entries_in_table * ACCELERATOR_ENTRY_SIZE,
+		    image->length) ||
+	    !inside(program.export_offset, program.export_length, program.memory) ||
+	    /* The entry a header gives is checked here, as it always was:
+	     * before the program is given room. */
+	    (entries_in_table == 0 && !entry_is_within(&program.entry[0], &program))) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
 		return response;
 	}
@@ -344,6 +427,15 @@ static struct response load(const struct request *request)
 				      image->length) != 0) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		return response;
+	}
+	if (entries_in_table != 0) {
+		keep_the_entries(&program, program.at + entries_offset);
+		for (uint32_t number = 0; number < program.entries; number++) {
+			if (!entry_is_within(&program.entry[number], &program)) {
+				response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
+				return response;
+			}
+		}
 	}
 	if (!relocate(&program)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
@@ -452,21 +544,27 @@ static struct response execute(const struct request *request)
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 		return response;
 	}
-	if (request->from_host.length != program->input_length ||
-	    request->to_host.length != program->output_length) {
+	if (request->entry >= program->entries) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_ENTRY;
+		return response;
+	}
+	const struct entry *entry = &program->entry[request->entry];
+
+	if (request->from_host.length != entry->input_length ||
+	    request->to_host.length != entry->output_length) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
 		return response;
 	}
 	if (dma_engine_copy_from_host(card_dma, request->from_host.address,
-				      (void *)(program->at + program->input_offset),
-				      program->input_length) != 0) {
+				      (void *)(program->at + entry->input_offset),
+				      entry->input_length) != 0) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		return response;
 	}
 	uint32_t failed_at = 0;
-	uint32_t ran =
-		run_the_engine(request->id, (const void *)(program->at + program->steps_offset),
-			       program->steps, &failed_at);
+	uintptr_t steps = program->at + program->steps_offset +
+			  (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE;
+	uint32_t ran = run_the_engine(request->id, (const void *)steps, entry->steps, &failed_at);
 
 	if (ran != ACCELERATOR_RESPONSE_STATUS_OK) {
 		response.status = ran;
@@ -474,8 +572,8 @@ static struct response execute(const struct request *request)
 		return response;
 	}
 	if (dma_engine_copy_to_host(card_dma, request->to_host.address,
-				    (const void *)(program->at + program->output_offset),
-				    program->output_length) != 0) {
+				    (const void *)(program->at + entry->output_offset),
+				    entry->output_length) != 0) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		return response;
 	}

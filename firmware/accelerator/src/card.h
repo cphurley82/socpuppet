@@ -53,6 +53,8 @@ struct request {
 	struct host_buffer from_host;
 	struct host_buffer to_host;
 	uint32_t accelerator_id;
+	/* Which of its program's entries an EXECUTE runs. */
+	uint32_t entry;
 };
 
 /* A response, as regs/accelerator_response.rdl lays it out. */

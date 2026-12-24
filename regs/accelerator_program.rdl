@@ -21,12 +21,17 @@ enum accelerator_program_magic_e {
 enum accelerator_program_version_e {
     FIRST = 1 { desc = "The header, then the rest of the program's image, laid out as its offsets say: its steps, as tensor descriptors, and its weights."; };
     SECOND = 2 { desc = "The first's, and `EXPORT_OFFSET` and `EXPORT_LENGTH`: the piece of its memory the program lets other cards reach across the scale-up link."; };
+    THIRD = 3 { desc = "The second's, and `ENTRIES_OFFSET` and `ENTRIES`: a table of the program's entries (regs/accelerator_entry.rdl), each some of its steps in a row with an input and an output of its own, which an `EXECUTE` names one of. The header's `INPUT_*` and `OUTPUT_*` words are not used: each entry has its own."; };
+};
+
+enum accelerator_program_entries_e {
+    MOST = 16 { desc = "As many entries as a card keeps of a program: a table of more is refused."; };
 };
 
 addrmap accelerator_program {
     name = "Accelerator program";
     desc = "What a program's image starts with. The image is copied whole into the card's memory, where the program then has `MEMORY` bytes from the image's first, and every address in its steps is counted from there.";
-    block_size = 0x30;
+    block_size = 0x38;
     default regwidth = 32;
 
     reg {
@@ -88,4 +93,13 @@ addrmap accelerator_program {
         desc = "How many bytes of it other cards may reach. 0: the program exports nothing. `SECOND` and after.";
         field { sw = rw; } VALUE[31:0] = 0;
     } EXPORT_LENGTH @ 0x2C;
+    reg {
+        desc = "Where the table of its entries starts, counted from the image's first byte: each entry 24 bytes, one after another. `THIRD` and after.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ENTRIES_OFFSET @ 0x30;
+
+    reg {
+        desc = "How many entries the table has: at least one. `THIRD` and after. 💡 A program of an earlier layout has no table, and is one entry: all its steps, on the header's input and output.";
+        field { sw = rw; encode = accelerator_program_entries_e; } VALUE[31:0] = 0;
+    } ENTRIES @ 0x34;
 };

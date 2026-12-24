@@ -57,6 +57,8 @@ class Request(NamedTuple):
     to_host: HostBuffer = HostBuffer()
     #: An `ASSIGN_ID`'s accelerator ID.
     accelerator_id: int = 0
+    #: Which of its program's entries an `EXECUTE` runs.
+    entry: int = 0
 
     def to_bytes(self) -> bytes:
         """The request as it goes in a slot of the ring."""
@@ -73,6 +75,7 @@ class Request(NamedTuple):
                 accelerator_request.FROM_HOST_HIGH: self.from_host.address
                 >> 32,
                 accelerator_request.FROM_HOST_LENGTH: self.from_host.length,
+                accelerator_request.ENTRY: self.entry,
                 accelerator_request.TO_HOST_LOW: (
                     self.to_host.address & 0xFFFF_FFFF
                 ),
@@ -89,6 +92,7 @@ class Request(NamedTuple):
             id=word(data, accelerator_request.ID),
             handle=word(data, accelerator_request.HANDLE),
             accelerator_id=word(data, accelerator_request.ACCELERATOR_ID),
+            entry=word(data, accelerator_request.ENTRY),
             from_host=HostBuffer(
                 word(data, accelerator_request.FROM_HOST_LOW)
                 | word(data, accelerator_request.FROM_HOST_HIGH) << 32,

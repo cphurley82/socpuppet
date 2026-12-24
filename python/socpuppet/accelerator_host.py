@@ -342,11 +342,13 @@ class Card:
         )
 
     def execute(
-        self, handle: int, input_: bytes, output_length: int
+        self, handle: int, input_: bytes, output_length: int, *, entry: int = 0
     ) -> Steps[Job]:
         """Start a run of a program on `input_`. `wait` for its output.
 
-        Runs can be started one after another and waited for later.
+        `entry` is which of the program's entries to run
+        (`sp.Program.entry`): its first, unless told. Runs can be started
+        one after another and waited for later.
         ⚠️ A handle from before the card was last reset is refused with
         StaleHandle, and nothing is sent.
         """
@@ -364,6 +366,7 @@ class Card:
                 handle=handle,
                 from_host=input_buffer,
                 to_host=output,
+                entry=entry,
             )
         )
         return Job(id_, input_buffer, output, self._life)
@@ -434,10 +437,15 @@ class Card:
         yield from self._driver.abort(job.id)
 
     def run(
-        self, handle: int, input_: bytes, output_length: int
+        self, handle: int, input_: bytes, output_length: int, *, entry: int = 0
     ) -> Steps[bytes]:
-        """Run a program on `input_`, and return its output."""
-        job = yield from self.execute(handle, input_, output_length)
+        """Run a program on `input_`, and return its output.
+
+        From its first entry, unless `entry` names another.
+        """
+        job = yield from self.execute(
+            handle, input_, output_length, entry=entry
+        )
         return (yield from self.wait(job))
 
     def close(self) -> Steps[None]:
