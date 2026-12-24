@@ -22,8 +22,10 @@
 #include <tlm>
 
 #include "socpuppet/core/little_endian.h"
+#include "socpuppet/core/process_bridge_frame.h"
 #include "socpuppet/core/process_bridge_message.h"
 #include "socpuppet/core/process_bridge_pipe.h"
+#include "socpuppet/core/socket_pipe.h"
 #include "socpuppet/core/spin_before_sleeping.h"
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_extensions.h"
@@ -1021,6 +1023,28 @@ TEST(WhenEveryFarEndHasGone, AWaitWithNoTimeGivenThrowsNamingABridge) {
   EXPECT_THAT([&] { bridges.WaitForWhatComes(); },
               ::testing::ThrowsMessage<std::runtime_error>(
                   ::testing::HasSubstr("`end` has gone")));
+}
+
+// ⚠️ A socket's pipe may see the far end's leaving one look after its
+// last message: the look after still reads that pipe, whose socket the
+// system says is readable, so the far end is not waited on for good.
+TEST(WhenAFarEndSaidGoodbyeThroughASocketAndLeft, TheNextLookFindsItGone) {
+  std::array<int, 2> sockets{};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets.data()), 0);
+  socpuppet::ProcessBridges bridges;
+  // The pipe closes the first socket, and the test the second.
+  const socpuppet::ProcessBridgeEnd end{
+      "end", std::make_unique<socpuppet::SocketPipe>(sockets[0]), bridges};
+  const std::vector<std::uint8_t> goodbye =
+      socpuppet::ProcessBridgeFrame::Of({.kind = Kind::kGoodbye, .data = {}});
+  ASSERT_EQ(::send(sockets[1], goodbye.data(), goodbye.size(), 0),
+            static_cast<ssize_t>(goodbye.size()));
+  ::close(sockets[1]);
+
+  bridges.TakeWhatHasCome();
+  bridges.TakeWhatHasCome();
+
+  EXPECT_TRUE(end.FarEndHasGone());
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

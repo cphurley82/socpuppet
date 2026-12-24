@@ -121,7 +121,13 @@ class SocketPipe final : public ProcessBridgePipe {
       // left with what was sent to it unread.
       if (got == 0 || (got < 0 && errno == ECONNRESET)) gone_ = true;
       if (got <= 0) return;
-      reader_.Add(std::span{incoming_}.first(static_cast<std::size_t>(got)));
+      const auto read = static_cast<std::size_t>(got);
+      reader_.Add(std::span{incoming_}.first(read));
+      // 💡 A read that did not fill its room took all there was: another
+      // would be a call to the system to be told so, for each message
+      // that comes. What comes from now on the socket shows, the far
+      // end's leaving too, and the next look reads it.
+      if (read < incoming_.size()) return;
     }
   }
 

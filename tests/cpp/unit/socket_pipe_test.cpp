@@ -112,6 +112,24 @@ TEST(ASocketPipeWhoseSendReadWhatHadCome, IsToBeAskedItselfUntilItIsTaken) {
   far_end.join();
 }
 
+// 🎓 A far process that ends has often just sent its last message, a
+// goodbye say. That message is not lost with it, and the pipe says the far
+// end has gone no later than the look that finds nothing more.
+TEST(ASocketPipeWhoseFarEndSentAMessageAndLeft,
+     GivesTheMessageAndSaysTheFarEndHasGoneOnceALookFindsNothingMore) {
+  TwoEnds ends;
+  SocketPipe pipe{ends.here};
+  SendFrom(ends.far, AWriteOf(4));
+  ::shutdown(ends.far, SHUT_RDWR);
+
+  const std::vector<ProcessBridgeMessage> first_look = pipe.TakeWhatHasCome();
+  const std::vector<ProcessBridgeMessage> next_look = pipe.TakeWhatHasCome();
+
+  EXPECT_EQ(first_look.size(), 1U);
+  EXPECT_TRUE(next_look.empty());
+  EXPECT_TRUE(pipe.FarEndHasGone());
+}
+
 // 🎓 A process bridge's end is given its socket as a number, from Python
 // say: one that is no open descriptor is refused where the pipe is made,
 // by its number, not found out at the first send.
