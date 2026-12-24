@@ -92,7 +92,7 @@ How to read it: the two questions the switch asks of every access, in order, and
 
 ### The management function
 
-🎓 A real switch is managed by software on a processor of its own, which the fabric manager talks to over a network. Here the host reaches the switch through a PCIe function beneath a root port, as it reaches the cards: class 0x0680, a bridge of no standard kind, and the registers below at its BAR0. It is what Linux will find, and what socpuppet's 🧵 `FabricManager` drives.
+🎓 A real switch is managed by software on a processor of its own, which the fabric manager talks to over a network. Here the host reaches the switch through a PCIe function beneath a root port, as it reaches the cards: class 0x0680, a bridge of no standard kind, and the registers below at its BAR0. It is what 🐧 Linux finds on its PCI bus, where a small driver takes its interrupt and a program has its registers ([how](card-linux-driver.md#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs)), and what socpuppet's 🧵 `sp.FabricManager` drives.
 
 <!-- regs:scale_up_switch start -->
 

@@ -56,7 +56,7 @@ How to read it: the thick lines are the scale-up link, which only the cards use,
 
 ## How a fabric comes up
 
-The roles are UALink's public names, played as NVIDIA's Fabric Manager plays them (`docs/history/blade-software-spike.md` has the comparison):
+The roles are UALink's public names, played as NVIDIA's Fabric Manager plays them ([the blade's software spike](../history/blade-software-spike.md) has the comparison):
 
 1. Each card's firmware brings its link up as it starts, telling the far end its serial number, and reads which of the switch's ports it is on.
 2. The host's **fabric manager** finds the cards and the switch's management function on PCIe, waits for every link, matches each card to its port by its serial number, gives each card an accelerator ID (a request on the card's rings, which its firmware writes to its port), writes the switch's routes, and marks the fabric ready.
@@ -294,7 +294,7 @@ program.atomic_add(program.peer(0x2B, 32, 4), 5, old)   # old gets the word befo
 - **A step may name one other card's tensors**, beside the program's own.
 - **`atomic_add` and `compare_and_swap` are steps of their own**: done at the far end in one go, so two cards adding to one word lose neither's add.
 - **`wait_for` is the other half**: a step that waits until a word of the program's own export is big enough, which is how a card waits for another to say its data has landed ([tensor engine](tensor-engine.md#another-cards-tensors-atomics-and-waiting)).
-- 🧵 **`sp.Communicator` writes whole collectives out of them**, an all-reduce, a send and a receive, as NCCL's are for GPUs ([the blade](../blade.md#the-collectives)).
+- 🧵 **`sp.Communicator` writes whole collectives out of them**, an all-reduce, an all-gather, a send and a receive, as NCCL's are for GPUs ([the blade](../blade.md#the-collectives)).
 - **The image says which tensors are another card's**, in each step's `REMOTE` word ([tensor engine](tensor-engine.md)), so that the firmware leaves their addresses alone when it places the program, and the runtime knows the program uses the link.
 
 ## What crosses it
@@ -351,7 +351,7 @@ A refusal crosses as a TLM response status of its own, since that is all a proce
 | What a port relies on of the switch and its peers, wired straight and across a process bridge | `uv run ctest --preset fast -R ScaleUpLinkContract` | the build |
 | A fabric brought up, refusals, atomics and waits, from Python | `uv run pytest tests/python/test_scale_up_link.py` | the build, numpy |
 | A manager that reads nothing until the switch interrupts it | `uv run pytest tests/python/test_scale_up_link.py -k Interrupt` | the build, numpy |
-| 🐧 The same of a manager under Linux, on the blade and on a grid | `uv run pytest tests/python/test_qemu_guest.py -k WatchesTheLinks` | the build, the guest |
+| 🐧 The same of a manager under Linux, on the blade and on a grid | `uv run pytest tests/python/test_qemu_guest.py -k WatchesTheLinks` | a build with libvfio-user, QEMU 10.1 or later, and the guest ([setup.md](../setup.md#8-vfio-user-optional)) |
 | `mend`, event by event, against a fake switch and fake cards, with no simulator | `uv run pytest tests/python/test_fabric_manager.py` | the build |
 | The whole of it under a model, with five things going wrong | `uv run pytest tests/python/test_blade.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
 
