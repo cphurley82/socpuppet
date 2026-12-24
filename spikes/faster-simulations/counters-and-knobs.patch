@@ -18,7 +18,7 @@ index a49ff644..195c34c5 100644
              native.add(path, placed.component.implementation, parameters[path])
              placed.component.configure(native, path)
 diff --git a/src/socpuppet/core/tensor_engine_logic.cpp b/src/socpuppet/core/tensor_engine_logic.cpp
-index 8b6f728d..8d0fc9af 100644
+index 5e7f269c..aeb42173 100644
 --- a/src/socpuppet/core/tensor_engine_logic.cpp
 +++ b/src/socpuppet/core/tensor_engine_logic.cpp
 @@ -171,6 +171,7 @@ bool TensorEngineLogic::Run(const Job& job) {
@@ -30,7 +30,7 @@ index 8b6f728d..8d0fc9af 100644
      if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
        failed_at_ = step;
 diff --git a/src/socpuppet/core/tensor_engine_logic.h b/src/socpuppet/core/tensor_engine_logic.h
-index 4109ea95..c0eb4bd7 100644
+index e0bc7680..9b3815b0 100644
 --- a/src/socpuppet/core/tensor_engine_logic.h
 +++ b/src/socpuppet/core/tensor_engine_logic.h
 @@ -20,6 +20,8 @@ class Pause {
@@ -43,7 +43,7 @@ index 4109ea95..c0eb4bd7 100644
  
  // What the accelerator card's tensor engine does, with no simulator
 diff --git a/src/socpuppet/models/process_bridge_end.h b/src/socpuppet/models/process_bridge_end.h
-index b627a681..69b8425a 100644
+index dbc14b98..b3fca3b2 100644
 --- a/src/socpuppet/models/process_bridge_end.h
 +++ b/src/socpuppet/models/process_bridge_end.h
 @@ -2,12 +2,16 @@
@@ -63,7 +63,7 @@ index b627a681..69b8425a 100644
  #include <cstring>
  #include <deque>
  #include <format>
-@@ -37,6 +41,59 @@
+@@ -37,6 +41,108 @@
  
  namespace socpuppet {
  
@@ -78,6 +78,14 @@ index b627a681..69b8425a 100644
 +  std::uint64_t answer_ns = 0;
 +  std::uint64_t steps = 0, idle_waits = 0, idle_wait_ns = 0, step_ns = 0;
 +  std::uint64_t waits_for_what_comes = 0, wait_for_what_comes_ns = 0;
++  // More, by name: how many times and how long.
++  std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> more;
++  struct Timed {
++    explicit Timed(const char* name) : name_(name), from_(Now()) {}
++    ~Timed();
++    const char* name_;
++    std::uint64_t from_;
++  };
 +  static std::uint64_t Now() {
 +    return static_cast<std::uint64_t>(
 +        std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -111,6 +119,10 @@ index b627a681..69b8425a 100644
 +          n(answered_on_the_stack), n(answered_by_the_thread), ms(answer_ns),
 +          n(steps), ms(step_ns), n(idle_waits), ms(idle_wait_ns),
 +          n(waits_for_what_comes), ms(wait_for_what_comes_ns));
++      for (const auto& [name, timed] : more) {
++        std::fprintf(file, "{\"%s\": %llu, \"%s_ms\": %.3f}\n", name.c_str(),
++                     n(timed.first), name.c_str(), ms(timed.second));
++      }
 +      std::fclose(file);
 +    }
 +  }
@@ -119,11 +131,144 @@ index b627a681..69b8425a 100644
 +  static BridgeCounts counts;
 +  return counts;
 +}
++// SPIKE: when things happened, written to $SOCPUPPET_TIMELINE.<pid>.
++struct Timeline {
++  struct Event {
++    char tag;
++    std::uint64_t a, b, c, d;
++  };
++  std::vector<Event> events;
++  bool on = std::getenv("SOCPUPPET_TIMELINE") != nullptr;
++  void Add(char tag, std::uint64_t a, std::uint64_t b = 0, std::uint64_t c = 0,
++           std::uint64_t d = 0) {
++    if (on && events.size() < 6'000'000) events.push_back({tag, a, b, c, d});
++  }
++  ~Timeline() {
++    if (!on) return;
++    const std::string path = std::string(std::getenv("SOCPUPPET_TIMELINE")) +
++                             "." + std::to_string(::getpid());
++    if (FILE* file = std::fopen(path.c_str(), "w")) {
++      for (const Event& event : events) {
++        std::fprintf(file, "%c %llu %llu %llu %llu\n", event.tag,
++                     static_cast<unsigned long long>(event.a),
++                     static_cast<unsigned long long>(event.b),
++                     static_cast<unsigned long long>(event.c),
++                     static_cast<unsigned long long>(event.d));
++      }
++      std::fclose(file);
++    }
++  }
++};
++inline Timeline& Times() {
++  static Timeline timeline;
++  return timeline;
++}
++inline BridgeCounts::Timed::~Timed() {
++  auto& timed = Counts().more[name_];
++  ++timed.first;
++  timed.second += Now() - from_;
++}
 +
  class ProcessBridgeEnd;
  
  // Every process bridge end in this process. 💡 A process is one thread,
-@@ -402,10 +459,14 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -53,11 +159,22 @@ class ProcessBridges {
+       : spin_policy_(std::move(spin_policy)) {}
+ 
+   // For an end: its pipe is read with the others' from now on.
+-  void Add(ProcessBridgeEnd& end) {
++  std::size_t Add(ProcessBridgeEnd& end) {
+     ends_.push_back(&end);
+     is_looked_at_.push_back(false);
+     end_waits_on_.emplace_back();
++    looks_at_itself_.push_back(true);
++    itself_.push_back(ends_.size() - 1);
++    return ends_.size() - 1;
++  }
++  // SPIKE: the end numbered `index` is looked at itself at the next look.
++  void LookAtItself(std::size_t index) {
++    if (looks_at_itself_[index]) return;
++    looks_at_itself_[index] = true;
++    itself_.push_back(index);
+   }
++  // SPIKE: how many requests and wires wait to be done, in every end.
++  void ToDo(std::ptrdiff_t more) { to_do_ += more; }
+ 
+   // Takes what has come through every pipe: replies are put by for the
+   // calls that wait for them, and the far ends' requests for answering; in
+@@ -110,7 +227,8 @@ class ProcessBridges {
+   // descriptors of far ends that are not bridges', becoming readable ends the
+   // wait too. ⚠️ Without `until`, throws if every far end is in this process or
+   // has gone, as nothing can come; with it, it waits out the time.
+-  void WaitForWhatComes(
++  // SPIKE: returns whether one of `others`, or the time, ended the wait.
++  bool WaitForWhatComes(
+       std::optional<std::chrono::steady_clock::time_point> until = {},
+       std::span<const int> others = {});
+ 
+@@ -139,6 +257,11 @@ class ProcessBridges {
+   // (SIL Kit's).
+   ReadableDescriptors waited_on_;
+   std::vector<std::optional<int>> end_waits_on_;
++  // SPIKE: the ends looked at themselves, and each watched one's descriptor.
++  std::vector<bool> looks_at_itself_;
++  std::vector<std::size_t> itself_;
++  std::vector<std::size_t> end_of_descriptor_;
++  std::ptrdiff_t to_do_ = 0;
+   SpinBeforeSleeping spin_policy_;
+   bool in_step_ = false;
+   bool said_goodbye_ = false;
+@@ -183,7 +306,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+     target.register_transport_dbg(this, &ProcessBridgeEnd::transport_dbg);
+     wire_in.init(wires);
+     wire_out.init(wires);
+-    bridges_.Add(*this);
++    index_ = bridges_.Add(*this);
+     SC_THREAD(AnswerWhenAsked);
+     if (wires > 0) {
+       SC_METHOD(SendWires);
+@@ -204,12 +327,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+ 
+   // Tells the far end that this process will make no more requests.
+   void SayGoodbye() {
+-    pipe_.Send({.kind = Message::Kind::kGoodbye, .data = {}});
++    SendThroughThePipe({.kind = Message::Kind::kGoodbye, .data = {}});
+   }
+ 
+   // In step: tells the far end this process has reached its `count`th mark.
+   void SendMark(std::uint64_t count) {
+-    pipe_.Send({.kind = Message::Kind::kMark, .id = count, .data = {}});
++    SendThroughThePipe({.kind = Message::Kind::kMark, .id = count, .data = {}});
+   }
+ 
+   // In step: whether the far end's `count`th mark has come.
+@@ -305,6 +428,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       }
+     }
+     to_do_ = std::move(left);
++    bridges_.ToDo(-static_cast<std::ptrdiff_t>(asked.size()));
+     for (Message& request : asked) Answer(request);
+     return !asked.empty();
+   }
+@@ -405,7 +529,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+     const bool read = transaction.is_read();
+     const std::uint32_t length = transaction.get_data_length();
+     const std::uint64_t id = ++last_id_;
+-    pipe_.Send({
++    const std::uint64_t send_began_at = BridgeCounts::Now();
++    SendThroughThePipe({
+         .kind = Message::Kind::kRequest,
+         .command = read ? Message::Command::kRead : Message::Command::kWrite,
+         .address = transaction.get_address(),
+@@ -418,15 +543,22 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+                            transaction.get_data_ptr() + length),
+         .extensions = std::move(*extensions),
+     });
++    const std::uint64_t sent_at = BridgeCounts::Now();
++    ++Counts().more["cross_send"].first;
++    Counts().more["cross_send"].second += sent_at - send_began_at;
+     if (bridges_.InStep() && !debug) return ReplyInStep(id);
+     // 💡 It spins unless its process's spins have been for nothing on a
      // machine whose cores are wanted: with more processes than cores, the
      // core it would spin on is the one its answer needs
      // (core/spin_before_sleeping.h).
@@ -140,7 +285,7 @@ index b627a681..69b8425a 100644
      bool slept = false;
      for (;;) {
        const bool something_came = bridges_.TakeWhatHasCome();
-@@ -415,12 +476,28 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -436,12 +568,30 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        // ⚠️ Debug transport may not wait in simulated time, and an ordinary
        // transaction may: a debug access answers only the far ends' debug
        // accesses, and theirs wait for the kernel.
@@ -156,6 +301,8 @@ index b627a681..69b8425a 100644
            bridges_.SpinPolicy().Spun(/*the_reply_came_meanwhile=*/!slept);
          }
 +        // The wait for the reply, less what was spent answering others.
++        Times().Add('C', send_began_at, sent_at, BridgeCounts::Now(),
++                    (slept ? 1U : 0U) + (answering_ns != 0 ? 2U : 0U));
 +        const std::uint64_t waited =
 +            BridgeCounts::Now() - crossed_at - answering_ns;
 +        Counts().cross_wait_ns += waited;
@@ -169,7 +316,7 @@ index b627a681..69b8425a 100644
          return reply;
        }
        if (pipe_.FarEndHasGone()) {
-@@ -429,9 +506,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -450,9 +600,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
          a_crossing_found_it_gone_ = true;
          return std::nullopt;
        }
@@ -183,7 +330,38 @@ index b627a681..69b8425a 100644
          bridges_.WaitForWhatComes();
        }
      }
-@@ -511,6 +592,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -478,6 +632,13 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+     return answer;
+   }
+ 
++  // SPIKE: a send may have read what came, which the descriptor no longer
++  // shows: the bridges then look at this end itself.
++  void SendThroughThePipe(const Message& message) {
++    pipe_.Send(message);
++    if (!pipe_.ReadableIfAnythingHasCome()) bridges_.LookAtItself(index_);
++  }
++
+   // Takes one message from the far end, as TakeWhatHasCome says.
+   void Take(Message&& message) {
+     if (message.kind == Message::Kind::kReply) {
+@@ -488,7 +649,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       // Dropped: the run ends with the error, by name, between moments
+       // (ProcessBridges::ThrowWhatWentWrong).
+     } else {
++      if (message.kind == Message::Kind::kRequest) {
++        Times().Add('T', BridgeCounts::Now(), message.id);
++      }
+       to_do_.push_back(std::move(message));
++      bridges_.ToDo(1);
+       asked_.notify(sc_core::SC_ZERO_TIME);
+     }
+   }
+@@ -528,10 +693,12 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       while (to_do_.empty()) wait(asked_);
+       Message message = std::move(to_do_.front());
+       to_do_.pop_front();
++      bridges_.ToDo(-1);
+       if (message.kind == Message::Kind::kWire) {
          wire_out[message.address].write(message.data[0] != 0);
          wait(sc_core::SC_ZERO_TIME);
        } else {
@@ -191,17 +369,49 @@ index b627a681..69b8425a 100644
          Answer(message);
        }
      }
-@@ -586,7 +668,9 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -544,7 +711,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+       const bool level = wire_in[wire].read();
+       if (level == sent_levels_[wire]) continue;
+       sent_levels_[wire] = level;
+-      pipe_.Send({
++      SendThroughThePipe({
+           .kind = Message::Kind::kWire,
+           .address = wire,
+           .data = {static_cast<std::uint8_t>(level ? 1 : 0)},
+@@ -579,6 +746,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+   // more than the largest transaction, or a write whose bytes are not as
+   // many as it says, is refused and not made.
+   void Answer(Message& request) {
++    struct Stamped {
++      std::uint64_t began = BridgeCounts::Now(), transported = 0, id = 0;
++      ~Stamped() { Times().Add('A', began, transported, BridgeCounts::Now(), id); }
++    } stamped;
++    stamped.id = request.id;
+     const bool read = request.command == Message::Command::kRead;
+     if (request.length > kLargestProcessBridgeTransaction) {
+       Reply(request, tlm::TLM_BURST_ERROR_RESPONSE, {});
+@@ -607,7 +779,10 @@ class ProcessBridgeEnd : public sc_core::sc_module {
        return;
      }
      sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
 +    const std::uint64_t answering_from = BridgeCounts::Now();
      initiator->b_transport(transaction, delay);
 +    Counts().answer_ns += BridgeCounts::Now() - answering_from;
++    stamped.transported = BridgeCounts::Now();
      Reply(request, transaction.get_response_status(),
            read ? std::move(data) : std::vector<std::uint8_t>{});
    }
-@@ -609,6 +693,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+@@ -616,7 +791,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
+   // debugger's with how many bytes the target gave, `given`.
+   void Reply(const Message& request, tlm::tlm_response_status status,
+              std::vector<std::uint8_t> data, unsigned given = 0) {
+-    pipe_.Send({
++    const BridgeCounts::Timed timed("reply_send");
++    SendThroughThePipe({
+         .kind = Message::Kind::kReply,
+         .length = given,
+         .status = static_cast<std::int8_t>(status),
+@@ -630,9 +806,25 @@ class ProcessBridgeEnd : public sc_core::sc_module {
    // spins: the blade spike's figure, at which one thread a process was as
    // fast as three.
    static constexpr std::chrono::microseconds kLongestSpin{50};
@@ -223,41 +433,214 @@ index b627a681..69b8425a 100644
  
    ProcessBridgePipe& pipe_;
    ProcessBridges& bridges_;
-@@ -646,6 +745,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
++  std::size_t index_ = 0;
+   ProcessBridgeExtensions extensions_;
+   // The pipe, if this end owns it.
+   std::unique_ptr<ProcessBridgePipe> owned_pipe_;
+@@ -667,8 +859,46 @@ inline bool ProcessBridges::TakeWhatHasCome() {
    // hundred pipes: the ones that can say by a descriptor whether anything
    // has come are asked all at once, by one call to the system, and only
    // those that say so are read.
 +  ++Counts().looks;
-+  const std::uint64_t looked_at = BridgeCounts::Now();
-   const std::span<const int> readable = watched_.Readable();
++  const std::uint64_t look_began = BridgeCounts::Now();
+   const std::span<const int> readable = looked_at_.Readable();
    bool something_came = false;
++  // SPIKE: $SOCPUPPET_LOOK=readable reads the ends the system says are
++  // readable and those looked at themselves, and asks no other.
++  static const bool by_readable = [] {
++    const char* how = std::getenv("SOCPUPPET_LOOK");
++    return how != nullptr && how[0] == 'r';
++  }();
++  if (by_readable) {
++    for (const int descriptor : readable) {
++      const std::size_t index =
++          end_of_descriptor_[static_cast<std::size_t>(descriptor)];
++      if (ends_[index]->TakeWhatHasCome()) something_came = true;
++    }
++    for (std::size_t place = 0; place < itself_.size();) {
++      const std::size_t index = itself_[place];
++      ProcessBridgeEnd& end = *ends_[index];
++      if (end.TakeWhatHasCome()) something_came = true;
++      const std::optional<int> says = end.ReadableIfAnythingHasCome();
++      if (!says) {
++        ++place;
++        continue;
++      }
++      if (!is_looked_at_[index]) {
++        looked_at_.Watch(*says);
++        is_looked_at_[index] = true;
++        const auto at = static_cast<std::size_t>(*says);
++        if (end_of_descriptor_.size() <= at) end_of_descriptor_.resize(at + 1);
++        end_of_descriptor_[at] = index;
++      }
++      looks_at_itself_[index] = false;
++      itself_[place] = itself_.back();
++      itself_.pop_back();
++    }
++    if (something_came) ++Counts().looks_that_found;
++    Counts().look_ns += BridgeCounts::Now() - look_began;
++    return something_came;
++  }
    for (std::size_t index = 0; index < ends_.size(); ++index) {
-@@ -661,6 +762,8 @@ inline bool ProcessBridges::TakeWhatHasCome() {
+     ProcessBridgeEnd& end = *ends_[index];
+     if (const std::optional<int> says = end.ReadableIfAnythingHasCome()) {
+@@ -682,10 +912,19 @@ inline bool ProcessBridges::TakeWhatHasCome() {
      }
      if (end.TakeWhatHasCome()) something_came = true;
    }
 +  if (something_came) ++Counts().looks_that_found;
-+  Counts().look_ns += BridgeCounts::Now() - looked_at;
++  Counts().look_ns += BridgeCounts::Now() - look_began;
    return something_came;
  }
  
-@@ -774,6 +877,11 @@ inline void ProcessBridges::WaitForWhatComes(
+ inline bool ProcessBridges::AnswerWhatWasAsked(bool debuggers_only) {
++  // SPIKE: with $SOCPUPPET_LOOK=readable, no end is asked while none has
++  // anything to do.
++  static const bool counted = [] {
++    const char* how = std::getenv("SOCPUPPET_LOOK");
++    return how != nullptr && how[0] == 'r';
++  }();
++  if (counted && to_do_ == 0) return false;
+   bool answered = false;
+   for (ProcessBridgeEnd* end : ends_) {
+     if (end->AnswerWhatWasAsked(debuggers_only)) answered = true;
+@@ -767,7 +1006,7 @@ inline std::span<const int> ProcessBridges::WhatToWaitOn() {
+   return waited_on_.ToWaitOn();
+ }
+ 
+-inline void ProcessBridges::WaitForWhatComes(
++inline bool ProcessBridges::WaitForWhatComes(
+     std::optional<std::chrono::steady_clock::time_point> until,
+     std::span<const int> others) {
+   std::vector<pollfd> waited_on;
+@@ -779,7 +1018,7 @@ inline void ProcessBridges::WaitForWhatComes(
+   }
+   if (waited_on.empty() && until) {
+     std::this_thread::sleep_until(*until);
+-    return;
++    return true;
+   }
+   if (waited_on.empty()) {
+     for (const ProcessBridgeEnd* end : ends_) {
+@@ -806,12 +1045,26 @@ inline void ProcessBridges::WaitForWhatComes(
    };
    // ⚠️ nfds_t is narrower than a size on macOS.
-   const auto count = static_cast<nfds_t>(pipes.size());
+   const auto count = static_cast<nfds_t>(waited_on.size());
+-  while (::poll(waited_on.data(), count, timeout()) < 0) {
 +  ++Counts().waits_for_what_comes;
 +  struct Waited {
 +    std::uint64_t from = BridgeCounts::Now();
-+    ~Waited() { Counts().wait_for_what_comes_ns += BridgeCounts::Now() - from; }
++    ~Waited() {
++      Counts().wait_for_what_comes_ns += BridgeCounts::Now() - from;
++      Times().Add('W', from, BridgeCounts::Now());
++    }
 +  } const waited;
-   while (::poll(pipes.data(), count, timeout()) < 0) {
++  int said = 0;
++  while ((said = ::poll(waited_on.data(), count, timeout())) < 0) {
      if (errno == EINTR) continue;
      throw std::runtime_error(
+         std::string("cannot wait for a process bridge's far ends: ") +
+         std::strerror(errno));
+   }
++  if (said == 0) return true;
++  for (std::size_t index = 0; index < others.size(); ++index) {
++    if (waited_on[index].revents != 0) return true;
++  }
++  return false;
+ }
+ 
+ inline void ProcessBridges::SendMark(std::uint64_t count) {
 diff --git a/src/socpuppet/models/run_free.h b/src/socpuppet/models/run_free.h
-index 0f9b917b..c073dc22 100644
+index cdbc4dae..ea683286 100644
 --- a/src/socpuppet/models/run_free.h
 +++ b/src/socpuppet/models/run_free.h
-@@ -200,10 +200,18 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+@@ -55,7 +55,10 @@ class OutsideLooks {
+   bool Look() {
+     looked_ = outside_ && Clock::now() >= look_again_;
+     if (!looked_) return false;
++    const BridgeCounts::Timed timed("outside_look");
++    const std::uint64_t looked_from = BridgeCounts::Now();
+     const bool something_came = outside_->look();
++    Times().Add('P', looked_from, BridgeCounts::Now());
+     const Clock::time_point now = Clock::now();
+     if (something_came) talking_until_ = now + outside_->look_every;
+     // What came is not all: the platform's answer to it is to be put out.
+@@ -70,17 +73,52 @@ class OutsideLooks {
+   // Waits for what comes, from a bridge or from outside, until `until` at the
+   // latest if given. ⚠️ What the platform did since the last look is put out
+   // before a wait: if this time round had no look, the next has, and waits.
++  // SPIKE: $SOCPUPPET_IDLE_SPIN_US: before a wait, looks at the bridges for
++  // so long, and does not wait if anything comes.
++  static bool SpinFirst(ProcessBridges& bridges) {
++    static const std::chrono::microseconds spin = [] {
++      const char* us = std::getenv("SOCPUPPET_IDLE_SPIN_US");
++      return std::chrono::microseconds{us != nullptr ? std::atol(us) : 0};
++    }();
++    static const bool by_policy = std::getenv("SOCPUPPET_IDLE_SPIN_POLICY");
++    if (spin.count() == 0) return false;
++    if (by_policy && !bridges.SpinPolicy().ShouldSpin()) return false;
++    const Clock::time_point until = Clock::now() + spin;
++    ++Counts().more["idle_spins"].first;
++    do {
++      if (bridges.TakeWhatHasCome()) {
++        ++Counts().more["idle_spins_that_found"].first;
++        if (by_policy) bridges.SpinPolicy().Spun(true);
++        return true;
++      }
++    } while (Clock::now() < until);
++    if (by_policy) bridges.SpinPolicy().Spun(false);
++    return false;
++  }
++
+   void WaitForWhatComes(ProcessBridges& bridges,
+                         std::optional<Clock::time_point> until = {}) {
+     if (!outside_) {
++      if (SpinFirst(bridges)) return;
+       bridges.WaitForWhatComes(until);
+       return;
+     }
++    if (looked_ && SpinFirst(bridges)) return;
++    // SPIKE: $SOCPUPPET_OUTSIDE=lazy: a wait that a bridge's pipe ended
++    // owes the far ends outside no look before the next wait.
++    static const bool lazy = [] {
++      const char* how = std::getenv("SOCPUPPET_OUTSIDE");
++      return how != nullptr && how[0] == 'l';
++    }();
+     if (looked_) {
++      const std::uint64_t asked_at = BridgeCounts::Now();
+       const auto [descriptors, at_most] = outside_->what_to_wait_on();
++      ++Counts().more["what_to_wait_on"].first;
++      Counts().more["what_to_wait_on"].second += BridgeCounts::Now() - asked_at;
+       const Clock::time_point latest = Clock::now() + at_most;
+-      bridges.WaitForWhatComes(until ? std::min(*until, latest) : latest,
+-                               descriptors);
++      const bool outside_or_time = bridges.WaitForWhatComes(
++          until ? std::min(*until, latest) : latest, descriptors);
++      if (lazy && !outside_or_time) return;
+     }
+     look_again_ = {};
+   }
+@@ -186,7 +224,13 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+   bool said_goodbye = false;
+   for (;;) {
+     const bool came_from_outside = far_ends_outside.Look();
+-    if (!said_goodbye && done()) {
++    const std::uint64_t done_asked_at = BridgeCounts::Now();
++    const bool is_done = !said_goodbye && done();
++    ++Counts().more["done"].first;
++    Counts().more["done"].second += BridgeCounts::Now() - done_asked_at;
++    Times().Add('D', done_asked_at, BridgeCounts::Now());
++    ++Counts().more["loops"].first;
++    if (is_done) {
+       bridges.SayGoodbye();
+       said_goodbye = true;
+     }
+@@ -196,14 +240,24 @@ inline void RunFree(Platform& platform, ProcessBridges& bridges,
+     // ⚠️ What came may be what `done()` waits for, a far end's goodbye say,
+     // which nothing else will come after: it is looked at before waiting.
+     if (!platform.HasActivity()) {
++      const BridgeCounts::Timed timed(something_came ? "nothing_to_do_but_came" : "nothing_to_do_wait");
+       if (!something_came) far_ends_outside.WaitForWhatComes(bridges);
        continue;
      }
      if (const auto due = idle.DueOnTheWall(platform)) {
@@ -274,11 +657,12 @@ index 0f9b917b..c073dc22 100644
 +    const std::uint64_t from = BridgeCounts::Now();
      platform.Step();
 +    Counts().step_ns += BridgeCounts::Now() - from;
++    Times().Add('S', from, BridgeCounts::Now());
    }
  }
  
 diff --git a/src/socpuppet/models/tensor_engine.h b/src/socpuppet/models/tensor_engine.h
-index 74d45026..b2cc347d 100644
+index 7d0906ff..6f2ae392 100644
 --- a/src/socpuppet/models/tensor_engine.h
 +++ b/src/socpuppet/models/tensor_engine.h
 @@ -2,6 +2,7 @@

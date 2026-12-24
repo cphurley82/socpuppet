@@ -15,7 +15,9 @@ This spike asks where a simulation's time on the wall clock goes, and what would
 | `when.py` | Every line a run said, with when it was said on both clocks. |
 | `crossings.py`, `crossings_board.py` | What one access costs by its size, in one kernel and from one process to another. |
 | `counts.py` | Sums what each process's bridges counted (it needs `counters-and-knobs.patch` built). |
-| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`, and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
+| `timeline.py` | A crossing stage by stage across the two processes it is between: sent, taken, answered, the reply seen (it needs the same patch built, and `$SOCPUPPET_TIMELINE`). |
+| `steps.py` | What one step of the tensor engine costs, for a Python function that does nothing, `ADD` and `REARRANGE`. |
+| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits, and a timer by name around any part), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`; what each process's bridges did and when, written to `$SOCPUPPET_TIMELINE.<pid>`; and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_LOOK=readable`, `SOCPUPPET_OUTSIDE=lazy`, `SOCPUPPET_IDLE_SPIN_US` and `SOCPUPPET_IDLE_SPIN_POLICY` ([what each is](#a-crossing-part-by-part)), `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
 | `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn: the way that was measured and not taken. |
 
 ## Running it
@@ -267,6 +269,55 @@ The cache had looked slower than the whole context, 13 runs to 8, because a run 
 
 🚧 **What is left, on cores, is what a crossing costs.** The 15 by 15 grid is brought up in 3.5 s in one kernel and 36 s on eight cores: trying every pair is a message forwarded chip to chip, each hop between two processes a crossing of 20 to 30 µs where it is a microsecond inside one.
 
+## A crossing, part by part
+
+The round after took the 🚧 above: where a crossing's 20 to 30 µs goes. `counts.py` on `main` as it then was, on eight cores:
+
+| Layout | Wall | Crossings | Each waited | Of them slept | A look | Pipes a process |
+|---|---|---|---|---|---|---|
+| 8 by 8 brought up | 0.92 s | 30,327 | 21 µs | 313 | 1.6 µs | 64 to 112 |
+| 8 by 8 answering | 1.76 s | 86,145 | 33 µs | | 1.6 µs | 64 to 112 |
+| 15 by 15 brought up | 36.3 s | 285,315 | 128 µs | 278,538 | 6.5 µs | some 800 |
+
+🎓 A *look* is one pass over a process's pipes for anything that has come; a call waiting for its reply looks time and again, and so does the loop that runs the platform. Every chip of a grid has a link to each chip in its row and its column, so the pipes grow faster than the chips do.
+
+**The 15 by 15 grid was slow for what a sleep cost, not for what a message cost.** Trying every pair has every chip run a program at once, so a call's reply rarely comes within its 50 µs spin, and nearly every crossing slept. A sleep handed `poll()` the process's 800 descriptors, and the system sets up a wait on each and takes it down again. Spinning for 300 µs in place of 50 took the 36 s to 21 s (`SOCPUPPET_SPIN_US`), which said the sleep was the cost. ✅ A process now waits on one list the system keeps (`epoll`, where there is one): 36.7 s to 10.8 s.
+
+**`timeline.py` follows one crossing through both processes.** The head node's simple crossings while the 8 by 8 grid is brought up on eight cores, in microseconds, each the mean over the run:
+
+| Stage | A sleep by `poll()` | By `epoll` |
+|---|---|---|
+| The request is sent | 1.1 | 1.2 |
+| Until the far process takes it | 9.6 | 6.3 |
+| Until it begins to answer | 1.1 | 1.1 |
+| The transaction itself | 0.3 | 0.3 |
+| The reply is sent | 1.2 | 1.2 |
+| Until the caller sees it | 3.8 | 3.8 |
+| All of it | 16.9 | 13.9 |
+
+The two sends are 2.3 µs of it and the transaction a quarter of one. The rest is waiting to be noticed: the far process is usually awake and on its way round its loop (a look at the far ends outside, `done()` asked in Python, a look at the pipes), and the caller sees its reply a spin and a half after it came.
+
+✅ **A socket is read once for a message, not twice.** A read that came back short took all there was, and the read after it was a system call to be told so: 1 to 3% of a grid's answer on cores.
+
+🚧 **A look still asks every end whether its pipe can tell by its descriptor.** The system names the pipes that have something in one call, but a look walked all 800 ends to ask each first, which is the 6.5 µs: 12 s of the 24 s of processor time that bringing the 15 by 15 grid up still took. With `SOCPUPPET_LOOK=readable` a look reads the pipes the system names and the few that cannot tell just now, and a waiting call asks no end to answer while none has anything to answer: 11.1 s to 5.2 s for 15 by 15, 0.81 s to 0.68 s for 8 by 8 brought up, 1.62 s to 1.47 s for 8 by 8 answering, 2.01 s to 1.87 s on Zephyr, and nothing for a blade or a 4 by 4 grid. ⚠️ It needs a pipe to promise that it stops telling by its descriptor only in a send, which is one promise more than a pipe makes now.
+
+The three builds against `main`, taking turns (`measure.py --trees`), each the middle of five:
+
+| Layout | Firmware | `main` | Waits by `epoll` | And reads once |
+|---|---|---|---|---|
+| 15 by 15 brought up, 8 cores | 🎭 stand-in | 36.73 s | 10.75 s | 10.57 s |
+| 8 by 8 brought up, 8 cores | 🎭 stand-in | 0.896 s | 0.784 s | 0.769 s |
+| 4 by 4 brought up, 8 cores | 🎭 stand-in | 0.181 s | 0.179 s | 0.175 s |
+| 8 by 8, 2 cores | 🎭 stand-in | 2.003 s | 1.826 s | 1.810 s |
+| 8 by 8, 8 cores | 🎭 stand-in | 1.685 s | 1.583 s | 1.545 s |
+| 8 by 8, 12 cores | 🎭 stand-in | 1.756 s | 1.676 s | 1.648 s |
+| 8 by 8, 8 cores | Zephyr | 2.069 s | 1.980 s | 1.947 s |
+| 4 by 4, 8 cores | Zephyr | 0.437 s | 0.440 s | 0.420 s |
+| 4 by 4, 17 cores | 🎭 stand-in | 0.606 s | 0.577 s | 0.600 s |
+| Blade, 6 cores | 🎭 stand-in | 0.205 s | 0.207 s | 0.202 s |
+| 8 by 8, 1 core | 🎭 stand-in | 1.489 s | 1.474 s | 1.460 s |
+| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.589 s | 3.519 s | 3.503 s |
+
 ## What was tried and not landed
 
 ### The tensor engine
@@ -312,6 +363,30 @@ The card's firmware is built for speed, and the SSD's was tried the same way (`C
 ### The guest's bring-up loading side by side
 
 `tools/guest/bring_up_the_blade.py` loads the four cards one at a time from inside a QEMU guest. With `load_together` in its place, six turns of each in one guest: 0.98 ms against 0.90 ms for the 🎭 stand-in's cards, and 17.5 ms against 13.9 ms for Zephyr's. ❌ Not taken: milliseconds of a run of seconds.
+
+### Spinning before an idle process sleeps
+
+A far process with nothing to do sleeps at once, and is woken for each request. With `SOCPUPPET_IDLE_SPIN_US=50` it looks at its pipes for 50 µs first: 5% of bringing the 8 by 8 grid up, 2% of its answer, nothing for 15 by 15. ❌ Not taken: with it the 8 by 8 grid on Zephyr never finished, six runs of six, every process asleep and nothing in any pipe, and one run of the stand-in's grid in a hundred or so stopped the same way. Why was not found: it is a prototype's fault until shown otherwise, and the gain did not earn the search. ⚠️ The stand-in's one stop showed only because the knob was run many times over, so each change that did land was run 100 times a layout first, and none stopped.
+
+### Looking outside less often
+
+Each time round its loop a run looks at the far ends outside the simulation and asks `done()`, both in Python, about 1.7 µs and 0.9 µs. With `SOCPUPPET_OUTSIDE=lazy` a wait that a bridge's pipe ended owes the far ends outside no look: 1 to 4% on eight cores, and 1 to 2% once looks are cheap. ❌ Not taken: a free run promises to look at the far ends outside before each sleep, and this bends that for a figure the size of two builds' difference.
+
+### Steps handed to Python several at a time
+
+A step of the tensor engine hands its operation to the executor that runs Python on the main stack, and waits. `steps.py`, a list of 2,000 steps on two operands of 64 floats, in microseconds a step:
+
+| Operation | A step |
+|---|---|
+| A Python function that does nothing | 1.4 |
+| `ADD` | 3.1 |
+| `REARRANGE` | 5.6 |
+
+`perf` on the first: the hand-over itself (SystemC's two switches, the events, Python's lock) is 6% of it, under 0.1 µs; the engine and its reads of the card's memory 17%; and three quarters is making the Python objects for one call: a view of each operand, the list, the tuple, the answer's bytes. In vLLM's run on the blade's four cards, on the desktop under a load of 13 to 27, a step waited 1.2 to 1.3 µs to be handed over and back, some of it behind another card's step, and was 6.6 to 6.8 µs on the main stack, of 35,724 steps. ❌ Not taken: handing several steps over at once could save a sixth of a step at the very most, and the rest is numpy on tensors of a few hundred bytes.
+
+### vLLM's start on the cards
+
+A worker of vLLM's takes 2.0 to 2.9 s to compile the model for its card and load it (the desktop, loaded, four workers at once). By timers and PyTorch's own (`torch._dynamo.utils.compile_times`): TorchDynamo tracing the model's bytecode 1.2 s, its guards 0.3 s, AOT Autograd 0.5 s, and socpuppet's part 0.11 s: lowering the graph 0.04 s, building the 42 MB image 0.045 s, loading it on the card 0.03 s. ❌ Nothing taken: nineteen twentieths is PyTorch's. 🎓 Under a profiler, a seventh of a worker's first call is TorchDynamo formatting a stack trace for each of the graph's 780 nodes, which Python 3.13 makes dearer by working out where the carets go.
 
 ### What a crossing costs
 

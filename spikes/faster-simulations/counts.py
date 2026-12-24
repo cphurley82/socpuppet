@@ -1,9 +1,9 @@
 """What each process's bridges did in one run, from the counters' patch.
 
-With `counters.patch` applied and built (`git apply
-spikes/faster-simulations/counters.patch`), each process writes what its
-bridges did as it ends, and this runs one layout of `measure.py` and adds
-them up:
+With `counters-and-knobs.patch` applied and built (`git apply
+spikes/faster-simulations/counters-and-knobs.patch`), each process writes
+what its bridges did as it ends, and this runs one layout of `measure.py`
+and adds them up:
 
     uv run python spikes/faster-simulations/counts.py grid:8x8:8
 """
@@ -22,10 +22,12 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as directory:
             os.environ["SOCPUPPET_BRIDGE_COUNTS"] = f"{directory}/counts"
             run = measure.one(measure.parse(name, "tensor parallel"))
-            each = [
-                json.loads(pathlib.Path(path).read_text())
-                for path in sorted(glob.glob(f"{directory}/counts.*"))
-            ]
+            each = []
+            for path in sorted(glob.glob(f"{directory}/counts.*")):
+                counts: dict = {}
+                for line in pathlib.Path(path).read_text().splitlines():
+                    counts |= json.loads(line)
+                each.append(counts)
         total: dict = {}
         for counts in each:
             for key, value in counts.items():
