@@ -1,6 +1,7 @@
 """🧵 vLLM's own model, a step at a time, on 🎭 a card in numpy.
 
     python vllm_stepping.py MODEL 1,2,3 8 1,4
+    python vllm_stepping.py MODEL - 4 - '{"prompts": {"spam": [1, 2], ...}}'
 
 It has vLLM load MODEL (a directory of transformers' files) as one of its
 workers does, for the cards' platform and a tensor-parallel group of one,
@@ -10,7 +11,9 @@ with each, eight of them: the step from a cache with runs of 1 position
 or of 4, its buckets. It prints a line of JSON: by the step's name, the
 tokens it answered with, how many bytes each of its runs was given, what
 the step says the prompt's runs are given, and what it said to a run of a
-shape it was not compiled for. 💡 A process
+shape it was not compiled for. With a fifth argument, JSON, it answers
+several requests at once with the step from pages, as the argument says
+(`answered_from_pages`). 💡 A process
 of its own, as `vllm_serving.generate` is, because vLLM picks its platform
 once in a process, and sets up PyTorch's distributed state.
 """
@@ -94,7 +97,53 @@ def answered(a_step, vllm_config, prompt, count):
     }
 
 
-def main(model, prompt, count, buckets):
+def answered_from_pages(a_step, vllm_config, asked, count):
+    """What `a_step`, from pages, answers several requests with on a card:
+    by a request's name, its `count` tokens; and the length of each run's
+    input. `asked` says the requests' prompts and blocks by name, and the
+    steps, each a request's name and how many of its tokens the step runs,
+    as vLLM's scheduler would hand them out."""
+    card = RecordingWhatItIsGiven()
+    tokens = {name: list(prompt) for name, prompt in asked["prompts"].items()}
+    done = dict.fromkeys(tokens, 0)
+    with (
+        set_current_vllm_config(vllm_config),
+        set_forward_context(None, vllm_config),
+        torch.no_grad(),
+    ):
+        compiled = step.warmed_up(
+            a_step,
+            CardBackend(numpy_card.Host(), card),
+            layers=vllm_config.compilation_config.static_forward_context,
+        )
+        for scheduled in asked["steps"]:
+            names = list(scheduled)
+            for laid in a_step.runs(
+                [
+                    step.Asked(
+                        tokens[name],
+                        done[name],
+                        scheduled[name],
+                        asked["blocks_of"][name],
+                    )
+                    for name in names
+                ]
+            ):
+                logits = compiled(*laid.given)
+                for row, which in enumerate(laid.answers):
+                    tokens[names[which]].append(int(logits[row].argmax()))
+            for name in names:
+                done[name] += scheduled[name]
+    return {
+        "tokens": {
+            name: its[len(asked["prompts"][name]) :][:count]
+            for name, its in tokens.items()
+        },
+        "given": card.given,
+    }
+
+
+def main(model, prompt, count, buckets, pages=None):
     vllm_config = EngineArgs(
         model=model,
         dtype="float32",
@@ -112,6 +161,26 @@ def main(model, prompt, count, buckets):
             "gloo",
         )
         vllms = get_model(vllm_config=vllm_config)
+    if pages is not None:
+        asked = json.loads(pages)
+        a_step = step.FromPages(
+            vllms,
+            layers=vllm_config.compilation_config.static_forward_context,
+            context=CONTEXT,
+            block_size=asked["block_size"],
+            blocks=asked["blocks"],
+            shapes=[step.Shape(*each) for each in asked["shapes"]],
+        )
+        print(
+            json.dumps(
+                {
+                    "from_pages": answered_from_pages(
+                        a_step, vllm_config, asked, int(count)
+                    )
+                }
+            )
+        )
+        return
     prompt = [int(each) for each in prompt.split(",")]
     whole = answered(
         step.WholeContext(vllms, context=CONTEXT),

@@ -20,7 +20,7 @@ terms (`socpuppet_vllm.operations`).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import torch
 from torch.fx import GraphModule
@@ -29,7 +29,12 @@ from socpuppet.llama import RotaryTable
 from socpuppet.regs import accelerator_program
 from socpuppet.torch_backend import CardBackend, keeping_as_many_shapes_as
 from socpuppet_vllm.cards import DEFAULT_BUCKETS, PREFILL
-from socpuppet_vllm.operations import attention_cache, in_socpuppets_terms
+from socpuppet_vllm.operations import (
+    attention_cache,
+    attention_pages,
+    in_socpuppets_terms,
+    rows_of,
+)
 
 
 class Step(Protocol):
@@ -211,6 +216,246 @@ class FromACache(torch.nn.Module):
         return runs
 
 
+class Asked(NamedTuple):
+    """What a step asks of one request."""
+
+    #: The request's tokens so far, its prompt and what it was answered.
+    tokens: Sequence[int]
+    #: How many of them the cards have run, from the first.
+    done: int
+    #: How many more this step runs. The request is answered if they are
+    #: all the rest: with the token that follows its last.
+    scheduled: int
+    #: The request's blocks of the pool, in the order of its positions:
+    #: as many as its tokens so far need, or more.
+    blocks: Sequence[int]
+
+
+class Laid(NamedTuple):
+    """A run laid out: what it is given, and whom it answers."""
+
+    given: tuple[torch.Tensor, ...]
+    #: Which of the step's requests each row of the run's output is for,
+    #: in the output's order: its number among the `Asked`.
+    answers: list[int]
+
+
+class Shape(NamedTuple):
+    """A shape a run from pages comes in: an entry of the card's program."""
+
+    #: How many tokens it is of, of any requests.
+    slots: int
+    #: How many of them it gives the logits after.
+    answers: int
+
+
+class FromPages(torch.nn.Module):
+    """🧵 A step of several requests' tokens, from a key-value cache in pages.
+
+    🎓 vLLM keeps its key-value cache in **blocks** (pages) of
+    `block_size` positions each, and its scheduler gives each request
+    blocks as it grows, whichever are free. So several requests share
+    one **pool**, and a step can run tokens of all of them together, a
+    **batch**. `model` is vLLM's, `layers` its attention layers by name,
+    `context` how many positions a request may have, and `blocks` how
+    many the pool has, block 0, which is nobody's, among them.
+
+    A run is of **slots**, each a token of some request, and is given
+    for each, by vLLM's names for them:
+
+        tokens          the token
+        positions       its position in its own request
+        slot_mapping    the pool's row its keys and values are written to
+        block_table     its request's blocks, in order, 0 for none yet
+
+    and `logits_indices`, the slots it is to give the logits after: the
+    last token so far of each request the step answers. Each attention
+    layer writes each slot's keys and values into its row of the layer's
+    pool and attends to its request's rows up to it
+    (`socpuppet_vllm.operations.attention_from_pages`). Compiled for a
+    card, the pool is in the card's memory, and stays there from run to
+    run. Nothing is cleared: a slot reads no row past its own position.
+
+    🎓 A card's program is of fixed shapes, and `shapes` are the ones a
+    run comes in, each an entry of the card's program. A step's tokens
+    go as many to a run as the largest holds, each run in the smallest
+    shape that holds it, and a run of fewer slots or answers than its
+    shape is filled with its last again: the same row is written with
+    the same keys and values, and the same logits are given twice.
+
+    ⚠️ It changes `model`: its rotary positions become a table
+    (`socpuppet.llama.RotaryTable`), since a run's positions are not
+    known until the run, and the card has no cosine.
+    """
+
+    keeps = True
+
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        *,
+        layers: dict[str, Any],
+        context: int,
+        block_size: int,
+        blocks: int,
+        shapes: Sequence[Shape],
+    ) -> None:
+        super().__init__()
+        self.model = model
+        self._block_size = block_size
+        #: How many blocks a request of the whole context has.
+        self._blocks_a_request = -(-context // block_size)
+        self._shapes = sorted(shapes)
+        model.model.rotary_emb = RotaryTable(model.model.rotary_emb, context)
+        self._layers = list(layers)
+        self.pools = torch.nn.ModuleList(
+            _Cache(layer, blocks * block_size) for layer in layers.values()
+        )
+
+    def forward(
+        self,
+        tokens: torch.Tensor,
+        positions: torch.Tensor,
+        slot_mapping: torch.Tensor,
+        block_table: torch.Tensor,
+        logits_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        """The logits after each of the slots `logits_indices` names."""
+        # The same rows for every layer: worked out once a run.
+        rows = rows_of(block_table, self._block_size)
+        for name, pool in zip(self._layers, self.pools, strict=True):
+            attention_pages(
+                pool.keys, pool.values, positions, slot_mapping, rows, name
+            )
+        hidden = self.model(tokens, positions)
+        # 💡 The wanted slots' rows of the hidden states, by an embedding
+        # of them rather than by indexing: the card's GATHER is it.
+        logits: torch.Tensor = self.model.compute_logits(
+            torch.nn.functional.embedding(logits_indices, hidden)
+        )
+        return logits
+
+    def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
+        """A run of each shape, every slot token 0 at position 0.
+
+        The shape of the most slots first, which passes the most. 💡 The
+        warm-up compiles for each and runs none, the backend held back
+        (`warmed_up`): nothing is written to the pool.
+        """
+        # ⚠️ A tensor of its own for each input: given one twice,
+        # torch.compile would compile for inputs that are one another,
+        # and again at the first run.
+        return [
+            (
+                torch.zeros(shape.slots, dtype=torch.int64),
+                torch.zeros(shape.slots, dtype=torch.int64),
+                torch.zeros(shape.slots, dtype=torch.int64),
+                torch.zeros(
+                    (shape.slots, self._blocks_a_request), dtype=torch.int64
+                ),
+                torch.zeros(shape.answers, dtype=torch.int64),
+            )
+            for shape in reversed(self._shapes)
+        ]
+
+    def runs(self, asked: Sequence[Asked]) -> list[Laid]:
+        """The runs of a step that asks `asked` of its requests, in order."""
+        return laid_out(
+            asked,
+            shapes=self._shapes,
+            block_size=self._block_size,
+            blocks_a_request=self._blocks_a_request,
+        )
+
+
+def laid_out(
+    asked: Sequence[Asked],
+    *,
+    shapes: Sequence[Shape],
+    block_size: int,
+    blocks_a_request: int,
+) -> list[Laid]:
+    """The runs from pages of a step that asks `asked` of its requests.
+
+    The requests' scheduled tokens are the slots, in the requests' order,
+    cut into runs of no more slots and answers than the largest of
+    `shapes` has, which are in order. Each run is in the smallest shape
+    that holds it, given what `FromPages.forward` takes. A pool's blocks
+    are of `block_size` positions, and a request of the whole context
+    has `blocks_a_request`. Raises ValueError for a request with no block
+    for a token it is to run.
+    """
+    slots = [
+        (which, at)
+        for which, each in enumerate(asked)
+        for at in range(each.done, each.done + each.scheduled)
+    ]
+    for which, at in slots:
+        blocks = asked[which].blocks
+        if at // block_size >= len(blocks):
+            raise ValueError(
+                f"A request has no block for position {at}: it has "
+                f"{len(blocks)} blocks of {block_size} positions. vLLM's "
+                "scheduler gives a request its blocks as it schedules its "
+                "tokens (block_ids, and new_block_ids after): were they "
+                "all passed on?"
+            )
+    most = shapes[-1]
+    runs = []
+    while slots:
+        run: list[tuple[int, int]] = []
+        answers: list[int] = []
+        while slots and len(run) < most.slots:
+            which, at = slots[0]
+            answered = at == len(asked[which].tokens) - 1
+            if answered and len(answers) == most.answers:
+                break
+            run.append(slots.pop(0))
+            if answered:
+                answers.append(len(run) - 1)
+        shape = next(
+            each
+            for each in shapes
+            if each.slots >= len(run) and each.answers >= len(answers)
+        )
+        # Past the last slot, that slot again, whole.
+        filled = [*run, *[run[-1]] * (shape.slots - len(run))]
+        # 💡 A run that answers nobody still gives logits, of its first
+        # slot, which nobody reads.
+        wanted = answers or [0]
+        wanted = [*wanted, *[wanted[-1]] * (shape.answers - len(wanted))]
+        runs.append(
+            Laid(
+                (
+                    torch.tensor(
+                        [asked[which].tokens[at] for which, at in filled]
+                    ),
+                    torch.tensor([at for _, at in filled]),
+                    torch.tensor(
+                        [
+                            asked[which].blocks[at // block_size] * block_size
+                            + at % block_size
+                            for which, at in filled
+                        ]
+                    ),
+                    torch.tensor(
+                        [
+                            [
+                                *asked[which].blocks,
+                                *[0]
+                                * (blocks_a_request - len(asked[which].blocks)),
+                            ]
+                            for which, _ in filled
+                        ]
+                    ),
+                    torch.tensor(wanted),
+                ),
+                [run[slot][0] for slot in answers],
+            )
+        )
+    return runs
+
+
 class _Cache(torch.nn.Module):
     """One attention layer's keys and values, a row a position."""
 
@@ -227,11 +472,13 @@ class _Cache(torch.nn.Module):
 def buckets_told(told: str | None, *, context: int) -> list[int]:
     """The buckets a worker is told to have, in order: `PREFILL`'s value.
 
-    `told` is the numbers of positions with commas between, or None for
-    `DEFAULT_BUCKETS`, and `context` how many positions the cache has.
-    The bucket of 1 is always among them. Raises ValueError for what is
-    no number of positions the context has, or for more buckets than a
-    card's program has entries.
+    `told` is the numbers of tokens with commas between, or None for
+    `DEFAULT_BUCKETS`, and `context` how many positions a request may
+    have. The bucket of 1 is always among them. Raises ValueError for
+    what is no number from 1 to the context, or for more buckets than a
+    card's program has entries. ⚠️ A run of several requests' tokens
+    could hold more than the context, and no bucket may: a longer run
+    was not tried.
     """
     if told is None:
         return sorted({1, *(b for b in DEFAULT_BUCKETS if b <= context)})
@@ -239,7 +486,7 @@ def buckets_told(told: str | None, *, context: int) -> list[int]:
         buckets = sorted({1, *(int(each) for each in told.split(","))})
     except ValueError:
         raise ValueError(
-            f"{PREFILL} is {told!r}, and should be numbers of positions "
+            f"{PREFILL} is {told!r}, and should be numbers of tokens "
             f"with commas between them, as in {PREFILL}=8,32."
         ) from None
     if buckets[0] < 1 or buckets[-1] > context:

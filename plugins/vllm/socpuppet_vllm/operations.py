@@ -72,6 +72,36 @@ def _(
     return None
 
 
+@torch.library.custom_op("socpuppet::attention_pages", mutates_args=())
+def attention_pages(
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    rows: torch.Tensor,
+    layer: str,
+) -> None:
+    """Say where an attention layer keeps several requests' keys and values.
+
+    As `attention_cache` does for one request's: the layer of vLLM's named
+    `layer` keeps them in `keys` and `values`, a pool the requests share,
+    and this run's slots are at `positions` of their requests, write the
+    rows `slot_mapping` and read the rows `rows` (`attention_from_pages`).
+    """
+
+
+@attention_pages.register_fake
+def _(
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    rows: torch.Tensor,
+    layer: str,
+) -> None:
+    return None
+
+
 def in_socpuppets_terms(
     graph: GraphModule, *, layers: dict[str, Any]
 ) -> GraphModule:
@@ -101,21 +131,29 @@ def in_socpuppets_terms(
     return graph
 
 
-def _caches_said(graph: GraphModule) -> dict[str, tuple[Node, Node, Node]]:
+#: The operations a step says its layers' caches with, and what attends
+#: from what each says.
+_CACHES: dict[str, Callable[..., None]] = {}
+
+
+def _caches_said(
+    graph: GraphModule,
+) -> dict[str, tuple[Callable[..., None], tuple[Node, ...]]]:
     """Where `graph` says its attention layers keep their keys and values.
 
-    By the layer's name: its keys, its values and the run's positions, as
-    `attention_cache` was called with them. The calls are taken out of the
-    graph: they have said what they had to.
+    By the layer's name: what attends from such a cache, and what the
+    cache's operation was called with before the layer's name
+    (`attention_cache`, or `attention_pages`). The calls are taken out of
+    the graph: they have said what they had to.
     """
     kept = {}
     for node in list(graph.graph.nodes):
-        if (
-            node.op == "call_function"
-            and _name_of(node.target) == "socpuppet::attention_cache"
-        ):
-            keys, values, positions, layer = node.args
-            kept[layer] = (keys, values, positions)
+        if node.op != "call_function":
+            continue
+        attend = _CACHES.get(_name_of(node.target) or "")
+        if attend is not None:
+            *said, layer = node.args
+            kept[layer] = (attend, tuple(said))
             graph.graph.erase_node(node)
     return kept
 
@@ -344,15 +382,15 @@ def _attention(
     node: Node,
     *,
     layers: dict[str, Any],
-    kept: dict[str, tuple[Node, Node, Node]],
+    kept: dict[str, tuple[Callable[..., None], tuple[Node, ...]]],
     **_: Any,
 ) -> None:
     query, key, value, output, name = node.args[:5]
     layer = _layer_name(name)
     scale = float(layers[layer].impl.scale)
     if layer in kept:
-        node.target = _attend_from_a_cache_into
-        node.args = (query, key, value, output, *kept[layer], scale)
+        node.target, said = kept[layer]
+        node.args = (query, key, value, output, *said, scale)
     else:
         node.target = _attend_into
         node.args = (query, key, value, output, scale)
@@ -387,6 +425,37 @@ def _attend_from_a_cache_into(
         )
     )
 
+
+def _attend_from_pages_into(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    output: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    rows: torch.Tensor,
+    scale: float,
+) -> None:
+    """The same, of a run's slots, from the pool their requests share."""
+    output.copy_(
+        attention_from_pages(
+            query,
+            key,
+            value,
+            keys,
+            values,
+            positions,
+            slot_mapping,
+            rows,
+            scale=scale,
+        )
+    )
+
+
+_CACHES["socpuppet::attention_cache"] = _attend_from_a_cache_into
+_CACHES["socpuppet::attention_pages"] = _attend_from_pages_into
 
 _REWRITES: dict[str, Callable[..., None]] = {
     "vllm::all_reduce": _all_reduce,

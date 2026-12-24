@@ -25,6 +25,7 @@ from socpuppet_vllm.operations import (
     causal_attention,
     rows_of,
 )
+from socpuppet_vllm.step import Asked, Shape, laid_out
 
 import numpy_card
 from socpuppet.torch_backend import CardBackend
@@ -36,7 +37,7 @@ BLOCKS_A_REQUEST = 2
 POOL = 6
 
 
-class Asked(NamedTuple):
+class Request(NamedTuple):
     """A request: its positions' queries, keys and values, and its blocks
     in order, with 0 for one it has not been given yet."""
 
@@ -51,7 +52,7 @@ def a_request(positions, *, blocks, heads=4):
     keys and values, or of as many `heads` as those, with the blocks
     `blocks`."""
     assert len(blocks) == BLOCKS_A_REQUEST
-    return Asked(
+    return Request(
         torch.randn(positions, heads, 8),
         torch.randn(positions, 2, 8),
         torch.randn(positions, 2, 8),
@@ -321,3 +322,127 @@ class TestAttentionFromPagesOnACard:
 
         torch.testing.assert_close(kept.keys, keys, rtol=0, atol=0)
         torch.testing.assert_close(kept.values, values, rtol=0, atol=0)
+
+
+class LaidOut(NamedTuple):
+    """A run laid out, as plain lists: what it is given, by vLLM's names,
+    and which of the step's requests it answers."""
+
+    tokens: list[int]
+    positions: list[int]
+    slot_mapping: list[int]
+    block_table: list[list[int]]
+    logits_indices: list[int]
+    answers: list[int]
+
+
+def runs_of(asked, *, shapes):
+    """The runs of a step that asks `asked`, in `shapes`. Blocks are of 4
+    positions, and a request has 2 at most."""
+    return [
+        LaidOut(*[each.tolist() for each in laid.given], laid.answers)
+        for laid in laid_out(
+            asked,
+            shapes=[Shape(*each) for each in shapes],
+            block_size=BLOCK,
+            blocks_a_request=BLOCKS_A_REQUEST,
+        )
+    ]
+
+
+class TestAStepsTokensLaidOutInRuns:
+    def test_a_prompt_shorter_than_its_shape_is_filled_with_its_last_slot_again(
+        self,
+    ):
+        prompt = Asked([11, 12, 13], done=0, scheduled=3, blocks=[3])
+
+        (run,) = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert run.tokens == [11, 12, 13, 13]
+        assert run.positions == [0, 1, 2, 2]
+        assert run.slot_mapping == [3 * BLOCK + 0, 3 * BLOCK + 1, 14, 14]
+        assert run.block_table == [[3, 0]] * 4
+        assert run.logits_indices == [2]
+
+    def test_a_token_past_a_requests_first_block_is_written_to_its_second(self):
+        # Its sixth token, of which the cards have run five.
+        request = Asked(list(range(6)), done=5, scheduled=1, blocks=[3, 1])
+
+        (run,) = runs_of([request], shapes=[(1, 1)])
+
+        assert run.positions == [5]
+        assert run.slot_mapping == [1 * BLOCK + 1]
+        assert run.block_table == [[3, 1]]
+
+    def test_two_requests_tokens_share_a_run_which_answers_both_in_their_order(
+        self,
+    ):
+        asked = [
+            Asked([11, 12, 13], done=2, scheduled=1, blocks=[3]),
+            Asked([21, 22], done=0, scheduled=2, blocks=[5]),
+        ]
+
+        (run,) = runs_of(asked, shapes=[(1, 1), (4, 2)])
+
+        assert run.tokens == [13, 21, 22, 22]
+        # Each slot at its own request's position, in its own request's
+        # block: the first's third token, the second's first two.
+        assert run.positions == [2, 0, 1, 1]
+        assert run.slot_mapping == [3 * BLOCK + 2, 5 * BLOCK, 5 * BLOCK + 1, 21]
+        assert run.block_table == [[3, 0], [5, 0], [5, 0], [5, 0]]
+        assert run.logits_indices == [0, 2]
+        assert run.answers == [0, 1]
+
+    def test_a_request_whose_tokens_are_not_all_scheduled_is_not_answered(self):
+        # 🎓 vLLM's scheduler may hand a long prompt out in chunks.
+        chunk = Asked([11, 12, 13, 14, 15], done=0, scheduled=4, blocks=[3, 1])
+
+        (run,) = runs_of([chunk], shapes=[(4, 1)])
+
+        assert run.answers == []
+
+    def test_more_tokens_than_the_largest_shape_holds_are_several_runs(self):
+        prompt = Asked(
+            [11, 12, 13, 14, 15, 16], done=0, scheduled=6, blocks=[3, 1]
+        )
+
+        first, second = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert first.tokens == [11, 12, 13, 14]
+        assert first.answers == []
+        assert second.tokens == [15, 16, 16, 16]
+        assert second.answers == [0]
+
+    def test_more_requests_to_answer_than_the_largest_shape_answers_are_several_runs(
+        self,
+    ):
+        asked = [
+            Asked([10 * each], done=0, scheduled=1, blocks=[each])
+            for each in (1, 2, 3)
+        ]
+
+        first, second = runs_of(asked, shapes=[(4, 2)])
+
+        assert first.tokens == [10, 20, 20, 20]
+        assert first.answers == [0, 1]
+        assert second.tokens == [30, 30, 30, 30]
+        assert second.answers == [2]
+
+    def test_a_run_is_in_the_smallest_shape_that_holds_its_slots_and_its_answers(
+        self,
+    ):
+        asked = [
+            Asked([10 * each], done=0, scheduled=1, blocks=[each])
+            for each in (1, 2)
+        ]
+
+        (run,) = runs_of(asked, shapes=[(1, 1), (4, 1), (4, 4)])
+
+        assert run.tokens == [10, 20, 20, 20]
+        assert run.logits_indices == [0, 1, 1, 1]
+
+    def test_refuses_a_request_that_has_no_block_for_a_token_it_is_to_run(self):
+        short = Asked(list(range(6)), done=4, scheduled=2, blocks=[3])
+
+        with pytest.raises(ValueError, match="no block for position 4"):
+            runs_of([short], shapes=[(4, 1)])

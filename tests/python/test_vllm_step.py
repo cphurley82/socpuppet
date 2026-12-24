@@ -68,14 +68,31 @@ def stepping(directory, prompt, *, buckets):
     """What each step of vLLM's model of the Llama in `directory` answered
     `prompt` with on a card in numpy, the step from a cache with runs of
     as many positions as `buckets` says."""
+    return said_by_vllm_stepping(
+        directory,
+        ",".join(map(str, prompt)),
+        str(llama.TOKENS),
+        ",".join(map(str, buckets)),
+    )
+
+
+def stepping_from_pages(directory, asked, *, count):
+    """What the step from pages of vLLM's model of the Llama in `directory`
+    answered several requests with on a card in numpy, `count` tokens
+    each: `asked` is vllm_stepping.py's, the requests and the steps."""
+    return said_by_vllm_stepping(
+        directory, "-", str(count), "-", json.dumps(asked)
+    )["from_pages"]
+
+
+def said_by_vllm_stepping(directory, *arguments):
+    """The line of JSON vllm_stepping.py prints, given `arguments`."""
     run = subprocess.run(
         [
             sys.executable,
             str(Path(__file__).with_name("vllm_stepping.py")),
             str(directory),
-            ",".join(map(str, prompt)),
-            str(llama.TOKENS),
-            ",".join(map(str, buckets)),
+            *arguments,
         ],
         env=its_environment({}),
         capture_output=True,
@@ -125,7 +142,9 @@ class TestAStepFromACache:
         # empty the cache in the middle of a request.
         assert "the backend is sealed" in said["from_a_cache"]["refused"]
 
-    def test_gives_a_run_a_token_and_its_position_and_no_more(self, stepped):
+    def test_gives_a_run_of_one_token_one_slot_and_one_answer_and_no_more(
+        self, stepped
+    ):
         _, said = stepped
 
         assert set(said["from_a_cache"]["given"]) == {A_TOKEN}
@@ -212,3 +231,63 @@ class TestAStepFromACacheOfMoreBucketsThanPyTorchKeepsShapesOfAModel:
         said = stepping(directory, PROMPT, buckets=range(1, one_more + 1))
 
         assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
+
+
+#: The bytes a run from pages is given for a slot: its token, its position,
+#: the pool's row it writes and its request's four blocks, integers; and
+#: for a slot whose logits are wanted, its number.
+A_SLOT = (3 + 4) * 4
+AN_ANSWER = 4
+
+#: Three requests, of which spam and eggs are answered together, and ham
+#: once they are done, in blocks that were spam's.
+TOGETHER = {
+    "block_size": 8,
+    "blocks": 9,
+    # Runs of one slot, or of four with two answers.
+    "shapes": [[1, 1], [4, 2]],
+    "prompts": {"spam": [1, 2, 3, 4, 5], "eggs": [9, 8, 7], "ham": [5, 4]},
+    "blocks_of": {
+        "spam": [3, 1, 5, 7],
+        "eggs": [4, 2, 8, 6],
+        "ham": [1, 3, 7, 5],
+    },
+    "steps": [
+        # Most of spam's prompt, then the rest of it with eggs's, whole.
+        {"spam": 4},
+        {"spam": 1, "eggs": 3},
+        *[{"spam": 1, "eggs": 1}] * 3,
+        {"ham": 2},
+        *[{"ham": 1}] * 3,
+    ],
+}
+
+
+class TestAStepFromPagesOfRequestsWhoseTokensShareItsRuns:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def stepped(tiny):
+        """The tiny Llama, and what the step from pages answered
+        `TOGETHER`'s requests with, four tokens each."""
+        model, directory = tiny
+        return model, stepping_from_pages(directory, TOGETHER, count=4)
+
+    @pytest.mark.parametrize("name", ["spam", "eggs", "ham"])
+    def test_answers_each_with_pytorchs_tokens_for_its_prompt_alone(
+        self, stepped, name
+    ):
+        model, said = stepped
+
+        assert (
+            said["tokens"][name]
+            == pytorchs_answer(model, TOGETHER["prompts"][name])[:4]
+        )
+
+    def test_gives_a_run_its_slots_and_which_are_to_be_answered_and_no_more(
+        self, stepped
+    ):
+        _, said = stepped
+
+        of_four = 4 * A_SLOT + 2 * AN_ANSWER
+        of_one = A_SLOT + AN_ANSWER
+        assert said["given"] == [*[of_four] * 6, *[of_one] * 3]
