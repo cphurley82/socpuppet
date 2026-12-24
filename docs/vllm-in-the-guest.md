@@ -25,10 +25,10 @@ What the second prints:
 ```text
 🐧 vLLM in the guest on four cards, Zephyr: 'The puppet show begins' → [29889, 739, 471, 263, 1407, 4266, 1510, 29889]
 '. It was a very special show.', the engine started in 13.0 s and answered in 2.5 s; the guest took 24 s on the wall;
-guest: across the link card0 702 writes of 2608632 bytes, card1 702 writes of 2608632 bytes, …
+guest: across the link card0 432 writes of 2336448 bytes, card1 432 writes of 2336448 bytes, …
 ```
 
-The tokens first, and the text they spell. Then how long vLLM's engine took to start, and to answer, as it measures them in the guest, and the guest's whole run, from QEMU's start to its power-off. Last, what each card sent across the scale-up link, as the switch counted it: 13 runs of a token each, from [the cards' key-value cache](vllm-plugin.md#what-crosses-the-link), where the boot with no cache sends 432 writes of 27,508,416 bytes a card. The test holds both to the byte.
+The tokens first, and the text they spell. Then how long vLLM's engine took to start, and to answer, as it measures them in the guest, and the guest's whole run, from QEMU's start to its power-off. Last, what each card sent across the scale-up link, as the switch counted it: 8 runs, [the prompt's](vllm-plugin.md#a-prompt-in-one-run) and one for each token after it but the last, from [the cards' key-value cache](vllm-plugin.md#what-crosses-the-link), where the boot with no cache sends its 432 writes with 27,508,416 bytes a card. The test holds both to the byte.
 
 ## What runs where
 
@@ -117,15 +117,15 @@ did mark generation 2 ready
 
 vLLM is never told, and one program at a time has a card, so the work is shared: the operator mends the link and the switch's routes, card 2's worker enables its card, gives it its ID and loads its program again, and they tell each other through files in `/run/socpuppet`. [vLLM on the cards](vllm-plugin.md#when-a-card-or-a-link-fails) follows one reset step by step, and it is the same code here: only the way to a card differs, the driver in place of vfio-user. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with the reason `error`, and vLLM stays up for the next.
 
-💡 **The middle of a request is by the link's count**: the operator counts the writes of the first request, and plays the fault once a quarter as many have crossed in the second: a few runs in, where the prompt's runs come one straight after another, so that the fault cuts a run short. ⚠️ A mend that loads the programs again empties the cards' caches, so every rank runs the request's tokens again from position 0 ([why every rank](vllm-plugin.md#when-a-card-or-a-link-fails)). vLLM's process prints how many runs each rank did a second time, and the test holds the four to one count, and that count to the switch's: as many runs must have crossed the link again.
+💡 **The middle of a request is by the link's count**: the operator counts the writes of the first request, and plays the fault once an eighth as many have crossed in the second: among the prompt's runs, which come one straight after another, so that the fault cuts a run short. A prompt of six tokens is [one run](vllm-plugin.md#a-prompt-in-one-run), so with `--mid-request` the workers are told two tokens to a run (`SOCPUPPET_PREFILL=2`): the prompt is three runs, and the fault falls in the second. ⚠️ A mend that loads the programs again empties the cards' caches, so every rank runs the request's tokens again from position 0 ([why every rank](vllm-plugin.md#when-a-card-or-a-link-fails)). vLLM's process prints how many runs each rank did a second time, and the test holds the four to one count, and that count to the switch's: as many runs must have crossed the link again.
 
 ```text
 fault: card 2 is reset, in the middle of the second request
-{"prompt": [1, 450, …], "tokens": [29889, 739, …], …, "answered": 3.5, "ran_again": [4, 4, 4, 4]}
-across the link card0 1622 writes of 6024020 bytes, card1 1622 writes of 6024020 bytes, …
+{"prompt": [1, 450, …], "tokens": [29889, 739, …], …, "answered": 1.2, "ran_again": [1, 1, 1, 1]}
+across the link card0 1162 writes of 5059880 bytes, card1 1162 writes of 5059880 bytes, …
 ```
 
-The counters are of both requests: 702 writes a card for the first, and 920 for the second, which is 17 runs of 54 writes, the four before the fault and the request's thirteen from position 0, and two writes of the run that was cut short. 💡 A link that goes down between two runs and is mended before the next cuts nothing short: then nothing is loaded or run again, and the second request is 702 writes too.
+The counters are of both requests. With two tokens to a run a request is 10 runs of 54 writes, three of the prompt and seven after: 540 writes a card for the first, and 622 for the second, which is 11 runs, the one before the fault and the request's ten from position 0, and 28 writes of the run that was cut short. 💡 A link that goes down between two runs and is mended before the next cuts nothing short: then nothing is loaded or run again, and the second request is 540 writes too.
 
 Two of the ten reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
 
@@ -191,17 +191,17 @@ What differs from the blade's four cards:
 
 ### What it found on the grid
 
-On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show begins" and eight tokens. **From the chips' cache**, one run of each, with 7 to 14 other programs wanting its cores (the load average):
+On this machine, a 24-core x86-64 with 62 GB, under KVM, for "The puppet show begins" and eight tokens. **From the chips' cache, [the prompt in one run](vllm-plugin.md#a-prompt-in-one-run)**, one run of each, with 8 to 10 other programs wanting its cores (the load average):
 
 | The chips' firmware | The chips | The step | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
 |---|---|---|---|---|---|
-| 🎭 the stand-in | in the test's process | from the cache | 16.5 | 12.9 | 40 |
-| 🎭 the stand-in | in the test's process | the whole context | 17.1 | 18.2 | 46 |
-| Zephyr | in the test's process | from the cache | 18.4 | 15.3 | 44 |
-| 🎭 the stand-in | on four cores, a row each | from the cache | 16.6 | 8.1 | 35 |
-| Zephyr | on four cores, a row each | from the cache | 16.8 | 10.5 | 38 |
+| 🎭 the stand-in | in the test's process | from the cache | 19.1 | 5.8 | 35 |
+| 🎭 the stand-in | in the test's process | the whole context | 16.1 | 7.8 | 34 |
+| Zephyr | in the test's process | from the cache | 20.1 | 5.2 | 36 |
+| 🎭 the stand-in | on four cores, a row each | from the cache | 22.0 | 1.3 | 34 |
+| Zephyr | on four cores, a row each | from the cache | 19.9 | 1.5 | 31 |
 
-⚠️ From the cache an answer is 13 runs where the whole context is 8, and what a run costs this machine is mostly not the chips' arithmetic ([why](vllm-plugin.md#what-it-found)): in the test's process, where numpy is as it comes and the whole context's arithmetic is slow, the cache answered sooner. With a row to a core, where numpy is kept to one thread, it took 8 s where the whole context had taken 4 s the day before.
+From the cache an answer is 8 runs, as the whole context's is, the prompt's of eight positions and seven of one. ⚠️ What a run costs this machine is mostly not the chips' arithmetic ([why](vllm-plugin.md#what-it-found)), and in the test's process numpy is as it comes, which is slow with sixteen chips; with a row to a core, where numpy is kept to one thread, the answer takes a quarter of the time. Starting takes 3 to 4 s longer from the cache, the step being compiled twice in each of sixteen workers.
 
 **Before the cache**, so with the whole context, with 5 to 30 other programs wanting its cores and numpy kept to one thread in the simulation (`OPENBLAS_NUM_THREADS=1`):
 
@@ -248,10 +248,10 @@ did keep the link between cards 2 and 3 down, as the fabric manager holds it
 did mark the fabric ready
 heard every card's worker say its card is well
 did mark generation 2 ready
-across the grid's links, 96 ways, 96 of them written to: 127984 accesses of 308503456 bytes, of which passed on 1146
+across the grid's links, 96 ways, 96 of them written to: 93912 accesses of 293145904 bytes, of which passed on 880
 ```
 
-The operator keeps the link down, as one to be looked at, and everything that went by it goes round: what chips 2 and 3 send each other by way of chip 0, and what either sent down the other's column by its own column first. 💡 The counters, which are of both requests, show it. A whole request by the detour has 1,144 accesses passed on by a chip between: 2 for each of a run's 22 collectives, each way, for 13 runs. Here there are 1,146: those, and a write and an atomic more, one part of the run that was cut short. The fault cut the request's fifth run short, the mend loaded all sixteen programs again, and with their caches gone the ranks ran the request again from its first token, every run of it by the detour: `ran_again` is 4 on each of the sixteen, and the cards' own accesses are four runs' more than two requests'.
+The operator keeps the link down, as one to be looked at, and everything that went by it goes round: what chips 2 and 3 send each other by way of chip 0, and what either sent down the other's column by its own column first. 💡 The counters, which are of both requests, show it. With `--mid-request` a request is 10 runs, [two tokens to a run](#when-a-card-or-a-link-fails) for the prompt, and a whole request by the detour has 880 accesses passed on by a chip between: 2 for each of a run's 22 collectives, each way, for 10 runs. Here there are those 880, and in another boot 884, with two parts of the run that was cut short. The fault cut the request's third run short, the mend loaded all sixteen programs again, and with their caches gone the ranks ran the request again from its first token, every run of it by the detour: `ran_again` is 2 on each of the sixteen, and the cards' own accesses are two runs' more than two requests', and the part of the third.
 
 ```text
 fault: card 2 is reset, in the middle of the second request
@@ -276,23 +276,23 @@ did mark generation 2 ready
 
 A chip that is reset has an empty table, which is how the operator knows it at once, and the others go round it while its firmware starts again. Then the operator writes its table, and its ID is its worker's to give, which has the chip open ([step by step](vllm-plugin.md#on-a-grid)). 🎭 The stand-in is back before the operator has looked, so there the links are seen to `go down and come up again`, and nothing is taken out. ⚠️ A Zephyr chip that is reset boots from its ROM, so those boots serve the chips from a process of the simulation's, which gives each its ROM (`serve_in_a_process(..., card_rom=...)`), and the last two of them with [a row of chips on each of four cores](placement.md#a-qemu-guests-cards-on-cores).
 
-What a fault cost, in seconds to answer the request it came to beside the request before it, from the chips' cache, with 4 to 16 other programs wanting this machine's cores. Each is one run, but for a link down in the middle, which is the range of three. ⚠️ Read them for which is larger. A fault in the middle comes a quarter of the way into the request and cuts a run short, so its mend has sixteen programs of 56 MB to load again and the four to six runs before it to do again.
+What a fault cost, in seconds to answer the request it came to beside the request before it, from the chips' cache, with 8 to 14 other programs wanting this machine's cores. Each is one run, but for a link down in the middle on the stand-in, which is two. ⚠️ Read them for which is larger. A fault in the middle comes an eighth of the way into a request of two tokens to a run and cuts a run short, so its mend has sixteen programs of 56 MB to load again and the two or three runs before it to do again.
 
 | What went wrong | The chips | The request before (s) | The request it came to (s) | Runs done again |
 |---|---|---|---|---|
-| a chip reset between two requests | 🎭 the stand-in, in a process of their own | 6.2 | 6.4 | 0 |
-| | Zephyr, in a process of their own | 10.5 | 10.1 | 0 |
-| a chip reset in the middle | 🎭 the stand-in, in a process of their own | 6.5 | 9.3 | 5 |
-| | Zephyr, in a process of their own | 9.1 | 16.1 | 6 |
-| | 🎭 the stand-in, on four cores | 8.5 | 13.8 | 6 |
-| | Zephyr, on four cores | 11.3 | 15.1 | 6 |
-| a link down between two requests | 🎭 the stand-in, in the test's process | 9.9 | 10.9 | 0 |
-| | Zephyr, in the test's process | 16.4 | 17.4 | 0 |
-| a link down in the middle | 🎭 the stand-in, in the test's process | 10.4 to 10.6 | 12.5 to 14.2 | 4 |
-| | Zephyr, in the test's process | 14.9 to 16.0 | 22.1 to 23.3 | 4 or 5 |
+| a chip reset between two requests | 🎭 the stand-in, in a process of their own | 1.6 | 1.7 | 0 |
+| | Zephyr, in a process of their own | 2.2 | 3.0 | 0 |
+| a chip reset in the middle | 🎭 the stand-in, in a process of their own | 2.0 | 2.7 | 3 |
+| | Zephyr, in a process of their own | 3.2 | 3.4 | 3 |
+| | 🎭 the stand-in, on four cores | 1.7 | 2.5 | 3 |
+| | Zephyr, on four cores | 2.0 | 2.4 | 3 |
+| a link down between two requests | 🎭 the stand-in, in the test's process | 6.7 | 7.3 | 0 |
+| | Zephyr, in the test's process | 6.1 | 5.9 | 0 |
+| a link down in the middle | 🎭 the stand-in, in the test's process | 5.6 | 6.5 to 6.8 | 2 or 3 |
+| | Zephyr, in the test's process | 5.8 | 8.2 | 2 |
 
 - **A fault between two requests costs next to nothing**: the mend, and for a reset chip its own program loaded again. No request had a cache to lose.
-- **A fault in the middle cost 2 to 8 s**: the loads, the runs again, and for a reset Zephyr chip its firmware's boot.
+- **A fault in the middle cost 0.2 to 2.4 s**: the loads, the runs again, and for a reset Zephyr chip its firmware's boot.
 - **The tending itself did not show**, measured before the cache. A request with nobody tending was no quicker, in one run of each under the same load (33 s against 13 to 15 s, in the test's process): the operator's 112 register reads a look are few beside what sixteen workers ask their chips. 🚧 It is not measured on a quiet machine.
 - ⚠️ **The rows with the chips in the test's process are slower than the rest, fault or not**: there numpy is as it comes, where a process the simulation starts keeps it to one thread ([why that matters](placement.md#does-it-pay)).
 
@@ -321,17 +321,17 @@ What is not on it comes from the checkout at boot, on two 9p shares, so it is ne
 
 ## What it found
 
-On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens. **From the cards' cache**, under KVM, one run of each, with four or five other programs wanting its cores:
+On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens. **From the cards' cache, [the prompt in one run](vllm-plugin.md#a-prompt-in-one-run)**, under KVM, one run of each, with three or four other programs wanting its cores:
 
 | The cards' firmware | The cards | The step | Engine started (s) | Answered (s) | The guest, start to power-off (s) |
 |---|---|---|---|---|---|
-| 🎭 the stand-in | in the test's process | from the cache | 12.7 | 2.5 | 24 |
-| 🎭 the stand-in | in the test's process | the whole context | 12.8 | 6.2 | 30 |
-| Zephyr | in the test's process | from the cache | 13.0 | 2.5 | 24 |
-| 🎭 the stand-in | on five cores | from the cache | 13.0 | 1.7 | 23 |
-| Zephyr | on five cores | from the cache | 12.9 | 1.4 | 23 |
+| 🎭 the stand-in | in the test's process | from the cache | 14.4 | 0.7 | 24 |
+| 🎭 the stand-in | in the test's process | the whole context | 12.8 | 4.9 | 27 |
+| Zephyr | in the test's process | from the cache | 14.5 | 0.4 | 24 |
+| 🎭 the stand-in | on five cores | from the cache | 14.4 | 0.3 | 24 |
+| Zephyr | on five cores | from the cache | 14.3 | 0.3 | 23 |
 
-In the test's process, where numpy is as it comes, the cache answers in under half the whole context's time: there the context's arithmetic is what takes long, and the cache has a thirty-second of it. ⚠️ With numpy kept to one thread it does not, [13 runs taking longer than 8](vllm-plugin.md#what-it-found). Each card sent 702 writes of 2,608,632 bytes from the cache, and 432 of 27,508,416 with the whole context.
+From the cache the answer is 8 runs, as the whole context's is: the prompt's, of eight positions, and seven of one position, where each of the whole context's is of 32. It answers in a seventh of the time or less. Starting takes a second and a half longer, the step being compiled twice in each worker, for eight positions and for one. Each card sent 432 writes of 2,336,448 bytes from the cache, and 432 of 27,508,416 with the whole context.
 
 **The tables below are older than the cache**, so theirs is the whole context. The test takes KVM where `/dev/kvm` opens to its user (🎓 KVM is Linux's way of running a guest's instructions on the machine's own CPU), and QEMU's translation of every instruction where it does not:
 

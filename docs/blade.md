@@ -178,7 +178,7 @@ How to read it: one run of a card's program, top to bottom. The yellow drum is t
 
 [The tensor engine's page](models/tensor-engine.md#a-key-value-cache) has the two operations, and why the engine itself needed no change.
 
-🎭 **What this leaves out.** Real serving software works a whole prompt out in one run (*prefill*) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM, the open inference server that [serves from these cards](vllm-plugin.md), keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place, and vLLM's plugin keeps [one like it](vllm-plugin.md#the-key-value-cache) for vLLM's own model. 🚧 Batches of requests, their caches in vLLM's pages, are the next milestone.
+🎭 **What this leaves out.** Real serving software works a whole prompt out in one run (*prefill*) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM, the open inference server that [serves from these cards](vllm-plugin.md), keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place, and vLLM's plugin keeps [one like it](vllm-plugin.md#the-key-value-cache) for vLLM's own model, whose prompt it does take [in one run](vllm-plugin.md#a-prompt-in-one-run). 🚧 Batches of requests, their caches in vLLM's pages, are the next milestone.
 
 ## The collectives
 
