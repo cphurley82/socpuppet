@@ -22,8 +22,9 @@ A step, then, in each rank, is:
 2. **Load** the program again, if the card has forgotten it, or the run
    before this was stopped halfway, and say so to every rank.
 3. **Run** it, once for each of the step's runs the cards do not hold,
-   watching the record: a run still going when the generation moves on is
-   aborted, since a peer it waits for may never come.
+   each from the entry of the program it names (`Run`), watching the
+   record: a run still going when the generation moves on is aborted,
+   since a peer it waits for may never come.
 4. **Agree**, after each run. If every rank's run finished, that run is
    done. If one did not, all start again from 1. A rank whose card failed
    told the operator at once, which is what stops the others' runs.
@@ -52,7 +53,7 @@ import contextlib
 import time
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from socpuppet.accelerator_host import status_name
 from socpuppet.errors import (
@@ -93,6 +94,17 @@ class StepFailed(RuntimeError):
 
 class _NotTogether(Exception):
     """A part of a step was not done by every rank: it may be tried again."""
+
+
+class Run(NamedTuple):
+    """One run of a rank's program: all a card is told to do it."""
+
+    #: Which entry of the program it runs.
+    entry: int
+    #: What it is given, the entry's input.
+    given: bytes
+    #: How many bytes the entry's output is.
+    output_length: int
 
 
 class Rank:
@@ -140,8 +152,8 @@ class Rank:
         """
         self._join(time.monotonic() + self._patience)
 
-    def run(self, runs: Sequence[bytes], held: int) -> bytes:
-        """Run the group's program on each of `runs` in turn: the last's output.
+    def run(self, runs: Sequence[Run], held: int) -> bytes:
+        """Do each of `runs` of the group's program in turn: the last's output.
 
         The cards hold what the first `held` of them left there, fewer
         than there are, and those are not run again; unless any rank's
@@ -255,12 +267,14 @@ class Rank:
         self._must_load = False
         return True
 
-    def _run(self, input_: bytes, deadline: float) -> bytes:
+    def _run(self, run: Run, deadline: float) -> bytes:
         """One run, stopped if the fabric changes under it, or it is late."""
-        handle, lowered = self._backend.loaded()
+        handle, _ = self._backend.loaded()
         carry_out = self._host.carry_out
         job = carry_out(
-            self._card.execute(handle, input_, lowered.program.output_length)
+            self._card.execute(
+                handle, run.given, run.output_length, entry=run.entry
+            )
         )
         stops_by = None
         while not carry_out(self._card.finished(job)):

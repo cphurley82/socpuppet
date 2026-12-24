@@ -61,6 +61,7 @@ from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
 from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
+from socpuppet.lowering import Lowered
 from socpuppet.torch_backend import CardBackend
 from socpuppet_vllm.cards import (
     DEFAULT_PATIENCE,
@@ -69,7 +70,7 @@ from socpuppet_vllm.cards import (
     OpenCard,
     open_card,
 )
-from socpuppet_vllm.rank import Rank, StepFailed
+from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.scheduler import failed_step
 from socpuppet_vllm.step import FromACache, Step, WholeContext, compiled
 
@@ -104,10 +105,10 @@ class CardWorker(WorkerBase):
         self._rank: Rank | None = None
         #: The tokens of each request, its prompt and its answer so far.
         self._tokens: dict[str, list[int]] = {}
-        #: What each run the cards hold was given, in order: the runs of
-        #: the one request that is being served, which left its tokens'
-        #: rows in the key-value cache; and how many tokens those are.
-        self._held: list[bytes] = []
+        #: The runs the cards hold, in order: those of the one request
+        #: that is being served, which left its tokens' rows in the
+        #: key-value cache; and how many tokens those are.
+        self._held: list[Run] = []
         self._kept = 0
 
     # ---- Starting.
@@ -242,8 +243,12 @@ class CardWorker(WorkerBase):
         assert self._rank is not None
         assert self._step is not None
         assert self._compiled is not None
-        given = list(self._held) if self._step.keeps else []
-        held = len(given)
+        # 💡 After a mend the ranks do these again as they were, a run a
+        # token of the answer so far, not the tokens packed into buckets
+        # afresh: fewer runs would do, and this keeps a run done again the
+        # run it was.
+        runs = list(self._held) if self._step.keeps else []
+        held = len(runs)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),
@@ -253,12 +258,26 @@ class CardWorker(WorkerBase):
             # 💡 Held back, the model works out its program's input and runs
             # nothing: the runs are the rank's, in step with the others'.
             for inputs in self._step.runs(tokens, self._kept):
-                self._compiled(*inputs)
-                given.append(self._backend.held)
-        output = self._rank.run(given, held)
-        self._held, self._kept = given, len(tokens)
-        _, lowered = self._backend.loaded()
-        return int(lowered.output_tensor(output)[0].argmax())
+                run, entry = self._held_back(inputs)
+                runs.append(run)
+        output = self._rank.run(runs, held)
+        self._held, self._kept = runs, len(tokens)
+        # The last run's entry says what its output is.
+        return int(entry.output_tensor(output)[0].argmax())
+
+    def _held_back(
+        self, inputs: tuple[torch.Tensor, ...]
+    ) -> tuple[Run, Lowered]:
+        """The run a call of the step with `inputs` is, and its entry.
+
+        Call it with the backend holding back: nothing is run.
+        """
+        assert self._backend is not None
+        assert self._compiled is not None
+        self._compiled(*inputs)
+        entry = self._backend.held_entry
+        assert entry is not None
+        return Run(entry.entry, self._backend.held, entry.output_length), entry
 
     def ran_again(self) -> int:
         """How many runs this rank has done again, since it started.

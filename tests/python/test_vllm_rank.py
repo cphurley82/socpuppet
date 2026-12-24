@@ -13,7 +13,9 @@ plugin; vLLM through the same faults is test_vllm_on_cards.py's.
 A step may be of several runs, of which the cards hold the earlier ones:
 what a key-value cache makes of a request, a run a token. The ranks then
 run the rest, and once any rank's program is loaded again, which loses
-what its card held, every rank runs them all again from the first.
+what its card held, every rank runs them all again from the first. And
+each run names the entry of the program it is of: the second entry of the
+program here all-reduces twice its input.
 
 On a grid the two ranks' cards are joined by a link of their own, with no
 switch: its operator brings the fabric up with the grid's fabric manager,
@@ -33,7 +35,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from socpuppet import _core
+from socpuppet import _core, tensor_operations
 
 pytest.importorskip(
     "socpuppet_vllm",
@@ -41,7 +43,7 @@ pytest.importorskip(
 )
 
 from socpuppet_vllm.fabric import recorded
-from socpuppet_vllm.rank import Rank, StepFailed
+from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
 from socpuppet.accelerator_program import Program
@@ -62,6 +64,10 @@ RANKS = range(len(IDS))
 UNLUCKY = 1
 #: Memory for a card's DMA: a little, as the programs are small.
 SHARED = 1024 * 1024
+#: The entries of the ranks' program, and the bytes a run of either is
+#: given and answers with: four numbers.
+ONCE, TWICE = 0, 1
+LENGTH = 16
 #: Seconds a step is given: far longer than mending takes, so that a step
 #: that is never mended fails; and where the operator is away, little, since
 #: the test waits it out, and room for the next step's mending still.
@@ -192,6 +198,32 @@ class TestAStepOfThreeRunsOfWhichTheCardsHoldTheFirstTwo:
             assert_every_rank_ran_all_three_again(group)
 
 
+class TestAStepWhoseRunsAreOfDifferentEntriesOfTheProgram:
+    def test_runs_each_from_its_own_entry(self, blade):
+        with blade.fabric.tended(), a_group(blade) as group:
+            once = group.adds_up(1, 2)
+
+            twice = group.adds_up(1, 2, entry=TWICE)
+
+        assert (once, twice) == ([3, 3], [6, 6])
+
+    @FAULTS
+    def test_with_a_fault_in_the_middle_runs_each_again_from_its_own(
+        self, blade, fault
+    ):
+        entries = [TWICE, ONCE, TWICE]
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.adds_up_the_last_of(THREE_RUNS[:2], entries=entries[:2])
+            group.as_the_unlucky_run_starts(lambda: fault(blade))
+
+            answered = group.adds_up_the_last_of(
+                THREE_RUNS, held=2, entries=entries
+            )
+
+        assert answered == [22, 22]
+        assert [each[-3:] for each in group.entries_run] == [entries, entries]
+
+
 class TestWhenTheProgramItselfFails:
     def test_the_step_fails_though_the_fabric_is_whole(self, blade):
         nobody = 0x3FF
@@ -304,26 +336,40 @@ class Group:
         self._threads = threads
         #: How each rank's last step ended, by rank.
         self.ended = []
-        #: The number each card was given at each run it started, by rank.
-        self.ran = [_recording_what_it_runs(each.card) for each in opened]
+        #: The number each card was given at each run it started, and the
+        #: entry the run was of, by rank.
+        self.ran, self.entries_run = map(
+            list,
+            zip(
+                *[_recording_what_it_runs(each.card) for each in opened],
+                strict=True,
+            ),
+        )
 
-    def adds_up(self, *numbers):
-        """The sum of `numbers`, one from each rank, as each rank has it.
+    def adds_up(self, *numbers, entry=ONCE):
+        """The sum of `numbers`, one from each rank, as each rank has it:
+        or twice the sum, from the program's entry `TWICE`.
 
         Raises what a rank's step raised, once every rank's has ended.
         """
-        return self.adds_up_the_last_of([numbers])
+        return self.adds_up_the_last_of([numbers], entries=[entry])
 
-    def adds_up_the_last_of(self, runs, *, held=0):
+    def adds_up_the_last_of(self, runs, *, held=0, entries=None):
         """A step of `runs`, each the numbers its ranks give it, of which
         the cards hold the first `held`: the last one's sum, as each rank
-        has it.
+        has it. Each run is of the entry `entries` says, `ONCE` if None.
 
         Raises what a rank's step raised, once every rank's has ended.
         """
+        entries = entries or [ONCE] * len(runs)
         steps = [
             self._threads.submit(
-                rank.run, [_four_of(numbers[at]) for numbers in runs], held
+                rank.run,
+                [
+                    Run(entry, _four_of(numbers[at]), LENGTH)
+                    for entry, numbers in zip(entries, runs, strict=True)
+                ],
+                held,
             )
             for at, rank in enumerate(self._ranks)
         ]
@@ -355,10 +401,10 @@ class Group:
         card = self._opened[UNLUCKY].card
         execute = card.execute
 
-        def execute_after(*args):
+        def execute_after(*args, **which):
             card.execute = execute
             happens()
-            return execute(*args)
+            return execute(*args, **which)
 
         card.execute = execute_after
 
@@ -369,34 +415,48 @@ def _four_of(number):
 
 
 def _recording_what_it_runs(card):
-    """Have `card` keep the number each run it starts is given: the list."""
-    ran = []
+    """Have `card` keep the number each run it starts is given, and the
+    entry each is of: the two lists."""
+    ran, entries = [], []
     execute = card.execute
 
-    def execute_and_keep(handle, given, output_length):
+    def execute_and_keep(handle, given, output_length, *, entry):
         ran.append(struct.unpack("<4f", given)[0])
-        return execute(handle, given, output_length)
+        entries.append(entry)
+        return execute(handle, given, output_length, entry=entry)
 
     card.execute = execute_and_keep
-    return ran
+    return ran, entries
 
 
 class Backend:
-    """🎭 A rank's program, in place of one PyTorch compiled."""
+    """🎭 A rank's program, in place of one PyTorch compiled.
+
+    Of two entries: `ONCE` all-reduces its input, four numbers, and
+    `TWICE` all-reduces twice its input.
+    """
 
     def __init__(self, host, card, *, rank, ids, columns):
         self._host, self._card = host, card
         self._program = Program()
-        part = self._program.input(16)
         communicator = Communicator(
-            self._program, rank=rank, ids=ids, columns=columns
+            self._program, rank=rank, ids=ids, columns=columns, capacity=LENGTH
         )
-        self._program.output(communicator.all_reduce(part))
+        self._program.output(
+            communicator.all_reduce(self._program.input(LENGTH))
+        )
+        self._program.entry()
+        part = self._program.input(LENGTH)
+        doubled = self._program.scratch(LENGTH)
+        self._program.step(
+            tensor_operations.ADD, [part, part], doubled, parameters=(1, 4)
+        )
+        self._program.output(communicator.all_reduce(doubled))
         self._handle = None
         self.load_again()
 
     def loaded(self):
-        return self._handle, SimpleNamespace(program=self._program)
+        return self._handle, None
 
     def load_again(self):
         if self._handle is not None:
