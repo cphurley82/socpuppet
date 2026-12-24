@@ -614,6 +614,13 @@ PYBIND11_MODULE(_core, m) {
              if (!ahead) return std::nullopt;
              return socpuppet::ToPicoseconds(*ahead).count();
            })
+      // None when a wait may be as long as it likes.
+      .def("longest_wait_on_the_wall_in_seconds",
+           [](NativePlatform& self) -> std::optional<double> {
+             const auto longest = self.platform.LongestWaitOnTheWall();
+             if (!longest) return std::nullopt;
+             return std::chrono::duration<double>(*longest).count();
+           })
       .def("time_in_picoseconds",
            [](NativePlatform& self) {
              return socpuppet::ToPicoseconds(self.platform.Time()).count();

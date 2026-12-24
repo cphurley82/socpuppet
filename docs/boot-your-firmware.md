@@ -161,6 +161,8 @@ tools/devcontainer.py \
 
 ⚠️ Start the run first and attach second, as here. The board's CPU is one of two models of the same core: the [DBT-RISE CPU](models/dbt-rise-cpu.md), the default, which interprets each instruction, or [QBox's CPU](models/qbox-cpu.md), QEMU's, which is faster and only in a build with QBox. With the DBT-RISE CPU the port is open as soon as the platform is built, and a debugger that attaches before `run` is shown registers from before the CPU's reset, a program counter of 0 among them ([upstream.md](upstream.md)); with QBox's CPU (`--cpu qbox_cpu`) the port opens when the run starts, and a debugger that attaches before is refused.
 
+💡 Ctrl-C in GDB stops firmware that is asleep, too. A run that lets idle time pass at the wall's pace (`run_free`, or the pump behind a terminal or a network cable) waits while the firmware sleeps, and while a CPU has a `gdb_port` it stops waiting a hundred times a second to hear the debugger.
+
 Breakpoints, stepping, backtraces and reading memory all work as on hardware. Simulated time only moves while the CPU runs, so you can sit at a breakpoint for as long as you like and no timer will have fired when you come back.
 
 On a board with more than one CPU ([boards.md](boards.md#the-host-with-the-ssd) has them), give the port to the one whose firmware you are debugging: `host(gdb_port=1234, drive_blocks=4096, drive=add_ssd)` debugs the host's, and `drive=functools.partial(add_ssd, gdb_port=1234)` the SSD's. The other CPU runs without waiting for anybody, and while yours sits at a breakpoint it waits too, so it will not have given up on you when you continue.

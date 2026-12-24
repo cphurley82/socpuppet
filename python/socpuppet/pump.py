@@ -154,6 +154,11 @@ def pump(
     the wall, and a far end that has something, or is due to, ends the
     wait. What a refresh hands the platform happens before the wait, and
     may wake the CPU.
+
+    🎓 A debugger is heard only as the platform runs. So while a CPU has a
+    `gdb_port`, a wait is a hundredth of a second at most
+    (`Platform.longest_wait_on_the_wall`): Ctrl-C in GDB is answered while
+    the firmware sleeps, and `until` is asked a hundred times a second.
     """
     look_again = 0.0
     #: Until when the far ends are taken to be talking: one had something.
@@ -206,12 +211,16 @@ def _wait_out(
 ) -> list[PumpedFarEnd]:
     """Wait on the wall for a sleeping CPU's next moment, `ahead` of now.
 
-    Or for `LONGEST_WAIT`, or until a far end is due, if either is sooner
-    or nothing is ahead. A far end whose descriptor becomes readable ends
-    the wait. The platform's clock moves on as far as the wall's did.
-    Returns the far ends that are readable.
+    Or for `LONGEST_WAIT`, or until a far end is due, or for as long as
+    the platform lets a run wait (`Platform.longest_wait_on_the_wall`: a
+    debugger is heard only as the platform runs), if any is sooner or
+    nothing is ahead. A far end whose descriptor becomes readable ends the
+    wait. The platform's clock moves on as far as the wall's did. Returns
+    the far ends that are readable.
     """
     waits = [LONGEST_WAIT]
+    if (heard_within := platform.longest_wait_on_the_wall) is not None:
+        waits.append(heard_within)
     if ahead is not None:
         waits.append(ahead / s(1))
     waits += _due(far_ends)

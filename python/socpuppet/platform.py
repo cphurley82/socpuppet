@@ -243,6 +243,15 @@ class Platform:
         serviced and each is refreshed, whenever the process has been idle
         and every so often while it works. With any, `until()` is asked at
         least every `socpuppet.pump.LONGEST_WAIT` seconds of the wall.
+
+        🎓 A debugger is heard only as the platform runs, and a process
+        that is idle waits outside it. So while a CPU has a `gdb_port`, a
+        wait is a hundredth of a second at most
+        (`longest_wait_on_the_wall`): Ctrl-C in GDB is answered while the
+        firmware sleeps, and `until()` is asked a hundred times a second.
+        ⚠️ Such a run with nothing left to do, and no far end in another
+        process, waits for the debugger; without a `gdb_port` it ends with
+        an error, as nothing will come.
         """
         from socpuppet.pump import FarEnds  # which imports this module
 
@@ -294,6 +303,19 @@ class Platform:
         so the answer is from the moment settled.
         """
         return self.native().picoseconds_to_next_activity()
+
+    @property
+    def longest_wait_on_the_wall(self) -> float | None:
+        """The longest a run may wait without running the platform, or None.
+
+        In seconds of the wall. 🎓 A run that lets idle time pass at the
+        wall's pace waits outside the simulation meanwhile, and a debugger
+        is heard only as the simulation runs. So while a CPU has a
+        `gdb_port`, a wait is to be this short at most, which is too short
+        for a person at GDB to notice. With none, a wait may be as long as
+        it likes, and this is None.
+        """
+        return self.native().longest_wait_on_the_wall_in_seconds()
 
     def run_until(
         self, condition: Callable[[], bool], timeout: int | None = None

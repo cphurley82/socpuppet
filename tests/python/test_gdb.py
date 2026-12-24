@@ -29,6 +29,7 @@ from socpuppet.boards.cpu_kit import SRAM_BASE
 from socpuppet.boards.host import RAM_BASE, host
 from socpuppet.boards.manager import add_manager
 from socpuppet.boards.ssd import DRIVE_BLOCKS_PER_NAND_BLOCK, add_ssd
+from socpuppet.pump import pump
 from ssd_zephyr_firmware import IMAGE as SSD_IMAGE
 
 RESET_VECTOR = 0x100
@@ -466,6 +467,21 @@ class TestWhenADebuggerInterruptsACpuAsleepWhileTheRunWaitsForItsNextTimer:
 
         answered_in = how_long_a_debugger_waits_for_a_sleeping_cpu(
             platform, port, platform.run_free
+        )
+
+        assert answered_in < NEXT_TIMER_IN / 2
+
+    def test_the_pump_has_it_answered_as_soon_whatever_its_own_longest_wait(
+        self, monkeypatch
+    ):
+        # 💡 The pump waits a second at most, which would hide all but a
+        # second of this.
+        monkeypatch.setattr("socpuppet.pump.LONGEST_WAIT", 2 * NEXT_TIMER_IN)
+        port = free_port()
+        platform = a_cpu_asleep_until_a_timer_far_ahead(port)
+
+        answered_in = how_long_a_debugger_waits_for_a_sleeping_cpu(
+            platform, port, lambda until: pump(platform, until=until)
         )
 
         assert answered_in < NEXT_TIMER_IN / 2

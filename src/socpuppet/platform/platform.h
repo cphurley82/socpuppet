@@ -100,7 +100,7 @@ class Platform {
   // a debugger says comes on a thread of its own and is heard as the
   // kernel next runs, so a run that waited long would leave it unanswered
   // for as long (CpusADebuggerMayStop, platform/debugged_cpus.h). A free
-  // run heeds it, which lets idle time pass on the wall.
+  // run and Python's pump heed it, which let idle time pass on the wall.
   std::optional<std::chrono::steady_clock::duration> LongestWaitOnTheWall()
       const;
 
