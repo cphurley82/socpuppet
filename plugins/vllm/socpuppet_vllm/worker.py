@@ -72,7 +72,7 @@ from socpuppet_vllm.cards import (
 )
 from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.scheduler import failed_step
-from socpuppet_vllm.step import FromACache, Step, WholeContext, compiled
+from socpuppet_vllm.step import FromACache, Step, WholeContext, warmed_up
 
 #: The memory vLLM is told its key-value cache has, for its scheduler's
 #: sums: the cards keep their own, and none of vLLM's pages (see above).
@@ -192,15 +192,12 @@ class CardWorker(WorkerBase):
             if os.environ.get(WHOLE_CONTEXT) == "1"
             else FromACache(self._model, layers=layers, context=context)
         )
-        self._compiled = compiled(self._step, self._backend, layers=layers)
         with (
             set_current_vllm_config(self.vllm_config),
             set_forward_context(None, self.vllm_config),
             torch.no_grad(),
-            self._backend.held_back(),
         ):
-            for inputs in self._step.a_run_of_each_shape():
-                self._compiled(*inputs)
+            self._compiled = warmed_up(self._step, self._backend, layers=layers)
         # 💡 A card's run writes into its peers' programs' windows: every
         # rank's program is loaded before any rank runs one.
         group.barrier()

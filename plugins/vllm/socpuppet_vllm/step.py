@@ -2,7 +2,7 @@
 
 A **step** is what a worker does for one token of an answer: the model,
 run on its card for the request's tokens so far, gives the logits of the
-token that comes next. Here a step is a module that `compiled` hands
+token that comes next. Here a step is a module that `warmed_up` hands
 torch.compile, with the cards' backend, and that says which runs a
 request's tokens take (`runs`):
 
@@ -13,7 +13,7 @@ request's tokens take (`runs`):
                    prompt's tokens may go several to a run (prefill)
 
 The model is vLLM's own, loaded by vLLM for the worker's rank, and its
-graph has vLLM's operations in it, which `compiled` puts in the cards'
+graph has vLLM's operations in it, which `warmed_up` puts in the cards'
 terms (`socpuppet_vllm.operations`).
 """
 
@@ -222,15 +222,25 @@ class _Cache(torch.nn.Module):
         self.register_buffer("values", torch.zeros(shape))
 
 
-def compiled(
-    step: torch.nn.Module,
+def warmed_up(
+    step: Step,
     backend: CardBackend,
     *,
     layers: dict[str, Any],
 ) -> Callable[..., torch.Tensor]:
-    """`step`, compiled for a card by `backend` at its first call.
+    """`step`, compiled for a card by `backend` for each shape of its runs.
 
-    `layers` is vLLM's attention layers by name.
+    `layers` is vLLM's attention layers by name. The card has the program
+    loaded, an entry for each shape, and has run nothing. Call it where
+    vLLM's model can be called: within vLLM's configuration and forward
+    context, and with no gradients.
+
+    ⚠️ The backend is then sealed (`CardBackend.seal`): a call that
+    torch.compile would compile again for, a run of another shape, say,
+    is refused, since that would load the program again and lose what the
+    card kept in the middle of a request. A step of 8 shapes or more is
+    refused such a call by torch.compile itself, in its own words: it
+    keeps no more of a model once the warm-up is over.
     """
 
     def compiler(graph: GraphModule, inputs: list[Any]) -> Any:
@@ -239,4 +249,12 @@ def compiled(
     made: Callable[..., torch.Tensor] = torch.compile(
         step, backend=compiler, fullgraph=True, dynamic=False
     )
+    shapes = step.a_run_of_each_shape()
+    # 💡 torch.compile keeps what it compiled of one model for 8 sets of
+    # shapes, and fails at the next, unless it is told to keep more.
+    limit = max(torch._dynamo.config.recompile_limit, len(shapes))
+    with torch._dynamo.config.patch(recompile_limit=limit), backend.held_back():
+        for inputs in shapes:
+            made(*inputs)
+    backend.seal()
     return made

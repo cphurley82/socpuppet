@@ -8,8 +8,9 @@ compiles each of the plugin's steps for it (`socpuppet_vllm.step`) for a
 card in numpy (numpy_card.py), and answers the prompt's tokens greedily
 with each, eight of them: the step from a cache with runs of 1 position
 or of 4, its buckets. It prints a line of JSON: by the step's name, the
-tokens it answered with, how many bytes each of its runs was given, and
-what the step says the prompt's runs are given. 💡 A process
+tokens it answered with, how many bytes each of its runs was given, what
+the step says the prompt's runs are given, and what it said to a run of a
+shape it was not compiled for. 💡 A process
 of its own, as `vllm_serving.generate` is, because vLLM picks its platform
 once in a process, and sets up PyTorch's distributed state.
 """
@@ -57,29 +58,31 @@ class RecordingWhatItIsGiven(numpy_card.Card):
 
 def answered(a_step, vllm_config, prompt, count):
     """What `a_step` answers `prompt` with on a card, `count` tokens, and
-    the length of each run's input, once each shape of run is compiled."""
+    the length of each run's input, once it is warmed up; and what it then
+    says to a run of a position more than any it was compiled for."""
     card = RecordingWhatItIsGiven()
-    compiled = step.compiled(
-        a_step,
-        CardBackend(numpy_card.Host(), card),
-        layers=vllm_config.compilation_config.static_forward_context,
-    )
     tokens, kept = list(prompt), 0
     with (
         set_current_vllm_config(vllm_config),
         set_forward_context(None, vllm_config),
         torch.no_grad(),
     ):
-        # ⚠️ A shape that is new to the backend has the card's program
-        # loaded again, which loses what it kept: so every shape first.
-        for given in a_step.a_run_of_each_shape():
-            compiled(*given)
-        card.given.clear()
+        compiled = step.warmed_up(
+            a_step,
+            CardBackend(numpy_card.Host(), card),
+            layers=vllm_config.compilation_config.static_forward_context,
+        )
         for _ in range(count):
             for given in a_step.runs(tokens, kept):
                 logits = compiled(*given)
             kept = len(tokens)
             tokens.append(int(logits[0].argmax()))
+        longest = a_step.a_run_of_each_shape()[0]
+        refused = None
+        try:
+            compiled(*[torch.cat([each, each[-1:]]) for each in longest])
+        except Exception as refusal:
+            refused = str(refusal)
     return {
         "tokens": tokens[len(prompt) :],
         "given": card.given,
@@ -87,6 +90,7 @@ def answered(a_step, vllm_config, prompt, count):
             [each.tolist() for each in given]
             for given in a_step.runs(prompt, 0)
         ],
+        "refused": refused,
     }
 
 

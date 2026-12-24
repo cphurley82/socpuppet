@@ -118,6 +118,13 @@ class TestAStepFromACache:
             [[token], [position]] for position, token in enumerate(PROMPT)
         ]
 
+    def test_refuses_a_run_of_a_shape_it_was_not_compiled_for(self, stepped):
+        _, said = stepped
+
+        # 💡 Compiling for it then would load the card's program again, and
+        # empty the cache in the middle of a request.
+        assert "the backend is sealed" in said["from_a_cache"]["refused"]
+
     def test_gives_a_run_a_token_and_its_position_and_no_more(self, stepped):
         _, said = stepped
 
@@ -193,3 +200,15 @@ class TestAStepFromACacheOfAPromptLongerThanItsLargestBucket:
         _, said = stepped
 
         assert said["from_a_cache"]["given"][:2] == [FOUR_TOKENS, FOUR_TOKENS]
+
+
+class TestAStepFromACacheOfMoreBucketsThanPyTorchKeepsShapesOfAModel:
+    def test_answers_with_pytorchs_tokens(self, tiny):
+        model, directory = tiny
+        # 💡 torch.compile keeps what it compiled of a model for 8 sets
+        # of shapes, unless it is told to keep more.
+        one_more = torch._dynamo.config.recompile_limit + 1
+
+        said = stepping(directory, PROMPT, buckets=range(1, one_more + 1))
+
+        assert said["from_a_cache"]["tokens"] == pytorchs_answer(model, PROMPT)
