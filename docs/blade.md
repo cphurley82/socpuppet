@@ -362,7 +362,7 @@ sequenceDiagram
     Note over rt,co: the four answer the prompt
 ```
 
-How to read it: card 2 kept its ID, since only its link went down, so the manager gives it no ID again and only routes to it. Which of cards 0, 1 and 3 says `LINK_DOWN` and which `ABORTED` depends on where each run was at the moment the link went down.
+How to read it: card 2 kept its ID, since only its link went down, so the manager gives it no ID again and only routes to it. Which card says `LINK_DOWN` and which `ABORTED` depends on where each run was at the moment the link went down, card 2's own too: its firmware stops its engine for whichever it sees first, its link down or the host's abort, and 🎭 the stand-in for the firmware looks less often than Zephyr does, so there card 2 may say `ABORTED`.
 
 ### A card reset, between jobs
 
