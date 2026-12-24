@@ -368,7 +368,17 @@ The card's firmware is built for speed, and the SSD's was tried the same way (`C
 
 ### Spinning before an idle process sleeps
 
-A far process with nothing to do sleeps at once, and is woken for each request. With `SOCPUPPET_IDLE_SPIN_US=50` it looks at its pipes for 50 µs first: 5% of bringing the 8 by 8 grid up, 2% of its answer, nothing for 15 by 15. ❌ Not taken: with it the 8 by 8 grid on Zephyr never finished, six runs of six, every process asleep and nothing in any pipe, and one run of the stand-in's grid in a hundred or so stopped the same way. Why was not found: it is a prototype's fault until shown otherwise, and the gain did not earn the search. ⚠️ The stand-in's one stop showed only because the knob was run many times over, so each change that did land was run 100 times a layout first, and none stopped.
+A far process with nothing to do sleeps at once, and is woken for each request. With `SOCPUPPET_IDLE_SPIN_US=50` it looks at its pipes for 50 µs first: 5% of bringing the 8 by 8 grid up, 2% of its answer, nothing for 15 by 15. ❌ Not taken: with it the 8 by 8 grid on Zephyr never finished, six runs of six, every process asleep and nothing in any pipe, and one run of the stand-in's grid in a hundred or so stopped the same way. ⚠️ The stand-in's one stop showed only because the knob was run many times over, so each change that did land was run 100 times a layout first, and none stopped.
+
+Why it stopped was found afterwards, and half of it was `RunFree`'s own. A 2 by 2 grid on two processes stops too, and a line written for each message sent and taken, and for each wait, gave the order:
+
+1. The head node's script waits for a card's interrupt. Its process is idle: the next thing due is a Zephyr timer 322 s of simulated time ahead, so the run waits on the wall for that.
+2. The spin takes the card's interrupt message, and the run goes round without waiting.
+3. This time round `done()` is false, and the run's own look finds nothing new, so nothing is said to have come.
+4. The run asks how long the kernel is idle, and `Platform::TimeToNextActivity` finishes the moment first: the message is answered, the script wakes, makes its last 54 reads and says `done`.
+5. The next thing due is 322 s ahead again, nothing came, and the run waits 322 s of the wall with `done()` true and never asked. Every message has its answer, no pipe holds anything, and every other process waits for this one's goodbye.
+
+The spin's fault was to take what came outside the run's look and not say so. The run's was to wait on a `done()` it had asked before the kernel ran: anything else that takes a far end's request outside its look does the same, and a debugger's read across a bridge from the run's own condition does (`tests/cpp/platform/run_free_test.cpp`). `RunFree` now asks again before it waits whenever it has just finished a moment, and with that rule the knob ran the Zephyr grids of 8 by 8, 4 by 4 and 2 by 2 and the stand-in's 8 by 8 forty times each, and none stopped. The knob is still not taken: the gain is as small as it was.
 
 ### Looking outside less often
 
