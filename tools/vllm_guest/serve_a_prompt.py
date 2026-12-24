@@ -17,7 +17,7 @@ it. It plays the two parts a blade's software has, one after the other:
 vLLM's answer is a line of JSON, and after it the program says what each
 card has sent across the scale-up link by then. It ends as vLLM ended:
 
-    guest: across the link card0 702 writes of 2608632 bytes, ...
+    guest: across the link card0 432 writes of 2336448 bytes, ...
 
 With `--columns 4` the cards are a grid's, four to a row, with no switch:
 the operator brings the fabric up with the grid's fabric manager, each
@@ -27,16 +27,18 @@ sent each other, as their forwarders counted it:
 
     guest: across the grid's links, 96 ways, 96 of them written to: ...
 
-Each worker keeps a key-value cache on its card, and with `--whole-context`
-none: every token's run then reads the whole context afresh
-(`socpuppet_vllm.step`).
+Each worker keeps a key-value cache on its card, and takes a prompt's
+tokens several to a run; with `--whole-context` it keeps none: every
+token's run then reads the whole context afresh (`socpuppet_vllm.step`).
 
 With `--link-down N` or `--reset-card N`, vLLM is asked the prompt twice,
 and something goes wrong with card N: between the two requests, or with
 `--mid-request` in the middle of the second, once its cards have sent each
-other a quarter as much as they did for the first. vLLM's line for a request
-says how many runs each rank did again (`ran_again`): the tokens its card
-had the keys and values of, lost to the mending.
+other an eighth as much as they did for the first. The workers are then
+told to take a prompt two tokens to a run (`SOCPUPPET_PREFILL=2`), so that
+the fault comes among the prompt's runs. vLLM's line for a request says
+how many runs each rank did again (`ran_again`): the runs whose keys and
+values its card had, lost to the mending.
 A blade's link goes down by a write to the switch's register that the
 operator did not ask for, as a cable pulled out would look, and a card is
 reset by a write to its own through sysfs, while its worker has it open
@@ -68,6 +70,7 @@ import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from socpuppet_vllm import cards
 from socpuppet_vllm.accel import (
@@ -93,6 +96,23 @@ FIRST_ID = 0x10
 #: How many seconds the second request may take to reach its middle: far
 #: longer than it does, under QEMU's own translation too.
 PATIENCE = 300.0
+
+
+class _InTheMiddle(NamedTuple):
+    """Where a fault in the middle of a request comes."""
+
+    #: What the workers are told their buckets are.
+    buckets: str
+    #: After which part of what a request sends: one in so many.
+    part: int
+
+
+#: 💡 Two tokens to a run, a prompt of a few words is several runs, which
+#: come one straight after another, and an eighth of the way is in the
+#: second: a fault there cuts a run short, with the first's rows in the
+#: caches. One that falls between two steps may be mended before the next
+#: run, and costs nothing.
+IN_THE_MIDDLE = _InTheMiddle(buckets="2", part=8)
 
 
 def say(line: str) -> None:
@@ -199,8 +219,9 @@ def serve(
     After each answer it says what `crossed` says the cards have sent by
     then. The fault comes between the two requests, or with `mid_request`
     in the middle of the second: once `fabric`'s cards have sent each
-    other a quarter as many writes as for the first. With `whole_context` the
-    workers keep no key-value cache. Returns how vLLM ended.
+    other an eighth as many writes as for the first, the workers told to
+    take the prompt two tokens to a run. With `whole_context` the workers
+    keep no key-value cache. Returns how vLLM ended.
     """
 
     def tell_the_answer() -> None:
@@ -215,6 +236,8 @@ def serve(
     }
     if whole_context:
         told[cards.WHOLE_CONTEXT] = "1"
+    if mid_request:
+        told[cards.PREFILL] = IN_THE_MIDDLE.buckets
     with Conversation(arguments, told) as vllm:
         before = fabric.written() if mid_request else 0
         vllm.ask(prompt)
@@ -226,11 +249,10 @@ def serve(
         elif fault is not None:
             a_request = fabric.written() - before
             vllm.ask(prompt)
-            # 💡 The same prompt sends as much again, and a quarter of it is
-            # among the prompt's runs, which come one straight after another:
-            # a fault there cuts a run short. One that falls between two
-            # steps may be mended before the next run, and costs nothing.
-            fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 4)
+            # 💡 The same prompt sends as much again.
+            fabric.wait_for_traffic(
+                timeout=PATIENCE, writes=a_request // IN_THE_MIDDLE.part
+            )
             fault()
             tell_the_answer()
         return vllm.end()
@@ -257,7 +279,8 @@ def main(arguments: Sequence[str]) -> int:
     parser.add_argument(
         "--mid-request",
         action="store_true",
-        help="the fault comes in the middle of the second request instead",
+        help="the fault comes in the middle of the second request instead, "
+        "whose prompt the workers take two tokens to a run",
     )
     parser.add_argument(
         "--whole-context",

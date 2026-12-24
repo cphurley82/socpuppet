@@ -19,13 +19,15 @@ the driver, the all-reduces carried by the cards across the scale-up
 link. It must answer with plain vLLM's tokens on the CPU
 (`vllm_serving.REFERENCE`), on 🎭 the stand-in for the cards' firmware and
 on their Zephyr firmware. Each worker keeps a key-value cache on its card,
-so a run sends one position's parts across the link, and told to keep
-none (`--whole-context`) it must answer the same, each run sending the
-whole context's. Asked twice, with a card reset or its scale-up link
+so the prompt is one run, of a bucket of eight positions, and each token
+after it a run that sends one position's parts across the link, and told
+to keep none (`--whole-context`) it must answer the same, each run sending
+the whole context's. Asked twice, with a card reset or its scale-up link
 taken down before the second or in the middle of it, it must answer the
 second as the first, the operator and the workers having mended the fabric
 between them, and every rank having run again the tokens its card held
-when the fault came in the middle. And with the cards and the switch each
+when the fault came in the middle: among the prompt's runs, which are
+then of two tokens each. And with the cards and the switch each
 in a process of its own, on several cores, it must answer the same, and
 come through a card's reset.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
@@ -83,6 +85,7 @@ from socpuppet.boards.guest_accelerator import (
 from test_qemu_guest import BOUND, DRIVER_BUILT, run_the_guest
 from test_qemu_guest import what_is_missing as what_the_guest_is_missing
 from vllm_serving import (
+    IN_SEVERAL_RUNS,
     PROMPT,
     REFERENCE,
     SMOL_LLAMA_220M,
@@ -487,7 +490,7 @@ class TestWhenVllmInTheGuestServesFromAGridOfSixteen:
     def test_no_card_passes_anything_on_for_another(self, served_from_a_grid):
         assert sent_on_the_grid(served_from_a_grid)["passed_on"] == 0
 
-    def test_each_run_sends_one_positions_parts(
+    def test_the_prompt_is_one_run_and_each_token_after_it_one_position(
         self, served_from_a_grid, model_for_sixteen
     ):
         assert_the_grid_sent_what_the_step_makes(
@@ -700,7 +703,7 @@ class TestWhenVllmInTheGuestServesFromFourCardsOnTheStandIn:
         assert answer(run)["tokens"] == REFERENCE, run.tail()
         record_property("report", report("four cards, the stand-in", run))
 
-    def test_each_run_sends_one_positions_parts(
+    def test_the_prompt_is_one_run_and_each_token_after_it_one_position(
         self, served_on_the_stand_in, model
     ):
         assert_the_blade_sent_what_the_step_makes(
@@ -876,16 +879,17 @@ def assert_the_ranks_ran_again(run: Served, first: int, second: int) -> None:
     """Every rank ran again, for the second request, as many runs as the
     cards sent again, and none for the first.
 
-    `first` and `second` are what the cards sent for each request. 💡 A
-    fault that cuts a run short has every program loaded again, which
-    empties the caches, so every rank runs the request's tokens again
-    from position 0. ⚠️ One run more may have crossed than the ranks ran
+    `first` and `second` are what the cards sent for each request, the
+    prompt in several runs (`--mid-request`). 💡 A fault that cuts a run
+    short has every program loaded again, which empties the caches, so
+    every rank runs the request's tokens again from position 0. ⚠️ One run more may have crossed than the ranks ran
     again: two runs cut short can have sent a whole run's between them.
     """
     before, answered = answers(run)
     assert set(before["ran_again"]) == {0}, run.tail()
     assert len(set(answered["ran_again"])) == 1, run.tail()
-    sent_again = runs_sent_again(first, second, before)
+    assert answered["ran_again"][0] >= 1, run.tail()
+    sent_again = runs_sent_again(first, second, before, IN_SEVERAL_RUNS)
     assert 0 <= sent_again - answered["ran_again"][0] <= 1, run.tail()
 
 

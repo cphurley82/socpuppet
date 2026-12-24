@@ -52,6 +52,7 @@ from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.blade import CARDS, IDS
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from vllm_serving import (
+    IN_SEVERAL_RUNS,
     PATIENCE,
     PROMPT,
     REFERENCE,
@@ -208,7 +209,7 @@ def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
 ):
     with (
         blade.fabric.tended() as said,
-        vllm_on(blade) as vllm,
+        vllm_on(blade, told=STEPS[IN_SEVERAL_RUNS].told) as vllm,
     ):
         before, answered, sent = asked_with_a_fault_in_the_middle(
             vllm, blade, fault
@@ -234,7 +235,9 @@ def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
     # crossed: two runs cut short can have sent a whole run's between them.
     assert before["ran_again"] == [0] * CARDS
     (each_rank,) = set(answered["ran_again"])
-    assert 0 <= runs_sent_again(*sent, before) - each_rank <= 1
+    assert each_rank >= 1
+    sent_again = runs_sent_again(*sent, before, IN_SEVERAL_RUNS)
+    assert 0 <= sent_again - each_rank <= 1
 
 
 @FAULTS
@@ -256,20 +259,21 @@ def test_a_fault_in_the_middle_of_a_request_of_whole_contexts_runs_none_again(
 
 def asked_with_a_fault_in_the_middle(vllm, blade, fault):
     """vLLM's answers to `PROMPT`, asked twice: with nothing wrong, and with
-    `fault` once a quarter as much has crossed the link as the first sent.
+    `fault` once an eighth as much has crossed the link as the first sent.
     And how many writes the cards sent for each of the two.
 
-    💡 A quarter of the way is among the prompt's runs, which come one
-    straight after another, so the fault cuts a run short. Between two
-    steps a link can go down and be mended before the next run, which
-    loses nothing.
+    💡 With the prompt in several runs, an eighth of the way is in its
+    second, and they come one straight after another, so the fault cuts
+    a run short. Between two steps a link can go down and be mended
+    before the next run, which loses nothing. Of whole contexts, a run a
+    token, an eighth of the way is the end of the first run.
     """
     sent_before = blade.fabric.written()
     vllm.ask(PROMPT)
     first = vllm.answer()
     a_request = blade.fabric.written() - sent_before
     vllm.ask(PROMPT)
-    blade.fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 4)
+    blade.fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 8)
     fault(blade)
     second = vllm.answer()
     with_the_fault = blade.fabric.written() - sent_before - a_request

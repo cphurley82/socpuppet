@@ -102,7 +102,9 @@ def the_grid(firmware, cards_run):
         )
 
 
-@pytest.mark.parametrize("step", STEPS)
+# 💡 The prompt in one run from the caches, and the whole context: a prompt
+# in several runs is held to its counts on the blade's four cards.
+@pytest.mark.parametrize("step", ["from a cache", "of the whole context"])
 @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 def test_vllm_serves_the_prompt_from_a_grid_of_sixteen_with_its_cpu_tokens(
     firmware, cards_run, step, record_property

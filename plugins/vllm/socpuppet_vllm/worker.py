@@ -1,4 +1,4 @@
-"""🧵 vLLM's worker on a card: a rank of the model, run once a token.
+"""🧵 vLLM's worker on a card: a rank of the model, run for vLLM's steps.
 
 🎓 vLLM starts a worker process for each rank of a model split across
 devices, and each runs its part of every step the scheduler hands out.
@@ -8,22 +8,27 @@ it as a program on its card:
 - **Loading.** The model is vLLM's own (its Llama, say), built and loaded
   by vLLM's loader for this rank: its layers are vLLM's tensor-parallel
   ones, each with this rank's share of the weights, as vLLM shards them.
-- **Warm-up.** The model is compiled once, through the cards' backend
+- **Warm-up.** The model is compiled through the cards' backend
   (`socpuppet.torch_backend.CardBackend`), as a step of fixed shapes
-  (`socpuppet_vllm.step`). vLLM's own operations in its graph are put in
-  terms the cards run first (`socpuppet_vllm.operations`), and its
-  all-reduces become the cards' (`sp.Communicator`), carried out across
-  the scale-up link: every card to every other through a blade's switch,
-  and by rows and then columns on a grid, as the operator's record says
-  the cards are. Every rank loads its program before any runs.
+  (`socpuppet_vllm.step`): once for each number of positions a run may
+  be of, its buckets, 8 and 1 unless `SOCPUPPET_PREFILL` names others,
+  each an entry of the card's one program. Then the backend is sealed,
+  so that nothing compiles in a request. vLLM's own operations in its
+  graph are put in terms the cards run first
+  (`socpuppet_vllm.operations`), and its all-reduces become the cards'
+  (`sp.Communicator`), carried out across the scale-up link: every card
+  to every other through a blade's switch, and by rows and then columns
+  on a grid, as the operator's record says the cards are. Every rank
+  loads its program before any runs.
 - **A step.** Once a token. The card keeps a **key-value cache**: each
   token's keys and values, of every attention layer, in its row of
-  tensors the program keeps in the card's memory. So a run is of one
-  token and its position, 8 bytes, and the logits after it come back,
-  every rank's the whole vocabulary's. A new request's first step is a
-  run for each token of its prompt, in order from position 0, and every
-  step after it one run, of the token the step before answered with. The
-  next token is the likeliest.
+  tensors the program keeps in the card's memory. So a run is of tokens
+  and their positions, 8 bytes a token, and the logits after the last
+  come back, every rank's the whole vocabulary's. A new request's first
+  step is its prompt in one run (prefill), from position 0, or in several
+  if it is longer than the largest bucket, and every step after it one
+  run, of the token the step before answered with. The next token is the
+  likeliest.
 - **A fault.** A step in which a card or a link failed is mended and run
   again, with the other ranks (`socpuppet_vllm.rank`), so the request
   never knows. A program loaded again in the mending has lost its cache,
@@ -66,13 +71,20 @@ from socpuppet.torch_backend import CardBackend
 from socpuppet_vllm.cards import (
     DEFAULT_PATIENCE,
     PATIENCE,
+    PREFILL,
     WHOLE_CONTEXT,
     OpenCard,
     open_card,
 )
 from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.scheduler import failed_step
-from socpuppet_vllm.step import FromACache, Step, WholeContext, warmed_up
+from socpuppet_vllm.step import (
+    FromACache,
+    Step,
+    WholeContext,
+    buckets_told,
+    warmed_up,
+)
 
 #: The memory vLLM is told its key-value cache has, for its scheduler's
 #: sums: the cards keep their own, and none of vLLM's pages (see above).
@@ -190,7 +202,12 @@ class CardWorker(WorkerBase):
         self._step = (
             WholeContext(self._model, context=context)
             if os.environ.get(WHOLE_CONTEXT) == "1"
-            else FromACache(self._model, layers=layers, context=context)
+            else FromACache(
+                self._model,
+                layers=layers,
+                context=context,
+                buckets=buckets_told(os.environ.get(PREFILL), context=context),
+            )
         )
         with (
             set_current_vllm_config(self.vllm_config),

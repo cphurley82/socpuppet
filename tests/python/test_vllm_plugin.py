@@ -32,6 +32,7 @@ from socpuppet_vllm.operations import (
     rms_norm,
 )
 from socpuppet_vllm.platform import CardPlatform
+from socpuppet_vllm.step import buckets_told
 from vllm import SamplingParams
 from vllm.platforms.interface import Platform
 from vllm.utils.import_utils import resolve_obj_by_qualname
@@ -39,6 +40,7 @@ from vllm.utils.torch_utils import LayerName
 
 import numpy_card
 from socpuppet.lowering import all_reduce
+from socpuppet.regs import accelerator_program
 from socpuppet.torch_backend import CardBackend
 
 
@@ -98,6 +100,38 @@ class TestFindingTheCards:
             cards.open_card(0),
         ):
             pass
+
+
+class TestTheBucketsAWorkerIsTold:
+    def test_are_the_numbers_told_and_1_in_order(self):
+        assert buckets_told("32,8", context=32) == [1, 8, 32]
+
+    def test_are_1_and_8_when_nothing_is_told(self):
+        assert buckets_told(None, context=32) == [1, 8]
+
+    def test_are_1_alone_when_nothing_is_told_and_the_context_is_under_8(self):
+        assert buckets_told(None, context=4) == [1]
+
+    def test_refuses_one_of_more_positions_than_the_context_has(self):
+        with pytest.raises(ValueError, match=r"SOCPUPPET_PREFILL.*64.*32"):
+            buckets_told("8,64", context=32)
+
+    def test_refuses_what_is_no_number_of_positions(self):
+        with pytest.raises(ValueError, match=r"SOCPUPPET_PREFILL.*'eight'"):
+            buckets_told("eight", context=32)
+
+    def test_refuses_a_bucket_of_no_positions(self):
+        with pytest.raises(ValueError, match=r"SOCPUPPET_PREFILL.*from 1"):
+            buckets_told("0,8", context=32)
+
+    def test_refuses_more_than_a_cards_program_has_entries_for(self):
+        most = accelerator_program.ENTRIES_MOST
+        one_too_many = ",".join(map(str, range(1, most + 2)))
+
+        with pytest.raises(
+            ValueError, match=rf"{cards.PREFILL}.*{most} entries"
+        ):
+            buckets_told(one_too_many, context=2 * most)
 
 
 class Calls(torch.nn.Module):

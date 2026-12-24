@@ -26,7 +26,9 @@ import torch
 from torch.fx import GraphModule
 
 from socpuppet.llama import RotaryTable
+from socpuppet.regs import accelerator_program
 from socpuppet.torch_backend import CardBackend
+from socpuppet_vllm.cards import DEFAULT_BUCKETS, PREFILL
 from socpuppet_vllm.operations import attention_cache, in_socpuppets_terms
 
 
@@ -142,7 +144,7 @@ class FromACache(torch.nn.Module):
         *,
         layers: dict[str, Any],
         context: int,
-        buckets: Sequence[int] = (1,),
+        buckets: Sequence[int],
     ) -> None:
         super().__init__()
         self.model = model
@@ -220,6 +222,38 @@ class _Cache(torch.nn.Module):
         shape = (context, layer.num_kv_heads, layer.head_size)
         self.register_buffer("keys", torch.zeros(shape))
         self.register_buffer("values", torch.zeros(shape))
+
+
+def buckets_told(told: str | None, *, context: int) -> list[int]:
+    """The buckets a worker is told to have, in order: `PREFILL`'s value.
+
+    `told` is the numbers of positions with commas between, or None for
+    `DEFAULT_BUCKETS`, and `context` how many positions the cache has.
+    The bucket of 1 is always among them. Raises ValueError for what is
+    no number of positions the context has, or for more buckets than a
+    card's program has entries.
+    """
+    if told is None:
+        return sorted({1, *(b for b in DEFAULT_BUCKETS if b <= context)})
+    try:
+        buckets = sorted({1, *(int(each) for each in told.split(","))})
+    except ValueError:
+        raise ValueError(
+            f"{PREFILL} is {told!r}, and should be numbers of positions "
+            f"with commas between them, as in {PREFILL}=8,32."
+        ) from None
+    if buckets[0] < 1 or buckets[-1] > context:
+        raise ValueError(
+            f"{PREFILL} is {told!r}, and each of its numbers should be from "
+            f"1 to {context}, the positions of the model's context here."
+        )
+    if len(buckets) > accelerator_program.ENTRIES_MOST:
+        raise ValueError(
+            f"{PREFILL} is {told!r}, {len(buckets)} buckets with the bucket "
+            f"of 1, and a card's program has "
+            f"{accelerator_program.ENTRIES_MOST} entries at most: name fewer."
+        )
+    return buckets
 
 
 def warmed_up(

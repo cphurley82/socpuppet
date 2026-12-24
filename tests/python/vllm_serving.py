@@ -19,13 +19,18 @@ from typing import NamedTuple
 from socpuppet.accelerator_messages import WORD
 
 #: What tells a worker to keep no cache, and how many positions the context
-#: has: the plugin's `cards.WHOLE_CONTEXT` and `platform.CONTEXT`. ⚠️ Said
-#: again here, not imported: the guest's tests read this module on a machine
-#: that may have neither vLLM nor the plugin, where they are to be skipped,
-#: not to fail as they are collected. The tests that serve hold both to the
-#: plugin's, by what crosses the link with each step.
+#: has: the plugin's `cards.WHOLE_CONTEXT` and `platform.CONTEXT`. And what
+#: tells it its buckets, the numbers of positions a run of a prompt's
+#: tokens may be of, and the ones it has when told none: `cards.PREFILL`
+#: and `step.DEFAULT_BUCKETS`. ⚠️ Said again here, not imported: the
+#: guest's tests read this module on a machine that may have neither vLLM
+#: nor the plugin, where they are to be skipped, not to fail as they are
+#: collected. The tests that serve hold them to the plugin's, by what
+#: crosses the link with each step.
 WHOLE_CONTEXT = "SOCPUPPET_WHOLE_CONTEXT"
 CONTEXT = 32
+PREFILL = "SOCPUPPET_PREFILL"
+BUCKETS = (1, 8)
 
 #: The model, kept in build/ once fetched, as the other tests' are.
 STORIES42M = Path(__file__).parents[2] / "build" / "models" / "stories42M"
@@ -49,20 +54,46 @@ class Step(NamedTuple):
 
     #: What a worker is told, to compile this one.
     told: dict
-    #: How many runs a request is, of a prompt and an answer of so many
-    #: tokens, and how many positions each run is of.
-    runs: Callable[[int, int], int]
-    positions: int
+    #: How many positions each run of a request is of, in order: of a
+    #: prompt and an answer of so many tokens.
+    runs: Callable[[int, int], list[int]]
 
 
+def _from_a_cache(buckets):
+    """The runs of a step from a cache whose runs are of as many positions
+    as one of `buckets`: the prompt's, as many tokens to a run as fit (the
+    largest bucket while more are left than it holds, then the smallest
+    that holds the rest), and one of a position for each token of the
+    answer but the last."""
+
+    def runs(prompt, answer):
+        of_the_prompt = []
+        while prompt > 0:
+            of_the_prompt.append(
+                min(
+                    (each for each in buckets if each >= prompt),
+                    default=max(buckets),
+                )
+            )
+            prompt -= of_the_prompt[-1]
+        return [*of_the_prompt, *[1] * (answer - 1)]
+
+    return runs
+
+
+#: The step of a worker told a largest bucket of 2, which holds no prompt
+#: here: so the prompt is several runs, one straight after another.
+IN_SEVERAL_RUNS = "from a cache, the prompt in several runs"
 #: The steps, by name. From a key-value cache its card keeps, unless a
-#: worker is told otherwise: a run for each token of the prompt and of the
-#: answer but the last, of one position. Or of the whole context afresh: a
-#: run for each token of the answer, of every position.
+#: worker is told otherwise: the prompt in a run of a bucket that holds it,
+#: or in several of a bucket that does not, as a worker is told its
+#: buckets. Or of the whole context afresh: a run for each token of the
+#: answer, of every position.
 STEPS = {
-    "from a cache": Step({}, lambda prompt, answer: prompt + answer - 1, 1),
+    "from a cache": Step({}, _from_a_cache(BUCKETS)),
+    IN_SEVERAL_RUNS: Step({PREFILL: "2"}, _from_a_cache((1, 2))),
     "of the whole context": Step(
-        {WHOLE_CONTEXT: "1"}, lambda prompt, answer: answer, CONTEXT
+        {WHOLE_CONTEXT: "1"}, lambda prompt, answer: [CONTEXT] * answer
     ),
 }
 
@@ -172,35 +203,36 @@ def sent_to_each_peer(model, answered, step, *, rows=1, columns):
     config = json.loads((Path(model) / "config.json").read_text())
     of_the_hidden_states = 1 + 2 * config["num_hidden_layers"]
     runs = STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
-    hidden_states = of_the_hidden_states * _part(
-        STEPS[step].positions * config["hidden_size"]
+    hidden_states = sum(
+        of_the_hidden_states * _part(positions * config["hidden_size"])
+        for positions in runs
     )
     # 💡 vLLM shares the vocabulary out evenly, once it is a whole number
-    # of 64s: both models' are.
+    # of 64s: both models' are. A run gathers the logits of one position,
+    # its last, however many it is of.
     share = config["vocab_size"] // (rows * columns)
     return SentToAPeer(
-        parts=runs * (of_the_hidden_states + 1),
-        bytes_to_one_of_its_row=runs * (hidden_states + _part(share)),
-        bytes_to_one_of_its_column=runs
-        * (hidden_states + _part(columns * share)),
+        parts=len(runs) * (of_the_hidden_states + 1),
+        bytes_to_one_of_its_row=hidden_states + len(runs) * _part(share),
+        bytes_to_one_of_its_column=hidden_states
+        + len(runs) * _part(columns * share),
     )
 
 
-def runs_sent_again(first, second, answered):
+def runs_sent_again(first, second, answered, step):
     """How many whole runs more the cards sent for a request than for one
     like it that nothing went wrong with, from their caches.
 
     `first` is what they sent for that one, `second` for the other, both
-    in writes or both in accesses, and `answered` what vLLM said of the
-    first. 💡 A fault that cuts a run short has every program loaded again,
-    which empties the caches, so the ranks run the request's tokens again:
-    those runs cross the link a second time. What the run cut short had
-    sent is less than a run's.
+    in writes or both in accesses, `answered` what vLLM said of the first,
+    and `step` the step's name in `STEPS`. 💡 A fault that cuts a run
+    short has every program loaded again, which empties the caches, so
+    the ranks run the request's tokens again: those runs cross the link a
+    second time. What the run cut short had sent is less than a run's. A
+    run is as many writes whatever its bucket: only their bytes differ.
     """
-    runs = STEPS["from a cache"].runs(
-        len(answered["prompt"]), len(answered["tokens"])
-    )
-    return (second - first) // (first // runs)
+    runs = STEPS[step].runs(len(answered["prompt"]), len(answered["tokens"]))
+    return (second - first) // (first // len(runs))
 
 
 def _part(numbers):
