@@ -3,16 +3,15 @@
 vLLM's layers call operations of vLLM's own where a GPU would run a
 kernel of its own: its collectives (`vllm.all_reduce`, `vllm.all_gather`),
 its attention, which reads and writes its key-value cache
-(`vllm.unified_kv_cache_update`, `vllm.unified_attention_with_output`),
-and its RMSNorm (`vllm_ir.rms_norm`). `in_socpuppets_terms` rewrites a
-graph from torch.compile, before the cards' backend lowers it, so that
-each calls instead a function of plain PyTorch and socpuppet's own
-collectives, which the lowering takes (`socpuppet.lowering`):
+(`vllm.unified_attention_with_output`), and its RMSNorm
+(`vllm_ir.rms_norm`). `in_socpuppets_terms` rewrites a graph from
+torch.compile, before the cards' backend lowers it, so that each calls
+instead a function of plain PyTorch and socpuppet's own collectives,
+which the lowering takes (`socpuppet.lowering`):
 
     vllm.all_reduce(x)             ─▶  socpuppet.all_reduce(x)
     vllm.all_gather(x)             ─▶  socpuppet.all_gather(x), side by side
     vllm_ir.rms_norm(x, w, eps)    ─▶  x / √(mean(x²) + eps) · w
-    vllm.unified_kv_cache_update   ─▶  nothing: the attention writes it
     vllm.unified_attention_...     ─▶  attention from a key-value cache,
                                        or causal attention of the context
 
@@ -366,17 +365,6 @@ def _rms_norm(graph: GraphModule, node: Node, **_: Any) -> None:
     node.kwargs = {}
 
 
-def _no_cache_update(graph: GraphModule, node: Node, **_: Any) -> None:
-    node.target = _nothing_cached
-    node.args = node.args[:2]
-    node.kwargs = {}
-
-
-def _nothing_cached(key: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
-    """What vLLM's cache update hands its attention, to keep their order."""
-    return torch.empty(0)
-
-
 def _attention(
     graph: GraphModule,
     node: Node,
@@ -461,7 +449,6 @@ _REWRITES: dict[str, Callable[..., None]] = {
     "vllm::all_reduce": _all_reduce,
     "vllm::all_gather": _all_gather,
     "vllm_ir::rms_norm": _rms_norm,
-    "vllm::unified_kv_cache_update": _no_cache_update,
     "vllm::unified_attention_with_output": _attention,
 }
 

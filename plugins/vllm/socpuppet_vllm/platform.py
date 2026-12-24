@@ -108,11 +108,9 @@ class CardPlatform(Platform):
         attn_selector_config: Any,
         num_heads: Any = None,
     ) -> str:
-        # 🎭 vLLM's layers are built with an attention backend, which keeps
-        # the shape of vLLM's key-value cache. Its CPU one stands in: the
-        # cards' attention, and their cache, replace its operation in the
-        # graph, and it never runs.
-        return "vllm.v1.attention.backends.cpu_attn.CPUAttentionBackend"
+        # vLLM's layers are built with an attention backend, which says
+        # how its key-value cache is laid out: the cards' own.
+        return "socpuppet_vllm.attention.CardAttentionBackend"
 
     @classmethod
     @override

@@ -24,6 +24,7 @@ import torch
 import vllm.distributed.parallel_state
 import vllm.model_executor.layers.attention.attention  # noqa: F401
 from socpuppet_vllm import cards, vfio_user
+from socpuppet_vllm.attention import BLOCK_SIZE, CardAttentionBackend
 from socpuppet_vllm.operations import (
     attention_cache,
     attention_from_a_cache,
@@ -37,6 +38,7 @@ from vllm import SamplingParams
 from vllm.platforms.interface import Platform
 from vllm.utils.import_utils import resolve_obj_by_qualname
 from vllm.utils.torch_utils import LayerName
+from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
 import numpy_card
 from socpuppet.lowering import all_reduce
@@ -67,6 +69,39 @@ class TestThePlatform:
 
     def test_takes_a_greedy_request(self):
         CardPlatform.validate_request(None, SamplingParams(temperature=0))
+
+
+class TestTheCardsAttentionBackend:
+    def test_is_the_one_the_platform_gives_vllms_layers(self):
+        named = CardPlatform.get_attn_backend_cls(None, None)
+
+        assert resolve_obj_by_qualname(named) is CardAttentionBackend
+
+    def test_is_registered_with_vllm_as_its_custom_backend(self):
+        # 🎓 vLLM's layer looks its backend up by name among the ones it
+        # knows, and keeps one name, CUSTOM, for a backend from outside.
+        named = AttentionBackendEnum[CardAttentionBackend.get_name()]
+
+        assert named.get_class() is CardAttentionBackend
+
+    def test_asks_for_blocks_of_8_positions_where_vllms_own_are_64(self):
+        assert CardAttentionBackend.get_preferred_block_size(64) == BLOCK_SIZE
+        assert BLOCK_SIZE == 8
+
+    def test_has_no_metadata_of_its_own_for_vllms_model_runner_to_build(self):
+        # 🎓 vLLM's own model runner builds a backend's metadata for each
+        # step. The cards' worker is not that runner: it gives a run its
+        # slots itself.
+        with pytest.raises(NotImplementedError, match="laid_out"):
+            CardAttentionBackend.get_builder_cls()
+
+    def test_has_no_attention_to_call_and_says_where_it_is(self):
+        attention = CardAttentionBackend.get_impl_cls()(
+            num_heads=4, head_size=8, scale=0.5, num_kv_heads=2
+        )
+
+        with pytest.raises(NotImplementedError, match="attention_from_pages"):
+            attention.forward(None, None, None, None, None, None, None)
 
 
 class TestFindingTheCards:
