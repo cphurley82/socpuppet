@@ -213,6 +213,18 @@ class TestVllmsConfigurationForTheCards:
 
         assert warned == []
 
+    def test_refuses_blocks_of_another_size_with_no_word_of_prefix_caching(
+        self, warned
+    ):
+        def for_blocks_of_16(config):
+            config.cache_config = CacheConfig(block_size=16)
+
+        with pytest.raises(ValueError, match="--block-size"):
+            configured(asked=for_blocks_of_16)
+
+        # A start that is refused for one setting warns of no other.
+        assert warned == []
+
 
 class TestTheCardsAttentionBackend:
     def test_is_the_one_the_platform_gives_vllms_layers(self):

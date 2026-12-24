@@ -203,6 +203,13 @@ class CardPlatform(Platform):
             )
 
         cache = vllm_config.cache_config
+        if cache.user_specified_block_size and cache.block_size != BLOCK_SIZE:
+            raise ValueError(
+                f"A card's pool is in blocks of {BLOCK_SIZE} positions, and "
+                f"vLLM was asked for blocks of {cache.block_size}: leave "
+                "--block-size (block_size) unset. Blocks of another size "
+                "were not tried on the cards."
+            )
         # ⚠️ No request starts from blocks another filled: after a fault
         # the worker could not put those back
         # (`socpuppet_vllm.scheduled`). 🎓 On is vLLM's default, so this
@@ -219,13 +226,6 @@ class CardPlatform(Platform):
                 "(--no-enable-prefix-caching) to say so yourself."
             )
         cache.enable_prefix_caching = False
-        if cache.user_specified_block_size and cache.block_size != BLOCK_SIZE:
-            raise ValueError(
-                f"A card's pool is in blocks of {BLOCK_SIZE} positions, and "
-                f"vLLM was asked for blocks of {cache.block_size}: leave "
-                "--block-size (block_size) unset. Blocks of another size "
-                "were not tried on the cards."
-            )
         if model is not None and cache.num_gpu_blocks_override is None:
             # 💡 As many blocks as the requests at a time can fill, and
             # vLLM's null block: the pool is in each card's memory, beside
