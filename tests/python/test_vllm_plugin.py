@@ -14,6 +14,7 @@ pytest.importorskip(
     exc_type=ImportError,
 )
 
+import logging
 from types import SimpleNamespace
 
 import socpuppet_vllm
@@ -173,6 +174,44 @@ class TestVllmsConfigurationForTheCards:
         assert VllmConfig().cache_config.enable_prefix_caching
 
         assert not configured().cache_config.enable_prefix_caching
+
+    @pytest.fixture
+    def warned(self):
+        """What the plugin logs while a test runs, as records. 💡 By a
+        handler of its own on the plugin's logger: whether vLLM's loggers
+        hand anything up to the root one, where caplog listens, is
+        vLLM's configuration to say."""
+        records = []
+
+        class Listening(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        log = logging.getLogger("vllm.socpuppet")
+        listening = Listening()
+        log.addHandler(listening)
+        yield records
+        log.removeHandler(listening)
+
+    def test_warns_that_it_turns_prefix_caching_off_and_says_why(self, warned):
+        # 🎓 On is vLLM's own default, and what whoever starts it may ask
+        # for: the platform cannot tell which.
+        assert VllmConfig().cache_config.enable_prefix_caching
+
+        configured()
+
+        (warning,) = warned
+        assert warning.levelname == "WARNING"
+        assert "enable_prefix_caching" in warning.getMessage()
+        assert "after a fault" in warning.getMessage()
+
+    def test_says_nothing_of_prefix_caching_that_was_off_already(self, warned):
+        def with_none(config):
+            config.cache_config.enable_prefix_caching = False
+
+        configured(asked=with_none)
+
+        assert warned == []
 
 
 class TestTheCardsAttentionBackend:

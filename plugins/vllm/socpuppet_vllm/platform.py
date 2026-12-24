@@ -17,6 +17,7 @@ its own (`socpuppet_vllm.worker`), which talks to a card once a run.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any, override
 
@@ -32,6 +33,9 @@ from socpuppet_vllm.cards import (
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
+
+#: 💡 Beneath vLLM's own logger, whose handler and level it so has.
+_log = logging.getLogger("vllm.socpuppet")
 
 
 def _nothing_to_empty() -> None:
@@ -201,7 +205,19 @@ class CardPlatform(Platform):
         cache = vllm_config.cache_config
         # ⚠️ No request starts from blocks another filled: after a fault
         # the worker could not put those back
-        # (`socpuppet_vllm.scheduled`).
+        # (`socpuppet_vllm.scheduled`). 🎓 On is vLLM's default, so this
+        # cannot tell someone who asked for it from someone who did not,
+        # and says it to both.
+        if cache.enable_prefix_caching:
+            _log.warning(
+                "The cards' platform turns prefix caching off "
+                "(enable_prefix_caching, on by vLLM's default): no "
+                "request may start from blocks another filled, since "
+                "after a fault the worker does again the runs of the "
+                "requests it still serves, and nothing would write those "
+                "blocks again. Start vLLM with enable_prefix_caching=False "
+                "(--no-enable-prefix-caching) to say so yourself."
+            )
         cache.enable_prefix_caching = False
         if cache.user_specified_block_size and cache.block_size != BLOCK_SIZE:
             raise ValueError(

@@ -85,6 +85,9 @@ def main(arguments: Sequence[str]) -> int:
         seed=0,
         skip_tokenizer_init=given.prompt is None,
         num_gpu_blocks_override=given.cache_blocks,
+        # 💡 As the cards' platform has it, said here so that it need
+        # not warn of turning vLLM's default off.
+        enable_prefix_caching=False,
     )
     ready = time.monotonic()
     # Each is asked at once: a line of the input, or every prompt given.
