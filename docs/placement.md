@@ -117,7 +117,7 @@ How to read it: the SoCs stay in the order the board lists them, and are cut int
 
 🎓 It is the rule the blade spike placed by ([history/blade-spike.md](history/blade-spike.md#how-a-placement-would-be-chosen)), where grouping SoCs in a process never lost to leaving them to the system's scheduler, and won up to 17 times on two cores where they talk. Across machines it is the same rule, machine by machine ([below](#across-machines)).
 
-⚠️ More cores are not always faster. [The grid](grid.md#how-long-it-takes) has the figures for 5 to 65 SoCs whose host tries them one at a time: with 65, on 🎭 the stand-in for their firmware, one core is twice as fast as eight.
+⚠️ More cores are not always faster. [The grid](grid.md#how-long-it-takes) has the figures for 5 to 226 SoCs whose host tries them one at a time: with 65, on 🎭 the stand-in for their firmware, eight cores take a third longer than one.
 
 ## Free, or in step
 
@@ -200,7 +200,13 @@ How to read it: two of the four cards, for room, and a box for each process. QEM
 
 Yes: with the cards on five cores, vLLM's answer comes about a third sooner than on one. But only once numpy is told to keep to one thread, and that one setting saves far more than any placement does: ten times and more, in the first table below. ⚠️ A process here is one simulator thread and as many more as numpy likes: the cards' arithmetic is numpy's, whose OpenBLAS starts a thread for every core of the machine in every process, so five processes on 24 cores want 120. So every process the simulation starts, a placed one or the one that serves the cards, is started with `OPENBLAS_NUM_THREADS=1`, unless you have set it yourself, which is kept. ⚠️ The process you run yourself is yours: a simulation in that one process has numpy as it comes, and so have vLLM's workers.
 
-The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest. ⚠️ Both tables are older than a change that made a guest's answers several times quicker, a simulation that looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and the layouts have not been measured again.
+⚠️ Both tables below are older than three changes, and the layouts have not been measured again:
+
+- **A simulation looks sooner at a socket that has just had something to say** ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), which made a guest's answers several times quicker.
+- **The cards keep a key-value cache**, so what vLLM's request sends across the link is less than a twelfth of what it was then ([vLLM's cache](vllm-plugin.md#the-key-value-cache)). One run of each layout since, under KVM, on a machine of 24 cores too, answered in 0.7 s on 🎭 the stand-in and 0.4 s on Zephyr with the cards in one process, and in 0.3 s on both with the cards on five cores ([what it found](vllm-in-the-guest.md#what-it-found)).
+- **A process looks at its pipes, and sleeps on them, for less** ([how](models/process-bridge.md#what-it-does)), which matters most where a process has many links.
+
+The seconds vLLM took to answer with eight tokens, from its cards in the guest: the median, with the lowest and the highest.
 
 | The cards | 🎭 the stand-in, one numpy thread | Zephyr, one numpy thread | 🎭 the stand-in, numpy as it comes | Zephyr, numpy as it comes |
 |---|---|---|---|---|
@@ -226,7 +232,7 @@ And the small guest's first answer, [the blade's prompt](blade.md#the-model) spl
 - **The guest's own start is most of a run**: vLLM's engine takes 15 to 20 s to start wherever the cards are, so the whole guest gained nothing that shows.
 - 💡 **The layout that was not chosen was no slower**, and on the stand-in it was faster: one process that serves every socket, with every register access and DMA across a bridge. Why has not been looked into. ⚠️ These figures are from before a run looked sooner at a far end that talks ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), which made the guest's answers several times quicker, and which may be some of the why: nobody has measured the layouts again. The board keeps each server beside its card for its shape and not its speed ([decisions](history/decisions.md)).
 
-**What would make it pay more** is more arithmetic between two crossings. For eight tokens each card makes 432 writes across the link, of 69 KB on average, and each stops two processes at least. Fewer and bigger writes, several requests in a batch, or a bigger model would each put more work between them.
+**What would make it pay more** is more arithmetic between two crossings. When the tables were measured each card made 432 writes across the link for eight tokens, of 69 KB on average, and each stops two processes at least. From the cards' cache the writes are as many and 5.4 KB each. Fewer and bigger writes, several requests in a batch, or a bigger model would each put more work between them.
 
 ## Over SIL Kit
 
