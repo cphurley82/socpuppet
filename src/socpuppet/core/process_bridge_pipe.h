@@ -39,8 +39,9 @@ class ProcessBridgePipe {
   // pipe cannot promise that now: it is then looked at itself. A pipe
   // names the same descriptor each time it names one, open for as long as
   // the pipe is. ⚠️ It stops naming one only in a Send: whoever holds
-  // many pipes asks after each send, and after each TakeWhatHasCome of a
-  // pipe that named none, not at every look (models/process_bridge_end.h).
+  // many pipes asks after each send, even one that throws, and after each
+  // TakeWhatHasCome of a pipe that named none, not at every look
+  // (models/process_bridge_end.h).
   virtual std::optional<int> ReadableIfAnythingHasCome() const {
     return std::nullopt;
   }

@@ -657,9 +657,21 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // Sends `message` through the pipe. ⚠️ A send may read what has come
   // meanwhile, which the pipe's descriptor then no longer shows: if the
   // pipe names none now, the bridges read this end at each look until it
-  // names one again.
+  // names one again. A send that fails may have read first, so the pipe is
+  // asked on that way out as well.
   void Send(const Message& message) {
-    pipe_.Send(message);
+    try {
+      pipe_.Send(message);
+    } catch (...) {
+      ReadAtEachLookIfThePipeNamesNoDescriptor();
+      throw;
+    }
+    ReadAtEachLookIfThePipeNamesNoDescriptor();
+  }
+
+  // Has the bridges read this end at each look, if its pipe cannot tell by
+  // a descriptor just now whether anything has come.
+  void ReadAtEachLookIfThePipeNamesNoDescriptor() {
     if (!pipe_.ReadableIfAnythingHasCome()) bridges_.ReadAtEachLook(place_);
   }
 

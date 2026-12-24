@@ -812,8 +812,13 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
   // longer shows it, and until it is taken the pipe names no descriptor.
   void ItsSendsReadWhatHasCome() { sends_read_ = true; }
 
+  // From now on a send fails, after reading what has come if its sends do:
+  // as a socket's does when the system refuses it.
+  void ItsSendsFail() { sends_fail_ = true; }
+
   void Send(const ProcessBridgeMessage& /*message*/) override {
     if (sends_read_ && SomethingIsOnTheSocket()) read_by_a_send_ = true;
+    if (sends_fail_) throw std::runtime_error("the send failed");
   }
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
@@ -847,6 +852,7 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
   std::array<int, 2> sockets_{};
   bool far_end_has_gone_ = false;
   bool sends_read_ = false;
+  bool sends_fail_ = false;
   bool read_by_a_send_ = false;
 };
 
@@ -950,6 +956,26 @@ TEST(WhenASendReadWhatHadComeThroughItsPipe, TheNextLookTakesIt) {
 
   EXPECT_TRUE(something_came);
   EXPECT_TRUE(scene.end.FarEndHasSaidGoodbye());
+}
+
+// ⚠️ A send that fails may have read first: what it read is still in the
+// pipe, and whoever catches the failure and looks again takes it.
+TEST(WhenASendThatFailedHadReadWhatHadCome, TheNextLookTakesIt) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  const socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+  // The pipe names its descriptor, so the bridges watch that from here on,
+  // and look at the pipe only when it shows something.
+  bridges.TakeWhatHasCome();
+  pipe.ItsSendsReadWhatHasCome();
+  pipe.ItsSendsFail();
+  pipe.AGoodbyeComes();
+  ASSERT_THROW(bridges.SayGoodbye(), std::runtime_error);
+
+  const bool something_came = bridges.TakeWhatHasCome();
+
+  EXPECT_TRUE(something_came);
+  EXPECT_TRUE(end.FarEndHasSaidGoodbye());
 }
 
 // More has come since, which the descriptor shows: the pipe is on both
