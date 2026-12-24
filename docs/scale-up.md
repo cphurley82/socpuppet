@@ -213,7 +213,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 
 ## What you can test
 
-Every row is a thing the software must get right, and a command that runs the tests that hold it, from the top of a checkout. "Nothing" in the last column means the build alone ([setup](setup.md)), and the other needs are in [the table after these](#what-each-need-is).
+Every row is a thing the software must get right, and a command that runs the tests that hold it, from the top of a checkout. "Nothing" in the last column means the build alone ([setup](setup.md)), with numpy, which `uv sync` brings with it, and the other needs are in [the table after these](#what-each-need-is).
 
 🎭 Most tests run twice, once on the stand-in for the cards' firmware and once on Zephyr, the real firmware. Where a row says "Zephyr too", the Zephyr half is skipped until the firmware is built, and says how to build it. `-rA` prints each test's report ([reading a report](#reading-a-report)).
 
@@ -222,9 +222,12 @@ Every row is a thing the software must get right, and a command that runs the te
 | To test | Run | Needs |
 |---|---|---|
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr too |
+| A [program of several entries](models/accelerator-card.md#a-program-of-several-entries): a run names one, each has an input and an output of its own, and they share the weights and what the program keeps; on one card, and on a group's cards together | `uv run pytest tests/python/test_accelerator_contract.py tests/python/test_accelerator_program.py tests/python/test_collectives.py -k "Entry or Entries"` | Nothing; Zephyr too |
+| 🎭 The [tensor engine](models/tensor-engine.md): a step's operands handed to Python's arithmetic, each standard operation, and each fault | `uv run pytest tests/python/test_tensor_engine.py tests/python/test_tensor_operations.py` and `uv run ctest --preset fast -R TensorEngine` | Nothing |
 | The link's contract, in C++: training, an access landing in a window, each refusal, atomics | `uv run ctest --preset fast -R ScaleUpLinkContract` | Nothing |
 | The fabric manager's decisions, with each piece of news arriving exactly when the test says | `uv run pytest tests/python/test_fabric_manager.py` | Nothing |
 | A fabric coming up, routing, the refusals, the switch's counters, a link down and mended, a card reset | `uv run pytest tests/python/test_scale_up_link.py` | Nothing; Zephyr too |
+| The fabric interrupting its manager: [`watch`](models/scale-up-link.md#waiting-for-a-change-fabricwatch) waits for the switch's interrupt, or a forwarder's, and reads no register while no link changes | `uv run pytest tests/python/test_scale_up_link.py tests/python/test_grid_mending.py tests/python/test_grid_scenarios.py -k Interrupt` | Nothing; Zephyr too |
 | A card forwarding, in C++: training, tables, counters, each refusal and where it was | `uv run ctest --preset fast -R ScaleUpForwarderContract` | Nothing |
 | Three cards in an L: one reaches another's memory through the idle card between, or is refused with a link down | `uv run pytest tests/python/test_scale_up_forwarder.py` | Nothing; Zephyr too |
 
@@ -238,7 +241,8 @@ Every row is a thing the software must get right, and a command that runs the te
 | A key-value cache on the cards: the same tokens from a run a token, on the blade and on a grid, a thirty-second of the bytes in each part sent, and a fault that costs the cache | `uv run pytest tests/python/test_transformer.py tests/python/test_blade.py tests/python/test_grid_model.py tests/python/test_grid_scenarios.py -k "cache or Cache" -rA` | Nothing; Zephyr too |
 | A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
 | The blade with its cards on another machine, and an 8 by 8 grid with four of its rows there: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
-| The blade driven from a plain Python program outside the simulation, the five scenarios included | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user |
+| The blade driven from a plain Python program outside the simulation, the five scenarios included, and its fabric manager waiting for the switch's interrupt | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user; Zephyr too |
+| The cards served to such a program, or to a guest, from a process of the simulation's: on one core or several, a card reset when the process is told, and how it stops | `uv run pytest tests/python/test_serving_process.py` | libvfio-user |
 
 ### The grid
 
@@ -247,9 +251,9 @@ Every row is a thing the software must get right, and a command that runs the te
 | To test | Run | Needs |
 |---|---|---|
 | A grid at 2 by 2, 4 by 4 and 8 by 8: every chip reaches every other, and each link carried what the routes say | `uv run pytest tests/python/test_grid.py -rA` | Nothing; Zephyr too |
-| A model on a grid: its chips answer the prompt with one card's tokens, at 2 by 2, 4 by 4 and 8 by 8, and what crossed the links | `uv run pytest tests/python/test_grid_model.py -rA` | numpy; Zephyr too |
+| A model on a grid: its chips answer the prompt with one card's tokens, at 2 by 2, 4 by 4 and 8 by 8, and what crossed the links | `uv run pytest tests/python/test_grid_model.py -rA` | Nothing; Zephyr too |
 | The grid's fabric manager: tables, wiring it was not told, links that are not a grid's, the ready marks, and mending, with each fault coming exactly when the test says | `uv run pytest tests/python/test_grid_fabric_manager.py tests/python/test_grid_mending.py` | Nothing |
-| A grid with a link down, a chip reset or a chip late: the others go round it, and then as before; and a model that answers with the same tokens after each | `uv run pytest tests/python/test_grid_scenarios.py` | numpy; Zephyr too |
+| A grid with a link down, a chip reset or a chip late: the others go round it, and then as before; and a model that answers with the same tokens after each | `uv run pytest tests/python/test_grid_scenarios.py` | Nothing; Zephyr too |
 
 ### 🐧 Linux as the host
 
@@ -259,15 +263,20 @@ Every row is a thing the software must get right, and a command that runs the te
 | The guest's cards on one, three and five cores, each card's vfio-user server beside it, with the same answers; and eight cards on nine | `uv run pytest tests/python/test_qemu_guest.py -k "PlacedOntoCores or OnACoreEach"` | The same; Zephyr too |
 | Linux in a QEMU guest brings a grid up, 2 by 2 and 4 by 4, through the card's driver, and every chip reaches every other | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | The same; Zephyr too |
 | Linux in a QEMU guest mends a grid with a link down, a chip reset or a chip late: every chip reaches every other, and a model answers with the same tokens | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | The same |
+| The fabric's interrupt under Linux: [the kernel takes it and wakes the fabric manager](models/card-linux-driver.md#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs), which reads nothing while no link changes, on the blade and on a 2 by 2 grid; and two listeners are woken by one link | `uv run pytest tests/python/test_qemu_guest.py -k "ByInterrupt or Listeners" -rA` | The same |
 | Linux on the simulated RISC-V host, in one simulation with the cards' firmware: it binds the driver, brings the fabric up, and has the four cards answer the prompt both ways | `SOCPUPPET_CPU=qbox_cpu uv run pytest tests/python/test_linux_card_driver.py` on QBox's hart (a hart is RISC-V's word for a CPU core as software sees it, and QBox's is the quicker of the two models of one); or the same without the variable, on the interpreter, the model every build has | The firmware built from source and the host's driver; QBox for the first command |
 
 ### Real models: PyTorch and vLLM
 
 | To test | Run | Needs |
 |---|---|---|
+| PyTorch's graphs put in the cards' terms, with no simulation: each operation lowered, a graph lowered after another into [a program with both as entries](torch-backend.md#fixed-shapes-weights-on-the-card), and a backend that compiles each new shape as an entry, or refuses to once it is sealed | `uv run pytest tests/python/test_lowering.py tests/python/test_torch_backend.py` | PyTorch |
+| A tiny Llama with a [key-value cache](torch-backend.md#a-key-value-cache), compiled by PyTorch for one card and split across the blade's four, and the collectives in PyTorch's graph | `uv run pytest tests/python/test_llama.py tests/python/test_torch_cache_on_the_blade.py tests/python/test_torch_collectives.py -rA` | PyTorch; Zephyr too |
 | A PyTorch model compiled for one card and for four | `uv run pytest tests/python/test_torch_on_cards.py` | libvfio-user, PyTorch; Zephyr too |
 | A tiny Llama compiled by PyTorch's backend and split across a 4 by 4 grid, by rows and then columns | `uv run pytest tests/python/test_torch_on_a_grid.py -rA` | libvfio-user, PyTorch; Zephyr too |
-| vLLM serving a model from four cards, a card reset or its link down on the way included | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM; Zephyr too |
+| vLLM's plugin, its parts one by one with no simulation: vLLM's operations and its attention in the cards' terms, a step from [the cards' cache](vllm-plugin.md#the-key-value-cache), [a prompt in one run](vllm-plugin.md#a-prompt-in-one-run) by its buckets, and the operator that tends the fabric | `uv run pytest tests/python/test_vllm_plugin.py tests/python/test_vllm_step.py tests/python/test_vllm_operator.py` | vLLM |
+| What each of vLLM's workers does so that a group comes through a fault: two ranks, a card each, a fault between two steps and in the middle of one, and the runs done again | `uv run pytest tests/python/test_vllm_rank.py` | libvfio-user, vLLM |
+| vLLM serving a model from four cards, from the cards' key-value cache and with the prompt in one run, a card reset or its link down on the way included | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM; Zephyr too |
 | vLLM serving a model split sixteen ways from a 4 by 4 grid, by rows and then columns | `uv run pytest tests/python/test_vllm_on_a_grid.py -rA` | libvfio-user, vLLM, 16 GB of memory free; Zephyr too |
 | 🐧 vLLM on Linux in a QEMU guest serving from four cards through the card's driver: one request; a card's reset or a link down, between two requests and in the middle of one; and the cards on five cores | `uv run pytest tests/python/test_vllm_in_the_guest.py -k "not Grid" -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
 | 🐧 The same guest serving from a 4 by 4 grid's sixteen chips: in one process and with a row of chips to a core; and a link down or a chip's reset, between two requests and in the middle of one | `uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA` | The same, and 20 GB of memory free |
