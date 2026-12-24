@@ -268,16 +268,19 @@ class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
             lambda: len(pipe.serviced_times) > ASKS_AGAIN,
             run=run,
         )
-        # 💡 A quiet far end is looked at every LOOK_EVERY, so at that rate
-        # every ask would wait that long. A quarter of them are held to half
-        # of it, and no more: a busy machine stalls the rest, and at a load
-        # average of 48 the middle one of them was over that half.
+        # 💡 Looks at a quiet far end are never less than LOOK_EVERY apart, on
+        # any machine, and a far end is serviced at a look: so two services
+        # closer than that are proof of the quicker looks, and LOOK_EVERY is
+        # the bound. A quarter of the asks are held to it, and no more: a
+        # busy machine stalls the rest. ⚠️ Half of LOOK_EVERY was too little:
+        # an Intel Mac of CI's, with a test on every core, took 5.3 ms over
+        # its quickest quarter, where a quiet machine takes 1.2 ms.
         waits = [
             later - sooner
             for sooner, later in itertools.pairwise(pipe.serviced_times)
         ]
         quickest_quarter, _, _ = statistics.quantiles(waits, n=4)
-        assert quickest_quarter < LOOK_EVERY / 2
+        assert quickest_quarter < LOOK_EVERY
 
 
 class TestWhenAFarEndHasBeenServiced:
