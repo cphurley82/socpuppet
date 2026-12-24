@@ -1226,6 +1226,220 @@ TEST(WhenAnAnswerToADebuggerReadTheMarkAProcessWaitsFor,
   EXPECT_LT(waited, kFarLongerThanAWaitThatEnds);
 }
 
+// What passes between three far ends of one process, and what they saw.
+struct BetweenThreeFarEnds {
+  // The third's debugger asks, from when the first says.
+  bool the_debugger_asks = false;
+  bool the_debugger_was_answered = false;
+  // A crossing to the second waits for its reply.
+  bool a_crossing_is_held_up = false;
+  bool the_debugger_was_answered_while_the_crossing_waited = false;
+};
+
+// A goodbye, with which each of the three answers one, for the run to end.
+ProcessBridgeMessage AGoodbye() { return {.kind = Kind::kGoodbye, .data = {}}; }
+
+// A reply that `request` succeeded, with a read's bytes.
+ProcessBridgeMessage ItSucceeded(const ProcessBridgeMessage& request) {
+  return {
+      .kind = Kind::kReply,
+      .status = static_cast<std::int8_t>(tlm::TLM_OK_RESPONSE),
+      .id = request.id,
+      .data = std::vector<std::uint8_t>(request.length),
+  };
+}
+
+// 🎭 The first of three far ends: when this process crosses to it, it asks
+// something of its own before it replies, and has the third's debugger ask
+// at the same moment. It replies once its own request is answered.
+class FarEndThatAsksBeforeItReplies final
+    : public socpuppet::ProcessBridgePipe {
+ public:
+  explicit FarEndThatAsksBeforeItReplies(BetweenThreeFarEnds& between)
+      : between_(between) {}
+
+  void Send(const ProcessBridgeMessage& message) override {
+    if (message.kind == Kind::kRequest) {
+      reply_ = ItSucceeded(message);
+      coming_.push_back(FarEndRead(4));
+      between_.the_debugger_asks = true;
+    } else if (message.kind == Kind::kReply) {
+      coming_.push_back(reply_);
+    } else if (message.kind == Kind::kGoodbye) {
+      coming_.push_back(AGoodbye());
+    }
+  }
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    return std::exchange(coming_, {});
+  }
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+  bool FarEndHasGone() const override { return false; }
+
+ private:
+  BetweenThreeFarEnds& between_;
+  std::vector<ProcessBridgeMessage> coming_;
+  ProcessBridgeMessage reply_;
+};
+
+// 🎭 The second: its process is stopped in the third's debugger, so it
+// replies to a request only once that debugger has been answered. So that
+// a test ends either way, it gives in when the call that waits for it goes
+// to sleep, which it hears as StandInFarEnd does.
+class FarEndHeldUpByADebugger final : public socpuppet::ProcessBridgePipe {
+ public:
+  explicit FarEndHeldUpByADebugger(BetweenThreeFarEnds& between)
+      : between_(between) {
+    std::array<int, 2> sockets{};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets.data()) != 0) {
+      throw std::runtime_error("no pair of sockets");
+    }
+    // A socket whose far end has closed is readable from then on.
+    ::close(sockets[1]);
+    always_readable_ = sockets[0];
+  }
+  ~FarEndHeldUpByADebugger() override { ::close(always_readable_); }
+  FarEndHeldUpByADebugger(const FarEndHeldUpByADebugger&) = delete;
+  FarEndHeldUpByADebugger& operator=(const FarEndHeldUpByADebugger&) = delete;
+
+  void Send(const ProcessBridgeMessage& message) override {
+    if (message.kind == Kind::kGoodbye) coming_.push_back(AGoodbye());
+    if (message.kind != Kind::kRequest) return;
+    held_up_.push_back(ItSucceeded(message));
+    between_.a_crossing_is_held_up = true;
+  }
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    if (between_.the_debugger_was_answered || gave_in_) {
+      if (!held_up_.empty()) between_.a_crossing_is_held_up = false;
+      coming_.insert(coming_.end(), held_up_.begin(), held_up_.end());
+      held_up_.clear();
+    }
+    return std::exchange(coming_, {});
+  }
+  std::optional<int> Descriptor() const override {
+    if (!held_up_.empty()) gave_in_ = true;
+    return always_readable_;
+  }
+  bool FarEndHasGone() const override { return false; }
+
+ private:
+  BetweenThreeFarEnds& between_;
+  std::vector<ProcessBridgeMessage> held_up_;
+  std::vector<ProcessBridgeMessage> coming_;
+  // Told by a const call, when a sleeper asks what to wait on.
+  mutable bool gave_in_ = false;
+  int always_readable_ = -1;
+};
+
+// 🎭 The third: its debugger asks once, when the first far end says, and it
+// notes whether the answer came while the crossing to the second waited.
+class FarEndWithADebugger final : public socpuppet::ProcessBridgePipe {
+ public:
+  explicit FarEndWithADebugger(BetweenThreeFarEnds& between)
+      : between_(between) {}
+
+  void Send(const ProcessBridgeMessage& message) override {
+    if (message.kind == Kind::kGoodbye) coming_.push_back(AGoodbye());
+    if (message.kind != Kind::kReply) return;
+    between_.the_debugger_was_answered = true;
+    between_.the_debugger_was_answered_while_the_crossing_waited =
+        between_.a_crossing_is_held_up;
+  }
+  std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
+    if (between_.the_debugger_asks && !std::exchange(has_asked_, true)) {
+      ProcessBridgeMessage debuggers = FarEndRead(4);
+      debuggers.debug = true;
+      coming_.push_back(std::move(debuggers));
+    }
+    return std::exchange(coming_, {});
+  }
+  std::optional<int> Descriptor() const override { return std::nullopt; }
+  bool FarEndHasGone() const override { return false; }
+
+ private:
+  BetweenThreeFarEnds& between_;
+  std::vector<ProcessBridgeMessage> coming_;
+  bool has_asked_ = false;
+};
+
+// A process with three ends, whose far ends are the three above. What the
+// first far end asks is made on the second end, so the answer to it is a
+// crossing of its own; what the third's debugger asks is made on a
+// recording target. ⚠️ The ends join the process's bridges in the order
+// they are added, and the debugger's must be after the one being answered:
+// that is the case these far ends are for.
+//
+//   driver ─▶ first ══ asks before it replies
+//   first.initiator ─▶ second ══ held up by the debugger
+//   third ══ the debugger
+//   third.initiator ─▶ made
+class ThreeEndsWhoseSecondIsHeldUpByTheThirdsDebugger {
+ public:
+  BetweenThreeFarEnds between;
+
+  // Runs free until `script` is done.
+  void Run(const std::function<void(BusDriver&)>& script) {
+    FarEndThatAsksBeforeItReplies first_far_end{between};
+    FarEndHeldUpByADebugger second_far_end{between};
+    FarEndWithADebugger third_far_end{between};
+    std::vector<RecordedAccess> made;
+    socpuppet::Registry registry = socpuppet::BuiltinComponents();
+    bool done = false;
+    AddBusDriver(registry, "bus_driver", [&](BusDriver& bus) {
+      script(bus);
+      done = true;
+    });
+    AddRecordingTarget(registry, "recording_target", made);
+    socpuppet::ProcessBridges bridges;
+    const auto add_end = [&](const std::string& implementation,
+                             socpuppet::ProcessBridgePipe& far_end) {
+      registry.Add(
+          implementation, [&](const char* name, socpuppet::Parameters&) {
+            auto module = std::make_unique<socpuppet::ProcessBridgeEnd>(
+                name, far_end, bridges);
+            std::vector<socpuppet::Port> ports{
+                socpuppet::TargetPort("target", module->target,
+                                      /*required=*/false),
+                socpuppet::InitiatorPort("initiator", module->initiator,
+                                         /*required=*/false),
+            };
+            return socpuppet::Instance{
+                .module = std::move(module),
+                .ports = std::move(ports),
+            };
+          });
+    };
+    add_end("first_end", first_far_end);
+    add_end("second_end", second_far_end);
+    add_end("third_end", third_far_end);
+    socpuppet::Platform platform{std::move(registry)};
+    platform.Add("driver", "bus_driver");
+    platform.Add("first", "first_end");
+    platform.Add("second", "second_end");
+    platform.Add("third", "third_end");
+    platform.Add("made", "recording_target");
+    platform.Bind("driver.socket", "first.target");
+    platform.Bind("first.initiator", "second.target");
+    platform.Bind("third.initiator", "made.socket");
+    platform.Elaborate();
+    socpuppet::RunFree(platform, bridges, [&] { return done; });
+  }
+};
+
+// ⚠️ A call that waits answers what the far ends ask, and an answer may
+// make a crossing of its own, which waits in its turn: that wait must
+// still answer what the ends after the one being answered have been
+// asked. Here the first end's answer crosses to a process that is stopped
+// in a debugger, whose request is at the third end.
+TEST(WhenAnAnswerCrossesToAProcessHeldUpByADebuggersRequestAtALaterEnd,
+     TheDebuggerIsAnsweredWhileTheCrossingWaits) {
+  ThreeEndsWhoseSecondIsHeldUpByTheThirdsDebugger scene;
+
+  scene.Run([](BusDriver& bus) { ReadAcross(bus, 4); });
+
+  EXPECT_TRUE(
+      scene.between.the_debugger_was_answered_while_the_crossing_waited);
+}
+
 // 🎓 A link's list is fixed when it is built, so what cannot cross is
 // found then, not when a transaction comes to need it.
 TEST(AListOfALinksExtensions,
