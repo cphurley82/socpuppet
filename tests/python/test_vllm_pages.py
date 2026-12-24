@@ -390,6 +390,59 @@ class TestAStepsTokensLaidOutInRuns:
         assert run.block_table == [[3, 0]] * 4
         assert run.logits_indices == [2]
 
+    def test_a_prompt_of_one_token_is_a_run_of_the_shape_of_one(self):
+        prompt = Asked([11], done=0, scheduled=1, blocks=[3])
+
+        (run,) = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert run.tokens == [11]
+        assert run.positions == [0]
+        assert run.slot_mapping == [3 * BLOCK]
+        assert run.logits_indices == [0]
+        assert run.answers == [0]
+
+    def test_a_prompt_of_exactly_a_shape_fills_it_with_no_slot_again(self):
+        prompt = Asked([11, 12, 13, 14], done=0, scheduled=4, blocks=[3])
+
+        (run,) = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert run.tokens == [11, 12, 13, 14]
+        assert run.positions == [0, 1, 2, 3]
+        assert run.slot_mapping == [12, 13, 14, 15]
+        assert run.logits_indices == [3]
+        assert run.answers == [0]
+
+    def test_a_prompt_of_one_token_more_than_a_shape_has_it_in_a_run_of_one(
+        self,
+    ):
+        prompt = Asked([11, 12, 13, 14, 15], done=0, scheduled=5, blocks=[3, 1])
+
+        first, second = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert first.tokens == [11, 12, 13, 14]
+        assert first.answers == []
+        # Its fifth token is the first of its second block.
+        assert second.tokens == [15]
+        assert second.positions == [4]
+        assert second.slot_mapping == [1 * BLOCK]
+        assert second.block_table == [[3, 1]]
+        assert second.answers == [0]
+
+    def test_a_prompt_of_the_whole_context_ends_in_its_last_blocks_last_row(
+        self,
+    ):
+        tokens = list(range(11, 11 + BLOCK * BLOCKS_A_REQUEST))
+        prompt = Asked(tokens, done=0, scheduled=len(tokens), blocks=[3, 1])
+
+        first, second = runs_of([prompt], shapes=[(1, 1), (4, 1)])
+
+        assert first.slot_mapping == [12, 13, 14, 15]
+        assert second.tokens == tokens[4:]
+        assert second.positions == [4, 5, 6, 7]
+        assert second.slot_mapping == [4, 5, 6, 7]
+        assert second.logits_indices == [3]
+        assert second.answers == [0]
+
     def test_a_run_says_the_shape_it_was_filled_to(self):
         prompt = Asked([11, 12, 13], done=0, scheduled=3, blocks=[3])
 
