@@ -178,7 +178,7 @@ How to read it: one run of a card's program, top to bottom. The yellow drum is t
 
 [The tensor engine's page](models/tensor-engine.md#a-key-value-cache) has the two operations, and why the engine itself needed no change.
 
-🎭 **What this leaves out.** Real serving software works a whole prompt out in one run (*prefill*) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM, the open inference server that [serves from these cards](vllm-plugin.md), keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place, and vLLM's plugin keeps [one like it](vllm-plugin.md#the-key-value-cache) for vLLM's own model, whose prompt it does take [in one run](vllm-plugin.md#a-prompt-in-one-run). 🚧 Batches of requests, their caches in vLLM's pages, are the next milestone.
+🎭 **What this leaves out.** Real serving software works a whole prompt out in one run (*prefill*) and only then goes a token at a time; here the prompt's tokens go in a run each, so the first token of an answer takes 22 runs. vLLM, the open inference server that [serves from these cards](vllm-plugin.md), keeps its cache in pages (blocks) shared out among the requests of a batch; this is one request's cache, at a fixed place. vLLM's plugin keeps [vLLM's blocks](vllm-plugin.md#the-key-value-cache) on these cards for vLLM's own model, takes its prompt [in one run](vllm-plugin.md#a-prompt-in-one-run) and runs [several requests together](vllm-plugin.md#several-requests-in-a-run).
 
 ## The collectives
 
@@ -738,7 +738,7 @@ The cards work in 32-bit floats, and adding floats in another order gives other 
 ## What it leaves out
 
 - ⚠️ **A wait has no timeout of its own.** A card's engine waits for its peers' flags for as long as they take. It is stopped by its firmware when the card's link goes down, or when the host aborts the run: nothing on the blade gives up after a while, so nothing depends on how far each card's clock has run ahead of the others'.
-- **One request at a time**, with no micro-batches; and of a [key-value cache](#the-key-value-cache), one request's, with no prefill and no pages.
+- **One request at a time**, with no micro-batches; and of a [key-value cache](#the-key-value-cache), one request's, with no prefill and no pages. [vLLM's plugin](vllm-plugin.md#the-key-value-cache) has all three, for vLLM's model.
 - **On this page the blade's host is a script**, in the simulation or in a plain process of this machine's. The other hosts have pages of their own, and run the same transformer, runtime and collectives:
   - vLLM's workers, in this machine's Python: [vLLM on the cards](vllm-plugin.md).
   - 🐧 Linux in a QEMU guest, through the card's driver: it brings the fabric up, has the four cards answer the prompt, split both ways, and mends the five scenarios ([the card's Linux driver](models/card-linux-driver.md), [the guest's test](models/vfio-user-host.md#what-it-does)). vLLM on Linux in that guest serves a model from the four ([vLLM on Linux, driving the blade](vllm-in-the-guest.md)).

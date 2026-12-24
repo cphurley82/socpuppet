@@ -17,7 +17,7 @@ it. It plays the two parts a blade's software has, one after the other:
 vLLM's answer is a line of JSON, and after it the program says what each
 card has sent across the scale-up link by then. It ends as vLLM ended:
 
-    guest: across the link card0 432 writes of 2336448 bytes, ...
+    guest: across the link card0 432 writes of 2624448 bytes, ...
 
 With `--columns 4` the cards are a grid's, four to a row, with no switch:
 the operator brings the fabric up with the grid's fabric manager, each

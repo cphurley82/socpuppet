@@ -2124,13 +2124,35 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 
 ### A plugin's compiler finds an attention layer by names vLLM keeps private
 
-- **Where**: `vllm/utils/torch_utils.py`, `_resolve_layer_name` and `LayerName`; `vllm/config/compilation.py`, `CompilationConfig.static_forward_context`; `vllm/model_executor/layers/attention/attention.py`, `Attention` and the operations `unified_attention_with_output` and `unified_kv_cache_update`; `vllm/model_executor/models/transformers/base.py`, which calls transformers' model with `use_cache=False`.
-- **What is wrong**: a platform that answers `opaque_attention_op()` with true has vLLM put each attention in a model's graph as one operation, handed the query, the key, the value and its layer's name, for the platform's compiler to give its device. Nothing public takes the compiler from that operation to what it needs to do so. The name is read from the graph's node by a function with an underscore, the layer by that name is in a field of the compilation's configuration that vLLM fills for itself, and the layer's heads of keys and values, its head's size and its scale are attributes of `Attention` and of the backend inside it. And a device that keeps a cache of its own, not vLLM's pages, has to work the positions out for one token: the model is transformers', called with no cache, so its rotary embedding is reached as `model.model.rotary_emb`.
+- **Where**: `vllm/utils/torch_utils.py`, `_resolve_layer_name` and `LayerName`; `vllm/config/compilation.py`, `CompilationConfig.static_forward_context`; `vllm/model_executor/layers/attention/attention.py`, `Attention` and the operation `unified_attention_with_output`; `vllm/model_executor/models/transformers/base.py`, which calls transformers' model with `use_cache=False`.
+- **What is wrong**: a platform that answers `opaque_attention_op()` with true has vLLM put each attention in a model's graph as one operation, handed the query, the key, the value and its layer's name, for the platform's compiler to give its device. Nothing public takes the compiler from that operation to what it needs to do so. The name is read from the graph's node by a function with an underscore, the layer by that name is in a field of the compilation's configuration that vLLM fills for itself, and the layer's heads of keys and values, its head's size and its scale are attributes of `Attention` and of the backend inside it. And a device whose compiled graph takes each token's position as an input has to work the positions out for itself: the model is transformers', called with no cache, so its rotary embedding is reached as `model.model.rotary_emb`.
 - **How to see it**: `plugins/vllm/socpuppet_vllm/operations.py` and `step.py`, which import `_resolve_layer_name`, read `static_forward_context`, `num_kv_heads`, `head_size` and `impl.scale`, and replace `rotary_emb`.
 - **What we do**: lean on them, with vLLM pinned to 0.35.0, and a test that builds vLLM's own model and compiles a step of it, so that a new vLLM that moves one fails there by name (`tests/python/test_vllm_step.py`).
 - **Upstream fix**: say what a compiler may rely on: a public way from an attention operation's node to its layer, and the layer's shape (heads, heads of keys and values, head size, scale) as part of `Attention`'s interface.
 - **Kind**: missing interface.
 - **When it lands**: the plugin uses it, and the pin can move with less care.
+
+### The plugin leans on names vLLM does not call public
+
+- **Where**: `vllm/v1/core/sched/output.py`, `SchedulerOutput`, `NewRequestData` and `CachedRequestData`; `vllm/v1/core/sched/scheduler.py`, how a preempted request comes back; `vllm/v1/attention/backend.py` and `backends/registry.py`, `AttentionBackend`, `AttentionImpl` and `register_backend`; `vllm/config/`, the scheduler's and the cache's configuration.
+- **What is wrong**: nothing is broken. A platform with a worker of its own has to read what vLLM's scheduler hands its workers and to give vLLM's layers an attention backend, and vLLM documents neither as an interface that holds from one version to the next. The plugin reads these, each in one place:
+
+  | What | Names | Read in |
+  |---|---|---|
+  | A step's new requests | `SchedulerOutput.scheduled_new_reqs`, and of each `req_id`, `prefill_token_ids`, `block_ids`, `num_computed_tokens` | `socpuppet_vllm/scheduled.py` |
+  | Its running requests | `SchedulerOutput.scheduled_cached_reqs`, and its `req_ids` and `new_block_ids` | the same |
+  | How many tokens of each to run, and who ended | `SchedulerOutput.num_scheduled_tokens`, `finished_req_ids` | the same |
+  | A request started over | a preempted request comes back among `scheduled_new_reqs`, under its old `req_id`, with new `block_ids`, its answer so far in `prefill_token_ids` and `num_computed_tokens` of 0 | the same |
+  | The blocks' numbers | block 0 is the null block, never given to a request; `block_ids` holds one list for each group of layers that share a cache | the same |
+  | The answer to a step | `ModelRunnerOutput(req_ids, sampled_token_ids)`, with an empty list for a request whose prompt is not all run | `socpuppet_vllm/worker.py` |
+  | The configuration | `scheduler_config.max_num_seqs`, `cache_config.block_size`, `user_specified_block_size`, `num_gpu_blocks`, `num_gpu_blocks_override` and `enable_prefix_caching`, and `KVCacheConfig.num_blocks` | `socpuppet_vllm/platform.py` and `worker.py` |
+  | The attention backend | `AttentionBackend` (`get_name`, `get_impl_cls`, `get_builder_cls`, `get_supported_kernel_block_sizes`, `supports_block_size`, `supported_dtypes`, `forward_includes_kv_cache_update`), `AttentionImpl`, and `register_backend(AttentionBackendEnum.CUSTOM)` | `socpuppet_vllm/attention.py` |
+
+- **How to see it**: `plugins/vllm/socpuppet_vllm/scheduled.py`, whose docstring lists them, and `attention.py`.
+- **What we do**: lean on them, with vLLM pinned to 0.35.0, each read in the one place named, and tests that build vLLM's own `SchedulerOutput` and serve through vLLM itself, so that a new vLLM that moves one fails there by name (`tests/python/test_vllm_pages.py`, `test_vllm_plugin.py`, `test_vllm_on_cards.py`). ⚠️ One answer of vLLM's is overridden: `supports_block_size` takes any multiple of a size the backend names, so a backend that names 8 was still given vLLM's default of 64; the cards' takes 8 alone.
+- **Upstream fix**: say which of a worker's inputs and outputs a plugin may rely on, as the platform's interface is said.
+- **Kind**: missing interface.
+- **When it lands**: the pin can move with less care.
 
 ### The CPU's attention refuses a head of 4 numbers
 

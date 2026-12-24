@@ -1,6 +1,6 @@
 # 🧵 vLLM on the cards
 
-This page is socpuppet's platform plugin for vLLM: what a platform plugin is, what the real ones do, how this one serves a model from the [accelerator cards](models/accelerator-card.md), split four ways across the blade's cards or sixteen ways across [a grid's](#on-a-grid-of-sixteen), through vLLM's own Python API, [a prompt in one run](#a-prompt-in-one-run) and then each token one position's work from [a key-value cache the cards keep](#the-key-value-cache), and what it leaves out.
+This page is socpuppet's platform plugin for vLLM: what a platform plugin is, what the real ones do, how this one serves a model from the [accelerator cards](models/accelerator-card.md), split four ways across the blade's cards or sixteen ways across [a grid's](#on-a-grid-of-sixteen), through vLLM's own Python API, [several requests at a time](#several-requests-in-a-run), [a prompt in one run](#a-prompt-in-one-run) and then each token one position's work from [a key-value cache the cards keep](#the-key-value-cache) in the blocks vLLM's scheduler hands out, and what it leaves out.
 
 🎓 **vLLM** is an open-source server of language models: give it a model from the Hugging Face Hub and a prompt, and it answers, scheduling many requests together and splitting a model too big for one device across several (tensor parallelism: each device holds a share of every layer, and the devices add their partial results together, an all-reduce, after each). It keeps what differs between devices behind a **platform**: what a device is called, where its tensors are kept, which attention and which collectives it has, and which worker runs a model on it. A **platform plugin** is a Python package that gives vLLM a platform of its own through an entry point, `vllm.platform_plugins`, so that vLLM runs on a device it was never built for as it does on a GPU.
 
@@ -53,13 +53,13 @@ Those are the tokens plain vLLM gives on this machine's CPU, with no plugin (`VL
 ```mermaid
 flowchart TB
     api["vLLM's API: LLM(model, tensor_parallel_size=4) · llm.generate(prompt)"]
-    engine["vLLM's engine and its scheduler: one request at a time"]
+    engine["vLLM's engine and its scheduler: four requests at a time"]
     api --> engine
     w0["rank 0's worker process<br/>CardWorker, around vLLM's Llama:<br/>a quarter of every layer"]
     w1["rank 1's worker process<br/>CardWorker: a quarter"]
     w2["rank 2's worker process<br/>CardWorker: a quarter"]
     w3["rank 3's worker process<br/>CardWorker: a quarter"]
-    engine -- "a step: the tokens so far" --> w0
+    engine -- "a step: the requests' tokens to run,<br/>and each request's blocks of the cache" --> w0
     engine --> w1
     engine --> w2
     engine --> w3
@@ -100,21 +100,21 @@ sequenceDiagram
     participant p as the other ranks' cards
     e->>w: load the model: vLLM's loader shards the weights for this rank
     e->>w: warm up
-    w->>b: torch.compile a step, for 8 positions and for 1, and a cache of 32
-    Note over b: vLLM's all-reduce, all-gather, RMSNorm and attention,<br/>put in terms the cards run, then lowered to an sp.Program:<br/>an entry for 8 positions, and one for 1
+    w->>b: torch.compile a step, for 8 tokens and for 1, and a cache of 17 blocks
+    Note over b: vLLM's all-reduce, all-gather, RMSNorm and attention,<br/>put in terms the cards run, then lowered to an sp.Program:<br/>an entry for 8 tokens, and one for 1
     b->>c: LOAD the program: 40 MB, the weights among its constants
     Note over w,p: every rank has loaded before any rank runs
-    e->>w: a request's first step: the prompt's 6 tokens
-    w->>c: EXECUTE the entry for 8: the six tokens and their positions,<br/>and the last twice more to fill it, 64 bytes
-    Note over c: each layer writes the positions' keys and values<br/>into their rows of the cache, and each position attends to the rows up to its own
-    c->>p: 18 collectives across the scale-up link:<br/>17 of eight positions' numbers, and the last position's logits
+    e->>w: a request's first step: the prompt's 6 tokens, and its block
+    w->>c: EXECUTE the entry for 8: the six tokens, each with its position,<br/>its row of the cache and its request's blocks,<br/>and the last twice more to fill it, 240 bytes
+    Note over c: each layer writes the tokens' keys and values<br/>into their rows of the cache, and each token attends<br/>to its request's rows up to its own
+    c->>p: 18 collectives across the scale-up link:<br/>17 of eight tokens' numbers, and the logits after the last
     p->>c: and theirs
     Note over w: wait for the other ranks, by gloo
     c-->>w: the logits after the prompt's last token
     w-->>e: the likeliest token
     loop each token after it
-        e->>w: a step: the tokens so far
-        w->>c: EXECUTE the entry for 1: the newest token and its position, 8 bytes
+        e->>w: a step: one more token of the request
+        w->>c: EXECUTE the entry for 1: the newest token, its position,<br/>its row and its request's blocks, 32 bytes
         c->>p: 18 collectives, one position's numbers each
         p->>c: and theirs
         c-->>w: the logits after it
@@ -122,24 +122,24 @@ sequenceDiagram
     end
 ```
 
-How to read it: one rank's column of the picture above, in time. The compiling happens once. After it a **run** is one entry of the program run once on each card, together: the host gives each card the run's tokens and their positions, 8 bytes a token, and everything the cards say to each other for them stays on the scale-up link. The prompt's tokens take one run together, and each token of the answer a run of its own.
+How to read it: one rank's column of the picture above, in time. The compiling happens once. After it a **run** is one entry of the program run once on each card, together: the host gives each card the run's tokens, and for each its position, where its key and value go and where its request's are, 28 bytes a token, and everything the cards say to each other for them stays on the scale-up link. The prompt's tokens take one run together, and each token of the answer a run of its own. The picture is of one request: [several share their runs](#several-requests-in-a-run).
 
 - **The platform**, `CardPlatform`: vLLM's tensors are this machine's CPU's (the card's memory is the programs'), its processes speak to each other by gloo, and the worker is the cards'. Where vLLM assumes a GPU it answers as a plugin for a card without CUDA does: no pinned memory, no CUDA graphs, no streams, and vLLM's own compilation off, since the worker compiles for the cards itself. It asks vLLM to put each all-reduce and each attention in the model's graph as one operation of vLLM's, `torch.ops.vllm.all_reduce` and `torch.ops.vllm.unified_attention_with_output`, so that the compiler sees them.
 - **Loading** is vLLM's: its own Llama, built for the rank, its weights loaded from the model's files and sharded by vLLM's loader, each layer's share of the heads and of the feed-forward units.
-- **Warm-up** compiles a step of the model through `CardBackend`, once for each number of positions a run may be of, 8 and 1 ([its buckets](#a-prompt-in-one-run)), with room on the card for the keys and values of a context of 32 (`socpuppet_vllm.step.FromACache`). Each is an [entry](models/accelerator-card.md#a-program-of-several-entries) of the rank's one program, and once they are compiled the backend is sealed, so that nothing compiles in the middle of a request. First `socpuppet_vllm.operations` puts vLLM's own operations in terms the cards run: vLLM's all-reduce becomes socpuppet's, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives); its all-gather of the logits becomes socpuppet's too, each rank sending its own quarter and no more; its RMSNorm the formula; its attention [attention of the run's positions, from the card's cache](#the-key-value-cache). Every rank loads its program before any rank runs one, since a card's run writes into its peers' windows.
-- **A step** is vLLM's word for the work of one token of an answer, and here it is the runs that token rests on and the cards have not done. A request's first step is the prompt's tokens in one run, from position 0, or in several if the prompt is longer than the largest bucket; each step after it is one run, of the newest token. Tokens and their positions go in, and the logits after the last come back, every rank's the whole vocabulary's. The likeliest after the step's last run is the next token. The ranks wait for each other after every run, by gloo, so that no card writes into a peer's window what it has not read yet.
+- **Warm-up** compiles a step of the model through `CardBackend`, once for each number of tokens a run may be of, 8 and 1 ([its buckets](#a-prompt-in-one-run)), with room on the card for the keys and values of four requests of a context of 32 (`socpuppet_vllm.step.FromPages`). Each is an [entry](models/accelerator-card.md#a-program-of-several-entries) of the rank's one program, and once they are compiled the backend is sealed, so that nothing compiles in the middle of a request. First `socpuppet_vllm.operations` puts vLLM's own operations in terms the cards run: vLLM's all-reduce becomes socpuppet's, which the lowering writes with [`sp.Communicator`](blade.md#the-collectives); its all-gather of the logits becomes socpuppet's too, each rank sending its own quarter and no more; its RMSNorm the formula; its attention [attention of the run's tokens, from the card's cache](#the-key-value-cache). The ranks then check that every one of them was told the same of what shapes a run (the buckets, the context, how many requests at a time, the blocks and their size), and refuse to serve if not: each worker reads those for itself, and a card's run writes into its peers' windows. Every rank loads its program before any rank runs one, for the same reason.
+- **A step** is what vLLM's scheduler hands the workers at once: tokens to run, of one request or of several, and for each request its blocks of the cache. Here it is as many runs as those tokens take. A request's first step is the prompt's tokens in one run, from position 0, or in several if the prompt is longer than the largest bucket; each step after it is one run, of the newest token of each request being served. The tokens go in, each with its position and where its request's blocks are, and the logits come back after the last token so far of each request, every rank's the whole vocabulary's. The likeliest is that request's next token. The ranks wait for each other after every run, by gloo, so that no card writes into a peer's window what it has not read yet.
 
 ## vLLM's, and ours
 
 | | vLLM's own | socpuppet's, standing in |
 |---|---|---|
-| The API, the engine and its scheduler | ✅ | one method of the scheduler's, which fails a request whose step failed |
+| The API, the engine and its scheduler | ✅ which requests run, which tokens of each in a step, and which blocks of the cache each has | one method of the scheduler's, which fails the requests whose step failed |
 | The model's code and its tensor-parallel layers | ✅ vLLM's Llama | |
 | Loading and sharding the weights | ✅ vLLM's loader | |
 | Where the work runs | | the cards, through `CardBackend` |
 | The all-reduces of tensor parallelism | the operation in the graph | `sp.Communicator` across the link |
-| Attention | its layers, which put one operation a layer in the graph | that operation rewritten: attention of one position, in plain PyTorch |
-| The key-value cache | its pages, which its scheduler counts and nobody reads | two tensors a layer in each card's memory, which the worker's step names |
+| Attention | its layers, which put one operation a layer in the graph | an attention backend that says how the cache is laid out, and that operation rewritten: attention through a block table, in plain PyTorch |
+| The key-value cache | its blocks: which request has which, and when | the blocks themselves: two tensors a layer in each card's memory, which the worker's step names |
 | The worker and the model runner | | `CardWorker` |
 | Sampling | | greedy, on the host |
 
@@ -264,7 +264,7 @@ From the cache the answer is 8 runs, the prompt's and one for each token after b
 
 ⚠️ In the first table each range is what a handful of runs gave, so read the times for which is larger, not for how large: once, with 40 programs wanting the cores, the stand-in's whole test took three minutes and not one. The memory is what the processes held at once, shared pages counted once: the simulation 2.6 GB, with 128 MiB a card, and vLLM's eighteen processes 11.2 GB, about 0.64 GB a worker. Each card's program is 56 MB, its sixteenth of the weights among its constants.
 
-A run sends 22 collectives across the links (an all-reduce after the embedding and two in each of the 10 layers, and the logits' all-gather), and each is one write and one atomic from every card to each of its six neighbours. From the cache the request is 8 runs, the prompt's of eight positions and seven of one: 33,792 accesses of 139 MB, and none passed on. [Without the cache](#the-whole-context-behind-an-option) it is 8 runs of the whole context: 33,792 accesses of 2.1 GB, fifteen times the bytes. ⚠️ The next figures are from before the cache, with the whole context: without `columns` the same grid answers with the same tokens, every card sending to all fifteen others, 135,168 accesses of 8.9 GB, 50,688 of them passed on by a card between.
+A run sends 22 collectives across the links (an all-reduce after the embedding and two in each of the 10 layers, and the logits' all-gather), and each is one write and one atomic from every card to each of its six neighbours. From the cache the request is 8 runs, the prompt's of eight positions and seven of one: 33,792 accesses of 145 MB, and none passed on. [Without the cache](#the-whole-context-behind-an-option) it is 8 runs of the whole context: 33,792 accesses of 2.1 GB, fifteen times the bytes. ⚠️ The next figures are from before the cache, with the whole context: without `columns` the same grid answers with the same tokens, every card sending to all fifteen others, 135,168 accesses of 8.9 GB, 50,688 of them passed on by a card between.
 
 ### What the grid leaves out
 
@@ -320,9 +320,13 @@ sequenceDiagram
 
 How to read it: time runs down the page, and the open arrowheads between the operator and the workers are files, written by one side and looked at by the other. The one from the switch to the operator is its interrupt. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
 
-**In the middle of a request**, there is a run on every card to end first. The ranks are separate processes, and a run that waits for a failed peer would wait for ever, so each worker looks at `fabric.json` every few milliseconds while its run is going, and aborts the run when the generation moves on. 🎓 The blade's one runtime, which has all four cards, aborts them itself ([the blade](blade.md#when-things-go-wrong)). Then the ranks agree, by gloo, on whether every one's run finished. If not, each joins the next generation and loads its program again, since a collective stopped halfway leaves its words half counted.
+**In the middle of a request**, there is a run on every card to end first. The ranks are separate processes, and a run that waits for a failed peer would wait for ever, so each worker looks at `fabric.json` every few milliseconds while its run is going, and aborts the run when the generation moves on. 🎓 The blade's one runtime, which has all four cards, aborts them itself ([the blade](blade.md#when-things-go-wrong)). Then the ranks agree, by gloo, on whether every one's run finished. If not, each joins the next generation and loads its program again, since a collective stopped halfway leaves its words half counted. 💡 What a link going down costs is a matter of timing. Each rank looks at the record at the start of a step's runs, so when the link falls between two steps and the operator has opened the next generation by then, every rank joins it there: no run is stopped and no program is loaded again. When it falls inside a step, the runs going are stopped and the ones before them are done again. Which of the two it is depends on the machine, and both are right. A card that was reset has lost its program whenever it happened.
 
-⚠️ **A program loaded again has an empty cache**: the keys and values of the request's earlier tokens were in the memory of the program that is gone. So the ranks run **the request's tokens again, from position 0**, every rank and not the reset card's alone, since what a layer is given is the sum of every card's part of the layer before. Each worker keeps which entry every run of its request was of and what it was given, 8 bytes a token, and nothing else: the runs are done again as they were, the prompt's and then a run for each token since. Before a step's runs the ranks tell each other, by gloo, whether any of them loaded its program again, and if one did, all start from the request's first run. Each rank counts the runs it did a second time (`Rank.ran_again`), and `socpuppet_vllm.generate` prints the counts beside the answer.
+⚠️ **A program loaded again has empty pools**: the keys and values of the requests' earlier tokens were in the memory of the program that is gone. So the ranks run **the tokens of the requests they serve again, from each one's position 0**, every rank and not the reset card's alone, since what a layer is given is the sum of every card's part of the layer before. Each worker keeps which entry every run was of and what it was given, 28 bytes a slot, and nothing else: the runs are done again as they were, in their order. Before a step's runs the ranks tell each other, by gloo, whether any of them loaded its program again, and if one did, all start from the first run they keep. Each rank counts the runs it did a second time (`Rank.ran_again`), and `socpuppet_vllm.generate` prints the counts beside the answer.
+
+💡 **A run is forgotten once none of the requests of its step is still served**, so what a worker keeps is bounded by the requests in flight. Forgetting one is safe: vLLM gives a block to one request at a time, so whatever an ended request wrote in a block, its next owner wrote over before reading, in a run that is kept. Doing the kept runs again in their order therefore leaves every row a request reads as that request wrote it.
+
+**With several requests** the same holds, and the tests play it at two levels. On the blade's four cards a card is reset half way through four requests asked at once, late in a request asked alone, when the runs done again are of both entries, and after vLLM has [started a request over](#several-requests-in-a-run): each request then has the tokens plain vLLM gives it alone, and every rank counts the runs it did again. ⚠️ From outside, a test cannot see the moment vLLM hands a block from one request to another, so that is held a step at a time on a card in numpy (`tests/python/test_vllm_step.py`): a request ends, another is given its blocks, the card forgets, and the runs done again are both owners', the later one's rows over the earlier one's. The same there for a request started over. A step that fails with nobody to mend it fails every request in it, and the next ones are answered. 🚧 Only a card's reset is played among several requests, on the blade and with 🎭 the stand-in for the cards' firmware: not a link going down, not the grid, and not the QEMU guest. The pool too small for its requests is played with the stand-in alone too, with a fault and without one.
 
 The tests play the fault among a prompt's runs, which come one straight after another, so that it cuts a run short. A prompt of six tokens is one run, so for these tests the workers are told a largest bucket of 2 (`SOCPUPPET_PREFILL=2`): the prompt is three runs, and the fault comes an eighth of the way through the request, in the second. They hold every rank to the same count, which is 1 or more and was 1 in their runs, and the count to the link's counters: as many runs must have crossed the link a second time as the ranks say they ran again. 💡 A link that goes down between two runs and is mended before the next has cut nothing short: no program is loaded again, no cache is lost, and the count is 0. That is the same rule, and it happened once while this was built, with the fault halfway through a request.
 
@@ -390,46 +394,63 @@ How to read it: time runs down, and as [above](#when-a-card-or-a-link-fails) the
 
 🎓 A **key-value cache** (a KV cache) keeps, for each attention layer, the keys and values of the tokens seen so far. A new token then works out its own query, key and value and reads the rest, where without a cache every token works out the whole context afresh. Every real serving stack decodes from one, kept on its accelerators.
 
-Each card keeps one for vLLM, as it does for [PyTorch on the cards](torch-backend.md#a-key-value-cache): two tensors for each of the model's layers, the keys and the values of the card's own share of the heads, a row for each of the context's 32 positions. They are tensors of the card's program, in the card's memory from the program's load to its next ([the card's side](blade.md#the-key-value-cache)). A run is given tokens and their positions, one of each or several, writes each position's row and has each attend to the rows up to its own.
+🎓 **vLLM keeps its cache in blocks.** A **block** (vLLM also says a page) holds the keys and values of a few positions in a row: 8 here, 64 by vLLM's own default. vLLM's scheduler owns the blocks. It gives a request a block when its tokens reach one, takes its blocks back when the request ends, and hands them to the next request. So a request's cache is wherever its blocks are, in any order, and what says where is its **block table**: the numbers of its blocks, in the order of its positions. On a GPU the blocks are one large tensor a layer in the GPU's memory, and an attention kernel reads a request's keys and values through its block table (paged attention). On the cards they are the same thing.
 
-How vLLM's model comes to use it, top to bottom:
+Each card keeps, for each of the model's layers, two tensors: the keys and the values of the card's own share of the heads, a row for each position of each block. Those two are the layer's **pool**. Told nothing, a pool is 17 blocks, 136 rows: four blocks for each of the four requests the cards run at a time, which is a context of 32 positions each, and vLLM's **null block**, block 0, which no request is ever given and which stands in a block table for a block the request has not been given yet. For stories42M that is 1.1 MB in each card's memory, beside 40 MB of weights. The pools are tensors of the card's program, in the card's memory from the program's load to its next ([the card's side](blade.md#the-key-value-cache)), as [PyTorch's cache on the cards](torch-backend.md#a-key-value-cache) is.
+
+A run is of some tokens, each in a **slot**. For each slot the run is given four things, by the names vLLM's own model runner gives them:
+
+| A slot's | Is | Bytes |
+|---|---|---|
+| token | the token | 4 |
+| position | where the token is in its request, from 0 | 4 |
+| `slot_mapping` | the row of the pool its key and value are written to: its block's number times 8, plus its place in the block | 4 |
+| `block_table` | its request's blocks, in the order of its positions, four numbers, 0 for a block not given yet | 16 |
+
+And, for the run, which slots the logits are wanted after (`logits_indices`), 4 bytes each. So a run of one token is 32 bytes, and a run of eight that answers four requests 240.
+
+How vLLM's model comes to use the pool, top to bottom:
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 flowchart TB
-    step["the step a worker compiles: step.FromACache<br/>vLLM's model, and two buffers a layer of 32 rows, keys and values"]
-    traced["torch.compile's graph of one run, of tokens and their positions<br/>vLLM's attention: one operation a layer, handed the layer's name<br/>socpuppet::attention_cache: one a layer, naming that layer's two buffers"]
-    terms["operations.in_socpuppets_terms<br/>each layer's attention becomes attention_from_a_cache:<br/>write the positions' rows of the keys and of the values,<br/>then each position attends to rows 0 to its own"]
+    sched["vLLM's scheduler hands out a step<br/>spam: its next token, at position 9, blocks 3 and 6<br/>eggs: its prompt, 5 tokens, block 1"]
+    laid["the worker lays the tokens out as the slots of a run: step.FromPages.runs<br/>slot 0, the token of spam: position 9, writes row 6×8+1, reads through blocks 3, 6, 0, 0<br/>slots 1 to 5, the prompt of eggs: positions 0 to 4, write rows 8 to 12,<br/>read through blocks 1, 0, 0, 0"]
+    traced["torch.compile's graph of one run, compiled at warm-up<br/>vLLM's attention: one operation a layer, handed the layer's name<br/>socpuppet::attention_pages: one a layer, naming that layer's pool"]
+    terms["operations.in_socpuppets_terms<br/>each layer's attention becomes attention_from_pages:<br/>write each slot's key and value into its row of the pool,<br/>gather each slot's request's rows through its block table,<br/>then each slot attends to those rows up to its own position"]
     lowered["the cards' backend lowers it: a buffer the graph writes<br/>is a tensor of the program, and stays on the card"]
-    card["the rank's card: the program and its cache,<br/>from one LOAD to the next"]
-    step --> traced --> terms --> lowered --> card
+    card["the rank's card: the program and its pools,<br/>from one LOAD to the next"]
+    sched --> laid --> traced --> terms --> lowered --> card
     classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
-    class step,terms,lowered ours
+    class laid,terms,lowered ours
     class card link
 ```
 
-How to read it: the green boxes are socpuppet's code, the white one is what PyTorch's compiler makes of the first, and the purple one is the card. Nothing of vLLM's is changed on the way: its model is the one it loaded, and its operations are rewritten in the graph, as its all-reduce is.
+How to read it: the green boxes are socpuppet's code, the white ones are vLLM's scheduler and what PyTorch's compiler makes of the step, and the purple one is the card. Nothing of vLLM's is changed on the way: its scheduler decides, its model is the one it loaded, and its operations are rewritten in the graph, as its all-reduce is.
 
-- **The step says where the cache is.** vLLM's attention is one operation in the graph, `vllm.unified_attention_with_output`, handed the query, the key, the value and its layer's name: a GPU's kernel finds vLLM's cache outside the graph, by that name. The cards' cache has to be in the graph, where the lowering can see it written. So the step calls an operation of the plugin's for each layer, `socpuppet::attention_cache(keys, values, position, layer)`, which computes nothing and says whose the two buffers are. `in_socpuppets_terms` takes those out of the graph and hands each layer's attention its own.
-- **Attention from the cache** is `socpuppet_vllm.operations.attention_from_a_cache`, plain PyTorch: it copies each position's key and value into their row, masks for each position the rows after it, and attends. One position or eight, it is the same function, compiled for each number. Where a model has fewer heads of keys and values than of queries (grouped-query attention, as the grid's model has), each is shared by its queries' heads.
-- **The positions are a table.** 🎓 A Llama turns each query and key by an angle that depends on its position (rotary positions), which transformers works out with a cosine and a sine. The position is now a run's input, and the cards have no cosine, so the step puts the angles' cosines and sines for the 32 positions in a table and looks the run's up (`socpuppet.llama.RotaryTable`, as PyTorch's cache on the cards does).
-- **Nothing is cleared for a new request.** A request starts at position 0, each run writes its rows before it reads the rows up to them, and the rows after are never read: an earlier request's are harmless.
-- **The worker keeps the request's runs**, which entry each was of and what it was given, 8 bytes a token, so that the ranks can [do them again](#when-a-card-or-a-link-fails) when a card has lost its cache. vLLM's scheduler says when a request is new, and the worker forgets the last one's then.
+- **vLLM's layers are built with an attention backend of the cards'**, `socpuppet_vllm.attention.CardAttentionBackend`, which the plugin registers as vLLM's custom backend. 🎓 An attention backend is how a device tells vLLM the way its cache is laid out and gives it the kernels that read it. The cards' says a block is 8 positions and the numbers are 32-bit floats, and it has no kernel to call: attention stays one operation in the graph, which the plugin rewrites.
+- **The step says where the pools are.** vLLM's attention is one operation in the graph, `vllm.unified_attention_with_output`, handed the query, the key, the value and its layer's name: a GPU's kernel finds vLLM's cache outside the graph, by that name. The cards' pools have to be in the graph, where the lowering can see them written. So the step calls an operation of the plugin's for each layer, `socpuppet::attention_pages`, which computes nothing and says whose the two tensors are, with the run's positions and rows. `in_socpuppets_terms` takes those out of the graph and hands each layer's attention its own.
+- **Attention from pages** is `socpuppet_vllm.operations.attention_from_pages`, plain PyTorch. It copies each slot's key and value into their row of the pool. It reads, for each slot, the 32 rows its request's block table names: the table is made rows once a run, each block's number times 8 and the eight rows after, with whole-number arithmetic, and each layer gathers the pool's rows by them. Then it hides from each slot the rows after its own position, and attends. On a card the gathering is one `GATHER` a pool, an operation the cards' [tensor engine](models/tensor-engine.md) had already, so the firmware and the engine are as they were. Where a model has fewer heads of keys and values than of queries (grouped-query attention, as the grid's model has), each is shared by its queries' heads.
+- **The positions are a table.** 🎓 A Llama turns each query and key by an angle that depends on its position (rotary positions), which transformers works out with a cosine and a sine. The position is a run's input, and the cards have no cosine, so the step puts the angles' cosines and sines for the 32 positions in a table and looks each slot's up (`socpuppet.llama.RotaryTable`, as PyTorch's cache on the cards does).
+- **Nothing is cleared, for a new request or a block handed on.** A block comes to a request with whatever its last owner left in it, and the null block's rows are never written at all. Neither is ever read: a request starts at position 0, each run writes its rows before it reads, and a slot sees only its request's rows up to its own position, every one of which that request wrote. The tests fill the pool with random numbers first, and a request must then be answered exactly as it is alone.
+- **Nothing more crosses the link.** The block table is the host's word to each card, 16 bytes a slot. What the cards say to each other is hidden states and logits, as before.
+- **What vLLM's scheduler says is read in one place**, `socpuppet_vllm.scheduled`: the new requests with their tokens and blocks, the blocks a running request is given besides, how many tokens of each to run, and which requests ended. ⚠️ Those are names inside vLLM, not an interface it promises ([the list](upstream.md#the-plugin-leans-on-names-vllm-does-not-call-public)).
+- **The worker keeps the requests from step to step** (`socpuppet_vllm.requests`): each one's tokens, its blocks and how far the cards have run it. And it keeps the runs of the requests it still serves, which entry each was of and what it was given, 28 bytes a slot, so that the ranks can [do them again](#when-a-card-or-a-link-fails) when a card has lost its pools.
 
-🎓 **Where vLLM's own cache is.** vLLM keeps its cache in pages (blocks) that its scheduler hands out to the requests of a batch, and a real plugin gives vLLM an attention backend whose kernels read those pages. Here vLLM's scheduler still counts its pages (the worker tells it of 64 MiB), and nobody reads one: with one request at a time the cards' two tensors a layer hold what the pages would. 🚧 vLLM's pages on the cards, with several requests in a run, are [the next milestone](roadmap.md#a-more-realistic-ai-system-phase-12).
+⚠️ **No request starts from blocks another filled.** vLLM can give a new request the blocks of an earlier one whose prompt started alike, so that the shared start is not worked out twice (prefix caching). The platform turns that off, and a worker handed such a request refuses it by name. The cards could read those blocks. But after a fault the worker does again the runs of the requests it still serves, and the request that filled those blocks is gone, so nothing would write them again.
 
 ### A prompt in one run
 
-🎓 **Prefill** is a serving stack's word for working a prompt out before the answer's first token: the prompt's tokens go through the model together, which leaves their keys and values in the cache, and only the logits after the last are wanted. **Decode** is what follows, a token at a time. A GPU takes a prompt of any length in one pass. A card's program is of fixed shapes ([why](torch-backend.md#fixed-shapes-weights-on-the-card)), so the step is compiled for a few numbers of positions, its **buckets**: 8 and 1, unless a worker is told others. Each is an [entry](models/accelerator-card.md#a-program-of-several-entries) of the rank's one program, and the entries share the weights and the cache.
+🎓 **Prefill** is a serving stack's word for working a prompt out before the answer's first token: the prompt's tokens go through the model together, which leaves their keys and values in the cache, and only the logits after the last are wanted. **Decode** is what follows, a token at a time. A GPU takes a prompt of any length in one pass. A card's program is of fixed shapes ([why](torch-backend.md#fixed-shapes-weights-on-the-card)), so the step is compiled for a few numbers of tokens, its **buckets**: 8 and 1, unless a worker is told others. Each is an [entry](models/accelerator-card.md#a-program-of-several-entries) of the rank's one program, and the entries share the weights and the cache.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 flowchart TB
     prompt["a request's prompt: 6 tokens<br/>The puppet show begins"]
     fill["the bucket of 8 holds it: the last token fills the two slots left<br/>tokens: t0 t1 t2 t3 t4 t5 t5 t5<br/>positions: 0 1 2 3 4 5 5 5"]
-    prefill["one run of the entry for 8 positions, on every card<br/>rows 0 to 5 of each layer's cache written, row 5 three times alike<br/>the logits after the last slot gathered: the answer's first token"]
-    decode["then a run of the entry for 1 position for each token after:<br/>the newest token and its position in, its row written, its logits out"]
+    prefill["one run of the entry for 8 tokens, on every card<br/>rows 0 to 5 of the request's first block written, row 5 three times alike<br/>the logits after the last slot gathered: the answer's first token"]
+    decode["then a run of the entry for 1 token for each token after:<br/>the newest token and its position in, its row written, its logits out"]
     prompt --> fill --> prefill --> decode
     classDef ours fill:#bbf7d0,stroke:#15803d,color:#000
     classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
@@ -440,12 +461,12 @@ flowchart TB
 How to read it: top to bottom is time. The green box is the worker's, on this machine, and the purple ones are runs on the cards.
 
 - **A prompt goes in as few runs as the buckets allow.** While more tokens are left than the largest bucket holds, they go in a run of the largest; the rest go in the smallest bucket that holds them. Six tokens are one run of the bucket of 8. Twenty would be three runs: 8, 8, and the last 4 in a bucket of 8. So a prompt longer than the largest bucket is served, in several runs, not refused.
-- **A run of fewer tokens than its bucket is filled with its last token again**, at that token's own position. A fixed shape has no empty slots, so something goes in them, and this changes nothing: the slot writes the same row of the cache with the same keys and values, and works out the same logits. So a run answers with its last slot's logits whatever it holds, and no row is left with numbers a later run must keep away from. ⚠️ A filled slot is still worked out, and its numbers still cross the link: two positions of the eight, here.
-- **Each token after the prompt is a run of the bucket of 1**: 8 bytes in, the logits out.
+- **A run of fewer tokens than its bucket is filled with its last slot again**: that token, at its own position, with its own row and blocks. A fixed shape has no empty slots, so something goes in them, and this changes nothing: the slot writes the same row of the cache with the same keys and values, and works out the same logits. So no row is left with numbers a later run must keep away from. ⚠️ A filled slot is still worked out, and its numbers still cross the link: two positions of the eight, here.
+- **Each token after the prompt is a run of the bucket of 1**, while the request is the only one served: 32 bytes in, the logits out.
 - **Every bucket is compiled at warm-up, the largest first, and the backend is then sealed.** A shape compiled in the middle of a request would load the program again and empty the cache ([the backend's page](torch-backend.md#fixed-shapes-weights-on-the-card)); sealed, the backend refuses, and says why. The largest goes first because the first shape cuts each card's window on the link.
-- **`SOCPUPPET_PREFILL` names other buckets**, in vLLM's environment: numbers of positions with commas between, each no more than the context's 32, as in `SOCPUPPET_PREFILL=8,32`. The bucket of 1 is always among them. `SOCPUPPET_PREFILL=1` is a run for each of a prompt's tokens, which is how this plugin took a prompt before it had buckets.
+- **`SOCPUPPET_PREFILL` names other buckets**, in vLLM's environment: numbers of tokens with commas between, each no more than the context's 32, as in `SOCPUPPET_PREFILL=8,32`. The bucket of 1 is always among them. `SOCPUPPET_PREFILL=1` is a run for each of a prompt's tokens, which is how this plugin took a prompt before it had buckets.
 
-**Why 8, and one bucket.** They were chosen by measuring, on this machine, a 24-core x86-64: stories42M on the blade's four cards with 🎭 the stand-in for their firmware, eight tokens of answer to a prompt of 6, of 12 and of 24 tokens, each figure the middle one of three, with 3 to 17 other programs wanting the cores:
+**Why 8, and one bucket.** They were chosen by measuring, on this machine, a 24-core x86-64: stories42M on the blade's four cards with 🎭 the stand-in for their firmware, eight tokens of answer to a prompt of 6, of 12 and of 24 tokens, each figure the middle one of three, with 3 to 17 other programs wanting the cores. ⚠️ The table is older than [several requests in a run](#several-requests-in-a-run): the cards then ran one request at a time, a slot was 8 bytes of input, and a run gathered one row of logits, where the prompt's now gathers four, so today's bytes for a prompt of 6 are 2,624,448 where the table's second row says 2,336,448.
 
 | Buckets | vLLM started (s) | Answered a prompt of 6 (s) | of 12 (s) | of 24 (s) | A card sent, for 6 (bytes) | for 24 (bytes) |
 |---|---|---|---|---|---|---|
@@ -468,25 +489,68 @@ How to read it: top to bottom is time. The green box is the worker's, on this ma
 |---|---|---|
 | Google's [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), for a model converted with several `prefill_<N>` signatures and a `decode` | Fills with the largest signature while it can, and puts the rest in a smaller one, or a larger one padded (`GetOptimizedPrefillWorkGroups`). The pad slots get a pad token. Prefill has no logits: the prompt's last token is held back and goes through `decode`. | The rest goes in the smallest bucket that holds it, filled with the last token again; and the prompt's run works out the logits itself, which saves a run. |
 | Qualcomm's [AI Hub Models](https://github.com/qualcomm/ai-hub-models), the generator that drives its exported language models | Picks the smallest sequence length that holds the prompt, else the largest, and takes a long prompt in several passes of it. The pad slots get a token that an attention mask hides. The graph answers with every slot's logits. | No mask is an input: the filled slots repeat a real one. |
-| vLLM on a GPU | The prompt at its own length, in a batch with other requests' tokens, and a long one in chunks if asked. | One request at a time, here. |
+| vLLM on a GPU | The prompt at its own length, in a batch with other requests' tokens, and a long one in chunks if asked. | The same batch, cut into runs of a bucket: [several requests in a run](#several-requests-in-a-run). |
+
+### Several requests in a run
+
+🎓 A serving stack runs several requests' tokens through the model together (a **batch**): a pass costs about the same whether it holds one request's token or several's, so the answers come sooner than one after another. vLLM's scheduler makes the batch. Each step it hands the workers the tokens to run, of every request it is serving: a new request's prompt, and the next token of each request already under way. The cards run up to four requests at a time, and vLLM is told so.
+
+The worker's part is to fit a step's tokens into runs of the buckets, as it fits [a prompt](#a-prompt-in-one-run). What five prompts asked at once make, of 6, 5, 4, 8 and 4 tokens, each answered with 8:
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
+flowchart TB
+    asked["five requests asked at once: vLLM's scheduler serves four, and the fifth waits"]
+    first["step 1: the four prompts, 6 + 5 + 4 + 8 tokens, 23 slots in the scheduler's order<br/>three runs of the entry for 8: 8 slots, 8 slots, and 7 filled to 8<br/>each run gives the logits after the last token of every prompt that ends in it"]
+    decode["steps 2 to 8: one more token of each of the four, 4 slots<br/>one run of the entry for 8 each, the fourth's slot again to fill it<br/>four rows of logits out: a token for each request"]
+    handed["step 9: the four have ended, and their blocks are vLLM's to hand out again<br/>the fifth's prompt, 4 tokens: one run of the entry for 8"]
+    alone["steps 10 to 16: one more token of the fifth<br/>one run of the entry for 1 each"]
+    asked --> first --> decode --> handed --> alone
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class first,decode,handed,alone link
+```
+
+How to read it: top to bottom is time, and each purple box is runs on the cards. That is 18 runs, 11 of the entry for 8 and 7 of the entry for 1, where the five one after another take 40. ⚠️ Which tokens share a step is the scheduler's to say, and depends on when it hears of each request: five asked at once came out this way in every run of the tests, which hold the cards to plain vLLM's tokens for each prompt and the link's counters to exactly what the runs the cards say they did would send.
+
+- **The slots are the step's tokens in the scheduler's order**, each request's in the order of its positions. In a run every slot's key and value are written before any slot reads, so a request's tokens may share a run with each other and with other requests'.
+- **A run takes slots until the largest bucket is full**, or until one more would have it answer more requests than its entry can. It goes in the smallest bucket that holds it, filled with its last slot again.
+- **A run answers every request whose last token so far is in it.** The entry for 8 gives four rows of logits, and the run says after which slots (`logits_indices`); the rows nobody asked for repeat the last one asked for. A request whose prompt is not all run yet has no token from that step, as with vLLM's own workers. ⚠️ So the run of a lone prompt gathers four rows where it reads one, and a run in the middle of a long prompt gathers logits nobody reads.
+- **A shape is how many slots a run has and how many it answers**, and each bucket has one: the entry for 1 answers one request, and the entry for 8 answers four, or as many as the cards run at a time if that is fewer.
+- **`SOCPUPPET_REQUESTS` says how many requests the cards run at a time**, in vLLM's environment: 4, told nothing. vLLM serves no more at a time, and fewer if it is itself asked for fewer (`max_num_seqs`). The pool has four blocks for each and the null block, so 17, and vLLM's scheduler is told that many (`num_gpu_blocks_override`) unless whoever starts vLLM names a number. With `SOCPUPPET_REQUESTS=1` the cards serve as they did before they took several: a pool of five blocks, and one row of logits a run.
+- **A pool with fewer blocks than its requests can fill** has vLLM stop a request for want of blocks and start it over later (preemption): it takes the blocks of the request it started last, gives them to another, and hands the stopped one out again as a new request, with what it was answered so far among its tokens. The worker takes a request that comes again under its old name as that request from its first token, in its new blocks, so those tokens are run a second time. `python -m socpuppet_vllm.generate --cache-blocks 5` asks for it: four prompts at once in a cache of five blocks, four that requests can have where they want eight, had two requests started over (`started_over` in the line it prints), 18 to 20 runs where 11 would do, and each the tokens of being asked alone. ⚠️ A pool of fewer blocks than one context fills, four and the null block, is refused by vLLM at its start.
+
+**Why one shape a bucket.** A run that answers one request where the entry gives four rows wastes three rows of logits, and four tokens in an entry for 8 waste four slots. More entries would fit closer, so they were measured: stories42M on the blade's four cards with 🎭 the stand-in for their firmware, 8 tokens of answer, each figure the middle one of three, on this machine with 14 to 24 other programs wanting its 24 cores:
+
+| The entries, as slots and answers | vLLM started (s) | One prompt answered (s) | Four at once (s) | A card sent, for one (bytes) | for four at once (bytes) |
+|---|---|---|---|---|---|
+| (1, 1) and (8, 4): one a bucket | 12.1 to 12.5 | 0.37 | 0.75 | 2,624,448 | 13,417,800 |
+| and (8, 1) | 14.8 to 15.8 | 0.38 | 0.80 | 2,336,448 | 11,622,000 |
+| and (4, 4) | 14.9 to 18.4 | 0.32 | 0.96 | 2,624,448 | 10,075,464 |
+| and (8, 1) and (4, 4) | 18.5 to 18.8 | 0.36 | 0.83 | 2,336,448 | 9,499,464 |
+| and (8, 1), (4, 4) and (4, 1) | 21.0 to 22.5 | 0.37 | 0.73 | 2,336,448 | 9,211,464 |
+
+- **The answers come no sooner with more entries.** The three runs of a figure differed by 0.2 s and more with that many programs wanting the cores, which is more than any row differs from another. With Zephyr on the cards and 9 to 15 other programs, four at once took 0.61 s with the first row's entries and with the fourth's alike.
+- **An entry more is 2 to 3.5 s of vLLM's start**, the step compiled once more in every worker.
+- **The bytes do fall**, by up to a third for four at once: fewer filled slots and fewer rows of logits nobody reads. ⚠️ The second row's four at once came out as 10 runs where the others were 11, the scheduler having heard of the requests at another moment, so its bytes are not quite like for like.
+- So the entries stay one a bucket. 💡 `SOCPUPPET_PREFILL=4,8` adds the entry of 4 slots that answers four, the third row.
 
 ### What crosses the link
 
-A run all-reduces the hidden states 17 times for stories42M (after the embedding, whose table vLLM shares out among the cards, and after each of the 8 layers' attention and feed-forward block) and all-gathers the logits once: 18 parts from each card to each of the other three. With the cache each part of hidden states is of the run's positions, eight for the prompt and then one, where it was the context's 32. For "The puppet show begins", six tokens, and eight tokens of answer, by the switch's counters, which `tests/python/test_vllm_on_cards.py` holds to these numbers exactly:
+A run all-reduces the hidden states 17 times for stories42M (after the embedding, whose table vLLM shares out among the cards, and after each of the 8 layers' attention and feed-forward block) and all-gathers the logits once: 18 parts from each card to each of the other three. With the cache each part of hidden states is of the run's slots, eight for the prompt and then one, where it was the context's 32. For "The puppet show begins" asked alone, six tokens, and eight tokens of answer, by the switch's counters, which `tests/python/test_vllm_on_cards.py` holds to these numbers exactly:
 
 | What a card sends | From the cache | The whole context |
 |---|---|---|
 | Runs in the request | 8: one of the prompt, seven after | 8: one a token of the answer |
 | A part of hidden states, to one peer | 16,388 bytes in the prompt's run, 2,052 after | 65,540 bytes |
-| The logits' all-gather, to one peer | 32,004 bytes | 32,004 bytes |
-| A run, to one peer | 310,600 bytes the prompt's, 66,888 after | 1,146,184 bytes |
+| The logits' all-gather, to one peer | 128,004 bytes in the prompt's run, four rows, and 32,004 after | 32,004 bytes |
+| A run, to one peer | 406,600 bytes the prompt's, 66,888 after | 1,146,184 bytes |
 | The request, to all three: writes | 432 | 432 |
-| The request, to all three: bytes | 2,336,448 | 27,508,416 |
+| The request, to all three: bytes | 2,624,448 | 27,508,416 |
 
 - **A token's parts of hidden states are a thirty-second**, as [the small transformer's](blade.md#the-key-value-cache) are: 512 numbers of 4 bytes and a word that says they are there, where the context's were 32 times 512. The prompt's run sends eight positions' in each part, a quarter of the context's.
-- **The logits are nearly half of a run**, 32,004 bytes beside 34,884 of hidden states: every card works out the logits of its quarter of the 32,000 tokens and sends those 8,000 numbers to each of the others, whatever the step, with [the collectives' all-gather](blade.md#the-collectives). 💡 A card used to send its quarter in its place among zeros, for an all-reduce to add up: 128,004 bytes, four fifths of a run.
-- **The prompt is one run, where it was six.** A run for each of its tokens worked out and gathered logits five times that nobody read: what follows each of a prompt's tokens but the last is the prompt's next token. That was 13 runs, 702 writes and 2,608,632 bytes a card, and `SOCPUPPET_PREFILL=1` still does it. One run saves the five gathers and the five round trips, and pays for the two filled slots: a tenth fewer bytes, and two fifths fewer writes. A prompt in several runs is held to its counters too, with `SOCPUPPET_PREFILL=2`: three runs of two tokens, 540 writes and 2,319,984 bytes.
-- **On the grid**, for smol_llama-220M-GQA: 33,792 accesses of 139,352,064 bytes from the cache, against 33,792 of 2,129,418,240 with the whole context, 15 times fewer bytes ([what it found on the grid](#what-it-found-on-the-grid)). A token a run it was 54,912 accesses of 132,517,632 bytes: there the prompt in one run sends a twentieth more, since a card's share of the logits is small beside two filled slots of hidden states 1,024 wide, and saves two fifths of the accesses. There a card's share of the logits is a sixteenth, 8,036 bytes to each card of its row, and it sends its row's four shares down its column, 32,132 bytes ([an all-gather on a grid](grid.md#how-the-chips-add-up)).
+- **The logits are nearly half of a token's run**, 32,004 bytes beside 34,884 of hidden states: every card works out the logits of its quarter of the 32,000 tokens and sends those 8,000 numbers to each of the others, whatever the step, with [the collectives' all-gather](blade.md#the-collectives). The prompt's run gathers four such rows, the entry for 8 being [one that answers four requests](#several-requests-in-a-run), and a request asked alone reads one of them. 💡 A card used to send its quarter in its place among zeros, for an all-reduce to add up: 128,004 bytes, four fifths of a run.
+- **The prompt is one run, where it was six.** A run for each of its tokens worked out and gathered logits five times that nobody read: what follows each of a prompt's tokens but the last is the prompt's next token. That was 13 runs, 702 writes and 2,608,632 bytes a card, and `SOCPUPPET_PREFILL=1` still does it. One run saves the five gathers and the five round trips, two fifths of the writes, and pays for the two filled slots and the three rows of logits nobody reads: 2,624,448 bytes, a hundredth more. With one request at a time (`SOCPUPPET_REQUESTS=1`) the prompt's run gathers one row, and the request is 2,336,448 bytes, a tenth fewer. A prompt in several runs is held to its counters too, with `SOCPUPPET_PREFILL=2`: three runs of two tokens, 540 writes and 2,607,984 bytes.
+- **On the grid**, for smol_llama-220M-GQA: 33,792 accesses of 145,135,104 bytes from the cache, against 33,792 of 2,129,418,240 with the whole context, 15 times fewer bytes ([what it found on the grid](#what-it-found-on-the-grid)). A token a run it was 54,912 accesses of 132,517,632 bytes: there the prompt in one run sends a tenth more, for two filled slots of hidden states 1,024 wide and three rows of logits nobody reads, and saves two fifths of the accesses. There a card's share of the logits is a sixteenth, 8,036 bytes to each card of its row, and it sends its row's four shares down its column, 32,132 bytes ([an all-gather on a grid](grid.md#how-the-chips-add-up)).
 
 ### The whole context, behind an option
 
@@ -494,18 +558,22 @@ A run all-reduces the hidden states 17 times for stories42M (after the embedding
 
 ## What it found
 
-On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens, stories42M split four ways, the cards in one simulator. Each is the middle one of three runs, with 3 to 25 other programs wanting its cores (the load average):
+On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens, and for four prompts asked at once, stories42M split four ways, the cards in one simulator. Each is the middle one of three runs. The rows from the cache were measured with 2 to 8 other programs wanting its cores (the load average), and the whole context's earlier, with 3 to 25:
 
-| | The step | Started (s) | Answered (s) |
-|---|---|---|---|
-| plain vLLM on the CPU, one way | its own | 7.1 | 0.3 |
-| the cards, 🎭 the stand-in | from the cache | 9.8 | 0.27 |
-| the cards, 🎭 the stand-in | the whole context | 9.8 | 0.47 |
-| the cards, Zephyr | from the cache | 10.6 | 0.29 |
-| the cards, Zephyr | the whole context | 10.9 | 0.55 |
+| | The step | Started (s) | Answered one prompt (s) | Four at once (s) |
+|---|---|---|---|---|
+| plain vLLM on the CPU, one way | its own | 6.6 | 0.27 | 0.26 |
+| the cards, 🎭 the stand-in | from the cache, four requests at a time | 10.8 | 0.31 | 0.59 |
+| the cards, 🎭 the stand-in | from the cache, one request at a time | 10.3 | | 1.10 |
+| the cards, 🎭 the stand-in | the whole context | 9.8 | 0.47 | |
+| the cards, Zephyr | from the cache, four requests at a time | 10.6 | 0.32 | 0.58 |
+| the cards, Zephyr | from the cache, one request at a time | 10.6 | | 1.10 |
+| the cards, Zephyr | the whole context | 10.9 | 0.55 | |
 
-- **Starting** includes compiling each rank's step for its card (Dynamo, AOT Autograd and the lowering) and loading its 40 MB program. From the cache the step is compiled twice, for 8 positions and for 1, which is 1.5 s of it; a token a run it starts in 8.3 s.
-- **From the cache the answer is 8 runs of 0.03 s, and with the whole context 8 runs of 0.06 s.** The rows from the cache are newer than the others, measured with [the buckets](#a-prompt-in-one-run); a token a run, the prompt took six runs and the answer 0.38 s. The cards' arithmetic is this machine's numpy, kept to one thread: with the whole context it is two thirds of a run. From the cache a token's run is mostly its number of steps: each card's engine hands Python about 690, and a step costs a few microseconds whatever it works out, 2,750 of them a run on four cards, beside numpy reading each card's weights once. The arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card, where 32 times the arithmetic and the bytes would show.
+- **Starting** includes compiling each rank's step for its card (Dynamo, AOT Autograd and the lowering) and loading its 40 MB program. From the cache the step is compiled twice, for 8 tokens and for 1, which is 1.5 s of it; a token a run it starts in 8.3 s.
+- **Four requests at once take about half the time of one after another**, 0.59 s against 1.10 s (`SOCPUPPET_REQUESTS=1`, which has vLLM serve them in turn): 11 runs where there were 32. A run of eight slots took 0.05 s and a run of one 0.04 s, so what an answer costs here is still its runs, and sharing them is what pays. ⚠️ It costs bytes: the four at once sent 13,417,800 bytes a card where one after another sent 9,345,792, for the slots filled and the logits nobody read ([why one shape a bucket](#several-requests-in-a-run)).
+- **Plain vLLM on the CPU answers four in the time of one**, since its pass over four requests' tokens is one pass. The cards' four were 11 runs where one request is 8: the four prompts' 23 tokens are three runs of the bucket of 8, each step after is a run, and vLLM's scheduler had not heard of all four by its first step, which made one run more.
+- **From the cache the answer is 8 runs of 0.04 s, and with the whole context 8 runs of 0.06 s.** A request asked alone takes 0.31 s, and 0.28 s when the cards run one request at a time, going by the four in turn. Two things differ, and which of them it is was not measured: the pool has four requests' rows, which the cards' engine copies whole when it writes one ([what the engine leaves out](models/tensor-engine.md#a-key-value-cache)), and the prompt's run gathers three rows of logits more. The cards' arithmetic is this machine's numpy, kept to one thread: with the whole context it is two thirds of a run. From the cache a token's run is mostly its number of steps: each card's engine hands Python about 690, and a step costs a few microseconds whatever it works out, 2,750 of them a run on four cards, beside numpy reading each card's weights once. The arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card, where 32 times the arithmetic and the bytes would show.
 - 💡 **A run was 0.15 s from the cache and 0.18 s with the whole context** while each card's 40 MB of weights were copied out of its memory and into Python for every run, whatever the run worked out: the answer took 1.9 s from the cache and 1.5 s with the whole context, so the cache looked slower. An operation is now lent its operands where they lie ([the tensor engine](models/tensor-engine.md), and [how it was found](../spikes/faster-simulations/README.md#a-tensor-operation-is-lent-its-operands)).
 - ⚠️ **This table is newer than three changes that made such runs many times quicker**, so it is not to be set beside an older one: that one, and before it the simulation looks sooner at a socket that has just had something to say ([a register at a time](vllm-in-the-guest.md#a-register-at-a-time)), and each process the simulation starts keeps numpy to one thread ([why that matters](placement.md#does-it-pay)). Before all three the stand-in answered in 13.4 s and Zephyr in 22.1 s, with the whole context.
 
@@ -519,10 +587,12 @@ On this machine, a 24-core x86-64, for "The puppet show begins" and eight tokens
 
 ## What it leaves out
 
-- **vLLM's own pages of cache**, and with them an attention backend of the cards': the cache is [the plugin's own](#the-key-value-cache), two tensors a layer, for one request.
-- **One context**: a prompt and its answer of 32 tokens at most, the cache's rows.
-- **A mask for the slots a prompt leaves empty**, and a run that stops before the logits: a short prompt fills its bucket with its last token, which is worked out again, and each run of a long prompt gathers logits though only the last run's are read ([a prompt in one run](#a-prompt-in-one-run)).
-- **One request at a time**, and **greedy sampling alone**: a request for another temperature is refused, saying so.
+- **Prefix caching**: no request starts from blocks another filled, so two prompts that start alike are each worked out whole ([why](#the-key-value-cache)).
+- **A step's size is not the scheduler's to fit**: vLLM hands out as many tokens as its own budget allows and the worker cuts them into runs of a bucket, where vLLM could be told the largest bucket and cut a long prompt itself (its chunked prefill). 🚧 Not built.
+- **One context**: a prompt and its answer of 32 tokens at most, four blocks.
+- **Blocks of 8 positions, and one pool a card**: vLLM asked for blocks of another size (`--block-size`) is refused as it starts, since no other was tried on the cards, and so is a request whose blocks are of several groups of layers, which is what vLLM hands out for a model whose layers keep caches of several kinds.
+- **A mask for the slots a run leaves empty**, and a run that stops before the logits: a run of fewer tokens than its bucket is filled with its last, which is worked out again; a run gathers as many rows of logits as its entry answers, though fewer requests end in it; and each run of a long prompt gathers logits though only the last run's are read ([a prompt in one run](#a-prompt-in-one-run), [several requests in a run](#several-requests-in-a-run)).
+- **Four requests at a time**, unless told more, and **greedy sampling alone**: a request for another temperature is refused, saying so.
 - **32-bit floats only.**
 - **A fault as vLLM starts.** From when a worker has joined the fabric until its program is loaded, which is while the model is compiled, a reset or a link down still ends vLLM's start.
 - **On a grid over vfio-user, no tending**, and a link kept down is never let up: [what the grid leaves out](#what-the-grid-leaves-out).
