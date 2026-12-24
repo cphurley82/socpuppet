@@ -17,7 +17,7 @@ This spike asks where a simulation's time on the wall clock goes, and what would
 | `counts.py` | Sums what each process's bridges counted (it needs `counters-and-knobs.patch` built). |
 | `timeline.py` | A crossing stage by stage across the two processes it is between: sent, taken, answered, the reply seen (it needs the same patch built, and `$SOCPUPPET_TIMELINE`). |
 | `steps.py` | What one step of the tensor engine costs, for a Python function that does nothing, `ADD` and `REARRANGE`. |
-| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits, and a timer by name around any part), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`; what each process's bridges did and when, written to `$SOCPUPPET_TIMELINE.<pid>`; and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_LOOK=readable`, `SOCPUPPET_OUTSIDE=lazy`, `SOCPUPPET_IDLE_SPIN_US` and `SOCPUPPET_IDLE_SPIN_POLICY` ([what each is](#a-crossing-part-by-part)), `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
+| `counters-and-knobs.patch` | Counters in the process bridges and the free run (crossings, how long each waited, looks at the pipes, steps, idle waits, and a timer by name around any part), written to `$SOCPUPPET_BRIDGE_COUNTS.<pid>`; what each process's bridges did and when, written to `$SOCPUPPET_TIMELINE.<pid>`; and knobs in the environment: `SOCPUPPET_SPIN` (`always` or `never`, in the place of [the policy](#a-call-spins-only-while-spinning-pays)), `SOCPUPPET_SPIN_US`, `SOCPUPPET_SPIN_YIELD`, `SOCPUPPET_ANSWER=counted`, `SOCPUPPET_OUTSIDE=lazy`, `SOCPUPPET_IDLE_SPIN_US` and `SOCPUPPET_IDLE_SPIN_POLICY` ([what each is](#a-crossing-part-by-part)), `SOCPUPPET_ENGINE_LOOK_NS`, `SOCPUPPET_ENGINE_YIELDS`, `SOCPUPPET_QUANTUM_NS`. |
 | `firmware-clears-by-words.patch` | The accelerator's firmware zeroing a program's window eight words a turn: the way that was measured and not taken. |
 
 ## Running it
@@ -285,38 +285,40 @@ The round after took the 🚧 above: where a crossing's 20 to 30 µs goes. `coun
 
 **`timeline.py` follows one crossing through both processes.** The head node's simple crossings while the 8 by 8 grid is brought up on eight cores, in microseconds, each the mean over the run:
 
-| Stage | A sleep by `poll()` | By `epoll` |
-|---|---|---|
-| The request is sent | 1.1 | 1.2 |
-| Until the far process takes it | 9.6 | 6.3 |
-| Until it begins to answer | 1.1 | 1.1 |
-| The transaction itself | 0.3 | 0.3 |
-| The reply is sent | 1.2 | 1.2 |
-| Until the caller sees it | 3.8 | 3.8 |
-| All of it | 16.9 | 13.9 |
+| Stage | A sleep by `poll()` | By `epoll` | And a look that asks nothing |
+|---|---|---|---|
+| The request is sent | 1.1 | 1.2 | 1.1 |
+| Until the far process takes it | 9.6 | 6.3 | 3.1 |
+| Until it begins to answer | 1.1 | 1.1 | 0.4 |
+| The transaction itself | 0.3 | 0.3 | 0.3 |
+| The reply is sent | 1.2 | 1.2 | 1.2 |
+| Until the caller sees it | 3.8 | 3.8 | 1.6 |
+| All of it | 16.9 | 13.9 | 7.8 |
 
 The two sends are 2.3 µs of it and the transaction a quarter of one. The rest is waiting to be noticed: the far process is usually awake and on its way round its loop (a look at the far ends outside, `done()` asked in Python, a look at the pipes), and the caller sees its reply a spin and a half after it came.
 
 ✅ **A socket is read once for a message, not twice.** A read that came back short took all there was, and the read after it was a system call to be told so: 1 to 3% of a grid's answer on cores.
 
-🚧 **A look still asks every end whether its pipe can tell by its descriptor.** The system names the pipes that have something in one call, but a look walked all 800 ends to ask each first, which is the 6.5 µs: 12 s of the 24 s of processor time that bringing the 15 by 15 grid up still took. With `SOCPUPPET_LOOK=readable` a look reads the pipes the system names and the few that cannot tell just now, and a waiting call asks no end to answer while none has anything to answer: 11.1 s to 5.2 s for 15 by 15, 0.81 s to 0.68 s for 8 by 8 brought up, 1.62 s to 1.47 s for 8 by 8 answering, 2.01 s to 1.87 s on Zephyr, and nothing for a blade or a 4 by 4 grid. ⚠️ It needs a pipe to promise that it stops telling by its descriptor only in a send, which is one promise more than a pipe makes now.
+✅ **A look asks nothing of a pipe that has nothing.** The system names the pipes that have something in one call, but a look walked all 800 ends to ask each first whether its pipe could still tell by its descriptor, which was the 6.5 µs: 12 s of the 24 s of processor time that bringing the 15 by 15 grid up still took. Now a look reads the pipes the system names and the few that cannot tell just now, which the bridges keep a list of: 0.6 µs a look for either grid, and a crossing of the 15 by 15 grid waits 15 µs where it waited 128. ⚠️ For this a pipe promises one thing more: that it stops telling by its descriptor only in a send (`core/process_bridge_pipe.h`).
 
-The three builds against `main`, taking turns (`measure.py --trees`), each the middle of five:
+🚧 **A call that waits still asks every end whether it has a request to answer**, each turn of its spin. With `SOCPUPPET_ANSWER=counted` no end is asked while none has one: 6.07 s to 4.90 s for the 15 by 15 grid, and nothing to see for 8 by 8.
 
-| Layout | Firmware | `main` | Waits by `epoll` | And reads once |
-|---|---|---|---|---|
-| 15 by 15 brought up, 8 cores | 🎭 stand-in | 36.73 s | 10.75 s | 10.57 s |
-| 8 by 8 brought up, 8 cores | 🎭 stand-in | 0.896 s | 0.784 s | 0.769 s |
-| 4 by 4 brought up, 8 cores | 🎭 stand-in | 0.181 s | 0.179 s | 0.175 s |
-| 8 by 8, 2 cores | 🎭 stand-in | 2.003 s | 1.826 s | 1.810 s |
-| 8 by 8, 8 cores | 🎭 stand-in | 1.685 s | 1.583 s | 1.545 s |
-| 8 by 8, 12 cores | 🎭 stand-in | 1.756 s | 1.676 s | 1.648 s |
-| 8 by 8, 8 cores | Zephyr | 2.069 s | 1.980 s | 1.947 s |
-| 4 by 4, 8 cores | Zephyr | 0.437 s | 0.440 s | 0.420 s |
-| 4 by 4, 17 cores | 🎭 stand-in | 0.606 s | 0.577 s | 0.600 s |
-| Blade, 6 cores | 🎭 stand-in | 0.205 s | 0.207 s | 0.202 s |
-| 8 by 8, 1 core | 🎭 stand-in | 1.489 s | 1.474 s | 1.460 s |
-| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.589 s | 3.519 s | 3.503 s |
+The builds against `main`, taking turns (`measure.py --trees`), each the middle of five:
+
+| Layout | Firmware | `main` | Waits by `epoll` | And reads once | And a look asks nothing |
+|---|---|---|---|---|---|
+| 15 by 15 brought up, 8 cores | 🎭 stand-in | 36.73 s | 10.75 s | 10.57 s | 6.25 s |
+| 8 by 8 brought up, 8 cores | 🎭 stand-in | 0.896 s | 0.784 s | 0.769 s | 0.678 s |
+| 4 by 4 brought up, 8 cores | 🎭 stand-in | 0.181 s | 0.179 s | 0.175 s | 0.174 s |
+| 8 by 8, 2 cores | 🎭 stand-in | 2.003 s | 1.826 s | 1.810 s | 1.658 s |
+| 8 by 8, 8 cores | 🎭 stand-in | 1.685 s | 1.583 s | 1.545 s | 1.453 s |
+| 8 by 8, 12 cores | 🎭 stand-in | 1.756 s | 1.676 s | 1.648 s | 1.538 s |
+| 8 by 8, 8 cores | Zephyr | 2.069 s | 1.980 s | 1.947 s | 1.857 s |
+| 4 by 4, 8 cores | Zephyr | 0.437 s | 0.440 s | 0.420 s | 0.411 s |
+| 4 by 4, 17 cores | 🎭 stand-in | 0.606 s | 0.577 s | 0.600 s | 0.582 s |
+| Blade, 6 cores | 🎭 stand-in | 0.205 s | 0.207 s | 0.202 s | 0.201 s |
+| 8 by 8, 1 core | 🎭 stand-in | 1.489 s | 1.474 s | 1.460 s | 1.466 s |
+| 15 by 15 brought up, 1 core | 🎭 stand-in | 3.589 s | 3.519 s | 3.503 s | 3.531 s |
 
 ## What was tried and not landed
 
@@ -370,7 +372,7 @@ A far process with nothing to do sleeps at once, and is woken for each request. 
 
 ### Looking outside less often
 
-Each time round its loop a run looks at the far ends outside the simulation and asks `done()`, both in Python, about 1.7 µs and 0.9 µs. With `SOCPUPPET_OUTSIDE=lazy` a wait that a bridge's pipe ended owes the far ends outside no look: 1 to 4% on eight cores, and 1 to 2% once looks are cheap. ❌ Not taken: a free run promises to look at the far ends outside before each sleep, and this bends that for a figure the size of two builds' difference.
+Each time round its loop a run looks at the far ends outside the simulation and asks `done()`, both in Python, about 1.7 µs and 0.9 µs. With `SOCPUPPET_OUTSIDE=lazy` a wait that a bridge's pipe ended owes the far ends outside no look: 1 to 4% on eight cores, and 1 to 2% once looks were cheap. ❌ Not taken: a free run promises to look at the far ends outside before each sleep, and this bends that for a figure the size of two builds' difference.
 
 ### Steps handed to Python several at a time
 

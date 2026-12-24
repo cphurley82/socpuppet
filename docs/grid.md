@@ -567,13 +567,13 @@ What crossed each link is said after it, and then `done`, whatever the script do
 |---|---|---|---|---|
 | 2 by 2 | 🎭 stand-in | 0.02 s | | 0.10 s (5) |
 | 4 by 4 | 🎭 stand-in | 0.07 s | 0.18 s | 0.27 s (17) |
-| 8 by 8 | 🎭 stand-in | 0.47 s | 0.77 s | 1.0 s (12) |
-| 15 by 15 | 🎭 stand-in | 3.5 s | 11 s | |
+| 8 by 8 | 🎭 stand-in | 0.47 s | 0.68 s | 1.0 s (12) |
+| 15 by 15 | 🎭 stand-in | 3.5 s | 6.2 s | |
 | 2 by 2 | Zephyr | 0.04 s | | 0.10 s (5) |
 | 4 by 4 | Zephyr | 0.15 s | 0.20 s | 0.28 s (17) |
 | 8 by 8 | Zephyr | 0.78 s | 0.99 s | 1.1 s (12) |
 
-⚠️ **More cores do not make this faster.** The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message: about 10 µs for a word, where an access within one kernel costs 1 µs ([what a crossing costs](../spikes/faster-simulations/README.md#what-a-crossing-costs)). The 15 by 15 grid shows it most: a try from one corner to the other is forwarded through 28 chips, each hop between two processes a message, and all its pairs take three times as long on eight cores as on one. 💡 It was ten times: a process of that grid has some 800 links to other processes, and each time it slept it handed the operating system all 800 to wait on ([how that was found](../spikes/faster-simulations/README.md#a-crossing-part-by-part)). In one process an 8 by 8 grid takes 1.1 GB of memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in, as measured on another machine.
+⚠️ **More cores do not make this faster.** The head node tries the chips one at a time, so there is hardly any work to share out, and each access from one process to another costs a message: about 10 µs for a word, where an access within one kernel costs 1 µs ([what a crossing costs](../spikes/faster-simulations/README.md#what-a-crossing-costs)). The 15 by 15 grid shows it most: a try from one corner to the other is forwarded through 28 chips, each hop between two processes a message, and all its pairs take nearly twice as long on eight cores as on one. 💡 It was ten times: a process of that grid has some 800 links to other processes, and it asked each of them something every time it looked for what had come, and handed the operating system all 800 to wait on every time it slept ([how that was found](../spikes/faster-simulations/README.md#a-crossing-part-by-part)). In one process an 8 by 8 grid takes 1.1 GB of memory with the stand-in and 2.2 GB with Zephyr, and 15 by 15 takes 3.8 GB with the stand-in, as measured on another machine.
 
 **Answering the prompt**, measured the same way:
 
@@ -581,12 +581,12 @@ What crossed each link is said after it, and then `done`, whatever the script do
 |---|---|---|---|---|---|
 | 2 by 2 | 🎭 stand-in | 0.09 s | | | 0.20 s (5) |
 | 4 by 4 | 🎭 stand-in | 0.27 s | 0.37 s | 0.52 s | 0.61 s (17) |
-| 8 by 8 | 🎭 stand-in | 1.5 s | 1.8 s | 1.5 s | 1.6 s (12) |
+| 8 by 8 | 🎭 stand-in | 1.5 s | 1.7 s | 1.5 s | 1.5 s (12) |
 | 2 by 2 | Zephyr | 0.13 s | | | 0.21 s (5) |
 | 4 by 4 | Zephyr | 0.47 s | 0.53 s | 0.43 s | 0.61 s (17) |
 | 8 by 8 | Zephyr | 2.9 s | 3.2 s | 1.9 s | 2.2 s (12) |
 
-⚠️ **More cores make little of this faster**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. The 8 by 8 grid on the stand-in took 2.2 s of processor time on one core and 6.4 s spread over eight. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
+⚠️ **More cores make little of this faster**, though here the chips do compute at once. This model is tiny: a chip's share of a block is a few small multiplies, and then it has to hear from every neighbour before the next, so the processes mostly wait for each other. The 8 by 8 grid on the stand-in took 2.2 s of processor time on one core and 6.2 s spread over eight. 🎓 It is the bargain of any parallel program: cores pay when each has more to work out than to say. A bigger model may tip it, and that has not been measured.
 
 💡 **What cores do speed up is loading the programs on Zephyr**, which is why its 8 by 8 grid answers in 1.9 s on eight cores and 2.9 s on one. The head node sends every chip its program before it waits for any ([`load_together`](blade.md#the-collectives)), and each chip's firmware checks its program and clears what it exports with its own CPU: on one core the 64 take turns, and on eight they work side by side. Each token then takes the 0.08 s it takes on the stand-in.
 

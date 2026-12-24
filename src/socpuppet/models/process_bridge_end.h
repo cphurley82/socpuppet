@@ -52,11 +52,24 @@ class ProcessBridges {
   explicit ProcessBridges(SpinBeforeSleeping spin_policy = SpinBeforeSleeping())
       : spin_policy_(std::move(spin_policy)) {}
 
-  // For an end: its pipe is read with the others' from now on.
-  void Add(ProcessBridgeEnd& end) {
+  // For an end: its pipe is read with the others' from now on. Its place
+  // among them, to say which it is by (ReadAtEachLook).
+  std::size_t Add(ProcessBridgeEnd& end) {
+    const std::size_t place = ends_.size();
     ends_.push_back(&end);
-    is_looked_at_.push_back(false);
+    is_read_at_each_look_.push_back(true);
+    read_at_each_look_.push_back(place);
     end_waits_on_.emplace_back();
+    return place;
+  }
+
+  // For the end at `place`: its pipe no longer says by a descriptor
+  // whether anything has come, a send through it having read some. It is
+  // read at each look from the next on, until it says so again.
+  void ReadAtEachLook(std::size_t place) {
+    if (is_read_at_each_look_[place]) return;
+    is_read_at_each_look_[place] = true;
+    read_at_each_look_.push_back(place);
   }
 
   // Takes what has come through every pipe: replies are put by for the
@@ -124,10 +137,15 @@ class ProcessBridges {
   std::span<const int> WhatToWaitOn();
 
   std::vector<ProcessBridgeEnd*> ends_;
-  // The descriptors of the pipes that say by one whether anything has
-  // come, and whether each end's is among them yet.
-  ReadableDescriptors looked_at_;
-  std::vector<bool> is_looked_at_;
+  // The descriptors of the pipes that have said by one whether anything
+  // has come, and by descriptor the place of the end whose pipe's it is.
+  ReadableDescriptors watched_;
+  std::vector<std::size_t> end_of_descriptor_;
+  // The places of the ends whose pipes do not say so now, which are read
+  // at each look, and whether each end is among them: every end to begin
+  // with, and again after a send through its pipe that read what had come.
+  std::vector<std::size_t> read_at_each_look_;
+  std::vector<bool> is_read_at_each_look_;
   // The descriptors of the pipes a wait is on, and the one of each end's
   // that is among them, if one is. 💡 A list the system keeps where it can
   // (core/readable_descriptors.h): a process of a large grid has hundreds
@@ -183,7 +201,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     target.register_transport_dbg(this, &ProcessBridgeEnd::transport_dbg);
     wire_in.init(wires);
     wire_out.init(wires);
-    bridges_.Add(*this);
+    place_ = bridges_.Add(*this);
     SC_THREAD(AnswerWhenAsked);
     if (wires > 0) {
       SC_METHOD(SendWires);
@@ -203,13 +221,11 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   }
 
   // Tells the far end that this process will make no more requests.
-  void SayGoodbye() {
-    pipe_.Send({.kind = Message::Kind::kGoodbye, .data = {}});
-  }
+  void SayGoodbye() { Send({.kind = Message::Kind::kGoodbye, .data = {}}); }
 
   // In step: tells the far end this process has reached its `count`th mark.
   void SendMark(std::uint64_t count) {
-    pipe_.Send({.kind = Message::Kind::kMark, .id = count, .data = {}});
+    Send({.kind = Message::Kind::kMark, .id = count, .data = {}});
   }
 
   // In step: whether the far end's `count`th mark has come.
@@ -405,7 +421,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     const bool read = transaction.is_read();
     const std::uint32_t length = transaction.get_data_length();
     const std::uint64_t id = ++last_id_;
-    pipe_.Send({
+    Send({
         .kind = Message::Kind::kRequest,
         .command = read ? Message::Command::kRead : Message::Command::kWrite,
         .address = transaction.get_address(),
@@ -544,7 +560,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
       const bool level = wire_in[wire].read();
       if (level == sent_levels_[wire]) continue;
       sent_levels_[wire] = level;
-      pipe_.Send({
+      Send({
           .kind = Message::Kind::kWire,
           .address = wire,
           .data = {static_cast<std::uint8_t>(level ? 1 : 0)},
@@ -616,7 +632,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // debugger's with how many bytes the target gave, `given`.
   void Reply(const Message& request, tlm::tlm_response_status status,
              std::vector<std::uint8_t> data, unsigned given = 0) {
-    pipe_.Send({
+    Send({
         .kind = Message::Kind::kReply,
         .length = given,
         .status = static_cast<std::int8_t>(status),
@@ -626,6 +642,15 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     });
   }
 
+  // Sends `message` through the pipe. ⚠️ A send may read what has come
+  // meanwhile, which the pipe's descriptor then no longer shows: if the
+  // pipe names none now, the bridges read this end at each look until it
+  // names one again.
+  void Send(const Message& message) {
+    pipe_.Send(message);
+    if (!pipe_.ReadableIfAnythingHasCome()) bridges_.ReadAtEachLook(place_);
+  }
+
   // How long a call waiting for its reply spins before it sleeps, if it
   // spins: the blade spike's figure, at which one thread a process was as
   // fast as three.
@@ -633,6 +658,8 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 
   ProcessBridgePipe& pipe_;
   ProcessBridges& bridges_;
+  // This end's place among the bridges' ends.
+  std::size_t place_ = 0;
   ProcessBridgeExtensions extensions_;
   // The pipe, if this end owns it.
   std::unique_ptr<ProcessBridgePipe> owned_pipe_;
@@ -663,24 +690,41 @@ class ProcessBridgeEnd : public sc_core::sc_module {
 };
 
 inline bool ProcessBridges::TakeWhatHasCome() {
-  // 💡 A look nearly always finds nothing, and a process may have a
-  // hundred pipes: the ones that can say by a descriptor whether anything
+  // 💡 A look nearly always finds nothing, and a process may have hundreds
+  // of pipes: the ones that have said by a descriptor whether anything
   // has come are asked all at once, by one call to the system, and only
-  // those that say so are read.
-  const std::span<const int> readable = looked_at_.Readable();
+  // those it names are read. Those it does not name cost the look
+  // nothing: a watched pipe stops saying so only in a send, and its end
+  // tells of that then (ReadAtEachLook).
   bool something_came = false;
-  for (std::size_t index = 0; index < ends_.size(); ++index) {
-    ProcessBridgeEnd& end = *ends_[index];
-    if (const std::optional<int> says = end.ReadableIfAnythingHasCome()) {
-      if (std::ranges::find(readable, *says) == readable.end()) {
-        // Unless it has only now begun to say so: watched from the next
-        // look on, and read at this one.
-        if (is_looked_at_[index]) continue;
-        looked_at_.Watch(*says);
-        is_looked_at_[index] = true;
-      }
-    }
+  for (const int descriptor : watched_.Readable()) {
+    const std::size_t place =
+        end_of_descriptor_[static_cast<std::size_t>(descriptor)];
+    // One that is read at each look is read below.
+    if (is_read_at_each_look_[place]) continue;
+    if (ends_[place]->TakeWhatHasCome()) something_came = true;
+  }
+  // The pipes that do not say so now are read, each one. One that says so
+  // once it is read is watched from the next look on, and leaves these.
+  for (std::size_t index = 0; index < read_at_each_look_.size();) {
+    const std::size_t place = read_at_each_look_[index];
+    ProcessBridgeEnd& end = *ends_[place];
     if (end.TakeWhatHasCome()) something_came = true;
+    const std::optional<int> says = end.ReadableIfAnythingHasCome();
+    if (!says) {
+      ++index;
+      continue;
+    }
+    // One watched already is watched once.
+    watched_.Watch(*says);
+    const auto descriptor = static_cast<std::size_t>(*says);
+    if (end_of_descriptor_.size() <= descriptor) {
+      end_of_descriptor_.resize(descriptor + 1);
+    }
+    end_of_descriptor_[descriptor] = place;
+    is_read_at_each_look_[place] = false;
+    read_at_each_look_[index] = read_at_each_look_.back();
+    read_at_each_look_.pop_back();
   }
   return something_came;
 }

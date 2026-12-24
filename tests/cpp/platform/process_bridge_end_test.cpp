@@ -777,9 +777,11 @@ TEST(WhenAFarEndsWireCarriesOtherThanOneByteOfLevel,
   EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
 }
 
-// 🎭 A pipe that counts how often it is looked at, and whose descriptor
-// says whether anything has come: a local socket's end, whose far end the
-// test writes a byte to for a goodbye to have come.
+// 🎭 A pipe that counts how often it is looked at and how often it is
+// asked for the descriptor that says whether anything has come: a local
+// socket's end, whose far end the test writes a byte to for a goodbye to
+// have come. The descriptor says so unless a send has read what had come,
+// which the pipe's sends do once told to.
 class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
  public:
   PipeThatCountsItsLooks() {
@@ -805,26 +807,47 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
     far_end_has_gone_ = true;
   }
 
-  void Send(const ProcessBridgeMessage& /*message*/) override {}
+  // From now on a send reads what has come, as a socket's does when it
+  // would wait for room: what it read is the pipe's, the descriptor no
+  // longer shows it, and until it is taken the pipe names no descriptor.
+  void ItsSendsReadWhatHasCome() { sends_read_ = true; }
+
+  void Send(const ProcessBridgeMessage& /*message*/) override {
+    if (sends_read_ && SomethingIsOnTheSocket()) read_by_a_send_ = true;
+  }
 
   std::vector<ProcessBridgeMessage> TakeWhatHasCome() override {
     ++looks;
-    std::uint8_t byte = 0;
-    if (::recv(sockets_[0], &byte, 1, MSG_DONTWAIT) != 1) return {};
+    if (!std::exchange(read_by_a_send_, false) && !SomethingIsOnTheSocket()) {
+      return {};
+    }
     return {{.kind = Kind::kGoodbye, .data = {}}};
   }
 
   std::optional<int> Descriptor() const override { return sockets_[0]; }
   std::optional<int> ReadableIfAnythingHasCome() const override {
+    ++asks;
+    if (read_by_a_send_) return std::nullopt;
     return sockets_[0];
   }
   bool FarEndHasGone() const override { return far_end_has_gone_; }
 
   int looks = 0;
+  // How often it was asked for the descriptor that says whether anything
+  // has come.
+  mutable int asks = 0;
 
  private:
+  // Takes a byte off the socket, if one has come.
+  bool SomethingIsOnTheSocket() const {
+    std::uint8_t byte = 0;
+    return ::recv(sockets_[0], &byte, 1, MSG_DONTWAIT) == 1;
+  }
+
   std::array<int, 2> sockets_{};
   bool far_end_has_gone_ = false;
+  bool sends_read_ = false;
+  bool read_by_a_send_ = false;
 };
 
 // 🎓 A grid of 64 chips on two cores has some 160 bridges in each process,
@@ -879,6 +902,85 @@ TEST(WhenSomethingHasComeByTheFirstLookOfAll, ItIsTaken) {
 
   EXPECT_TRUE(bridges.TakeWhatHasCome());
   EXPECT_TRUE(end.FarEndHasSaidGoodbye());
+}
+
+// 🎓 A process of a grid of 225 chips on eight cores has some 800 pipes,
+// and a look that asked each of them anything would be most of what the
+// process does: a pipe that has said its descriptor tells is not asked
+// again until a send through it may have changed that.
+TEST(WhenNothingHasComeThroughPipesWhoseDescriptorsSaySo,
+     ALookAsksNothingOfThem) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks first_pipe;
+  PipeThatCountsItsLooks second_pipe;
+  const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+  bridges.TakeWhatHasCome();
+  first_pipe.asks = 0;
+  second_pipe.asks = 0;
+
+  bridges.TakeWhatHasCome();
+
+  EXPECT_EQ(first_pipe.asks, 0);
+  EXPECT_EQ(second_pipe.asks, 0);
+}
+
+// The bridges of one end, whose pipe's descriptor they have begun to ask
+// the system about, and whose send has then read the far end's goodbye:
+// the descriptor shows nothing, and the pipe names none.
+struct AfterASendReadWhatHadCome {
+  AfterASendReadWhatHadCome() {
+    bridges.TakeWhatHasCome();
+    pipe.ItsSendsReadWhatHasCome();
+    pipe.AGoodbyeComes();
+    bridges.SayGoodbye();
+  }
+
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+};
+
+// ⚠️ What a send read is in the pipe, where no descriptor shows it: the
+// next look takes it from the pipe itself.
+TEST(WhenASendReadWhatHadComeThroughItsPipe, TheNextLookTakesIt) {
+  AfterASendReadWhatHadCome scene;
+
+  const bool something_came = scene.bridges.TakeWhatHasCome();
+
+  EXPECT_TRUE(something_came);
+  EXPECT_TRUE(scene.end.FarEndHasSaidGoodbye());
+}
+
+// More has come since, which the descriptor shows: the pipe is on both
+// lists for this look, and is read for one.
+TEST(WhenASendReadWhatHadComeThroughItsPipeAndMoreHasComeSince,
+     TheNextLookReadsThePipeOnce) {
+  AfterASendReadWhatHadCome scene;
+  scene.pipe.AGoodbyeComes();
+  scene.pipe.looks = 0;
+
+  scene.bridges.TakeWhatHasCome();
+
+  EXPECT_EQ(scene.pipe.looks, 1);
+}
+
+TEST(WhenWhatASendReadHasBeenTaken, ThePipeIsNotLookedAtWhileNothingComes) {
+  AfterASendReadWhatHadCome scene;
+  scene.bridges.TakeWhatHasCome();
+  scene.pipe.looks = 0;
+
+  scene.bridges.TakeWhatHasCome();
+
+  EXPECT_EQ(scene.pipe.looks, 0);
+}
+
+TEST(WhenWhatASendReadHasBeenTaken, WhatComesThroughThePipeAfterIsTaken) {
+  AfterASendReadWhatHadCome scene;
+  scene.bridges.TakeWhatHasCome();
+  scene.pipe.AGoodbyeComes();
+
+  EXPECT_TRUE(scene.bridges.TakeWhatHasCome());
 }
 
 // A wait that ends is over in microseconds, and one that nothing ends
