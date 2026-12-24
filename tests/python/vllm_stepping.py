@@ -1,14 +1,15 @@
 """🧵 vLLM's own model, a step at a time, on 🎭 a card in numpy.
 
-    python vllm_stepping.py MODEL 1,2,3 8
+    python vllm_stepping.py MODEL 1,2,3 8 1,4
 
 It has vLLM load MODEL (a directory of transformers' files) as one of its
 workers does, for the cards' platform and a tensor-parallel group of one,
 compiles each of the plugin's steps for it (`socpuppet_vllm.step`) for a
 card in numpy (numpy_card.py), and answers the prompt's tokens greedily
-with each. It prints a line of JSON: by the step's name, the tokens it
-answered with, how many bytes each of its runs was given, and what the
-step says the prompt's runs are given. 💡 A process
+with each, eight of them: the step from a cache with runs of 1 position
+or of 4, its buckets. It prints a line of JSON: by the step's name, the
+tokens it answered with, how many bytes each of its runs was given, and
+what the step says the prompt's runs are given. 💡 A process
 of its own, as `vllm_serving.generate` is, because vLLM picks its platform
 once in a process, and sets up PyTorch's distributed state.
 """
@@ -56,35 +57,40 @@ class RecordingWhatItIsGiven(numpy_card.Card):
 
 def answered(a_step, vllm_config, prompt, count):
     """What `a_step` answers `prompt` with on a card, `count` tokens, and
-    the length of each run's input."""
+    the length of each run's input, once each shape of run is compiled."""
     card = RecordingWhatItIsGiven()
     compiled = step.compiled(
         a_step,
         CardBackend(numpy_card.Host(), card),
         layers=vllm_config.compilation_config.static_forward_context,
     )
-    tokens, held = list(prompt), 0
+    tokens, kept = list(prompt), 0
     with (
         set_current_vllm_config(vllm_config),
         set_forward_context(None, vllm_config),
         torch.no_grad(),
     ):
+        # ⚠️ A shape that is new to the backend has the card's program
+        # loaded again, which loses what it kept: so every shape first.
+        for given in a_step.a_run_of_each_shape():
+            compiled(*given)
+        card.given.clear()
         for _ in range(count):
-            runs = a_step.runs(tokens)
-            for given in runs[held:]:
+            for given in a_step.runs(tokens, kept):
                 logits = compiled(*given)
-            held = len(runs) if a_step.keeps else 0
+            kept = len(tokens)
             tokens.append(int(logits[0].argmax()))
     return {
         "tokens": tokens[len(prompt) :],
         "given": card.given,
         "runs_of_the_prompt": [
-            [each.tolist() for each in given] for given in a_step.runs(prompt)
+            [each.tolist() for each in given]
+            for given in a_step.runs(prompt, 0)
         ],
     }
 
 
-def main(model, prompt, count):
+def main(model, prompt, count, buckets):
     vllm_config = EngineArgs(
         model=model,
         dtype="float32",
@@ -116,6 +122,7 @@ def main(model, prompt, count):
             vllms,
             layers=vllm_config.compilation_config.static_forward_context,
             context=CONTEXT,
+            buckets=[int(each) for each in buckets.split(",")],
         ),
         vllm_config,
         prompt,

@@ -9,7 +9,8 @@ request's tokens take (`runs`):
     WholeContext   one run a token, of every token so far, padded to
                    the context: the card keeps nothing between two
     FromACache     one run a token, of that token and its position: the
-                   card keeps every earlier token's keys and values
+                   card keeps every earlier token's keys and values. A
+                   prompt's tokens may go several to a run (prefill)
 
 The model is vLLM's own, loaded by vLLM for the worker's rank, and its
 graph has vLLM's operations in it, which `compiled` puts in the cards'
@@ -41,10 +42,23 @@ class Step(Protocol):
         """
         ...
 
-    def runs(self, tokens: Sequence[int]) -> list[tuple[torch.Tensor, ...]]:
-        """What each run is given that the token after `tokens` rests on.
+    def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
+        """What a run of each shape its runs come in could be given.
 
-        In the order they are run in.
+        For compiling each before a request. The shape that the cards
+        pass the most for comes first: a program's first entry cuts each
+        card's window on the link (`socpuppet.lowering`).
+        """
+        ...
+
+    def runs(
+        self, tokens: Sequence[int], kept: int
+    ) -> list[tuple[torch.Tensor, ...]]:
+        """What each run is given that the token after `tokens` waits for.
+
+        In the order they are run in. The cards have kept what the runs
+        of the first `kept` of `tokens` left them, if the step keeps
+        anything.
         """
         ...
 
@@ -78,25 +92,42 @@ class WholeContext(torch.nn.Module):
         )
         return logits
 
-    def runs(self, tokens: Sequence[int]) -> list[tuple[torch.Tensor, ...]]:
-        """One run: of every token so far."""
+    def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
+        """One shape: the context's."""
+        return self.runs([0], 0)
+
+    def runs(
+        self, tokens: Sequence[int], kept: int
+    ) -> list[tuple[torch.Tensor, ...]]:
+        """One run: of every token so far, whatever the cards ran before."""
         padded = [*tokens, *[0] * (self._context - len(tokens))]
         return [(torch.tensor(padded), torch.tensor([len(tokens) - 1]))]
 
 
 class FromACache(torch.nn.Module):
-    """🧵 A step of one token and its position, from a key-value cache.
+    """🧵 A step of tokens and their positions, from a key-value cache.
 
     `model` is vLLM's, `layers` its attention layers by name, and
-    `context` how many positions the cache has. A run is given a token
-    and its position, and answers with the logits after it: each
-    attention layer writes the token's keys and values into its row of
-    the layer's cache, and attends to the rows up to it
+    `context` how many positions the cache has. A run is given tokens
+    and their positions, and answers with the logits after the last:
+    each attention layer writes each token's keys and values into its
+    row of the layer's cache, and attends to the rows up to it
     (`socpuppet_vllm.operations.attention_from_a_cache`). Compiled for a
     card, the cache is in the card's memory, and stays there from run to
     run. So a request's tokens are run in order from position 0, each
     once. Nothing is cleared for the next request: the rows after a
     position are never read.
+
+    🎓 A card's program is of fixed shapes, so a run is of a number of
+    positions fixed when it was compiled: a **bucket**. `buckets` are
+    the ones there are, 1 among them, each an entry of the card's
+    program. A token of the answer is a run of the bucket of 1. A
+    prompt's tokens go as many to a run as fit (**prefill**): in runs of
+    the largest bucket while more are left than it holds, and then the
+    rest in the smallest bucket that holds them. A run of fewer tokens
+    than its bucket is filled with its last token, at that token's
+    position, again: the same row is written with the same keys and
+    values, and the last slot's logits are the last token's.
 
     ⚠️ It changes `model`: its rotary positions become a table
     (`socpuppet.llama.RotaryTable`), since a run's position is not known
@@ -106,10 +137,16 @@ class FromACache(torch.nn.Module):
     keeps = True
 
     def __init__(
-        self, model: torch.nn.Module, *, layers: dict[str, Any], context: int
+        self,
+        model: torch.nn.Module,
+        *,
+        layers: dict[str, Any],
+        context: int,
+        buckets: Sequence[int] = (1,),
     ) -> None:
         super().__init__()
         self.model = model
+        self._buckets = sorted(buckets)
         # 🎓 vLLM's model for a Llama is transformers' own, its attention
         # and its linear layers replaced by vLLM's: the rotary positions
         # are still transformers' to work out.
@@ -120,22 +157,56 @@ class FromACache(torch.nn.Module):
         )
 
     def forward(
-        self, token: torch.Tensor, position: torch.Tensor
+        self, tokens: torch.Tensor, positions: torch.Tensor
     ) -> torch.Tensor:
-        """The logits after `token`, the one at `position`."""
+        """The logits after the last of `tokens`, which are at `positions`."""
         for name, cache in zip(self._layers, self.caches, strict=True):
-            attention_cache(cache.keys, cache.values, position, name)
-        logits: torch.Tensor = self.model.compute_logits(
-            self.model(token, position)
-        )
+            attention_cache(cache.keys, cache.values, positions, name)
+        hidden = self.model(tokens, positions)
+        logits: torch.Tensor = self.model.compute_logits(hidden[-1:])
         return logits
 
-    def runs(self, tokens: Sequence[int]) -> list[tuple[torch.Tensor, ...]]:
-        """A run for each token, in order: the token and its position."""
+    def a_run_of_each_shape(self) -> list[tuple[torch.Tensor, ...]]:
+        """A run of each bucket, of position 0 alone.
+
+        The largest first, which passes the most.
+        """
+        # ⚠️ Two tensors: given one twice, torch.compile would compile for
+        # tokens that are their own positions, and again at the first run.
         return [
-            (torch.tensor([token]), torch.tensor([position]))
-            for position, token in enumerate(tokens)
+            (
+                torch.zeros(bucket, dtype=torch.int64),
+                torch.zeros(bucket, dtype=torch.int64),
+            )
+            for bucket in reversed(self._buckets)
         ]
+
+    def runs(
+        self, tokens: Sequence[int], kept: int
+    ) -> list[tuple[torch.Tensor, ...]]:
+        """The runs of the tokens after the first `kept`, in order.
+
+        Each is given a bucket of tokens and their positions.
+        """
+        runs = []
+        first = kept
+        while first < len(tokens):
+            left = len(tokens) - first
+            bucket = next(
+                (each for each in self._buckets if each >= left),
+                self._buckets[-1],
+            )
+            last = min(len(tokens), first + bucket) - 1
+            # Past the last token, that token and its position again.
+            positions = [min(first + slot, last) for slot in range(bucket)]
+            runs.append(
+                (
+                    torch.tensor([tokens[at] for at in positions]),
+                    torch.tensor(positions),
+                )
+            )
+            first = last + 1
+        return runs
 
 
 class _Cache(torch.nn.Module):

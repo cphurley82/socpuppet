@@ -105,9 +105,10 @@ class CardWorker(WorkerBase):
         #: The tokens of each request, its prompt and its answer so far.
         self._tokens: dict[str, list[int]] = {}
         #: What each run the cards hold was given, in order: the runs of
-        #: the one request that is being served, a row of the key-value
-        #: cache each.
+        #: the one request that is being served, which left its tokens'
+        #: rows in the key-value cache; and how many tokens those are.
         self._held: list[bytes] = []
+        self._kept = 0
 
     # ---- Starting.
 
@@ -197,7 +198,8 @@ class CardWorker(WorkerBase):
             torch.no_grad(),
             self._backend.held_back(),
         ):
-            self._compiled(*self._step.runs([0])[0])
+            for inputs in self._step.a_run_of_each_shape():
+                self._compiled(*inputs)
         # 💡 A card's run writes into its peers' programs' windows: every
         # rank's program is loaded before any rank runs one.
         group.barrier()
@@ -213,7 +215,7 @@ class CardWorker(WorkerBase):
         for request in scheduler_output.scheduled_new_reqs:
             self._tokens[request.req_id] = list(request.prompt_token_ids or [])
             # A request starts at position 0: the cards hold no run of it.
-            self._held = []
+            self._held, self._kept = [], 0
         for finished in scheduler_output.finished_req_ids:
             self._tokens.pop(finished, None)
         if scheduler_output.total_num_scheduled_tokens == 0:
@@ -250,11 +252,11 @@ class CardWorker(WorkerBase):
         ):
             # 💡 Held back, the model works out its program's input and runs
             # nothing: the runs are the rank's, in step with the others'.
-            for inputs in self._step.runs(tokens)[held:]:
+            for inputs in self._step.runs(tokens, self._kept):
                 self._compiled(*inputs)
                 given.append(self._backend.held)
         output = self._rank.run(given, held)
-        self._held = given
+        self._held, self._kept = given, len(tokens)
         _, lowered = self._backend.loaded()
         return int(lowered.output_tensor(output)[0].argmax())
 
