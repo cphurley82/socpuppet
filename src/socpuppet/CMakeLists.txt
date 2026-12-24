@@ -365,6 +365,7 @@ socpuppet_model(spi_flash PUBLIC socpuppet_core socpuppet_spi_controller)
 add_library(socpuppet_platform STATIC platform/platform.cpp)
 target_sources(socpuppet_platform PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+    platform/debugged_cpus.h
     platform/errors.h
     platform/failure.h
     platform/logging.h

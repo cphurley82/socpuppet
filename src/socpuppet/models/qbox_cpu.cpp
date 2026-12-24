@@ -20,7 +20,7 @@
 #include "socpuppet/models/hart_adapter.h"
 #include "socpuppet/models/hart_registers.h"
 #include "socpuppet/models/tie_low.h"
-#include "socpuppet/platform/failure.h"
+#include "socpuppet/platform/debugged_cpus.h"
 
 namespace socpuppet {
 
