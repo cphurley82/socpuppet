@@ -367,6 +367,16 @@ class TestTokensCompared:
 
         assert run(lowered, [run_at]) == as_list(mask(run_at))
 
+    def test_a_mask_of_a_square_matrixs_columns_chooses_among_its_columns(self):
+        # As many rows as columns: a truth for each could be either's.
+        def up_to(at, x):
+            return torch.where(torch.arange(4) <= at, x, -1.0)
+
+        x = torch.randn(4, 4, generator=generator())
+        at = torch.tensor([1])
+
+        assert on_a_card(Function(up_to), at, x) == as_list(up_to(at, x))
+
     def test_floats_compared_are_refused(self):
         def mask(a, b):
             return torch.where(a <= b, 0.0, -1.0)
