@@ -87,6 +87,8 @@ class Communicator:
     `rank` is the card's place in the group, and `ids` the accelerator IDs
     of the group's cards, by rank. `capacity` is how many bytes one peer
     may send this card in one run of the program, all its sends together.
+    Each entry of a program (`sp.Program.entry`) has the whole of it, as a
+    run is of one entry.
     `columns` is for a group that is a whole grid, its ranks row by row: how
     many cards are in a row (`GridFabricManager.columns`), the same for every
     card of the group. ⚠️ A card then has room for its neighbours alone, and
@@ -126,6 +128,8 @@ class Communicator:
         #: and how far into this rank's room for each peer its receives.
         self._sent = [0] * self.size
         self._received = [0] * self.size
+        #: How many entries the program had when those were counted.
+        self._entries = program.entries
         #: Where each step on a word puts the word's value, which nothing
         #: reads.
         self._seen = program.scratch(_WORD)
@@ -296,6 +300,12 @@ class Communicator:
                 "column with the other; or leave out columns=, and the "
                 "fabric forwards it."
             )
+        if self._program.entries != self._entries:
+            # Another entry is another run, and its rooms start empty.
+            # 💡 Emptied where they are: `used` is one of the two lists.
+            self._entries = self._program.entries
+            self._sent[:] = [0] * self.size
+            self._received[:] = [0] * self.size
         at = used[peer]
         if at + length > self._capacity:
             raise ValueError(
@@ -356,16 +366,24 @@ def run_together(
     handles: Sequence[int],
     inputs: Sequence[bytes],
     output_lengths: Sequence[int],
+    *,
+    entries: Sequence[int] | None = None,
 ) -> Steps[list[bytes]]:
     """🧵 Run a group's programs, one on each card, together.
 
     `handles` are the programs, `inputs` their inputs and `output_lengths`
-    how long each one's output is, in the cards' order. It is
+    how long each one's output is, in the cards' order, and `entries`
+    which of its entries each program is run from: its first, if none are
+    given. ⚠️ What one card's entry sends, another's must receive: the
+    entries are the same piece of the model on every card, whatever
+    number each program knows its own by. It is
     `start_together` and then `finish_together`: ⚠️ so the next runs of
     the group start only once all of these are done, which the
     communicators' rooms rely on. Returns each card's output.
     """
-    jobs = yield from start_together(cards, handles, inputs, output_lengths)
+    jobs = yield from start_together(
+        cards, handles, inputs, output_lengths, entries=entries
+    )
     return (yield from finish_together(cards, jobs))
 
 
@@ -374,9 +392,13 @@ def start_together(
     handles: Sequence[int],
     inputs: Sequence[bytes],
     output_lengths: Sequence[int],
+    *,
+    entries: Sequence[int] | None = None,
 ) -> Steps[list[Job]]:
     """🧵 Start a group's runs, one on each card, and return the jobs.
 
+    Each program is run from its entry of `entries`, in the cards' order:
+    its first, if none are given.
     Every run is started before any is waited for, since a card's run
     waits for its peers'. ⚠️ If a card has been reset since its handle was
     given, none is started: a run whose peer will never come would wait
@@ -396,10 +418,17 @@ def start_together(
             "its program again, and start the group with the new handle."
         )
     jobs: list[Job] = []
-    for card, handle, input_, length in zip(
-        cards, handles, inputs, output_lengths, strict=True
+    for card, handle, input_, length, entry in zip(
+        cards,
+        handles,
+        inputs,
+        output_lengths,
+        entries or [0] * len(cards),
+        strict=True,
     ):
-        jobs.append((yield from card.execute(handle, input_, length)))
+        jobs.append(
+            (yield from card.execute(handle, input_, length, entry=entry))
+        )
     return jobs
 
 

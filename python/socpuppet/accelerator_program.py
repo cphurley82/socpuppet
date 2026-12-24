@@ -194,6 +194,11 @@ class Program:
         self._entries.append(_Entry(first_step=len(self._steps)))
         return len(self._entries) - 1
 
+    @property
+    def entries(self) -> int:
+        """How many entries it has so far: one, until `entry` begins more."""
+        return len(self._entries)
+
     def constant(self, data: Buffer) -> Tensor:
         """A tensor the program carries, such as a layer's weights."""
         carried = bytes(data)
