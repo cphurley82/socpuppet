@@ -33,6 +33,14 @@ of the program's, which starts as the buffer was when the model was
 compiled and is the card's from then on: each run reads what the run
 before left there, and the buffer on this machine is not kept up.
 
+🎓 A model is compiled for fixed shapes, and a language model is run in
+more than one: a prompt's tokens together, and then a token at a time. So
+a graph may be lowered after another (`lower(..., after=)`), into a
+program that has both, each an **entry** of it (`sp.Program.entry`) which
+a run names. The entries share what the card carries once: the weights,
+by where they are in this machine's memory, and what the model keeps from
+call to call, so that one entry's run reads the cache another's wrote.
+
 What is left must have a rule here, or is refused with `LoweringError`
 naming the operation. Four operations of socpuppet's own stand for the
 collectives in a graph (`all_reduce`, `all_gather`, `send` and `receive`),
@@ -48,7 +56,7 @@ from __future__ import annotations
 import math
 import operator
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -160,6 +168,17 @@ class Lowered:
     capacity: int = 0
     #: Whether the output is 32-bit integers, not floats.
     output_integer: bool = False
+    #: Which of the program's entries the graph is: what a run names
+    #: (`Card.run(..., entry=)`). The first, but for a graph lowered after
+    #: another.
+    entry: int = 0
+    #: What the program's entries share, for a graph lowered after this.
+    _shared: _Shared | None = field(default=None, repr=False)
+
+    @property
+    def output_length(self) -> int:
+        """How many bytes the entry's output is: what a run asks for."""
+        return math.prod(self.output_shape) * _BYTES
 
     def input_bytes(self, inputs: Sequence[torch.Tensor]) -> bytes:
         """The program's input, made of the model's `inputs`, in order.
@@ -194,6 +213,7 @@ def lower(
     *,
     weights: Sequence[bool],
     collectives: Collectives = None,
+    after: Lowered | None = None,
 ) -> Lowered:
     """Lower `graph_module`'s graph, in core ATen, to a card's program.
 
@@ -205,8 +225,19 @@ def lower(
     are.
     `collectives` makes the program's communicator, if the graph calls the
     collectives. Raises LoweringError for a graph the card cannot run.
+
+    With `after`, a graph lowered already, the program is a copy of that
+    one's with this graph as one more entry (`Lowered.entry`), and
+    `after`'s program is left as it was. The entries share the weights and
+    what the model keeps, and the first graph's communicator, so
+    `collectives` is not asked. ⚠️ The window was cut for the first graph,
+    so lower first the one whose collectives pass the most; and a buffer
+    one graph writes to is lowered first by a graph that writes to it.
     """
-    return _Lowering(graph_module, inputs, weights, collectives).lowered()
+    shared = _Shared(Program()) if after is None else _after(after)
+    return _Lowering(
+        graph_module, inputs, weights, collectives, shared
+    ).lowered()
 
 
 # ---- How.
@@ -242,6 +273,57 @@ class _Known:
 
 type _Anything = _Value | _Known | torch.Tensor | float | int
 
+#: Where a tensor's numbers are in this machine's memory, and how they are
+#: read from there: what says two tensors are one.
+type _Place = tuple[int, tuple[int, ...], tuple[int, ...], torch.dtype]
+
+
+@dataclass
+class _Shared:
+    """What the entries of one program share, from lowering to lowering."""
+
+    program: Program
+    #: Each constant the program carries: a weight's by its place, a
+    #: tensor's made for one step by its bytes.
+    constants: dict[tuple[Any, ...], Tensor] = field(default_factory=dict)
+    #: What the program keeps from run to run, by the place of the buffer
+    #: each stands for.
+    kept: dict[_Place, _Value] = field(default_factory=dict)
+    #: The places of the weights some graph took as they were.
+    taken: set[_Place] = field(default_factory=set)
+    #: The tensors known here by their places, held so that nothing else
+    #: comes to be where one was.
+    held: list[torch.Tensor] = field(default_factory=list)
+    #: The program's communicator, and the room the first graph's
+    #: collectives take in its window for any one peer.
+    communicator: Communicator | None = None
+    capacity: int | None = None
+
+
+def _after(earlier: Lowered) -> _Shared:
+    """What a graph lowered after `earlier` shares with it.
+
+    In a program of its own to write to, with another entry begun:
+    `earlier`'s is left as it is.
+    """
+    shared = earlier._shared
+    assert shared is not None
+    program = shared.program.copy()
+    program.entry()
+    return _Shared(
+        program,
+        dict(shared.constants),
+        dict(shared.kept),
+        set(shared.taken),
+        list(shared.held),
+        (
+            None
+            if shared.communicator is None
+            else shared.communicator.in_a_copy(program)
+        ),
+        shared.capacity,
+    )
+
 
 class _Lowering:
     def __init__(
@@ -250,13 +332,15 @@ class _Lowering:
         inputs: Sequence[Any],
         weights: Sequence[bool],
         collectives: Collectives,
+        shared: _Shared,
     ) -> None:
         self.graph_module = graph_module
         self.graph_inputs = list(inputs)
         self.weights = list(weights)
-        self.program = Program()
+        self.shared = shared
+        self.program = shared.program
         self.values: dict[Node, _Anything] = {}
-        self.constants: dict[tuple[Any, ...], Tensor] = {}
+        self.constants = shared.constants
         #: Whether the node being lowered answers with integers, and with
         #: truths among them, as the graph's types say.
         self.integer = False
@@ -273,11 +357,19 @@ class _Lowering:
         self.writes: list[tuple[_Value, _Anything]] = []
         marked = [n for n in nodes if _is_a_collective(n)]
         self.capacity = _capacity_for(marked)
-        self.communicator = (
-            None
-            if collectives is None
-            else collectives(self.program, self.capacity)
-        )
+        if shared.capacity is None:
+            # The program's first graph: the window is cut for it.
+            shared.capacity = self.capacity
+            if collectives is not None:
+                shared.communicator = collectives(self.program, self.capacity)
+        elif self.capacity > shared.capacity:
+            raise LoweringError(
+                f"The graph's collectives pass {self.capacity} bytes with "
+                "one peer in a run, and the program's window was cut for "
+                f"{shared.capacity}, by the first graph lowered into it. "
+                "Lower the graph that passes the most first."
+            )
+        self.communicator = shared.communicator
         if marked and self.communicator is None:
             raise LoweringError(
                 "The graph calls the collectives, and the program is for "
@@ -319,19 +411,9 @@ class _Lowering:
                             "write to a buffer of its own, or to a copy of "
                             "the input."
                         )
-                    # What the graph keeps from run to run: it starts as
-                    # it is now, in a tensor of the program's own. 💡 Not
-                    # `self.constant`, which carries equal bytes once: two
-                    # caches of zeros are two tensors.
-                    self.values[node] = _Value(
-                        self.program.constant(
-                            _on_the_card(value).numpy().tobytes()
-                        ),
-                        tuple(value.shape),
-                        integer=not value.is_floating_point(),
-                    )
+                    self.values[node] = self.kept_for(value)
                 elif self.weights[index]:
-                    self.values[node] = _Known(value)
+                    self.values[node] = self.weight(value)
                 else:
                     part = self.program.part(whole, at, _bytes_of(value))
                     at += _bytes_of(value)
@@ -378,8 +460,54 @@ class _Lowering:
             )
         self.program.output(answer_apart.tensor)
         return Lowered(
-            self.program, given, result.shape, self.capacity, result.integer
+            self.program,
+            given,
+            result.shape,
+            self.capacity,
+            result.integer,
+            entry=self.program.entries - 1,
+            _shared=self.shared,
         )
+
+    # ---- The model's weights and buffers.
+
+    def kept_for(self, buffer: torch.Tensor) -> _Value:
+        """The tensor the program keeps for `buffer`, which the graph writes.
+
+        It starts as the buffer is now, in a tensor of the program's own,
+        and an entry lowered later that writes or reads the buffer has the
+        same one. 💡 Not `self.constant`, which carries equal bytes once:
+        two caches of zeros are two tensors.
+        """
+        place = _place_of(buffer)
+        if place not in self.shared.kept:
+            if place in self.shared.taken:
+                raise LoweringError(
+                    "The graph writes to a buffer that a graph lowered "
+                    "before it into this program took as a weight, as it "
+                    "was then, for it wrote nothing there. Lower a graph "
+                    "that writes to it first."
+                )
+            self.shared.kept[place] = _Value(
+                self.program.constant(_on_the_card(buffer).numpy().tobytes()),
+                tuple(buffer.shape),
+                integer=not buffer.is_floating_point(),
+            )
+            self.shared.held.append(buffer)
+        return self.shared.kept[place]
+
+    def weight(self, value: torch.Tensor) -> _Anything:
+        """What a weight of the model's is to the graph: known, as it is.
+
+        But a buffer an earlier entry of the program writes to, which is
+        the card's by now: that is the tensor the program keeps for it.
+        """
+        place = _place_of(value)
+        if place in self.shared.kept:
+            return self.shared.kept[place]
+        self.shared.taken.add(place)
+        self.shared.held.append(value)
+        return _Known(value)
 
     # ---- Each node.
 
@@ -428,12 +556,9 @@ class _Lowering:
             # A weight, or a tensor worked out from one, which the lowering
             # keeps: the same bytes, wherever they are asked for.
             value = known.value
-            key: tuple[Any, ...] = (
-                value.data_ptr(),
-                tuple(value.shape),
-                tuple(value.stride()),
-                value.dtype,
-            )
+            key: tuple[Any, ...] = _place_of(value)
+            if key not in self.constants:
+                self.shared.held.append(value)
         else:
             # A tensor made for one step (a layout, a number), which goes
             # once the step is written: the same numbers, carried once.
@@ -1149,6 +1274,15 @@ def _refusal(node: Node) -> str:
 
 
 # ---- Shapes.
+
+
+def _place_of(value: torch.Tensor) -> _Place:
+    return (
+        value.data_ptr(),
+        tuple(value.shape),
+        tuple(value.stride()),
+        value.dtype,
+    )
 
 
 def _shape_of(each: _Anything) -> tuple[int, ...]:

@@ -36,6 +36,7 @@ card's program waits for another's:
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Buffer, Sequence
 from dataclasses import dataclass
 
@@ -198,6 +199,23 @@ class Program:
     def entries(self) -> int:
         """How many entries it has so far: one, until `entry` begins more."""
         return len(self._entries)
+
+    def copy(self) -> Program:
+        """A program that has what this one has so far, and goes its own way.
+
+        What is written to either after is not the other's. The copy knows
+        this one's tensors as its own, so a step of the copy's may name
+        them: it is how another entry is tried without spoiling the
+        program if it cannot be written (`socpuppet.lowering`).
+        """
+        other = Program()
+        other._constants = list(self._constants)
+        other._uncarried = list(self._uncarried)
+        other._steps = list(self._steps)
+        other._entries = [dataclasses.replace(each) for each in self._entries]
+        other._export = self._export
+        other._parts = dict(self._parts)
+        return other
 
     def constant(self, data: Buffer) -> Tensor:
         """A tensor the program carries, such as a layer's weights."""

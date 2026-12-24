@@ -701,6 +701,28 @@ class TestACommunicator:
         communicator.send(program.scratch(16), peer=1)
         communicator.receive(16, peer=1)
 
+    def test_in_a_copy_of_its_program_writes_to_the_copy_alone(self):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
+        program.output(communicator.all_reduce(program.input(16)))
+        before = program.image()
+        copy = program.copy()
+        copy.entry()
+
+        copy.output(communicator.in_a_copy(copy).all_reduce(copy.input(16)))
+
+        assert program.image() == before
+        assert copy.image() == all_reducing_in_two_entries().image()
+
+    def test_in_a_copy_of_its_program_has_its_whole_capacity(self):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
+        communicator.send(program.scratch(16), peer=1)
+        copy = program.copy()
+        copy.entry()
+
+        communicator.in_a_copy(copy).send(copy.scratch(16), peer=1)
+
     def test_receiving_more_than_its_capacity_from_one_peer_is_refused(self):
         program = sp.Program()
         communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
@@ -888,6 +910,17 @@ def all_reducing_once_or_twice(rank, twice_first=False):
     first()
     program.entry()
     second()
+    return program
+
+
+def all_reducing_in_two_entries():
+    """Rank 0's program of two entries, each of which all-reduces its
+    input of 16 bytes, written with one communicator of room for 16."""
+    program = sp.Program()
+    communicator = sp.Communicator(program, rank=0, ids=IDS, capacity=16)
+    program.output(communicator.all_reduce(program.input(16)))
+    program.entry()
+    program.output(communicator.all_reduce(program.input(16)))
     return program
 
 

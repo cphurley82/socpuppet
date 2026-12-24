@@ -440,6 +440,120 @@ class TestTheCollectives:
             capture(Function(gather), torch.ones(4), collectives=rank(1))
 
 
+class TestAGraphLoweredAfterAnother:
+    def test_is_another_entry_of_a_program_that_has_them_both(self):
+        layer = seeded(torch.nn.Linear(8, 4, bias=False))
+        three = torch.randn(3, 8, generator=generator())
+        one = torch.randn(1, 8, generator=generator())
+
+        first = capture(layer, three)
+        second = capture(layer, one, after=first)
+
+        card = numpy_card.Loaded(second.program.image())
+        assert (first.entry, second.entry) == (0, 1)
+        assert run_on(card, first, three) == close_to(layer(three))
+        assert run_on(card, second, one) == close_to(layer(one))
+
+    def test_leaves_the_first_ones_program_as_it_was(self):
+        layer = seeded(torch.nn.Linear(8, 4, bias=False))
+        three = torch.randn(3, 8, generator=generator())
+        first = capture(layer, three)
+        alone = first.program.image()
+
+        capture(layer, torch.ones(1, 8), after=first)
+
+        assert first.program.image() == alone
+
+    def test_says_how_long_its_own_output_is(self):
+        layer = seeded(torch.nn.Linear(8, 4, bias=False))
+
+        first = capture(layer, torch.ones(3, 8))
+        second = capture(layer, torch.ones(1, 8), after=first)
+
+        assert (first.output_length, second.output_length) == (
+            3 * 4 * 4,
+            1 * 4 * 4,
+        )
+
+    def test_shares_the_weights_which_the_program_carries_once(self):
+        layer = seeded(torch.nn.Linear(64, 64, bias=False))
+        weights = 64 * 64 * 4
+
+        first = capture(layer, torch.ones(3, 64))
+        second = capture(layer, torch.ones(1, 64), after=first)
+
+        assert len(first.program.image()) > weights
+        assert len(second.program.image()) < 2 * weights
+
+    def test_shares_what_the_model_keeps_from_run_to_run(self):
+        kept = Kept(torch.zeros(3))
+        first = capture(kept, torch.ones(3))
+        second = capture(kept, torch.ones(1), after=first)
+        card = numpy_card.Loaded(second.program.image())
+
+        run_on(card, first, torch.tensor([1.0, 2.0, 3.0]))
+
+        assert run_on(card, second, torch.tensor([10.0])) == [11.0, 12.0, 13.0]
+
+    def test_reads_what_the_first_keeps_though_it_writes_none_of_it(self):
+        model = KeptByThreeAndReadByOne()
+        first = capture(model, torch.ones(3))
+        second = capture(model, torch.ones(1), after=first)
+        card = numpy_card.Loaded(second.program.image())
+
+        run_on(card, first, torch.tensor([1.0, 2.0, 3.0]))
+
+        assert run_on(card, second, torch.tensor([10.0])) == [11.0, 12.0, 13.0]
+
+    def test_that_writes_what_the_first_took_as_a_weight_is_refused(self):
+        model = KeptByThreeAndReadByOne()
+        reading = capture(model, torch.ones(1))
+
+        with pytest.raises(LoweringError, match="writes to it first"):
+            capture(model, torch.ones(3), after=reading)
+
+    def test_has_the_windows_whole_room_for_its_own_collectives(self):
+        first = capture(
+            Function(all_reduce), torch.ones(4), collectives=rank(1)
+        )
+
+        second = capture(Function(all_reduce), torch.ones(4), after=first)
+
+        assert (first.capacity, second.capacity) == (4 * 4, 4 * 4)
+
+    def test_that_passes_more_than_the_first_is_refused(self):
+        first = capture(
+            Function(all_reduce), torch.ones(4), collectives=rank(1)
+        )
+
+        with pytest.raises(LoweringError, match="passes the most first"):
+            capture(Function(all_reduce), torch.ones(8), after=first)
+
+    def test_that_is_refused_leaves_the_first_ones_program_as_it_was(self):
+        first = capture(Function(torch.rsqrt), torch.ones(4))
+        alone = first.program.image()
+
+        with pytest.raises(LoweringError):
+            capture(Function(torch.sin), torch.ones(4), after=first)
+
+        assert first.program.image() == alone
+
+
+class KeptByThreeAndReadByOne(torch.nn.Module):
+    """A buffer that a call with three numbers puts them in, and a call
+    with one adds its number to: each answers with what it made."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("last", torch.zeros(3))
+
+    def forward(self, x):
+        if x.shape[0] == 3:
+            self.last.copy_(x)
+            return x * 1.0
+        return self.last + x
+
+
 class Function(torch.nn.Module):
     """A function, as a module of no weights."""
 
@@ -546,6 +660,13 @@ def run(lowered, inputs):
     output = numpy_card.run(
         lowered.program.image(), lowered.input_bytes(inputs)
     )
+    return as_list(lowered.output_tensor(output))
+
+
+def run_on(card, lowered, *inputs):
+    """What 🎭 the card in numpy, which has `lowered`'s program loaded,
+    answers for a run of `lowered`'s entry on `inputs`."""
+    output = card.run(lowered.input_bytes(inputs), entry=lowered.entry)
     return as_list(lowered.output_tensor(output))
 
 

@@ -61,12 +61,15 @@ def capture(
     model: torch.nn.Module,
     *inputs: torch.Tensor,
     collectives: Collectives = None,
+    after: Lowered | None = None,
 ) -> Lowered:
     """🧵 `model`, lowered for `inputs`' shapes, and run nowhere.
 
     It is what `CardBackend` loads on a card, for a test, or a look at the
     program. `collectives` makes the communicator of a model that calls
-    the collectives.
+    the collectives. With `after`, the model lowered already for other
+    shapes, the program has both, this one as another entry
+    (`socpuppet.lowering.lower`).
     """
     made: list[Lowered] = []
 
@@ -76,7 +79,7 @@ def capture(
 
     compiled = torch.compile(
         model,
-        backend=_Backend(keep, collectives),
+        backend=_Backend(keep, collectives, lambda: after),
         dynamic=False,
         fullgraph=True,
     )
@@ -142,7 +145,9 @@ class CardBackend:
                     columns=columns,
                 )
 
-        return _Backend(self._load, collectives)(graph, example_inputs)
+        return _Backend(self._load, collectives, lambda: None)(
+            graph, example_inputs
+        )
 
     @contextlib.contextmanager
     def held_back(self) -> Iterator[None]:
@@ -327,16 +332,19 @@ class _Backend:
     """The backend proper: core ATen by AOT Autograd, then the lowering.
 
     `then` is handed what the lowering made, and makes the compiled
-    graph's function.
+    graph's function. `after` gives the graph lowered before this one
+    into the same program, if there is one.
     """
 
     def __init__(
         self,
         then: Callable[[Lowered], _Compiled],
         collectives: Collectives,
+        after: Callable[[], Lowered | None],
     ) -> None:
         self._then = then
         self._collectives = collectives
+        self._after = after
 
     def __call__(
         self, graph: GraphModule, example_inputs: list[torch.Tensor]
@@ -360,6 +368,7 @@ class _Backend:
                         example_inputs,
                         weights=weights,
                         collectives=self._collectives,
+                        after=self._after(),
                     )
                 )
 
