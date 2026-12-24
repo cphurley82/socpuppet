@@ -13,12 +13,17 @@ import itertools
 import struct
 
 from socpuppet import tensor_operations
-from socpuppet.regs import accelerator_program, tensor_descriptor
+from socpuppet.regs import (
+    accelerator_entry,
+    accelerator_program,
+    tensor_descriptor,
+)
 
 
-def run(image, input_):
-    """The output of the program `image` run on `input_`, as bytes."""
-    return Loaded(image).run(input_)
+def run(image, input_, *, entry=0):
+    """The output of the program `image` run on `input_`, as bytes: from
+    its first entry, unless `entry` names another."""
+    return Loaded(image).run(input_, entry=entry)
 
 
 class Loaded:
@@ -30,18 +35,64 @@ class Loaded:
         self._memory = bytearray(self._header[accelerator_program.MEMORY // 4])
         self._memory[: len(image)] = image
 
-    def run(self, input_):
-        """The output of a run on `input_`, as bytes."""
+    def run(self, input_, *, entry=0):
+        """The output of a run of its entry `entry` on `input_`, as bytes."""
         header, memory = self._header, self._memory
-        at = header[accelerator_program.INPUT_OFFSET // 4]
+        words_of = self._entries[entry]
+        at = words_of[accelerator_entry.INPUT_OFFSET]
         memory[at : at + len(input_)] = input_
-        first = header[accelerator_program.STEPS_OFFSET // 4]
-        for step in range(header[accelerator_program.STEPS // 4]):
-            carry_out(memory, first + step * tensor_descriptor.SIZE)
-        at = header[accelerator_program.OUTPUT_OFFSET // 4]
-        return bytes(
-            memory[at : at + header[accelerator_program.OUTPUT_LENGTH // 4]]
+        first = (
+            header[accelerator_program.STEPS_OFFSET // 4]
+            + words_of[accelerator_entry.FIRST_STEP] * tensor_descriptor.SIZE
         )
+        for step in range(words_of[accelerator_entry.STEPS]):
+            carry_out(memory, first + step * tensor_descriptor.SIZE)
+        at = words_of[accelerator_entry.OUTPUT_OFFSET]
+        return bytes(
+            memory[at : at + words_of[accelerator_entry.OUTPUT_LENGTH]]
+        )
+
+    @property
+    def _entries(self):
+        """Each entry's words, by their offsets in regs/accelerator_entry.rdl:
+        the table's, or the header's for a program that has no table."""
+        header = self._header
+        if (
+            header[accelerator_program.VERSION // 4]
+            != accelerator_program.VERSION_THIRD
+        ):
+            return [
+                {
+                    accelerator_entry.FIRST_STEP: 0,
+                    accelerator_entry.STEPS: header[
+                        accelerator_program.STEPS // 4
+                    ],
+                    accelerator_entry.INPUT_OFFSET: header[
+                        accelerator_program.INPUT_OFFSET // 4
+                    ],
+                    accelerator_entry.OUTPUT_OFFSET: header[
+                        accelerator_program.OUTPUT_OFFSET // 4
+                    ],
+                    accelerator_entry.OUTPUT_LENGTH: header[
+                        accelerator_program.OUTPUT_LENGTH // 4
+                    ],
+                }
+            ]
+        table = header[accelerator_program.ENTRIES_OFFSET // 4]
+        return [
+            dict(
+                zip(
+                    range(0, accelerator_entry.SIZE, 4),
+                    words(
+                        self._memory,
+                        table + entry * accelerator_entry.SIZE,
+                        accelerator_entry.SIZE,
+                    ),
+                    strict=True,
+                )
+            )
+            for entry in range(header[accelerator_program.ENTRIES // 4])
+        ]
 
 
 class Card:
@@ -61,8 +112,8 @@ class Card:
     def unload(self, handle):
         del self.loaded[handle]
 
-    def run(self, handle, given, output_length):
-        return self.loaded[handle].run(given)
+    def run(self, handle, given, output_length, *, entry=0):
+        return self.loaded[handle].run(given, entry=entry)
 
 
 class Host:

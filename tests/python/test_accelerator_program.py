@@ -138,6 +138,45 @@ class TestAProgramOfSeveralEntries:
             program.image()
 
 
+class TestACopyOfAProgram:
+    def test_has_what_the_program_had_when_it_was_made(self):
+        program = reading_from(None)
+
+        assert program.copy().image() == program.image()
+
+    def test_is_not_given_what_the_program_is_given_after(self):
+        program = reading_from(None)
+        before = program.image()
+        copy = program.copy()
+
+        program.entry()
+        program.output(program.input(32))
+
+        assert copy.image() == before
+
+    def test_gives_the_program_nothing_of_what_it_is_given_after(self):
+        program = reading_from(None)
+        before = program.image()
+        copy = program.copy()
+
+        copy.entry()
+        y = copy.input(32)
+        copy.step(tensor_operations.RELU, [y], y)
+        copy.output(y)
+
+        assert program.image() == before
+
+    def test_knows_the_programs_tensors_as_its_own(self):
+        program = Program()
+        x = program.input(16)
+        copy = program.copy()
+
+        copy.step(tensor_operations.RELU, [x], x)
+        copy.output(x)
+
+        assert copy.image() == reading_from(None).image()
+
+
 def of_two_entries():
     """A program of two entries: one step on 16 bytes, then two on 32."""
     program = reading_from(None)

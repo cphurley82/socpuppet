@@ -44,6 +44,7 @@ and gathers them the same way, and no send of either needs forwarding.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 
 from socpuppet import tensor_operations
@@ -138,6 +139,20 @@ class Communicator:
     def size(self) -> int:
         """How many cards the group has."""
         return len(self._ids)
+
+    def in_a_copy(self, program: Program) -> Communicator:
+        """This communicator, writing to `program`: a copy of its own.
+
+        For another entry of the copy (`sp.Program.copy`), with the same
+        window, which the copy has too, and its whole capacity. This one
+        still writes to its own program.
+        """
+        other = copy.copy(self)
+        other._program = program
+        other._entries = program.entries
+        other._sent = [0] * self.size
+        other._received = [0] * self.size
+        return other
 
     def send(self, tensor: Tensor, *, peer: int) -> None:
         """Send `tensor` to the card of rank `peer`, which `receive`s it."""
