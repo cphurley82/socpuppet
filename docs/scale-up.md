@@ -297,6 +297,8 @@ Every row is a thing the software must get right, and a command that runs the te
 
 `uv run python tools/doctor.py vfio-user` 🩺 says what this machine still lacks.
 
+⚠️ `uv run pytest` uses whichever build was made last: each preset's build copies its Python extension into `python/socpuppet/`, over the last one's. So after building `dev` again, build `vfio-user` (or `qbox`, or `silkit`) again before the tests that need it; a test that finds its library missing is skipped, and says which build brings it.
+
 ### Reading a report
 
 With `-rA`, the blade's tests print what happened as well as whether it passed:
