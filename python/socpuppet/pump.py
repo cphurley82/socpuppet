@@ -86,8 +86,9 @@ class PumpedFarEnd(Protocol):
 
         Put out what the outside reads of the platform as it is now, hand
         the platform anything that was held back until now, and do what
-        has come due (`due_in`). After this, `due_in` says when the next
-        thing is, or None.
+        has come due (`due_in`). Before this returns, what it hands over is
+        scheduled in the platform, as what `service` takes in is. After
+        this, `due_in` says when the next thing is, or None.
         """
         ...
 
@@ -147,21 +148,26 @@ def pump(
     of the rest of the platform (`Platform.quantum`), so a next moment
     further off than that is a CPU asleep. That stretch is waited out on
     the wall, and a far end that has something, or is due to, ends the
-    wait.
+    wait. What a refresh hands the platform happens before the wait, and
+    may wake the CPU.
     """
     look_again = 0.0
     #: Until when the far ends are taken to be talking: one had something.
     talking_until = 0.0
     while True:
-        ahead = platform.time_to_next_activity
-        asleep = (
-            ahead is None or ahead > WORKING_WITHIN_QUANTA * platform.quantum
-        )
+        _, asleep = _next_moment(platform)
         if not asleep and time.monotonic() < look_again:
             platform.step()
             continue
         for far_end in far_ends:
             far_end.refresh()
+        if asleep:
+            # ⚠️ A refresh may hand the platform something, a key that was
+            # held or a frame from the network, and the answer from before
+            # it would have the run wait with that still to do. Asking
+            # again lets it happen. A CPU that works needs no second
+            # answer: its next step does it.
+            ahead, asleep = _next_moment(platform)
         if until():
             return
         if asleep:
@@ -178,6 +184,17 @@ def pump(
             platform.step()
         for far_end in ready:
             far_end.service()
+
+
+def _next_moment(platform: Platform) -> tuple[int | None, bool]:
+    """How far ahead the platform's next moment is, and whether its CPU sleeps.
+
+    Asking lets everything that happens at this moment happen first
+    (`Platform.time_to_next_activity`).
+    """
+    ahead = platform.time_to_next_activity
+    asleep = ahead is None or ahead > WORKING_WITHIN_QUANTA * platform.quantum
+    return ahead, asleep
 
 
 def _wait_out(

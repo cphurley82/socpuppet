@@ -22,7 +22,8 @@ from collections.abc import Callable, Sequence
 import pytest
 
 import socpuppet as sp
-from socpuppet.ops import wait
+from socpuppet.ops import wait, wait_irq, write
+from socpuppet.placed import PlacedFarEnd
 from socpuppet.pump import LONGEST_WAIT, LOOK_EVERY, PumpedFarEnd, pump
 from socpuppet.time import ms, ns, s, us
 
@@ -44,6 +45,15 @@ PATIENCE = 5.0
 #: soon, and it is a small part of LOOK_EVERY.
 ASKS_AGAIN = 20
 ASKS_AGAIN_AFTER = LOOK_EVERY / 10
+#: Where the UART is, for a test that types at one, and 🎓 a 16550's
+#: interrupt enable register, whose bit 0 asks for an interrupt when a byte
+#: has been received.
+UART_BASE = 0x1000_0000
+UART_INTERRUPT_ENABLE = 1
+ON_RECEIVED_DATA = b"\x01"
+#: How long after a key a CPU answers it, of its own clock: long enough to
+#: be a sleep and not work, and a small part of the longest wait.
+ANSWERS_AFTER = ms(50)
 #: How soon, on the wall, the pump must act on a far end for the test to
 #: know it was heeded: a pump that took no notice would look again only
 #: once the longest wait was up, a second, so anything short of that is
@@ -149,20 +159,26 @@ class Pipe:
         self._write_times = (before, time.monotonic())
 
 
-#: How far ahead of now, in seconds on the wall, an alarm is due: much
-#: sooner than the longest the pump waits for a sleeping CPU.
+#: How far ahead of now, in seconds on the wall, an alarm is due, or a held
+#: key is typed: much sooner than the longest the pump waits for a sleeping
+#: CPU.
 DUE_IN = LONGEST_WAIT / 20
 
 
 class Alarm:
     """A far end with no descriptor, due `seconds` after it is made.
 
-    `rang_at` is when it was first refreshed once due, on the wall.
+    `rang_at` is when it was first refreshed once due, on the wall, and it
+    does `as_it_rings` then: a terminal that types a key it had held hands
+    the platform something from its refresh so.
     """
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(
+        self, seconds: float, as_it_rings: Callable[[], None] = lambda: None
+    ) -> None:
         self.set_at = time.monotonic()
         self._rings_at = self.set_at + seconds
+        self._as_it_rings = as_it_rings
         self.rang_at: float | None = None
 
     def fileno(self) -> int | None:
@@ -179,6 +195,7 @@ class Alarm:
     def refresh(self) -> None:
         now = time.monotonic()
         if self.rang_at is None and now >= self._rings_at:
+            self._as_it_rings()
             self.rang_at = now
 
 
@@ -330,6 +347,47 @@ class TestWhenAFarEndIsDueWhileTheCpuSleeps:
         assert alarm.rang_at - alarm.set_at < HEEDED_WITHIN
 
 
+class TestWhenARefreshHandsThePlatformSomethingWhileTheCpuSleeps:
+    @in_either_run
+    def test_the_cpu_has_it_before_the_longest_wait_is_up(self, run):
+        heard_at = []
+
+        def waits_for_a_key():
+            yield from asks_to_be_interrupted_by_a_received_byte()
+            yield wait_irq()
+            heard_at.append(time.monotonic())
+
+        platform, uart = a_platform_whose_cpu_has_a_uart(waits_for_a_key)
+        held_key = Alarm(DUE_IN, as_it_rings=lambda: uart.write(b"k"))
+
+        assert ran_until(platform, held_key, lambda: bool(heard_at), run=run)
+        # 💡 A run that worked out how long the CPU sleeps before the
+        # refresh would wait that out with the key in the UART: the
+        # longest wait, as nothing else is due.
+        assert heard_at[0] - held_key.rang_at < HEEDED_WITHIN
+
+    @in_either_run
+    def test_what_the_cpu_does_next_is_waited_for_and_no_longer(self, run):
+        answered_at = []
+
+        def answers_a_key_a_little_later():
+            yield from asks_to_be_interrupted_by_a_received_byte()
+            yield wait_irq()
+            yield wait(ANSWERS_AFTER)
+            answered_at.append(time.monotonic())
+
+        platform, uart = a_platform_whose_cpu_has_a_uart(
+            answers_a_key_a_little_later
+        )
+        held_key = Alarm(DUE_IN, as_it_rings=lambda: uart.write(b"k"))
+
+        assert ran_until(platform, held_key, lambda: bool(answered_at), run=run)
+        # 💡 The key wakes the CPU, so how long it sleeps is no longer what
+        # it was before the refresh: a run that waited on the old answer
+        # would wait the longest wait.
+        assert answered_at[0] - held_key.rang_at < HEEDED_WITHIN
+
+
 class TestWhenThereIsNoFarEnd:
     def test_a_sleeping_cpu_is_waited_for_on_the_wall(self):
         platform = a_platform_whose_cpu(sleeps)
@@ -369,6 +427,31 @@ def a_platform_whose_cpu(script: Callable, quantum: int = us(1)) -> sp.Platform:
     platform.connect(cpu.socket, ram.socket)
     platform.build()
     return platform
+
+
+def a_platform_whose_cpu_has_a_uart(
+    script: Callable,
+) -> tuple[sp.Platform, PlacedFarEnd]:
+    """A platform with one bus master, running `script`, and a UART.
+
+    The UART is at `UART_BASE` and interrupts the bus master. Returns the
+    platform and the UART.
+    """
+    platform = sp.Platform()
+    platform.quantum = us(1)
+    cpu = platform.add("cpu", sp.ScriptedBusMaster(script=script))
+    bus = platform.add("bus", sp.Router())
+    uart = platform.add("uart", sp.Ns16550())
+    platform.connect(cpu.socket, bus.target)
+    bus.map(uart.socket, base=UART_BASE)
+    platform.connect(uart.irq, cpu.irq)
+    platform.build()
+    return platform, uart
+
+
+def asks_to_be_interrupted_by_a_received_byte():
+    """What firmware does so that a byte coming in at the UART interrupts it."""
+    yield write(UART_BASE + UART_INTERRUPT_ENABLE, ON_RECEIVED_DATA)
 
 
 def sleeps():
