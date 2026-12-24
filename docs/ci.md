@@ -10,8 +10,8 @@ The two badges, here and at the top of the README, say how main's latest run of 
 
 | Tier | Workflow | When | What |
 |---|---|---|---|
-| Quick | `.github/workflows/ci.yml` | every push to main and every pull request, in about half an hour | lint, the firmware, `test-quick` (the `quick` test preset), `qbox-quick` (the `qbox-quick` preset), clang-tidy, `coverage-quick` (the quick preset's tests, measured, in a build with libvfio-user, SIL Kit and PyTorch, so that the accelerator blade's tests run) and the sanitizers, all on Linux |
-| 🌙 Nightly | `.github/workflows/nightly.yml` | every night, and by hand | everything else: every other boot, twister, the whole suite's coverage, QBox, the wheels (the installable Python packages) and the devcontainer on both Ubuntus, on every machine CI has, Ubuntu and macOS, Intel and Arm |
+| Quick | `.github/workflows/ci.yml` | every push to main and every pull request, in about half an hour | lint, the firmware, `test-quick` (the `quick` test preset), QBox's build and `qbox-quick` (the `qbox-quick` preset), clang-tidy, `coverage-quick` (the quick preset's tests, measured, in a build with libvfio-user, SIL Kit and PyTorch, so that the accelerator blade's tests run) and the sanitizers, all on Linux; and on main `images`, which publishes the firmware images a wheel fetches, the first time main passes with new sources ([development.md](development.md#firmware)) |
+| 🌙 Nightly | `.github/workflows/nightly.yml` | every night, and by hand | every test: the quick tier's jobs again but its three quick ones, which `test`, `qbox` and `coverage` take the place of with every boot, the whole suite on QBox and the whole suite's coverage; and twister, QBox in one command, a real host's tests in a QEMU guest, the wheels (the installable Python packages) and the devcontainer on both Ubuntus. On every machine CI has, Ubuntu and macOS, Intel and Arm |
 | Release | `.github/workflows/release.yml` | on the tag of a version | checks the release and builds it ([The release](development.md#the-release)) |
 
 💡 The quick tier runs on Linux alone because GitHub runs only five Macs at a time for an account, and a pull request's Mac waited behind the nightly tier's; what breaks on a Mac alone is found that night. ⚠️ On an Intel Mac, `tools/ci.py --quick` runs the `quick-without-boots` preset in place of `quick`, since a boot of Linux takes minutes there. Its tests wait three times as long for a boot too (`patience_factor` in `socpuppet.pytest_plugin`), so a limit that would catch a script looping for ever does not catch four boots at once. And on any Mac `tools/ci.py` skips the coverage jobs, saying why: they measure in a build with libvfio-user, which is Linux's alone ([Coverage](development.md#coverage)).
@@ -40,11 +40,12 @@ flowchart LR
     firmware --> iboots
 ```
 
-The tests on QBox wait for QBox's build of their own chain too, as tidy does, and every chain for the gate, **Anything to do tonight?** ([below](#why-by-hand-and-the-run-that-skips)).
+The tests on QBox wait for QBox's build of their own chain too, as tidy does; on the Arm Mac, twister and the tests on QBox wait for its Zephyr as well, which twister builds its images from; and every chain waits for the gate, **Anything to do tonight?** ([below](#why-by-hand-and-the-run-that-skips)).
 
 - **No job on Linux waits for a Mac**, nor either Mac for the other. A Mac without a runner fails its own verdict, and **Linux passed** says how the code did.
 - **Both Macs wait for the firmware**, which is built once, on Linux: an image for a RISC-V board is the same file whatever machine simulates it, and GitHub's Macs have no Docker to build Linux's in. If the firmware fails, the Macs' tests are skipped, and a verdict fails on a skipped job too: a machine that tested nothing has not passed.
 - **A Mac's red verdict can wait, until a release.** Open it: "The job was not acquired by Runner" means that GitHub had no Mac to give, and says nothing about the code. The release tier is the exception to all this: its wheels are one job for every machine, and nothing goes to PyPI until each has passed.
+- **A job with QBox in it has five hours**, where GitHub's own limit is six: QBox's build, the tests on QBox, QBox in one command and tidy, in both tiers. They take under an hour on Linux and an Arm Mac. An Intel Mac has no ready-built Homebrew packages any more and compiles its own first, CMake and Python among them, which took 1 h 41 min of one night's run ([upstream.md](upstream.md#an-intel-mac-gets-no-new-bottles-so-a-package-is-hours-of-compiling)).
 - 💡 **Why each chain calls the shared workflows itself.** A job that needs another waits for all of its machines, so one job with every machine in its matrix ties them together. One Arm Mac that never started once skipped the tests on Linux that way.
 
 ## Starting the nightly by hand
