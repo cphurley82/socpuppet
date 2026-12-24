@@ -14,9 +14,7 @@ also be due: it has something to do at a moment on the wall, such as a
 timer of its own, and the pump looks at it by then.
 """
 
-import itertools
 import os
-import statistics
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -255,9 +253,7 @@ class TestWhenAFarEndsDescriptorBecomesReadableWhileTheCpuWorks:
 
 class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
     @in_either_run
-    def test_it_is_answered_many_times_between_two_looks_at_a_quiet_one(
-        self, run, pipe
-    ):
+    def test_it_is_looked_at_far_more_often_than_a_quiet_one(self, run, pipe):
         platform = a_platform_whose_cpu(works)
         pipe.write_after(WRITTEN_AFTER)
         pipe.ask_again(times=ASKS_AGAIN, after=ASKS_AGAIN_AFTER)
@@ -268,19 +264,20 @@ class TestWhenAFarEndAsksAgainAsSoonAsItIsAnsweredWhileTheCpuWorks:
             lambda: len(pipe.serviced_times) > ASKS_AGAIN,
             run=run,
         )
-        # 💡 Looks at a quiet far end are never less than LOOK_EVERY apart, on
-        # any machine, and a far end is serviced at a look: so two services
-        # closer than that are proof of the quicker looks, and LOOK_EVERY is
-        # the bound. A quarter of the asks are held to it, and no more: a
-        # busy machine stalls the rest. ⚠️ Half of LOOK_EVERY was too little:
-        # an Intel Mac of CI's, with a test on every core, took 5.3 ms over
-        # its quickest quarter, where a quiet machine takes 1.2 ms.
-        waits = [
-            later - sooner
-            for sooner, later in itertools.pairwise(pipe.serviced_times)
-        ]
-        quickest_quarter, _, _ = statistics.quantiles(waits, n=4)
-        assert quickest_quarter < LOOK_EVERY
+        # 💡 Looks at a quiet far end are never less than LOOK_EVERY apart,
+        # on any machine: so in the time the asks took, a quiet one would
+        # have been looked at so many times at most, or twice that as
+        # `looked_at` counts, since a free run refreshes a far end again
+        # once it has serviced it. This one was looked at 40 to 90 times as
+        # often, on a busy machine too, and eight times is asked.
+        # ⚠️ Not how soon each ask was answered: that is as much the far
+        # end's own thread, a timer's here. A quiet machine answers in 1.2
+        # ms, and CI's busy Macs took 9 ms over the quickest quarter of the
+        # asks, which is nearly LOOK_EVERY.
+        first, last = pipe.serviced_times[0], pipe.serviced_times[-1]
+        looks = sum(first <= at <= last for at in pipe.looked_at)
+        at_a_quiet_one = (last - first) / LOOK_EVERY + 1
+        assert looks > 8 * at_a_quiet_one
 
 
 class TestWhenAFarEndHasBeenServiced:
