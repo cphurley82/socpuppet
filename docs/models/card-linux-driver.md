@@ -45,7 +45,7 @@ How to read it: three layers, top to bottom. The program lays each request out i
 
 ## Getting it
 
-The QEMU guest builds it: `uv run tools/build_guest.py` (setup step 8) builds the module against the guest's kernel, with every warning an error, and puts it in the guest's initramfs at `/lib/modules/<release>/extra/socpuppet_accel.ko`. The guest's init loads it, and it binds each card:
+The QEMU guest builds it: `uv run tools/build_guest.py` ([setup, step 8](../setup.md#8-vfio-user-optional)) builds the module against the guest's kernel, with every warning an error, and puts it in the guest's initramfs at `/lib/modules/<release>/extra/socpuppet_accel.ko`. The guest's init loads it, and it binds each card:
 
 ```text
 guest: bound 0000:00:01.0 to socpuppet_accel as accel0
@@ -91,6 +91,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `answer_the_prompt.py` | Has the four cards answer [the blade's prompt](../blade.md#the-model), split both ways and on one card alone |
 | `mend_the_blade.py` | Has [the blade go wrong](../blade.md#-with-linux-as-the-host), and mends it |
 | `bring_up_the_grid.py` | Brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other |
+| `ask_if_the_grid_is_ready.py` | Reads each card's forwarder's `READY` as a program that has no card open, which `bring_up_the_grid.py` runs before and after |
 | `mend_the_grid.py` | Has [a grid go wrong](../grid.md#-with-linux-as-the-head-node), and mends it |
 | `watch_the_fabric.py` | Watches a fabric's links by interrupt, and says how many registers the manager read to do it |
 | `listen_to_the_links.py` | Has two listeners woken by one link, and the switch taken from its driver and given back |
