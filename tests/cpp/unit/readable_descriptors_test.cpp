@@ -1,10 +1,12 @@
 #include "socpuppet/core/readable_descriptors.h"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -58,6 +60,16 @@ struct TwoEnds {
 std::vector<int> Readable(auto& descriptors) {
   const std::span<const int> readable = descriptors.Readable();
   return {readable.begin(), readable.end()};
+}
+
+// Whether a wait on what `descriptors` gives to wait on would end at once:
+// poll() finds one of them readable now.
+bool AWaitWouldEndAtOnce(const auto& descriptors) {
+  std::vector<pollfd> waited_on;
+  for (const int descriptor : descriptors.ToWaitOn()) {
+    waited_on.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
+  }
+  return ::poll(waited_on.data(), static_cast<nfds_t>(waited_on.size()), 0) > 0;
 }
 
 template <typename Descriptors>
@@ -134,11 +146,107 @@ TYPED_TEST(ReadableDescriptorsContract, OneWatchedTwiceIsGivenOnce) {
   EXPECT_THAT(Readable(descriptors), UnorderedElementsAre(socket.watched));
 }
 
+// 🎓 A process with nothing to do sleeps until something comes through one
+// of its pipes: it hands the system what these give to wait on.
+TYPED_TEST(ReadableDescriptorsContract, WithNoneWatchedThereIsNothingToWaitOn) {
+  const TypeParam descriptors;
+
+  EXPECT_THAT(descriptors.ToWaitOn(), IsEmpty());
+}
+
+TYPED_TEST(ReadableDescriptorsContract,
+           AWaitOnWhatItGivesEndsOnlyWhileAWatchedOneIsReadable) {
+  const TwoEnds first;
+  const TwoEnds second;
+  TypeParam descriptors;
+  descriptors.Watch(first.watched);
+  descriptors.Watch(second.watched);
+
+  EXPECT_FALSE(AWaitWouldEndAtOnce(descriptors));
+  second.SomethingComes();
+  EXPECT_TRUE(AWaitWouldEndAtOnce(descriptors));
+  second.IsRead();
+  EXPECT_FALSE(AWaitWouldEndAtOnce(descriptors));
+}
+
+// ⚠️ A far end that has gone is readable for ever, and a wait on it would
+// end at once every time: its descriptor is forgotten.
+TYPED_TEST(ReadableDescriptorsContract,
+           OneForgottenIsNeitherReadableNorWaitedOn) {
+  TwoEnds gone;
+  const TwoEnds other;
+  TypeParam descriptors;
+  descriptors.Watch(gone.watched);
+  descriptors.Watch(other.watched);
+  gone.FarEndGoes();
+
+  descriptors.Forget(gone.watched);
+
+  EXPECT_THAT(Readable(descriptors), IsEmpty());
+  EXPECT_FALSE(AWaitWouldEndAtOnce(descriptors));
+}
+
+TYPED_TEST(ReadableDescriptorsContract, ForgettingOneLeavesTheOthersWatched) {
+  const TwoEnds forgotten;
+  const TwoEnds other;
+  TypeParam descriptors;
+  descriptors.Watch(forgotten.watched);
+  descriptors.Watch(other.watched);
+  other.SomethingComes();
+
+  descriptors.Forget(forgotten.watched);
+
+  EXPECT_THAT(Readable(descriptors), UnorderedElementsAre(other.watched));
+  EXPECT_TRUE(AWaitWouldEndAtOnce(descriptors));
+}
+
+TYPED_TEST(ReadableDescriptorsContract,
+           WithEveryOneForgottenThereIsNothingToWaitOn) {
+  const TwoEnds socket;
+  TypeParam descriptors;
+  descriptors.Watch(socket.watched);
+
+  descriptors.Forget(socket.watched);
+
+  EXPECT_THAT(descriptors.ToWaitOn(), IsEmpty());
+}
+
+TYPED_TEST(ReadableDescriptorsContract,
+           ForgettingOneThatIsNotWatchedChangesNothing) {
+  const TwoEnds watched;
+  const TwoEnds never_watched;
+  TypeParam descriptors;
+  descriptors.Watch(watched.watched);
+  watched.SomethingComes();
+
+  descriptors.Forget(never_watched.watched);
+
+  EXPECT_THAT(Readable(descriptors), UnorderedElementsAre(watched.watched));
+  EXPECT_TRUE(AWaitWouldEndAtOnce(descriptors));
+}
+
 TYPED_TEST(ReadableDescriptorsContract, ADescriptorThatIsNotOpenIsRefused) {
   constexpr int kNeverOpened = 1'000'000;
   TypeParam descriptors;
 
   EXPECT_THROW(descriptors.Watch(kNeverOpened), std::runtime_error);
 }
+
+#ifdef __linux__
+// 🎓 What the system's own list is for: a wait on a hundred sockets costs
+// the system a hundred to set up and to take down again, and a wait on the
+// list costs one.
+TEST(DescriptorsWatchedByEpoll, AreWaitedOnByOneDescriptorHoweverManyTheyAre) {
+  const TwoEnds first;
+  const TwoEnds second;
+  const TwoEnds third;
+  socpuppet::EpolledDescriptors descriptors;
+  descriptors.Watch(first.watched);
+  descriptors.Watch(second.watched);
+  descriptors.Watch(third.watched);
+
+  EXPECT_EQ(descriptors.ToWaitOn().size(), 1U);
+}
+#endif
 
 }  // namespace

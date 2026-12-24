@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -786,12 +787,20 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
   }
   ~PipeThatCountsItsLooks() override {
     ::close(sockets_[0]);
-    ::close(sockets_[1]);
+    if (sockets_[1] >= 0) ::close(sockets_[1]);
   }
 
   void AGoodbyeComes() const {
     const std::uint8_t byte = 0;
     ASSERT_EQ(::send(sockets_[1], &byte, 1, 0), 1);
+  }
+
+  // The far end closes its end: this one's socket is readable from now on,
+  // as a real pipe's is, and the pipe says its far end has gone.
+  void FarEndGoes() {
+    ::close(sockets_[1]);
+    sockets_[1] = -1;
+    far_end_has_gone_ = true;
   }
 
   void Send(const ProcessBridgeMessage& /*message*/) override {}
@@ -807,12 +816,13 @@ class PipeThatCountsItsLooks final : public socpuppet::ProcessBridgePipe {
   std::optional<int> ReadableIfAnythingHasCome() const override {
     return sockets_[0];
   }
-  bool FarEndHasGone() const override { return false; }
+  bool FarEndHasGone() const override { return far_end_has_gone_; }
 
   int looks = 0;
 
  private:
   std::array<int, 2> sockets_{};
+  bool far_end_has_gone_ = false;
 };
 
 // 🎓 A grid of 64 chips on two cores has some 160 bridges in each process,
@@ -867,6 +877,150 @@ TEST(WhenSomethingHasComeByTheFirstLookOfAll, ItIsTaken) {
 
   EXPECT_TRUE(bridges.TakeWhatHasCome());
   EXPECT_TRUE(end.FarEndHasSaidGoodbye());
+}
+
+// A wait that ends is over in microseconds, and one that nothing ends
+// lasts the time it is given: far longer than the first, to tell a wait
+// that ended, and long enough beside it, to tell one that did not.
+constexpr std::chrono::seconds kFarLongerThanAWaitThatEnds{10};
+constexpr std::chrono::milliseconds kLongEnoughToTellFromAtOnce{20};
+
+// A local socket that something has come to, and so is readable.
+class SocketWithSomethingToRead {
+ public:
+  SocketWithSomethingToRead() {
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets_.data()) != 0) {
+      throw std::runtime_error("no pair of sockets");
+    }
+    const std::uint8_t byte = 0;
+    if (::send(sockets_[1], &byte, 1, 0) != 1) {
+      throw std::runtime_error("nothing sent");
+    }
+  }
+  ~SocketWithSomethingToRead() {
+    ::close(sockets_[0]);
+    ::close(sockets_[1]);
+  }
+  SocketWithSomethingToRead(const SocketWithSomethingToRead&) = delete;
+  SocketWithSomethingToRead& operator=(const SocketWithSomethingToRead&) =
+      delete;
+
+  int Descriptor() const { return sockets_[0]; }
+
+ private:
+  std::array<int, 2> sockets_{};
+};
+
+// How long a wait for what comes through `bridges`' pipes lasted, given
+// `at_most`, and `others` to wait on beside them.
+std::chrono::steady_clock::duration WaitedFor(
+    socpuppet::ProcessBridges& bridges,
+    std::chrono::steady_clock::duration at_most,
+    std::span<const int> others = {}) {
+  const auto began = std::chrono::steady_clock::now();
+  bridges.WaitForWhatComes(began + at_most, others);
+  return std::chrono::steady_clock::now() - began;
+}
+
+// 🎓 A process with nothing to do sleeps until something comes through one
+// of its pipes, however many it has: a grid of 225 chips on eight cores
+// has some 800 in each process.
+TEST(WhenAProcessWaitsForWhatComesThroughItsPipes,
+     WhatComesThroughAnyOneEndsTheWait) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks first_pipe;
+  PipeThatCountsItsLooks second_pipe;
+  const socpuppet::ProcessBridgeEnd first{"first", first_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd second{"second", second_pipe, bridges};
+  second_pipe.AGoodbyeComes();
+
+  EXPECT_LT(WaitedFor(bridges, kFarLongerThanAWaitThatEnds),
+            kFarLongerThanAWaitThatEnds);
+}
+
+TEST(WhenAProcessWaitsForWhatComesThroughItsPipes,
+     WithNothingComingItWaitsOutTheTimeItWasGiven) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  const socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+
+  EXPECT_GE(WaitedFor(bridges, kLongEnoughToTellFromAtOnce),
+            kLongEnoughToTellFromAtOnce);
+}
+
+// 🐧 A far end outside the simulation, a QEMU guest say, has a descriptor
+// of its own, which the run hands the wait.
+TEST(WhenAProcessWaitsForWhatComesThroughItsPipes,
+     WhatComesToADescriptorItWasHandedEndsTheWait) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  const socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+  const SocketWithSomethingToRead outside;
+  const std::array<int, 1> others{outside.Descriptor()};
+
+  EXPECT_LT(WaitedFor(bridges, kFarLongerThanAWaitThatEnds, others),
+            kFarLongerThanAWaitThatEnds);
+}
+
+// ⚠️ A socket whose far end has closed is readable for ever: a wait on it
+// would end at once each time, and a process waiting for another far end
+// would spin.
+TEST(WhenAFarEndHasGone, AWaitForWhatComesIsNotEndedByItsPipe) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks gone_pipe;
+  PipeThatCountsItsLooks other_pipe;
+  const socpuppet::ProcessBridgeEnd gone{"gone", gone_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd other{"other", other_pipe, bridges};
+  gone_pipe.FarEndGoes();
+
+  EXPECT_GE(WaitedFor(bridges, kLongEnoughToTellFromAtOnce),
+            kLongEnoughToTellFromAtOnce);
+}
+
+// A wait on every pipe, over at once: each pipe has been waited on since.
+void AWaitHasBeenOnItsPipes(socpuppet::ProcessBridges& bridges) {
+  bridges.WaitForWhatComes(std::chrono::steady_clock::now());
+}
+
+TEST(WhenAFarEndGoesAfterAWaitOnItsPipe, TheNextWaitIsNotEndedByIt) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks gone_pipe;
+  PipeThatCountsItsLooks other_pipe;
+  const socpuppet::ProcessBridgeEnd gone{"gone", gone_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd other{"other", other_pipe, bridges};
+  AWaitHasBeenOnItsPipes(bridges);
+  gone_pipe.FarEndGoes();
+
+  EXPECT_GE(WaitedFor(bridges, kLongEnoughToTellFromAtOnce),
+            kLongEnoughToTellFromAtOnce);
+}
+
+TEST(WhenAFarEndGoesAfterAWaitOnItsPipe,
+     WhatComesThroughAnotherStillEndsTheWait) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks gone_pipe;
+  PipeThatCountsItsLooks other_pipe;
+  const socpuppet::ProcessBridgeEnd gone{"gone", gone_pipe, bridges};
+  const socpuppet::ProcessBridgeEnd other{"other", other_pipe, bridges};
+  AWaitHasBeenOnItsPipes(bridges);
+  gone_pipe.FarEndGoes();
+  other_pipe.AGoodbyeComes();
+
+  EXPECT_LT(WaitedFor(bridges, kFarLongerThanAWaitThatEnds),
+            kFarLongerThanAWaitThatEnds);
+}
+
+// ⚠️ With no time given, a wait that nothing can end is an error, not a
+// process asleep for good.
+TEST(WhenEveryFarEndHasGone, AWaitWithNoTimeGivenThrowsNamingABridge) {
+  socpuppet::ProcessBridges bridges;
+  PipeThatCountsItsLooks pipe;
+  const socpuppet::ProcessBridgeEnd end{"end", pipe, bridges};
+  pipe.FarEndGoes();
+
+  EXPECT_THAT([&] { bridges.WaitForWhatComes(); },
+              ::testing::ThrowsMessage<std::runtime_error>(
+                  ::testing::HasSubstr("`end` has gone")));
 }
 
 // 🎓 A link's list is fixed when it is built, so what cannot cross is

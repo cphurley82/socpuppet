@@ -55,7 +55,8 @@ class ProcessBridges {
   // For an end: its pipe is read with the others' from now on.
   void Add(ProcessBridgeEnd& end) {
     ends_.push_back(&end);
-    is_watched_.push_back(false);
+    is_looked_at_.push_back(false);
+    end_waits_on_.emplace_back();
   }
 
   // Takes what has come through every pipe: replies are put by for the
@@ -111,18 +112,33 @@ class ProcessBridges {
   // has gone, as nothing can come; with it, it waits out the time.
   void WaitForWhatComes(
       std::optional<std::chrono::steady_clock::time_point> until = {},
-      std::span<const int> others = {}) const;
+      std::span<const int> others = {});
 
   // What says whether a call of this process spins before it waits so, as
   // its calls' spins have gone: one for the process, since its cores are.
   SpinBeforeSleeping& SpinPolicy() { return spin_policy_; }
 
  private:
+  // What to wait on for something to come through a pipe that another
+  // process sends on, from a far end that has not gone.
+  std::span<const int> WhatToWaitOn();
+
   std::vector<ProcessBridgeEnd*> ends_;
   // The descriptors of the pipes that say by one whether anything has
   // come, and whether each end's is among them yet.
-  ReadableDescriptors watched_;
-  std::vector<bool> is_watched_;
+  ReadableDescriptors looked_at_;
+  std::vector<bool> is_looked_at_;
+  // The descriptors of the pipes a wait is on, and the one of each end's
+  // that is among them, if one is. 💡 A list the system keeps where it can
+  // (core/readable_descriptors.h): a process of a large grid has hundreds
+  // of pipes, and a wait on each of them costs the system that many to set
+  // up and to take down again, each time the process sleeps. A list of its
+  // own: a far end that has gone is still looked at, which is how it is
+  // found to have gone, and is not waited on; and a pipe may give a
+  // descriptor to wait on and none that says whether anything has come
+  // (SIL Kit's).
+  ReadableDescriptors waited_on_;
+  std::vector<std::optional<int>> end_waits_on_;
   SpinBeforeSleeping spin_policy_;
   bool in_step_ = false;
   bool said_goodbye_ = false;
@@ -651,7 +667,7 @@ inline bool ProcessBridges::TakeWhatHasCome() {
   // hundred pipes: the ones that can say by a descriptor whether anything
   // has come are asked all at once, by one call to the system, and only
   // those that say so are read.
-  const std::span<const int> readable = watched_.Readable();
+  const std::span<const int> readable = looked_at_.Readable();
   bool something_came = false;
   for (std::size_t index = 0; index < ends_.size(); ++index) {
     ProcessBridgeEnd& end = *ends_[index];
@@ -659,9 +675,9 @@ inline bool ProcessBridges::TakeWhatHasCome() {
       if (std::ranges::find(readable, *says) == readable.end()) {
         // Unless it has only now begun to say so: watched from the next
         // look on, and read at this one.
-        if (is_watched_[index]) continue;
-        watched_.Watch(*says);
-        is_watched_[index] = true;
+        if (is_looked_at_[index]) continue;
+        looked_at_.Watch(*says);
+        is_looked_at_[index] = true;
       }
     }
     if (end.TakeWhatHasCome()) something_came = true;
@@ -736,25 +752,36 @@ inline void ProcessBridges::SayGoodbye() {
   said_goodbye_ = true;
 }
 
+inline std::span<const int> ProcessBridges::WhatToWaitOn() {
+  for (std::size_t index = 0; index < ends_.size(); ++index) {
+    const ProcessBridgeEnd& end = *ends_[index];
+    // A closed socket is always readable: waiting on it would spin.
+    const std::optional<int> descriptor =
+        end.FarEndHasGone() ? std::nullopt : end.Descriptor();
+    std::optional<int>& waits_on = end_waits_on_[index];
+    if (descriptor == waits_on) continue;
+    if (waits_on) waited_on_.Forget(*waits_on);
+    if (descriptor) waited_on_.Watch(*descriptor);
+    waits_on = descriptor;
+  }
+  return waited_on_.ToWaitOn();
+}
+
 inline void ProcessBridges::WaitForWhatComes(
     std::optional<std::chrono::steady_clock::time_point> until,
-    std::span<const int> others) const {
-  std::vector<pollfd> pipes;
+    std::span<const int> others) {
+  std::vector<pollfd> waited_on;
   for (const int descriptor : others) {
-    pipes.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
+    waited_on.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
   }
-  for (const ProcessBridgeEnd* end : ends_) {
-    // A closed socket is always readable: waiting on it would spin.
-    if (end->FarEndHasGone()) continue;
-    if (const std::optional<int> descriptor = end->Descriptor()) {
-      pipes.push_back({.fd = *descriptor, .events = POLLIN, .revents = 0});
-    }
+  for (const int descriptor : WhatToWaitOn()) {
+    waited_on.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
   }
-  if (pipes.empty() && until) {
+  if (waited_on.empty() && until) {
     std::this_thread::sleep_until(*until);
     return;
   }
-  if (pipes.empty()) {
+  if (waited_on.empty()) {
     for (const ProcessBridgeEnd* end : ends_) {
       if (!end->FarEndHasGone()) continue;
       throw std::runtime_error(std::format(
@@ -778,8 +805,8 @@ inline void ProcessBridges::WaitForWhatComes(
         left.count(), 0, std::numeric_limits<int>::max()));
   };
   // ⚠️ nfds_t is narrower than a size on macOS.
-  const auto count = static_cast<nfds_t>(pipes.size());
-  while (::poll(pipes.data(), count, timeout()) < 0) {
+  const auto count = static_cast<nfds_t>(waited_on.size());
+  while (::poll(waited_on.data(), count, timeout()) < 0) {
     if (errno == EINTR) continue;
     throw std::runtime_error(
         std::string("cannot wait for a process bridge's far ends: ") +

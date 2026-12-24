@@ -26,10 +26,14 @@ namespace socpuppet {
 // (models/process_bridge_end.h). 💡 A descriptor whose far end has hung up
 // counts as readable, and stays so: a read is how its owner finds out.
 //
+// And what to wait on until one of them is: what a process with nothing
+// else to do hands the system, to sleep until something comes.
+//
 // ⚠️ A descriptor must stay open for as long as it is watched.
 //
 // This one asks by poll(), which every system has, and which is handed the
-// whole list each time: an answer costs by how many are watched.
+// whole list each time: an answer costs by how many are watched, and so
+// does a wait.
 class PolledDescriptors {
  public:
   // Watches `descriptor` from now on; one watched already is watched once.
@@ -41,8 +45,23 @@ class PolledDescriptors {
     };
     if (std::ranges::any_of(asked_, watched)) return;
     asked_.push_back({.fd = descriptor, .events = POLLIN, .revents = 0});
+    watched_.push_back(descriptor);
     readable_.reserve(asked_.size());
   }
+
+  // Watches `descriptor` no longer; one that is not watched is left so.
+  // 💡 For one whose far end has gone: it is readable for ever, and a wait
+  // on it would end at once each time.
+  void Forget(int descriptor) {
+    std::erase_if(asked_,
+                  [&](const pollfd& asked) { return asked.fd == descriptor; });
+    std::erase(watched_, descriptor);
+  }
+
+  // What to wait on, with poll(), for a watched descriptor to be readable:
+  // one of these is readable while one of the watched is. None, while none
+  // is watched. Good until the next Watch or Forget.
+  std::span<const int> ToWaitOn() const { return watched_; }
 
   // The watched descriptors that are readable now, in no order: good until
   // the next call. If the system cannot be asked, every one, so that each
@@ -68,6 +87,8 @@ class PolledDescriptors {
 
  private:
   std::vector<pollfd> asked_;
+  // The watched descriptors, as ToWaitOn gives them.
+  std::vector<int> watched_;
   std::vector<int> readable_;
 };
 
@@ -75,7 +96,9 @@ class PolledDescriptors {
 // The same by epoll, Linux's: the system keeps the list, and an answer
 // costs by how many are readable, not by how many are watched. 🎓 With 160
 // sockets watched and nothing come, poll() took 12 µs on a 2023 desktop,
-// and this 1.6 µs.
+// and this 1.6 µs. A wait is on the list's own descriptor, which is
+// readable while any watched one is: one for the system to set up and take
+// down again, however many are watched.
 class EpolledDescriptors {
  public:
   // ⚠️ Throws std::runtime_error if the system has no room for the list.
@@ -102,6 +125,17 @@ class EpolledDescriptors {
     } else if (errno != EEXIST) {
       PolledDescriptors::ThrowCannotWatch(descriptor);
     }
+  }
+
+  void Forget(int descriptor) {
+    if (::epoll_ctl(epoll_, EPOLL_CTL_DEL, descriptor, nullptr) == 0) {
+      said_.pop_back();
+    }
+  }
+
+  std::span<const int> ToWaitOn() const {
+    if (said_.empty()) return {};
+    return {&epoll_, 1};
   }
 
   std::span<const int> Readable() {

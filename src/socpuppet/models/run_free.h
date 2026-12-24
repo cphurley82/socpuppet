@@ -70,7 +70,7 @@ class OutsideLooks {
   // Waits for what comes, from a bridge or from outside, until `until` at the
   // latest if given. ⚠️ What the platform did since the last look is put out
   // before a wait: if this time round had no look, the next has, and waits.
-  void WaitForWhatComes(const ProcessBridges& bridges,
+  void WaitForWhatComes(ProcessBridges& bridges,
                         std::optional<Clock::time_point> until = {}) {
     if (!outside_) {
       bridges.WaitForWhatComes(until);
