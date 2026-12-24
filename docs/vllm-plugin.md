@@ -304,6 +304,7 @@ sequenceDiagram
     w->>c: the next request: is my program still there?
     c-->>w: not enabled: it was reset
     w-)op: card2.json: generation 1, the card was reset
+    sw-)op: an interrupt: a link has changed
     op->>sw: look: port 2 has changed
     op-)w: fabric.json: generation 2, not ready
     op-)p: the same file
@@ -319,7 +320,7 @@ sequenceDiagram
     w->>c: EXECUTE: the second request's first token
 ```
 
-How to read it: time runs down the page, and the open arrowheads into the operator and out of it are files, written by one side and looked at by the other. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
+How to read it: time runs down the page, and the open arrowheads between the operator and the workers are files, written by one side and looked at by the other. The one from the switch to the operator is its interrupt. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
 
 **In the middle of a request**, there is a run on every card to end first. The ranks are separate processes, and a run that waits for a failed peer would wait for ever, so each worker looks at `fabric.json` every few milliseconds while its run is going, and aborts the run when the generation moves on. 🎓 The blade's one runtime, which has all four cards, aborts them itself ([the blade](blade.md#when-things-go-wrong)). Then the ranks agree, by gloo, on whether every one's run finished. If not, each joins the next generation and loads its program again, since a collective stopped halfway leaves its words half counted.
 
@@ -333,7 +334,7 @@ The tests play the fault a quarter of the way through a request, among the promp
 
 ### On a grid
 
-🐧 A grid of sixteen is tended the same way, by the same code, where the operator has a road to each card's forwarder beside the card's worker: on Linux, through sysfs ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)). `socpuppet_vllm.fabric.Tended` is the look, the generations and the words, and asks five things of a fabric manager, which `sp.FabricManager` and `sp.GridFabricManager` both do: let the cards go, say whether a link has changed, mend, say whether every card reaches every other, and count the traffic. `TheFabric` is the blade's operator and `TheGridUp` the grid's. What differs is what each has in its hands:
+🐧 A grid of sixteen is tended the same way, by the same code, where the operator has a road to each card's forwarder beside the card's worker: on Linux, through sysfs ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)). `socpuppet_vllm.fabric.Tended` is the look, the generations and the words, and asks six things of a fabric manager, which `sp.FabricManager` and `sp.GridFabricManager` both do: let the cards go, have a link that changes interrupt, say whether one has changed, mend, say whether every card reaches every other, and count the traffic. `TheFabric` is the blade's operator and `TheGridUp` the grid's. What differs is what each has in its hands:
 
 | | A blade's operator | A grid's operator |
 |---|---|---|
@@ -355,6 +356,7 @@ sequenceDiagram
     Note over n,p: a token's run is on every chip · generation 1 is ready
     Note over c,f: reset: its ID and program are gone,<br/>its table is empty, its links are down
     f-)n: my links went down
+    n-)op: an interrupt: a link has changed
     w->>c: is my run done?
     c-->>w: the card was reset
     w-)op: card2.json: generation 1, the card was reset
@@ -374,9 +376,9 @@ sequenceDiagram
     Note over w,p: every rank loads its program again,<br/>and all run the request's tokens again, from the first
 ```
 
-How to read it: time runs down, and as [above](#when-a-card-or-a-link-fails) the open arrowheads into the operator and out of it are files. The two columns on the left are registers, which only the operator touches, through sysfs; the worker touches only its chip, through the driver. Nothing goes by a chip that is away, and the others reach each other all the while, but no token is worked out without it: every chip has a share of every layer.
+How to read it: time runs down, and as [above](#when-a-card-or-a-link-fails) the open arrowheads between the operator and the workers are files. The two columns on the left are registers, which only the operator touches, through sysfs, and the interrupt that a neighbour of the reset chip sends; the worker touches only its chip, through the driver. Nothing goes by a chip that is away, and the others reach each other all the while, but no token is worked out without it: every chip has a share of every layer.
 
-- **Who watches.** The operator, every 20 ms: it reads each forwarder's link status (112 registers for sixteen chips) and the workers' words. 🎓 A real fabric manager is interrupted. 🚧 A forwarder can [interrupt its host](models/scale-up-forwarder.md#each-neighbours-link) here too, and the operator does not take it yet.
+- **Who watches.** The operator, and it is told: a forwarder whose link changes [interrupts its host](models/scale-up-forwarder.md#each-neighbours-link), as a real fabric manager is interrupted, and until one does the operator reads no register, where a look at the links is 112 of them for sixteen chips. ⚠️ It wakes every 20 ms all the same, for the workers' words: those are files, which interrupt nobody. While a generation is not ready it reads the links at each look too, since a worker's word can overtake an interrupt. ⚠️ A reset chip's forwarder forgets to interrupt, and its neighbours' say what became of it. If every chip were reset at once nobody would, and the operator would hear of it from the workers.
 - **Who gives a reset chip its ID.** Its own worker, which has it open: the operator's fabric manager has let the chips go (`GridFabricManager.let_the_cards_go`), writes the chip's table when a link of its is up again, and says `did leave card 2's ID 0x12 to the program that has the card`.
 - **Why a link is kept down.** A mend alone resets a link it finds down, and the link trains again: what broke once would carry the next token. Kept down (`GridFabricManager.keep_down_what_goes_down`), it is gone round, and the forwarders' counters show it: for a token, the two chips' 44 accesses each way are passed on by a chip between. ⚠️ Nothing in the plugin lets it up again.
 - **A worker's two marks.** A worker takes the fabric as ready when the record says so and its own chip's forwarder is marked `READY`. With the chips let go the mark says that the tables are written, and cannot say that a reset chip has its ID yet: the record's generation says that, since the operator calls it ready only once all sixteen workers have said their chips are well.

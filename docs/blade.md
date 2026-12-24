@@ -509,7 +509,7 @@ What the host said goes into the test report, so a reader sees the mending line 
 
 ### 🐧 With Linux as the host
 
-The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch through sysfs. 🎓 **sysfs** is the files under `/sys` in which Linux shows a program its devices; a PCI device's `resource0` there is its registers, which a program may map into its own memory and write. What is new is that the fault has Linux's kernel to get around, and that the kernel has something to say about it.
+The same five run in a QEMU guest, where Linux is the cards' host: `tools/guest/mend_the_blade.py` carries out the same steps, the cards reached through [their kernel driver](models/card-linux-driver.md) and the switch's registers through sysfs. 🎓 **sysfs** is the files under `/sys` in which Linux shows a program its devices; a PCI device's `resource0` there is its registers, which a program may map into its own memory and write. What is new is that the fault has Linux's kernel to get around, and that the kernel has something to say about it.
 
 ```mermaid
 flowchart TB
@@ -536,7 +536,7 @@ flowchart TB
     class sw standin
 ```
 
-How to read it: the solid arrows are the software doing its work, and the dotted ones are the fault. The fabric manager reaches the cards through the runtime, to give each its ID, and the switch through sysfs. A reset goes from the program to card 2 through sysfs too, the box on the right, and not through the driver on the left: so neither the driver nor the runtime is told, as neither is when a real card crashes. The switch has no driver to get past.
+How to read it: the solid arrows are the software doing its work, and the dotted ones are the fault. The fabric manager reaches the cards through the runtime, to give each its ID, and the switch through sysfs. A reset goes from the program to card 2 through sysfs too, the box on the right, and not through the driver on the left: so neither the driver nor the runtime is told, as neither is when a real card crashes. The switch's driver, which the picture leaves out, has only the switch's interrupt.
 
 | Scenario | How it is made from Linux | What Linux adds to the story |
 |---|---|---|
@@ -546,7 +546,7 @@ How to read it: the solid arrows are the software doing its work, and the dotted
 | `"route to nobody"` | A wrong ID in the program, as on any host | Nothing: the driver checks a request's buffers, not what a program for the card says |
 | `"late card"` | The switch holds the port down before `bring_up`, through sysfs | The driver binds the card and enables it all the same: a card is on PCIe whether or not its scale-up link is up |
 
-💡 Linux tells nobody that a link changed. 🚧 In the guest the fabric manager finds out by looking every so often, where on the other hosts it [waits for the switch's interrupt](models/scale-up-link.md#waiting-for-a-change-fabricwatch): sysfs gives a program the switch's registers and not its interrupt. A real switch has a driver of its own in the kernel, which takes the interrupt and wakes the manager.
+💡 The fabric manager learns that a link changed as on the other hosts: it [waits for the switch's interrupt](models/scale-up-link.md#waiting-for-a-change-fabricwatch). Here the interrupt is the kernel's to take, since sysfs gives a program the switch's registers and not that, so the switch has a driver of its own, which [takes it and wakes the manager](models/card-linux-driver.md#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs).
 
 `tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
 

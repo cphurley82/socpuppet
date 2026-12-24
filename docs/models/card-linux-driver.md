@@ -56,10 +56,11 @@ On any other Linux, it builds as any module built apart from the kernel does, ag
 ```sh
 mkdir -p build/socpuppet_accel
 make -C /lib/modules/$(uname -r)/build M=$PWD/drivers/accel/socpuppet MO=$PWD/build/socpuppet_accel
+sudo modprobe uio   # insmod loads nothing a module needs
 sudo insmod build/socpuppet_accel/socpuppet_accel.ko
 ```
 
-That kernel needs `CONFIG_DRM_ACCEL=y`. For the simulated RISC-V host, `uv run tools/build_host_driver.py` builds the module, and the DRM module beside it with the accelerator subsystem on, against the firmware's Linux, as the next section says.
+That kernel needs `CONFIG_DRM_ACCEL=y`, and UIO, `CONFIG_UIO`, built in or as a module ([what for](#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs)). For the simulated RISC-V host, `uv run tools/build_host_driver.py` builds the module, and beside it UIO's and the DRM module with the accelerator subsystem on, against the firmware's Linux, as the next section says.
 
 ## What it does
 
@@ -91,6 +92,8 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `mend_the_blade.py` | Has [the blade go wrong](../blade.md#-with-linux-as-the-host), and mends it |
 | `bring_up_the_grid.py` | Brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other |
 | `mend_the_grid.py` | Has [a grid go wrong](../grid.md#-with-linux-as-the-head-node), and mends it |
+| `watch_the_fabric.py` | Watches a fabric's links by interrupt, and says how many registers the manager read to do it |
+| `listen_to_the_links.py` | Has two listeners woken by one link, and the switch taken from its driver and given back |
 | `load_a_big_program.py` | Loads a program of 32 MiB, bigger than the kernel hands out in one piece without help ([what it leaves out](#what-it-leaves-out)) |
 
 ### 💡 Where the messages are laid out
@@ -129,9 +132,14 @@ A card can be reset by something other than its driver: a crash, or a write to i
 
 🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus.
 
-### 🎭 The switch is left to user space
+### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 
-The scale-up switch's management function (device 0x5CA1) has no driver in the kernel. It has registers and nothing else: no DMA and no interrupt, so there is nothing for a kernel to own, and the program that drives it, the fabric manager, is in user space anyway. 🎓 NVIDIA's Fabric Manager is a daemon in user space that reaches NVSwitch through a management interface, and UALink's switch agents are the same. So a program reaches the function's BAR0 through sysfs, Linux's own `/sys/bus/pci/devices/<address>/resource0`, with `socpuppet.sysfs.SysfsFunction`, and `UserSpaceHost.open_switch` gives the fabric manager its switch driver over it.
+The scale-up switch's management function (device 0x5CA1) has registers and one interrupt, which says that a link has changed. The program that knows what to do about that, the fabric manager, is in user space. 🎓 NVIDIA's Fabric Manager is a daemon in user space that reaches NVSwitch through a management interface, and UALink's switch agents are the same. So the work is split between the program and the kernel:
+
+- **The registers are the program's.** It maps the function's BAR0 through sysfs, Linux's own `/sys/bus/pci/devices/<address>/resource0`, with `socpuppet.sysfs.SysfsFunction`, and `UserSpaceHost.open_switch` gives the fabric manager its switch driver over it.
+- **The interrupt is the kernel's to take**, since sysfs hands a program none. The module has a second, small driver for the switch, `socpuppet_switch`, which takes it and wakes whoever waits.
+
+They meet in **UIO** (userspace I/O), Linux's framework for a device whose driver is a program. The switch becomes a file, `/dev/uio0` say, that `select` and `poll` find readable once the switch has interrupted, and `socpuppet.link_interrupts.LinkInterrupts` is that file for a `UserSpaceHost` to wait on.
 
 ```mermaid
 flowchart TB
@@ -140,36 +148,48 @@ flowchart TB
         fm["🧵 sp.FabricManager"]
         cards["sp.Card × 4<br/>over AccelCardDriver"]
         sysfs["SysfsFunction<br/>(socpuppet.sysfs)"]
+        links["LinkInterrupts<br/>(socpuppet.link_interrupts)"]
         fm --> cards
         fm --> sysfs
+        links -. "wakes" .-> fm
     end
     subgraph kernel["🐧 the kernel"]
         direction TB
         accel["socpuppet_accel<br/>owns each card"]
         pci["Linux's own PCI core:<br/>/sys/bus/pci/devices/…/resource0"]
+        uio["socpuppet_switch, by UIO:<br/>/dev/uio0"]
     end
     cards -- "ioctl" --> accel
     sysfs -- "mmap of BAR0" --> pci
+    uio -. "readable" .-> links
     accel --> c["the four cards"]
-    pci --> sw["🎭 the switch's management function<br/>device 0x5CA1: registers alone"]
+    pci --> sw["🎭 the switch's management function<br/>device 0x5CA1: registers, and one interrupt"]
+    sw -. "MSI-X: a link has changed" .-> uio
     classDef standin fill:#fde68a,stroke:#b45309,color:#000
     class sw standin
 ```
 
-How to read it: the fabric manager reaches the cards and the switch by two roads. The cards have a driver in the kernel, because they have DMA and interrupts to be owned. The switch has neither, so the program maps its registers straight from sysfs.
+How to read it: the solid arrows are the program reaching the hardware, and the dotted ones the hardware reaching the program. The fabric manager reaches the cards through their driver, because they have DMA to be owned, and the switch's registers straight from sysfs. When a link changes, the switch sends its one message, the switch's driver takes it, and UIO wakes the manager, which reads in the switch's registers which link it was.
 
 ```python
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
+from socpuppet.link_interrupts import LinkInterrupts
 from socpuppet.sysfs import SysfsFunction, functions
 
 # host is the UserSpaceHost and cards the four sp.Card of the section above, and sp is socpuppet.
 (address,) = functions(device=SWITCH_DEVICE_ID)
-with SysfsFunction(address) as switch:
-    manager = sp.FabricManager(host.open_switch(switch), cards)
+with SysfsFunction(address) as switch, LinkInterrupts(address) as links:
+    host.take_interrupts_of(links)
+    manager = sp.FabricManager(host.open_switch(switch), cards, interrupt=host.interrupt)
     host.carry_out(manager.bring_up([0x10, 0x11, 0x12, 0x13]))
 ```
 
-### The forwarder is left to user space too
+- **The driver touches no register**, not even to acknowledge: the switch sends a message once for however many links have changed, and what changed stays in its registers until the manager clears it ([the rules](scale-up-switch.md#what-it-does)).
+- **Any number of programs may be woken**, each told of what came since it opened the file. ⚠️ But whether a link interrupts at all is the switch's `INTERRUPT_ENABLE`, and that is one fabric manager's to write: two that watch would turn it off for each other.
+- **When the driver lets go of the switch**, a program that waits is woken and told so, by an `OSError`, and does not sleep on.
+- ⚠️ **UIO's number is not the switch's**: `/dev/uio0` is whichever function came first. `LinkInterrupts` takes a PCI address, and looks the file up in the function's own folder in sysfs, `uio/`.
+
+### The forwarder is shared the same way
 
 A chip of the [grid](../grid.md) has a [forwarder](scale-up-forwarder.md), and its registers are not a function of their own: they are in the card's BAR0, at the offset its `FORWARDER` register says, and the driver has that BAR. The grid's fabric manager reaches them through sysfs all the same, mapping `resource0` beside the driver, as root:
 
@@ -182,10 +202,10 @@ with SysfsFunction("0000:00:01.0") as function:
     forwarder = host.carry_out(forwarder_of(host.place(function)))
 ```
 
-It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and a forwarder does no DMA and interrupts nobody unless its `INTERRUPT_ENABLE` is written, which no manager under Linux does yet 🚧. It is one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
+It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and a forwarder does no DMA. Its interrupt, a link to a neighbour having changed, is the card's second MSI-X vector, beside the one for its responses: the card's driver takes it too, and hands it on by UIO exactly as the switch's is, so a grid's manager has a `LinkInterrupts` for each card, whichever program has the card open. The registers are one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
 
 - ⚠️ **It needs root, and a kernel built without `CONFIG_IO_STRICT_DEVMEM`**, which keeps every program out of registers a driver has. It is off by default, a distribution's kernel may have it on, and `tools/guest/linux.config` holds the guest's kernel to having it off.
-- 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step and telling the manager when a link changes. That is worth having once the kernel has something to add, which is taking the [forwarder's interrupt](scale-up-forwarder.md#each-neighbours-link) or a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
+- 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step. That is worth having for a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
 
 ### On the simulated RISC-V host
 
@@ -219,10 +239,11 @@ flowchart TB
 
 How to read it: the large box is one simulation, in one process. Linux reaches the cards and the switch beneath root ports, by PCIe (thin lines), and the cards reach each other across the switch (the thick line), with the host on no part of that road. The dotted line is the one thing from outside: the share, a directory of this machine's that Linux mounts (by 9p, a protocol for serving files, over virtio).
 
-**Building it.** `uv run tools/build_host_driver.py` builds what the host needs and lays it out in the share. Three things go in:
+**Building it.** `uv run tools/build_host_driver.py` builds what the host needs and lays it out in the share. Four things go in:
 
 - **The kernel's accelerator subsystem.** The Linux that socpuppet's firmware builds for the simulated RISC-V host leaves it out, and builds DRM, the kernel's graphics subsystem that the accelerator one is part of, as a module. The tool builds that module again with the subsystem in.
-- **This driver**, beside it. Both are built against the firmware's own build of Linux and with the same compiler (LLVM), so both load into the released kernel unchanged.
+- **UIO**, a module by itself, which the driver wakes a fabric manager by.
+- **This driver**, beside them. All three are built against the firmware's own build of Linux and with the same compiler (LLVM), so they load into the released kernel unchanged.
 - **Python and numpy for riscv64**, from Alpine, the small Linux distribution the host's root filesystem is. 🎓 Python's package index has numpy built for x86-64 on Alpine's C library (musl) and not for riscv64, so numpy comes from Alpine itself, with the three libraries it links to: OpenBLAS, `libstdc++` and `libgcc`.
 
 The tool compiles all the Python to bytecode on this machine, which saves the host about three minutes of doing so on the interpreter.
@@ -265,16 +286,16 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 
 - **Big programs, past 4 MiB, without CMA.** A BO is one stretch of memory the card reaches in one DMA, since a request names one buffer and the card has no scatter list. 🎓 An IOMMU is the part of a computer that gives a device addresses of its own for the host's memory; without one, a BO is memory physically in one piece, which the kernel's page allocator hands out at most 4 MiB of.
   - **In the QEMU guest** the kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA.
-  - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module is built again, so a BO there is 4 MiB at most.
+  - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module and UIO's are built beside it, so a BO there is 4 MiB at most.
   - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
 - **Channels.** One program at a time, as the card has one pair of rings.
-- **A link change, reaching user space.** The switch's mark that a link changed is read by the fabric manager when it looks; no interrupt or event tells a program.
+- **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
 - **Power management, debugfs, and a firmware loader.** The card's firmware is the board's, not the driver's.
 
 ## Under the hood
 
-- `drivers/accel/socpuppet/socpuppet_accel.c` is the module, `uapi/drm/socpuppet_accel.h` its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
-- `python/socpuppet/accel.py` is the runtime's driver over it, and `python/socpuppet/sysfs.py` the switch's function and a card's forwarder.
+- `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
 - `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.

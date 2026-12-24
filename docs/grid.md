@@ -397,7 +397,7 @@ def script(cards, fabric, ids):
 
 ## The hosts that bring a grid up
 
-The head node's software is the same steps on every host, a [script](#run-it) that `run_script` of `socpuppet.boards.grid` runs, and the manager is one class. What differs is how a read or a write reaches a chip's registers, and whether a chip's word that a link changed reaches the manager: 🚧 under Linux it does not yet, and the manager looks every so often ([who waits for what](models/scale-up-link.md#waiting-for-a-change-fabricwatch)).
+The head node's software is the same steps on every host, a [script](#run-it) that `run_script` of `socpuppet.boards.grid` runs, and the manager is one class. What differs is how a read or a write reaches a chip's registers, and how a chip's word that a link changed reaches the manager ([who waits for what](models/scale-up-link.md#waiting-for-a-change-fabricwatch)).
 
 | Host | The chips | The grid's board |
 |---|---|---|
@@ -418,6 +418,7 @@ flowchart TB
         other["another program<br/>cards_ready: is the fabric up?"]
         drv["socpuppet_accel<br/>the card's driver"]
         sys["Linux's PCI core<br/>resource0, for root to map"]
+        drv -. "a link has changed<br/>/dev/uioN" .-> fm
         fm -- "the chip's ID, its programs<br/>/dev/accel/accelN" --> drv
         fm -- "its table, its READY" --> sys
         other -- "READY" --> sys
@@ -428,6 +429,7 @@ flowchart TB
         fw["0x1000 · the forwarder<br/>table, links, counters, READY"]
     end
     drv -- "BAR0" --> fe
+    fw -. "MSI-X" .-> drv
     sys -- "the same BAR0" --> fw
     fw <== "row and column links<br/>to the other chips" ==> rest["the other chips"]
     classDef pcie fill:#fed7aa,stroke:#c2410c,color:#000
@@ -436,7 +438,7 @@ flowchart TB
     class fw,rest link
 ```
 
-How to read it: from the top, two programs in Linux, the two parts of the kernel they go through, and the two halves of one chip's registers. What needs the chip's rings goes through its driver, on the left. What needs only a register of the forwarder goes through a file of Linux's own, on the right. [The card's Linux driver](models/card-linux-driver.md#the-forwarder-is-left-to-user-space-too) says why, and what a production driver would do.
+How to read it: from the top, two programs in Linux, the two parts of the kernel they go through, and the two halves of one chip's registers. What needs the chip's rings goes through its driver, on the left. What needs only a register of the forwarder goes through a file of Linux's own, on the right. The dotted arrows are the forwarder's interrupt, which the driver takes and wakes the manager with. [The card's Linux driver](models/card-linux-driver.md#the-forwarder-is-shared-the-same-way) says why, and what a production driver would do.
 
 Linux is told how many chips are in a row (`GRID_COLUMNS=4` on its command line), as a real fabric manager's configuration says which slot is where. Then it finds the wiring out and brings the fabric up as [above](#how-the-fabric-comes-up), and every chip reads and writes a word of every other's memory:
 

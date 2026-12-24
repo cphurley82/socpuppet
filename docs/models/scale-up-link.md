@@ -240,8 +240,9 @@ fabric = sp.FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
 |---|---|
 | 🎭 The scripted host, of [the blade](../blade.md) and of [the grid](../grid.md) | waits for the interrupt, with `wait_for_an_interrupt` of `socpuppet.boards.accelerator` |
 | 🧵 This machine's Python, [over vfio-user](vfio-user-host.md#a-program-of-this-machines-drives-the-cards) | waits for the interrupt, with `blade.host.interrupt` |
-| 🐧 Linux in the QEMU guest | 🚧 looks every so often. The manager reaches the switch through sysfs, which gives a program a device's registers and not its interrupt |
-| [vLLM's operator](../vllm-plugin.md#the-operators-part-and-the-plugins), wherever it runs | 🚧 looks every 20 ms |
+| 🐧 Linux, in the QEMU guest and on the simulated RISC-V host | waits for the interrupt, which the kernel's driver takes and hands on: `host.interrupt`, once the host has the function's `LinkInterrupts` ([how](card-linux-driver.md#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs)) |
+| 🐧 A program in a Linux, [by VFIO](vfio-user-host.md) | waits for the interrupt, with `host.interrupt`: a `VfioFunction` has every vector of its card's |
+| [vLLM's operator](../vllm-plugin.md#the-operators-part-and-the-plugins), wherever it runs | waits for the interrupt, and reads no register until one comes. It wakes every 20 ms all the same, to read the workers' words, which are files |
 
 ### What else the manager does about change
 
@@ -350,6 +351,7 @@ A refusal crosses as a TLM response status of its own, since that is all a proce
 | What a port relies on of the switch and its peers, wired straight and across a process bridge | `uv run ctest --preset fast -R ScaleUpLinkContract` | the build |
 | A fabric brought up, refusals, atomics and waits, from Python | `uv run pytest tests/python/test_scale_up_link.py` | the build, numpy |
 | A manager that reads nothing until the switch interrupts it | `uv run pytest tests/python/test_scale_up_link.py -k Interrupt` | the build, numpy |
+| 🐧 The same of a manager under Linux, on the blade and on a grid | `uv run pytest tests/python/test_qemu_guest.py -k WatchesTheLinks` | the build, the guest |
 | `mend`, event by event, against a fake switch and fake cards, with no simulator | `uv run pytest tests/python/test_fabric_manager.py` | the build |
 | The whole of it under a model, with five things going wrong | `uv run pytest tests/python/test_blade.py` | the build, numpy; the Zephyr firmware for its Zephyr half |
 
