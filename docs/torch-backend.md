@@ -124,7 +124,10 @@ The tokens are PyTorch's, every one: the tests compare them with what transforme
 
 ## Fixed shapes, weights on the card
 
-- **A model is compiled once, for one shape**: a batch of one and a context of 32 tokens (`llama.CONTEXT`). A call with another shape is refused, as a backend loads one program: pad the inputs to the one shape, as `llama.answer` does, or compile with a backend for each.
+- **A model is compiled for the shapes it is called with**, and each program's shapes are fixed: here a batch of one and a context of 32 tokens (`llama.CONTEXT`), which `llama.answer` pads its inputs to.
+- **A call with other shapes compiles the model for them too, as another entry of the one program.** 🎓 An **entry** is one way into a card's program, with an input and an output of its own ([the card's page](models/accelerator-card.md#a-program-of-several-entries)); the entries share the weights, which the card still carries once, and what the model keeps from call to call. Each call then runs the entry of its shapes. It is how a real runtime serves a language model, which takes a prompt's tokens together and then one at a time.
+- ⚠️ **A new shape loads the program again**, with the new entry, and what the program kept on the card starts again. So call the model once with every shape it will be given before the runs that matter: a warm-up, as vLLM's is. A `CardGroup` does the same on every card of its group, and runs the cards' entries for the shapes together.
+- ⚠️ **The first shape cuts the window.** A model split across cards has room in each card's window for what its first shape passes, so compile first the shape that passes the most, the longest; and a buffer that only some shapes write to is compiled first for one that writes to it. Either mistake is refused, and says which to compile first.
 - **The weights stay on the card** from the first call: change the model's, and compile it again.
 - **The host talks to a card once a token**: one run, the tokens in and the logits out.
 - 💡 **Compiled as it is, a model works each token out from the whole context again**, the prompt and the tokens so far padded to 32, as [the blade's numpy model](blade.md#the-model) does without its cache. With [a key-value cache](#a-key-value-cache) the one shape is one token.
@@ -171,6 +174,7 @@ On this machine, a 24-core x86-64 with other work at low priority, its test took
 
 - **Inference only**: no gradients, no training.
 - **32-bit floats only.** SmolLM2's bf16 weights are made 32-bit when it is loaded.
-- **One shape, and one output**: the logits, with no hidden states beside them.
+- **One output**: the logits, with no hidden states beside them.
+- **Shapes that change**: each shape a model is called with is compiled, and a card keeps 16 at most. Nothing pads a call to a shape it has.
 - **Of a [key-value cache](#a-key-value-cache)**: one request's, a token a run, with no prefill of a whole prompt in one run and none of vLLM's pages.
 - **Time.** The cards' arithmetic takes no simulated time, so how long a token takes on the wall says nothing of a real card.
