@@ -762,6 +762,24 @@ class TestTheRequestsAWorkerServes:
 
         assert asked == [Asked([1, 2, 3, 7], done=0, scheduled=4, blocks=[5])]
 
+    def test_counts_the_requests_it_started_over(self):
+        requests = Requests()
+        requests.step(
+            handed(
+                new=[New("spam", [1, 2, 3], [4]), New("eggs", [5], [6])],
+                counts={"spam": 3, "eggs": 1},
+            )
+        )
+        requests.answered([], {0: 7, 1: 8})
+        started_over_before = requests.started_over
+
+        requests.step(
+            handed(new=[New("spam", [1, 2, 3, 7], [5])], counts={"spam": 4})
+        )
+
+        assert started_over_before == 0
+        assert requests.started_over == 1
+
     def test_holds_a_steps_runs_once_the_cards_have_done_them(self):
         requests = Requests()
         requests.step(

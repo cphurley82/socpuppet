@@ -1,4 +1,4 @@
-"""🧵 vLLM in a process of its own, asked one prompt after another.
+"""🧵 vLLM in a process of its own, asked one thing after another.
 
 A fault is played between two requests or in the middle of one, so whoever
 plays it has to say when each request starts, and hear when each is
@@ -12,6 +12,8 @@ both ends of what is said to it:
         ...                        # vLLM waits; whatever goes wrong, now
         vllm.ask("The puppet show begins")
         second = vllm.answer()
+        vllm.ask("The parrot", "Nobody expects")    # two, at once
+        third, fourth = vllm.answer(), vllm.answer()
 """
 
 from __future__ import annotations
@@ -73,14 +75,15 @@ class Conversation:
             self._kill()
         self.end()
 
-    def ask(self, prompt: str) -> None:
-        """Ask vLLM `prompt`, a line of text. It starts at once.
+    def ask(self, *prompts: str) -> None:
+        """Ask vLLM `prompts`, each a line of text. It starts at once.
 
-        If vLLM has ended, `answer` says so.
+        Several are asked at once, and answered in their order, an
+        `answer` each. If vLLM has ended, `answer` says so.
         """
         assert self._vllm.stdin is not None
         with contextlib.suppress(BrokenPipeError):
-            print(prompt, file=self._vllm.stdin, flush=True)
+            print("\t".join(prompts), file=self._vllm.stdin, flush=True)
 
     def answer(self) -> dict[str, Any]:
         """VLLM's next answer, waiting for it.

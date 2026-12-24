@@ -165,9 +165,12 @@ def generate_at_once(
     environment=None,
     timeout=PATIENCE,
     prompt_tokens=None,
+    cache_blocks=None,
 ):
     """vLLM's answers to `prompts`, asked at once: as `generate`, of each,
-    in their order. The seconds are of them all together."""
+    in their order. The seconds are of them all together. `cache_blocks`
+    is how many blocks vLLM's key-value cache has, if not its own
+    number."""
     run = subprocess.run(
         [
             sys.executable,
@@ -183,6 +186,11 @@ def generate_at_once(
             ),
             "--tokens",
             str(TOKENS),
+            *(
+                ["--cache-blocks", str(cache_blocks)]
+                if cache_blocks is not None
+                else []
+            ),
         ],
         env=its_environment(environment or {}),
         capture_output=True,

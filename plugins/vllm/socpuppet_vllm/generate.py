@@ -10,15 +10,19 @@ took to start and to answer. Whichever platform vLLM picks
 serves it: plain vLLM on the CPU with VLLM_TARGET_DEVICE=cpu. Served from
 socpuppet's cards, the line also says the runs the cards did for the
 request (`runs`: how many tokens a run was of, how many it answered, and
-how many such runs there were), and how many of them each rank's worker
+how many such runs there were), how many of them each rank's worker
 did again (`ran_again`): runs whose keys and values its card had, and
-lost to a fault's mending (`socpuppet_vllm.rank`). For a model
+lost to a fault's mending (`socpuppet_vllm.rank`), and how many times vLLM
+started a request over (`started_over`): one it had stopped to give its
+blocks of the cache to another, which --cache-blocks makes it do, with
+fewer blocks than the requests want between them. For a model
 with no tokenizer, give the prompt's tokens instead (--prompt-tokens 1,2,3).
 With --prompt -, it answers each line of its standard input in turn, until
 the input ends, so whoever writes the lines has it wait between two.
-Given --prompt several times, it asks vLLM all of them at once, and prints
-a line for each, in the order given: the seconds and the runs are then
-of them all together.
+Given --prompt several times, or a line of several prompts with a tab
+between two, it asks vLLM all of them at once, and prints a line for each,
+in the order given: the seconds and the counts are then of them all
+together.
 """
 
 from __future__ import annotations
@@ -44,7 +48,8 @@ def main(arguments: Sequence[str]) -> int:
         "--prompt",
         action="append",
         help="the prompt, as text, or - to answer each line of standard "
-        "input; given several times, the prompts are asked at once",
+        "input; given several times, or several to a line with a tab "
+        "between two, the prompts are asked at once",
     )
     one_of.add_argument(
         "--prompt-tokens",
@@ -59,6 +64,13 @@ def main(arguments: Sequence[str]) -> int:
         default=32,
         help="the longest a prompt and its answer may be, in tokens",
     )
+    parser.add_argument(
+        "--cache-blocks",
+        type=int,
+        help="how many blocks vLLM's key-value cache has, block 0 among "
+        "them, which is nobody's: as many as its requests can fill, if "
+        "not given",
+    )
     given = parser.parse_args(arguments)
 
     from vllm import LLM, SamplingParams
@@ -72,11 +84,12 @@ def main(arguments: Sequence[str]) -> int:
         enforce_eager=True,
         seed=0,
         skip_tokenizer_init=given.prompt is None,
+        num_gpu_blocks_override=given.cache_blocks,
     )
     ready = time.monotonic()
     # Each is asked at once: a line of the input, or every prompt given.
     at_once: Iterable[list[Any]] = (
-        ([line.rstrip("\n")] for line in sys.stdin)
+        (line.rstrip("\n").split("\t") for line in sys.stdin)
         if given.prompt == ["-"]
         else [given.prompt or [{"prompt_token_ids": given.prompt_tokens}]]
     )
@@ -87,6 +100,7 @@ def main(arguments: Sequence[str]) -> int:
     ran: Counter[tuple[int, int]] = (
         _runs_of_the_first_rank(llm) if on_the_cards else Counter()
     )
+    started_over = _started_over(llm) if on_the_cards else 0
     for prompts in at_once:
         asked = time.monotonic()
         answers = llm.generate(
@@ -101,6 +115,7 @@ def main(arguments: Sequence[str]) -> int:
         if on_the_cards:
             before, ran_again = ran_again, llm.collective_rpc("ran_again")
             ran_before, ran = ran, _runs_of_the_first_rank(llm)
+            over_before, started_over = started_over, _started_over(llm)
         for answer in answers:
             said = {
                 "prompt": list(answer.prompt_token_ids or []),
@@ -121,6 +136,7 @@ def main(arguments: Sequence[str]) -> int:
                         (ran - ran_before).items(), reverse=True
                     )
                 ]
+                said["started_over"] = started_over - over_before
             print(json.dumps(said), flush=True)
     return 0
 
@@ -132,6 +148,16 @@ def _runs_of_the_first_rank(llm: Any) -> Counter[tuple[int, int]]:
     """
     first, *_ = llm.collective_rpc("ran")
     return Counter({(slots, answers): count for slots, answers, count in first})
+
+
+def _started_over(llm: Any) -> int:
+    """How many times vLLM has started a request over.
+
+    Every rank's worker is handed the same steps: the first's count is
+    each one's.
+    """
+    first, *_ = llm.collective_rpc("started_over")
+    return int(first)
 
 
 def _serves_from_the_cards() -> bool:

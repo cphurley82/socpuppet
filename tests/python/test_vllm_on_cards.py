@@ -307,7 +307,9 @@ def test_a_fault_in_the_middle_of_a_request_of_whole_contexts_runs_none_again(
     assert answered["ran_again"] == [0] * CARDS
 
 
-def asked_with_a_fault_in_the_middle(vllm, blade, fault):
+def asked_with_a_fault_in_the_middle(
+    vllm, blade, fault, *, prompts=(PROMPT,), eighths=1
+):
     """vLLM's answers to `PROMPT`, asked twice: with nothing wrong, and with
     `fault` once an eighth as much has crossed the link as the first sent.
     And how many writes the cards sent for each of the two.
@@ -317,17 +319,149 @@ def asked_with_a_fault_in_the_middle(vllm, blade, fault):
     a run short. Between two steps a link can go down and be mended
     before the next run, which loses nothing. Of whole contexts, a run a
     token, an eighth of the way is the end of the first run.
+
+    With `prompts`, those are asked, at once, and the answers are then a
+    list each, in their order; and the fault comes so many `eighths` of
+    the way.
     """
     sent_before = blade.fabric.written()
-    vllm.ask(PROMPT)
-    first = vllm.answer()
+    vllm.ask(*prompts)
+    first = [vllm.answer() for _ in prompts]
     a_request = blade.fabric.written() - sent_before
-    vllm.ask(PROMPT)
-    blade.fabric.wait_for_traffic(timeout=PATIENCE, writes=a_request // 8)
+    vllm.ask(*prompts)
+    blade.fabric.wait_for_traffic(
+        timeout=PATIENCE, writes=a_request * eighths // 8
+    )
     fault(blade)
-    second = vllm.answer()
+    second = [vllm.answer() for _ in prompts]
     with_the_fault = blade.fabric.written() - sent_before - a_request
+    if prompts == (PROMPT,):
+        return first[0], second[0], (a_request, with_the_fault)
     return first, second, (a_request, with_the_fault)
+
+
+def test_a_card_reset_late_in_a_request_has_the_runs_of_both_entries_done_again(
+    firmware,
+):
+    with (
+        the_blade(firmware) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade) as vllm,
+    ):
+        _, answered, _ = asked_with_a_fault_in_the_middle(
+            vllm, blade, reset_the_card, eighths=6
+        )
+
+    assert answered["tokens"] == REFERENCE
+    assert_it_was_mended(said)
+    # 💡 Three quarters of the way the cards hold the prompt's run, of the
+    # entry for 8 tokens, and five of the entry for 1. A card that is
+    # reset forgets its program, between two runs as in the middle of one,
+    # so every rank does them again: more than one, so of both entries.
+    (each_rank,) = set(answered["ran_again"])
+    assert each_rank >= 2
+
+
+#: Four prompts to ask at once, and plain vLLM's answer to each alone.
+FOUR = dict(list(AT_ONCE.items())[:4])
+
+
+def test_a_card_reset_among_four_requests_runs_is_mended_and_each_has_its_cpu_tokens(
+    firmware,
+):
+    with (
+        the_blade(firmware) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade) as vllm,
+    ):
+        before, answered, _ = asked_with_a_fault_in_the_middle(
+            vllm, blade, reset_the_card, prompts=tuple(FOUR), eighths=4
+        )
+
+    assert [each["tokens"] for each in before] == list(FOUR.values())
+    assert [each["tokens"] for each in answered] == list(FOUR.values())
+    assert_it_was_mended(said)
+    # Half way, the cards hold the four prompts' runs and some of a token
+    # of each.
+    (each_rank,) = set(answered[0]["ran_again"])
+    assert each_rank >= 2
+
+
+#: A cache of so many blocks, block 0 among them: four that requests can
+#: have, where four requests of a prompt and eight tokens want two each.
+TOO_FEW_BLOCKS = 5
+
+
+def test_vllm_starts_requests_over_for_want_of_blocks_and_each_has_the_tokens_of_being_asked_alone(
+    firmware, record_property
+):
+    with the_blade(firmware) as blade:
+        answered = generate_at_once(
+            stories.fetch_stories42m(STORIES42M),
+            list(FOUR),
+            tensor_parallel=CARDS,
+            environment=blade.told,
+            cache_blocks=TOO_FEW_BLOCKS,
+        )
+
+    record_property(
+        "report",
+        f"🧦 vLLM on four cards with a cache of {TOO_FEW_BLOCKS} blocks: "
+        f"four prompts at once, {answered[0]['started_over']} requests "
+        f"started over, runs {answered[0]['runs']}",
+    )
+    # 🎓 vLLM's scheduler stops the request it started last when another
+    # has no block for its next token, gives its blocks away, and hands
+    # it out again later as a new one, from its first token (preemption).
+    assert answered[0]["started_over"] >= 1
+    assert [each["tokens"] for each in answered] == list(FOUR.values())
+
+
+def test_a_card_reset_after_vllm_started_a_request_over_is_mended_and_each_has_its_cpu_tokens(
+    firmware,
+):
+    with (
+        the_blade(firmware) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade, cache_blocks=TOO_FEW_BLOCKS) as vllm,
+    ):
+        before, answered, _ = asked_with_a_fault_in_the_middle(
+            vllm, blade, reset_the_card, prompts=tuple(FOUR), eighths=7
+        )
+
+    assert [each["tokens"] for each in before] == list(FOUR.values())
+    assert [each["tokens"] for each in answered] == list(FOUR.values())
+    assert_it_was_mended(said)
+    assert before[0]["started_over"] >= 1
+    assert answered[0]["started_over"] >= 1
+    # 💡 Seven eighths of the way, what is left to run is the end of a
+    # request that was started over, so the cards hold the runs of both
+    # its starts, and those of the requests whose blocks it has now.
+    # ⚠️ When vLLM stops a request is its scheduler's business, and the
+    # test cannot see the moment: a card that forgets after a request was
+    # started over is held exactly in test_vllm_step.py.
+    (each_rank,) = set(answered[0]["ran_again"])
+    assert each_rank >= 2
+
+
+def test_a_fault_nobody_mends_fails_every_request_of_its_step_and_the_next_are_answered(
+    firmware,
+):
+    two = dict(list(AT_ONCE.items())[:2])
+    with (
+        the_blade(firmware) as blade,
+        vllm_on(blade, patience=A_SHORT_PATIENCE) as vllm,
+    ):
+        vllm.ask(*two)
+        blade.fabric.wait_for_traffic(timeout=PATIENCE)
+        reset_the_card(blade)
+        failed = [vllm.answer() for _ in two]
+        with blade.fabric.tended():
+            vllm.ask(*two)
+            after = [vllm.answer() for _ in two]
+
+    assert [each["ended"] for each in failed] == ["error", "error"]
+    assert [each["tokens"] for each in after] == list(two.values())
 
 
 @FAULTS
@@ -353,11 +487,13 @@ def test_a_fault_nobody_mends_fails_its_request_alone_and_the_next_is_answered(
     assert after["tokens"] == REFERENCE
 
 
-def vllm_on(blade, *, patience=None, told=None):
+def vllm_on(blade, *, patience=None, told=None, cache_blocks=None):
     """vLLM, serving stories42M from the blade's cards, to be asked.
 
     `patience` is how long a worker gives a step, in seconds: its own
-    default if None. `told` is what else its workers are told.
+    default if None. `told` is what else its workers are told, and
+    `cache_blocks` how many blocks vLLM's key-value cache has, if not its
+    own number.
     """
     told = {**blade.told, **(told or {})}
     if patience is not None:
@@ -366,6 +502,11 @@ def vllm_on(blade, *, patience=None, told=None):
         [
             str(stories.fetch_stories42m(STORIES42M)),
             *("--tensor-parallel", str(CARDS), "--tokens", str(TOKENS)),
+            *(
+                ["--cache-blocks", str(cache_blocks)]
+                if cache_blocks is not None
+                else []
+            ),
         ],
         its_environment(told),
         patience=PATIENCE,

@@ -79,6 +79,9 @@ class Requests[Run]:
         self._held: list[tuple[Run, frozenset[str]]] = []
         #: How many tokens of each request the step in hand runs.
         self._counts: dict[str, int] = {}
+        #: How many times a request was started over: handed out as new
+        #: while it was served.
+        self.started_over = 0
 
     def step(self, handed: Scheduled) -> list[Asked]:
         """Take the step `handed` out, and say what it asks of each request.
@@ -91,6 +94,7 @@ class Requests[Run]:
             # 💡 A request that ended before any step ran it is not here.
             self._served.pop(name, None)
         for new in handed.new:
+            self.started_over += new.name in self._served
             self._served[new.name] = _Served(list(new.tokens), list(new.blocks))
         for name, more in handed.more_blocks.items():
             self._served[name].blocks.extend(more)

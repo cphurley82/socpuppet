@@ -346,6 +346,14 @@ class CardWorker(WorkerBase):
             reverse=True,
         )
 
+    def started_over(self) -> int:
+        """How many times vLLM started a request over, since this rank did.
+
+        A request it had stopped for want of blocks, handed out again from
+        its first token (`socpuppet_vllm.requests`).
+        """
+        return self._requests.started_over
+
     def ran_again(self) -> int:
         """How many runs this rank has done again, since it started.
 
