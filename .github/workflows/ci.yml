@@ -117,7 +117,7 @@ jobs:
     name: Quick tests with QBox's CPU (${{ matrix.os }})
     needs: [firmware, qbox-build]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:

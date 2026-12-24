@@ -27,7 +27,7 @@ jobs:
     # devcontainer's image, and so needs neither Zephyr nor its SDK.
     name: Build and test with QBox's CPU (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:

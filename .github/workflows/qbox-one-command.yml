@@ -22,7 +22,7 @@ jobs:
     # main published. On Linux, an Apple silicon Mac and an Intel Mac.
     name: QBox in one command (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:

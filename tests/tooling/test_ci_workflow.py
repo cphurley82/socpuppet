@@ -168,11 +168,12 @@ EVERY_STEP = [
     ),
 ]
 
-# A job that builds QBox, or runs on what that built, is given three hours:
-# half GitHub's own limit, and four times the 45 minutes that the first run
-# of the QBox nightly this workflow took over took, QBox built from nothing
-# included. A run that takes longer has gone wrong.
-QBOX_TIME_LIMIT = 180
+# A job that builds QBox, or runs on what that built, is given five hours, an
+# hour less than GitHub's own limit. Most take under one. ⚠️ An Intel Mac's
+# are what need it: Homebrew has no bottles for one any more, so its packages
+# are compiled first (docs/upstream.md), which took 1 h 41 min of the three
+# hours these jobs had, and the tests were still running when those were up.
+QBOX_TIME_LIMIT = 300
 
 # The Ubuntu a job runs on unless it says otherwise, on Intel or on Arm.
 DEFAULT_UBUNTU = "ubuntu-26.04"
