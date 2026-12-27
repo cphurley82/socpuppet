@@ -39,6 +39,36 @@ class CardWasReset(RuntimeError):
     """
 
 
+class CardBootError(RuntimeError):
+    """A card that boots from its host did not get to its firmware.
+
+    `boot_log` is what its ROM and its loader had said by then, which the
+    message ends with. The runtime has reset the card, so that it reads and
+    writes nothing more of the host's memory, and bringing it up again boots
+    it from the start.
+    """
+
+    def __init__(self, message: str, *, boot_log: str) -> None:
+        said = f"It said:\n{boot_log}" if boot_log else "It said nothing."
+        super().__init__(f"{message} {said}")
+        self.boot_log = boot_log
+
+
+class CardBootRefused(CardBootError):
+    """The card refused an image its host gave it to boot from.
+
+    `image` is which, "loader" or "firmware", and `reason` why, one of
+    `socpuppet.regs.accelerator_rings`'s `IMAGE_RESULT_*`.
+    """
+
+    def __init__(
+        self, message: str, *, image: str, reason: int, boot_log: str
+    ) -> None:
+        super().__init__(message, boot_log=boot_log)
+        self.image = image
+        self.reason = reason
+
+
 class CollectiveError(RuntimeError):
     """A group's runs did not all finish: at least one card's failed.
 

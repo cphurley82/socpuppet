@@ -54,6 +54,8 @@ from socpuppet.components import (
 from socpuppet.errors import (
     AcceleratorError,
     BusError,
+    CardBootError,
+    CardBootRefused,
     CardWasReset,
     CollectiveError,
     ExpectationFailed,
@@ -122,6 +124,8 @@ __all__ = [
     "BoardRun",
     "BusError",
     "Card",
+    "CardBootError",
+    "CardBootRefused",
     "CardImages",
     "CardWasReset",
     "CollectiveError",

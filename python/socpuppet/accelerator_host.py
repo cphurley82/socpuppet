@@ -644,7 +644,15 @@ class PcieCardDriver:
             accelerator_rings.BOOT_STAGE_BOOTS_ITSELF,
             accelerator_rings.BOOT_STAGE_FIRMWARE,
         ):
-            assert self._images is not None
+            if self._images is None:
+                raise ValueError(
+                    "This card has no flash and boots from its host, and the "
+                    "host was given nothing to boot it with. Give it a "
+                    "loader and the card's firmware: bring_up_the_card("
+                    "images=sp.CardImages(loader=..., firmware=...)), or 🎭 "
+                    "images=scripted_images() for a card with the stand-in "
+                    "for its firmware."
+                )
             self.boot_log = yield from CardBoot(
                 self._images,
                 registers=self._registers,

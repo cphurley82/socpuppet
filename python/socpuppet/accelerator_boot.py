@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from socpuppet.accelerator_messages import HostBuffer
+from socpuppet.errors import CardBootRefused
 from socpuppet.ops import Steps, read, read32, write, write32, write64
 from socpuppet.regs import accelerator_rings as rings
 from socpuppet.time import ms
@@ -47,12 +48,13 @@ class CardImages(NamedTuple):
 
     #: What the card's ROM is offered.
     loader: bytes
-    #: What the loader asks for as image 1.
-    firmware: bytes
+    #: What the loader asks for as image 1. None for a host that has none,
+    #: which says so when it is asked.
+    firmware: bytes | None
 
-    def numbered(self, number: int) -> bytes:
-        """The image a loader asks for as `number`."""
-        return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}[number]
+    def numbered(self, number: int) -> bytes | None:
+        """The image a loader asks for as `number`, or None if none is."""
+        return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}.get(number)
 
 
 class CardBoot:
@@ -84,18 +86,48 @@ class CardBoot:
     def run(self) -> Steps[str]:
         """Boot the card, from its reset until its firmware runs.
 
-        Returns its boot log: what its ROM and its loader said.
+        Returns its boot log: what its ROM and its loader said. Raises
+        CardBootRefused if the card refused an image.
         """
         # Whatever a host before this one left the card in the middle of,
         # it starts from its ROM.
+        yield from self._reset()
+        try:
+            yield from self._make_room_for_the_log()
+            yield from self._set(rings.BOOT_INTERRUPT_ENABLE, _NEWS)
+            yield from self._see_the_card_through()
+            # The card is told the log's room is gone before it is: a ROM
+            # that started again by itself would write there.
+            yield from self._set(rings.BOOT_LOG_SIZE, 0)
+        except Exception:
+            # 🎓 A driver that gives up on a device stops it before it takes
+            # back the memory the device was told of.
+            yield from self._reset()
+            raise
+        finally:
+            self._take_everything_back()
+        # From here a stage is news only if the card's CPU has started again
+        # by itself.
+        yield from self._set(
+            rings.BOOT_INTERRUPT_ENABLE, rings.BOOT_INTERRUPT_ENABLE_STAGE
+        )
+        return self._log
+
+    def _reset(self) -> Steps[None]:
         yield from self._set(rings.RESET, rings.RESET_CARD)
-        yield from self._make_room_for_the_log()
-        yield from self._set(rings.BOOT_INTERRUPT_ENABLE, _NEWS)
+
+    def _see_the_card_through(self) -> Steps[None]:
+        """See to each thing the card does, until its firmware runs."""
         stage = rings.BOOT_STAGE_STARTING
         while stage != rings.BOOT_STAGE_FIRMWARE:
             happened = yield from self._news()
+            # The log first: a refusal's sentence is in it by now.
             if happened & rings.BOOT_STATUS_LOG:
                 yield from self._read_the_log()
+            if happened & rings.BOOT_STATUS_LOADER_RESULT:
+                self._check(
+                    "loader", (yield from self._get(rings.LOADER_RESULT))
+                )
             if happened & rings.BOOT_STATUS_IMAGE_ASK:
                 yield from self._answer((yield from self._get(rings.IMAGE_ASK)))
             # The stage is looked at only when the card has said it is at
@@ -105,16 +137,20 @@ class CardBoot:
                 stage = yield from self._get(rings.BOOT_STAGE)
                 if stage == rings.BOOT_STAGE_ROM:
                     yield from self._offer_the_loader()
-        # The card is told the log's room is gone before it is: a ROM that
-        # started again by itself would write there.
-        yield from self._set(rings.BOOT_LOG_SIZE, 0)
-        self._take_everything_back()
-        # From here a stage is news only if the card's CPU has started again
-        # by itself.
-        yield from self._set(
-            rings.BOOT_INTERRUPT_ENABLE, rings.BOOT_INTERRUPT_ENABLE_STAGE
+
+    def _check(self, image: str, result: int) -> None:
+        """Raise CardBootRefused unless the card accepted `image`."""
+        if result == rings.IMAGE_RESULT_ACCEPTED:
+            return
+        raise CardBootRefused(
+            f"The accelerator card refused the {image} its host gave it: "
+            f"{_name_of(result, 'IMAGE_RESULT_')}. What each reason means is "
+            "in docs/models/accelerator-frontend.md. Mend the image, and "
+            "bring the card up again.",
+            image=image,
+            reason=result,
+            boot_log=self._log,
         )
-        return self._log
 
     def _make_room_for_the_log(self) -> Steps[None]:
         """Say where the card's boot log is to go.
@@ -151,15 +187,35 @@ class CardBoot:
     def _answer(self, ask: int) -> Steps[None]:
         """Answer what the card's loader asked."""
         if ask == rings.IMAGE_ASK_READ:
-            image = self._images.numbered(
-                (yield from self._get(rings.IMAGE_NUMBER))
-            )
-            offset = yield from self._get(rings.IMAGE_OFFSET)
-            length = yield from self._get(rings.IMAGE_LENGTH)
-            yield from self._lend(
-                image[offset : offset + length], rings.IMAGE_ADDRESS_LOW
-            )
+            answer = yield from self._find_the_piece()
+            yield from self._set(rings.IMAGE_ANSWER, answer)
+            return
+        # Read before the answer, after which the loader may ask about
+        # another image.
+        number = yield from self._get(rings.IMAGE_NUMBER)
+        result = yield from self._get(rings.IMAGE_RESULT)
         yield from self._set(rings.IMAGE_ANSWER, rings.IMAGE_ANSWER_OK)
+        if ask == rings.IMAGE_ASK_END:
+            self._check(_name_of(number, "IMAGE_NUMBER_").lower(), result)
+
+    def _find_the_piece(self) -> Steps[int]:
+        """Lend the card the piece of an image it asks for.
+
+        Returns the answer: that the piece is there, or why it is not.
+        """
+        image = self._images.numbered(
+            (yield from self._get(rings.IMAGE_NUMBER))
+        )
+        if image is None:
+            return rings.IMAGE_ANSWER_NO_SUCH_IMAGE
+        offset = yield from self._get(rings.IMAGE_OFFSET)
+        length = yield from self._get(rings.IMAGE_LENGTH)
+        if offset + length > len(image):
+            return rings.IMAGE_ANSWER_NOT_IN_IMAGE
+        yield from self._lend(
+            image[offset : offset + length], rings.IMAGE_ADDRESS_LOW
+        )
+        return rings.IMAGE_ANSWER_OK
 
     def _lend(self, data: bytes, address_registers: int) -> Steps[None]:
         """Put `data` where the card can read it, and say where that is.
@@ -191,3 +247,11 @@ class CardBoot:
 
     def _set(self, register: int, value: int) -> Steps[None]:
         yield write32(self._registers + register, value)
+
+
+def _name_of(value: int, prefix: str) -> str:
+    """What the register map calls `value`, among names with `prefix`."""
+    for name, number in vars(rings).items():
+        if name.startswith(prefix) and number == value:
+            return name.removeprefix(prefix)
+    return f"{value}, which the register map has no name for"
