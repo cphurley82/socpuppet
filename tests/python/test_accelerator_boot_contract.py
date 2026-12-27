@@ -116,7 +116,7 @@ class TestWhenTheHostHasWhatTheCardNeeds:
         assert host.stages == [ROM, LOADER, RUNNING]
 
     def test_the_loader_and_the_firmware_are_in_the_cards_memory(self):
-        _, platform, cpu = play(a_host().boot())
+        _, platform, cpu = play(a_host().boot(), card=the_stand_in())
 
         for at, program in (
             (LOADER_RUNS_AT, A_LOADER),
@@ -127,7 +127,7 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     def test_the_loader_asks_for_the_firmware_in_two_pieces_and_is_done(self):
         host = a_host()
 
-        play(host.boot())
+        play(host.boot(), card=the_stand_in())
 
         assert host.asks == [
             Ask(
@@ -149,7 +149,7 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     def test_the_host_reads_that_both_images_were_accepted(self):
         host = a_host()
 
-        play(host.boot())
+        play(host.boot(), card=the_stand_in())
 
         assert host.loader_results == [LOADER_ACCEPTED]
         assert host.image_results == {
@@ -172,7 +172,9 @@ class TestWhenTheHostHasWhatTheCardNeeds:
             yield from host.enable()
             return (yield from host.get("STATUS"))
 
-        assert play(steps()).returned == accelerator_rings.STATUS_READY
+        status = play(steps(), card=the_stand_in()).returned
+
+        assert status == accelerator_rings.STATUS_READY
 
 
 class TestWhenTheRomRefusesALoader:
@@ -216,7 +218,7 @@ class TestWhenTheRomRefusesALoader:
     ):
         host = a_host(offers=[bad, Offer(GOOD_LOADER)])
 
-        play(host.boot())
+        play(host.boot(), card=the_stand_in())
 
         assert host.loader_results == [reason, LOADER_ACCEPTED]
         assert host.stages == [ROM, LOADER, RUNNING]

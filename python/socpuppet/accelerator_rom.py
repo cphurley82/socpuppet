@@ -14,6 +14,8 @@ in and checks it as a ROM does, and then plays the program itself.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from socpuppet import command_device
 from socpuppet.accelerator_messages import word
 from socpuppet.ops import Steps, read, read32, read64, wait_irq, write32
@@ -21,87 +23,148 @@ from socpuppet.regs import accelerator_frontend as frontend
 from socpuppet.regs import boot_image_header as header
 from socpuppet.regs import dma_engine
 
+#: How a program gets a piece of its next image: steps that bring `length`
+#: bytes from `offset` of it `to` an address of the card's, and return why
+#: they could not, or `_HERE`.
+type _Fetch = Callable[[int, int, int], Steps[int]]
+
+#: An image's result is one list of numbers, whichever of the two registers
+#: it goes in, so the ROM and the loader check an image with the same steps.
+#: What a fetch says of a piece that is in the card's memory: nothing yet.
+_HERE = frontend.IMAGE_RESULT_NONE
+
 
 class RomAndLoader:
     """🎭 Stand-in for what a flashless card runs before its firmware.
 
     `frontend_at` and `dma_at` are where the two devices' register blocks
-    are on the card's bus, and `scratch` where in the card's memory there
-    is room for an image's header on its way through.
+    are on the card's bus. `scratch` is where in the card's memory there is
+    room for an image's header on its way through, and `images_from` where
+    the memory an image may be loaded into starts.
     """
 
-    def __init__(self, *, frontend_at: int, dma_at: int, scratch: int) -> None:
+    def __init__(
+        self,
+        *,
+        frontend_at: int,
+        dma_at: int,
+        scratch: int,
+        images_from: int,
+    ) -> None:
         self._frontend = frontend_at
         self._dma = dma_at
         self._scratch = scratch
+        self._images_from = images_from
+        self._memory_end = images_from
 
-    def boot(self) -> Steps[None]:
-        """Boot the card, up to where its firmware starts."""
+    def boot(self, *, memory_end: int) -> Steps[bool]:
+        """Boot the card, up to where its firmware starts.
+
+        `memory_end` is where the card's memory ends. Returns whether there
+        is a firmware to start: if the loader could not have it, the card
+        does no more until it is reset.
+        """
+        self._memory_end = memory_end
         yield from self._set(
             frontend.INTERRUPT_ENABLE,
             frontend.INTERRUPT_ENABLE_LOADER_OFFERED
             | frontend.INTERRUPT_ENABLE_IMAGE_ANSWERED,
         )
         yield from self._rom()
-        yield from self._loader()
+        return (yield from self._loader())
 
     def _rom(self) -> Steps[None]:
-        """What the ROM does: take the loader the host offers."""
-        yield from self._set(frontend.BOOT_STAGE, frontend.BOOT_STAGE_ROM)
-        yield from self._wait_for(frontend.STATUS_LOADER_OFFERED)
-        at = yield from read64(self._frontend + frontend.LOADER_ADDRESS_LOW)
-        yield from self._copy_in(at, header.SIZE, self._scratch)
-        head = yield read(self._scratch, header.SIZE)
-        yield from self._copy_in(
-            at + header.SIZE,
-            word(head, header.LENGTH),
-            word(head, header.LOAD_ADDRESS_LOW),
-        )
-        yield from self._set(
-            frontend.LOADER_RESULT, frontend.LOADER_RESULT_ACCEPTED
-        )
+        """What the ROM does: take the loader the host offers.
 
-    def _loader(self) -> Steps[None]:
-        """What the loader does: ask the host for the firmware."""
+        After a refusal it waits for another.
+        """
+        yield from self._set(frontend.BOOT_STAGE, frontend.BOOT_STAGE_ROM)
+        result = frontend.LOADER_RESULT_NONE
+        while result != frontend.LOADER_RESULT_ACCEPTED:
+            yield from self._wait_for(frontend.STATUS_LOADER_OFFERED)
+            result = yield from self._take_an_image(self._piece_of_the_offer)
+            yield from self._set(frontend.LOADER_RESULT, result)
+
+    def _loader(self) -> Steps[bool]:
+        """What the loader does: ask the host for the firmware.
+
+        Returns whether it is here, and whole.
+        """
         yield from self._set(frontend.BOOT_STAGE, frontend.BOOT_STAGE_LOADER)
         yield from self._set(
             frontend.IMAGE_NUMBER, frontend.IMAGE_NUMBER_FIRMWARE
         )
-        yield from self._fetch(0, header.SIZE, self._scratch)
-        head = yield read(self._scratch, header.SIZE)
-        yield from self._fetch(
-            header.SIZE,
-            word(head, header.LENGTH),
-            word(head, header.LOAD_ADDRESS_LOW),
-        )
-        yield from self._set(
-            frontend.IMAGE_RESULT, frontend.IMAGE_RESULT_ACCEPTED
-        )
+        result = yield from self._take_an_image(self._piece_from_the_host)
+        yield from self._set(frontend.IMAGE_RESULT, result)
         yield from self._ask(frontend.IMAGE_ASK_END)
         yield from self._ask(frontend.IMAGE_ASK_DONE)
+        return result == frontend.IMAGE_RESULT_ACCEPTED
 
-    def _fetch(self, offset: int, length: int, to: int) -> Steps[None]:
-        """Ask the host for a piece of the image, and copy it to `to`."""
+    def _take_an_image(self, fetch: _Fetch) -> Steps[int]:
+        """Bring an image in, header first, and return what became of it.
+
+        It is checked as the boot ROM in firmware/rom checks one, and the
+        sum is of what is now in the card's memory.
+        """
+        refused = yield from fetch(0, header.SIZE, self._scratch)
+        if refused:
+            return refused
+        head = yield read(self._scratch, header.SIZE)
+        if word(head, header.MAGIC) != header.MAGIC_NUMBER:
+            return frontend.IMAGE_RESULT_NOT_AN_IMAGE
+        # The card's CPU, which the script stands in for, is a 32-bit one.
+        if word(head, header.XLEN) != header.XLEN_RV32:
+            return frontend.IMAGE_RESULT_WRONG_WIDTH
+        length = word(head, header.LENGTH)
+        to = word(head, header.LOAD_ADDRESS_LOW)
+        if to < self._images_from or to + length > self._memory_end:
+            return frontend.IMAGE_RESULT_TOO_BIG
+        refused = yield from fetch(header.SIZE, length, to)
+        if refused:
+            return refused
+        if _crc32((yield read(to, length))) != word(head, header.CRC):
+            return frontend.IMAGE_RESULT_BAD_CRC
+        return frontend.IMAGE_RESULT_ACCEPTED
+
+    def _piece_of_the_offer(
+        self, offset: int, length: int, to: int
+    ) -> Steps[int]:
+        """The ROM's fetch: from where the host said the loader is."""
+        if offset + length > (yield from self._get(frontend.LOADER_LENGTH)):
+            return frontend.LOADER_RESULT_CUT_SHORT
+        at = yield from read64(self._frontend + frontend.LOADER_ADDRESS_LOW)
+        return (yield from self._copy_in(at + offset, length, to))
+
+    def _piece_from_the_host(
+        self, offset: int, length: int, to: int
+    ) -> Steps[int]:
+        """The loader's fetch: the host says where each piece is."""
         yield from self._set(frontend.IMAGE_OFFSET, offset)
         yield from self._set(frontend.IMAGE_LENGTH, length)
-        yield from self._ask(frontend.IMAGE_ASK_READ)
+        answer = yield from self._ask(frontend.IMAGE_ASK_READ)
+        if answer == frontend.IMAGE_ANSWER_NO_SUCH_IMAGE:
+            return frontend.IMAGE_RESULT_MISSING
+        if answer == frontend.IMAGE_ANSWER_NOT_IN_IMAGE:
+            return frontend.IMAGE_RESULT_CUT_SHORT
         at = yield from read64(self._frontend + frontend.IMAGE_ADDRESS_LOW)
-        yield from self._copy_in(at, length, to)
+        return (yield from self._copy_in(at, length, to))
 
-    def _ask(self, what: int) -> Steps[None]:
-        """Ask the host for something, and wait for its answer."""
+    def _ask(self, what: int) -> Steps[int]:
+        """Ask the host for something, and return its answer."""
         yield from self._set(frontend.IMAGE_ASK, what)
         yield from self._wait_for(frontend.STATUS_IMAGE_ANSWERED)
+        return (yield from self._get(frontend.IMAGE_ANSWER))
 
-    def _copy_in(self, host_address: int, length: int, to: int) -> Steps[None]:
-        """Copy from the host's memory to `to` in the card's."""
-        yield from command_device.copy(
+    def _copy_in(self, host_address: int, length: int, to: int) -> Steps[int]:
+        """Copy from the host's memory: `_HERE`, or that it could not."""
+        copied = yield from command_device.copy(
             self._dma,
             dma_engine.COMMAND_FROM_HOST,
             host_address=host_address,
             local_address=to,
             length=length,
         )
+        return _HERE if copied else frontend.IMAGE_RESULT_HOST_MEMORY
 
     def _wait_for(self, bit: int) -> Steps[None]:
         """Wait for the host to do what `bit` of STATUS says it has."""
@@ -115,3 +178,12 @@ class RomAndLoader:
 
     def _set(self, register: int, value: int) -> Steps[None]:
         yield write32(self._frontend + register, value)
+
+
+def _crc32(data: bytes) -> int:
+    """The sum of `data` that an image's header has."""
+    # ⚠️ Imported here: a QEMU guest's Python imports the cards' boards, and
+    # this module with them, for the cards' IDs, and has no zlib.
+    import zlib
+
+    return zlib.crc32(data)

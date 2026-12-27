@@ -173,6 +173,7 @@ class AcceleratorFirmware:
             frontend_at=frontend,
             dma_at=dma,
             scratch=memory + _ROM_AND_LOADER_AT,
+            images_from=memory + _OWN,
         )
         self._power_on()
 
@@ -194,15 +195,20 @@ class AcceleratorFirmware:
         the card starting again.
         """
         self._power_on()
+        memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
         if (
             yield from self._get(accelerator_frontend.BOOT_STAGE)
         ) != accelerator_frontend.BOOT_STAGE_BOOTS_ITSELF:
-            yield from self._rom_and_loader.boot()
+            if not (
+                yield from self._rom_and_loader.boot(
+                    memory_end=self._own + memory_size
+                )
+            ):
+                return
             yield write32(
                 self._frontend + accelerator_frontend.BOOT_STAGE,
                 accelerator_frontend.BOOT_STAGE_FIRMWARE,
             )
-        memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
         # A card too small for the firmware's own area has no room for
         # programs, as the Zephyr firmware says too.
         self._arena = Arena(self._own + _OWN, max(memory_size - _OWN, 0))
