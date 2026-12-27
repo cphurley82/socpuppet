@@ -45,8 +45,9 @@ ROM_SIZE = 60 * 1024
 class Boot(Protocol):
     """A function that describes the boot ROM a CPU starts in.
 
-    `from_rom` is the one there is. A board that is given none starts its
-    CPU in RAM, where Python has put the image.
+    There are two: `from_rom`, for a CPU whose image is in a flash, and
+    `from_host`, for an accelerator card that has none. A board that is
+    given neither starts its CPU in RAM, where Python has put the image.
     """
 
     def __call__(self, place: Platform | Group, bus: PlacedRouter) -> Placed:
@@ -107,3 +108,13 @@ def from_rom(place: Platform | Group, bus: PlacedRouter) -> Placed:
     rom = place.add("rom", Rom(size=ROM_SIZE))
     bus.map(rom.socket, base=ROM_BASE)
     return rom
+
+
+def from_host(place: Platform | Group, bus: PlacedRouter) -> Placed:
+    """Put a boot ROM on the CPU's bus of a card with no flash.
+
+    It is `from_rom`'s, for another program: one that waits for the card's
+    host to hand it the loader (docs/models/accelerator-frontend.md). Only
+    an accelerator card boots so.
+    """
+    return from_rom(place, bus)

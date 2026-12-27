@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from typing import NamedTuple
 
 from socpuppet.accelerator_firmware import AcceleratorFirmware
-from socpuppet.boards.boot import Boot
+from socpuppet.boards.boot import Boot, from_host
 from socpuppet.boards.cpu_kit import CpuKit, add_boot_flash, add_cpu_kit
 from socpuppet.boards.drive import connect_the_link
 from socpuppet.components import (
@@ -97,7 +97,7 @@ class AcceleratorCard(NamedTuple):
     #: What a real CPU has around it. None when a script is in its place.
     cpu_kit: CpuKit | None = None
     #: The flash the card's CPU boots from, which is its own. None when a
-    #: script is in the CPU's place.
+    #: script is in the CPU's place, or when the card boots from its host.
     boot_flash: Placed | None = None
     #: Its PCIe endpoint, if it has one (see
     #: `add_accelerator_behind_an_endpoint`).
@@ -152,7 +152,8 @@ def add_accelerator_function(
 
     `boot` is what that CPU starts in: its SRAM with none, or with
     `socpuppet.boards.boot.from_rom` a boot ROM that loads the firmware
-    from the card's own flash.
+    from the card's own flash. With `from_host` the card has no flash, and
+    its ROM waits for the host to hand it a loader.
 
     `memory_size` is how many bytes of memory the card has, up to
     `MOST_MEMORY`, and `serial_number` what it says its serial number is.
@@ -190,6 +191,7 @@ def add_accelerator_function(
             serial_number=serial_number,
             memory_size=memory_size,
             forwarder_offset=FORWARDER_OFFSET if neighbours else 0,
+            boots_from_host=boot is from_host,
         ),
     )
     dma = place.add("dma", DmaEngine())
@@ -199,7 +201,8 @@ def add_accelerator_function(
     cpu_kit = None
     boot_flash = None
     if firmware is None:
-        boot_flash = add_boot_flash(place, bus)
+        if boot is not from_host:
+            boot_flash = add_boot_flash(place, bus)
         cpu, cpu_kit = add_cpu_kit(
             platform,
             place,
