@@ -9,9 +9,15 @@
 
 #include <linux/device.h>
 #include <linux/io.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+
+struct dentry;
+
+/* How much a card may say as it boots: two short lines, for ours. */
+#define SP_BOOT_LOG_SIZE	4096
 
 /*
  * A card's boots. All of it is boot.c's, and for a card that boots itself
@@ -38,13 +44,18 @@ struct sp_boot {
 	bool stopped;
 	/* How the last boot ended: 0, or why it failed. */
 	int error;
+	/* What the card said in its last boot, kept for whoever asks. */
+	struct mutex log_lock;
+	size_t log_length;
+	char log[SP_BOOT_LOG_SIZE];
 };
 
 /* Get ready to boot the card whose registers are at @registers, if it is
- * one that boots from its host. Nothing is asked of the card yet.
+ * one that boots from its host, and have what it says read in the debugfs
+ * directory @debugfs, as `boot_log`. Nothing is asked of the card yet.
  */
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
-		  void __iomem *registers);
+		  void __iomem *registers, struct dentry *debugfs);
 
 /* Take what the card's interrupt says of a boot: for its handler. */
 void sp_boot_interrupt(struct sp_boot *boot);

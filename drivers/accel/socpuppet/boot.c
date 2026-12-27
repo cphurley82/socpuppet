@@ -16,10 +16,12 @@
  */
 
 #include <linux/cleanup.h>
+#include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/seq_file.h>
 #include <linux/string.h>
 
 #include <socpuppet/regs/accelerator_rings.h>
@@ -41,7 +43,8 @@ MODULE_FIRMWARE(SP_FIRMWARE_FILE);
 #define SP_BOOT_NEWS \
 	(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE | \
 	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT | \
-	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK)
+	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK | \
+	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG)
 
 /* What one boot has in hand, until it ends. */
 struct sp_booting {
@@ -52,6 +55,12 @@ struct sp_booting {
 	void *lent;
 	dma_addr_t lent_dma;
 	size_t lent_length;
+	/* Where the card writes its boot log, if there was memory for it, and
+	 * how much of the log the kernel's own has been given.
+	 */
+	char *log_room;
+	dma_addr_t log_dma;
+	size_t log_passed_on;
 };
 
 static u32 sp_boot_read(struct sp_boot *boot, unsigned int reg)
@@ -113,6 +122,68 @@ static int sp_boot_lend(struct sp_booting *booting, const void *data,
 	sp_boot_write_address(boot, low, booting->lent_dma);
 	return 0;
 }
+
+/* Say where the card's boot log is to go. A log is worth having, and not
+ * worth failing for: with no memory for one, the card is told of none.
+ */
+static void sp_boot_make_room_for_the_log(struct sp_booting *booting)
+{
+	struct sp_boot *boot = booting->boot;
+
+	scoped_guard(mutex, &boot->log_lock)
+		boot->log_length = 0;
+	booting->log_room = dma_alloc_coherent(boot->dev, SP_BOOT_LOG_SIZE,
+					       &booting->log_dma, GFP_KERNEL);
+	if (!booting->log_room)
+		return;
+	sp_boot_write_address(boot, ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_LOW,
+			      booting->log_dma);
+	sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, SP_BOOT_LOG_SIZE);
+}
+
+static void sp_boot_take_the_logs_room_back(struct sp_booting *booting)
+{
+	if (booting->log_room)
+		dma_free_coherent(booting->boot->dev, SP_BOOT_LOG_SIZE,
+				  booting->log_room, booting->log_dma);
+}
+
+/* Keep what the card has added to its log, and pass each line it has
+ * finished on to the kernel's.
+ */
+static void sp_boot_read_the_log(struct sp_booting *booting)
+{
+	struct sp_boot *boot = booting->boot;
+	size_t length = min(sp_boot_read(boot,
+					 ACCELERATOR_RINGS_BOOT_LOG_LENGTH),
+			    SP_BOOT_LOG_SIZE);
+	const char *line, *end;
+
+	guard(mutex)(&boot->log_lock);
+	if (!booting->log_room || length <= boot->log_length)
+		return;
+	memcpy(boot->log + boot->log_length,
+	       booting->log_room + boot->log_length,
+	       length - boot->log_length);
+	boot->log_length = length;
+	line = boot->log + booting->log_passed_on;
+	while ((end = memchr(line, '\n', boot->log + length - line))) {
+		dev_info(boot->dev, "the card says: %.*s\n", (int)(end - line),
+			 line);
+		line = end + 1;
+	}
+	booting->log_passed_on = line - boot->log;
+}
+
+static int sp_boot_log_show(struct seq_file *file, void *unused)
+{
+	struct sp_boot *boot = file->private;
+
+	guard(mutex)(&boot->log_lock);
+	seq_write(file, boot->log, boot->log_length);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(sp_boot_log);
 
 static int sp_boot_offer_the_loader(struct sp_booting *booting)
 {
@@ -194,6 +265,9 @@ static int sp_boot_see_the_card_through(struct sp_booting *booting)
 
 		if (!news)
 			return READ_ONCE(boot->stopped) ? -ENODEV : -ETIME;
+		/* The log first: what explains the rest is in it by now. */
+		if (news & ACCELERATOR_RINGS_BOOT_STATUS_LOG)
+			sp_boot_read_the_log(booting);
 		if (news & ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK)
 			ret = sp_boot_answer(booting);
 		if (!ret && (news & ACCELERATOR_RINGS_BOOT_STATUS_STAGE)) {
@@ -221,6 +295,7 @@ static int sp_boot_the_card(struct sp_booting *booting)
 	ret = request_firmware(&booting->firmware, SP_FIRMWARE_FILE, boot->dev);
 	if (ret)
 		return ret;
+	sp_boot_make_room_for_the_log(booting);
 	sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
 		      SP_BOOT_NEWS);
 	return sp_boot_see_the_card_through(booting);
@@ -238,11 +313,16 @@ static void sp_boot_work(struct work_struct *work)
 	/* A card that is given up is stopped before it loses the memory it
 	 * was told of.
 	 */
-	if (ret)
+	if (ret) {
 		sp_boot_reset_card(boot);
-	else
+	} else {
+		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE, 0);
+		/* A read, so that the card has been told. */
+		sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE);
+	}
 	sp_boot_take_back(&booting);
+	sp_boot_take_the_logs_room_back(&booting);
 	release_firmware(booting.firmware);
 	release_firmware(booting.loader);
 	scoped_guard(spinlock_irq, &boot->lock) {
@@ -253,7 +333,7 @@ static void sp_boot_work(struct work_struct *work)
 }
 
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
-		  void __iomem *registers)
+		  void __iomem *registers, struct dentry *debugfs)
 {
 	boot->dev = dev;
 	boot->registers = registers;
@@ -262,6 +342,10 @@ void sp_boot_init(struct sp_boot *boot, struct device *dev,
 	spin_lock_init(&boot->lock);
 	boot->from_host = sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_STAGE) !=
 			  ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF;
+	mutex_init(&boot->log_lock);
+	if (boot->from_host)
+		debugfs_create_file("boot_log", 0400, debugfs, boot,
+				    &sp_boot_log_fops);
 }
 
 void sp_boot_interrupt(struct sp_boot *boot)

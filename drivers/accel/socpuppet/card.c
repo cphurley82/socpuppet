@@ -669,7 +669,8 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	card->registers = pcim_iomap_region(pdev, 0, KBUILD_MODNAME);
 	if (IS_ERR(card->registers))
 		return PTR_ERR(card->registers);
-	sp_boot_init(&card->boot, dev, card->registers);
+	sp_boot_init(&card->boot, dev, card->registers,
+		     card->drm.debugfs_root);
 	card->requests = dmam_alloc_coherent(dev,
 					     SP_SLOTS * ACCELERATOR_REQUEST_SIZE,
 					     &card->requests_dma, GFP_KERNEL);

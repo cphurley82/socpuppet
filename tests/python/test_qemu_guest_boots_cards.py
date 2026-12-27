@@ -17,10 +17,12 @@ from card_with_a_cpu import LOADER, ROM
 from socpuppet import boot_image
 from socpuppet.boards.boot import from_host
 from socpuppet.boards.guest_accelerator import guest_accelerator
+from socpuppet.regs import boot_image_header
 from test_qemu_guest import (
     BY_THEIR_DRIVER,
     CARDS,
     IMAGE,
+    REPO,
     booted,
     drivers_jobs,
     pytestmark,
@@ -32,6 +34,10 @@ __all__ = ["pytestmark"]
 #: firmware, each a boot image.
 LOADER_FILE = "lib/firmware/socpuppet/accelerator_loader.img"
 FIRMWARE_FILE = "lib/firmware/socpuppet/accelerator_firmware.img"
+
+#: The program that says how a card booted, and what it says before each line.
+BOOTS_A_CARD = REPO / "tools" / "guest" / "boot_a_card.py"
+OF_A_BOOT = "guest: boot: "
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +63,12 @@ def flashless_cards(firmware):
     return make
 
 
+@pytest.fixture(scope="class")
+def a_card_booted_said(flashless_cards, the_files) -> list[str]:
+    """What the guest's program said of a card its driver booted."""
+    return booted(flashless_cards(1), program=BOOTS_A_CARD, files=the_files)
+
+
 @pytest.mark.long
 @pytest.mark.platform
 class TestWhenTheGuestHasFourCardsThatBootFromTheirHost:
@@ -72,3 +84,45 @@ class TestWhenTheGuestHasFourCardsThatBootFromTheirHost:
         ] == [(f"accel{card}", "right") for card in range(CARDS)], "\n".join(
             said
         )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
+    def test_what_its_rom_and_its_loader_said_can_be_read(
+        self, a_card_booted_said
+    ):
+        its_log = what_was_said(
+            a_card_booted_said, "at first", of="its boot log: "
+        )
+
+        assert programs_started(its_log) == [
+            ("rom", "loader_accelerator"),
+            ("loader", IMAGE[: boot_image_header.NAME_SIZE]),
+        ], "\n".join(a_card_booted_said)
+
+    def test_the_kernels_log_has_each_line_as_the_cards(
+        self, a_card_booted_said
+    ):
+        its_log, the_kernels = (
+            what_was_said(a_card_booted_said, "at first", of=log)
+            for log in ("its boot log: ", "the kernel's log: the card says: ")
+        )
+
+        assert its_log, "\n".join(a_card_booted_said)
+        assert the_kernels == its_log
+
+
+def what_was_said(said, when, *, of=""):
+    """What the guest's program said `when`, of what starts with `of`."""
+    start = f"{OF_A_BOOT}{when}: {of}"
+    return [line.removeprefix(start) for line in said if line.startswith(start)]
+
+
+def programs_started(log):
+    """Who in a boot log says it is jumping to a program, and to which."""
+    return [
+        (who, what.partition(":")[0])
+        for who, _, what in (line.partition(": ") for line in log)
+        if "jumping to" in what
+    ]
