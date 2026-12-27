@@ -62,7 +62,7 @@ jobs:
             build/firmware/rom_*.elf
             build/firmware/sbi_payload.bin
             build/firmware/sbi_payload.elf
-          key: firmware-rom-${{ hashFiles('firmware/rom/**', 'firmware/sbi_payload/**', 'python/socpuppet/zephyr_module/include/**', 'firmware/build.py', 'firmware/versions.toml') }}
+          key: firmware-rom-${{ hashFiles('firmware/boot/**', 'firmware/rom/**', 'firmware/sbi_payload/**', 'python/socpuppet/zephyr_module/include/**', 'firmware/build.py', 'firmware/versions.toml') }}
       - name: Restore the Zephyr SDK
         if: steps.images.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6

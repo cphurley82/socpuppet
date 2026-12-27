@@ -34,6 +34,8 @@ After any of the ❌ lines the CPU stops, in `wfi`, and nothing is started.
 uv run firmware/build.py
 ```
 
+`main.c` here is the part that is this ROM's own. What every boot program of socpuppet's needs, how to start with no memory, say a line, read an image's header and check its sum, is beside it in `firmware/boot`.
+
 Where the UART, the system controller and the top of RAM are is in `board_rv64.h` and `board_rv32.h`, one for each kind of socpuppet board, and `tests/python/test_rom_firmware.py` holds each to the boards. The header's layout is generated from `regs/boot_image_header.rdl`, which is also what Python writes an image from.
 
 ## What it leaves out

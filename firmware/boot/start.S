@@ -1,12 +1,12 @@
 /*
- * Where a CPU starts when its reset vector is the boot ROM.
+ * Where a CPU starts in a boot program: a boot ROM, from its reset vector.
  *
  * A ROM has no memory of its own to write to, so the stack is at the top
  * of the RAM the image is about to be copied into the bottom of. A trap
- * here is said on the console and stops the CPU, and so does a ROM that
- * has nothing to jump to, once it has said so.
+ * here is said on the console and stops the CPU, and so does a program
+ * that has nothing to jump to, once it has said so.
  */
-/* board_rv64.h or board_rv32.h, which the build includes for it. */
+/* STACK_TOP is the board's, whose header the build includes ahead of this. */
 
 	.section .text.start, "ax"
 	.globl _start
@@ -14,8 +14,8 @@ _start:
 	la	t0, trapped
 	csrw	mtvec, t0
 	li	sp, STACK_TOP
-	call	rom_main
-	/* rom_main returns when there is no image to jump to. */
+	call	boot_main
+	/* boot_main returns when there is no image to jump to. */
 	j	halt
 
 	/*
@@ -38,8 +38,8 @@ trapped:
 	csrr	a0, mcause
 	csrr	a1, mepc
 	csrr	a2, mtval
-	call	rom_trapped
-	/* rom_trapped returns when it has said so. */
+	call	boot_trapped
+	/* boot_trapped returns when it has said so. */
 	j	halt
 
 	.balign	4

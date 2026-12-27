@@ -66,6 +66,8 @@ OUT = REPOSITORY / "build" / "firmware"
 # inside the Python package (`socpuppet zephyr-module` prints where). Here
 # it is used straight from the repository.
 MODULE = REPOSITORY / "python" / "socpuppet" / "zephyr_module"
+# What socpuppet's boot programs, the ROMs and the loader, share.
+BOOT = REPOSITORY / "firmware" / "boot"
 PATCHES = REPOSITORY / "cmake" / "patches"
 
 PARTS = (
@@ -662,7 +664,7 @@ class Build:
                 mabi,
                 rom / f"board_{kind}.h",
                 rom / "rom.ld",
-                rom,
+                (BOOT, rom),
             )
         say("Building the payload of ours for OpenSBI")
         payload = REPOSITORY / "firmware" / "sbi_payload"
@@ -672,7 +674,7 @@ class Build:
             "lp64",
             rom / "board_rv64.h",
             payload / "payload.ld",
-            payload,
+            (payload,),
         )
 
     def bare_metal(
@@ -682,9 +684,11 @@ class Build:
         mabi: str,
         board: Path,
         script: Path,
-        sources: Path,
+        sources: tuple[Path, ...],
     ) -> None:
         """Compile a program that runs with nothing under it, and its .bin.
+
+        Its sources are every .S and .c in the folders of `sources`.
 
         ⚠️ The linker script is given to gcc itself with -T. Handed to the
         linker with -Wl,-T it is ignored without a word: the SDK's gcc is
@@ -700,8 +704,12 @@ class Build:
             *("-nostdlib", "-nostartfiles"),
             *("-I", str(MODULE / "include"), "-include", str(board)),
             *("-T", str(script)),
-            str(sources / "start.S"),
-            *(str(c) for c in sorted(sources.glob("*.c"))),
+            *(
+                str(source)
+                for folder in sources
+                for kind in ("*.S", "*.c")
+                for source in sorted(folder.glob(kind))
+            ),
             *("-o", f"{image}.elf"),
         )
         run(

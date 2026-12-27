@@ -1188,9 +1188,9 @@ class Firmware:
         for path in (SCRIPT, VERSIONS, TWISTER_REQUIREMENTS):
             shutil.copy(path, self.root / "firmware" / path.name)
         for path in (
-            "firmware/rom/start.S",
+            "firmware/boot/start.S",
+            "firmware/boot/eggs.c",
             "firmware/rom/spam.c",
-            "firmware/rom/eggs.c",
             "firmware/rom/rom.ld",
             "firmware/rom/board_rv64.h",
             "firmware/rom/board_rv32.h",
