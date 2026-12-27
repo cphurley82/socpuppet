@@ -46,7 +46,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_boot import ImageSource
 from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
@@ -280,7 +280,7 @@ def bring_up_the_card(
     window: int = PCIE_WINDOW_BASE,
     memory: int = RAM_BASE,
     memory_size: int = RAM_SIZE,
-    images: CardImages | None = None,
+    images: ImageSource | None = None,
 ) -> Steps[Card]:
     """What the scripted host does before it uses the card: find it, open it.
 
@@ -333,7 +333,7 @@ def bring_up_the_cards(
     window: int = PCIE_WINDOW_BASE,
     memory: int = RAM_BASE,
     memory_size: int = RAM_SIZE,
-    images: CardImages | None = None,
+    images: ImageSource | None = None,
 ) -> Steps[list[Card]]:
     """`bring_up_the_card` for every card on the host's bus.
 
@@ -491,7 +491,7 @@ def _open(
     msi: MsiHost,
     memory: int,
     memory_size: int,
-    images: CardImages | None,
+    images: ImageSource | None,
 ) -> Steps[Card]:
     """Open `card`, and return its `Card`.
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import NamedTuple, Protocol
 
-from socpuppet.accelerator_boot import CardBoot, CardImages
+from socpuppet.accelerator_boot import CardBoot, ImageSource
 from socpuppet.accelerator_messages import (
     HostBuffer,
     Identity,
@@ -614,8 +614,9 @@ class PcieCardDriver:
     `memory_size` the host memory it may use for the rings and buffers.
     `interrupt` is steps that wait for the card's interrupt, or with a
     timeout no longer than that (`MsiHost.wait`). `images` is what the host
-    has for a card that boots from it, and a card that boots itself needs
-    none. Call `enable` before anything else.
+    has for a card that boots from it, or a function that has them, asked at
+    each boot; a card that boots itself needs none. Call `enable` before
+    anything else.
     """
 
     def __init__(
@@ -625,7 +626,7 @@ class PcieCardDriver:
         memory: int,
         memory_size: int,
         interrupt: InterruptWait,
-        images: CardImages | None = None,
+        images: ImageSource | None = None,
     ) -> None:
         self._registers = registers
         self._images = images
@@ -663,7 +664,7 @@ class PcieCardDriver:
                     "of your own go in an sp.CardImages."
                 )
             self.boot_log = yield from CardBoot(
-                self._images,
+                self._images() if callable(self._images) else self._images,
                 registers=self._registers,
                 allocate=self.allocate,
                 free=self.free,

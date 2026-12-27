@@ -52,7 +52,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import NamedTuple, Protocol
 
-from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_boot import ImageSource
 from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
@@ -162,7 +162,7 @@ class UserSpaceHost:
         function: InterruptingFunction,
         *,
         memory_size: int,
-        images: CardImages | None = None,
+        images: ImageSource | None = None,
     ) -> Card:
         """Enable the card at `function`, and return its `Card`.
 

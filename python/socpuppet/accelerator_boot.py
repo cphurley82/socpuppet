@@ -63,6 +63,12 @@ class CardImages(NamedTuple):
         return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}.get(number)
 
 
+#: What a host gives its card's driver to boot the card with: the images, or
+#: a function that has them, which is asked at every boot. 🎓 A real host's
+#: are files, so what a card boots from is what is in them by then.
+type ImageSource = CardImages | Callable[[], CardImages]
+
+
 class CardBoot:
     """🧵 One boot of a card, from its host: `run` is the steps.
 

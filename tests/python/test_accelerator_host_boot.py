@@ -359,6 +359,20 @@ class TestWhenTheHostResetsACardItHasBooted:
         np.testing.assert_array_equal(from_floats(play(steps())), mlp.numpy(x))
 
 
+class TestWhenTheHostReadsItsImagesAfreshAtEachBoot:
+    def test_a_card_that_is_reset_boots_from_what_they_are_by_then(self):
+        on_the_host = [scripted_images()]
+
+        def steps():
+            card = yield from bring_up_the_card(images=lambda: on_the_host[-1])
+            on_the_host.append(scripted_images()._replace(firmware=None))
+            with pytest.raises(sp.CardBootRefused) as refusal:
+                yield from card.reset()
+            return refusal.value
+
+        assert play(steps()).image == "firmware"
+
+
 class TestWhenTheCardsCpuHasStartedAgainByItself:
     def test_a_check_refuses_a_handle_from_before(self):
         cpu = ACpuWithAWatchdog()
