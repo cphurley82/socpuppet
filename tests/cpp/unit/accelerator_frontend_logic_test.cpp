@@ -526,6 +526,18 @@ TEST(WhenTheLoaderAsksAgain, TheAnswerToWhatItAskedBeforeIsForgotten) {
             ACCELERATOR_FRONTEND_IMAGE_ANSWER_NONE);
 }
 
+// As a loader does whose CPU a watchdog has started again.
+TEST(WhenTheLoaderAsksAgainWithoutAcknowledgingTheLastAnswer,
+     TheCpuIsNotToldOfAnAnswerUntilTheHostGivesOne) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.LoaderAsksForAPiece();
+  rig.HostSaysWhereItIs();
+
+  rig.LoaderAsksForAPiece();
+
+  EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED));
+}
+
 TEST(WhenTheHostAnswersALoaderThatHasAskedNothing,
      TheAnswerIsDroppedAndTheCpuIsNotTold) {
   Rig rig = ACardThatBootsFromItsHost();

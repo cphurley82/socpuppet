@@ -399,6 +399,7 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
     case ACCELERATOR_FRONTEND_IMAGE_ASK:
       image_ask_ = value;
       image_answer_ = ACCELERATOR_RINGS_IMAGE_ANSWER_NONE;
+      events_ &= ~ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK;
       break;
     case ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH:
