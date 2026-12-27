@@ -869,7 +869,7 @@ class TestWhenAProgramInTheGuestStopsAndResetsACardByItsDriver:
 
         assert (
             "guest: reset behind the driver on accel0: not enabled; "
-            "receive EIO; the run lost; the next job right" in said
+            "poll None; receive EIO; the run lost; the next job right" in said
         ), "\n".join(said)
 
 

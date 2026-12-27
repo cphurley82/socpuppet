@@ -172,9 +172,18 @@ class AccelCardDriver:
         return response
 
     def poll(self) -> Steps[bytes | None]:
-        """Take the next response, or None if the card has written none."""
+        """Take the next response, or None if the card has written none.
+
+        💡 Nor has a card that was reset since it was enabled, and it never
+        will: `enabled` says so.
+        """
         yield from ()
-        return self._receive(0)
+        try:
+            return self._receive(0)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return None
+            raise
 
     def interrupted(self, *, timeout: int) -> Steps[None]:
         """Wait until the card has a response, as its interrupt says.

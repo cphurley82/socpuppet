@@ -9,8 +9,8 @@ and says on the console how the card took each:
     guest: abort on accel0: ABORTED at step 0; the next job right
     guest: closed with a run waiting on accel0; the next job right
     guest: reset accel0: programs 0; old handle stale; the next job right
-    guest: reset behind the driver on accel0: not enabled; receive EIO; \
-the run lost; the next job right
+    guest: reset behind the driver on accel0: not enabled; \
+poll None; receive EIO; the run lost; the next job right
 
 - **An abort.** A run whose program waits for a word no card will ever
   add waits for ever, until the host aborts it: it ends ABORTED, saying
@@ -21,10 +21,11 @@ the run lost; the next job right
   refused as stale, and a program loaded again runs.
 - **A reset behind the driver's back.** A write to the card's RESET
   register through sysfs, which neither the driver nor the program is
-  told of, with a run waiting: the driver says the card is not enabled,
-  and fails a receive with EIO, since the rings it has are of a card that
-  is no more. The runtime calls the run lost, and enables the card again
-  as it is next asked for something.
+  told of, with a run waiting: the driver says the card is not enabled. A
+  poll finds no response, and a receive, which would wait for one, fails
+  with EIO, since the rings are of a card that is no more. The runtime calls
+  the run lost, and enables the card again as it is next asked for
+  something.
 
 Each next job is drive_the_cards.py's matrix multiply.
 """
@@ -130,9 +131,10 @@ def reset_behind_the_driver() -> str:
         enabled = (
             "enabled" if HOST.carry_out(driver.enabled()) else "not enabled"
         )
+        polled = HOST.carry_out(driver.poll())
         try:
-            HOST.carry_out(driver.poll())
-            received = "nothing"
+            HOST.carry_out(driver.receive())
+            received = "something"
         except OSError as error:
             received = errno.errorcode[error.errno or 0]
         try:
@@ -141,7 +143,7 @@ def reset_behind_the_driver() -> str:
         except CardWasReset:
             run = "the run lost"
         return (
-            f"{enabled}; receive {received}; {run}; "
+            f"{enabled}; poll {polled!r}; receive {received}; {run}; "
             f"the next job {the_next_job(card)}"
         )
     finally:
