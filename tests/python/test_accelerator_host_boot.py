@@ -347,6 +347,24 @@ class TestWhenTheHostsImagesAreFiles:
         with pytest.raises(FileNotFoundError, match=r"accelerator_loader\.img"):
             images_in(tmp_path)()
 
+    def test_a_card_reset_while_one_is_missing_does_not_boot(self, tmp_path):
+        scripted_images().write_to(tmp_path)
+
+        def steps():
+            card = yield from bring_up_the_card(images=images_in(tmp_path))
+            (tmp_path / "accelerator_firmware.img").unlink()
+            with pytest.raises(sp.CardBootError) as failure:
+                yield from card.reset()
+            return failure.value
+
+        assert "accelerator_firmware.img" in str(play(steps()))
+
+    def test_images_without_a_firmware_are_not_written(self, tmp_path):
+        no_firmware = scripted_images()._replace(firmware=None)
+
+        with pytest.raises(ValueError, match="no firmware"):
+            no_firmware.write_to(tmp_path)
+
 
 class TestWhenTheHostReadsItsImagesAfreshAtEachBoot:
     def test_a_card_that_is_reset_boots_from_what_they_are_by_then(self):

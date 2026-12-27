@@ -70,10 +70,18 @@ class CardImages(NamedTuple):
         return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}.get(number)
 
     def write_to(self, directory: str | os.PathLike[str]) -> None:
-        """Write each to its file in `directory`, for `images_in` to read."""
+        """Write each to its file in `directory`, for `images_in` to read.
+
+        ⚠️ Raises ValueError if there is no firmware, since a file of an
+        earlier one's would be read in its place.
+        """
+        if self.firmware is None:
+            raise ValueError(
+                "These images have no firmware, and `images_in` reads both "
+                "files. Give CardImages a firmware as well as a loader."
+            )
         Path(directory, LOADER_FILE).write_bytes(self.loader)
-        if self.firmware is not None:
-            Path(directory, FIRMWARE_FILE).write_bytes(self.firmware)
+        Path(directory, FIRMWARE_FILE).write_bytes(self.firmware)
 
 
 def images_in(directory: str | os.PathLike[str]) -> Callable[[], CardImages]:
@@ -81,8 +89,9 @@ def images_in(directory: str | os.PathLike[str]) -> Callable[[], CardImages]:
 
     They are called what the card's Linux driver calls its own, and it reads
     them from /lib/firmware/socpuppet. Give the function this returns as a
-    card's `images`. ⚠️ It raises FileNotFoundError, naming the file, when a
-    card is booted and one is not there.
+    card's `images`. ⚠️ It raises FileNotFoundError, naming the file, if one is
+    not there, and a card booted then is a boot that failed
+    (`sp.CardBootError`).
     """
 
     def read_them() -> CardImages:

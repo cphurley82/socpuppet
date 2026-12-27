@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import NamedTuple, Protocol
 
-from socpuppet.accelerator_boot import CardBoot, ImageSource
+from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
 from socpuppet.accelerator_messages import (
     HostBuffer,
     Identity,
@@ -36,6 +36,7 @@ from socpuppet.accelerator_program import uses_the_link
 from socpuppet.arena import Arena
 from socpuppet.errors import (
     AcceleratorError,
+    CardBootError,
     CardWasReset,
     FabricNotReady,
     StaleHandle,
@@ -654,7 +655,6 @@ class PcieCardDriver:
         self._responses = self.allocate(_SLOTS * accelerator_response.SIZE)
         self._request_tail = 0
         self._response_head = 0
-        #: Whether the card boots from its host, which `enable` finds out.
         #: Whether the card has no flash, and boots from this host: known
         #: once it has been enabled.
         self.boots_from_host = False
@@ -684,7 +684,7 @@ class PcieCardDriver:
                     "of your own go in an sp.CardImages."
                 )
             self.boot_log = yield from CardBoot(
-                self._images() if callable(self._images) else self._images,
+                self._read_the_images(self._images),
                 registers=self._registers,
                 allocate=self.allocate,
                 free=self.free,
@@ -785,6 +785,24 @@ class PcieCardDriver:
         Another device's interrupt beside the card's may end it too.
         """
         yield from self._interrupt(timeout=timeout)
+
+    def _read_the_images(self, images: ImageSource) -> CardImages:
+        """What to boot the card with, read now if `images` is a function.
+
+        Files that cannot be read are a boot that failed, as an image the
+        card refuses is: raises CardBootError.
+        """
+        if not callable(images):
+            return images
+        try:
+            return images()
+        except OSError as error:
+            raise CardBootError(
+                "The host could not read what it boots the accelerator card "
+                f"with: {error}. Put the file there, and bring the card up "
+                "again.",
+                boot_log="",
+            ) from error
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it.
