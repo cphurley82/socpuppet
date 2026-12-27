@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
+/*
+ * The boot of a card that has no flash, which its host hands its programs
+ * (boot.c), for the card's driver (card.c).
+ */
+
+#ifndef SOCPUPPET_BOOT_H_
+#define SOCPUPPET_BOOT_H_
+
+#include <linux/device.h>
+#include <linux/io.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
+
+/*
+ * A card's boots. All of it is boot.c's, and for a card that boots itself
+ * nothing but @from_host is ever looked at.
+ */
+struct sp_boot {
+	struct device *dev;
+	void __iomem *registers;
+	/* Whether the card has no flash, and boots from its host. */
+	bool from_host;
+	/* A boot, which sleeps, and so is a kernel thread's. */
+	struct work_struct work;
+	/* Woken by the card's news, by the end of a boot, and by the last
+	 * one there will be.
+	 */
+	wait_queue_head_t happened;
+	/* Guards what follows, and every look at the card's BOOT_STATUS. */
+	spinlock_t lock;
+	/* What the card has done that no boot has seen to: BOOT_STATUS bits. */
+	u32 news;
+	/* Whether a boot is under way, or about to be. */
+	bool under_way;
+	/* The driver is letting go of the card: no more boots. */
+	bool stopped;
+	/* How the last boot ended: 0, or why it failed. */
+	int error;
+};
+
+/* Get ready to boot the card whose registers are at @registers, if it is
+ * one that boots from its host. Nothing is asked of the card yet.
+ */
+void sp_boot_init(struct sp_boot *boot, struct device *dev,
+		  void __iomem *registers);
+
+/* Take what the card's interrupt says of a boot: for its handler. */
+void sp_boot_interrupt(struct sp_boot *boot);
+
+/* Boot the card from the start, unless that is under way already. */
+void sp_boot_begin(struct sp_boot *boot);
+
+/* Wait until the card's firmware runs, booting the card if nothing has since
+ * it was reset. Returns 0, or why its last boot failed, or -ERESTARTSYS.
+ */
+int sp_boot_wait(struct sp_boot *boot);
+
+/* End the boot under way, if there is one, and start no more. */
+void sp_boot_stop(struct sp_boot *boot);
+
+#endif /* SOCPUPPET_BOOT_H_ */

@@ -45,6 +45,7 @@
 #include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/accelerator_rings.h>
 
+#include "boot.h"
 #include "socpuppet.h"
 #include "uapi/drm/socpuppet_accel.h"
 
@@ -73,6 +74,7 @@
 struct sp_card {
 	struct drm_device drm;
 	void __iomem *registers;
+	struct sp_boot boot;
 	/* Woken by the card's interrupt, and when the card goes away. */
 	wait_queue_head_t answered;
 	/* Whether a file has the card: one at a time. */
@@ -304,11 +306,15 @@ static int sp_enable_ioctl(struct drm_device *drm, void *data,
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
+	ret = sp_boot_wait(&card->boot);
+	if (ret)
+		goto exit;
 	mutex_lock(&card->sending);
 	mutex_lock(&card->receiving);
 	ret = sp_enable(card);
 	mutex_unlock(&card->receiving);
 	mutex_unlock(&card->sending);
+exit:
 	drm_dev_exit(idx);
 	return ret;
 }
@@ -630,6 +636,8 @@ static irqreturn_t sp_interrupt(int irq, void *data)
 {
 	struct sp_card *card = data;
 
+	/* The vector is the responses' and a boot's: see to both. */
+	sp_boot_interrupt(&card->boot);
 	wake_up_all(&card->answered);
 	return IRQ_HANDLED;
 }
@@ -661,6 +669,7 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	card->registers = pcim_iomap_region(pdev, 0, KBUILD_MODNAME);
 	if (IS_ERR(card->registers))
 		return PTR_ERR(card->registers);
+	sp_boot_init(&card->boot, dev, card->registers);
 	card->requests = dmam_alloc_coherent(dev,
 					     SP_SLOTS * ACCELERATOR_REQUEST_SIZE,
 					     &card->requests_dma, GFP_KERNEL);
@@ -685,13 +694,22 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	pci_set_drvdata(pdev, card);
-	return drm_dev_register(&card->drm, 0);
+	ret = drm_dev_register(&card->drm, 0);
+	if (ret)
+		return ret;
+	if (card->boot.from_host)
+		sp_boot_begin(&card->boot);
+	return 0;
 }
 
 static void sp_remove(struct pci_dev *pdev)
 {
 	struct sp_card *card = pci_get_drvdata(pdev);
 
+	/* First, or the unplugging would wait for a program that waits for a
+	 * boot.
+	 */
+	sp_boot_stop(&card->boot);
 	drm_dev_unplug(&card->drm);
 	/* A program waiting for the card hears that it has gone. */
 	wake_up_all(&card->answered);
