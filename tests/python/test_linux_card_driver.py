@@ -17,7 +17,8 @@ do in the QEMU guest: one runs a job on a card, and one has the fabric
 manager bring the fabric up and the cards answer M45's prompt.
 
 The cards' firmware is 🎭 the stand-in, and then Zephyr, on a CPU of each
-card's own: five CPUs in one SystemC kernel.
+card's own: five CPUs in one SystemC kernel. And last a card has no flash,
+and the driver boots it from two files on the share.
 
 ⚠️ This is the long tier's: each class boots once, for all its tests, in
 about two minutes on QBox's hart (SOCPUPPET_CPU=qbox_cpu, in a build with
@@ -26,11 +27,13 @@ says how long each part takes.
 """
 
 import shutil
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 import socpuppet as sp
+from card_with_a_cpu import LOADER, ROM
 from console import plain
 from devicetree_compiler import needs_dtc
 from linux_shell import (
@@ -38,8 +41,9 @@ from linux_shell import (
     run_to_the_prompt,
     type_and_wait_for_the_prompt,
 )
-from socpuppet import linux
+from socpuppet import boot_image, linux
 from socpuppet.boards.accelerator_card import add_accelerator
+from socpuppet.boards.boot import from_host
 from socpuppet.transformer import SPLITS
 from test_qemu_guest import IMAGE, answers, python_host_s_answer
 
@@ -53,6 +57,8 @@ PROGRAMS = REPO / "tools" / "guest"
 RUNS_A_JOB = "drive_the_cards_by_their_driver.py"
 ANSWERS_THE_PROMPT = "answer_the_prompt.py"
 PACKAGE = REPO / "python" / "socpuppet"
+#: The share's folder that stands for /lib/firmware.
+FIRMWARE = "firmware"
 CARDS = 4
 #: Where the root ports are: on the root complex's bus, 0.
 ROOT_BUS = "0000:00:"
@@ -110,9 +116,36 @@ def what_cards_of_zephyr_answered(firmware, tmp_path_factory):
     return what_it_says(booted_with_the_driver(board), ANSWERS_THE_PROMPT)
 
 
-def a_host_with_the_share(firmware, tmp_path_factory, *, card=None):
-    """A host built with Linux in place, four cards and the switch, and the
-    share with the programs in it. `card` is as `host()` takes it."""
+@pytest.fixture(scope="class")
+def linux_that_boots_its_card(firmware, tmp_path_factory):
+    """A host with one card that has no flash, booted to Linux's prompt with
+    the modules loaded, and the card's loader and firmware on the share,
+    where Linux is told to look for its devices' firmware."""
+    board = a_host_with_the_share(
+        firmware,
+        tmp_path_factory,
+        cards=1,
+        card=partial(add_accelerator, boot=from_host),
+        files={
+            "accelerator_loader.img": boot_image.wrap(firmware(LOADER)),
+            "accelerator_firmware.img": boot_image.wrap(firmware(IMAGE)),
+        },
+    )
+    (card,) = board.cards
+    board.platform.load_elf(firmware(ROM), via=card.cpu.socket)
+    return booted_with_the_driver(
+        board,
+        f"echo -n /mnt/{FIRMWARE} > /sys/module/firmware_class/parameters/path",
+        "mount -t debugfs none /sys/kernel/debug",
+    )
+
+
+def a_host_with_the_share(
+    firmware, tmp_path_factory, *, cards=CARDS, card=None, files=None
+):
+    """A host built with Linux in place, `cards` cards and the switch, and
+    the share with the programs in it, and `files`, by their names, as
+    firmware of the cards'. `card` is as `host()` takes it."""
     if (missing := what_is_missing()) is not None:
         pytest.skip(missing)
     share = tmp_path_factory.mktemp("share")
@@ -120,9 +153,13 @@ def a_host_with_the_share(firmware, tmp_path_factory, *, card=None):
     programs = share / "programs"
     shutil.copytree(PROGRAMS, programs, ignore=_not_python)
     shutil.copytree(PACKAGE, programs / "socpuppet", ignore=_not_python)
+    images = share / FIRMWARE / "socpuppet"
+    images.mkdir(parents=True)
+    for name, image in (files or {}).items():
+        (images / name).write_bytes(image)
     return a_host_with_the_initramfs(
         firmware,
-        cards=CARDS,
+        cards=cards,
         card=card,
         root_ports=True,
         scale_up=True,
@@ -131,15 +168,16 @@ def a_host_with_the_share(firmware, tmp_path_factory, *, card=None):
     )
 
 
-def booted_with_the_driver(board):
+def booted_with_the_driver(board, *before):
     """`board`, run to Linux's prompt, the share mounted and the modules
-    on it loaded."""
+    on it loaded, with the commands `before` typed ahead of that."""
     assert run_to_the_prompt(board), (
         "Linux never prompted. The virtio console:\n"
         f"{plain(board.virtio.console.output)[-3000:]}"
     )
     for command in (
         MOUNT,
+        *before,
         "cd /mnt/modules",
         "for m in $(cat load); do insmod $m; done",
         "cd /",
@@ -215,6 +253,30 @@ class TestWhenLinuxOnTheHostHasCardsRunningZephyrAnswerThePrompt:
         assert answers(said.splitlines()) == dict.fromkeys(
             WAYS, python_host_s_answer()
         ), said
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenLinuxOnTheHostHasACardThatBootsFromItsHost:
+    def test_a_program_runs_a_job_on_it_by_its_driver(
+        self, linux_that_boots_its_card
+    ):
+        said = what_it_says(linux_that_boots_its_card, f"{RUNS_A_JOB} accel0")
+
+        assert "job on accel0 by its driver: right" in said, said
+
+    def test_what_the_card_said_as_it_booted_can_be_read(
+        self, linux_that_boots_its_card
+    ):
+        said = type_and_wait_for_the_prompt(
+            linux_that_boots_its_card, "cat /sys/kernel/debug/accel/*/boot_log"
+        )
+
+        # A line for each program started, by the one that started it.
+        assert [
+            line.partition(":")[0]
+            for line in said.splitlines()
+            if "jumping to" in line
+        ] == ["rom", "loader"], said
 
 
 def what_it_says(board, program):
