@@ -243,6 +243,8 @@ Every row is a thing the software must get right, and a command that runs the te
 | The blade with its cards on another machine, and an 8 by 8 grid with four of its rows there: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
 | The blade driven from a plain Python program outside the simulation, the five scenarios included, and its fabric manager waiting for the switch's interrupt | `uv run pytest tests/python/test_blade_from_this_machine.py -rA` | libvfio-user; Zephyr too |
 | The cards served to such a program, or to a guest, from a process of the simulation's: on one core or several, a card reset when the process is told, and how it stops | `uv run pytest tests/python/test_serving_process.py` | libvfio-user |
+| Cards with no flash, on a blade and on a grid: the host boots them again after a reset, or when a CPU starts again by itself; and one that refuses its image is named, with the others left usable | `uv run pytest tests/python/test_a_fabric_of_cards_with_no_flash.py` and `uv run pytest tests/python/test_blade.py tests/python/test_grid.py tests/python/test_grid_scenarios.py -k "FromTheirHost or from_host or FromTheHeadNode"` | Nothing; Zephyr too |
+| The same cards booted by a plain Python program outside the simulation | `uv run pytest tests/python/test_blade_from_this_machine.py tests/python/test_served_grid.py -k "True or BootFrom"` | libvfio-user; Zephyr too |
 
 ### The grid
 

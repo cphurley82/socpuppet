@@ -505,7 +505,30 @@ What the host said goes into the test report, so a reader sees the mending line 
 ```
 
 - 💡 **No run is over when a mid-job fault comes**, on any host: the last card's run, which the other three wait for, is started after it. Where each run is by then does depend on the moment, so in the simulation `"link down"` and `"card reset mid-job"` run in one process, under one SystemC kernel, where it is the same every time; which card says `LINK_DOWN` and which `ABORTED`, and at which step, may differ elsewhere. The other three scenarios do not depend on the moment, and run placed onto five cores as well.
-- ⚠️ **A Zephyr card that is reset boots from its ROM**, `card_rom="…/rom_rv32.elf"`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
+- ⚠️ **A Zephyr card that is reset has to boot again**: from its own flash, `card_rom="…/rom_rv32.elf"` ([why](models/accelerator-card.md#a-reset)), or [from its host](#cards-that-boot-from-the-host).
+
+### Cards that boot from the host
+
+A card can be made with no flash, the memory that keeps its firmware with the power off. Its host then hands it its programs, at the start and after every reset ([how a card boots so](models/accelerator-card.md#a-boot-from-the-host)). Ask for a blade of them with `boots_from_host=True`:
+
+```python
+run = sp.run_on_cores(
+    blade, cores=1, split="tensor parallel", scenario="card reset", boots_from_host=True,
+    until=lambda transcript: any(line.text == "done" for line in transcript.lines),
+)
+```
+
+That is on 🎭 the stand-in for the cards' firmware. With `card_image="…/accelerator_socpuppet_accelerator.elf"` too, the host hands that image to cards with real CPUs, and the board finds the ROM's program and the loader beside it. The blade does what it did, with one thing more for the fabric manager to do: such a card waits in its ROM after a reset, and its link stays down until somebody boots it. So `mend` boots it once it has taken it out of the fabric, and says `did boot card 2 again, from its host`. It does the same for a card whose CPU has started again by itself, bitten by its watchdog, though that card's link never went down.
+
+⚠️ **A card may refuse to boot**, because the host's file is damaged or not there, say. Then the blade goes on without it:
+
+- **The other cards are mended first.** The manager leaves the card out and marks the fabric ready, so a program that uses the other three alone can run. `mend` returns a `CardDidNotBoot` for it, whose line starts `saw card 2 not boot, and left it out:`.
+- **Whoever wants all four is told.** `mend_until_whole` raises `sp.CardsDidNotBoot` once the others are mended. Its `errors` has each card's own error by the card's number, with the `boot_log` of what the card said, and its message has both.
+- **Each `mend` tries the card again.** Give the host's driver a function for its images, such as `socpuppet.accelerator_boot.images_in(directory)`, which reads the files at each boot: mend the file, mend the fabric, and the card is back.
+
+🎓 A real server does much the same. A fabric manager can be told to run *degraded*, without an accelerator whose links are down. The accelerator is taken out of service, the cluster's scheduler sends jobs that need the whole server elsewhere, and a person looks at why. 🚧 The blade has no scheduler: a job written for four cards is not split afresh for three, and its host's script ends with the error.
+
+🧪 `examples/blade_boot.py` plays all of it, and [the lab](labs/blade.md#7-cards-that-boot-from-the-host) walks through it.
 
 ### 🐧 With Linux as the host
 
@@ -570,6 +593,7 @@ for line in run.transcript.lines:
 - **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
 - **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
+- **`boots_from_host=True`** makes them [cards with no flash](#cards-that-boot-from-the-host), on either, which the host boots.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 
 ```mermaid
@@ -706,7 +730,7 @@ Its report says the same tokens, and the same traffic on the link, as the blade'
    card: 192 writes, 192 atomics, 0 reads, 787200 bytes
 ```
 
-The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, fabric, faults, ids=..., split=..., say=...)` from `socpuppet.blade_scenarios`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs.
+The five scenarios run from here too, all five on both firmwares, with the very steps the blade's scripted host carries out: `play(scenario, cards, fabric, faults, ids=..., split=..., say=...)` from `socpuppet.blade_scenarios`, where `Faults` writes the cards' and the switch's registers, behind the runtime's and the fabric manager's backs, and `say` keeps each line. Zephyr's cards are served booting from their ROMs (`serve_in_a_process(..., card_rom=...)`), as a card that is reset needs. Or serve [cards with no flash](#cards-that-boot-from-the-host), `serve_in_a_process(..., boots_from_host=True)`, and this process boots them: `connect_to_the_blade(..., images=scripted_images())`, or `images=real_images()` for cards served with a `card_image`.
 
 💡 Here the cards' clocks run free of the host's, and the host is slow beside them, so where each run is when a fault comes is a matter of the moment. The tests assert only what is so whatever the moment (every run ended, the port reset, the ID given again, how the runs of a route to nobody end, numpy's tokens), and what the host said goes into the report:
 

@@ -88,7 +88,7 @@ SystemC, the simulation kernel under socpuppet, runs on one thread. So to use mo
 | The same `tokens` and the same `sent` lines at 1, 2 and 5 | The placement changes how the simulation runs, never what the blade does. The same answer from different placements is a second opinion on the model |
 | The `process` lines, for each budget | The placement. With 1, all six SoCs are in one process. With 2 (step 4), the host, the switch and the first card share one, and the other three cards the second. With 5, the host and the switch share one and each card has its own ([the picture](../blade.md#run-it), [the rule](../placement.md#the-rule)) |
 
-⚠️ Do not expect more cores to be faster here. On the stand-in firmware the job is a fraction of a second, less than four more processes cost to start. Cores pay once each card has a CPU of its own to simulate, running Zephyr: step 7's report gives each run's time.
+⚠️ Do not expect more cores to be faster here. On the stand-in firmware the job is a fraction of a second, less than four more processes cost to start. Cores pay once each card has a CPU of its own to simulate, running Zephyr: step 8's report gives each run's time.
 
 ## 6. Things go wrong
 
@@ -120,7 +120,25 @@ uv run pytest tests/python/test_qemu_guest.py -k "GoesWrong and stand-in" -q -rA
 
 Look for the same `fault`, `saw` and `did` lines, said this time on the guest's console; [with Linux as the host](../blade.md#-with-linux-as-the-host) says what the kernel adds.
 
-## 7. The tests behind all this, and the real firmware
+## 7. Cards that boot from the host
+
+```sh
+PYTHONPATH=python uv run python examples/blade_boot.py
+```
+
+These four cards have no flash, so the host hands each its firmware, at the start and after every reset ([how](../models/accelerator-card.md#a-boot-from-the-host)). Card 2 is reset twice, and the second time the host's copy of the firmware is damaged.
+
+| Look at | What you are looking at |
+|---|---|
+| `rom: stand-in loader: 25 bytes …` and `loader: stand-in firmware: 27 bytes …` | The card's *boot log*. Its ROM took a small program, the loader, from the host, and the loader took the firmware |
+| `did boot card 2 again, from its host` | After a reset the card waits in its ROM, and its link stays down until the fabric manager boots it. The rest is step 3's mend, with the ID given again because the reset took it |
+| `card 2 refused the firmware` and `bad CRC` | The loader adds up the bytes it was given, and they do not come to the sum in the image's header. It will not run them |
+| `3 cards add up: [ 3.  6.  9. 12.]` | The fabric is ready without card 2, so the other three can work: three parts in the sum, not four ([what a card that will not boot does to a blade](../blade.md#cards-that-boot-from-the-host)) |
+| The last `did boot card 2 again, from its host` | The host has a good copy again, and each mend tries a card that did not boot |
+
+A thing to try, in the file: leave out act 4's `on_the_host["images"] = good`. The last mend then raises `sp.CardsDidNotBoot`, and its message has the card's number and its boot log.
+
+## 8. The tests behind all this, and the real firmware
 
 ```sh
 uv run pytest tests/python/test_fabric_manager.py -q

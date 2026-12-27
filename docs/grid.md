@@ -286,7 +286,7 @@ How to read it: the grid is 3 by 3, and the dotted line is the link between `car
 1. **Look.** It reads each forwarder: is its table still there, and which of its links are up, or have changed? A link counts as up when both its ends say so. ⚠️ A chip whose table is empty was reset, and has lost its ID too. The forwarder says so at once, where the chip's firmware might not answer until it has started.
 2. **Say the fabric is not ready**, if a link went down or a chip was reset, and take every chip's `READY` mark back. A new program that uses the links is refused meanwhile; one the chips have already goes on.
 3. **Write the detours**: only the entries that change, those nearest to where they lead first, so that no way that still works is broken while the tables are written.
-4. **Reset each link that is down**, at both ends, which trains it again. A reset chip's links train by themselves, once its firmware has started. One the manager holds down itself, with `fabric.hold_down(card, neighbour)`, is left so until `fabric.let_up(card, neighbour)`. 💡 A link that broke once may break again, so a head node that would sooner look at it first says `fabric.keep_down_what_goes_down()`: from then on a mend holds such a link down itself in place of resetting it, says `LinkKeptDown`, and waits for nobody. A reset chip's links are not kept, and come up with the chip.
+4. **Reset each link that is down**, at both ends, which trains it again. A reset chip's links train by themselves, once its firmware has started, which for [a chip with no flash](#chips-that-boot-from-the-head-node) is once the manager has booted it. One the manager holds down itself, with `fabric.hold_down(card, neighbour)`, is left so until `fabric.let_up(card, neighbour)`. 💡 A link that broke once may break again, so a head node that would sooner look at it first says `fabric.keep_down_what_goes_down()`: from then on a mend holds such a link down itself in place of resetting it, says `LinkKeptDown`, and waits for nobody. A reset chip's links are not kept, and come up with the chip.
 5. **Wait** for those links, for no longer than `timeout` (100 ms of simulated time unless told).
 6. **Look again**, give a chip that is back its ID and its table, and have everything go the plain way again where it can.
 7. **Say the fabric is ready**, by a detour or not, once every chip can be reached, and mark every chip again. A chip that is late or held out has no mark until it is brought in, and the others keep theirs.
@@ -393,7 +393,15 @@ def script(cards, fabric, ids):
 | `link down`, `chip reset`, `late chip` | read and write each other's memory, on a grid of 2 by 2 or bigger |
 | `link down mid-job`, `chip reset mid-job`, `chip reset between jobs`, `chip late for a job` | answer the prompt, on a grid of 2, 4, 8, 16, 32 or 64 chips |
 
-⚠️ A chip on Zephyr that is reset has to boot from its ROM, `grid(..., card_image=..., card_rom="…/rom_rv32.elf")`, with its firmware in its flash ([why](models/accelerator-card.md#a-reset)).
+⚠️ A chip on Zephyr that is reset has to boot again: from its own flash, `grid(..., card_image=..., card_rom="…/rom_rv32.elf")` ([why](models/accelerator-card.md#a-reset)), or from the head node.
+
+### Chips that boot from the head node
+
+`grid(..., boots_from_host=True)` gives the chips no flash, and the head node hands each its programs ([how a card boots so](models/accelerator-card.md#a-boot-from-the-host)): 🎭 the stand-ins' or, with a `card_image`, the real ones, the ROM's program and the loader found beside that file. From this machine's Python it is `serve_in_a_process(..., rows=2, columns=2, boots_from_host=True)`, and `connect_to_the_grid(..., images=scripted_images())`, or `images=real_images()` for chips served with a `card_image`.
+
+A mend has one step more. Between writing the detours and waiting for the links, it boots each chip that waits for it, and says `did boot card 1 again, from its host`. The others go round the chip meanwhile. ⚠️ A chip whose CPU started again by itself still has its table, and its forwarder still passes everybody's traffic on: nothing in the fabric says there is no firmware behind it. So for these chips the manager looks at the chip as well, and says `saw card 1 back in its ROM: its CPU started again by itself`.
+
+**A chip that will not boot** is gone round, as a late one is. The fabric is ready for the others, `mend` returns a `CardDidNotBoot`, `mend_until_whole` raises `sp.CardsDidNotBoot` with the chip's boot log, and each `mend` tries the chip again. It is [the blade's rule](blade.md#cards-that-boot-from-the-host), which says what a real server does.
 
 ## The hosts that bring a grid up
 
@@ -654,7 +662,7 @@ How to read it: the desktop has 24 cores, and its other machine is 2 ms away as 
 
 - **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
 - **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
-- **A job on fewer chips.** A chip that is away is waited for. A model split afresh for the chips that are left would go on without it.
+- **A job on fewer chips.** A chip that is away is waited for, and one that will not boot is an error. A model split afresh for the chips that are left would go on without it.
 - **A chip on Zephyr that is reset under Linux.** `guest_grid` cannot give its chips a boot ROM yet, so under Linux the scenarios are on 🎭 the stand-in; in the simulation they are on both. Under vLLM a Zephyr chip is reset in the guest too, its chips served from a process of the simulation's, which gives each its ROM ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)).
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.

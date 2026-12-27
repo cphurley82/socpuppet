@@ -133,6 +133,7 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 |---|---|
 | `examples/blade_fabric.py` | The host gives each card an address and the switch its routes, and the four cards add a tensor up between them with the host out of the way |
 | `examples/blade_mend.py` | A card's link goes down, and the host's fabric manager says what it saw and what it did to mend it |
+| `examples/blade_boot.py` | Four cards with no flash, booted by their host; and one that refuses the host's damaged firmware, while the other three go on |
 | `examples/blade_show.py` | The whole blade answers a prompt with a small transformer split across the four cards, two ways, on as many of this machine's cores as you give it, with something going wrong if you ask |
 | `examples/grid_show.py` | The grid: chips in rows and columns, each reaching every other through one between at most |
 | `examples/grid_answers.py` | The grid at work: its chips share a small transformer and answer a prompt, adding their parts up along each row and then down each column |

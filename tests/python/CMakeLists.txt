@@ -115,7 +115,7 @@ set_tests_properties(example_boot_from_flash
 
 # The blade's lab (docs/labs/blade.md), and the grid's (docs/labs/grid.md): each runs on 🎭 the
 # stand-in for the cards' firmware, so it needs no image.
-foreach(example blade_fabric blade_mend blade_show grid_answers grid_mend grid_show)
+foreach(example blade_boot blade_fabric blade_mend blade_show grid_answers grid_mend grid_show)
   add_test(NAME example_${example}
     COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
             ${SOCPUPPET_TEST_PYTHON} examples/${example}.py
@@ -129,7 +129,7 @@ set_tests_properties(
   example_ssd_firmware_hello
   example_host_and_ssd_hello example_chiplet_host_hello
   example_shell_from_python example_full_bootchain example_boot_from_flash
-  example_blade_fabric example_blade_mend example_blade_show
+  example_blade_boot example_blade_fabric example_blade_mend example_blade_show
   example_grid_answers example_grid_mend example_grid_show
   PROPERTIES LABELS example)
 
