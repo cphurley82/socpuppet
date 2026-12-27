@@ -22,7 +22,9 @@ from socpuppet.boards.accelerator_card import (
     DEVICE_ID,
     VENDOR_ID,
     scripted_firmware,
+    scripted_images,
 )
+from socpuppet.boards.boot import from_host
 from socpuppet.boards.guest_accelerator import guest_accelerator, listen
 from socpuppet.tensor_operations import MATMUL
 from socpuppet.user_space import UserSpaceHost
@@ -105,6 +107,24 @@ class TestWhenAProgramDrivesACardServedByVfioUser:
         assert interrupts >= 1
 
 
+class TestWhenAProgramDrivesACardThatBootsFromIt:
+    def test_it_boots_the_card_which_then_runs_a_job(self):
+        def program(socket):
+            with (
+                VfioUserFunction(socket) as function,
+                SharedMemory(MEMORY_SIZE) as memory,
+            ):
+                function.share(memory)
+                host = UserSpaceHost(memory)
+                card = host.open_card(
+                    function, memory_size=MEMORY_SIZE, images=scripted_images()
+                )
+                handle = host.carry_out(card.load(matrices().image()))
+                return host.carry_out(card.run(handle, X, len(Y)))
+
+        assert as_a_client_of_a_card(program, boot=from_host) == Y
+
+
 class TestWhenTheSharedMemoryIsBiggerThanAHugePage:
     def test_a_job_whose_program_and_input_fill_it_is_answered(self):
         # A row of ones times a column of ones, each more than a huge page.
@@ -136,13 +156,16 @@ class TestWhenTheSharedMemoryIsBiggerThanAHugePage:
         assert as_a_client_of_a_card(client) == floats(count)
 
 
-def as_a_client_of_a_card(program):
+def as_a_client_of_a_card(program, *, boot=None):
     """`program(socket)`'s answer, run as the client of a card at `socket`.
 
     The card runs 🎭 the stand-in for its firmware, and is served by its
-    host while `program` runs (`as_the_guest`).
+    host while `program` runs (`as_the_guest`). `boot` is how it boots:
+    itself, or `from_host`.
     """
-    board = guest_accelerator(cards=1, firmware=[scripted_firmware().script])
+    board = guest_accelerator(
+        cards=1, firmware=[scripted_firmware().script], boot=boot
+    )
     board.platform.build()
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         (socket,) = listen(board, directory)
