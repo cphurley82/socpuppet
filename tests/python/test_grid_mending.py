@@ -18,6 +18,8 @@ import pytest
 import socpuppet as sp
 from fake_grid import Grid
 from socpuppet.fabric_manager import (
+    CardBooted,
+    CardDidNotBoot,
     CardTakenOut,
     FabricMarked,
     IdGiven,
@@ -27,6 +29,7 @@ from socpuppet.fabric_manager import (
 )
 from socpuppet.grid_fabric_manager import (
     CardCutOff,
+    CpuStartedAgain,
     IdLeft,
     LinkKeptDown,
     LinkReset,
@@ -54,6 +57,15 @@ def interrupting():
     """A grid of 3 by 3 whose fabric is up, and whose manager waits for the
     forwarders' interrupts."""
     return brought_up(3, 3, interrupts=True)
+
+
+@pytest.fixture
+def booted_by_its_host():
+    """A grid of 3 by 3 whose fabric is up, and whose cards have no flash."""
+    grid = brought_up(3, 3)
+    for card in grid.cards:
+        card.boots_from_host = True
+    return grid
 
 
 @pytest.fixture
@@ -1080,6 +1092,102 @@ class TestWhatTheGridsFabricManagerSaysItSawAndDid:
     )
     def test_each_event_says_itself_in_a_line(self, event, line):
         assert str(event) == line
+
+
+class TestWithACardThatRefusesToBootAfterItsReset:
+    def test_the_fabric_is_ready_for_the_others_going_round_it(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+
+        said = grid.play(grid.fabric.mend())
+
+        assert said[-1] == FabricMarked(ready=True)
+        assert [
+            each.card for each in said if isinstance(each, CardDidNotBoot)
+        ] == [4]
+        assert {4} == set.intersection(*map(set, grid.unreached()))
+
+    def test_whoever_wants_the_whole_grid_is_told_which_card_and_why(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+
+        with pytest.raises(sp.CardsDidNotBoot) as failure:
+            grid.play(grid.fabric.mend_until_whole())
+
+        assert list(failure.value.errors) == [4]
+        assert failure.value.errors[4].boot_log == "loader: bad CRC"
+
+    def test_once_its_image_is_mended_the_next_mend_brings_it_in(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        before = grid.ways()
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+        grid.play(grid.fabric.mend())
+        grid.cards[4].is_refusing = False
+
+        grid.play(grid.fabric.mend_until_whole())
+
+        assert grid.ways() == before
+
+
+class TestWithACardThatIsNotTheManagersToBoot:
+    def test_one_another_program_has_is_left_for_that_program_to_boot(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        grid.fabric.let_the_cards_go()
+        grid.reset(4)
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert not grid.cards[4].is_running
+
+    def test_one_it_holds_out_is_booted_only_once_it_is_let_in(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        for link in LINKS_OF_4:
+            grid.play(grid.fabric.hold_down(*link))
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        grid.reset(4)
+
+        held = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+        for link in LINKS_OF_4:
+            grid.play(grid.fabric.let_up(*link))
+        let_in = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert CardBooted(4) not in held
+        assert CardBooted(4) in let_in
+        assert not grid.unreached()
+
+
+class TestWithACardWhoseCpuStartsAgainByItself:
+    def test_it_is_gone_round_and_booted_and_everything_goes_the_plain_way(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        before = grid.ways()
+        grid.bite(4)
+
+        said = grid.play(grid.fabric.mend_until_whole())
+
+        # It is reached no more before it is booted, which resets it.
+        assert (
+            said.index(CpuStartedAgain(4))
+            < said.index(CardTakenOut(4))
+            < said.index(CardBooted(4))
+            < said.index(IdGiven(4, grid.ids[4]))
+        )
+        assert grid.ways() == before
+        assert grid.play(grid.fabric.ready())
 
 
 def brought_up(rows, columns, *, interrupts=False):

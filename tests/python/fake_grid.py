@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import socpuppet as sp
 from fake_host import FakeHost, FakeInterrupt
 from socpuppet.grid_fabric_manager import cards_ready
-from socpuppet.regs import scale_up_forwarder
+from socpuppet.regs import accelerator_rings, scale_up_forwarder
 
 
 class Grid(FakeHost):
@@ -150,6 +150,11 @@ class Grid(FakeHost):
         self.cards[card].reset()
         self.forwarders[card].reset()
 
+    def bite(self, card: int) -> None:
+        """A card's CPU starts again by itself, and is in its ROM. Nothing
+        else of the card is reset: its links are up and its table is there."""
+        self.cards[card].start_again()
+
     def start(self, card: int) -> None:
         """A reset card's firmware has started, and trains its links."""
         self.cards[card].is_running = True
@@ -190,7 +195,8 @@ class FakeCard:
     """🎭 A card, as far as the manager asks: its serial number and ID.
 
     ⚠️ One whose firmware is not running answers nothing, so to ask it is to
-    wait for ever: here it is an error.
+    wait for ever: here it is an error. If it `boots_from_host` its firmware
+    starts once its host has booted it, unless it `is_refusing`.
     """
 
     def __init__(self, grid: Grid, card: int) -> None:
@@ -200,6 +206,10 @@ class FakeCard:
         self.accelerator_id: int | None = None
         self.is_running = True
         self.fabric = None
+        self.boots_from_host = False
+        #: Whether what the host has to boot it with is bad.
+        self.is_refusing = False
+        self._waits_to_be_booted = False
 
     def identify(self):
         yield from ()
@@ -216,6 +226,29 @@ class FakeCard:
         """The card forgets its ID, and its firmware has to start again."""
         self.accelerator_id = None
         self.is_running = False
+        self._waits_to_be_booted = self.boots_from_host
+
+    def start_again(self) -> None:
+        """Its CPU starts again by itself, and waits in its ROM."""
+        self._waits_to_be_booted = True
+
+    def was_reset(self):
+        yield from ()
+        return self._waits_to_be_booted
+
+    def recover(self):
+        """The host boots the card: it is reset, and its firmware starts."""
+        yield from ()
+        self._grid.reset(self._card)
+        if self.is_refusing:
+            raise sp.CardBootRefused(
+                "The card refused the firmware.",
+                image="firmware",
+                reason=accelerator_rings.IMAGE_RESULT_BAD_CRC,
+                boot_log="loader: bad CRC",
+            )
+        self._waits_to_be_booted = False
+        self._grid.start(self._card)
 
 
 class FakeForwarder:

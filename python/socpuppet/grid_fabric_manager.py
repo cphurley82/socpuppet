@@ -32,8 +32,11 @@ from typing import NamedTuple
 
 from socpuppet.accelerator_host import Card, InterruptWait
 from socpuppet.accelerator_messages import WORD
+from socpuppet.errors import CardBootError
 from socpuppet.fabric_manager import (
     LOOKS,
+    CardBooted,
+    CardDidNotBoot,
     CardTakenOut,
     FabricMarked,
     FabricRegisters,
@@ -42,9 +45,11 @@ from socpuppet.fabric_manager import (
     LinkStayedDown,
     LinkWentDown,
     MappedFabricRegisters,
+    boot_again,
     look_until,
     mend_until_none_is_missing,
     refuse_unless_one_id_each,
+    waits_to_be_booted,
     watch_for_a_change,
 )
 from socpuppet.grid_routing import (
@@ -105,6 +110,24 @@ class TableLost:
         return (
             f"saw card {self.card} with an empty table: it was reset, and "
             "has lost its ID too"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class CpuStartedAgain:
+    """The CPU of card `card`, which boots from its host, is in its ROM.
+
+    It has started again by itself, as one that its watchdog has bitten
+    does. The card's table and its links are as they were, and there is no
+    firmware behind them.
+    """
+
+    card: int
+
+    def __str__(self) -> str:
+        return (
+            f"saw card {self.card} back in its ROM: its CPU started again "
+            "by itself"
         )
 
 
@@ -192,9 +215,12 @@ type GridEvent = (
     | LinkStayedDown
     | FabricMarked
     | CardTakenOut
+    | CardBooted
+    | CardDidNotBoot
     | IdGiven
     | IdLeft
     | TableLost
+    | CpuStartedAgain
     | TableChanged
     | LinkReset
     | LinkKeptDown
@@ -242,6 +268,9 @@ class _Seen(NamedTuple):
 
     #: The cards that were reset since they were given their tables.
     were_reset: list[int]
+    #: The cards whose CPUs have started again by themselves, and wait for
+    #: their host to boot them. Their tables are as they were.
+    started_again: list[int]
     #: The links that both ends say are up, but for one that the manager
     #: holds down: a reset of its ends lets it go until they are in again.
     up: frozenset[Link]
@@ -354,6 +383,8 @@ class GridFabricManager:
         self._ready = False
         #: The cards whose forwarders are marked as in a ready fabric.
         self._marked: frozenset[int] = frozenset()
+        #: The cards that did not boot when they were last tried, and why.
+        self._did_not_boot: dict[int, CardBootError] = {}
         #: Whether other programs have the cards now (`let_the_cards_go`).
         self._let_go = False
         #: Whether `mend` keeps down a link it finds down
@@ -452,7 +483,10 @@ class GridFabricManager:
         no more.
 
         A card that was reset has lost its ID and its table, and is known by
-        the second. Everything goes round it while it is away; once a link
+        the second. Everything goes round it while it is away. One that
+        boots from its host is then booted, and one that will not boot is
+        `CardDidNotBoot`: the fabric is ready without it, and each `mend`
+        tries it again. Once a link
         of its is up it is given both again, and everything goes the plain
         way again.
 
@@ -469,6 +503,9 @@ class GridFabricManager:
         every link of the fabric is up, and has been since the last look.
         """
         events = yield from self._take_stock()
+        tried = yield from self._boot_the_reset()
+        events.extend(tried)
+        booted = {each.card for each in tried if isinstance(each, CardBooted)}
         joined = {
             event.card
             for event in events
@@ -477,7 +514,12 @@ class GridFabricManager:
         down = [
             link
             for link in self._shape.links()
-            if self._is_out(link)
+            # A card that has just booted trains its links again, whatever
+            # was seen of them before.
+            if (self._is_out(link) or not booted.isdisjoint(link))
+            and link not in self._held
+            # A card that did not boot trains none.
+            and self._did_not_boot.keys().isdisjoint(link)
             # A late link is not waited for until a card it joins comes in.
             and (link in self._used or not joined.isdisjoint(link))
         ]
@@ -518,14 +560,16 @@ class GridFabricManager:
         missing, and is not waited for: `watch` says when it is back.
         Returns what every `mend` saw and did. ⚠️ Raises TimeoutError,
         naming the cards still missing and what was seen and done, after
-        `looks` of them.
+        `looks` of them. Raises CardsDidNotBoot, as the blade's manager
+        does, if a card that boots from its host would not: every other can
+        reach every other by then.
         """
         return (
             yield from mend_until_none_is_missing(
                 lambda: self.mend(timeout=timeout),
                 lambda: self.watch(timeout=timeout),
                 lambda: self._missing,
-                dict,
+                lambda: self._did_not_boot,
                 looks=looks,
             )
         )
@@ -652,6 +696,30 @@ class GridFabricManager:
 
     # ---- Seeing what is up, and writing the tables to match.
 
+    def _boot_the_reset(self) -> Steps[list[CardBooted | CardDidNotBoot]]:
+        """Boot each card out of the fabric that waits for its host to.
+
+        By now everything goes round it. A card whose every link the manager
+        holds down is left alone, and one that does not boot is not missed:
+        the others have the fabric meanwhile, and the next `mend` tries it
+        again.
+        """
+        done: list[CardBooted | CardDidNotBoot] = []
+        for number, card in enumerate(self._cards):
+            if number in self._in or self._is_held_out(number):
+                continue
+            if not (yield from self._waits(number)):
+                continue
+            tried = yield from boot_again(number, card)
+            done.append(tried)
+            if isinstance(tried, CardDidNotBoot):
+                self._did_not_boot[number] = tried.error
+                self._missing -= {number}
+            else:
+                self._did_not_boot.pop(number, None)
+                self._missing |= {number}
+        return done
+
     def _take_stock(
         self, reset: Collection[Link] = ()
     ) -> Steps[list[GridEvent]]:
@@ -663,7 +731,8 @@ class GridFabricManager:
         """
         seen = yield from self._look()
         events: list[GridEvent] = [TableLost(card) for card in seen.were_reset]
-        for card in seen.were_reset:
+        events.extend(CpuStartedAgain(card) for card in seen.started_again)
+        for card in (*seen.were_reset, *seen.started_again):
             self._in.discard(card)
             self._tables[card] = {}
         for link in self._shape.links():
@@ -671,9 +740,12 @@ class GridFabricManager:
         lost = self._up - seen.up
         self._up = seen.up
         self._used |= seen.up
-        if lost or seen.were_reset:
+        if lost or seen.were_reset or seen.started_again:
             events.append((yield from self._mark_ready(False)))
         for card in self._newcomers():
+            # Its links may be up, and nothing behind them to be asked.
+            if (yield from self._waits(card)):
+                continue
             events.append((yield from self._bring_in(card)))
         events.extend((yield from self._write_the_tables()))
         yield from self._write_the_marks()
@@ -771,7 +843,7 @@ class GridFabricManager:
         self._missing = frozenset(
             card
             for card in self._expected - reached
-            if not self._is_held_out(card)
+            if not self._is_held_out(card) and card not in self._did_not_boot
         )
         return events
 
@@ -890,13 +962,15 @@ class GridFabricManager:
 
         It clears what says that a link has.
         """
-        were_reset = []
+        were_reset, started_again = [], []
         up_at, changed = set(), set()
         for card in range(self._shape.cards):
             # The table first: what a reset card's links are then said to be
             # is what they are since.
             if card in self._in and (yield from self._was_reset(card)):
                 were_reset.append(card)
+            elif card in self._in and (yield from self._waits(card)):
+                started_again.append(card)
             statuses = yield from self._statuses(card)
             for neighbour, status in statuses.items():
                 if status & scale_up_forwarder.PORT_STATUS_UP:
@@ -910,6 +984,7 @@ class GridFabricManager:
                     )
         return _Seen(
             were_reset,
+            started_again,
             _at_both_ends(up_at) - self._held,
             frozenset(changed),
         )
@@ -924,6 +999,15 @@ class GridFabricManager:
         yield from forwarder.write(scale_up_forwarder.ROUTE_ID, self._ids[card])
         route = yield from forwarder.read(scale_up_forwarder.ROUTE)
         return not route & scale_up_forwarder.ROUTE_VALID
+
+    def _waits(self, card: int) -> Steps[bool]:
+        """Whether `card` waits for its host to boot it, as far as is known.
+
+        With the cards let go it is for the programs that have them to see.
+        """
+        if self._let_go:
+            return False
+        return (yield from waits_to_be_booted(self._cards[card]))
 
     def _up_among(self, cards: Collection[int]) -> Steps[frozenset[Link]]:
         """The links between any two of `cards` that are up, at both ends."""

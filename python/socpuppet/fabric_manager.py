@@ -323,6 +323,24 @@ def refuse_unless_one_id_each(
             )
 
 
+def waits_to_be_booted(card: Card) -> Steps[bool]:
+    """Whether `card` has no flash, and was reset by someone else.
+
+    Or its CPU has started again by itself. Either way it is in its ROM,
+    and there it stays until its host boots it.
+    """
+    return card.boots_from_host and (yield from card.was_reset())
+
+
+def boot_again(number: int, card: Card) -> Steps[CardBooted | CardDidNotBoot]:
+    """Boot `card`, a fabric's card `number`, and say what came of it."""
+    try:
+        yield from card.recover()
+    except CardBootError as error:
+        return CardDidNotBoot(number, error)
+    return CardBooted(number)
+
+
 def look_until(seen: Callable[[], Steps[bool]], *, timeout: int) -> Steps[bool]:
     """Look every so often until `seen` says yes: whether it did in time.
 
@@ -793,27 +811,18 @@ class FabricManager:
             held_out = self._last_port.get(number) in self._held
             if number in self._ports or held_out:
                 continue
-            if not (yield from self._waits_to_be_booted(number)):
+            card = self._cards[number]
+            if not (yield from waits_to_be_booted(card)):
                 continue
-            try:
-                yield from self._cards[number].recover()
-            except CardBootError as error:
-                self._did_not_boot[number] = error
+            tried = yield from boot_again(number, card)
+            done.append(tried)
+            if isinstance(tried, CardDidNotBoot):
+                self._did_not_boot[number] = tried.error
                 self._missing.discard(number)
                 self._unheard.pop(number, None)
-                done.append(CardDidNotBoot(number, error))
             else:
                 self._missing.add(number)
-                done.append(CardBooted(number))
         return done
-
-    def _waits_to_be_booted(self, number: int) -> Steps[bool]:
-        """Whether card `number` has no flash, and was reset by someone else.
-
-        Or its CPU has started again by itself. It is in its ROM.
-        """
-        card = self._cards[number]
-        return card.boots_from_host and (yield from card.was_reset())
 
     def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.
@@ -843,7 +852,7 @@ class FabricManager:
         if self._let_go:
             return True
         # To ask a card that waits for its boot would be to boot it here.
-        if (yield from self._waits_to_be_booted(number)):
+        if (yield from waits_to_be_booted(self._cards[number])):
             return False
         identity = yield from self._cards[number].identify()
         return identity.accelerator_id == self._ids[number]

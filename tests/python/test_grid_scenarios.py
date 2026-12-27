@@ -27,6 +27,7 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
+from card_with_a_cpu import boots_from_its_host
 from cast import ROM_FOR_A_32_BIT_CPU
 from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from forwarding import last_refusal
@@ -99,7 +100,15 @@ def the_head_node_does(firmware):
     """Runs a script of this module, or a scenario by its name, on the head
     node of a grid, and returns what it returns."""
 
-    def run(script, rows, columns, chips="the stand-in", cores=1, cache=False):
+    def run(
+        script,
+        rows,
+        columns,
+        chips="the stand-in",
+        cores=1,
+        cache=False,
+        boots_from_host=False,
+    ):
         # A chip that is reset starts afresh from its ROM.
         runs = (
             {
@@ -109,6 +118,8 @@ def the_head_node_does(firmware):
             if chips == "Zephyr"
             else {}
         )
+        if boots_from_host:
+            runs = boots_from_its_host(firmware, chips)
         RETURNED.clear()
         sp.run_on_cores(
             grid_with_a_script,
@@ -219,6 +230,25 @@ class TestAChipThatIsReset:
         )
 
         assert refusal.reason == scale_up_forwarder.PORT_REFUSED_REASON_NO_ROUTE
+
+
+@pytest.mark.platform
+class TestAChipThatBootsFromTheHeadNodeAndIsReset:
+    @pytest.mark.parametrize(
+        ("chips", "cores"),
+        [
+            pytest.param("the stand-in", 1, id="in one kernel"),
+            pytest.param("Zephyr", 5, id="on Zephyr, a core for each"),
+        ],
+    )
+    def test_is_booted_again_and_reaches_every_other_as_before(
+        self, the_head_node_does, chips, cores
+    ):
+        after = the_head_node_does(
+            a_chip_is_reset, 2, 2, chips, cores, boots_from_host=True
+        )
+
+        assert after == Tried([], what_crosses(2, 2))
 
 
 @pytest.mark.platform
