@@ -218,18 +218,45 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             "flags 1, in 8 bytes"
         ], "\n".join(a_card_booted_said)
 
-    def test_a_file_that_is_missing_is_named_to_the_program_and_in_the_log(
+    def test_it_interrupts_for_its_stage_alone_from_then_on(
+        self, a_card_booted_said
+    ):
+        stage = accelerator_rings.BOOT_INTERRUPT_ENABLE_STAGE
+
+        assert f"it interrupts for {stage:#x}" in what_was_said(
+            a_card_booted_said, "after a boot"
+        ), "\n".join(a_card_booted_said)
+
+    def test_it_has_no_room_for_a_log_from_then_on(self, a_card_booted_said):
+        assert "it has room for a log of 0 bytes" in what_was_said(
+            a_card_booted_said, "after a boot"
+        ), "\n".join(a_card_booted_said)
+
+    def test_after_a_refusal_it_knows_of_none_of_the_hosts_memory(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "after a refusal")
+
+        assert {
+            "it has room for a log of 0 bytes",
+            "it has no piece of an image",
+        } <= set(said), "\n".join(a_card_booted_said)
+
+    def test_a_loader_that_is_missing_is_named_to_the_program_and_in_the_log(
         self, a_card_booted_said
     ):
         said = what_was_said(a_card_booted_said, "no loader")
 
-        assert said == [
-            "reset CardBootError: ENOENT",
-            "ENABLE fails with ENOENT",
-            "the kernel's log: cannot boot the card: its loader, "
-            "socpuppet/accelerator_loader.img, could not be read from "
-            "/lib/firmware: -ENOENT",
-        ], "\n".join(a_card_booted_said)
+        assert said == says_there_is_no("loader"), "\n".join(a_card_booted_said)
+
+    def test_firmware_that_is_missing_is_named_to_the_program_and_in_the_log(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "no firmware")
+
+        assert said == says_there_is_no("firmware"), "\n".join(
+            a_card_booted_said
+        )
 
     def test_a_loader_the_card_refuses_is_named_with_the_cards_own_reason(
         self, a_card_booted_said
@@ -342,8 +369,9 @@ class TestWhenTheCardsDriverCannotBootACard:
             files={**the_files, LOADER_FILE: starts_again},
         )
 
-        assert "enable CardBootError: ECONNRESET" in what_was_said(
-            said, "at first"
+        assert any(
+            line.startswith("enable CardBootError: ECONNRESET: ")
+            for line in what_was_said(said, "at first")
         ), "\n".join(said)
 
 
@@ -361,6 +389,18 @@ def image_result(reason):
         if name.startswith("IMAGE_RESULT_") and value == reason
     )
     return name
+
+
+def says_there_is_no(image):
+    """What the program and the kernel's log say with no file for `image`."""
+    return [
+        "reset CardBootError: ENOENT: The accelerator card has no "
+        f"{image} to boot with",
+        "ENABLE fails with ENOENT",
+        f"the kernel's log: cannot boot the card: its {image}, "
+        f"socpuppet/accelerator_{image}.img, could not be read from "
+        "/lib/firmware: -ENOENT",
+    ]
 
 
 def says_the_card_refused(said, image, *, by):

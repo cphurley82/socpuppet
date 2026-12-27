@@ -11,6 +11,11 @@ said as it booted, which the driver keeps and gives the kernel's log too:
     guest: boot: at first: its boot log: loader: ...
     guest: boot: at first: the kernel's log: the card says: loader: ...
 
+And what the card is left with, whose memory the driver has taken back:
+
+    guest: boot: after a boot: it interrupts for 0x1
+    guest: boot: after a boot: it has room for a log of 0 bytes
+
 Then it has the driver reset the card, which boots it again:
 
     guest: boot: reset: the next job right
@@ -27,7 +32,7 @@ And each time with something wrong with a file, which the driver finds and
 reports, in the kernel's log and to a program that asks for the card; and
 last with the files mended:
 
-    guest: boot: no loader: reset CardBootError: ENOENT
+    guest: boot: no loader: reset CardBootError: ENOENT: The accelerator ...
     guest: boot: no loader: ENABLE fails with ENOENT
     guest: boot: no loader: the kernel's log: cannot boot the card: ...
     guest: boot: a damaged firmware: reset CardBootRefused: firmware BAD_CRC
@@ -156,7 +161,8 @@ def what_failed(error: CardBootError) -> str:
         return f"{kind}: at {name_of(error.stage, 'BOOT_STAGE_')}"
     cause = error.__cause__
     number = cause.errno if isinstance(cause, OSError) else None
-    return f"{kind}: {errno.errorcode[number or 0]}"
+    what, _, _ = str(error).partition(":")
+    return f"{kind}: {errno.errorcode[number or 0]}: {what}"
 
 
 def the_kernels_errno() -> str:
@@ -247,6 +253,21 @@ def say_what_is_wrong_with(image: Path) -> None:
         file.write_bytes(kept)
 
 
+def say_what_it_was_left_with(when: str) -> None:
+    """Say what the card still has of its boot, as its registers have it.
+
+    That is what it interrupts for, and where it may reach in memory that
+    the driver has taken back: room for its log, and a piece of an image.
+    """
+    with SysfsFunction(ADDRESS) as function:
+        interrupts = function.read32(accelerator_rings.BOOT_INTERRUPT_ENABLE)
+        room = function.read32(accelerator_rings.BOOT_LOG_SIZE)
+        piece = function.read32(accelerator_rings.IMAGE_ADDRESS_LOW)
+    say(when, f"it interrupts for {interrupts:#x}")
+    say(when, f"it has room for a log of {room} bytes")
+    say(when, f"it has {'a' if piece else 'no'} piece of an image")
+
+
 def say_what_was_logged(when: str) -> None:
     """Say what the card's boot log has, and what the kernel's has."""
     for line in BOOT_LOG.read_text().splitlines():
@@ -262,6 +283,7 @@ def main() -> None:
     say_what_was_logged("at first")
     if failed:
         return
+    say_what_it_was_left_with("after a boot")
     say("reset", reset())
     the_kernels_log()
     bind_again()
@@ -272,8 +294,10 @@ def main() -> None:
     say("taken away in the middle of a boot", a_job())
     say("an older program", an_older_programs_state())
     with_no(LOADER, "no loader")
+    with_no(FIRMWARE, "no firmware")
     with_a_damaged(LOADER, "a damaged loader")
     with_a_damaged(FIRMWARE, "a damaged firmware")
+    say_what_it_was_left_with("after a refusal")
     say("mended", a_job())
     for image in sorted(BAD_IMAGES.glob("*/*.img")):
         say_what_is_wrong_with(image)
