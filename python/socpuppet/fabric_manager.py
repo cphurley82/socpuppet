@@ -753,11 +753,18 @@ class FabricManager:
         if self._let_go:
             return done
         for number in sorted(self._missing):
-            card = self._cards[number]
-            if card.boots_from_host and (yield from card.was_reset()):
-                yield from card.recover()
+            if (yield from self._waits_to_be_booted(number)):
+                yield from self._cards[number].recover()
                 done.append(CardBooted(number))
         return done
+
+    def _waits_to_be_booted(self, number: int) -> Steps[bool]:
+        """Whether card `number` has no flash, and was reset by someone else.
+
+        Or its CPU has started again by itself. It is in its ROM.
+        """
+        card = self._cards[number]
+        return card.boots_from_host and (yield from card.was_reset())
 
     def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.
@@ -785,6 +792,9 @@ class FabricManager:
         """Whether card `number` has its ID, as far as the manager can tell."""
         if self._let_go:
             return True
+        # To ask a card that waits for its boot would be to boot it here.
+        if (yield from self._waits_to_be_booted(number)):
+            return False
         identity = yield from self._cards[number].identify()
         return identity.accelerator_id == self._ids[number]
 
