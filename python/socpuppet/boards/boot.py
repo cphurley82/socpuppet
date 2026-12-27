@@ -1,4 +1,4 @@
-"""How a board's CPU gets its firmware: two ways, and a board has either.
+"""How a board's CPU gets its firmware: two ways, and a card has a third.
 
 🎭 The quick way is the default. Python is the stand-in for a boot ROM:
 `platform.load_elf` writes the image into RAM before anything runs, and
@@ -21,6 +21,15 @@ RAM: the ROM's own program, and an image for the flash.
 
 `firmware/rom` is the ROM, built for each kind of CPU by
 `firmware/build.py`.
+
+An accelerator card can do without the flash. With `boot=from_host` its
+ROM waits for the card's host to hand it a small program, the loader, and
+the loader asks the host for the firmware. The one thing to load is that
+ROM's program:
+
+    platform.load_elf("rom_accelerator.elf", via=card.cpu.socket)
+
+`firmware/accelerator_boot` is that ROM and that loader.
 
 A stage that wants two registers set as it starts, as OpenSBI does, is
 started the quick way from a ROM too, which holds `reset_stub`: 🎭 QEMU's

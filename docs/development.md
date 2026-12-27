@@ -244,7 +244,7 @@ The earlier spikes have gone, each when the milestone it served had rebuilt what
 
 ## Firmware
 
-Some tests boot real firmware: Zephyr samples and applications of ours, built with the Zephyr SDK; the boot ROM in `firmware/rom`, which is bare-metal C built with the SDK's compiler and no Zephyr; OpenSBI v1.9, for the host, with its `test_payload`; `firmware/sbi_payload`, a payload of ours for OpenSBI, built as the ROM is; EDK2 `edk2-stable202608`, which is UEFI, built from its port for QEMU's RISC-V `virt` as `uefi.fd`, to run where OpenSBI jumps; and 🐧 Linux 6.18, a stock `defconfig` kernel for the host, as `linux.bin`, with its symbols in `linux.elf`, and its root filesystem, Alpine's mini root with an inittab of ours in it (`firmware/rootfs`, a tree shaped as the guest's), as `rootfs.ext4`.
+Some tests boot real firmware: Zephyr samples and applications of ours, built with the Zephyr SDK; the boot ROM in `firmware/rom`, which is bare-metal C built with the SDK's compiler and no Zephyr; the ROM and the loader in `firmware/accelerator_boot`, for an accelerator card with no flash, built the same way; OpenSBI v1.9, for the host, with its `test_payload`; `firmware/sbi_payload`, a payload of ours for OpenSBI, built as the ROM is; EDK2 `edk2-stable202608`, which is UEFI, built from its port for QEMU's RISC-V `virt` as `uefi.fd`, to run where OpenSBI jumps; and 🐧 Linux 6.18, a stock `defconfig` kernel for the host, as `linux.bin`, with its symbols in `linux.elf`, and its root filesystem, Alpine's mini root with an inittab of ours in it (`firmware/rootfs`, a tree shaped as the guest's), as `rootfs.ext4`.
 
 ```sh
 uv run firmware/build.py              # everything, into build/firmware

@@ -4,7 +4,7 @@ A Zephyr application for the board `socpuppet_accelerator`: what runs on the RIS
 
 | File | What is in it |
 |---|---|
-| `src/main.c` | The loop: wait for the frontend, see to a disable or an enable, take each request from the ring and put its response in the other. |
+| `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend, see to a disable or an enable, take each request from the ring and put its response in the other. |
 | `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD and EXECUTE, and the programs the card holds. |
 | `src/card.h` | The card's hardware as the firmware reaches it, and the parts of the firmware as they call each other. |
 
