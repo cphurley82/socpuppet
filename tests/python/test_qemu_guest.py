@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -556,11 +557,13 @@ def booted(
     *,
     program: Path = PROGRAM,
     kernel_arguments: str = KERNEL_ARGUMENTS,
+    files: Mapping[str, bytes] | None = None,
 ) -> list[str]:
     """What the guest says, booted with `board`'s cards, a line each.
 
     The board is built, and its cards' firmware loaded. The guest runs
-    `program`, and Linux is booted with `kernel_arguments`.
+    `program`, and Linux is booted with `kernel_arguments`, and with
+    `files` in its root besides.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         return run_the_small_guest(
@@ -569,6 +572,7 @@ def booted(
             directory,
             program=program,
             kernel_arguments=kernel_arguments,
+            files=files,
         )
 
 
@@ -603,15 +607,19 @@ def run_the_small_guest(
     *,
     program: Path,
     kernel_arguments: str = KERNEL_ARGUMENTS,
+    files: Mapping[str, bytes] | None = None,
 ) -> list[str]:
     """What the small guest says, a line each, running `program`.
 
-    It boots from an archive made in `directory`; `board` and `sockets`
-    are `run_the_guest`'s.
+    It boots from an archive made in `directory`, with `files` in its root
+    besides, by their paths from there; `board` and `sockets` are
+    `run_the_guest`'s.
     """
     initramfs = Path(directory) / "initramfs.cpio"
     initramfs.write_bytes(
-        (GUEST / "initramfs.cpio").read_bytes() + the_program(program)
+        (GUEST / "initramfs.cpio").read_bytes()
+        + the_program(program)
+        + archive(files or {})
     )
     said, _ = run_the_guest(
         board,
