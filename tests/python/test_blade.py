@@ -30,6 +30,7 @@ import time
 import pytest
 
 import socpuppet as sp
+from card_with_a_cpu import LOADER, ROM
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
 from socpuppet.blade_scenarios import (
@@ -142,6 +143,24 @@ class TestTheBladePlaced:
         card_image = str(firmware(IMAGE)) if cards_run == "Zephyr" else None
 
         transcript = the_blade(split, cores, card_image=card_image, cache=True)
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
+@pytest.mark.platform
+class TestTheBladeWhoseCardsBootFromTheirHost:
+    # The stand-in's in one kernel, and the real programs' with a process
+    # for each card.
+    @pytest.mark.parametrize(
+        ("cards_run", "cores"), [("the stand-in", 1), ("Zephyr", 5)]
+    )
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_answers_the_prompt_with_numpy_s_tokens(
+        self, the_blade, firmware, numpy_s_answer, split, cards_run, cores
+    ):
+        transcript = the_blade(
+            split, cores, **cards(firmware, cards_run, from_host=True)
+        )
 
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
@@ -503,10 +522,15 @@ class AManagerThatTells(sp.FabricManager):
         return changed
 
 
-def cards(firmware, cards_run, *, from_rom=False):
+def cards(firmware, cards_run, *, from_rom=False, from_host=False):
     """What the blade is given for its cards' firmware: nothing for the
     stand-in, or Zephyr's image, and with `from_rom` the ROM it boots from
-    too."""
+    too. Or `from_host`, that its cards have no flash and boot from it."""
+    if from_host:
+        return {
+            "boots_from_host": True,
+            **the_real_programs(firmware, cards_run),
+        }
     if cards_run == "the stand-in":
         return {}
     return {
@@ -517,6 +541,16 @@ def cards(firmware, cards_run, *, from_rom=False):
             else {}
         ),
     }
+
+
+def the_real_programs(firmware, cards_run):
+    """Zephyr's image for cards that run it. The ROM and the loader such a
+    card needs too are found by the board: a test is skipped without."""
+    if cards_run == "the stand-in":
+        return {}
+    for program in (ROM, LOADER):
+        firmware(program)
+    return {"card_image": str(firmware(IMAGE))}
 
 
 def the_order_of(did, starts):

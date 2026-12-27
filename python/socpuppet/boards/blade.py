@@ -84,6 +84,7 @@ def blade(
     split: Split,
     card_image: str | None = None,
     card_rom: str | None = None,
+    boots_from_host: bool = False,
     held_down: int | None = None,
     scenario: Scenario | None = None,
     cache: bool = False,
@@ -94,7 +95,10 @@ def blade(
     with None the Python stand-in for it. With `card_rom`, the boot ROM's
     ELF file, each card boots from its ROM, with `card_image` in its flash:
     ⚠️ a card that is reset needs it, since Zephyr loaded into RAM sets
-    its variables only once. With `held_down`, a port of the switch's, the
+    its variables only once. With `boots_from_host` the cards have no flash,
+    and the host boots each one, 🎭 the stand-ins too: `card_image` is then
+    what it hands them, and the ROM and the loader are found beside that
+    file. With `held_down`, a port of the switch's, the
     host holds that card's link down before it brings the fabric up, and
     the fabric manager names the card. With `scenario`, something goes
     wrong, and the host's software mends it (`SCENARIOS`). With `cache`,
@@ -111,11 +115,14 @@ def blade(
             f"The blade was asked for the scenario {scenario!r}, and has "
             f"{', '.join(repr(each) for each in SCENARIOS)}."
         )
-    card_programs = CardPrograms(card_image, card_rom)
+    card_programs = CardPrograms(
+        card_image, card_rom, from_host=boots_from_host
+    )
     board.soc(
         "host",
         functools.partial(
             _the_host,
+            card_programs=card_programs,
             split=split,
             held_down=held_down,
             scenario=scenario,
@@ -144,6 +151,7 @@ def blade(
 def _the_host(
     platform: Platform,
     *,
+    card_programs: CardPrograms,
     split: Split,
     held_down: int | None,
     scenario: Scenario | None,
@@ -152,10 +160,16 @@ def _the_host(
     group = platform.group("host")
     script = (
         functools.partial(
-            _answer, split=split, held_down=held_down, cache=cache
+            _answer,
+            card_programs,
+            split=split,
+            held_down=held_down,
+            cache=cache,
         )
         if scenario is None
-        else functools.partial(_play, scenario, split=split, cache=cache)
+        else functools.partial(
+            _play, scenario, card_programs, split=split, cache=cache
+        )
     )
     host = add_scripted_host(
         platform,
@@ -170,9 +184,15 @@ def _the_host(
     )
 
 
-def _answer(*, split: Split, held_down: int | None, cache: bool) -> Steps[None]:
+def _answer(
+    card_programs: CardPrograms,
+    *,
+    split: Split,
+    held_down: int | None,
+    cache: bool,
+) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
-    cards = yield from bring_up_the_cards()
+    cards = yield from bring_up_the_cards(images=card_programs.images())
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
     split_up = programs(split, transformer.Transformer(), IDS, cache=cache)
@@ -200,9 +220,15 @@ def _answer(*, split: Split, held_down: int | None, cache: bool) -> Steps[None]:
     yield from say("done")
 
 
-def _play(scenario: Scenario, *, split: Split, cache: bool) -> Steps[None]:
+def _play(
+    scenario: Scenario,
+    card_programs: CardPrograms,
+    *,
+    split: Split,
+    cache: bool,
+) -> Steps[None]:
     """The host's script in a scenario: the cards and switch opened."""
-    cards = yield from bring_up_the_cards()
+    cards = yield from bring_up_the_cards(images=card_programs.images())
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
     faults = Faults([card_registers(n) for n in range(CARDS)], switch)

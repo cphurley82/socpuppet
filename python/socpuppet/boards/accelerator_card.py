@@ -15,6 +15,7 @@ host board's slots (docs/models/accelerator-card.md).
 from __future__ import annotations
 
 import os
+import pathlib
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
@@ -172,8 +173,11 @@ class CardPrograms(NamedTuple):
 
     #: The Zephyr firmware's ELF file, or 🎭 None for the stand-in for it.
     image: str | None = None
-    #: The boot ROM's ELF file, for cards with `image` in their flash.
+    #: The boot ROM's ELF file, for cards with `image` in their flash. For
+    #: those that boot from their host, it is found beside `image`.
     rom: str | None = None
+    #: Whether the cards have no flash, and boot from their host.
+    from_host: bool = False
 
     @property
     def script(self) -> Script | None:
@@ -183,14 +187,41 @@ class CardPrograms(NamedTuple):
     @property
     def boot(self) -> Boot | None:
         """What each card's CPU starts in."""
+        if self.from_host:
+            return from_host
         return from_rom if self.image and self.rom else None
 
     def load(self, platform: Platform, card: AcceleratorCard) -> None:
         """Give `card`, which is built, what it has before it starts."""
-        if self.image is not None:
-            load_firmware(
-                platform, self.image, via=card.cpu.socket, rom=self.rom
-            )
+        if self.image is None:
+            return
+        if self.from_host:
+            rom = self.rom or self._beside_the_image("rom_accelerator.elf")
+            platform.load_elf(rom, via=card.cpu.socket)
+            return
+        load_firmware(platform, self.image, via=card.cpu.socket, rom=self.rom)
+
+    def images(self) -> CardImages | None:
+        """What the cards' host boots them with: None if they boot alone."""
+        if not self.from_host:
+            return None
+        if self.image is None:
+            return scripted_images()
+        # ⚠️ Imported here, as in `real_images`.
+        from socpuppet import boot_image
+
+        return CardImages(
+            loader=boot_image.wrap(
+                self._beside_the_image("loader_accelerator.elf")
+            ),
+            firmware=boot_image.wrap(self.image),
+        )
+
+    def _beside_the_image(self, name: str) -> pathlib.Path:
+        """The program called `name`, from the directory `image` is in."""
+        from socpuppet import images
+
+        return images.find(name, pathlib.Path(self.image or "").parent)
 
 
 def add_accelerator_function(
