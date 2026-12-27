@@ -7,6 +7,7 @@ itself, so a test sees what the runtime asks of the bus.
 import socpuppet as sp
 from scripts import nothing_on_the_bus, play
 from socpuppet.accelerator_host import LOOK_AGAIN, PcieCardDriver
+from socpuppet.regs import accelerator_rings as rings
 
 #: Where the card's registers, the driver's memory and the host's MSI
 #: receiver are said to be: anywhere will do, as nothing is there.
@@ -51,6 +52,35 @@ class TestWhenTheRuntimeResetsACardSomeoneElseHadReset:
         play(steps(), nothing_on_the_bus)
 
         assert driver.enables == 0
+
+
+class TestWhenTheRuntimeEnablesACardThatBootsItself:
+    def test_the_only_boot_register_it_reaches_is_the_stage_once(self):
+        driver = PcieCardDriver(
+            registers=REGISTERS,
+            memory=MEMORY,
+            memory_size=0x1_0000,
+            interrupt=sp.MsiHost(receiver=RECEIVER).wait,
+        )
+        reached = []
+
+        def bus(operation):
+            """A card enabled and ready, whose other registers read 0."""
+            register = operation.operands[0] - REGISTERS
+            if register >= rings.BOOT_STAGE:
+                reached.append(operation)
+            return {
+                rings.CONTROL: rings.CONTROL_ENABLE,
+                rings.STATUS: rings.STATUS_READY,
+            }.get(register, rings.BOOT_STAGE_BOOTS_ITSELF)
+
+        def steps():
+            yield from driver.enable()
+            yield from driver.enabled()
+
+        play(steps(), bus)
+
+        assert reached == [sp.read32(REGISTERS + rings.BOOT_STAGE)]
 
 
 class EnablingDriver:

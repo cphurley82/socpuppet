@@ -89,7 +89,10 @@ class CardDriver(Protocol):
         ...
 
     def enabled(self) -> Steps[bool]:
-        """Whether the card is enabled: a reset of the card disables it."""
+        """Whether the card is enabled, and its firmware there to answer.
+
+        A reset of the card disables it.
+        """
         ...
 
     def allocate(self, length: int) -> HostBuffer:
@@ -631,6 +634,8 @@ class PcieCardDriver:
         self._responses = self.allocate(_SLOTS * accelerator_response.SIZE)
         self._request_tail = 0
         self._response_head = 0
+        #: Whether the card boots from its host, which `enable` finds out.
+        self._boots_from_host = False
         self.boot_log = ""
 
     def enable(self) -> Steps[None]:
@@ -640,9 +645,12 @@ class PcieCardDriver:
         firmware runs already.
         """
         stage = yield from self._get(accelerator_rings.BOOT_STAGE)
-        if stage not in (
-            accelerator_rings.BOOT_STAGE_BOOTS_ITSELF,
-            accelerator_rings.BOOT_STAGE_FIRMWARE,
+        self._boots_from_host = (
+            stage != accelerator_rings.BOOT_STAGE_BOOTS_ITSELF
+        )
+        if (
+            self._boots_from_host
+            and stage != accelerator_rings.BOOT_STAGE_FIRMWARE
         ):
             if self._images is None:
                 raise ValueError(
@@ -756,9 +764,21 @@ class PcieCardDriver:
         yield from self._interrupt(timeout=timeout)
 
     def enabled(self) -> Steps[bool]:
-        """Whether the card is enabled: a reset of the card disables it."""
+        """Whether the card is enabled: a reset of the card disables it.
+
+        And so does a CPU that has started again by itself, bitten by its
+        watchdog say, on a card that boots from its host. The frontend was
+        not reset, so it still says `ENABLE`, but the CPU is back in its ROM.
+        """
         control = yield from self._get(accelerator_rings.CONTROL)
-        return bool(control & accelerator_rings.CONTROL_ENABLE)
+        if not control & accelerator_rings.CONTROL_ENABLE:
+            return False
+        # A card that boots itself says nothing of it, and is not asked.
+        return (
+            not self._boots_from_host
+            or (yield from self._get(accelerator_rings.BOOT_STAGE))
+            == accelerator_rings.BOOT_STAGE_FIRMWARE
+        )
 
     def close(self) -> Steps[None]:
         """Disable the card."""

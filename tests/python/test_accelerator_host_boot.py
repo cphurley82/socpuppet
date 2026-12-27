@@ -71,6 +71,33 @@ def play(steps, *, card=None, boot=from_host):
     return returned[0]
 
 
+class ACpuWithAWatchdog:
+    """🎭 A card's CPU, played by the stand-in for its firmware, which starts
+    again from its ROM when it is bitten. Nothing else of the card is
+    reset, as nothing is when a real watchdog bites."""
+
+    def __init__(self):
+        self._bitten = False
+
+    def is_bitten_as_it_next_wakes(self):
+        self._bitten = True
+
+    def bitten(self):
+        """The host's steps that wake it to be bitten, with a doorbell that
+        says nothing new, and give it the time to start again."""
+        self.is_bitten_as_it_next_wakes()
+        yield sp.write32(card_registers(0) + rings.REQUEST_TAIL, 0)
+        yield sp.wait(sp.us(1))
+
+    def script(self):
+        steps = scripted_firmware().script()
+        operation = next(steps)
+        while not self._bitten:
+            operation = steps.send((yield operation))
+        self._bitten = False
+        yield from scripted_firmware().script()
+
+
 def silent_after(stage):
     """A script for a card's CPU: the stand-in's, until it has said it is at
     `stage`, and no more. With None, it says nothing at all."""
@@ -316,3 +343,62 @@ class TestWhenTheCardStartsAgainInTheMiddleOfItsBoot:
             return (yield from card.identify())
 
         assert play(steps()).firmware_name == "socpuppet script"
+
+
+class TestWhenTheHostResetsACardItHasBooted:
+    def test_the_card_boots_again_and_runs_a_program_as_numpy_does(self):
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            yield from card.reset()
+            return (yield from the_answer_of(card, mlp, x))
+
+        np.testing.assert_array_equal(from_floats(play(steps())), mlp.numpy(x))
+
+
+class TestWhenTheCardsCpuHasStartedAgainByItself:
+    def test_a_check_refuses_a_handle_from_before(self):
+        cpu = ACpuWithAWatchdog()
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            handle = yield from card.load(a_small_mlp().program.image())
+            yield from cpu.bitten()
+            with pytest.raises(sp.StaleHandle):
+                yield from card.check(handle)
+            return True
+
+        assert play(steps(), card=cpu.script)
+
+    def test_recovered_it_boots_again_and_runs_a_program_as_numpy_does(self):
+        cpu = ACpuWithAWatchdog()
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            yield from cpu.bitten()
+            yield from card.recover()
+            return (yield from the_answer_of(card, mlp, x))
+
+        output = play(steps(), card=cpu.script)
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+    def test_a_run_it_was_given_is_lost_and_the_wait_for_it_says_so(self):
+        cpu = ACpuWithAWatchdog()
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            handle = yield from card.load(a_small_mlp().program.image())
+            cpu.is_bitten_as_it_next_wakes()
+            job = yield from card.execute(
+                handle, an_input(seed=1), OUTPUT_LENGTH
+            )
+            with pytest.raises(sp.CardWasReset):
+                yield from card.wait(job)
+            return True
+
+        assert play(steps(), card=cpu.script)
