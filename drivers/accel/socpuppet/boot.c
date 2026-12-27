@@ -114,11 +114,35 @@ static void sp_boot_write_address(struct sp_boot *boot, unsigned int low,
 	sp_boot_write(boot, low + sizeof(u32), upper_32_bits(address));
 }
 
-bool sp_boot_firmware_runs(struct sp_boot *boot)
+static void sp_boot_begin_locked(struct sp_boot *boot)
 {
-	return !boot->from_host ||
-	       sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_STAGE) ==
+	lockdep_assert_held(&boot->lock);
+	if (boot->under_way || boot->stopped)
+		return;
+	boot->under_way = true;
+	boot->end = (struct sp_boot_end){ };
+	queue_work(system_unbound_wq, &boot->work);
+}
+
+/* Whether the firmware of a card that boots from its host runs. */
+static bool sp_boot_firmware_runs(struct sp_boot *boot)
+{
+	return sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_STAGE) ==
 	       ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE;
+}
+
+/* Boot a card that has started again since its last boot, which is @who's
+ * doing. One whose last boot failed is left at that: a reset by its driver is
+ * what tries again.
+ */
+static void sp_boot_again_locked(struct sp_boot *boot, const char *who)
+{
+	lockdep_assert_held(&boot->lock);
+	if (boot->under_way || boot->stopped || boot->end.error ||
+	    sp_boot_firmware_runs(boot))
+		return;
+	dev_warn(boot->dev, "the card started again by %s: booting it\n", who);
+	sp_boot_begin_locked(boot);
 }
 
 /* Reset the card. What it did before that is no news, and it interrupts for
@@ -444,7 +468,9 @@ static void sp_boot_work(struct work_struct *work)
 		sp_boot_reset_card(boot);
 	} else {
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);
-		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE, 0);
+		/* From here on the one news is that it has started again. */
+		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+			      ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
 		/* A read, so that the card has been told. */
 		sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE);
 	}
@@ -455,6 +481,8 @@ static void sp_boot_work(struct work_struct *work)
 	scoped_guard(spinlock_irq, &boot->lock) {
 		boot->end = booting.end;
 		boot->under_way = false;
+		/* It may have as this boot ended, which was no news then. */
+		sp_boot_again_locked(boot, "itself");
 	}
 	wake_up_all(&boot->happened);
 }
@@ -491,18 +519,9 @@ void sp_boot_interrupt(struct sp_boot *boot)
 			return;
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_STATUS, news);
 		boot->news |= news;
+		sp_boot_again_locked(boot, "itself");
 	}
 	wake_up_all(&boot->happened);
-}
-
-static void sp_boot_begin_locked(struct sp_boot *boot)
-{
-	lockdep_assert_held(&boot->lock);
-	if (boot->under_way || boot->stopped)
-		return;
-	boot->under_way = true;
-	boot->end = (struct sp_boot_end){ };
-	queue_work(system_unbound_wq, &boot->work);
 }
 
 void sp_boot_begin(struct sp_boot *boot)
@@ -517,13 +536,11 @@ int sp_boot_wait(struct sp_boot *boot)
 
 	if (!boot->from_host)
 		return 0;
-	/* A card can be reset by others than its driver, and says nothing of
-	 * it. One whose last boot failed is left at that: a reset by its
-	 * driver is what tries again.
+	/* A card that was reset by others than its driver says nothing of it:
+	 * a reset has it interrupt for nothing.
 	 */
 	scoped_guard(spinlock_irq, &boot->lock)
-		if (!boot->end.error && !sp_boot_firmware_runs(boot))
-			sp_boot_begin_locked(boot);
+		sp_boot_again_locked(boot, "a reset that was not its driver's");
 	ret = wait_event_interruptible(boot->happened,
 				       !READ_ONCE(boot->under_way) ||
 				       READ_ONCE(boot->stopped));

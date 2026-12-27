@@ -72,11 +72,6 @@ void sp_boot_init(struct sp_boot *boot, struct device *dev,
 /* Take what the card's interrupt says of a boot: for its handler. */
 void sp_boot_interrupt(struct sp_boot *boot);
 
-/* Whether the card's firmware is there to answer, as it always is on a card
- * that boots itself.
- */
-bool sp_boot_firmware_runs(struct sp_boot *boot);
-
 /* Boot the card from the start, unless that is under way already. */
 void sp_boot_begin(struct sp_boot *boot);
 

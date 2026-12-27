@@ -15,11 +15,18 @@ import struct
 
 import pytest
 
+import socpuppet as sp
 from card_with_a_cpu import LOADER, ROM
 from socpuppet import boot_image
+from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.boot import ROM_BASE, from_host
+from socpuppet.boards.cpu_kit import SYSCON_BASE
 from socpuppet.boards.guest_accelerator import guest_accelerator
-from socpuppet.regs import boot_image_header
+from socpuppet.regs import (
+    accelerator_frontend,
+    boot_image_header,
+    system_controller,
+)
 from test_qemu_guest import (
     BY_THEIR_DRIVER,
     CARDS,
@@ -46,6 +53,12 @@ SLEEPS_FOR_EVER = struct.pack("<II", 0x1050_0073, 0xFFDF_F06F)
 BOOTS_A_CARD = REPO / "tools" / "guest" / "boot_a_card.py"
 OF_A_BOOT = "guest: boot: "
 
+#: The program whose card's CPU starts again unasked, what it says before
+#: each line, and the ID of the run it aborts to have the board do that.
+OUTLIVES_A_RESTART = REPO / "tools" / "guest" / "outlive_a_restart.py"
+OF_A_RESTART = "guest: restart: "
+RESTARTS = 0x9EED_0001
+
 
 @pytest.fixture(scope="module")
 def the_files(firmware) -> dict[str, bytes]:
@@ -68,6 +81,34 @@ def flashless_cards(firmware):
         return board
 
     return make
+
+
+def restart_the_cpu_when_asked():
+    """Have a card's CPU start again, once its host aborts run RESTARTS.
+
+    A script for a master on the card's own bus. 🎭 It stands in for a
+    watchdog: the CPU is reset, and nothing else on the card is.
+    """
+    abort = FRONTEND_BASE + accelerator_frontend.ABORT
+    while (yield sp.read32(abort)) != RESTARTS:
+        yield sp.wait(sp.us(100))
+    yield sp.write32(
+        SYSCON_BASE + system_controller.RESET_REQUEST,
+        system_controller.RESET_REQUEST_RESET,
+    )
+
+
+@pytest.fixture(scope="class")
+def a_card_restarted_said(firmware, the_files) -> list[str]:
+    """What the guest's program said of a card whose CPU started again."""
+    board = guest_accelerator(boot=from_host)
+    restarter = board.platform.add(
+        "restarter", sp.ScriptedBusMaster(restart_the_cpu_when_asked)
+    )
+    board.platform.connect(restarter.socket, board.card.bus.add_input())
+    board.platform.build()
+    board.platform.load_elf(firmware(ROM), via=board.card.cpu.socket)
+    return booted(board, program=OUTLIVES_A_RESTART, files=the_files)
 
 
 @pytest.fixture(scope="class")
@@ -182,6 +223,26 @@ class TestWhenACardThatBootsFromItsHostIsResetBehindItsDriversBack:
             "guest: reset behind the driver on accel0: not enabled; "
             "poll None; receive EIO; the run lost; the next job right" in said
         ), "\n".join(said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenTheCpuOfACardThatBootsFromItsHostStartsAgainUnasked:
+    def test_the_driver_boots_it_again_and_its_run_is_lost(
+        self, a_card_restarted_said
+    ):
+        assert (
+            f"{OF_A_RESTART}the run lost; the next job right"
+            in a_card_restarted_said
+        ), "\n".join(a_card_restarted_said)
+
+    def test_the_kernels_log_says_that_the_card_did_it(
+        self, a_card_restarted_said
+    ):
+        assert (
+            f"{OF_A_RESTART}the kernel's log: the card started again by "
+            "itself: booting it" in a_card_restarted_said
+        ), "\n".join(a_card_restarted_said)
 
 
 @pytest.mark.long
