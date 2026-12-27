@@ -349,7 +349,7 @@ def test_another_machines_toolchains_are_left_and_this_ones_fetched_beside_them(
 # The boot ROM, and the payload of ours for OpenSBI.
 
 
-def test_the_rom_is_built_for_each_kind_of_cpu_and_the_payload_for_rv64(
+def test_the_rom_is_built_for_each_kind_of_cpu_and_the_cards_and_the_payload(
     firmware,
 ):
     firmware.sdk_release()
@@ -358,10 +358,16 @@ def test_the_rom_is_built_for_each_kind_of_cpu_and_the_payload_for_rv64(
 
     assert result.returncode == 0, result.stdout
     compiled = firmware.compiled()
-    assert set(compiled) == {"rom_rv64", "rom_rv32", "sbi_payload"}
+    assert set(compiled) == {
+        "rom_rv64",
+        "rom_rv32",
+        "rom_accelerator",
+        "sbi_payload",
+    }
     for image, march, mabi in (
         ("rom_rv64", "-march=rv64imac_zicsr", "-mabi=lp64"),
         ("rom_rv32", "-march=rv32imac_zicsr", "-mabi=ilp32"),
+        ("rom_accelerator", "-march=rv32imac_zicsr", "-mabi=ilp32"),
         ("sbi_payload", "-march=rv64imac_zicsr", "-mabi=lp64"),
     ):
         assert march in compiled[image]
@@ -1108,7 +1114,7 @@ def test_on_an_apple_silicon_mac_the_kernel_goes_to_docker_and_the_rom_builds_he
     result = firmware.run("rom", "linux")
 
     assert result.returncode == 0, result.stdout
-    assert set(firmware.compiled()) == {"rom_rv64", "rom_rv32", "sbi_payload"}
+    assert "rom_rv64" in firmware.compiled()
     (call,) = firmware.calls("devcontainer.py")
     assert call["args"][:3] == ["python3", "firmware/build.py", "linux"]
 
@@ -1188,6 +1194,9 @@ class Firmware:
         for path in (SCRIPT, VERSIONS, TWISTER_REQUIREMENTS):
             shutil.copy(path, self.root / "firmware" / path.name)
         for path in (
+            "firmware/accelerator_boot/spam.c",
+            "firmware/accelerator_boot/board.h",
+            "firmware/accelerator_boot/rom/spam.c",
             "firmware/boot/start.S",
             "firmware/boot/eggs.c",
             "firmware/rom/spam.c",

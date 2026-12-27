@@ -71,12 +71,14 @@ class HostThatBootsTheCard:
     """🎭 A host's side of a boot, which keeps what the card told it.
 
     It offers each of `offers` in turn, the next when one is refused, and
-    has the `images` a loader may ask for, by number.
+    has the `images` a loader may ask for, by number. It has room for
+    `log_size` bytes of the card's boot log.
     """
 
-    def __init__(self, *, offers, images):
+    def __init__(self, *, offers, images, log_size=LOG_SIZE):
         self._offers = list(offers)
         self._images = images
+        self._log_size = log_size
         self.stages = []
         self.loader_results = []
         self.asks = []
@@ -94,7 +96,7 @@ class HostThatBootsTheCard:
         """Give the card room for its log, and have it interrupt."""
         self.log = ""
         yield from self._set_pair("BOOT_LOG_ADDRESS", LOG_AT)
-        yield from self._set("BOOT_LOG_SIZE", LOG_SIZE)
+        yield from self._set("BOOT_LOG_SIZE", self._log_size)
         yield from self._set(
             "BOOT_INTERRUPT_ENABLE",
             accelerator_rings.BOOT_INTERRUPT_ENABLE_STAGE

@@ -1,0 +1,186 @@
+"""The ROM of a card with no flash, on the card's own CPU.
+
+The host is 🎭 a script (flashless_card.py), and the ROM is the real one
+(firmware/accelerator_boot). The loader it is offered here is a few
+instructions that say a word on the card's console: the real loader is
+test_accelerator_loader.py's.
+"""
+
+import zlib
+
+import pytest
+
+import socpuppet as sp
+from card_with_a_cpu import play
+from flashless_card import LOG_AT, NOWHERE, HostThatBootsTheCard, Offer
+from riscv_program import says
+from socpuppet.boards.accelerator_card import FRONTEND_BASE
+from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, UART_BASE
+from socpuppet.boot_image import BootImage
+from socpuppet.regs import accelerator_frontend, accelerator_rings
+
+pytestmark = pytest.mark.platform
+
+ACCEPTED = accelerator_rings.LOADER_RESULT_ACCEPTED
+#: Far more than the ROM needs for a loader of a few instructions, and an
+#: end to a run that is stuck.
+LONG_ENOUGH = sp.ms(20)
+
+
+def an_image(payload, *, at=SRAM_BASE, xlen=32):
+    """A boot image of `payload`, to be loaded and entered at `at`."""
+    return BootImage(
+        name="spam", xlen=xlen, load_address=at, entry=at, payload=payload
+    ).to_bytes()
+
+
+#: What the loader here says, and the loader.
+WORD = "eggs"
+A_PROGRAM = says(WORD, uart=UART_BASE)
+GOOD_LOADER = an_image(A_PROGRAM)
+
+
+def a_host(*offers, **options):
+    """A host with loaders to offer, one after the other."""
+    return HostThatBootsTheCard(offers=offers, images={}, **options)
+
+
+def until_a_loader_is_accepted(host):
+    """The host's steps until the ROM has accepted a loader of its."""
+
+    def nothing_is_asked(_):
+        yield from ()
+
+    yield from host.make_ready()
+    while ACCEPTED not in host.loader_results:
+        yield from host.see_to(nothing_is_asked)
+
+
+class TestWhenTheHostOffersALoader:
+    def test_the_rom_accepts_it_and_it_runs(self, firmware):
+        host = a_host(Offer(GOOD_LOADER))
+
+        played = play(
+            until_a_loader_is_accepted(host), firmware, timeout=LONG_ENOUGH
+        )
+        played.platform.run(LONG_ENOUGH)
+
+        assert host.stages == [accelerator_rings.BOOT_STAGE_ROM]
+        assert played.console.endswith(WORD)
+
+    def test_the_host_has_read_what_the_rom_said_by_the_time_it_is_accepted(
+        self, firmware
+    ):
+        host = a_host(Offer(GOOD_LOADER))
+
+        play(until_a_loader_is_accepted(host), firmware, timeout=LONG_ENOUGH)
+
+        assert host.log == (
+            f"rom: spam: {len(A_PROGRAM)} bytes to {SRAM_BASE:#x}, "
+            f"jumping to {SRAM_BASE:#x}\n"
+        )
+
+
+class TestWhenTheHostHasNoLoaderToOffer:
+    def test_the_card_sleeps_until_nothing_in_the_simulation_is_left_to_do(
+        self, firmware
+    ):
+        host = a_host()
+
+        played = play(host.make_ready(), firmware, timeout=LONG_ENOUGH)
+        # With no limit: a CPU that asked again and again would never end it.
+        played.platform.run()
+
+        assert played.platform.peek32(
+            FRONTEND_BASE + accelerator_frontend.BOOT_STAGE,
+            via=played.card.cpu.socket,
+        ) == (accelerator_frontend.BOOT_STAGE_ROM)
+
+
+class TestWhenTheHostHasRoomForOnlyAFewBytesOfTheBootLog:
+    def test_the_rom_writes_as_many_of_what_it_says_and_no_more(self, firmware):
+        host = a_host(Offer(GOOD_LOADER), log_size=len("rom: spam"))
+
+        played = play(
+            until_a_loader_is_accepted(host), firmware, timeout=LONG_ENOUGH
+        )
+
+        assert host.log == "rom: spam"
+        assert played.platform.peek(
+            LOG_AT + len(host.log), 8, via=played.host.socket
+        ) == bytes(8)
+
+
+def damaged(image):
+    """`image`, with a bit of its last byte turned over."""
+    return image[:-1] + bytes([image[-1] ^ 1])
+
+
+#: The last address of the card's SRAM, where no program fits.
+THE_LAST_BYTE = SRAM_BASE + SRAM_SIZE - 1
+#: What is wrong with a loader, the reason the ROM gives for refusing it,
+#: and its sentence.
+REFUSALS = [
+    pytest.param(
+        Offer(b"spam" * 100),
+        accelerator_rings.LOADER_RESULT_NOT_AN_IMAGE,
+        "rom: what the host has is not an image",
+        id="not an image",
+    ),
+    pytest.param(
+        Offer(an_image(A_PROGRAM, xlen=64)),
+        accelerator_rings.LOADER_RESULT_WRONG_WIDTH,
+        "rom: spam is a 64-bit image, and this is a 32-bit CPU",
+        id="for a 64-bit CPU",
+    ),
+    pytest.param(
+        Offer(damaged(GOOD_LOADER)),
+        accelerator_rings.LOADER_RESULT_BAD_CRC,
+        "rom: spam: bad CRC: its header says "
+        f"{zlib.crc32(A_PROGRAM):#010x}, and its bytes come to "
+        f"{zlib.crc32(damaged(A_PROGRAM)):#010x}",
+        id="damaged",
+    ),
+    pytest.param(
+        Offer(an_image(A_PROGRAM, at=THE_LAST_BYTE)),
+        accelerator_rings.LOADER_RESULT_TOO_BIG,
+        f"rom: spam: no room for {len(A_PROGRAM)} bytes at {THE_LAST_BYTE:#x}",
+        id="too big for where it goes",
+    ),
+    pytest.param(
+        Offer(an_image(A_PROGRAM, at=0)),
+        accelerator_rings.LOADER_RESULT_TOO_BIG,
+        f"rom: spam: no room for {len(A_PROGRAM)} bytes at 0x0",
+        id="for where there is no memory",
+    ),
+    pytest.param(
+        Offer(GOOD_LOADER[:-1]),
+        accelerator_rings.LOADER_RESULT_CUT_SHORT,
+        "rom: the host has less of the image than there is",
+        id="cut short",
+    ),
+    pytest.param(
+        Offer(GOOD_LOADER, said_to_be_at=NOWHERE),
+        accelerator_rings.LOADER_RESULT_HOST_MEMORY,
+        "rom: the host's memory could not be read at 0x1_80040000",
+        id="where the host has no memory",
+    ),
+]
+
+
+@pytest.mark.parametrize(("bad", "reason", "sentence"), REFUSALS)
+class TestWhenTheHostOffersALoaderTheRomCannotStart:
+    def test_the_rom_gives_the_reason_and_starts_the_next_one_offered(
+        self, bad, reason, sentence, firmware
+    ):
+        host = a_host(bad, Offer(GOOD_LOADER))
+
+        played = play(
+            until_a_loader_is_accepted(host), firmware, timeout=LONG_ENOUGH
+        )
+        played.platform.run(LONG_ENOUGH)
+
+        assert host.loader_results == [reason, ACCEPTED]
+        assert played.console.startswith(f"{sentence}\n")
+        assert host.log.startswith(f"{sentence}\n")
+        assert played.console.endswith(WORD)

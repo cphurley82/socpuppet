@@ -12,13 +12,16 @@ import re
 
 import pytest
 
-from socpuppet.boards import boot, cpu_kit, host
+from socpuppet.boards import accelerator_card, boot, cpu_kit, host
 
 ROM = pathlib.Path(__file__).parents[2] / "firmware/rom"
 #: The header of the host, which has the one 64-bit CPU, and the header of
 #: the kit every 32-bit CPU has.
 FOR_THE_HOST = "board_rv64.h"
 FOR_A_32_BIT_CPU = "board_rv32.h"
+#: The header of the programs a card with no flash boots with: its ROM and
+#: its loader.
+FOR_A_CARD = "../accelerator_boot/board.h"
 
 
 def defined(name, header):
@@ -75,6 +78,22 @@ class TestWhereA32BitCpusBootRomHasItsCpusThings:
         assert defined("STACK_TOP", FOR_A_32_BIT_CPU) == (
             cpu_kit.SRAM_BASE + cpu_kit.SRAM_SIZE
         )
+
+
+class TestWhereACardsBootProgramsHaveItsThings:
+    @pytest.mark.parametrize(
+        ("name", "address"),
+        [
+            ("UART_BASE", cpu_kit.UART_BASE),
+            ("PLIC_BASE", cpu_kit.PLIC_BASE),
+            ("FRONTEND_BASE", accelerator_card.FRONTEND_BASE),
+            ("DMA_BASE", accelerator_card.DMA_BASE),
+            ("SRAM_BASE", cpu_kit.SRAM_BASE),
+            ("STACK_TOP", cpu_kit.SRAM_BASE + cpu_kit.SRAM_SIZE),
+        ],
+    )
+    def test_each_is_where_the_board_has_it(self, name, address):
+        assert defined(name, FOR_A_CARD) == address
 
 
 class TestWhereTheBootRomIsLinkedToRunFrom:

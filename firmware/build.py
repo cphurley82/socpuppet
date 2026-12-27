@@ -10,8 +10,9 @@ The parts, each of which fetches or builds what it needs first:
   llvm         the SDK's LLVM, for OpenSBI and EDK2
   zephyr-tree  Zephyr itself, a venv for its build scripts and twister's,
                and a west workspace around it
-  rom          the boot ROM, for each kind of CPU, and sbi_payload, a
-               program of ours for OpenSBI to jump to
+  rom          the boot ROM, for each kind of CPU, the ROM of a card that
+               boots from its host, and sbi_payload, a program of ours for
+               OpenSBI to jump to
   opensbi      OpenSBI for the host, as fw_jump, with its test_payload
   zephyr       Zephyr's images: four samples and two of its tests, and
                four applications of ours, for the boards they run on
@@ -639,12 +640,15 @@ class Build:
     # What is built with the SDK's compiler and nothing of Zephyr's.
 
     def rom(self) -> None:
-        """The boot ROM, for each kind of CPU, and sbi_payload.
+        """The boot ROM, for each kind of CPU, a card's, and sbi_payload.
 
         The ROM is a program with no operating system and no C library
         under it, linked to run from where a socpuppet CPU has its ROM. It
         includes the register maps the Zephyr module carries, for the
         system controller and for the header of the image it loads.
+
+        An accelerator card with no flash has a ROM of its own, which gets
+        its loader from the card's host.
 
         sbi_payload is a program in supervisor mode that makes the calls of
         SBI's that OpenSBI's test_payload does not. It is built as the ROM
@@ -666,6 +670,16 @@ class Build:
                 rom / "rom.ld",
                 (BOOT, rom),
             )
+        say("Building the ROM of a card with no flash")
+        card = REPOSITORY / "firmware" / "accelerator_boot"
+        self.bare_metal(
+            self.out / "rom_accelerator",
+            "rv32imac_zicsr",
+            "ilp32",
+            card / "board.h",
+            rom / "rom.ld",
+            (BOOT, card, card / "rom"),
+        )
         say("Building the payload of ours for OpenSBI")
         payload = REPOSITORY / "firmware" / "sbi_payload"
         self.bare_metal(
