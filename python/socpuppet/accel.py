@@ -33,6 +33,7 @@ import mmap
 import os
 import select
 import struct
+from typing import NamedTuple
 
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
@@ -50,7 +51,7 @@ _READ = 2
 _DRM_COMMAND_BASE = 0x40
 #: The structs each passes, in the machine's own byte order.
 _CREATE_BO = struct.Struct("=QIIQ")
-_STATE = struct.Struct("=II")
+_STATE = struct.Struct("=IIIIII")
 _SEND = struct.Struct("=QII")
 _RECEIVE = struct.Struct("=QII")
 _ABORT = struct.Struct("=II")
@@ -58,6 +59,8 @@ _ABORT = struct.Struct("=II")
 _GEM_CLOSE = struct.Struct("=II")
 #: The card is enabled (DRM_SOCPUPPET_STATE_ENABLED).
 _ENABLED = 0x1
+#: The images a card boots from, by their numbers (DRM_SOCPUPPET_BOOT_*).
+_IMAGES = ("loader", "firmware")
 
 
 def _ioc(direction: int, number: int, size: int) -> int:
@@ -81,6 +84,17 @@ DRM_IOCTL_SOCPUPPET_RESET = _ioc(0, _DRM_COMMAND_BASE + 0x06, 0)
 #: How long a wait for the card's answer lasts before it gives up: far
 #: longer than a card takes, which is well under a second.
 _PATIENCE_MS = 60_000
+
+
+class CardBootEnd(NamedTuple):
+    """How the driver's last boot of a card with no flash ended."""
+
+    #: The errno `enable` and `reset` fail with, or 0 if the card's firmware
+    #: runs or is on its way.
+    error: int
+    #: Which image was the matter, "loader" or "firmware", if `error` is
+    #: `ENOENT`: there was no file of it.
+    image: str
 
 
 class AccelCardDriver:
@@ -112,10 +126,13 @@ class AccelCardDriver:
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it."""
         yield from ()
-        state = bytearray(_STATE.size)
-        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_STATE, state)
-        flags, _ = _STATE.unpack(state)
+        flags, *_ = self._state()
         return bool(flags & _ENABLED)
+
+    def last_boot(self) -> CardBootEnd:
+        """How the card last booted, for one that boots from its host."""
+        _, _, error, image, _, _ = self._state()
+        return CardBootEnd(error, _IMAGES[image])
 
     def send(self, request: bytes) -> Steps[None]:
         """Have the driver put a request in the ring, and ring the doorbell."""
@@ -218,6 +235,12 @@ class AccelCardDriver:
         fcntl.ioctl(
             self._device, DRM_IOCTL_SOCPUPPET_ABORT, _ABORT.pack(last, 0)
         )
+
+    def _state(self) -> tuple[int, ...]:
+        """What the driver says of the card, field by field."""
+        state = bytearray(_STATE.size)
+        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_STATE, state)
+        return _STATE.unpack(state)
 
     def _receive(self, timeout_ms: int) -> bytes | None:
         """The next response, waiting up to `timeout_ms`: None if none came."""

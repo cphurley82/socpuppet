@@ -55,14 +55,34 @@ struct drm_socpuppet_create_bo {
 /* The card is enabled: a reset of the card disables it. */
 #define DRM_SOCPUPPET_STATE_ENABLED	0x1
 
+/* The images a card with no flash boots from: a loader, which its ROM takes,
+ * and what the loader asks for, by the card's own numbers.
+ */
+#define DRM_SOCPUPPET_BOOT_LOADER	0
+#define DRM_SOCPUPPET_BOOT_FIRMWARE	1
+
 /**
  * struct drm_socpuppet_state - how the card is
  * @flags: out: DRM_SOCPUPPET_STATE_*
  * @pad: zero
+ * @boot_error: out: how the last boot of a card with no flash ended: 0 if
+ *	its firmware runs or is on its way, or the errno that ENABLE and
+ *	RESET fail with. Always 0 for a card that boots itself
+ * @boot_image: out: which image was the matter, if that is ENOENT:
+ *	DRM_SOCPUPPET_BOOT_*
+ * @boot_result: zero
+ * @boot_stage: zero
+ *
+ * It ends at @pad for a program built before a card could boot from its
+ * host, which is given that much.
  */
 struct drm_socpuppet_state {
 	__u32 flags;
 	__u32 pad;
+	__u32 boot_error;
+	__u32 boot_image;
+	__u32 boot_result;
+	__u32 boot_stage;
 };
 
 /**

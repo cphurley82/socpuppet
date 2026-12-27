@@ -27,6 +27,7 @@
 #include <socpuppet/regs/accelerator_rings.h>
 
 #include "boot.h"
+#include "uapi/drm/socpuppet_accel.h"
 
 /* The files a card boots from, in /lib/firmware: each a boot image, as
  * `socpuppet boot-image` makes one.
@@ -35,6 +36,15 @@
 #define SP_FIRMWARE_FILE	"socpuppet/accelerator_firmware.img"
 MODULE_FIRMWARE(SP_LOADER_FILE);
 MODULE_FIRMWARE(SP_FIRMWARE_FILE);
+
+/* What each image is called, and its file. */
+static const struct {
+	const char *name;
+	const char *file;
+} sp_images[] = {
+	[DRM_SOCPUPPET_BOOT_LOADER] = { "loader", SP_LOADER_FILE },
+	[DRM_SOCPUPPET_BOOT_FIRMWARE] = { "firmware", SP_FIRMWARE_FILE },
+};
 
 /* How long a card may say nothing in the middle of a boot. */
 #define SP_BOOT_SILENCE_MS	10000
@@ -49,8 +59,9 @@ MODULE_FIRMWARE(SP_FIRMWARE_FILE);
 /* What one boot has in hand, until it ends. */
 struct sp_booting {
 	struct sp_boot *boot;
-	const struct firmware *loader;
-	const struct firmware *firmware;
+	struct sp_boot_end end;
+	/* The images' files, by their numbers. */
+	const struct firmware *files[ARRAY_SIZE(sp_images)];
 	/* What the card may be reading: a copy, in memory its DMA reaches. */
 	void *lent;
 	dma_addr_t lent_dma;
@@ -130,8 +141,6 @@ static void sp_boot_make_room_for_the_log(struct sp_booting *booting)
 {
 	struct sp_boot *boot = booting->boot;
 
-	scoped_guard(mutex, &boot->log_lock)
-		boot->log_length = 0;
 	booting->log_room = dma_alloc_coherent(boot->dev, SP_BOOT_LOG_SIZE,
 					       &booting->log_dma, GFP_KERNEL);
 	if (!booting->log_room)
@@ -187,7 +196,7 @@ DEFINE_SHOW_ATTRIBUTE(sp_boot_log);
 
 static int sp_boot_offer_the_loader(struct sp_booting *booting)
 {
-	const struct firmware *loader = booting->loader;
+	const struct firmware *loader = booting->files[DRM_SOCPUPPET_BOOT_LOADER];
 	int ret;
 
 	ret = sp_boot_lend(booting, loader->data, loader->size,
@@ -206,7 +215,8 @@ static int sp_boot_offer_the_loader(struct sp_booting *booting)
 static int sp_boot_find_the_piece(struct sp_booting *booting)
 {
 	struct sp_boot *boot = booting->boot;
-	const struct firmware *image = booting->firmware;
+	const struct firmware *image =
+		booting->files[DRM_SOCPUPPET_BOOT_FIRMWARE];
 	u32 offset, length;
 	int ret;
 
@@ -284,15 +294,35 @@ static int sp_boot_see_the_card_through(struct sp_booting *booting)
 	return ret;
 }
 
+/* Read the images' files, which are read at every boot: a reset is all it
+ * takes to have the card run a new one.
+ */
+static int sp_boot_read_the_files(struct sp_booting *booting)
+{
+	struct device *dev = booting->boot->dev;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(sp_images); i++) {
+		ret = firmware_request_nowarn(&booting->files[i],
+					      sp_images[i].file, dev);
+		if (ret) {
+			dev_err(dev, "cannot boot the card: its %s, %s, could not be read from /lib/firmware: %pe\n",
+				sp_images[i].name, sp_images[i].file,
+				ERR_PTR(ret));
+			booting->end.image = i;
+			return ret;
+		}
+	}
+	return 0;
+}
+
 static int sp_boot_the_card(struct sp_booting *booting)
 {
 	struct sp_boot *boot = booting->boot;
 	int ret;
 
-	ret = request_firmware(&booting->loader, SP_LOADER_FILE, boot->dev);
-	if (ret)
-		return ret;
-	ret = request_firmware(&booting->firmware, SP_FIRMWARE_FILE, boot->dev);
+	ret = sp_boot_read_the_files(booting);
 	if (ret)
 		return ret;
 	sp_boot_make_room_for_the_log(booting);
@@ -305,15 +335,17 @@ static void sp_boot_work(struct work_struct *work)
 {
 	struct sp_boot *boot = container_of(work, struct sp_boot, work);
 	struct sp_booting booting = { .boot = boot };
-	int ret;
+	unsigned int i;
 
 	/* Whatever the card was in the middle of, it starts from its ROM. */
 	sp_boot_reset_card(boot);
-	ret = sp_boot_the_card(&booting);
+	scoped_guard(mutex, &boot->log_lock)
+		boot->log_length = 0;
+	booting.end.error = sp_boot_the_card(&booting);
 	/* A card that is given up is stopped before it loses the memory it
 	 * was told of.
 	 */
-	if (ret) {
+	if (booting.end.error) {
 		sp_boot_reset_card(boot);
 	} else {
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);
@@ -323,10 +355,10 @@ static void sp_boot_work(struct work_struct *work)
 	}
 	sp_boot_take_back(&booting);
 	sp_boot_take_the_logs_room_back(&booting);
-	release_firmware(booting.firmware);
-	release_firmware(booting.loader);
+	for (i = 0; i < ARRAY_SIZE(booting.files); i++)
+		release_firmware(booting.files[i]);
 	scoped_guard(spinlock_irq, &boot->lock) {
-		boot->error = ret;
+		boot->end = booting.end;
 		boot->under_way = false;
 	}
 	wake_up_all(&boot->happened);
@@ -374,7 +406,7 @@ static void sp_boot_begin_locked(struct sp_boot *boot)
 	if (boot->under_way || boot->stopped)
 		return;
 	boot->under_way = true;
-	boot->error = 0;
+	boot->end = (struct sp_boot_end){ };
 	queue_work(system_unbound_wq, &boot->work);
 }
 
@@ -395,7 +427,13 @@ int sp_boot_wait(struct sp_boot *boot)
 				       READ_ONCE(boot->stopped));
 	if (ret)
 		return ret;
-	return READ_ONCE(boot->stopped) ? -ENODEV : READ_ONCE(boot->error);
+	return READ_ONCE(boot->stopped) ? -ENODEV : sp_boot_last(boot).error;
+}
+
+struct sp_boot_end sp_boot_last(struct sp_boot *boot)
+{
+	guard(spinlock_irqsave)(&boot->lock);
+	return boot->end;
 }
 
 void sp_boot_stop(struct sp_boot *boot)

@@ -340,12 +340,15 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 {
 	struct drm_socpuppet_state *args = data;
 	struct sp_card *card = to_sp_card(drm);
+	struct sp_boot_end end = sp_boot_last(&card->boot);
 	int idx;
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	args->flags = 0;
-	args->pad = 0;
+	*args = (struct drm_socpuppet_state){
+		.boot_error = -end.error,
+		.boot_image = end.image,
+	};
 	if (sp_read(card, ACCELERATOR_RINGS_CONTROL) &
 	    ACCELERATOR_RINGS_CONTROL_ENABLE)
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;

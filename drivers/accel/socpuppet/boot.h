@@ -19,6 +19,14 @@ struct dentry;
 /* How much a card may say as it boots: two short lines, for ours. */
 #define SP_BOOT_LOG_SIZE	4096
 
+/* How a boot ended, as the user API's struct drm_socpuppet_state says it. */
+struct sp_boot_end {
+	/* 0, or the negative errno it failed with. */
+	int error;
+	/* Which image was the matter: DRM_SOCPUPPET_BOOT_*. */
+	u32 image;
+};
+
 /*
  * A card's boots. All of it is boot.c's, and for a card that boots itself
  * nothing but @from_host is ever looked at.
@@ -42,8 +50,8 @@ struct sp_boot {
 	bool under_way;
 	/* The driver is letting go of the card: no more boots. */
 	bool stopped;
-	/* How the last boot ended: 0, or why it failed. */
-	int error;
+	/* How the last boot ended. */
+	struct sp_boot_end end;
 	/* What the card said in its last boot, kept for whoever asks. */
 	struct mutex log_lock;
 	size_t log_length;
@@ -67,6 +75,9 @@ void sp_boot_begin(struct sp_boot *boot);
  * it was reset. Returns 0, or why its last boot failed, or -ERESTARTSYS.
  */
 int sp_boot_wait(struct sp_boot *boot);
+
+/* How the card's last boot ended. */
+struct sp_boot_end sp_boot_last(struct sp_boot *boot);
 
 /* End the boot under way, if there is one, and start no more. */
 void sp_boot_stop(struct sp_boot *boot);

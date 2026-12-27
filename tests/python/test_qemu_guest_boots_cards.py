@@ -117,6 +117,33 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             "the next job right"
         ], "\n".join(a_card_booted_said)
 
+    def test_a_program_built_before_the_driver_booted_cards_reads_its_state(
+        self, a_card_booted_said
+    ):
+        assert what_was_said(a_card_booted_said, "an older program") == [
+            "flags 1, in 8 bytes"
+        ], "\n".join(a_card_booted_said)
+
+    def test_a_file_that_is_missing_is_named_to_the_program_and_in_the_log(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "no loader")
+
+        assert said == [
+            "reset ENOENT: the loader",
+            "enable ENOENT: the loader",
+            "the kernel's log: cannot boot the card: its loader, "
+            "socpuppet/accelerator_loader.img, could not be read from "
+            "/lib/firmware: -ENOENT",
+        ], "\n".join(a_card_booted_said)
+
+    def test_a_reset_boots_it_once_its_files_are_mended(
+        self, a_card_booted_said
+    ):
+        assert what_was_said(a_card_booted_said, "mended") == [
+            "the next job right"
+        ], "\n".join(a_card_booted_said)
+
 
 def what_was_said(said, when, *, of=""):
     """What the guest's program said `when`, of what starts with `of`."""
