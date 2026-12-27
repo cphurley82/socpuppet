@@ -20,6 +20,7 @@ from accelerator_mlp import (
     from_floats,
 )
 from bad_images import bad_images
+from cpu_with_a_watchdog import ACpuWithAWatchdog
 from socpuppet.accelerator_boot import name_of
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
@@ -66,36 +67,6 @@ def play(steps, *, card=None, cards=1, boot=from_host):
     board.platform.run_until(lambda: bool(returned), timeout=sp.s(60))
     assert returned, "The host's script did not get to its end."
     return returned[0]
-
-
-class ACpuWithAWatchdog:
-    """🎭 A card's CPU, played by the stand-in for its firmware, which starts
-    again from its ROM when it is bitten. Nothing else of the card is
-    reset, as nothing is when a real watchdog bites."""
-
-    def __init__(self):
-        self._bitten = False
-
-    def is_bitten_as_it_next_wakes(self):
-        self._bitten = True
-
-    def bitten(self):
-        """The host's steps that wake it to be bitten, with a doorbell that
-        says nothing new, and wait until it is back in its ROM."""
-        self.is_bitten_as_it_next_wakes()
-        tail = yield from register("REQUEST_TAIL")
-        yield sp.write32(card_registers(0) + rings.REQUEST_TAIL, tail)
-        while (yield from register("BOOT_STAGE")) != rings.BOOT_STAGE_ROM:
-            # Any time at all lets the card's script have its turn.
-            yield sp.wait(sp.ns(1))
-
-    def script(self):
-        steps = scripted_firmware().script()
-        operation = next(steps)
-        while not self._bitten:
-            operation = steps.send((yield operation))
-        self._bitten = False
-        yield from scripted_firmware().script()
 
 
 def silent_after(stage):
