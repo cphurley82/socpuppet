@@ -138,6 +138,24 @@ class TestWhenTheHostIsLongInOfferingALoader:
         assert played.console.endswith(WORD)
 
 
+class TestWhenTheHostHasNoOtherLoaderAfterOneIsRefused:
+    def test_the_rom_refuses_it_once_and_sleeps(self, firmware):
+        host = a_host(Offer(b"spam" * 100))
+
+        def until_it_is_refused():
+            yield from host.make_ready()
+            while not host.loader_results:
+                yield from host.see_to(leave_it)
+
+        played = play(until_it_is_refused(), firmware, timeout=LONG_ENOUGH)
+        # Time enough to refuse it many times over.
+        played.platform.run(LONG_ENOUGH)
+
+        assert played.console == "rom: what the host has is not an image\n"
+        # With no limit: it ends only if the card is asleep.
+        played.platform.run()
+
+
 class TestWhenTheHostHasRoomForOnlyAFewBytesOfTheBootLog:
     def test_the_rom_writes_as_many_of_what_it_says_and_no_more(self, firmware):
         host = a_host(Offer(GOOD_LOADER), log_size=len("rom: spam"))

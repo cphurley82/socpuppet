@@ -70,10 +70,10 @@ class Ask(NamedTuple):
 class HostThatBootsTheCard:
     """🎭 A host's side of a boot, which keeps what the card told it.
 
-    It offers each of `offers` in turn, the next when one is refused, and
-    has the `images` a loader may ask for, by number, which it says are at
-    `images_said_to_be_at`. It has room for `log_size` bytes of the card's
-    boot log.
+    It offers each of `offers` in turn, the next when one is refused, until
+    there are no more. It has the `images` a loader may ask for, by number,
+    which it says are at `images_said_to_be_at`, and room for `log_size`
+    bytes of the card's boot log.
     """
 
     def __init__(
@@ -177,6 +177,8 @@ class HostThatBootsTheCard:
         )
 
     def _offer_the_next(self):
+        if not self._offers:
+            return
         image, said_to_be_at = self._offers.pop(0)
         yield sp.write(LOADER_AT, image)
         yield from self._set_pair("LOADER_ADDRESS", said_to_be_at)
