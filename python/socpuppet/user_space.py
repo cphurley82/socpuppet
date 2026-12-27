@@ -199,7 +199,7 @@ class UserSpaceHost:
             # So that the card can be opened again: it is disabled, and so
             # reaches none of the memory, before the memory is given back.
             self.carry_out(driver.close())
-            self._functions.remove(function)
+            self._functions.pop()
             self._interrupting.remove(function)
             self._shares.release(share)
             raise

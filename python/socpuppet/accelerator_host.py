@@ -243,7 +243,8 @@ class Card:
     def boot_log(self) -> str:
         """What the card's ROM and its loader said as it last booted.
 
-        A line or so for each image, for a card that boots from its host.
+        A line or so for each image, for a card that boots from its host. A
+        boot that failed has its log in its error (`sp.CardBootError`).
         Empty for one that boots itself, which its host never hears boot.
         """
         return self._driver.boot_log

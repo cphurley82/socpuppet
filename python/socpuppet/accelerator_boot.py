@@ -162,7 +162,10 @@ class CardBoot:
             )
 
     def _check(self, image: str, result: int) -> None:
-        """Raise CardBootRefused unless the card accepted `image`."""
+        """Raise CardBootRefused unless the card accepted `image`.
+
+        A loader's result is out of the same list of numbers as an image's.
+        """
         if result == rings.IMAGE_RESULT_ACCEPTED:
             return
         raise CardBootRefused(

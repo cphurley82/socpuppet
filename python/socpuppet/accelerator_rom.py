@@ -28,8 +28,6 @@ from socpuppet.regs import dma_engine
 #: they could not, or `_HERE`.
 type _Fetch = Callable[[int, int, int], Steps[int]]
 
-#: An image's result is one list of numbers, whichever of the two registers
-#: it goes in, so the ROM and the loader check an image with the same steps.
 #: What a fetch says of a piece that is in the card's memory: nothing yet.
 _HERE = frontend.IMAGE_RESULT_NONE
 
@@ -48,10 +46,11 @@ class RomAndLoader:
     """🎭 Stand-in for what a flashless card runs before its firmware.
 
     `frontend_at` and `dma_at` are where the two devices' register blocks
-    are on the card's bus. `scratch` is where in the card's memory there is
+    are on the card's bus, and `memory` where the card's memory starts: how
+    big it is, the frontend's straps say. `scratch` is where in it there is
     room for an image's header, or a line of the boot log, on its way
-    through, and `images_from` where
-    the memory an image may be loaded into starts.
+    through, and `images_from` where what an image may be loaded into
+    starts.
     """
 
     def __init__(
@@ -59,23 +58,22 @@ class RomAndLoader:
         *,
         frontend_at: int,
         dma_at: int,
+        memory: int,
         scratch: int,
         images_from: int,
     ) -> None:
         self._frontend = frontend_at
         self._dma = dma_at
+        self._memory = memory
         self._scratch = scratch
         self._images_from = images_from
-        self._memory_end = images_from
 
-    def boot(self, *, memory_end: int) -> Steps[bool]:
+    def boot(self) -> Steps[bool]:
         """Boot the card, up to where its firmware starts.
 
-        `memory_end` is where the card's memory ends. Returns whether there
-        is a firmware to start: if the loader could not have it, the card
-        does no more until it is reset.
+        Returns whether there is a firmware to start: if the loader could
+        not have it, the card does no more until it is reset.
         """
-        self._memory_end = memory_end
         yield from self._set(
             frontend.INTERRUPT_ENABLE,
             frontend.INTERRUPT_ENABLE_LOADER_OFFERED
@@ -122,7 +120,9 @@ class RomAndLoader:
 
         Returns what became of it, and that in words for the boot log. It
         is checked as the boot ROM in firmware/rom checks one, and the sum
-        is of what is now in the card's memory.
+        is of what is now in the card's memory. A result is out of one list
+        of numbers, whichever of the two registers it goes in, so the ROM
+        and the loader share these steps.
         """
         refused = yield from fetch(0, header.SIZE, self._scratch)
         if refused:
@@ -139,7 +139,8 @@ class RomAndLoader:
             )
         length = word(head, header.LENGTH)
         to = word(head, header.LOAD_ADDRESS_LOW)
-        if to < self._images_from or to + length > self._memory_end:
+        end = self._memory + (yield from self._get(frontend.MEMORY_SIZE))
+        if to < self._images_from or to + length > end:
             return frontend.IMAGE_RESULT_TOO_BIG, (
                 f"{name}: no room for {length} bytes at {to:#x}"
             )

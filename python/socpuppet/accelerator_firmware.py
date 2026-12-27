@@ -177,6 +177,7 @@ class AcceleratorFirmware:
             frontend_at=frontend,
             dma_at=dma,
             scratch=memory + _ROM_AND_LOADER_AT,
+            memory=memory,
             images_from=memory + _OWN,
         )
         self._power_on()
@@ -229,11 +230,7 @@ class AcceleratorFirmware:
         if (
             yield from self._get(accelerator_frontend.BOOT_STAGE)
         ) != accelerator_frontend.BOOT_STAGE_BOOTS_ITSELF:
-            if not (
-                yield from self._rom_and_loader.boot(
-                    memory_end=self._own + memory_size
-                )
-            ):
+            if not (yield from self._rom_and_loader.boot()):
                 return
             yield write32(
                 self._frontend + accelerator_frontend.BOOT_STAGE,
