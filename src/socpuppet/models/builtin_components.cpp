@@ -477,6 +477,7 @@ Registry BuiltinComponents() {
                 parameters.Optional("memory_size", 0, kFitsIn32Bits)),
             .forwarder_offset = static_cast<std::uint32_t>(
                 parameters.Optional("forwarder_offset", 0, kFitsIn32Bits)),
+            .boots_from_host = parameters.Optional("boots_from_host", 0) != 0,
         });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),

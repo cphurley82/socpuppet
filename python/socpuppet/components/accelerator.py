@@ -65,9 +65,11 @@ class AcceleratorFrontend(Component):
     its firmware to read: its `serial_number`, which no other card on the
     host may share, and its `memory_size`, how many bytes of memory it
     has. A third is for its host: `forwarder_offset`, where in the card's
-    BAR0 its scale-up forwarder's registers are, or 0 if it has none. 🎓
-    A real card's firmware learns these from fuses and pins set when the
-    card is made.
+    BAR0 its scale-up forwarder's registers are, or 0 if it has none. And
+    one is for both: `boots_from_host`, for a card with no flash, whose
+    host boots it through the boot registers that both blocks have. Unless
+    it is given, the card says it boots itself. 🎓 A real card's firmware
+    learns these from fuses and pins set when the card is made.
     """
 
     implementation = "accelerator_frontend"
@@ -75,6 +77,7 @@ class AcceleratorFrontend(Component):
     serial_number: int = 0
     memory_size: int = 0
     forwarder_offset: int = 0
+    boots_from_host: bool = False
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
     #: The CPU's register block, as big as its register map says.
