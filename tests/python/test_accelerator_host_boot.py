@@ -219,6 +219,21 @@ class TestWhenTheHostHasNoRoomForABootLog:
         assert play(steps()) == ""
 
 
+class TestWhenTheHostHasNoRoomForAnImage:
+    def test_the_error_says_how_much_was_wanted(self):
+        loader = bytes(LESS_THAN_A_LOG)
+
+        def steps():
+            with pytest.raises(MemoryError, match=f"{len(loader)} bytes"):
+                yield from bring_up_the_card(
+                    images=scripted_images()._replace(loader=loader),
+                    memory_size=LESS_THAN_A_LOG,
+                )
+            return True
+
+        assert play(steps())
+
+
 class TestWhenTheHostBringsUpACardThatBootsItself:
     def test_it_needs_no_images_and_the_card_has_no_boot_log(self):
         def steps():

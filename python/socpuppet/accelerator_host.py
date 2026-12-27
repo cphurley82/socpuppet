@@ -664,7 +664,8 @@ class PcieCardDriver:
             self.boot_log = yield from CardBoot(
                 self._images,
                 registers=self._registers,
-                memory=self._memory,
+                allocate=self.allocate,
+                free=self.free,
                 interrupt=self._interrupt,
             ).run()
         for register, value in {

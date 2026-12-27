@@ -20,8 +20,9 @@ from socpuppet.regs import accelerator_rings as rings
 from socpuppet.time import ms, s
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from socpuppet.accelerator_host import InterruptWait
-    from socpuppet.arena import Arena
 
 #: How long the host waits for the card's interrupt before it looks at the
 #: card again, as the runtime does for a run (`LOOK_AGAIN`).
@@ -65,9 +66,10 @@ class CardImages(NamedTuple):
 class CardBoot:
     """🧵 One boot of a card, from its host: `run` is the steps.
 
-    `registers` is where the card's BAR0 is, `memory` the host's memory the
-    card can reach, for the images and the log while the card boots, and
-    `interrupt` steps that wait for the card's interrupt.
+    `registers` is where the card's BAR0 is. `allocate` and `free` hand out
+    the host's memory the card can reach, for the images and the log while
+    the card boots, as a `CardDriver`'s do. `interrupt` is steps that wait
+    for the card's interrupt.
     """
 
     def __init__(
@@ -75,17 +77,19 @@ class CardBoot:
         images: CardImages,
         *,
         registers: int,
-        memory: Arena,
+        allocate: Callable[[int], HostBuffer],
+        free: Callable[[HostBuffer], None],
         interrupt: InterruptWait,
     ) -> None:
         self._images = images
         self._registers = registers
-        self._memory = memory
+        self._allocate = allocate
+        self._free = free
         self._interrupt = interrupt
         #: What the card may be reading, one piece of an image at a time.
         self._lent: HostBuffer | None = None
         #: Where the card is to write its boot log, if there was room.
-        self._log_at: int | None = None
+        self._log_room: HostBuffer | None = None
         self._log = ""
         #: Whether the card's ROM has been offered the loader.
         self._offered = False
@@ -177,18 +181,23 @@ class CardBoot:
         🎓 A log is worth having and not worth failing for: with no room for
         it the card is told nothing, and boots without one.
         """
-        self._log_at = self._memory.allocate(_LOG_SIZE)
-        if self._log_at is not None:
-            yield from write64(
-                self._registers + rings.BOOT_LOG_ADDRESS_LOW, self._log_at
-            )
-            yield from self._set(rings.BOOT_LOG_SIZE, _LOG_SIZE)
+        try:
+            self._log_room = self._allocate(_LOG_SIZE)
+        except MemoryError:
+            return
+        yield from write64(
+            self._registers + rings.BOOT_LOG_ADDRESS_LOW,
+            self._log_room.address,
+        )
+        yield from self._set(rings.BOOT_LOG_SIZE, _LOG_SIZE)
 
     def _read_the_log(self) -> Steps[None]:
         # All of it again, from the start: it only grows.
         length = yield from self._get(rings.BOOT_LOG_LENGTH)
-        if self._log_at is not None:
-            text: bytes = yield read(self._log_at, min(length, _LOG_SIZE))
+        if self._log_room is not None:
+            text: bytes = yield read(
+                self._log_room.address, min(length, _LOG_SIZE)
+            )
             self._log = text.decode(errors="replace")
 
     def _news(self) -> Steps[int]:
@@ -265,22 +274,22 @@ class CardBoot:
         thing at a time.
         """
         self._take_back()
-        at = self._memory.allocate(len(data))
-        assert at is not None
-        self._lent = HostBuffer(at, len(data))
-        yield write(at, data)
-        yield from write64(self._registers + address_registers, at)
+        self._lent = self._allocate(len(data))
+        yield write(self._lent.address, data)
+        yield from write64(
+            self._registers + address_registers, self._lent.address
+        )
 
     def _take_back(self) -> None:
         if self._lent is not None:
-            self._memory.release(self._lent.address)
+            self._free(self._lent)
             self._lent = None
 
     def _take_everything_back(self) -> None:
         self._take_back()
-        if self._log_at is not None:
-            self._memory.release(self._log_at)
-            self._log_at = None
+        if self._log_room is not None:
+            self._free(self._log_room)
+            self._log_room = None
 
     def _get(self, register: int) -> Steps[int]:
         value: int = yield read32(self._registers + register)
