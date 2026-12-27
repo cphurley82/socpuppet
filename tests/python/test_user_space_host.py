@@ -345,6 +345,20 @@ class TestWhenTheBladesFunctionsAreOpened:
         )
         assert host.carry_out(blade.switch.read(scale_up_switch.PORTS)) == 2
 
+    def test_a_card_with_no_flash_is_offered_the_loader_they_are_given(
+        self, host, memory
+    ):
+        card = AFlashlessCard(memory)
+
+        open_the_blade(
+            host,
+            [card, FakeFunction(THE_SWITCH)],
+            memory_per_card=SHARE,
+            images=sp.CardImages(loader=b"spam", firmware=b"eggs"),
+        )
+
+        assert card.loader == b"spam"
+
     def test_a_write_where_it_says_a_cards_registers_are_reaches_that_card(
         self, host
     ):

@@ -364,6 +364,7 @@ def open_the_blade(
     functions: Sequence[IdentifiedFunction],
     *,
     memory_per_card: int,
+    images: ImageSource | None = None,
 ) -> Blade:
     """Open the cards and the switch among `functions`, by who each is.
 
@@ -373,6 +374,7 @@ def open_the_blade(
     host's `bring_up_the_cards` and `bring_up_the_switch` do
     (`socpuppet.boards.accelerator`). The host takes the switch's interrupt
     as it does the cards', for a fabric manager given `host.interrupt`.
+    `images` is what the host boots each card with, for cards with no flash.
     ⚠️ Raises ValueError unless there is a card and exactly one switch.
     """
     cards = [each for each in functions if _is(each, DEVICE_ID)]
@@ -388,7 +390,10 @@ def open_the_blade(
     host.take_interrupts_of(switches[0])
     return Blade(
         host,
-        [host.open_card(card, memory_size=memory_per_card) for card in cards],
+        [
+            host.open_card(card, memory_size=memory_per_card, images=images)
+            for card in cards
+        ],
         host.open_switch(switches[0]),
         [host.registers_of(card) for card in cards],
     )
@@ -411,16 +416,18 @@ def open_the_grid(
     functions: Sequence[InterruptingFunction],
     *,
     memory_per_card: int,
+    images: ImageSource | None = None,
 ) -> Grid:
     """Open the cards at `functions`, and find each one's forwarder.
 
     Each card is opened and enabled, its driver given `memory_per_card`
     bytes of `host`'s memory, as a grid's scripted head node does
-    (`socpuppet.boards.grid`). ⚠️ Raises LookupError for a card with no
+    (`socpuppet.boards.grid`), and `images` what the host boots each with,
+    for cards with no flash. ⚠️ Raises LookupError for a card with no
     forwarder, which is no card of a grid.
     """
     cards = [
-        host.open_card(function, memory_size=memory_per_card)
+        host.open_card(function, memory_size=memory_per_card, images=images)
         for function in functions
     ]
     forwarders = [

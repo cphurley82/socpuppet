@@ -48,6 +48,7 @@ from collections.abc import Iterator, Sequence
 from types import TracebackType
 from typing import Self
 
+from socpuppet.accelerator_boot import ImageSource
 from socpuppet.user_space import (
     Blade,
     Grid,
@@ -402,14 +403,18 @@ class VfioUserFunction:
 
 @contextlib.contextmanager
 def connect_to_the_blade(
-    sockets: Sequence[str | os.PathLike[str]], *, memory_per_card: int
+    sockets: Sequence[str | os.PathLike[str]],
+    *,
+    memory_per_card: int,
+    images: ImageSource | None = None,
 ) -> Iterator[Blade]:
     """🧵 Connect to the function at each of `sockets`, and open the blade.
 
     Memory is shared with every function, `memory_per_card` bytes for each,
     and the cards and the switch among them are opened by who each says it
-    is (`socpuppet.user_space.open_the_blade`). Everything is let go of at
-    the end of the `with`.
+    is (`socpuppet.user_space.open_the_blade`). `images` is what this
+    process boots each card with, for cards with no flash. Everything is let
+    go of at the end of the `with`.
     """
     with contextlib.ExitStack() as stack:
         functions = [
@@ -421,21 +426,28 @@ def connect_to_the_blade(
         for function in functions:
             function.share(memory)
         yield open_the_blade(
-            UserSpaceHost(memory), functions, memory_per_card=memory_per_card
+            UserSpaceHost(memory),
+            functions,
+            memory_per_card=memory_per_card,
+            images=images,
         )
 
 
 @contextlib.contextmanager
 def connect_to_the_grid(
-    sockets: Sequence[str | os.PathLike[str]], *, memory_per_card: int
+    sockets: Sequence[str | os.PathLike[str]],
+    *,
+    memory_per_card: int,
+    images: ImageSource | None = None,
 ) -> Iterator[Grid]:
     """🧵 Connect to the card at each of `sockets`, and open the grid.
 
     The cards are a grid's, row by row (`socpuppet.boards.guest_accelerator`).
     Memory is shared with every card, `memory_per_card` bytes for each, and
     each is opened and its forwarder found
-    (`socpuppet.user_space.open_the_grid`). Everything is let go of at the
-    end of the `with`.
+    (`socpuppet.user_space.open_the_grid`). `images` is what this process
+    boots each card with, for cards with no flash. Everything is let go of
+    at the end of the `with`.
     """
     with contextlib.ExitStack() as stack:
         functions = [
@@ -447,5 +459,8 @@ def connect_to_the_grid(
         for function in functions:
             function.share(memory)
         yield open_the_grid(
-            UserSpaceHost(memory), functions, memory_per_card=memory_per_card
+            UserSpaceHost(memory),
+            functions,
+            memory_per_card=memory_per_card,
+            images=images,
         )
