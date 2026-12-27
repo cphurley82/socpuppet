@@ -101,15 +101,19 @@ class FakeFunction:
 
 class AFlashlessCard(FakeFunction):
     """🎭 A card with no flash, whose loader needs no firmware image: its
-    firmware runs as soon as it is offered a loader, which it keeps."""
+    firmware runs as soon as it is offered a loader, which it keeps. Unless
+    the loader is the one it is `refusing`."""
 
-    def __init__(self, memory: FakeMemory) -> None:
+    def __init__(
+        self, memory: FakeMemory, *, refusing: bytes | None = None
+    ) -> None:
         super().__init__(A_CARD)
         self.registers[accelerator_rings.BOOT_STAGE] = (
             accelerator_rings.BOOT_STAGE_ROM
         )
         self.loader = b""
         self._memory = memory
+        self._refusing = refusing
 
     def write32(self, offset: int, value: int) -> None:
         if offset == accelerator_rings.BOOT_STATUS:
@@ -124,7 +128,15 @@ class AFlashlessCard(FakeFunction):
                 accelerator_rings.LOADER_ADDRESS_HIGH,
             )
             self.loader = self._memory.at(at, value)
-            self._says_it_is_at(accelerator_rings.BOOT_STAGE_FIRMWARE)
+            if self.loader == self._refusing:
+                self.registers[accelerator_rings.LOADER_RESULT] = (
+                    accelerator_rings.LOADER_RESULT_NOT_AN_IMAGE
+                )
+                self.registers[accelerator_rings.BOOT_STATUS] = (
+                    accelerator_rings.BOOT_STATUS_LOADER_RESULT
+                )
+            else:
+                self._says_it_is_at(accelerator_rings.BOOT_STAGE_FIRMWARE)
 
     def _says_it_is_at(self, stage: int) -> None:
         self.registers[accelerator_rings.BOOT_STAGE] = stage
@@ -215,9 +227,7 @@ class TestWhenTheHostOpensACard:
 
 
 class TestWhenTheHostOpensACardThatBootsFromIt:
-    def test_the_card_is_booted_with_its_images_and_then_enabled(
-        self, host, memory
-    ):
+    def test_the_card_is_offered_its_loader_and_enabled(self, host, memory):
         card = AFlashlessCard(memory)
 
         host.open_card(
@@ -229,6 +239,22 @@ class TestWhenTheHostOpensACardThatBootsFromIt:
         control = card.registers[accelerator_rings.CONTROL]
         assert card.loader == b"spam"
         assert control & accelerator_rings.CONTROL_ENABLE
+
+
+class TestWhenACardRefusesToBoot:
+    def test_the_host_has_its_memory_back_to_open_the_card_again(
+        self, host, memory
+    ):
+        card = AFlashlessCard(memory, refusing=b"eggs")
+        bad = sp.CardImages(loader=b"eggs", firmware=None)
+        with pytest.raises(sp.CardBootRefused):
+            host.open_card(card, memory_size=MEMORY_SIZE, images=bad)
+
+        host.open_card(
+            card, memory_size=MEMORY_SIZE, images=bad._replace(loader=b"spam")
+        )
+
+        assert card.loader == b"spam"
 
 
 class TestWhenTheHostOpensTwoCards:

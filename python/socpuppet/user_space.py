@@ -193,7 +193,16 @@ class UserSpaceHost:
             interrupt=self.interrupt,
             images=images,
         )
-        self.carry_out(driver.enable())
+        try:
+            self.carry_out(driver.enable())
+        except Exception:
+            # So that the card can be opened again: it is disabled, and so
+            # reaches none of the memory, before the memory is given back.
+            self.carry_out(driver.close())
+            self._functions.remove(function)
+            self._interrupting.remove(function)
+            self._shares.release(share)
+            raise
         return Card(driver)
 
     def open_switch(self, function: PciFunction) -> MappedFabricRegisters:
