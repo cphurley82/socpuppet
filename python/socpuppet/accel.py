@@ -89,7 +89,14 @@ class AccelCardDriver:
     `path` is the card's device, such as `/dev/accel/accel0`. One program
     at a time may have a card: the card has one pair of rings. Call
     `enable` before anything else.
+
+    🚧 It has no way yet to boot a card that boots from its host: such a
+    card needs `PcieCardDriver`.
     """
+
+    #: What the card said as it booted: nothing, for a card that boots
+    #: itself, and the kernel's driver boots no other kind.
+    boot_log = ""
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)

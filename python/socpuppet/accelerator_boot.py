@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from socpuppet.accelerator_messages import HostBuffer
-from socpuppet.ops import Steps, read32, write, write32, write64
+from socpuppet.ops import Steps, read, read32, write, write32, write64
 from socpuppet.regs import accelerator_rings as rings
 from socpuppet.time import ms
 
@@ -77,16 +77,25 @@ class CardBoot:
         self._interrupt = interrupt
         #: What the card may be reading, one piece of an image at a time.
         self._lent: HostBuffer | None = None
+        #: Where the card is to write its boot log, if there was room.
+        self._log_at: int | None = None
+        self._log = ""
 
-    def run(self) -> Steps[None]:
-        """Boot the card, from its reset until its firmware runs."""
+    def run(self) -> Steps[str]:
+        """Boot the card, from its reset until its firmware runs.
+
+        Returns its boot log: what its ROM and its loader said.
+        """
         # Whatever a host before this one left the card in the middle of,
         # it starts from its ROM.
         yield from self._set(rings.RESET, rings.RESET_CARD)
+        yield from self._make_room_for_the_log()
         yield from self._set(rings.BOOT_INTERRUPT_ENABLE, _NEWS)
         stage = rings.BOOT_STAGE_STARTING
         while stage != rings.BOOT_STAGE_FIRMWARE:
             happened = yield from self._news()
+            if happened & rings.BOOT_STATUS_LOG:
+                yield from self._read_the_log()
             if happened & rings.BOOT_STATUS_IMAGE_ASK:
                 yield from self._answer((yield from self._get(rings.IMAGE_ASK)))
             # The stage is looked at only when the card has said it is at
@@ -96,12 +105,36 @@ class CardBoot:
                 stage = yield from self._get(rings.BOOT_STAGE)
                 if stage == rings.BOOT_STAGE_ROM:
                     yield from self._offer_the_loader()
-        self._take_back()
+        # The card is told the log's room is gone before it is: a ROM that
+        # started again by itself would write there.
+        yield from self._set(rings.BOOT_LOG_SIZE, 0)
+        self._take_everything_back()
         # From here a stage is news only if the card's CPU has started again
         # by itself.
         yield from self._set(
             rings.BOOT_INTERRUPT_ENABLE, rings.BOOT_INTERRUPT_ENABLE_STAGE
         )
+        return self._log
+
+    def _make_room_for_the_log(self) -> Steps[None]:
+        """Say where the card's boot log is to go.
+
+        🎓 A log is worth having and not worth failing for: with no room for
+        it the card is told nothing, and boots without one.
+        """
+        self._log_at = self._memory.allocate(_LOG_SIZE)
+        if self._log_at is not None:
+            yield from write64(
+                self._registers + rings.BOOT_LOG_ADDRESS_LOW, self._log_at
+            )
+            yield from self._set(rings.BOOT_LOG_SIZE, _LOG_SIZE)
+
+    def _read_the_log(self) -> Steps[None]:
+        # All of it again, from the start: it only grows.
+        length = yield from self._get(rings.BOOT_LOG_LENGTH)
+        if self._log_at is not None:
+            text: bytes = yield read(self._log_at, min(length, _LOG_SIZE))
+            self._log = text.decode(errors="replace")
 
     def _news(self) -> Steps[int]:
         """Wait until the card has done something, and acknowledge it."""
@@ -145,6 +178,12 @@ class CardBoot:
         if self._lent is not None:
             self._memory.release(self._lent.address)
             self._lent = None
+
+    def _take_everything_back(self) -> None:
+        self._take_back()
+        if self._log_at is not None:
+            self._memory.release(self._log_at)
+            self._log_at = None
 
     def _get(self, register: int) -> Steps[int]:
         value: int = yield read32(self._registers + register)

@@ -53,6 +53,14 @@ from socpuppet.time import ms, us
 class CardDriver(Protocol):
     """🧵 What `Card` needs of a host: what differs from one to the next."""
 
+    @property
+    def boot_log(self) -> str:
+        """What the card's ROM and loader said as it last booted.
+
+        Nothing, for a card that boots itself.
+        """
+        ...
+
     def send(self, request: bytes) -> Steps[None]:
         """Put a request in the ring, and ring the doorbell."""
         ...
@@ -227,6 +235,15 @@ class Card:
         #: Whether someone other than this runtime has reset the card since
         #: it was last enabled: `recover` enables it again.
         self._disabled_by_a_reset = False
+
+    @property
+    def boot_log(self) -> str:
+        """What the card's ROM and its loader said as it last booted.
+
+        A line or so for each image, for a card that boots from its host.
+        Empty for one that boots itself, which its host never hears boot.
+        """
+        return self._driver.boot_log
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
@@ -614,6 +631,7 @@ class PcieCardDriver:
         self._responses = self.allocate(_SLOTS * accelerator_response.SIZE)
         self._request_tail = 0
         self._response_head = 0
+        self.boot_log = ""
 
     def enable(self) -> Steps[None]:
         """Tell the card where the rings are, enable it, and wait for it.
@@ -627,7 +645,7 @@ class PcieCardDriver:
             accelerator_rings.BOOT_STAGE_FIRMWARE,
         ):
             assert self._images is not None
-            yield from CardBoot(
+            self.boot_log = yield from CardBoot(
                 self._images,
                 registers=self._registers,
                 memory=self._memory,

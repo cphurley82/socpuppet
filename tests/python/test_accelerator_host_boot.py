@@ -16,12 +16,18 @@ from accelerator_mlp import OUTPUT_LENGTH, a_small_mlp, an_input, from_floats
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
+    card_registers,
     scripted_firmware,
     scripted_images,
 )
 from socpuppet.boards.boot import from_host
+from socpuppet.regs import accelerator_rings as rings
 
 pytestmark = pytest.mark.platform
+
+#: Memory for the driver's rings, the images and an identity, and not for
+#: the 4 KiB the runtime would give a boot log.
+LESS_THAN_A_LOG = 2048
 
 
 def play(steps, *, boot=from_host):
@@ -45,6 +51,11 @@ def play(steps, *, boot=from_host):
     return returned[0]
 
 
+def register(name):
+    """Steps that read one of the card's registers for its host, by name."""
+    return (yield sp.read32(card_registers(0) + getattr(rings, name)))
+
+
 def the_answer_of(card, mlp, x):
     """Steps that load the network's program into the card and run it."""
     handle = yield from card.load(mlp.program.image())
@@ -61,3 +72,45 @@ class TestWhenTheHostBringsUpACardThatBootsFromIt:
             return (yield from the_answer_of(card, mlp, x))
 
         np.testing.assert_array_equal(from_floats(play(steps())), mlp.numpy(x))
+
+    def test_what_its_rom_and_its_loader_said_is_the_cards_boot_log(self):
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            return card.boot_log
+
+        log = play(steps())
+
+        assert [line.split(":")[0] for line in log.splitlines()] == [
+            "rom",
+            "loader",
+        ]
+
+    def test_the_card_has_no_room_for_a_log_once_the_host_has_it_back(self):
+        # A ROM that started again by itself would write in memory the
+        # runtime has since given to something else.
+        def steps():
+            yield from bring_up_the_card(images=scripted_images())
+            return (yield from register("BOOT_LOG_SIZE"))
+
+        assert play(steps()) == 0
+
+
+class TestWhenTheHostHasNoRoomForABootLog:
+    def test_the_card_boots_without_one(self):
+        def steps():
+            card = yield from bring_up_the_card(
+                images=scripted_images(), memory_size=LESS_THAN_A_LOG
+            )
+            yield from card.identify()
+            return card.boot_log
+
+        assert play(steps()) == ""
+
+
+class TestWhenTheHostBringsUpACardThatBootsItself:
+    def test_it_needs_no_images_and_the_card_has_no_boot_log(self):
+        def steps():
+            card = yield from bring_up_the_card()
+            return card.boot_log
+
+        assert play(steps(), boot=None) == ""
