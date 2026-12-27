@@ -53,7 +53,7 @@ from socpuppet.boards.accelerator import (
     card_registers,
     wait_for_an_interrupt,
 )
-from socpuppet.boards.accelerator_card import card_name
+from socpuppet.boards.accelerator_card import CardPrograms, card_name
 from socpuppet.boards.drive import endpoint_ports, pcie_link, root_complex_ports
 from socpuppet.boards.scale_up import (
     add_card_soc,
@@ -111,6 +111,7 @@ def blade(
             f"The blade was asked for the scenario {scenario!r}, and has "
             f"{', '.join(repr(each) for each in SCENARIOS)}."
         )
+    card_programs = CardPrograms(card_image, card_rom)
     board.soc(
         "host",
         functools.partial(
@@ -126,7 +127,7 @@ def blade(
         board.soc(
             card_name(number),
             functools.partial(
-                add_card_soc, number=number, image=card_image, rom=card_rom
+                add_card_soc, number=number, programs=card_programs
             ),
         )
     for number in range(CARDS):

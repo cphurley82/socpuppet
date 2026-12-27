@@ -21,7 +21,12 @@ from typing import NamedTuple
 from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.boards.boot import Boot, from_host, from_rom
-from socpuppet.boards.cpu_kit import CpuKit, add_boot_flash, add_cpu_kit
+from socpuppet.boards.cpu_kit import (
+    CpuKit,
+    add_boot_flash,
+    add_cpu_kit,
+    load_firmware,
+)
 from socpuppet.boards.drive import connect_the_link
 from socpuppet.components import (
     AcceleratorFrontend,
@@ -155,6 +160,37 @@ def real_images(
         loader=boot_image.wrap(find("loader_accelerator.elf")),
         firmware=boot_image.wrap(find("accelerator_socpuppet_accelerator.elf")),
     )
+
+
+class CardPrograms(NamedTuple):
+    """What a board's cards run, and where from, in what JSON can carry.
+
+    It is what a board that is placed onto cores is told of its cards
+    (`socpuppet.boards.blade`, `socpuppet.boards.grid`), for each card to
+    be described and loaded by.
+    """
+
+    #: The Zephyr firmware's ELF file, or 🎭 None for the stand-in for it.
+    image: str | None = None
+    #: The boot ROM's ELF file, for cards with `image` in their flash.
+    rom: str | None = None
+
+    @property
+    def script(self) -> Script | None:
+        """🎭 What stands in for one card's firmware, if anything does."""
+        return None if self.image else scripted_firmware().script
+
+    @property
+    def boot(self) -> Boot | None:
+        """What each card's CPU starts in."""
+        return from_rom if self.image and self.rom else None
+
+    def load(self, platform: Platform, card: AcceleratorCard) -> None:
+        """Give `card`, which is built, what it has before it starts."""
+        if self.image is not None:
+            load_firmware(
+                platform, self.image, via=card.cpu.socket, rom=self.rom
+            )
 
 
 def add_accelerator_function(

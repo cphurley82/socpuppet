@@ -24,12 +24,10 @@ from typing import NamedTuple
 from socpuppet.boards.accelerator_card import (
     VENDOR_ID,
     AcceleratorCard,
+    CardPrograms,
     add_accelerator_behind_an_endpoint,
     card_group,
-    scripted_firmware,
 )
-from socpuppet.boards.boot import from_rom
-from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.drive import connect_the_link, endpoint_ports
 from socpuppet.components import (
     PcieEndpoint,
@@ -140,8 +138,7 @@ def add_card_soc(
     platform: Platform,
     *,
     number: int,
-    image: str | None,
-    rom: str | None = None,
+    programs: CardPrograms,
     neighbours: int = 0,
 ) -> Soc:
     """🧵 Accelerator card `number` as a SoC of a board of its own.
@@ -149,17 +146,16 @@ def add_card_soc(
     What it offers the board's links is its PCIe endpoint's ports and its
     scale-up link's: its scale-up port's, for a link to a switch, or with
     `neighbours` its forwarder's, for a link to each of so many. It runs
-    `image`, the Zephyr firmware's ELF file, or 🎭 with None the Python
-    stand-in for it; with `rom` it boots `image` from its flash.
+    `programs`.
     """
     card = add_accelerator_behind_an_endpoint(
         platform,
         group=card_group(platform, number),
-        firmware=None if image else scripted_firmware().script,
+        firmware=programs.script,
         # 🎓 A real card's serial number is its own. A stand-in's is its
         # number, as the one-kernel board's are.
         serial_number=number,
-        boot=from_rom if image and rom else None,
+        boot=programs.boot,
         neighbours=neighbours,
     )
     # It has one: the card was described behind it.
@@ -173,11 +169,7 @@ def add_card_soc(
                 else forwarder_ports(card.forwarder)
             ),
         },
-        load=None
-        if image is None
-        else lambda: load_firmware(
-            platform, image, via=card.cpu.socket, rom=rom
-        ),
+        load=lambda: programs.load(platform, card),
     )
 
 

@@ -52,7 +52,7 @@ from socpuppet.boards.accelerator import (
     card_registers,
     wait_for_an_interrupt,
 )
-from socpuppet.boards.accelerator_card import card_name
+from socpuppet.boards.accelerator_card import CardPrograms, card_name
 from socpuppet.boards.drive import connect_the_link, pcie_link
 from socpuppet.boards.scale_up import add_card_soc, neighbours_link
 from socpuppet.boards.scripted_host import (
@@ -136,6 +136,7 @@ def grid(
     """
     _refuse_a_grid_there_is_no_room_for(rows, columns)
     chips = range(rows * columns)
+    card_programs = CardPrograms(card_image, card_rom)
     board.soc(
         "head",
         functools.partial(_the_head, rows=rows, columns=columns, script=script),
@@ -147,8 +148,7 @@ def grid(
             functools.partial(
                 add_card_soc,
                 number=chip,
-                image=card_image,
-                rom=card_rom,
+                programs=card_programs,
                 neighbours=len(neighbours),
             ),
         )
