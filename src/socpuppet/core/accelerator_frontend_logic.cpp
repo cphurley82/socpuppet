@@ -41,7 +41,8 @@ constexpr std::uint32_t kCanInterrupt =
 constexpr std::uint32_t kCanInterruptTheHost =
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE |
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT |
-    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK;
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK |
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG;
 
 }  // namespace
 
@@ -81,6 +82,14 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
       return High(image_address_);
     case ACCELERATOR_RINGS_IMAGE_ANSWER:
       return image_answer_;
+    case ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_LOW:
+      return Low(boot_log_address_);
+    case ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_HIGH:
+      return High(boot_log_address_);
+    case ACCELERATOR_RINGS_BOOT_LOG_SIZE:
+      return boot_log_size_;
+    case ACCELERATOR_RINGS_BOOT_LOG_LENGTH:
+      return boot_log_length_;
     default:
       return std::nullopt;
   }
@@ -222,6 +231,15 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
       break;
     case ACCELERATOR_RINGS_IMAGE_ANSWER:
       AnswerLoader(value);
+      break;
+    case ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_LOW:
+      SetLow(boot_log_address_, value);
+      break;
+    case ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_HIGH:
+      SetHigh(boot_log_address_, value);
+      break;
+    case ACCELERATOR_RINGS_BOOT_LOG_SIZE:
+      boot_log_size_ = value;
       break;
     default:
       return false;
@@ -382,6 +400,10 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       image_ask_ = value;
       image_answer_ = ACCELERATOR_RINGS_IMAGE_ANSWER_NONE;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK;
+      break;
+    case ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH:
+      boot_log_length_ = value;
+      boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOG;
       break;
     default:
       return false;

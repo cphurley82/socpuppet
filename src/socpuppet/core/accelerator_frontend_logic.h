@@ -153,6 +153,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // The host's answer, and where in its memory the piece is.
   std::uint64_t image_address_ = 0;
   std::uint32_t image_answer_ = ACCELERATOR_RINGS_IMAGE_ANSWER_NONE;
+  // Where in the host's memory the card's boot log goes, how much room is
+  // there, and how much of it the card has written.
+  std::uint64_t boot_log_address_ = 0;
+  std::uint32_t boot_log_size_ = 0;
+  std::uint32_t boot_log_length_ = 0;
 };
 
 }  // namespace socpuppet

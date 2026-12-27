@@ -145,4 +145,11 @@ addrmap accelerator_frontend {
     IMAGE_ADDRESS_HIGH.VALUE->sw = r;
     accelerator_image_answer_r IMAGE_ANSWER @ 0x70;
     IMAGE_ANSWER.VALUE->sw = r;
+    accelerator_boot_log_address_low_r BOOT_LOG_ADDRESS_LOW @ 0x74;
+    BOOT_LOG_ADDRESS_LOW.VALUE->sw = r;
+    accelerator_boot_log_address_high_r BOOT_LOG_ADDRESS_HIGH @ 0x78;
+    BOOT_LOG_ADDRESS_HIGH.VALUE->sw = r;
+    accelerator_boot_log_size_r BOOT_LOG_SIZE @ 0x7C;
+    BOOT_LOG_SIZE.VALUE->sw = r;
+    accelerator_boot_log_length_r BOOT_LOG_LENGTH @ 0x80;
 };

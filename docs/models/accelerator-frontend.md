@@ -91,8 +91,12 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x068` | `IMAGE_ADDRESS_LOW` | read, write | The host's: where in its memory the bytes a `READ` asked for are, the low 32 bits. |
 | `0x06C` | `IMAGE_ADDRESS_HIGH` | read, write | The host's: the high 32 bits of where they are. |
 | `0x070` | `IMAGE_ANSWER` | read, write | The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing. 0 `NONE`: The host has not answered. 1 `OK`: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay there until the card asks something else. For the others, the host has seen it. 2 `NO_SUCH_IMAGE`: The host has no image of that number. 3 `NOT_IN_IMAGE`: It has the image, and the image does not have all of those bytes. |
-| `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. Bit 1 `LOADER_RESULT` (write one to clear): Its ROM has accepted or refused the loader: read `LOADER_RESULT`. Bit 2 `IMAGE_ASK` (write one to clear): Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before answering, or the next one may go with it. |
-| `0x088` | `BOOT_INTERRUPT_ENABLE` | read, write | Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card. Bit 0 `STAGE`. Bit 1 `LOADER_RESULT`. Bit 2 `IMAGE_ASK`. |
+| `0x074` | `BOOT_LOG_ADDRESS_LOW` | read, write | The host's: where in its memory the card is to write its boot log, the text its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`, before offering a loader. |
+| `0x078` | `BOOT_LOG_ADDRESS_HIGH` | read, write | The host's: the high 32 bits of where it is. |
+| `0x07C` | `BOOT_LOG_SIZE` | read, write | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
+| `0x080` | `BOOT_LOG_LENGTH` | read | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
+| `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. Bit 1 `LOADER_RESULT` (write one to clear): Its ROM has accepted or refused the loader: read `LOADER_RESULT`. Bit 2 `IMAGE_ASK` (write one to clear): Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before answering, or the next one may go with it. Bit 3 `LOG` (write one to clear): It has written more of its boot log: read `BOOT_LOG_LENGTH`. |
+| `0x088` | `BOOT_INTERRUPT_ENABLE` | read, write | Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card. Bit 0 `STAGE`. Bit 1 `LOADER_RESULT`. Bit 2 `IMAGE_ASK`. Bit 3 `LOG`. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -141,6 +145,10 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x68` | `IMAGE_ADDRESS_LOW` | read | The host's: where in its memory the bytes a `READ` asked for are, the low 32 bits. |
 | `0x6C` | `IMAGE_ADDRESS_HIGH` | read | The host's: the high 32 bits of where they are. |
 | `0x70` | `IMAGE_ANSWER` | read | The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing. 0 `NONE`: The host has not answered. 1 `OK`: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay there until the card asks something else. For the others, the host has seen it. 2 `NO_SUCH_IMAGE`: The host has no image of that number. 3 `NOT_IN_IMAGE`: It has the image, and the image does not have all of those bytes. |
+| `0x74` | `BOOT_LOG_ADDRESS_LOW` | read | The host's: where in its memory the card is to write its boot log, the text its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`, before offering a loader. |
+| `0x78` | `BOOT_LOG_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
+| `0x7C` | `BOOT_LOG_SIZE` | read | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
+| `0x80` | `BOOT_LOG_LENGTH` | read, write | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
 
 <!-- regs:accelerator_frontend end -->
 

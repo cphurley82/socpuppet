@@ -251,6 +251,29 @@
 #define ACCELERATOR_RINGS_IMAGE_ANSWER_NOT_IN_IMAGE  3U
 
 /*
+ * The host's: where in its memory the card is to write its boot log, the text
+ * its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`,
+ * before offering a loader.
+ */
+#define ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_LOW 0x074U
+
+/* The host's: the high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_HIGH 0x078U
+
+/*
+ * The host's: how many bytes of text there is room for there. Text past them
+ * is not written. Zero for a host that wants none.
+ */
+#define ACCELERATOR_RINGS_BOOT_LOG_SIZE 0x07CU
+
+/*
+ * The card's: how many bytes of text it has written there, from the start.
+ * Its ROM and then its loader each add to the end, and write this once the
+ * bytes are there.
+ */
+#define ACCELERATOR_RINGS_BOOT_LOG_LENGTH 0x080U
+
+/*
  * What the card has done in its boot that the host has not acknowledged yet.
  */
 #define ACCELERATOR_RINGS_BOOT_STATUS               0x084U
@@ -263,6 +286,8 @@
  * answering, or the next one may go with it.
  */
 #define ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK     (1U << 2U)
+/* It has written more of its boot log: read `BOOT_LOG_LENGTH`. */
+#define ACCELERATOR_RINGS_BOOT_STATUS_LOG           (1U << 3U)
 
 /*
  * Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
@@ -272,5 +297,6 @@
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE         (1U << 0U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT (1U << 1U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK     (1U << 2U)
+#define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG           (1U << 3U)
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

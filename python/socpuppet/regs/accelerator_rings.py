@@ -200,6 +200,23 @@ IMAGE_ANSWER_NO_SUCH_IMAGE = 2
 #: It has the image, and the image does not have all of those bytes.
 IMAGE_ANSWER_NOT_IN_IMAGE = 3
 
+#: The host's: where in its memory the card is to write its boot log, the text
+#: its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`,
+#: before offering a loader.
+BOOT_LOG_ADDRESS_LOW = 0x074
+
+#: The host's: the high 32 bits of where it is.
+BOOT_LOG_ADDRESS_HIGH = 0x078
+
+#: The host's: how many bytes of text there is room for there. Text past them
+#: is not written. Zero for a host that wants none.
+BOOT_LOG_SIZE = 0x07C
+
+#: The card's: how many bytes of text it has written there, from the start.
+#: Its ROM and then its loader each add to the end, and write this once the
+#: bytes are there.
+BOOT_LOG_LENGTH = 0x080
+
 #: What the card has done in its boot that the host has not acknowledged yet.
 BOOT_STATUS = 0x084
 #: The card has got to another stage: read `BOOT_STAGE`.
@@ -209,6 +226,8 @@ BOOT_STATUS_LOADER_RESULT = 1 << 1
 #: Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before
 #: answering, or the next one may go with it.
 BOOT_STATUS_IMAGE_ASK = 1 << 2
+#: It has written more of its boot log: read `BOOT_LOG_LENGTH`.
+BOOT_STATUS_LOG = 1 << 3
 
 #: Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
 #: set. None at power-on, or after a reset of the card.
@@ -216,3 +235,4 @@ BOOT_INTERRUPT_ENABLE = 0x088
 BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0
 BOOT_INTERRUPT_ENABLE_LOADER_RESULT = 1 << 1
 BOOT_INTERRUPT_ENABLE_IMAGE_ASK = 1 << 2
+BOOT_INTERRUPT_ENABLE_LOG = 1 << 3

@@ -104,6 +104,12 @@ struct Rig {
     HostWrite(ACCELERATOR_RINGS_IMAGE_ANSWER,
               ACCELERATOR_RINGS_IMAGE_ANSWER_OK);
   }
+  // What a host does to have the card's boot log.
+  void HostMakesRoomForTheLog() {
+    HostWrite(ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_LOW, 0x8000'5000);
+    HostWrite(ACCELERATOR_RINGS_BOOT_LOG_ADDRESS_HIGH, 0x5);
+    HostWrite(ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0x400);
+  }
   bool HostBootStatusSays(std::uint32_t bit) const {
     return (HostRead(ACCELERATOR_RINGS_BOOT_STATUS) & bit) != 0;
   }
@@ -549,6 +555,31 @@ TEST(WhenTheLoaderSaysWhatBecameOfAnImage, TheHostReadsWhichImageAndWhat) {
             ACCELERATOR_RINGS_IMAGE_RESULT_BAD_CRC);
 }
 
+TEST(WhenTheHostHasMadeRoomForTheBootLog, TheCpuReadsWhereAndHowMuch) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.HostMakesRoomForTheLog();
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_LOW),
+            0x8000'5000U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_HIGH), 0x5U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_BOOT_LOG_SIZE), 0x400U);
+}
+
+TEST(WhenTheCpuHasWrittenSomeOfTheBootLog,
+     TheHostIsInterruptedAndReadsHowMuch) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG);
+  rig.HostMakesRoomForTheLog();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH, 42);
+
+  EXPECT_TRUE(rig.HostInterrupted());
+  EXPECT_TRUE(rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_LOG));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_LOG_LENGTH), 42U);
+}
+
 TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
      EveryRegisterReadsAsAtPowerOn) {
   Rig rig = ACardInItsRom();
@@ -565,6 +596,8 @@ TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
                ACCELERATOR_FRONTEND_IMAGE_RESULT_ACCEPTED);
   rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_ASK,
                ACCELERATOR_FRONTEND_IMAGE_ASK_END);
+  rig.HostMakesRoomForTheLog();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH, 42);
 
   rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
 
@@ -710,6 +743,7 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
            ACCELERATOR_RINGS_LOADER_RESULT,
            ACCELERATOR_RINGS_IMAGE_ASK,
            ACCELERATOR_RINGS_IMAGE_RESULT,
+           ACCELERATOR_RINGS_BOOT_LOG_LENGTH,
        }) {
     EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
   }
@@ -726,6 +760,7 @@ TEST(WhenTheCpuWritesARegisterOnlyTheHostWrites, TheWriteIsRefused) {
            ACCELERATOR_FRONTEND_LOADER_LENGTH,
            ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW,
            ACCELERATOR_FRONTEND_IMAGE_ANSWER,
+           ACCELERATOR_FRONTEND_BOOT_LOG_SIZE,
        }) {
     EXPECT_FALSE(rig.CpuWrite(offset, 1)) << "at " << offset;
   }

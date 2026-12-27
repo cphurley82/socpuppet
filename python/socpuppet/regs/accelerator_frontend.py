@@ -204,3 +204,20 @@ IMAGE_ANSWER_OK = 1
 IMAGE_ANSWER_NO_SUCH_IMAGE = 2
 #: It has the image, and the image does not have all of those bytes.
 IMAGE_ANSWER_NOT_IN_IMAGE = 3
+
+#: The host's: where in its memory the card is to write its boot log, the text
+#: its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`,
+#: before offering a loader.
+BOOT_LOG_ADDRESS_LOW = 0x74
+
+#: The host's: the high 32 bits of where it is.
+BOOT_LOG_ADDRESS_HIGH = 0x78
+
+#: The host's: how many bytes of text there is room for there. Text past them
+#: is not written. Zero for a host that wants none.
+BOOT_LOG_SIZE = 0x7C
+
+#: The card's: how many bytes of text it has written there, from the start.
+#: Its ROM and then its loader each add to the end, and write this once the
+#: bytes are there.
+BOOT_LOG_LENGTH = 0x80
