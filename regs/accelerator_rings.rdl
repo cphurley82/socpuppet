@@ -61,6 +61,64 @@ reg accelerator_loader_result_r {
     field { sw = rw; encode = accelerator_image_result_e; } VALUE[31:0] = 0;
 };
 
+enum accelerator_image_ask_e {
+    NOTHING = 0 { desc = "Nothing, or the host has answered."; };
+    READ = 1 { desc = "Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`?"; };
+    END = 2 { desc = "Nothing more of this image: `IMAGE_RESULT` says what became of it."; };
+    DONE = 3 { desc = "No more images: the host can let go of them all."; };
+};
+
+enum accelerator_image_number_e {
+    FIRMWARE = 1 { desc = "The card's firmware. The only one yet."; };
+};
+
+enum accelerator_image_answer_e {
+    NONE = 0 { desc = "The host has not answered."; };
+    OK = 1 { desc = "For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay there until the card asks something else. For the others, the host has seen it."; };
+    NO_SUCH_IMAGE = 2 { desc = "The host has no image of that number."; };
+    NOT_IN_IMAGE = 3 { desc = "It has the image, and the image does not have all of those bytes."; };
+};
+
+reg accelerator_image_ask_r {
+    desc = "The card's: what its loader asks of the host. Writing it asks, so the registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a time: the card waits for the answer, which puts this back to `NOTHING`.";
+    field { sw = rw; encode = accelerator_image_ask_e; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_number_r {
+    desc = "The card's: which image it asks about, by number.";
+    field { sw = rw; encode = accelerator_image_number_e; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_offset_r {
+    desc = "The card's: the first byte a `READ` is for, counted from the image's start.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_length_r {
+    desc = "The card's: how many bytes a `READ` is for.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_result_r {
+    desc = "The card's: what became of the image an `END` is about.";
+    field { sw = rw; encode = accelerator_image_result_e; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_address_low_r {
+    desc = "The host's: where in its memory the bytes a `READ` asked for are, the low 32 bits.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_address_high_r {
+    desc = "The host's: the high 32 bits of where they are.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_image_answer_r {
+    desc = "The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing.";
+    field { sw = rw; encode = accelerator_image_answer_e; } VALUE[31:0] = 0;
+};
+
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
@@ -156,6 +214,19 @@ addrmap accelerator_rings {
     accelerator_loader_length_r LOADER_LENGTH @ 0x4C;
     accelerator_loader_result_r LOADER_RESULT @ 0x50;
     LOADER_RESULT.VALUE->sw = r;
+    accelerator_image_ask_r IMAGE_ASK @ 0x54;
+    IMAGE_ASK.VALUE->sw = r;
+    accelerator_image_number_r IMAGE_NUMBER @ 0x58;
+    IMAGE_NUMBER.VALUE->sw = r;
+    accelerator_image_offset_r IMAGE_OFFSET @ 0x5C;
+    IMAGE_OFFSET.VALUE->sw = r;
+    accelerator_image_length_r IMAGE_LENGTH @ 0x60;
+    IMAGE_LENGTH.VALUE->sw = r;
+    accelerator_image_result_r IMAGE_RESULT @ 0x64;
+    IMAGE_RESULT.VALUE->sw = r;
+    accelerator_image_address_low_r IMAGE_ADDRESS_LOW @ 0x68;
+    accelerator_image_address_high_r IMAGE_ADDRESS_HIGH @ 0x6C;
+    accelerator_image_answer_r IMAGE_ANSWER @ 0x70;
 
     reg {
         desc = "What the card has done in its boot that the host has not acknowledged yet.";
@@ -167,12 +238,17 @@ addrmap accelerator_rings {
             sw = rw; onwrite = woclr;
             desc = "Its ROM has accepted or refused the loader: read `LOADER_RESULT`.";
         } LOADER_RESULT[1:1] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before answering, or the next one may go with it.";
+        } IMAGE_ASK[2:2] = 0;
     } BOOT_STATUS @ 0x84;
 
     reg {
         desc = "Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card.";
         field { sw = rw; } STAGE[0:0] = 0;
         field { sw = rw; } LOADER_RESULT[1:1] = 0;
+        field { sw = rw; } IMAGE_ASK[2:2] = 0;
     } BOOT_INTERRUPT_ENABLE @ 0x88;
 };
 

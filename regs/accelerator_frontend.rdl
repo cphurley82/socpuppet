@@ -45,6 +45,10 @@ addrmap accelerator_frontend {
             sw = rw; onwrite = woclr;
             desc = "The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`.";
         } LOADER_OFFERED[4:4] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The host has answered the card's loader: read `IMAGE_ANSWER`.";
+        } IMAGE_ANSWERED[5:5] = 0;
     } STATUS @ 0x04;
 
     reg {
@@ -54,6 +58,7 @@ addrmap accelerator_frontend {
         field { sw = rw; } DOORBELL[2:2] = 0;
         field { sw = rw; } RESPONSES_READ[3:3] = 0;
         field { sw = rw; } LOADER_OFFERED[4:4] = 0;
+        field { sw = rw; } IMAGE_ANSWERED[5:5] = 0;
     } INTERRUPT_ENABLE @ 0x08;
 
     reg {
@@ -129,4 +134,15 @@ addrmap accelerator_frontend {
     accelerator_loader_length_r LOADER_LENGTH @ 0x4C;
     LOADER_LENGTH.VALUE->sw = r;
     accelerator_loader_result_r LOADER_RESULT @ 0x50;
+    accelerator_image_ask_r IMAGE_ASK @ 0x54;
+    accelerator_image_number_r IMAGE_NUMBER @ 0x58;
+    accelerator_image_offset_r IMAGE_OFFSET @ 0x5C;
+    accelerator_image_length_r IMAGE_LENGTH @ 0x60;
+    accelerator_image_result_r IMAGE_RESULT @ 0x64;
+    accelerator_image_address_low_r IMAGE_ADDRESS_LOW @ 0x68;
+    IMAGE_ADDRESS_LOW.VALUE->sw = r;
+    accelerator_image_address_high_r IMAGE_ADDRESS_HIGH @ 0x6C;
+    IMAGE_ADDRESS_HIGH.VALUE->sw = r;
+    accelerator_image_answer_r IMAGE_ANSWER @ 0x70;
+    IMAGE_ANSWER.VALUE->sw = r;
 };

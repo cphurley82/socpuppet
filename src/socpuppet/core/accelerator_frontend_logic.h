@@ -101,6 +101,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   void WriteControl(std::uint32_t value);
   // The host offers the card's ROM a loader of `length` bytes.
   void OfferLoader(std::uint32_t length);
+  // The host answers what the card's loader asked.
+  void AnswerLoader(std::uint32_t answer);
   // Whether the host has the card enabled and the firmware has
   // acknowledged the last time it was disabled, so that what the firmware
   // says of the rings is said of these ones.
@@ -141,6 +143,16 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   std::uint64_t loader_address_ = 0;
   std::uint32_t loader_length_ = 0;
   std::uint32_t loader_result_ = ACCELERATOR_RINGS_LOADER_RESULT_NONE;
+  // What the card's loader asks of the host, and which piece of which
+  // image it is about, or what became of that image.
+  std::uint32_t image_ask_ = ACCELERATOR_RINGS_IMAGE_ASK_NOTHING;
+  std::uint32_t image_number_ = 0;
+  std::uint32_t image_offset_ = 0;
+  std::uint32_t image_length_ = 0;
+  std::uint32_t image_result_ = ACCELERATOR_RINGS_IMAGE_RESULT_NONE;
+  // The host's answer, and where in its memory the piece is.
+  std::uint64_t image_address_ = 0;
+  std::uint32_t image_answer_ = ACCELERATOR_RINGS_IMAGE_ANSWER_NONE;
 };
 
 }  // namespace socpuppet

@@ -134,15 +134,85 @@ LOADER_RESULT_HOST_MEMORY = 7
 #: The host said it has no such image.
 LOADER_RESULT_MISSING = 8
 
+#: The card's: what its loader asks of the host. Writing it asks, so the
+#: registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a
+#: time: the card waits for the answer, which puts this back to `NOTHING`.
+IMAGE_ASK = 0x054
+#: Nothing, or the host has answered.
+IMAGE_ASK_NOTHING = 0
+#: Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`?
+IMAGE_ASK_READ = 1
+#: Nothing more of this image: `IMAGE_RESULT` says what became of it.
+IMAGE_ASK_END = 2
+#: No more images: the host can let go of them all.
+IMAGE_ASK_DONE = 3
+
+#: The card's: which image it asks about, by number.
+IMAGE_NUMBER = 0x058
+#: The card's firmware. The only one yet.
+IMAGE_NUMBER_FIRMWARE = 1
+
+#: The card's: the first byte a `READ` is for, counted from the image's start.
+IMAGE_OFFSET = 0x05C
+
+#: The card's: how many bytes a `READ` is for.
+IMAGE_LENGTH = 0x060
+
+#: The card's: what became of the image an `END` is about.
+IMAGE_RESULT = 0x064
+#: The card has not said.
+IMAGE_RESULT_NONE = 0
+#: The card has the image, and it is whole.
+IMAGE_RESULT_ACCEPTED = 1
+#: What is there does not start as a boot image does.
+IMAGE_RESULT_NOT_AN_IMAGE = 2
+#: It is for a CPU whose registers are of another width.
+IMAGE_RESULT_WRONG_WIDTH = 3
+#: Its bytes do not come to the CRC in its header.
+IMAGE_RESULT_BAD_CRC = 4
+#: The card has no room for it where it is to go.
+IMAGE_RESULT_TOO_BIG = 5
+#: Its header says it has more bytes than the host has of it.
+IMAGE_RESULT_CUT_SHORT = 6
+#: The host's memory could not be read where the host said it was.
+IMAGE_RESULT_HOST_MEMORY = 7
+#: The host said it has no such image.
+IMAGE_RESULT_MISSING = 8
+
+#: The host's: where in its memory the bytes a `READ` asked for are, the low
+#: 32 bits.
+IMAGE_ADDRESS_LOW = 0x068
+
+#: The host's: the high 32 bits of where they are.
+IMAGE_ADDRESS_HIGH = 0x06C
+
+#: The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
+#: goes first. It is dropped if the card has asked nothing.
+IMAGE_ANSWER = 0x070
+#: The host has not answered.
+IMAGE_ANSWER_NONE = 0
+#: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay
+#: there until the card asks something else. For the others, the host has seen
+#: it.
+IMAGE_ANSWER_OK = 1
+#: The host has no image of that number.
+IMAGE_ANSWER_NO_SUCH_IMAGE = 2
+#: It has the image, and the image does not have all of those bytes.
+IMAGE_ANSWER_NOT_IN_IMAGE = 3
+
 #: What the card has done in its boot that the host has not acknowledged yet.
 BOOT_STATUS = 0x084
 #: The card has got to another stage: read `BOOT_STAGE`.
 BOOT_STATUS_STAGE = 1 << 0
 #: Its ROM has accepted or refused the loader: read `LOADER_RESULT`.
 BOOT_STATUS_LOADER_RESULT = 1 << 1
+#: Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before
+#: answering, or the next one may go with it.
+BOOT_STATUS_IMAGE_ASK = 1 << 2
 
 #: Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
 #: set. None at power-on, or after a reset of the card.
 BOOT_INTERRUPT_ENABLE = 0x088
 BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0
 BOOT_INTERRUPT_ENABLE_LOADER_RESULT = 1 << 1
+BOOT_INTERRUPT_ENABLE_IMAGE_ASK = 1 << 2

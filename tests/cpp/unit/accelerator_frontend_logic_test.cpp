@@ -88,6 +88,22 @@ struct Rig {
     HostWrite(ACCELERATOR_RINGS_LOADER_ADDRESS_HIGH, 0x3);
     HostWrite(ACCELERATOR_RINGS_LOADER_LENGTH, 0x1248);
   }
+  // What a loader does to ask for a piece of the card's firmware, and what
+  // a host does to say where it is.
+  void LoaderAsksForAPiece() {
+    CpuWrite(ACCELERATOR_FRONTEND_IMAGE_NUMBER,
+             ACCELERATOR_FRONTEND_IMAGE_NUMBER_FIRMWARE);
+    CpuWrite(ACCELERATOR_FRONTEND_IMAGE_OFFSET, 0x48);
+    CpuWrite(ACCELERATOR_FRONTEND_IMAGE_LENGTH, 0x2000);
+    CpuWrite(ACCELERATOR_FRONTEND_IMAGE_ASK,
+             ACCELERATOR_FRONTEND_IMAGE_ASK_READ);
+  }
+  void HostSaysWhereItIs() {
+    HostWrite(ACCELERATOR_RINGS_IMAGE_ADDRESS_LOW, 0x8000'4048);
+    HostWrite(ACCELERATOR_RINGS_IMAGE_ADDRESS_HIGH, 0x4);
+    HostWrite(ACCELERATOR_RINGS_IMAGE_ANSWER,
+              ACCELERATOR_RINGS_IMAGE_ANSWER_OK);
+  }
   bool HostBootStatusSays(std::uint32_t bit) const {
     return (HostRead(ACCELERATOR_RINGS_BOOT_STATUS) & bit) != 0;
   }
@@ -449,6 +465,90 @@ TEST(WhenTheHostOffersAnotherLoaderAfterARefusal,
             ACCELERATOR_RINGS_LOADER_RESULT_NONE);
 }
 
+TEST(WhenTheLoaderAsksForAPieceOfAnImage,
+     TheHostIsInterruptedAndReadsWhichPiece) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK);
+
+  rig.LoaderAsksForAPiece();
+
+  EXPECT_TRUE(rig.HostInterrupted());
+  EXPECT_TRUE(rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_ASK),
+            ACCELERATOR_RINGS_IMAGE_ASK_READ);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_NUMBER),
+            ACCELERATOR_RINGS_IMAGE_NUMBER_FIRMWARE);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_OFFSET), 0x48U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_LENGTH), 0x2000U);
+}
+
+TEST(WhenTheHostAnswersTheLoader, TheCpuIsToldAndReadsTheAnswerAndTheAddress) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED);
+  rig.LoaderAsksForAPiece();
+
+  rig.HostSaysWhereItIs();
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+  EXPECT_TRUE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED));
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_IMAGE_ANSWER),
+            ACCELERATOR_FRONTEND_IMAGE_ANSWER_OK);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW), 0x8000'4048U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_IMAGE_ADDRESS_HIGH), 0x4U);
+}
+
+TEST(WhenTheHostHasAnsweredTheLoader, ItReadsThatNothingIsAsked) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.LoaderAsksForAPiece();
+
+  rig.HostSaysWhereItIs();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_ASK),
+            ACCELERATOR_RINGS_IMAGE_ASK_NOTHING);
+}
+
+TEST(WhenTheLoaderAsksAgain, TheAnswerToWhatItAskedBeforeIsForgotten) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.LoaderAsksForAPiece();
+  rig.HostSaysWhereItIs();
+
+  rig.LoaderAsksForAPiece();
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_IMAGE_ANSWER),
+            ACCELERATOR_FRONTEND_IMAGE_ANSWER_NONE);
+}
+
+TEST(WhenTheHostAnswersALoaderThatHasAskedNothing,
+     TheAnswerIsDroppedAndTheCpuIsNotTold) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.HostSaysWhereItIs();
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_IMAGE_ANSWER),
+            ACCELERATOR_FRONTEND_IMAGE_ANSWER_NONE);
+  EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED));
+}
+
+TEST(WhenTheLoaderSaysWhatBecameOfAnImage, TheHostReadsWhichImageAndWhat) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_NUMBER,
+               ACCELERATOR_FRONTEND_IMAGE_NUMBER_FIRMWARE);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_RESULT,
+               ACCELERATOR_FRONTEND_IMAGE_RESULT_BAD_CRC);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_ASK,
+               ACCELERATOR_FRONTEND_IMAGE_ASK_END);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_ASK),
+            ACCELERATOR_RINGS_IMAGE_ASK_END);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_NUMBER),
+            ACCELERATOR_RINGS_IMAGE_NUMBER_FIRMWARE);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_RESULT),
+            ACCELERATOR_RINGS_IMAGE_RESULT_BAD_CRC);
+}
+
 TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
      EveryRegisterReadsAsAtPowerOn) {
   Rig rig = ACardInItsRom();
@@ -459,6 +559,12 @@ TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
                ACCELERATOR_FRONTEND_LOADER_RESULT_ACCEPTED);
   rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
                ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER);
+  rig.LoaderAsksForAPiece();
+  rig.HostSaysWhereItIs();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_RESULT,
+               ACCELERATOR_FRONTEND_IMAGE_RESULT_ACCEPTED);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_IMAGE_ASK,
+               ACCELERATOR_FRONTEND_IMAGE_ASK_END);
 
   rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
 
@@ -602,6 +708,8 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
            ACCELERATOR_RINGS_RESPONSE_TAIL,
            ACCELERATOR_RINGS_BOOT_STAGE,
            ACCELERATOR_RINGS_LOADER_RESULT,
+           ACCELERATOR_RINGS_IMAGE_ASK,
+           ACCELERATOR_RINGS_IMAGE_RESULT,
        }) {
     EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
   }
@@ -616,6 +724,8 @@ TEST(WhenTheCpuWritesARegisterOnlyTheHostWrites, TheWriteIsRefused) {
            ACCELERATOR_FRONTEND_RESPONSE_HEAD,
            ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW,
            ACCELERATOR_FRONTEND_LOADER_LENGTH,
+           ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW,
+           ACCELERATOR_FRONTEND_IMAGE_ANSWER,
        }) {
     EXPECT_FALSE(rig.CpuWrite(offset, 1)) << "at " << offset;
   }

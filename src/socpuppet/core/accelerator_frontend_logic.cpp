@@ -33,13 +33,15 @@ constexpr std::uint32_t kCanInterrupt =
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ |
-    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED;
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED;
 
 // The bits of the boot status register that may interrupt the host, which
 // are all of them.
 constexpr std::uint32_t kCanInterruptTheHost =
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE |
-    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT;
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT |
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK;
 
 }  // namespace
 
@@ -63,6 +65,22 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
       return loader_length_;
     case ACCELERATOR_RINGS_LOADER_RESULT:
       return loader_result_;
+    case ACCELERATOR_RINGS_IMAGE_ASK:
+      return image_ask_;
+    case ACCELERATOR_RINGS_IMAGE_NUMBER:
+      return image_number_;
+    case ACCELERATOR_RINGS_IMAGE_OFFSET:
+      return image_offset_;
+    case ACCELERATOR_RINGS_IMAGE_LENGTH:
+      return image_length_;
+    case ACCELERATOR_RINGS_IMAGE_RESULT:
+      return image_result_;
+    case ACCELERATOR_RINGS_IMAGE_ADDRESS_LOW:
+      return Low(image_address_);
+    case ACCELERATOR_RINGS_IMAGE_ADDRESS_HIGH:
+      return High(image_address_);
+    case ACCELERATOR_RINGS_IMAGE_ANSWER:
+      return image_answer_;
     default:
       return std::nullopt;
   }
@@ -196,6 +214,15 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
     case ACCELERATOR_RINGS_LOADER_LENGTH:
       OfferLoader(value);
       break;
+    case ACCELERATOR_RINGS_IMAGE_ADDRESS_LOW:
+      SetLow(image_address_, value);
+      break;
+    case ACCELERATOR_RINGS_IMAGE_ADDRESS_HIGH:
+      SetHigh(image_address_, value);
+      break;
+    case ACCELERATOR_RINGS_IMAGE_ANSWER:
+      AnswerLoader(value);
+      break;
     default:
       return false;
   }
@@ -225,6 +252,14 @@ void AcceleratorFrontendLogic::OfferLoader(std::uint32_t length) {
   loader_length_ = length;
   loader_result_ = ACCELERATOR_RINGS_LOADER_RESULT_NONE;
   events_ |= ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED;
+}
+
+void AcceleratorFrontendLogic::AnswerLoader(std::uint32_t answer) {
+  // An answer to nothing is late news of the boot before a reset.
+  if (image_ask_ == ACCELERATOR_RINGS_IMAGE_ASK_NOTHING) return;
+  image_ask_ = ACCELERATOR_RINGS_IMAGE_ASK_NOTHING;
+  image_answer_ = answer;
+  events_ |= ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED;
 }
 
 bool AcceleratorFrontendLogic::ReadCpuRegister(
@@ -330,6 +365,23 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
     case ACCELERATOR_FRONTEND_LOADER_RESULT:
       loader_result_ = value;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT;
+      break;
+    case ACCELERATOR_FRONTEND_IMAGE_NUMBER:
+      image_number_ = value;
+      break;
+    case ACCELERATOR_FRONTEND_IMAGE_OFFSET:
+      image_offset_ = value;
+      break;
+    case ACCELERATOR_FRONTEND_IMAGE_LENGTH:
+      image_length_ = value;
+      break;
+    case ACCELERATOR_FRONTEND_IMAGE_RESULT:
+      image_result_ = value;
+      break;
+    case ACCELERATOR_FRONTEND_IMAGE_ASK:
+      image_ask_ = value;
+      image_answer_ = ACCELERATOR_RINGS_IMAGE_ANSWER_NONE;
+      boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK;
       break;
     default:
       return false;

@@ -175,6 +175,82 @@
 #define ACCELERATOR_RINGS_LOADER_RESULT_MISSING      8U
 
 /*
+ * The card's: what its loader asks of the host. Writing it asks, so the
+ * registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a
+ * time: the card waits for the answer, which puts this back to `NOTHING`.
+ */
+#define ACCELERATOR_RINGS_IMAGE_ASK         0x054U
+/* Nothing, or the host has answered. */
+#define ACCELERATOR_RINGS_IMAGE_ASK_NOTHING 0U
+/* Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`? */
+#define ACCELERATOR_RINGS_IMAGE_ASK_READ    1U
+/* Nothing more of this image: `IMAGE_RESULT` says what became of it. */
+#define ACCELERATOR_RINGS_IMAGE_ASK_END     2U
+/* No more images: the host can let go of them all. */
+#define ACCELERATOR_RINGS_IMAGE_ASK_DONE    3U
+
+/* The card's: which image it asks about, by number. */
+#define ACCELERATOR_RINGS_IMAGE_NUMBER          0x058U
+/* The card's firmware. The only one yet. */
+#define ACCELERATOR_RINGS_IMAGE_NUMBER_FIRMWARE 1U
+
+/*
+ * The card's: the first byte a `READ` is for, counted from the image's start.
+ */
+#define ACCELERATOR_RINGS_IMAGE_OFFSET 0x05CU
+
+/* The card's: how many bytes a `READ` is for. */
+#define ACCELERATOR_RINGS_IMAGE_LENGTH 0x060U
+
+/* The card's: what became of the image an `END` is about. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT              0x064U
+/* The card has not said. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_NONE         0U
+/* The card has the image, and it is whole. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_ACCEPTED     1U
+/* What is there does not start as a boot image does. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_NOT_AN_IMAGE 2U
+/* It is for a CPU whose registers are of another width. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_WRONG_WIDTH  3U
+/* Its bytes do not come to the CRC in its header. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_BAD_CRC      4U
+/* The card has no room for it where it is to go. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_TOO_BIG      5U
+/* Its header says it has more bytes than the host has of it. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_CUT_SHORT    6U
+/* The host's memory could not be read where the host said it was. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_HOST_MEMORY  7U
+/* The host said it has no such image. */
+#define ACCELERATOR_RINGS_IMAGE_RESULT_MISSING      8U
+
+/*
+ * The host's: where in its memory the bytes a `READ` asked for are, the low
+ * 32 bits.
+ */
+#define ACCELERATOR_RINGS_IMAGE_ADDRESS_LOW 0x068U
+
+/* The host's: the high 32 bits of where they are. */
+#define ACCELERATOR_RINGS_IMAGE_ADDRESS_HIGH 0x06CU
+
+/*
+ * The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
+ * goes first. It is dropped if the card has asked nothing.
+ */
+#define ACCELERATOR_RINGS_IMAGE_ANSWER               0x070U
+/* The host has not answered. */
+#define ACCELERATOR_RINGS_IMAGE_ANSWER_NONE          0U
+/*
+ * For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay
+ * there until the card asks something else. For the others, the host has seen
+ * it.
+ */
+#define ACCELERATOR_RINGS_IMAGE_ANSWER_OK            1U
+/* The host has no image of that number. */
+#define ACCELERATOR_RINGS_IMAGE_ANSWER_NO_SUCH_IMAGE 2U
+/* It has the image, and the image does not have all of those bytes. */
+#define ACCELERATOR_RINGS_IMAGE_ANSWER_NOT_IN_IMAGE  3U
+
+/*
  * What the card has done in its boot that the host has not acknowledged yet.
  */
 #define ACCELERATOR_RINGS_BOOT_STATUS               0x084U
@@ -182,6 +258,11 @@
 #define ACCELERATOR_RINGS_BOOT_STATUS_STAGE         (1U << 0U)
 /* Its ROM has accepted or refused the loader: read `LOADER_RESULT`. */
 #define ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT (1U << 1U)
+/*
+ * Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before
+ * answering, or the next one may go with it.
+ */
+#define ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK     (1U << 2U)
 
 /*
  * Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
@@ -190,5 +271,6 @@
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE               0x088U
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE         (1U << 0U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT (1U << 1U)
+#define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK     (1U << 2U)
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */
