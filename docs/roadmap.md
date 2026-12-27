@@ -92,7 +92,7 @@ A milestone is done when its exit test passes in CI. The table is in the order t
 | M75 | A workload that crashes is restarted alone | M73, M74 | a workload's engine fails, its channel is told, its crash dump reaches the host through the kernel's own collector, and its engines come back, while the card's other workload never notices | |
 | M76 | Telemetry | M72 | a card's temperature and power are read, and its limits set, through the kernel's hwmon; a card past its limit says so as an error of M73's | |
 | M77 | Virtual functions | M72, M15 | a card shows several PCIe functions of one device (SR-IOV), each a share of it behind the IOMMU, and two guests use one card | |
-| M78 | A Hexagon for an engine, a spike | M74 | a report: QBox's Hexagon behind the engine's contract, one token of the model timed, and whether it becomes a tier built from source | |
+| M78 | A Hexagon for an engine, a spike | M43 | a report ([history/hexagon-engine-spike.md](history/hexagon-engine-spike.md)): QBox's Hexagon behind the engine's contract, one token of the model timed, and whether it becomes a tier built from source | the report is in; the maintainer's decision is open |
 | M16 | SHRM and the two-socket board | M13 | two hosts in one simulation: one writes into memory the other's SHRM lent it, and the other reads it on its console | |
 | M9 | Realistic NAND and garbage collection | M4 | M4's and M6's tests pass under sustained writes | |
 | M10 | Validation scenarios | M8, M9 | the scenario suite | |
@@ -203,7 +203,7 @@ The maintainer's direction (2026-12-27): what a virtual platform is worth is les
 - **Channels, and several users** (M72): one pair of rings and one program at a time becomes a control channel and a channel for each workload, each with its interrupt, and a program that dies has what it held released.
 - **Errors, and a crash contained** (M73, M75): a card says what went wrong inside it, by kind, and a workload that crashes takes down its own engines and nobody else's, where today the only mend is to reset the whole card.
 - **Several engines** (M74), **telemetry** (M76) and **virtual functions** (M77): what the rest of the driver's contract stands on.
-- **A Hexagon for an engine** (M78) is a spike, since the real card's engines are Hexagon cores and QBox has one ([history/npu-spike.md](history/npu-spike.md) ran it once): it would be a tier built from source, beside 🎭 the engine whose arithmetic is Python's.
+- **A Hexagon for an engine** (M78) was a spike, since the real card's engines are Hexagon cores and QBox has one. Its report is in ([history/hexagon-engine-spike.md](history/hexagon-engine-spike.md)): the core runs the card's own descriptors on its vector unit, about 75 times slower than 🎭 the engine whose arithmetic is Python's, and the report recommends it as a tier built from source for the engine's firmware, after the rest of the phase. The maintainer has not decided.
 - **Not in it**: time. How fast the card or its links are stays a tier for a question, as before.
 
 ### M17: Ethernet
