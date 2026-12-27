@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -115,16 +114,16 @@ struct Rig {
   }
 };
 
-// What every register reads as on both sides: at each offset, the host's
-// and then the CPU's.
-using Registers = std::vector<
-    std::pair<std::optional<std::uint32_t>, std::optional<std::uint32_t>>>;
-Registers EveryRegister(const Rig& rig) {
-  Registers registers;
+// Every register reads the same on both sides of both frontends.
+void ExpectTheSameRegisters(const Rig& one, const Rig& other) {
   for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_SIZE; at += 4) {
-    registers.emplace_back(rig.HostReadIfAny(at), rig.CpuReadIfAny(at));
+    EXPECT_EQ(one.HostReadIfAny(at), other.HostReadIfAny(at))
+        << "the host's register at " << at;
   }
-  return registers;
+  for (std::uint64_t at = 0; at < ACCELERATOR_FRONTEND_SIZE; at += 4) {
+    EXPECT_EQ(one.CpuReadIfAny(at), other.CpuReadIfAny(at))
+        << "the CPU's register at " << at;
+  }
 }
 
 // A card that boots from its host, just powered on.
@@ -303,14 +302,7 @@ TEST(WhenTheHostResetsTheCard, TheFrontendIsAsAtPowerOnButForItsStraps) {
   with_the_reset.HostWrite(ACCELERATOR_RINGS_RESET,
                            ACCELERATOR_RINGS_RESET_CARD);
 
-  for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_SIZE; at += 4) {
-    EXPECT_EQ(with_the_reset.HostReadIfAny(at), at_power_on.HostReadIfAny(at))
-        << "the host's register at " << at;
-  }
-  for (std::uint64_t at = 0; at < ACCELERATOR_FRONTEND_SIZE; at += 4) {
-    EXPECT_EQ(with_the_reset.CpuReadIfAny(at), at_power_on.CpuReadIfAny(at))
-        << "the CPU's register at " << at;
-  }
+  ExpectTheSameRegisters(with_the_reset, at_power_on);
 }
 
 TEST(WhenTheBoardDoesNotSayTheCardBootsFromItsHost,
@@ -432,14 +424,24 @@ TEST(WhenTheCpuHasEnabledTheLoaderOfferedInterruptAndTheHostOffersALoader,
   EXPECT_TRUE(rig.frontend.CpuInterrupting());
 }
 
-TEST(WhenTheHostOffersALoaderToACardThatIsNotInItsRom,
+TEST(WhenTheHostOffersALoaderBeforeTheRomHasSpoken,
      TheOfferIsDroppedAndTheCpuIsNotTold) {
-  for (Rig rig : {Rig(), ACardThatBootsFromItsHost()}) {
-    rig.HostOffersALoader();
+  Rig rig = ACardThatBootsFromItsHost();
 
-    EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED));
-    EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_LENGTH), 0U);
-  }
+  rig.HostOffersALoader();
+
+  EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED));
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_LENGTH), 0U);
+}
+
+TEST(WhenTheHostOffersALoaderToACardThatBootsItself,
+     TheOfferIsDroppedAndTheCpuIsNotTold) {
+  Rig rig;
+
+  rig.HostOffersALoader();
+
+  EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED));
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_LENGTH), 0U);
 }
 
 TEST(WhenTheRomSaysWhatItMadeOfTheLoader, TheHostIsInterruptedAndReadsIt) {
@@ -613,7 +615,7 @@ TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
 
   rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
 
-  EXPECT_EQ(EveryRegister(rig), EveryRegister(ACardThatBootsFromItsHost()));
+  ExpectTheSameRegisters(rig, ACardThatBootsFromItsHost());
   EXPECT_FALSE(rig.HostInterrupted());
 }
 
@@ -754,6 +756,9 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
            ACCELERATOR_RINGS_BOOT_STAGE,
            ACCELERATOR_RINGS_LOADER_RESULT,
            ACCELERATOR_RINGS_IMAGE_ASK,
+           ACCELERATOR_RINGS_IMAGE_NUMBER,
+           ACCELERATOR_RINGS_IMAGE_OFFSET,
+           ACCELERATOR_RINGS_IMAGE_LENGTH,
            ACCELERATOR_RINGS_IMAGE_RESULT,
            ACCELERATOR_RINGS_BOOT_LOG_LENGTH,
        }) {
