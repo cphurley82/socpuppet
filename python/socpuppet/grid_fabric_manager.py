@@ -525,6 +525,7 @@ class GridFabricManager:
                 lambda: self.mend(timeout=timeout),
                 lambda: self.watch(timeout=timeout),
                 lambda: self._missing,
+                dict,
                 looks=looks,
             )
         )

@@ -15,6 +15,7 @@ import pytest
 import socpuppet as sp
 from fake_host import FakeHost, FakeInterrupt
 from socpuppet.fabric_manager import (
+    CardBooted,
     FabricMarked,
     IdGiven,
     IdLost,
@@ -276,6 +277,22 @@ class TestWhenTheManagerHasLetItsCardsGo:
         assert PortReset(PORT, trained_again=True) in said
         assert Routed(id=B, port=PORT) in said
         assert blade.play(blade.fabric.ready())
+
+
+class TestWhenACardThatBootsFromItsHostIsResetWhileItsPortIsHeldDown:
+    def test_it_is_booted_and_brought_in_only_once_its_port_is_let_up(self):
+        blade = Blade(boots_from_host=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.play(blade.fabric.hold_down(PORT))
+        blade.cards[CARD].reset()
+
+        held = blade.play(blade.fabric.mend(timeout=A_LITTLE))
+        blade.play(blade.fabric.let_up(PORT))
+        let_up = blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        assert CardBooted(CARD) not in held
+        assert CardBooted(CARD) in let_up
+        assert Routed(id=B, port=PORT) in let_up
 
 
 def reads_until_a_link_goes_down(blade, *, after):

@@ -1,5 +1,9 @@
 """The exceptions socpuppet raises."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
+
 
 class ExpectationFailed(AssertionError):
     """A script expected one value in memory and read another."""
@@ -79,6 +83,24 @@ class CardBootStalled(CardBootError):
     def __init__(self, message: str, *, stage: int, boot_log: str) -> None:
         super().__init__(message, boot_log=boot_log)
         self.stage = stage
+
+
+class CardsDidNotBoot(RuntimeError):
+    """The fabric is up again, without the cards that did not boot.
+
+    `errors` has the CardBootError of each, by the card's place among the
+    fabric manager's cards, and with it the card's `boot_log`. The other
+    cards are in the fabric, which is ready for them.
+    """
+
+    def __init__(self, errors: Mapping[int, CardBootError]) -> None:
+        super().__init__(
+            "The fabric is ready again, without the cards that did not boot. "
+            + " ".join(
+                f"Of card {card}: {error}" for card, error in errors.items()
+            )
+        )
+        self.errors = dict(errors)
 
 
 class CollectiveError(RuntimeError):

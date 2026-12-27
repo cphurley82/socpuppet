@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_host import Card, InterruptWait
 from socpuppet.accelerator_messages import WORD
+from socpuppet.errors import CardBootError, CardsDidNotBoot
 from socpuppet.ops import Steps, read32, wait, write32
 from socpuppet.regs import scale_up_switch
 from socpuppet.time import ms, us
@@ -170,6 +171,22 @@ class CardBooted:
 
 
 @dataclasses.dataclass(frozen=True)
+class CardDidNotBoot:
+    """Card `card` was reset, and did not boot again: `error` says why.
+
+    It is left out of the fabric, which is ready without it, and is booted
+    again at each `mend`.
+    """
+
+    card: int
+    error: CardBootError
+
+    def __str__(self) -> str:
+        why = " / ".join(str(self.error).splitlines())
+        return f"saw card {self.card} not boot, and left it out: {why}"
+
+
+@dataclasses.dataclass(frozen=True)
 class PortReset:
     """Port `port`'s link was taken down and let up, so it trains again.
 
@@ -226,6 +243,7 @@ type FabricEvent = (
     | FabricMarked
     | CardTakenOut
     | CardBooted
+    | CardDidNotBoot
     | PortReset
     | PortKeptDown
     | IdGiven
@@ -355,6 +373,7 @@ def mend_until_none_is_missing[Event](
     mend: Callable[[], Steps[list[Event]]],
     watch: Callable[[], Steps[bool]],
     missing: Callable[[], Collection[int]],
+    did_not_boot: Callable[[], Mapping[int, CardBootError]],
     *,
     looks: int,
 ) -> Steps[list[Event]]:
@@ -362,12 +381,15 @@ def mend_until_none_is_missing[Event](
 
     Every fabric manager's `mend_until_whole`, whatever its fabric is made
     of. Returns what every `mend` said. ⚠️ Raises TimeoutError, naming the
-    cards still missing, after `looks` of them.
+    cards still missing, after `looks` of them; and CardsDidNotBoot, once
+    none is, if the fabric is without a card that `did_not_boot`.
     """
     events: list[Event] = []
     for _ in range(looks):
         events.extend((yield from mend()))
         if not missing():
+            if did_not_boot():
+                raise CardsDidNotBoot(did_not_boot())
             return events
         yield from watch()
     raise TimeoutError(
@@ -441,6 +463,8 @@ class FabricManager:
         #: it has, so that a route made to it is not met by a link going
         #: down afterwards.
         self._unheard: dict[int, int] = {}
+        #: The cards that did not boot when they were last tried, and why.
+        self._did_not_boot: dict[int, CardBootError] = {}
         #: Whether other programs have the cards now (`let_the_cards_go`).
         self._let_go = False
         # From now on each card asks the switch whether the fabric is
@@ -508,7 +532,10 @@ class FabricManager:
         down, its port is reset, which trains the link again, unless the
         manager holds that port down itself. Once its link is up, it is
         given its ID again if it lost it, and routed to again. A card left
-        out of the fabric whose link has come up is brought in. A card not
+        out of the fabric whose link has come up is brought in. A card that
+        boots from its host is booted first if it was reset, and one that
+        will not boot is `CardDidNotBoot`: the fabric is ready without it,
+        and each `mend` tries it again. A card not
         back within `timeout` of simulated time is `LinkStayedDown`, and
         stays missing: the fabric is ready again once every card taken out
         is back, but those the manager holds out, whether in this `mend` or
@@ -601,13 +628,17 @@ class FabricManager:
         for, as a fabric manager's daemon keeps watching: its link coming
         up is a change, which the next `mend` brings in. Returns what every
         `mend` saw and did. ⚠️ Raises TimeoutError, naming the cards still
-        missing and what was seen and done, after `looks` of them.
+        missing and what was seen and done, after `looks` of them. Raises
+        CardsDidNotBoot, naming them and with their boot logs, if a card
+        that boots from its host would not: the others have been mended by
+        then, and the fabric is ready for them.
         """
         return (
             yield from mend_until_none_is_missing(
                 lambda: self.mend(timeout=timeout),
                 lambda: self.watch(timeout=timeout),
                 lambda: self._missing,
+                lambda: self._did_not_boot,
                 looks=looks,
             )
         )
@@ -748,13 +779,31 @@ class FabricManager:
             waited += _A_MOMENT
 
     def _boot_the_reset(self) -> Steps[list[FabricEvent]]:
-        """Boot each missing card that was reset and waits for its host to."""
+        """Boot each card out of the fabric that waits for its host to.
+
+        But for one whose port the manager holds down. One that boots is
+        missing until its link is up, and one that does not is not missed:
+        the others have the fabric meanwhile, and the next `mend` tries it
+        again.
+        """
         done: list[FabricEvent] = []
         if self._let_go:
             return done
-        for number in sorted(self._missing):
-            if (yield from self._waits_to_be_booted(number)):
+        for number in range(len(self._cards)):
+            held_out = self._last_port.get(number) in self._held
+            if number in self._ports or held_out:
+                continue
+            if not (yield from self._waits_to_be_booted(number)):
+                continue
+            try:
                 yield from self._cards[number].recover()
+            except CardBootError as error:
+                self._did_not_boot[number] = error
+                self._missing.discard(number)
+                self._unheard.pop(number, None)
+                done.append(CardDidNotBoot(number, error))
+            else:
+                self._missing.add(number)
                 done.append(CardBooted(number))
         return done
 
@@ -786,6 +835,7 @@ class FabricManager:
         yield from self._route(id_, port)
         done.append(Routed(id_, port))
         self._ports[number] = self._last_port[number] = port
+        self._did_not_boot.pop(number, None)
         return done
 
     def _has_its_id(self, number: int) -> Steps[bool]:
