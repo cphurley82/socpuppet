@@ -14,6 +14,19 @@ from socpuppet.regs import accelerator_rings as rings
 REGISTERS = 0x4000_0000
 MEMORY = 0x8000_0000
 RECEIVER = 0x0200_0000
+#: The registers that carry a boot from the host along, and the reset it
+#: starts with.
+BOOT_REGISTERS = {
+    rings.RESET,
+    rings.BOOT_STAGE,
+    rings.BOOT_STATUS,
+    rings.BOOT_INTERRUPT_ENABLE,
+    rings.BOOT_LOG_SIZE,
+    rings.LOADER_LENGTH,
+    rings.LOADER_RESULT,
+    rings.IMAGE_ASK,
+    rings.IMAGE_ANSWER,
+}
 
 
 class TestWhenTheRuntimeWaitsForItsCardToInterrupt:
@@ -67,7 +80,7 @@ class TestWhenTheRuntimeEnablesACardThatBootsItself:
         def bus(operation):
             """A card enabled and ready, whose other registers read 0."""
             register = operation.operands[0] - REGISTERS
-            if register >= rings.BOOT_STAGE:
+            if register in BOOT_REGISTERS:
                 reached.append(operation)
             return {
                 rings.CONTROL: rings.CONTROL_ENABLE,
@@ -76,10 +89,12 @@ class TestWhenTheRuntimeEnablesACardThatBootsItself:
 
         def steps():
             yield from driver.enable()
-            yield from driver.enabled()
+            return (yield from driver.enabled())
 
-        play(steps(), bus)
-
+        assert play(steps(), bus)
+        # Once, because every register read is a round trip on a real bus,
+        # and the runtime looks whether its card is enabled before each
+        # request.
         assert reached == [sp.read32(REGISTERS + rings.BOOT_STAGE)]
 
 

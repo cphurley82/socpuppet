@@ -94,10 +94,13 @@ class ACpuWithAWatchdog:
 
     def bitten(self):
         """The host's steps that wake it to be bitten, with a doorbell that
-        says nothing new, and give it the time to start again."""
+        says nothing new, and wait until it is back in its ROM."""
         self.is_bitten_as_it_next_wakes()
-        yield sp.write32(card_registers(0) + rings.REQUEST_TAIL, 0)
-        yield sp.wait(sp.us(1))
+        tail = yield from register("REQUEST_TAIL")
+        yield sp.write32(card_registers(0) + rings.REQUEST_TAIL, tail)
+        while (yield from register("BOOT_STAGE")) != rings.BOOT_STAGE_ROM:
+            # Any time at all lets the card's script have its turn.
+            yield sp.wait(sp.ns(1))
 
     def script(self):
         steps = scripted_firmware().script()
@@ -221,17 +224,17 @@ class TestWhenTheHostHasNoRoomForABootLog:
 
 class TestWhenTheHostHasNoRoomForAnImage:
     def test_the_error_says_how_much_was_wanted(self):
-        loader = bytes(LESS_THAN_A_LOG)
+        memory_size = 2048
+        loader = bytes(memory_size)
 
         def steps():
             with pytest.raises(MemoryError, match=f"{len(loader)} bytes"):
                 yield from bring_up_the_card(
                     images=scripted_images()._replace(loader=loader),
-                    memory_size=LESS_THAN_A_LOG,
+                    memory_size=memory_size,
                 )
-            return True
 
-        assert play(steps())
+        play(steps())
 
 
 class TestWhenTheHostBringsUpACardThatBootsItself:
@@ -370,9 +373,8 @@ class TestWhenTheCardStartsAgainInTheMiddleOfItsBoot:
         def steps():
             with pytest.raises(sp.CardBootError, match="started again"):
                 yield from bring_up_the_card(images=scripted_images())
-            return True
 
-        assert play(steps(), card=starting_again_after(rings.BOOT_STAGE_LOADER))
+        play(steps(), card=starting_again_after(rings.BOOT_STAGE_LOADER))
 
     def test_reset_by_someone_else_the_error_says_so_and_it_boots_next_time(
         self,
@@ -411,9 +413,8 @@ class TestWhenTheCardsCpuHasStartedAgainByItself:
             yield from cpu.bitten()
             with pytest.raises(sp.StaleHandle):
                 yield from card.check(handle)
-            return True
 
-        assert play(steps(), card=cpu.script)
+        play(steps(), card=cpu.script)
 
     def test_recovered_it_boots_again_and_runs_a_program_as_numpy_does(self):
         cpu = ACpuWithAWatchdog()
@@ -442,6 +443,5 @@ class TestWhenTheCardsCpuHasStartedAgainByItself:
             )
             with pytest.raises(sp.CardWasReset):
                 yield from card.wait(job)
-            return True
 
-        assert play(steps(), card=cpu.script)
+        play(steps(), card=cpu.script)

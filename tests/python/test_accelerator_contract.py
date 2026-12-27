@@ -62,9 +62,11 @@ from socpuppet.regs import (
 IMAGE = "accelerator_socpuppet_accelerator.elf"
 
 
-@pytest.fixture(
-    params=["the stand-in", "the stand-in, booted by its host", "Zephyr"]
-)
+#: The fixture's name for a card with no flash.
+BOOTED_BY_ITS_HOST = "the stand-in, booted by its host"
+
+
+@pytest.fixture(params=["the stand-in", BOOTED_BY_ITS_HOST, "Zephyr"])
 def a_card_runs(request, firmware):
     """Runs `steps(card)` as the host, with the card open.
 
@@ -83,10 +85,9 @@ def a_card_runs(request, firmware):
     reset it starts with what it had.
     """
     image = firmware(IMAGE) if request.param == "Zephyr" else None
-    booted_by_its_host = "booted by its host" in request.param
 
     def way_to_boot(*, from_rom):
-        if booted_by_its_host:
+        if request.param == BOOTED_BY_ITS_HOST:
             return boot.from_host
         return boot.from_rom if image and from_rom else None
 
@@ -140,7 +141,7 @@ def what_the_host_gets(a_card_runs):
 #: What each firmware says it is, by the fixture's name for it.
 FIRMWARE_NAMES = {
     "the stand-in": "socpuppet script",
-    "the stand-in, booted by its host": "socpuppet script",
+    BOOTED_BY_ITS_HOST: "socpuppet script",
     "Zephyr": "socpuppet zephyr",
 }
 #: Which step of waiting_for_nobody() waits.

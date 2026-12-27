@@ -2,13 +2,15 @@
 
     host ─▶ host_bus ─┬─▶ ram                 card ─▶ bus ─┬─▶ frontend.cpu
      ▲        ▲       └─▶ frontend.bar0         ▲      ▲   ├─▶ dma.cpu
-     │        └── dma.host        frontend.cpu_irq     │   └─▶ memory
-     └─────────── frontend.irq0                 dma.local
+     │        └── dma.host        frontend.cpu_irq     │   ├─▶ port.cpu
+     └─────────── frontend.irq0                 dma.local  └─▶ memory
 
 There is no PCIe between them: the card's registers are on the host's bus.
 `HostThatBootsTheCard` stands in for a host's driver, and a test gives the
-card's CPU a script of its own. What passes between them is the frontend's boot registers, and the bytes the DMA engine
-copies, and nothing else (docs/models/accelerator-frontend.md).
+card's CPU a script of its own. What passes between them is the frontend's
+boot registers, and the bytes the DMA engine copies, and nothing else
+(docs/models/accelerator-frontend.md). The scale-up port has no link: it is
+there for a card's firmware, which trains it as it starts.
 """
 
 from typing import NamedTuple
@@ -220,7 +222,8 @@ class HostThatBootsTheCard:
 def a_card_and_its_host(host_script, card_script, *, boots_from_host=True):
     """The host, the card and what is between them, built.
 
-    Each script plays one side's CPU. Returns the platform and the card's CPU, to look at its memory with.
+    Each script plays one side's CPU. Returns the platform and the card's
+    CPU, to look at its memory with.
     """
     platform = sp.Platform()
     host = platform.add("host", sp.ScriptedBusMaster(host_script))

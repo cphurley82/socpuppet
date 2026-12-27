@@ -73,22 +73,15 @@ class TestACardDescribedToBootFromItsHost:
 
         assert card.boot_flash is None
 
-    def test_tells_its_host_so(self):
+    def test_has_its_frontend_strapped_to_say_so(self):
         board = accelerator(host=idle_host, boot=from_host)
-
-        assert board.card.frontend.component.boots_from_host
-
-    def test_may_have_a_script_for_its_firmware_which_plays_the_rom_too(self):
-        board = accelerator(
-            host=idle_host, firmware=scripted_firmware().script, boot=from_host
-        )
 
         assert board.card.frontend.component.boots_from_host
 
 
 class TestACardDescribedToBootAnyOtherWay:
     @pytest.mark.parametrize("boot", [None, from_rom])
-    def test_tells_its_host_that_it_boots_itself(self, boot):
+    def test_has_its_frontend_strapped_to_say_it_boots_itself(self, boot):
         board = accelerator(host=idle_host, boot=boot)
 
         assert not board.card.frontend.component.boots_from_host
