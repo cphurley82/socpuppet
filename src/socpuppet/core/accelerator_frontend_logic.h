@@ -99,6 +99,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   std::optional<std::uint32_t> ReadBootRegister(std::uint64_t offset) const;
 
   void WriteControl(std::uint32_t value);
+  // The host offers the card's ROM a loader of `length` bytes.
+  void OfferLoader(std::uint32_t length);
   // Whether the host has the card enabled and the firmware has
   // acknowledged the last time it was disabled, so that what the firmware
   // says of the rings is said of these ones.
@@ -134,6 +136,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   std::uint32_t boot_events_ = 0;
   // Which of those interrupt the host.
   std::uint32_t boot_interrupt_enable_ = 0;
+  // The loader the host offers the card's ROM: where it is in the host's
+  // memory, how long it is, and what the ROM made of it.
+  std::uint64_t loader_address_ = 0;
+  std::uint32_t loader_length_ = 0;
+  std::uint32_t loader_result_ = ACCELERATOR_RINGS_LOADER_RESULT_NONE;
 };
 
 }  // namespace socpuppet

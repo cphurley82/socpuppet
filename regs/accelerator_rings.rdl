@@ -28,6 +28,39 @@ reg accelerator_boot_stage_r {
     field { sw = rw; encode = accelerator_boot_stage_e; } VALUE[31:0] = 0;
 };
 
+// What became of an image, as the card says it.
+enum accelerator_image_result_e {
+    NONE = 0 { desc = "The card has not said."; };
+    ACCEPTED = 1 { desc = "The card has the image, and it is whole."; };
+    NOT_AN_IMAGE = 2 { desc = "What is there does not start as a boot image does."; };
+    WRONG_WIDTH = 3 { desc = "It is for a CPU whose registers are of another width."; };
+    BAD_CRC = 4 { desc = "Its bytes do not come to the CRC in its header."; };
+    TOO_BIG = 5 { desc = "The card has no room for it where it is to go."; };
+    CUT_SHORT = 6 { desc = "Its header says it has more bytes than the host has of it."; };
+    HOST_MEMORY = 7 { desc = "The host's memory could not be read where the host said it was."; };
+    MISSING = 8 { desc = "The host said it has no such image."; };
+};
+
+reg accelerator_loader_address_low_r {
+    desc = "The host's: where in its memory the loader it offers is, a boot image, the low 32 bits.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_loader_address_high_r {
+    desc = "The host's: the high 32 bits of where it is.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_loader_length_r {
+    desc = "The host's: how many bytes the loader is, its header among them. Writing it is the offer, so the address goes first. It clears `LOADER_RESULT`, and is dropped unless `BOOT_STAGE` is `ROM`.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_loader_result_r {
+    desc = "The card's: what its ROM made of the loader. Until it is written the loader's bytes have to stay where they are. After a refusal the ROM waits for another offer.";
+    field { sw = rw; encode = accelerator_image_result_e; } VALUE[31:0] = 0;
+};
+
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
@@ -118,6 +151,11 @@ addrmap accelerator_rings {
 
     accelerator_boot_stage_r BOOT_STAGE @ 0x40;
     BOOT_STAGE.VALUE->sw = r;
+    accelerator_loader_address_low_r LOADER_ADDRESS_LOW @ 0x44;
+    accelerator_loader_address_high_r LOADER_ADDRESS_HIGH @ 0x48;
+    accelerator_loader_length_r LOADER_LENGTH @ 0x4C;
+    accelerator_loader_result_r LOADER_RESULT @ 0x50;
+    LOADER_RESULT.VALUE->sw = r;
 
     reg {
         desc = "What the card has done in its boot that the host has not acknowledged yet.";
@@ -125,11 +163,16 @@ addrmap accelerator_rings {
             sw = rw; onwrite = woclr;
             desc = "The card has got to another stage: read `BOOT_STAGE`.";
         } STAGE[0:0] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "Its ROM has accepted or refused the loader: read `LOADER_RESULT`.";
+        } LOADER_RESULT[1:1] = 0;
     } BOOT_STATUS @ 0x84;
 
     reg {
         desc = "Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card.";
         field { sw = rw; } STAGE[0:0] = 0;
+        field { sw = rw; } LOADER_RESULT[1:1] = 0;
     } BOOT_INTERRUPT_ENABLE @ 0x88;
 };
 

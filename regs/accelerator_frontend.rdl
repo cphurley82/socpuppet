@@ -41,6 +41,10 @@ addrmap accelerator_frontend {
             sw = rw; onwrite = woclr;
             desc = "The host has read responses: it wrote the response ring's head, which gives slots back to a ring that may have been full.";
         } RESPONSES_READ[3:3] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`.";
+        } LOADER_OFFERED[4:4] = 0;
     } STATUS @ 0x04;
 
     reg {
@@ -49,6 +53,7 @@ addrmap accelerator_frontend {
         field { sw = rw; } DISABLED[1:1] = 0;
         field { sw = rw; } DOORBELL[2:2] = 0;
         field { sw = rw; } RESPONSES_READ[3:3] = 0;
+        field { sw = rw; } LOADER_OFFERED[4:4] = 0;
     } INTERRUPT_ENABLE @ 0x08;
 
     reg {
@@ -117,4 +122,11 @@ addrmap accelerator_frontend {
     } ABORT @ 0x3C;
 
     accelerator_boot_stage_r BOOT_STAGE @ 0x40;
+    accelerator_loader_address_low_r LOADER_ADDRESS_LOW @ 0x44;
+    LOADER_ADDRESS_LOW.VALUE->sw = r;
+    accelerator_loader_address_high_r LOADER_ADDRESS_HIGH @ 0x48;
+    LOADER_ADDRESS_HIGH.VALUE->sw = r;
+    accelerator_loader_length_r LOADER_LENGTH @ 0x4C;
+    LOADER_LENGTH.VALUE->sw = r;
+    accelerator_loader_result_r LOADER_RESULT @ 0x50;
 };

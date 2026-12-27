@@ -32,12 +32,14 @@ constexpr std::uint32_t kCanInterrupt =
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_ENABLED |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL |
-    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ;
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED;
 
 // The bits of the boot status register that may interrupt the host, which
 // are all of them.
 constexpr std::uint32_t kCanInterruptTheHost =
-    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE;
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE |
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT;
 
 }  // namespace
 
@@ -53,6 +55,14 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
   switch (offset) {
     case ACCELERATOR_RINGS_BOOT_STAGE:
       return boot_stage_;
+    case ACCELERATOR_RINGS_LOADER_ADDRESS_LOW:
+      return Low(loader_address_);
+    case ACCELERATOR_RINGS_LOADER_ADDRESS_HIGH:
+      return High(loader_address_);
+    case ACCELERATOR_RINGS_LOADER_LENGTH:
+      return loader_length_;
+    case ACCELERATOR_RINGS_LOADER_RESULT:
+      return loader_result_;
     default:
       return std::nullopt;
   }
@@ -177,6 +187,15 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
     case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
       boot_interrupt_enable_ = value & kCanInterruptTheHost;
       break;
+    case ACCELERATOR_RINGS_LOADER_ADDRESS_LOW:
+      SetLow(loader_address_, value);
+      break;
+    case ACCELERATOR_RINGS_LOADER_ADDRESS_HIGH:
+      SetHigh(loader_address_, value);
+      break;
+    case ACCELERATOR_RINGS_LOADER_LENGTH:
+      OfferLoader(value);
+      break;
     default:
       return false;
   }
@@ -197,6 +216,15 @@ void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
     ready_ = false;
     events_ |= ACCELERATOR_FRONTEND_STATUS_DISABLED;
   }
+}
+
+void AcceleratorFrontendLogic::OfferLoader(std::uint32_t length) {
+  // Only a ROM takes a loader. An offer at any other time is dropped, so
+  // that a ROM never finds one that was meant for the boot before.
+  if (boot_stage_ != ACCELERATOR_RINGS_BOOT_STAGE_ROM) return;
+  loader_length_ = length;
+  loader_result_ = ACCELERATOR_RINGS_LOADER_RESULT_NONE;
+  events_ |= ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED;
 }
 
 bool AcceleratorFrontendLogic::ReadCpuRegister(
@@ -298,6 +326,10 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       if (!straps_.boots_from_host) break;
       boot_stage_ = value;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_STAGE;
+      break;
+    case ACCELERATOR_FRONTEND_LOADER_RESULT:
+      loader_result_ = value;
+      boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT;
       break;
     default:
       return false;

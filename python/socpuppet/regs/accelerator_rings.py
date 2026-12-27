@@ -99,12 +99,50 @@ BOOT_STAGE_LOADER = 3
 #: Its firmware runs: the host can set its rings up and enable the card.
 BOOT_STAGE_FIRMWARE = 4
 
+#: The host's: where in its memory the loader it offers is, a boot image, the
+#: low 32 bits.
+LOADER_ADDRESS_LOW = 0x044
+
+#: The host's: the high 32 bits of where it is.
+LOADER_ADDRESS_HIGH = 0x048
+
+#: The host's: how many bytes the loader is, its header among them. Writing it
+#: is the offer, so the address goes first. It clears `LOADER_RESULT`, and is
+#: dropped unless `BOOT_STAGE` is `ROM`.
+LOADER_LENGTH = 0x04C
+
+#: The card's: what its ROM made of the loader. Until it is written the
+#: loader's bytes have to stay where they are. After a refusal the ROM waits
+#: for another offer.
+LOADER_RESULT = 0x050
+#: The card has not said.
+LOADER_RESULT_NONE = 0
+#: The card has the image, and it is whole.
+LOADER_RESULT_ACCEPTED = 1
+#: What is there does not start as a boot image does.
+LOADER_RESULT_NOT_AN_IMAGE = 2
+#: It is for a CPU whose registers are of another width.
+LOADER_RESULT_WRONG_WIDTH = 3
+#: Its bytes do not come to the CRC in its header.
+LOADER_RESULT_BAD_CRC = 4
+#: The card has no room for it where it is to go.
+LOADER_RESULT_TOO_BIG = 5
+#: Its header says it has more bytes than the host has of it.
+LOADER_RESULT_CUT_SHORT = 6
+#: The host's memory could not be read where the host said it was.
+LOADER_RESULT_HOST_MEMORY = 7
+#: The host said it has no such image.
+LOADER_RESULT_MISSING = 8
+
 #: What the card has done in its boot that the host has not acknowledged yet.
 BOOT_STATUS = 0x084
 #: The card has got to another stage: read `BOOT_STAGE`.
 BOOT_STATUS_STAGE = 1 << 0
+#: Its ROM has accepted or refused the loader: read `LOADER_RESULT`.
+BOOT_STATUS_LOADER_RESULT = 1 << 1
 
 #: Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
 #: set. None at power-on, or after a reset of the card.
 BOOT_INTERRUPT_ENABLE = 0x088
 BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0
+BOOT_INTERRUPT_ENABLE_LOADER_RESULT = 1 << 1

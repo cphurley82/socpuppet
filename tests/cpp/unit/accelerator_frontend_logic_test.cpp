@@ -82,6 +82,12 @@ struct Rig {
   bool CpuStatusSays(std::uint32_t bit) const {
     return (CpuRead(ACCELERATOR_FRONTEND_STATUS) & bit) != 0;
   }
+  // What a host does to offer the card's ROM a loader.
+  void HostOffersALoader() {
+    HostWrite(ACCELERATOR_RINGS_LOADER_ADDRESS_LOW, 0x8000'3000);
+    HostWrite(ACCELERATOR_RINGS_LOADER_ADDRESS_HIGH, 0x3);
+    HostWrite(ACCELERATOR_RINGS_LOADER_LENGTH, 0x1248);
+  }
   bool HostBootStatusSays(std::uint32_t bit) const {
     return (HostRead(ACCELERATOR_RINGS_BOOT_STATUS) & bit) != 0;
   }
@@ -101,6 +107,13 @@ Registers EveryRegister(const Rig& rig) {
 
 // A card that boots from its host, just powered on.
 Rig ACardThatBootsFromItsHost() { return Rig({.boots_from_host = true}); }
+// And one whose ROM waits for a loader.
+Rig ACardInItsRom() {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
+  return rig;
+}
 
 }  // namespace
 
@@ -375,11 +388,75 @@ TEST(WhenTheHostAcknowledgesTheBootStageWhileAResponseWaits,
   EXPECT_TRUE(rig.HostInterrupted());
 }
 
+TEST(WhenTheHostOffersTheRomALoader, TheCpuIsToldAndReadsWhereItIsAndHowLong) {
+  Rig rig = ACardInItsRom();
+
+  rig.HostOffersALoader();
+
+  EXPECT_TRUE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED));
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW), 0x8000'3000U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_ADDRESS_HIGH), 0x3U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_LENGTH), 0x1248U);
+}
+
+TEST(WhenTheCpuHasEnabledTheLoaderOfferedInterruptAndTheHostOffersALoader,
+     TheFrontendAsksForTheCpusAttention) {
+  Rig rig = ACardInItsRom();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED);
+
+  rig.HostOffersALoader();
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenTheHostOffersALoaderToACardThatIsNotInItsRom,
+     TheOfferIsDroppedAndTheCpuIsNotTold) {
+  for (Rig rig : {Rig(), ACardThatBootsFromItsHost()}) {
+    rig.HostOffersALoader();
+
+    EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED));
+    EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_LOADER_LENGTH), 0U);
+  }
+}
+
+TEST(WhenTheRomSaysWhatItMadeOfTheLoader, TheHostIsInterruptedAndReadsIt) {
+  Rig rig = ACardInItsRom();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT);
+  rig.HostOffersALoader();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_LOADER_RESULT,
+               ACCELERATOR_FRONTEND_LOADER_RESULT_BAD_CRC);
+
+  EXPECT_TRUE(rig.HostInterrupted());
+  EXPECT_TRUE(
+      rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_LOADER_RESULT),
+            ACCELERATOR_RINGS_LOADER_RESULT_BAD_CRC);
+}
+
+TEST(WhenTheHostOffersAnotherLoaderAfterARefusal,
+     TheRefusalOfTheFirstIsForgotten) {
+  Rig rig = ACardInItsRom();
+  rig.HostOffersALoader();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_LOADER_RESULT,
+               ACCELERATOR_FRONTEND_LOADER_RESULT_BAD_CRC);
+
+  rig.HostOffersALoader();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_LOADER_RESULT),
+            ACCELERATOR_RINGS_LOADER_RESULT_NONE);
+}
+
 TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
      EveryRegisterReadsAsAtPowerOn) {
-  Rig rig = ACardThatBootsFromItsHost();
+  Rig rig = ACardInItsRom();
   rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
                 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+  rig.HostOffersALoader();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_LOADER_RESULT,
+               ACCELERATOR_FRONTEND_LOADER_RESULT_ACCEPTED);
   rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
                ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER);
 
@@ -524,6 +601,7 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
            ACCELERATOR_RINGS_REQUEST_HEAD,
            ACCELERATOR_RINGS_RESPONSE_TAIL,
            ACCELERATOR_RINGS_BOOT_STAGE,
+           ACCELERATOR_RINGS_LOADER_RESULT,
        }) {
     EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
   }
@@ -536,6 +614,8 @@ TEST(WhenTheCpuWritesARegisterOnlyTheHostWrites, TheWriteIsRefused) {
            ACCELERATOR_FRONTEND_REQUEST_BASE_LOW,
            ACCELERATOR_FRONTEND_REQUEST_TAIL,
            ACCELERATOR_FRONTEND_RESPONSE_HEAD,
+           ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW,
+           ACCELERATOR_FRONTEND_LOADER_LENGTH,
        }) {
     EXPECT_FALSE(rig.CpuWrite(offset, 1)) << "at " << offset;
   }

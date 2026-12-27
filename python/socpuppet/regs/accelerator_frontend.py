@@ -29,6 +29,8 @@ STATUS_DOORBELL = 1 << 2
 #: The host has read responses: it wrote the response ring's head, which gives
 #: slots back to a ring that may have been full.
 STATUS_RESPONSES_READ = 1 << 3
+#: The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`.
+STATUS_LOADER_OFFERED = 1 << 4
 
 #: Which bits of `STATUS` raise `cpu_irq` while they are set.
 INTERRUPT_ENABLE = 0x08
@@ -36,6 +38,7 @@ INTERRUPT_ENABLE_ENABLED = 1 << 0
 INTERRUPT_ENABLE_DISABLED = 1 << 1
 INTERRUPT_ENABLE_DOORBELL = 1 << 2
 INTERRUPT_ENABLE_RESPONSES_READ = 1 << 3
+INTERRUPT_ENABLE_LOADER_OFFERED = 1 << 4
 
 #: Where the host's request ring is, the low 32 bits.
 REQUEST_BASE_LOW = 0x0C
@@ -97,3 +100,38 @@ BOOT_STAGE_ROM = 2
 BOOT_STAGE_LOADER = 3
 #: Its firmware runs: the host can set its rings up and enable the card.
 BOOT_STAGE_FIRMWARE = 4
+
+#: The host's: where in its memory the loader it offers is, a boot image, the
+#: low 32 bits.
+LOADER_ADDRESS_LOW = 0x44
+
+#: The host's: the high 32 bits of where it is.
+LOADER_ADDRESS_HIGH = 0x48
+
+#: The host's: how many bytes the loader is, its header among them. Writing it
+#: is the offer, so the address goes first. It clears `LOADER_RESULT`, and is
+#: dropped unless `BOOT_STAGE` is `ROM`.
+LOADER_LENGTH = 0x4C
+
+#: The card's: what its ROM made of the loader. Until it is written the
+#: loader's bytes have to stay where they are. After a refusal the ROM waits
+#: for another offer.
+LOADER_RESULT = 0x50
+#: The card has not said.
+LOADER_RESULT_NONE = 0
+#: The card has the image, and it is whole.
+LOADER_RESULT_ACCEPTED = 1
+#: What is there does not start as a boot image does.
+LOADER_RESULT_NOT_AN_IMAGE = 2
+#: It is for a CPU whose registers are of another width.
+LOADER_RESULT_WRONG_WIDTH = 3
+#: Its bytes do not come to the CRC in its header.
+LOADER_RESULT_BAD_CRC = 4
+#: The card has no room for it where it is to go.
+LOADER_RESULT_TOO_BIG = 5
+#: Its header says it has more bytes than the host has of it.
+LOADER_RESULT_CUT_SHORT = 6
+#: The host's memory could not be read where the host said it was.
+LOADER_RESULT_HOST_MEMORY = 7
+#: The host said it has no such image.
+LOADER_RESULT_MISSING = 8

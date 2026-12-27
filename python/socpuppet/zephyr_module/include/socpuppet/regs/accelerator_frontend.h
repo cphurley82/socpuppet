@@ -39,6 +39,8 @@
  * slots back to a ring that may have been full.
  */
 #define ACCELERATOR_FRONTEND_STATUS_RESPONSES_READ (1U << 3U)
+/* The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`. */
+#define ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED (1U << 4U)
 
 /* Which bits of `STATUS` raise `cpu_irq` while they are set. */
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE                0x08U
@@ -46,6 +48,7 @@
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED       (1U << 1U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL       (1U << 2U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ (1U << 3U)
+#define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED (1U << 4U)
 
 /* Where the host's request ring is, the low 32 bits. */
 #define ACCELERATOR_FRONTEND_REQUEST_BASE_LOW 0x0CU
@@ -121,5 +124,46 @@
 #define ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER       3U
 /* Its firmware runs: the host can set its rings up and enable the card. */
 #define ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE     4U
+
+/*
+ * The host's: where in its memory the loader it offers is, a boot image, the
+ * low 32 bits.
+ */
+#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW 0x44U
+
+/* The host's: the high 32 bits of where it is. */
+#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_HIGH 0x48U
+
+/*
+ * The host's: how many bytes the loader is, its header among them. Writing it
+ * is the offer, so the address goes first. It clears `LOADER_RESULT`, and is
+ * dropped unless `BOOT_STAGE` is `ROM`.
+ */
+#define ACCELERATOR_FRONTEND_LOADER_LENGTH 0x4CU
+
+/*
+ * The card's: what its ROM made of the loader. Until it is written the
+ * loader's bytes have to stay where they are. After a refusal the ROM waits
+ * for another offer.
+ */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT              0x50U
+/* The card has not said. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_NONE         0U
+/* The card has the image, and it is whole. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_ACCEPTED     1U
+/* What is there does not start as a boot image does. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_NOT_AN_IMAGE 2U
+/* It is for a CPU whose registers are of another width. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_WRONG_WIDTH  3U
+/* Its bytes do not come to the CRC in its header. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_BAD_CRC      4U
+/* The card has no room for it where it is to go. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_TOO_BIG      5U
+/* Its header says it has more bytes than the host has of it. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_CUT_SHORT    6U
+/* The host's memory could not be read where the host said it was. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_HOST_MEMORY  7U
+/* The host said it has no such image. */
+#define ACCELERATOR_FRONTEND_LOADER_RESULT_MISSING      8U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */
