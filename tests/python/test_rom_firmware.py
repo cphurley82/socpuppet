@@ -36,9 +36,10 @@ def defined(name, header):
     return int(said[0], 16)
 
 
-def linked(what):
-    """A number `rom.ld` gives for the ROM's memory: ORIGIN, or LENGTH."""
-    said = re.search(rf"\b{what}\s*=\s*(\w+)", (ROM / "rom.ld").read_text())
+def linked(what, script="rom.ld"):
+    """A number a linker script gives for a program's memory: ORIGIN, or
+    LENGTH."""
+    said = re.search(rf"\b{what}\s*=\s*(\w+)", (ROM / script).read_text())
     assert said is not None, f"rom.ld gives its memory no {what}"
     number = said.group(1)
     return int(number[:-1]) * 1024 if number.endswith("K") else int(number, 0)
@@ -88,6 +89,7 @@ class TestWhereACardsBootProgramsHaveItsThings:
             ("UART_BASE", cpu_kit.UART_BASE),
             ("PLIC_BASE", cpu_kit.PLIC_BASE),
             ("FRONTEND_BASE", accelerator_card.FRONTEND_BASE),
+            ("FRONTEND_SOURCE", accelerator_card.FRONTEND_SOURCE),
             ("DMA_BASE", accelerator_card.DMA_BASE),
             ("SRAM_BASE", cpu_kit.SRAM_BASE),
             ("STACK_TOP", cpu_kit.SRAM_BASE + cpu_kit.SRAM_SIZE),
@@ -95,6 +97,13 @@ class TestWhereACardsBootProgramsHaveItsThings:
     )
     def test_each_is_where_the_board_has_it(self, name, address):
         assert defined(name, FOR_A_CARD) == address
+
+    def test_the_loader_ends_before_the_memory_it_keeps_its_stack_in(self):
+        script = "../accelerator_boot/loader/loader.ld"
+
+        assert linked("ORIGIN", script) + linked("LENGTH", script) <= (
+            BOOT_RAM_BASE
+        )
 
     def test_their_own_memory_is_where_other_tests_take_it_to_be(self):
         assert defined("BOOT_RAM_BASE", FOR_A_CARD) == BOOT_RAM_BASE

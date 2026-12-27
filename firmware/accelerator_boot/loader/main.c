@@ -39,7 +39,7 @@ static uint32_t a_piece(uint32_t offset, uint32_t length, uintptr_t to)
 	case ACCELERATOR_FRONTEND_IMAGE_ANSWER_OK:
 		return host_copy_in(ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW, 0, length, to);
 	case ACCELERATOR_FRONTEND_IMAGE_ANSWER_NOT_IN_IMAGE:
-		return host_image_is_cut_short();
+		return host_refuse_cut_short();
 	default:
 		say_who();
 		say("the host has no image ");
@@ -68,12 +68,14 @@ static uint32_t by_asking(uint32_t offset, uint32_t length, uintptr_t to)
 /* Returns only if there is no firmware to jump to, and the CPU then stops. */
 void boot_main(void)
 {
+	/* The loader's first instruction, in start.S. */
+	extern const char _start[];
 	uint32_t header[BOOT_IMAGE_HEADER_SIZE / sizeof(uint32_t)];
 	uint32_t result;
 
 	host_start(ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER);
 	frontend_set(ACCELERATOR_FRONTEND_IMAGE_NUMBER, ACCELERATOR_FRONTEND_IMAGE_NUMBER_FIRMWARE);
-	result = host_take_image((uintptr_t)header, LOADER_BASE, by_asking);
+	result = host_take_image((uintptr_t)header, (uintptr_t)_start, by_asking);
 	frontend_set(ACCELERATOR_FRONTEND_IMAGE_RESULT, result);
 	ask(ACCELERATOR_FRONTEND_IMAGE_ASK_END);
 	ask(ACCELERATOR_FRONTEND_IMAGE_ASK_DONE);

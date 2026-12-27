@@ -1,12 +1,13 @@
 /*
  * Where the accelerator card has what its boot programs use, the ROM and
- * the loader both. tests/python/test_rom_firmware.py holds
- * each to the board.
+ * the loader both. tests/python/test_rom_firmware.py holds them to the
+ * board.
  *
  * All the memory they use is the SRAM beside the CPU:
  *
  *	SRAM_BASE      the firmware, once the loader has fetched it
- *	LOADER_BASE    the loader, once the ROM has
+ *	               (the loader, once the ROM has, is near the end of
+ *	               it, where loader/loader.ld says)
  *	BOOT_RAM_BASE  the line that is being said, and from STACK_TOP down
  *	               the stack: the ROM's, and then the loader's
  *
@@ -25,10 +26,10 @@
 
 /* The interrupt controller, and which of its sources the frontend is. */
 #define PLIC_BASE       0x0C000000
-#define FRONTEND_SOURCE 1
+#define FRONTEND_SOURCE 0x1
 
 #define SRAM_BASE     0x20000000
-#define LOADER_BASE   0x2003D000
+/* Not the board's to say, but these programs': the last 4 KiB. */
 #define BOOT_RAM_BASE 0x2003F000
 /* One byte past the end of the SRAM. */
 #define STACK_TOP     0x20040000

@@ -1,10 +1,11 @@
 /*
- * Where a CPU starts in a boot program: a boot ROM, from its reset vector.
+ * Where a CPU starts in a boot program: in a boot ROM, from its reset
+ * vector, and in a loader, from the ROM's jump.
  *
- * A ROM has no memory of its own to write to, so the stack is at the top
- * of the RAM the image is about to be copied into the bottom of. A trap
- * here is said on the console and stops the CPU, and so does a program
- * that has nothing to jump to, once it has said so.
+ * Neither has memory of its own to write to, so the stack is at the top of
+ * the RAM, clear of where the image is about to be copied. A trap here is
+ * said as any line is and stops the CPU, and so does a program that has
+ * nothing to jump to, once it has said so.
  */
 /* STACK_TOP is the board's, whose header the build includes ahead of this. */
 

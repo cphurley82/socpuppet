@@ -36,7 +36,7 @@ void image_say_it_starts(uintptr_t header);
 /* Jumps to the program, which does not come back. */
 void image_start(uintptr_t header);
 
-/* The image's name and a colon, after who is speaking: how a line starts. */
+/* Who is speaking, and the image's name: how a line about an image starts. */
 void image_say_name(uintptr_t header);
 
 #endif /* SOCPUPPET_FIRMWARE_BOOT_IMAGE_H_ */

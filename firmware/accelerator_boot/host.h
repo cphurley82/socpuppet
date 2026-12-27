@@ -35,7 +35,7 @@ void host_wait_for(uint32_t happened);
 uint32_t host_copy_in(uint32_t address_low, uint32_t offset, uint32_t length, uintptr_t to);
 
 /* For a fetch whose image ends too soon: says so, and returns CUT_SHORT. */
-uint32_t host_image_is_cut_short(void);
+uint32_t host_refuse_cut_short(void);
 
 /*
  * Brings `length` bytes of an image, from `offset`, to `to`. It returns

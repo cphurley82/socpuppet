@@ -231,7 +231,7 @@ uint32_t host_take_image(uintptr_t header, uintptr_t end, fetch_t fetch)
 	return ACCELERATOR_FRONTEND_IMAGE_RESULT_ACCEPTED;
 }
 
-uint32_t host_image_is_cut_short(void)
+uint32_t host_refuse_cut_short(void)
 {
 	say_who();
 	say("the host has less of the image than there is\n");
