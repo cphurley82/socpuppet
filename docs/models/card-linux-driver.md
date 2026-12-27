@@ -25,7 +25,7 @@ flowchart TB
         check["checks each request:<br/>its opcode, its buffers, its ID"]
         rings["the request ring and the response ring<br/>in DMA memory of the driver's own"]
         bos["the BOs: contiguous DMA memory"]
-        irqh["the handler of MSI-X vector 0:<br/>a response is waiting"]
+        irqh["the handler of MSI-X vector 0:<br/>a response is waiting,<br/>or news of a boot"]
         check --> rings
     end
     subgraph cardg["the card"]
@@ -60,7 +60,7 @@ sudo modprobe uio   # insmod loads nothing a module needs
 sudo insmod build/socpuppet_accel/socpuppet_accel.ko
 ```
 
-That kernel needs `CONFIG_DRM_ACCEL=y`, and UIO, `CONFIG_UIO`, built in or as a module ([what for](#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs)). For the simulated RISC-V host, `uv run tools/build_host_driver.py` builds the module, and beside it UIO's and the DRM module with the accelerator subsystem on, against the firmware's Linux, as the next section says.
+That kernel needs `CONFIG_DRM_ACCEL=y`, and UIO, `CONFIG_UIO`, built in or as a module ([what for](#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs)), and for a card that boots from its host the firmware loader, `CONFIG_FW_LOADER`, which nearly every kernel has. For the simulated RISC-V host, `uv run tools/build_host_driver.py` builds the module, and beside it UIO's and the DRM module with the accelerator subsystem on, against the firmware's Linux, as the next section says.
 
 ## What it does
 
@@ -87,6 +87,8 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 |---|---|
 | `drive_the_cards_by_their_driver.py` | Runs a job on each of four cards |
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
+| `boot_a_card.py` | Says how [a card with no flash](#a-card-that-boots-from-its-host) booted, and how it fails with a file missing or damaged |
+| `outlive_a_restart.py` | Has a card's CPU start again unasked, with a run waiting |
 | `bring_up_the_blade.py` | Brings the fabric up, and has four cards add up a tensor across it |
 | `answer_the_prompt.py` | Has the four cards answer [the blade's prompt](../blade.md#the-model), split both ways and on one card alone |
 | `mend_the_blade.py` | Has [the blade go wrong](../blade.md#-with-linux-as-the-host), and mends it |
@@ -114,24 +116,101 @@ What it checks, since a program is not trusted with the card's DMA:
 | Ioctl | Takes, gives | Does |
 |---|---|---|
 | `DRM_IOCTL_SOCPUPPET_CREATE_BO` | `size` in; `handle`, `address` out | Makes a buffer object (BO) of DMA memory, which the program maps with `mmap` at `address`; a request names a buffer by that address. |
-| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Turns the card off, sets its rings up and turns it on: returns once the firmware says it is ready, or `ETIMEDOUT`. Every request not yet answered is forgotten. |
-| `DRM_IOCTL_SOCPUPPET_STATE` | `flags` out | Whether the card is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): a card reset behind the program's back is not. |
+| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Turns the card off, sets its rings up and turns it on: returns once the firmware says it is ready, or `ETIMEDOUT`. Every request not yet answered is forgotten. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. |
+| `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage` out | Whether the card is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): a card reset behind the program's back is not. And how its last boot ended: [the errors](#when-a-boot-fails). A program built before the four were there passes a shorter struct, and gets `flags` alone. |
 | `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight. |
 | `DRM_IOCTL_SOCPUPPET_RECEIVE` | `response`, `length`, `timeout_ms` in | Takes the next response, sleeping on the card's interrupt for up to `timeout_ms`: `EAGAIN` if none waits and `timeout_ms` is 0, `ETIMEDOUT` if none came. |
 | `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the run of request `id` and every run before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
-| `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started: the card forgets its programs, and the runtime's old handles are stale. |
+| `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started, which for a card that boots from its host is after another boot: the card forgets its programs, and the runtime's old handles are stale. |
 
 `poll` on the device says `POLLIN` once a response waits, so a program waits for any of several cards with one `select`. One program has a card at a time: a second `open` gets `EBUSY`, since the card has one pair of rings. A program that closes the card with runs in flight has them aborted, and the card turned off, before the next can open it.
 
 ### A card reset behind its back
 
-A card can be reset by something other than its driver: a crash, or a write to its `RESET` register through sysfs, which is how the tests play one. The card does not interrupt to say so, so the driver is not told, and a program learns of it by asking:
+A card can be reset by something other than its driver: a crash, or a write to its `RESET` register through sysfs, which is how the tests play one. The card does not interrupt to say so: a reset puts back every register, the one that enables its interrupts among them. So the driver is not told, and a program learns of it by asking:
 
 - **`DRM_IOCTL_SOCPUPPET_STATE` says the card is not enabled.** This is the question to ask, and the runtime asks it before each run and every 10 ms or so while it waits for one. It then counts the card's old handles stale (`sp.StaleHandle`) and a run in flight lost (`sp.CardWasReset`).
 - **`DRM_IOCTL_SOCPUPPET_RECEIVE` fails with `EIO`** if the driver had taken responses from the ring: the card's end of the ring is back at slot 0, the two no longer agree, and what is in the slots is not an answer. ⚠️ If both happen to be at slot 0, the ring looks empty, and it is `EAGAIN` or `ETIMEDOUT` as if the card were slow. And a program already asleep in it sleeps until its timeout, since no interrupt comes.
-- **`DRM_IOCTL_SOCPUPPET_ENABLE` starts again**: the rings are set up afresh, and the buffers of the requests the card never answered are let go.
+- **`DRM_IOCTL_SOCPUPPET_ENABLE` starts again**: a card that boots from its host is booted, the rings are set up afresh, and the buffers of the requests the card never answered are let go.
 
 🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus.
+
+### A card that boots from its host
+
+A card can be made with no flash, and then it has only the program in its ROM at power-on: its host hands it the rest, a **loader** and then its **firmware**. [The frontend's page](accelerator-frontend.md#a-boot-from-the-host) has the registers the two sides do that by. This driver is that host.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant files as /lib/firmware
+    participant driver as 🐧 socpuppet_accel
+    participant card as the card
+    driver->>card: RESET.CARD
+    files->>driver: the loader and the firmware
+    driver->>card: where the boot log goes, and which news to interrupt for
+    card-->>driver: stage ROM
+    driver->>card: the loader is here
+    card-->>driver: log: "rom: … jumping to …" · accepted · stage LOADER
+    loop a piece at a time
+        card-->>driver: where are these bytes of the firmware?
+        driver->>card: here
+    end
+    card-->>driver: log: "loader: … jumping to …" · accepted · stage FIRMWARE
+    driver->>card: no log any more, and interrupt only for a stage
+```
+
+How to read it: time runs down the page. The solid arrows are the driver's register writes and file reads, and the dotted ones the card's news, each an interrupt. The bytes themselves the card fetches by DMA.
+
+**The files.** Each is a boot image, as `socpuppet boot-image` makes one of an ELF file. They are read again at every boot, so installing new firmware is copying a file and resetting the card:
+
+```text
+/lib/firmware/socpuppet/accelerator_loader.img
+/lib/firmware/socpuppet/accelerator_firmware.img
+```
+
+🎓 `/lib/firmware` is where Linux's firmware loader looks for every driver's files (`request_firmware`), and `modinfo socpuppet_accel.ko` lists these two, which is how a distribution knows what to put in the archive a machine boots from. To keep them somewhere else, write the folder's path to `/sys/module/firmware_class/parameters/path`, as the simulated RISC-V host does.
+
+**When it boots a card.** Whenever it finds one whose firmware does not run:
+
+- **as it takes the card**, unless the firmware runs already, as after the driver was unbound and bound again;
+- **at `DRM_IOCTL_SOCPUPPET_RESET`**;
+- **at `DRM_IOCTL_SOCPUPPET_ENABLE`, if the card was reset [behind its back](#a-card-reset-behind-its-back)**, which nothing told the driver of;
+- **when the card's CPU starts again by itself**, bitten by its watchdog say. That does interrupt, since the driver leaves the interrupt for the stage on. The boot starts at once, with a reset, so the card is no longer enabled and the run that was waiting is lost (`sp.CardWasReset`), and the next job finds the card booted.
+
+A kernel thread does it, one for each card, so four cards boot side by side and nothing else waits. `/dev/accel/accelN` is there from the start: a program that enables the card meanwhile sleeps until the boot is over. A card that boots itself is never waited for, and is driven as it always was.
+
+**What the kernel's log says.** The card's own lines, as the card's:
+
+```text
+socpuppet_accel 0000:00:01.0: the card says: rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000
+socpuppet_accel 0000:00:01.0: the card says: loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
+```
+
+**The boot log** is the same text, kept by the driver until the next boot, whether the boot worked or not. It is in debugfs, Linux's file system for looking inside drivers, by the card's PCI address, for root alone:
+
+```sh
+mount -t debugfs none /sys/kernel/debug    # if it is not already
+cat /sys/kernel/debug/accel/0000:00:01.0/boot_log
+```
+
+💡 debugfs and not sysfs, because a sysfs file holds one value and is a promise to every program ever after, and this is several lines for a person. It is empty for a card this driver did not boot, one it found running. A kernel without `CONFIG_DEBUG_FS` still has the lines in its log.
+
+#### When a boot fails
+
+`ENABLE` and `RESET` fail with an errno, `STATE` has the details, and the kernel's log has a line that says what to look at, with the card's last words under it when it had any:
+
+| Errno | What happened | `STATE` says | The kernel's log says |
+|---|---|---|---|
+| `ENOENT` | A file is not there. Another errno of the firmware loader's comes through as it is | `boot_image`: which | `cannot boot the card: its loader, socpuppet/accelerator_loader.img, could not be read from /lib/firmware: -ENOENT` |
+| `ENOEXEC` | The card refused an image | `boot_image`: which; `boot_result`: why, the card's own `IMAGE_RESULT` | `cannot boot the card: it refused its firmware, socpuppet/accelerator_firmware.img: BAD_CRC` |
+| `ETIME` | The card said nothing for 10 s | `boot_stage`: where it stopped | `cannot boot the card: it has said nothing for 10 s, at its stage STARTING` |
+| `ECONNRESET` | The card started again in the middle of its boot | `boot_stage`: `ROM` | `cannot boot the card: it started again by itself in the middle of its boot` |
+
+A card whose boot failed is reset, so that it reads and writes nothing more of the host's memory, and is left at that: `ENABLE` goes on failing with the same errno, and does not try again. Mend the file, and `RESET` boots the card, as does unbinding the driver and binding it again. From Python, `AccelCardDriver.last_boot()` has the four fields.
+
+⚠️ `ETIME` is this one, a boot. `ETIMEDOUT` is a card whose firmware runs and does not say it is ready.
+
+🎓 **What it stands for**: drivers of datacentre accelerators do this at every probe, and most of what goes wrong with a new card goes wrong here, before there is a program to blame: a file left out of the boot archive, a loader of last year's, a card that is silent. A real driver also has the card check a signature on each image, so that only its maker's firmware runs, holds the boot as a whole to a time, and gives up on a card that starts again and again after its boots. This one leaves those out: a card's images carry a checksum and no signature, its only limit is on silence, and a card whose firmware starts it again every minute is booted every minute, with a warning each time.
 
 ### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 
@@ -257,6 +336,8 @@ SOCPUPPET_CPU=qbox_cpu uv run pytest tests/python/test_linux_card_driver.py    #
 uv run pytest tests/python/test_linux_card_driver.py                           # the interpreter
 ```
 
+The last of its tests has a card that boots from its host. Its two files are on the share too, in `firmware/`, which Linux is told to look in before the driver's module is loaded, so the root filesystem is as it was.
+
 The programs are the QEMU guest's own, unchanged: `tools/guest/answer_the_prompt.py` brings the fabric up and has the cards answer. By hand, at Linux's prompt with the share mounted at `/mnt` and the modules loaded, as the test does it:
 
 ```text
@@ -292,11 +373,12 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 - **Channels.** One program at a time, as the card has one pair of rings.
 - **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
-- **Power management, debugfs, and a firmware loader.** The card's firmware is the board's, not the driver's.
+- **Power management.** A card is on, or being reset.
+- **Signed firmware, and a limit on a card that starts again and again**, [as above](#when-a-boot-fails).
 
 ## Under the hood
 
-- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `boot.c` its boots, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
-- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers to it.

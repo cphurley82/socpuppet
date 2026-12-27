@@ -159,7 +159,7 @@ The boot registers are for a card that has no flash (memory that keeps its conte
 - **The loader**, a small program whose one job is to fetch bigger ones. The host offers it and the ROM takes it.
 - **The firmware**, which the loader asks the host for.
 
-The ROM and the loader are real programs for the card's RISC-V CPU, in [`firmware/accelerator_boot`](../../firmware/accelerator_boot/README.md), which has what each one does and every line it can say. The firmware is the same [Zephyr application](../../firmware/accelerator/README.md) as on any card. A card is described to boot this way with `boot=from_host`, from `socpuppet.boards.boot`. 🎭 The card's stand-in, a script in place of its CPU, plays all three, and the 🧵 runtime plays the host's part: [the card's page](accelerator-card.md#a-boot-from-the-host) has how to boot a card with it, and what a failure looks like. 🚧 The Linux driver does not hand a card its programs yet.
+The ROM and the loader are real programs for the card's RISC-V CPU, in [`firmware/accelerator_boot`](../../firmware/accelerator_boot/README.md), which has what each one does and every line it can say. The firmware is the same [Zephyr application](../../firmware/accelerator/README.md) as on any card. A card is described to boot this way with `boot=from_host`, from `socpuppet.boards.boot`. 🎭 The card's stand-in, a script in place of its CPU, plays all three, and the 🧵 runtime plays the host's part: [the card's page](accelerator-card.md#a-boot-from-the-host) has how to boot a card with it, and what a failure looks like. 🐧 On Linux the card's driver is the host, and [its page](card-linux-driver.md#a-card-that-boots-from-its-host) says which files it hands a card.
 
 ```mermaid
 sequenceDiagram
