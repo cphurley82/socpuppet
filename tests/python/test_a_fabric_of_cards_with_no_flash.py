@@ -11,7 +11,7 @@ memory and writes one there, by the scale-up link: a fabric that is whole.
 
 import pytest
 
-from bad_images import damaged
+from bad_images import with_a_damaged_firmware
 from cpu_with_a_watchdog import ACpuWithAWatchdog
 from socpuppet import (
     CardBootRefused,
@@ -162,12 +162,6 @@ class ABlade:
     def bite(self, number):
         """The fault: the watchdog of card `number`'s CPU bites it."""
         yield from self._cpus[number].bitten(card_registers(number))
-
-
-def with_a_damaged_firmware():
-    """What the host has once its file of the cards' firmware is damaged."""
-    good = scripted_images()
-    return good._replace(firmware=damaged(good.firmware))
 
 
 def on_a_blade(steps):

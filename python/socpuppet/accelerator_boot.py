@@ -11,6 +11,8 @@ card through, which the runtime's driver takes before it enables the card
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from socpuppet.accelerator_messages import HostBuffer
@@ -44,6 +46,11 @@ _NEWS = (
 )
 
 
+#: What a host's files of the images are called (`images_in`).
+LOADER_FILE = "accelerator_loader.img"
+FIRMWARE_FILE = "accelerator_firmware.img"
+
+
 class CardImages(NamedTuple):
     """🧵 What a host has for a card that boots from it.
 
@@ -61,6 +68,30 @@ class CardImages(NamedTuple):
     def numbered(self, number: int) -> bytes | None:
         """The image a loader asks for as `number`, or None if none is."""
         return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}.get(number)
+
+    def write_to(self, directory: str | os.PathLike[str]) -> None:
+        """Write each to its file in `directory`, for `images_in` to read."""
+        Path(directory, LOADER_FILE).write_bytes(self.loader)
+        if self.firmware is not None:
+            Path(directory, FIRMWARE_FILE).write_bytes(self.firmware)
+
+
+def images_in(directory: str | os.PathLike[str]) -> Callable[[], CardImages]:
+    """🧵 A host's images as files in `directory`, read at each boot.
+
+    They are called what the card's Linux driver calls its own, and it reads
+    them from /lib/firmware/socpuppet. Give the function this returns as a
+    card's `images`. ⚠️ It raises FileNotFoundError, naming the file, when a
+    card is booted and one is not there.
+    """
+
+    def read_them() -> CardImages:
+        return CardImages(
+            loader=Path(directory, LOADER_FILE).read_bytes(),
+            firmware=Path(directory, FIRMWARE_FILE).read_bytes(),
+        )
+
+    return read_them
 
 
 #: What a host gives its card's driver to boot the card with: the images, or

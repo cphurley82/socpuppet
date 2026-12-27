@@ -10,6 +10,7 @@ import zlib
 
 import pytest
 
+from socpuppet.boards.accelerator_card import scripted_images
 from socpuppet.boot_image import BootImage
 from socpuppet.regs import accelerator_rings as rings
 
@@ -26,6 +27,13 @@ def an_image(*, at, xlen=32):
 def damaged(image):
     """`image`, with a bit of its last byte turned over."""
     return image[:-1] + bytes([image[-1] ^ 1])
+
+
+def with_a_damaged_firmware():
+    """🎭 What a host has for a stand-in once its file of the card's firmware
+    is damaged: a card refuses it as it boots."""
+    good = scripted_images()
+    return good._replace(firmware=damaged(good.firmware))
 
 
 def bad_images(*, at):

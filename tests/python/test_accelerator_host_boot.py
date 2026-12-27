@@ -19,9 +19,9 @@ from accelerator_mlp import (
     an_input,
     from_floats,
 )
-from bad_images import bad_images
+from bad_images import bad_images, with_a_damaged_firmware
 from cpu_with_a_watchdog import ACpuWithAWatchdog
-from socpuppet.accelerator_boot import name_of
+from socpuppet.accelerator_boot import images_in, name_of
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     FRONTEND_BASE,
@@ -328,6 +328,24 @@ class TestWhenTheHostResetsACardItHasBooted:
             return (yield from the_answer_of(card, mlp, x))
 
         np.testing.assert_array_equal(from_floats(play(steps())), mlp.numpy(x))
+
+
+class TestWhenTheHostsImagesAreFiles:
+    def test_a_card_boots_from_what_is_in_them_at_each_boot(self, tmp_path):
+        scripted_images().write_to(tmp_path)
+
+        def steps():
+            card = yield from bring_up_the_card(images=images_in(tmp_path))
+            with_a_damaged_firmware().write_to(tmp_path)
+            with pytest.raises(sp.CardBootRefused) as refusal:
+                yield from card.reset()
+            return refusal.value
+
+        assert play(steps()).reason == rings.IMAGE_RESULT_BAD_CRC
+
+    def test_one_that_is_not_there_is_named(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match=r"accelerator_loader\.img"):
+            images_in(tmp_path)()
 
 
 class TestWhenTheHostReadsItsImagesAfreshAtEachBoot:
