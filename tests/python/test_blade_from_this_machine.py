@@ -37,6 +37,7 @@ import time
 
 import pytest
 
+from card_with_a_cpu import boots_from_its_host, images_for
 from cast import ROM_FOR_A_32_BIT_CPU
 from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from socpuppet import _core, transformer
@@ -147,11 +148,14 @@ class TestTheBladeFromThisMachinesPythonWhenThingsGoWrong:
         )
         assert tokens_in(said) == [numpy_s_answer]
 
+    @pytest.mark.parametrize("boots_from_host", [False, True])
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
     def test_a_card_reset_is_noticed_given_its_id_and_program_again(
-        self, play_from_here, numpy_s_answer, cards_run
+        self, play_from_here, numpy_s_answer, cards_run, boots_from_host
     ):
-        said = play_from_here("card reset", cards_run)
+        said = play_from_here(
+            "card reset", cards_run, boots_from_host=boots_from_host
+        )
 
         assert (
             f"saw card {UNLUCKY} was reset: its program's handle is stale"
@@ -209,11 +213,21 @@ def play_from_here(firmware, record_property):
     """Plays a scenario from this process, the cards served on the
     firmware named: returns what the host said, a line each.
 
-    Zephyr's cards boot from their ROMs, as a card that is reset needs.
+    Zephyr's cards boot from their ROMs, as a card that is reset needs; or
+    with `boots_from_host` this process boots either kind.
     """
 
-    def run(scenario, cards_run):
+    def run(scenario, cards_run, *, boots_from_host=False):
         zephyr = cards_run == "Zephyr"
+        if boots_from_host:
+            programs = boots_from_its_host(firmware, cards_run)
+            images = images_for(firmware, cards_run)
+        else:
+            programs = {
+                "card_image": firmware(IMAGE) if zephyr else None,
+                "card_rom": firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
+            }
+            images = None
         said = []
 
         def say(line):
@@ -224,14 +238,10 @@ def play_from_here(firmware, record_property):
         with (
             tempfile.TemporaryDirectory(prefix="sp-") as directory,
             serve_in_a_process(
-                directory,
-                cards=CARDS,
-                card_image=firmware(IMAGE) if zephyr else None,
-                card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
-                scale_up=True,
+                directory, cards=CARDS, scale_up=True, **programs
             ) as served,
             connect_to_the_blade(
-                served.sockets, memory_per_card=SHARE
+                served.sockets, memory_per_card=SHARE, images=images
             ) as blade,
         ):
             blade.host.carry_out(

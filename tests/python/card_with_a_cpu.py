@@ -18,6 +18,8 @@ from flashless_card import NOWHERE, RAM_BASE, RAM_SIZE, REGISTERS
 from socpuppet.boards.accelerator_card import (
     AcceleratorCard,
     add_accelerator_function,
+    real_images,
+    scripted_images,
 )
 from socpuppet.boards.boot import from_host
 from socpuppet.boards.cpu_kit import SRAM_BASE
@@ -48,6 +50,13 @@ def boots_from_its_host(firmware, runs):
         "boots_from_host": True,
         "card_image": str(firmware(FIRMWARE)),
     }
+
+
+def images_for(firmware, runs):
+    """What such cards' host boots them with, when it is not the board's."""
+    if runs == "the stand-in":
+        return scripted_images()
+    return real_images(find=firmware)
 
 
 def an_image(payload, *, at=SRAM_BASE, xlen=32):

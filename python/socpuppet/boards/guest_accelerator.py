@@ -74,15 +74,14 @@ from socpuppet.boards.accelerator_card import (
     MEMORY_SIZE,
     VENDOR_ID,
     AcceleratorCard,
+    CardPrograms,
     add_accelerator_function,
     card_group,
     card_name,
     connect_the_card,
     interrupt_lines,
-    scripted_firmware,
 )
-from socpuppet.boards.boot import Boot, from_rom
-from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.boot import Boot
 from socpuppet.boards.grid import links_of, refuse_unless_a_grid
 from socpuppet.boards.scale_up import (
     SWITCH_CLASS,
@@ -255,6 +254,7 @@ def guest_cards(
     cards: int = 1,
     card_image: str | None = None,
     card_rom: str | None = None,
+    boots_from_host: bool = False,
     scale_up: bool = False,
     rows: int | None = None,
     columns: int | None = None,
@@ -277,7 +277,10 @@ def guest_cards(
     Once its process has loaded it, each is served at its socket in
     `directory` (`sockets_in`). Each card runs `card_image`, the Zephyr
     firmware's ELF file, or 🎭 with None the stand-in for it, and with
-    `card_rom` boots it from its flash.
+    `card_rom` boots it from its flash. With `boots_from_host` the cards
+    have no flash, and whoever opens one boots it: `card_image` then says
+    only that they have CPUs to run it, and where their ROM's program is,
+    beside it.
     """
     neighbours = 0
     links: list[tuple[tuple[int, int], tuple[int, int]]] = []
@@ -301,8 +304,9 @@ def guest_cards(
                 _a_card,
                 number=number,
                 socket=sockets[number],
-                image=card_image,
-                rom=card_rom,
+                programs=CardPrograms(
+                    card_image, card_rom, from_host=boots_from_host
+                ),
                 memory_size=memory_size,
                 neighbours=neighbours,
             ),
@@ -334,8 +338,7 @@ def _a_card(
     *,
     number: int,
     socket: Path,
-    image: str | None,
-    rom: str | None,
+    programs: CardPrograms,
     memory_size: int,
     neighbours: int = 0,
 ) -> Soc:
@@ -348,16 +351,15 @@ def _a_card(
     card, host = _add_a_card_and_its_host(
         platform,
         number,
-        firmware=None if image else scripted_firmware().script,
+        firmware=programs.script,
         operations=OPERATIONS,
-        boot=from_rom if image and rom else None,
+        boot=programs.boot,
         memory_size=memory_size,
         neighbours=neighbours,
     )
 
     def load() -> None:
-        if image is not None:
-            load_firmware(platform, image, via=card.cpu.socket, rom=rom)
+        programs.load(platform, card)
         host.listen(socket)
 
     def hear(line: str) -> None:
@@ -545,6 +547,7 @@ def serve_in_a_process(
     cards: int = 1,
     card_image: str | os.PathLike[str] | None = None,
     card_rom: str | os.PathLike[str] | None = None,
+    boots_from_host: bool = False,
     scale_up: bool = False,
     rows: int | None = None,
     columns: int | None = None,
@@ -558,10 +561,12 @@ def serve_in_a_process(
     each with `memory_size` bytes of memory, and with `scale_up` the
     switch too (`guest_accelerator`). With `card_rom`, the boot ROM's ELF
     file, each card boots from its ROM, with `card_image` in its flash, as
-    a card that is reset needs. It returns
-    once they are served. Told `reset 2` (`ServingProcess.tell`), it resets
-    card 2 behind the back of whoever has it open. ⚠️ A socket's path is at
-    most 107 bytes, so keep `directory` short.
+    a card that is reset needs. With `boots_from_host` the cards have no
+    flash, and wait for whoever opens them to boot them (`guest_cards`).
+
+    It returns once they are served. Told `reset 2` (`ServingProcess.tell`),
+    it resets card 2 behind the back of whoever has it open. ⚠️ A socket's
+    path is at most 107 bytes, so keep `directory` short.
 
     Or with `rows` and `columns` in place of `cards` and `scale_up`, it
     serves a grid's cards, so many by so many, row by row, joined with no
@@ -591,6 +596,7 @@ def serve_in_a_process(
                 if card_rom is not None
                 else ()
             ),
+            *(("--boots-from-host",) if boots_from_host else ()),
             *(("--scale-up",) if scale_up else ()),
             *("--card-memory", str(memory_size)),
             *("--cores", str(cores)),
@@ -624,6 +630,11 @@ def main(arguments: Sequence[str]) -> int:
         "--card-rom",
         help="the boot ROM's ELF file: each card boots from it, with the "
         "firmware in its flash, so that a card that is reset starts afresh",
+    )
+    parser.add_argument(
+        "--boots-from-host",
+        action="store_true",
+        help="give the cards no flash: whoever opens a card boots it",
     )
     parser.add_argument(
         "--scale-up",
@@ -675,6 +686,7 @@ def main(arguments: Sequence[str]) -> int:
         cards=given.cards,
         card_image=given.card_image,
         card_rom=given.card_rom,
+        boots_from_host=given.boots_from_host,
         scale_up=given.scale_up,
         rows=given.rows,
         columns=given.columns,

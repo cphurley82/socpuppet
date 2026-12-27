@@ -15,6 +15,7 @@ import tempfile
 
 import pytest
 
+from card_with_a_cpu import boots_from_its_host, images_for
 from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from grid_talk import by_the_rule, every_pair, what_was_reached, what_was_sent
 from socpuppet import _core
@@ -24,8 +25,14 @@ from socpuppet.boards.accelerator_card import (
     MEMORY_SIZE,
     VENDOR_ID,
 )
-from socpuppet.boards.grid import run_script, try_every_pair
+from socpuppet.boards.grid import (
+    load_every_pair,
+    pairs_that_do_not_reach,
+    run_script,
+    try_every_pair,
+)
 from socpuppet.boards.guest_accelerator import serve_in_a_process
+from socpuppet.fabric_manager import LOOKS, CardBooted
 from socpuppet.grid_fabric_manager import GridFabricManager
 from socpuppet.vfio_user import VfioUserClient, connect_to_the_grid
 
@@ -82,6 +89,46 @@ class TestWhenAGridIsServedInAProcess:
         assert what_was_sent(said) == by_the_rule(rows, columns)
 
 
+class TestWhenAGridsCardsBootFromTheProcessThatOpensThem:
+    @pytest.mark.parametrize(
+        ("cards_run", "cores"),
+        [
+            pytest.param("the stand-in", 1, id="the stand-in, one process"),
+            pytest.param("Zephyr", 4, id="Zephyr, a process a card"),
+        ],
+    )
+    def test_one_that_is_reset_is_booted_again_and_reaches_every_other(
+        self, firmware, cards_run, cores
+    ):
+        ids = [0x0A, 0x0B, 0x0C, 0x0D]
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory,
+                rows=2,
+                columns=2,
+                cores=cores,
+                **boots_from_its_host(firmware, cards_run),
+            ) as served,
+            connect_to_the_grid(
+                served.sockets,
+                memory_per_card=SHARE,
+                images=images_for(firmware, cards_run),
+            ) as grid,
+        ):
+            fabric = GridFabricManager(grid.forwarders, grid.cards, columns=2)
+            grid.host.carry_out(fabric.bring_up(ids))
+            served.tell("reset 1")
+            said = grid.host.carry_out(until_it_has_booted(fabric, card=1))
+            loaded = grid.host.carry_out(load_every_pair(grid.cards, ids))
+            unreached = grid.host.carry_out(
+                pairs_that_do_not_reach(grid.cards, ids, loaded)
+            )
+
+        assert CardBooted(1) in said
+        assert unreached == []
+
+
 class TestWhenAGridsManagerWaitsForTheForwardersInterrupts:
     @pytest.mark.parametrize(
         "cores",
@@ -130,6 +177,18 @@ class TestWhenAGridsCardsAreServedWithMoreMemory:
             ]
 
         assert all(size > MEMORY_SIZE for size in sizes), sizes
+
+
+def until_it_has_booted(fabric, *, card):
+    """Steps that mend `fabric` until it has booted `card` again: the word
+    that resets the card is on its way to it meanwhile."""
+    said = []
+    for _ in range(LOOKS):
+        said += yield from fabric.mend_until_whole()
+        if CardBooted(card) in said:
+            break
+        yield from fabric.watch()
+    return said
 
 
 def identity_at(socket):
