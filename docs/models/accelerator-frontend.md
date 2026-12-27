@@ -42,7 +42,7 @@ platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to t
 |---|---|
 | `bar0` | The host's register block, 4 KiB. Connect it to a [PCIe endpoint](pcie-endpoint.md). |
 | `irq0` | The host's one interrupt line, for its one vector. A host that polls can leave it unconnected. |
-| `cpu` | The register block of the card's own CPU, 64 bytes. |
+| `cpu` | The register block of the card's own CPU, 256 bytes. |
 | `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 | `card_reset` | High for a microsecond when the host resets the card (`RESET.CARD`), for everything on the card that a reset starts again. A card whose host never resets it can leave it unconnected. |
 
@@ -78,6 +78,9 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x030` | `RESET` | write | Resets the whole card. Each bit is an action. Bit 0 `CARD`: Reset the card, as at power-on: its CPU starts its firmware again, and its frontend, tensor engine and scale-up port forget everything, so that its programs and its accelerator ID are gone and its link goes down until the firmware trains it again. The host sets its rings up and enables the card again afterwards, as it did at first. |
 | `0x034` | `ABORT` | read, write | Stops runs: every `EXECUTE` whose `ID` is this one, or one sent before it, and that the card has not yet answered, ends with the status `ABORTED`, whether it has started or not. The firmware reads it as the card's CPU's `ABORT`. Enabling the card sets it to zero, which stops nothing. |
 | `0x038` | `FORWARDER` | read | Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link. |
+| `0x040` | `BOOT_STAGE` | read | The card's: how far it has got in its boot. 0 `BOOTS_ITSELF`: The card boots by itself, from its own flash, and asks the host for nothing. It is so from power-on, and stays so. 1 `STARTING`: The card boots from its host, and has just been powered on or reset: its ROM has not spoken yet. 2 `ROM`: Its ROM runs, and waits for the host to offer it a loader. 3 `LOADER`: Its loader runs. 4 `FIRMWARE`: Its firmware runs: the host can set its rings up and enable the card. |
+| `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. |
+| `0x088` | `BOOT_INTERRUPT_ENABLE` | read, write | Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card. Bit 0 `STAGE`. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -113,6 +116,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x34` | `SERIAL_NUMBER` | read | The card's serial number, which no other card on the host shares. The host reads it in the card's identity. |
 | `0x38` | `MEMORY_SIZE` | read | How many bytes of memory the card has, from where its devicetree says its memory starts. |
 | `0x3C` | `ABORT` | read | The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants stopped. Zero until the host writes it, and again whenever the host enables the card. |
+| `0x40` | `BOOT_STAGE` | read, write | The card's: how far it has got in its boot. 0 `BOOTS_ITSELF`: The card boots by itself, from its own flash, and asks the host for nothing. It is so from power-on, and stays so. 1 `STARTING`: The card boots from its host, and has just been powered on or reset: its ROM has not spoken yet. 2 `ROM`: Its ROM runs, and waits for the host to offer it a loader. 3 `LOADER`: Its loader runs. 4 `FIRMWARE`: Its firmware runs: the host can set its rings up and enable the card. |
 
 <!-- regs:accelerator_frontend end -->
 

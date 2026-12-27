@@ -3,10 +3,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 
 #include "socpuppet/core/interrupt_requests.h"
+#include "socpuppet/regs/accelerator_rings.h"
 
 namespace socpuppet {
 
@@ -28,6 +30,12 @@ namespace socpuppet {
 // acknowledgement, so a host reads the tail again after writing it: a
 // response written while the head lagged behind raises nothing.
 //
+// It also carries the boot of a card that has no flash and boots from its
+// host. The boot registers are at the same offsets in both blocks, and
+// what the card does in its boot interrupts the host on the same vector,
+// if the host asked for that. The frontend moves none of a boot's bytes
+// and judges none of them: the card's ROM and loader do.
+//
 // It also holds the card's straps: what the board says of this card, for
 // its firmware, and in one case its host, to read. 🎓 A real card's firmware
 // learns them from fuses and pins set when the card is made.
@@ -42,10 +50,12 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     // Where the host finds the registers of the card's scale-up forwarder,
     // from the start of its first BAR: 0 for a card with none.
     std::uint32_t forwarder_offset = 0;
+    // Whether the card has no flash to boot from, and its host boots it.
+    bool boots_from_host = false;
   };
 
   AcceleratorFrontendLogic() = default;
-  explicit AcceleratorFrontendLogic(Straps straps) : straps_(straps) {}
+  explicit AcceleratorFrontendLogic(Straps straps);
 
   // Reads and writes of the host's register block. Each returns false, and
   // touches nothing, if the access is refused.
@@ -84,6 +94,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   bool Quieted() const override { return quieted_; }
   void Rearm() override { quieted_ = false; }
 
+  // What a register that both blocks have, one of the boot's, reads as.
+  // Nothing if there is none at `offset`.
+  std::optional<std::uint32_t> ReadBootRegister(std::uint64_t offset) const;
+
   void WriteControl(std::uint32_t value);
   // Whether the host has the card enabled and the firmware has
   // acknowledged the last time it was disabled, so that what the firmware
@@ -106,12 +120,20 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Whether the response ring has gone from empty to not since the host
   // last moved its head.
   bool asking_ = false;
-  // Whether the host's write of the head has quieted the vector, which
+  // Whether an acknowledgement of the host's has quieted the vector, which
   // may not rise again until the host has had the chance to see it fall.
   bool quieted_ = false;
   bool reset_asked_ = false;
   // The ID of the last of the runs the host wants stopped.
   std::uint32_t abort_ = 0;
+
+  // How far the card has got in its boot, as its register has it.
+  std::uint32_t boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF;
+  // What the card has done in its boot that the host has not yet
+  // acknowledged, as the host's boot status register's bits.
+  std::uint32_t boot_events_ = 0;
+  // Which of those interrupt the host.
+  std::uint32_t boot_interrupt_enable_ = 0;
 };
 
 }  // namespace socpuppet

@@ -6,12 +6,13 @@
 // that page from this file. `uv run python tools/lint.py --fix` runs it.
 
 `include "properties.rdl"
+`include "accelerator_rings.rdl"
 
 addrmap accelerator_frontend {
     name = "Accelerator frontend";
-    desc = "The CPU's side of the card's frontend: what the host has done, where its rings are, the heads and tails the firmware moves, and the straps that say which card this is.";
-    // Fourteen registers, and room for two more.
-    block_size = 0x40;
+    desc = "The CPU's side of the card's frontend: what the host has done, where its rings are, the heads and tails the firmware moves, how the card boots, and the straps that say which card this is.";
+    // The rings and the straps, the boot from 0x40, and room for more.
+    block_size = 0x100;
     default regwidth = 32;
 
     reg {
@@ -114,4 +115,6 @@ addrmap accelerator_frontend {
         desc = "The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants stopped. Zero until the host writes it, and again whenever the host enables the card.";
         field { sw = r; } VALUE[31:0] = 0;
     } ABORT @ 0x3C;
+
+    accelerator_boot_stage_r BOOT_STAGE @ 0x40;
 };

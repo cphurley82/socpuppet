@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -81,7 +82,25 @@ struct Rig {
   bool CpuStatusSays(std::uint32_t bit) const {
     return (CpuRead(ACCELERATOR_FRONTEND_STATUS) & bit) != 0;
   }
+  bool HostBootStatusSays(std::uint32_t bit) const {
+    return (HostRead(ACCELERATOR_RINGS_BOOT_STATUS) & bit) != 0;
+  }
 };
+
+// What every register reads as on both sides: at each offset, the host's
+// and then the CPU's.
+using Registers = std::vector<
+    std::pair<std::optional<std::uint32_t>, std::optional<std::uint32_t>>>;
+Registers EveryRegister(const Rig& rig) {
+  Registers registers;
+  for (std::uint64_t at = 0; at < ACCELERATOR_RINGS_SIZE; at += 4) {
+    registers.emplace_back(rig.HostReadIfAny(at), rig.CpuReadIfAny(at));
+  }
+  return registers;
+}
+
+// A card that boots from its host, just powered on.
+Rig ACardThatBootsFromItsHost() { return Rig({.boots_from_host = true}); }
 
 }  // namespace
 
@@ -259,6 +278,117 @@ TEST(WhenTheHostResetsTheCard, TheFrontendIsAsAtPowerOnButForItsStraps) {
   }
 }
 
+TEST(WhenTheBoardDoesNotSayTheCardBootsFromItsHost,
+     BothSidesReadThatItBootsItself) {
+  Rig rig;
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_STAGE),
+            ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_BOOT_STAGE),
+            ACCELERATOR_FRONTEND_BOOT_STAGE_BOOTS_ITSELF);
+}
+
+TEST(WhenACardThatBootsFromItsHostIsPoweredOn, BothSidesReadThatItIsStarting) {
+  const Rig rig = ACardThatBootsFromItsHost();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_STAGE),
+            ACCELERATOR_RINGS_BOOT_STAGE_STARTING);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_BOOT_STAGE),
+            ACCELERATOR_FRONTEND_BOOT_STAGE_STARTING);
+}
+
+TEST(WhenTheCpuWritesItsBootStage, TheHostReadsItAndThatItWasWritten) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_STAGE),
+            ACCELERATOR_RINGS_BOOT_STAGE_ROM);
+  EXPECT_TRUE(rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_STAGE));
+}
+
+TEST(WhenTheCpuOfACardThatBootsItselfWritesABootStage,
+     TheWriteIsDroppedAndTheHostIsNotTold) {
+  Rig rig;
+
+  EXPECT_TRUE(rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+                           ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE));
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_STAGE),
+            ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF);
+  EXPECT_FALSE(rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_STAGE));
+}
+
+TEST(WhenTheHostHasEnabledTheStageInterruptAndTheCpuWritesItsBootStage,
+     TheHostIsInterrupted) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
+
+  EXPECT_TRUE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostHasEnabledNoBootInterruptAndTheCpuWritesItsBootStage,
+     TheHostIsNotInterrupted) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
+
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostAcknowledgesTheBootStage, ItsInterruptStops) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
+
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_STATUS,
+                ACCELERATOR_RINGS_BOOT_STATUS_STAGE);
+  rig.LineHasFallen();
+
+  EXPECT_FALSE(rig.HostBootStatusSays(ACCELERATOR_RINGS_BOOT_STATUS_STAGE));
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostAcknowledgesTheBootStageWhileAResponseWaits,
+     ItsInterruptFallsAndThenRisesForTheResponse) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE);
+  rig.HostSetsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_STATUS,
+                ACCELERATOR_RINGS_BOOT_STATUS_STAGE);
+
+  EXPECT_FALSE(rig.HostInterrupted());
+  rig.LineHasFallen();
+  EXPECT_TRUE(rig.HostInterrupted());
+}
+
+TEST(WhenTheHostResetsACardInTheMiddleOfItsBoot,
+     EveryRegisterReadsAsAtPowerOn) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER);
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+
+  EXPECT_EQ(EveryRegister(rig), EveryRegister(ACardThatBootsFromItsHost()));
+  EXPECT_FALSE(rig.HostInterrupted());
+}
+
 TEST(WhenTheHostRingsTheDoorbell, TheCpuIsToldAndReadsTheTail) {
   Rig rig;
   rig.HostSetsUp();
@@ -393,6 +523,7 @@ TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {
            ACCELERATOR_RINGS_STATUS,
            ACCELERATOR_RINGS_REQUEST_HEAD,
            ACCELERATOR_RINGS_RESPONSE_TAIL,
+           ACCELERATOR_RINGS_BOOT_STAGE,
        }) {
     EXPECT_FALSE(rig.HostWrite(offset, 1)) << "at " << offset;
   }

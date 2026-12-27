@@ -83,3 +83,28 @@ ABORT = 0x034
 #: start of this BAR. Zero for a card that has none: one whose scale-up port
 #: is its only link.
 FORWARDER = 0x038
+
+#: The card's: how far it has got in its boot.
+BOOT_STAGE = 0x040
+#: The card boots by itself, from its own flash, and asks the host for
+#: nothing. It is so from power-on, and stays so.
+BOOT_STAGE_BOOTS_ITSELF = 0
+#: The card boots from its host, and has just been powered on or reset: its
+#: ROM has not spoken yet.
+BOOT_STAGE_STARTING = 1
+#: Its ROM runs, and waits for the host to offer it a loader.
+BOOT_STAGE_ROM = 2
+#: Its loader runs.
+BOOT_STAGE_LOADER = 3
+#: Its firmware runs: the host can set its rings up and enable the card.
+BOOT_STAGE_FIRMWARE = 4
+
+#: What the card has done in its boot that the host has not acknowledged yet.
+BOOT_STATUS = 0x084
+#: The card has got to another stage: read `BOOT_STAGE`.
+BOOT_STATUS_STAGE = 1 << 0
+
+#: Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
+#: set. None at power-on, or after a reset of the card.
+BOOT_INTERRUPT_ENABLE = 0x088
+BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0

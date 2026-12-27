@@ -2,15 +2,36 @@
 // function's first BAR: docs/models/accelerator-frontend.md. The card's
 // own CPU has the frontend's other side (regs/accelerator_frontend.rdl).
 //
+// The boot registers, 0x40 to 0x80, are on both sides, so their types are
+// here for the other file to include, and tools/regs.py holds the two
+// sides to the same offsets. Each says whose it is to write: the side
+// whose it is not sets the field's `sw` to `r`.
+//
 // tools/regs.py writes the C header, the Python module and the table in
 // that page from this file. `uv run python tools/lint.py --fix` runs it.
 
+`ifndef SOCPUPPET_ACCELERATOR_RINGS_RDL
+`define SOCPUPPET_ACCELERATOR_RINGS_RDL
+
 `include "properties.rdl"
+
+enum accelerator_boot_stage_e {
+    BOOTS_ITSELF = 0 { desc = "The card boots by itself, from its own flash, and asks the host for nothing. It is so from power-on, and stays so."; };
+    STARTING = 1 { desc = "The card boots from its host, and has just been powered on or reset: its ROM has not spoken yet."; };
+    ROM = 2 { desc = "Its ROM runs, and waits for the host to offer it a loader."; };
+    LOADER = 3 { desc = "Its loader runs."; };
+    FIRMWARE = 4 { desc = "Its firmware runs: the host can set its rings up and enable the card."; };
+};
+
+reg accelerator_boot_stage_r {
+    desc = "The card's: how far it has got in its boot.";
+    field { sw = rw; encode = accelerator_boot_stage_e; } VALUE[31:0] = 0;
+};
 
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
-    // Fifteen registers, and the rest of a page spare.
+    // The rings, the boot, and the rest of a page spare.
     block_size = 0x1000;
     default regwidth = 32;
 
@@ -94,4 +115,22 @@ addrmap accelerator_rings {
         desc = "Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link.";
         field { sw = r; } VALUE[31:0] = 0;
     } FORWARDER @ 0x38;
+
+    accelerator_boot_stage_r BOOT_STAGE @ 0x40;
+    BOOT_STAGE.VALUE->sw = r;
+
+    reg {
+        desc = "What the card has done in its boot that the host has not acknowledged yet.";
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The card has got to another stage: read `BOOT_STAGE`.";
+        } STAGE[0:0] = 0;
+    } BOOT_STATUS @ 0x84;
+
+    reg {
+        desc = "Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card.";
+        field { sw = rw; } STAGE[0:0] = 0;
+    } BOOT_INTERRUPT_ENABLE @ 0x88;
 };
+
+`endif

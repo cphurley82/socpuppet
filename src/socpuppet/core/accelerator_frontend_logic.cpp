@@ -34,7 +34,29 @@ constexpr std::uint32_t kCanInterrupt =
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ;
 
+// The bits of the boot status register that may interrupt the host, which
+// are all of them.
+constexpr std::uint32_t kCanInterruptTheHost =
+    ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE;
+
 }  // namespace
+
+AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
+    : straps_(straps) {
+  if (straps.boots_from_host) {
+    boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_STARTING;
+  }
+}
+
+std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
+    std::uint64_t offset) const {
+  switch (offset) {
+    case ACCELERATOR_RINGS_BOOT_STAGE:
+      return boot_stage_;
+    default:
+      return std::nullopt;
+  }
+}
 
 bool AcceleratorFrontendLogic::ReadHostRegister(
     std::uint64_t offset, std::span<std::uint8_t> out) const {
@@ -83,8 +105,16 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
     case ACCELERATOR_RINGS_FORWARDER:
       value = straps_.forwarder_offset;
       break;
+    case ACCELERATOR_RINGS_BOOT_STATUS:
+      value = boot_events_;
+      break;
+    case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
+      value = boot_interrupt_enable_;
+      break;
     default:
-      return false;
+      const auto boot = ReadBootRegister(offset);
+      if (!boot) return false;
+      value = *boot;
   }
   StoreLittleEndian(value, out);
   return true;
@@ -137,6 +167,15 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
       // once the host has seen it fall.
       asking_ = false;
       quieted_ = true;
+      break;
+    case ACCELERATOR_RINGS_BOOT_STATUS:
+      boot_events_ &= ~value;
+      // An acknowledgement too: what the host has not acknowledged, of the
+      // boot or of the ring, makes the vector rise again.
+      quieted_ = true;
+      break;
+    case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
+      boot_interrupt_enable_ = value & kCanInterruptTheHost;
       break;
     default:
       return false;
@@ -214,7 +253,9 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
       value = abort_;
       break;
     default:
-      return false;
+      const auto boot = ReadBootRegister(offset);
+      if (!boot) return false;
+      value = *boot;
   }
   StoreLittleEndian(value, out);
   return true;
@@ -251,6 +292,13 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       }
       responses_.tail = value;
       break;
+    case ACCELERATOR_FRONTEND_BOOT_STAGE:
+      // The same firmware may run on a card that boots itself, whose host
+      // was never told of stages.
+      if (!straps_.boots_from_host) break;
+      boot_stage_ = value;
+      boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_STAGE;
+      break;
     default:
       return false;
   }
@@ -262,7 +310,8 @@ bool AcceleratorFrontendLogic::HeldForTheHost() const {
 }
 
 bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
-  return vector == 0 && asking_ && !quieted_;
+  const bool booting = (boot_events_ & boot_interrupt_enable_) != 0;
+  return vector == 0 && (asking_ || booting) && !quieted_;
 }
 
 }  // namespace socpuppet

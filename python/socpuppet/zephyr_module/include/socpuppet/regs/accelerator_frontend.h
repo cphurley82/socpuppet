@@ -2,8 +2,8 @@
  * Accelerator frontend: the registers.
  *
  * The CPU's side of the card's frontend: what the host has done, where its
- * rings are, the heads and tails the firmware moves, and the straps that say
- * which card this is.
+ * rings are, the heads and tails the firmware moves, how the card boots, and
+ * the straps that say which card this is.
  *
  * Generated from regs/accelerator_frontend.rdl by tools/regs.py. Do not edit:
  * change the register map and run `uv run python tools/lint.py --fix`.
@@ -13,7 +13,7 @@
 #define SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_
 
 /* How many bytes of address space the block takes. */
-#define ACCELERATOR_FRONTEND_SIZE 0x40U
+#define ACCELERATOR_FRONTEND_SIZE 0x100U
 
 /* What the firmware says of itself. */
 #define ACCELERATOR_FRONTEND_CONTROL       0x00U
@@ -102,5 +102,24 @@
  * the card.
  */
 #define ACCELERATOR_FRONTEND_ABORT 0x3CU
+
+/* The card's: how far it has got in its boot. */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE              0x40U
+/*
+ * The card boots by itself, from its own flash, and asks the host for
+ * nothing. It is so from power-on, and stays so.
+ */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE_BOOTS_ITSELF 0U
+/*
+ * The card boots from its host, and has just been powered on or reset: its
+ * ROM has not spoken yet.
+ */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE_STARTING     1U
+/* Its ROM runs, and waits for the host to offer it a loader. */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE_ROM          2U
+/* Its loader runs. */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE_LOADER       3U
+/* Its firmware runs: the host can set its rings up and enable the card. */
+#define ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE     4U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

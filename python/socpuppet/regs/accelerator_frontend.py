@@ -1,15 +1,15 @@
 """Accelerator frontend: the registers.
 
 The CPU's side of the card's frontend: what the host has done, where its rings
-are, the heads and tails the firmware moves, and the straps that say which
-card this is.
+are, the heads and tails the firmware moves, how the card boots, and the
+straps that say which card this is.
 
 Generated from regs/accelerator_frontend.rdl by tools/regs.py. Do not edit:
 change the register map and run `uv run python tools/lint.py --fix`.
 """
 
 #: How many bytes of address space the block takes.
-SIZE = 0x40
+SIZE = 0x100
 
 #: What the firmware says of itself.
 CONTROL = 0x00
@@ -82,3 +82,18 @@ MEMORY_SIZE = 0x38
 #: stopped. Zero until the host writes it, and again whenever the host enables
 #: the card.
 ABORT = 0x3C
+
+#: The card's: how far it has got in its boot.
+BOOT_STAGE = 0x40
+#: The card boots by itself, from its own flash, and asks the host for
+#: nothing. It is so from power-on, and stays so.
+BOOT_STAGE_BOOTS_ITSELF = 0
+#: The card boots from its host, and has just been powered on or reset: its
+#: ROM has not spoken yet.
+BOOT_STAGE_STARTING = 1
+#: Its ROM runs, and waits for the host to offer it a loader.
+BOOT_STAGE_ROM = 2
+#: Its loader runs.
+BOOT_STAGE_LOADER = 3
+#: Its firmware runs: the host can set its rings up and enable the card.
+BOOT_STAGE_FIRMWARE = 4

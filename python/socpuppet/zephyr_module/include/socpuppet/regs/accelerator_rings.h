@@ -114,4 +114,37 @@
  */
 #define ACCELERATOR_RINGS_FORWARDER 0x038U
 
+/* The card's: how far it has got in its boot. */
+#define ACCELERATOR_RINGS_BOOT_STAGE              0x040U
+/*
+ * The card boots by itself, from its own flash, and asks the host for
+ * nothing. It is so from power-on, and stays so.
+ */
+#define ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF 0U
+/*
+ * The card boots from its host, and has just been powered on or reset: its
+ * ROM has not spoken yet.
+ */
+#define ACCELERATOR_RINGS_BOOT_STAGE_STARTING     1U
+/* Its ROM runs, and waits for the host to offer it a loader. */
+#define ACCELERATOR_RINGS_BOOT_STAGE_ROM          2U
+/* Its loader runs. */
+#define ACCELERATOR_RINGS_BOOT_STAGE_LOADER       3U
+/* Its firmware runs: the host can set its rings up and enable the card. */
+#define ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE     4U
+
+/*
+ * What the card has done in its boot that the host has not acknowledged yet.
+ */
+#define ACCELERATOR_RINGS_BOOT_STATUS       0x084U
+/* The card has got to another stage: read `BOOT_STAGE`. */
+#define ACCELERATOR_RINGS_BOOT_STATUS_STAGE (1U << 0U)
+
+/*
+ * Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are
+ * set. None at power-on, or after a reset of the card.
+ */
+#define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE       0x088U
+#define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE (1U << 0U)
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */
