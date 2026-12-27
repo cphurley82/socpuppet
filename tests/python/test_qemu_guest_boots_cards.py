@@ -11,11 +11,13 @@ They run where test_qemu_guest.py's do, and need the firmware too.
 
 from __future__ import annotations
 
+import struct
+
 import pytest
 
 from card_with_a_cpu import LOADER, ROM
 from socpuppet import boot_image
-from socpuppet.boards.boot import from_host
+from socpuppet.boards.boot import ROM_BASE, from_host
 from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import boot_image_header
 from test_qemu_guest import (
@@ -34,6 +36,10 @@ __all__ = ["pytestmark"]
 #: firmware, each a boot image.
 LOADER_FILE = "lib/firmware/socpuppet/accelerator_loader.img"
 FIRMWARE_FILE = "lib/firmware/socpuppet/accelerator_firmware.img"
+
+#: A program for a card's ROM that never says a word: `wfi`, which has the
+#: CPU sleep until an interrupt, and a jump back to it.
+SLEEPS_FOR_EVER = struct.pack("<II", 0x1050_0073, 0xFFDF_F06F)
 
 #: The program that says how a card booted, and what it says before each line.
 BOOTS_A_CARD = REPO / "tools" / "guest" / "boot_a_card.py"
@@ -159,6 +165,27 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
         assert what_was_said(a_card_booted_said, "mended") == [
             "the next job right"
         ], "\n".join(a_card_booted_said)
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenTheCardsDriverCannotBootACard:
+    def test_a_card_that_says_nothing_is_given_up_naming_its_stage(
+        self, the_files
+    ):
+        board = guest_accelerator(boot=from_host)
+        board.platform.build()
+        board.platform.poke(
+            ROM_BASE, SLEEPS_FOR_EVER, via=board.card.cpu.socket
+        )
+
+        said = booted(board, program=BOOTS_A_CARD, files=the_files)
+
+        assert what_was_said(said, "at first") == [
+            "enable ETIME: at its stage STARTING",
+            "the kernel's log: cannot boot the card: it has said nothing for "
+            "10 s, at its stage STARTING",
+        ], "\n".join(said)
 
 
 def what_was_said(said, when, *, of=""):

@@ -349,6 +349,7 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 		.boot_error = -end.error,
 		.boot_image = end.image,
 		.boot_result = end.result,
+		.boot_stage = end.stage,
 	};
 	if (sp_read(card, ACCELERATOR_RINGS_CONTROL) &
 	    ACCELERATOR_RINGS_CONTROL_ENABLE)

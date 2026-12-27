@@ -69,6 +69,15 @@ static const char * const sp_results[] = {
 	[ACCELERATOR_RINGS_IMAGE_RESULT_MISSING] = "MISSING",
 };
 
+/* How far a card has got, by its own names. */
+static const char * const sp_stages[] = {
+	[ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF] = "BOOTS_ITSELF",
+	[ACCELERATOR_RINGS_BOOT_STAGE_STARTING] = "STARTING",
+	[ACCELERATOR_RINGS_BOOT_STAGE_ROM] = "ROM",
+	[ACCELERATOR_RINGS_BOOT_STAGE_LOADER] = "LOADER",
+	[ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE] = "FIRMWARE",
+};
+
 /* What one boot has in hand, until it ends. */
 struct sp_booting {
 	struct sp_boot *boot;
@@ -324,6 +333,19 @@ static u32 sp_boot_wait_for_news(struct sp_boot *boot)
 	return boot->stopped ? 0 : news;
 }
 
+/* Say where a card that says nothing stopped. */
+static int sp_boot_give_up(struct sp_booting *booting)
+{
+	struct sp_boot *boot = booting->boot;
+	u32 stage = sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_STAGE);
+
+	booting->end.stage = stage;
+	dev_err(boot->dev, "cannot boot the card: it has said nothing for %d s, at its stage %s\n",
+		SP_BOOT_SILENCE_MS / 1000,
+		stage < ARRAY_SIZE(sp_stages) ? sp_stages[stage] : "unknown");
+	return -ETIME;
+}
+
 /* See to each thing the card does, until its firmware runs. */
 static int sp_boot_see_the_card_through(struct sp_booting *booting)
 {
@@ -334,7 +356,8 @@ static int sp_boot_see_the_card_through(struct sp_booting *booting)
 		u32 news = sp_boot_wait_for_news(boot);
 
 		if (!news)
-			return READ_ONCE(boot->stopped) ? -ENODEV : -ETIME;
+			return READ_ONCE(boot->stopped) ?
+			       -ENODEV : sp_boot_give_up(booting);
 		/* The log first: what explains the rest is in it by now. */
 		if (news & ACCELERATOR_RINGS_BOOT_STATUS_LOG)
 			sp_boot_read_the_log(booting);

@@ -27,6 +27,8 @@ struct sp_boot_end {
 	u32 image;
 	/* What the card made of it, if it refused it. */
 	u32 result;
+	/* The stage it stopped at, if it stopped. */
+	u32 stage;
 };
 
 /*

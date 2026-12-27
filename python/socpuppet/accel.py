@@ -99,6 +99,9 @@ class CardBootEnd(NamedTuple):
     #: Why the card refused it, if it did: one of
     #: `socpuppet.regs.accelerator_rings`'s `IMAGE_RESULT_*`.
     result: int
+    #: Where it stopped, if `error` is `ETIME`, for a card that said nothing
+    #: for too long: one of the same module's `BOOT_STAGE_*`.
+    stage: int
 
 
 class AccelCardDriver:
@@ -135,11 +138,12 @@ class AccelCardDriver:
 
     def last_boot(self) -> CardBootEnd:
         """How the card last booted, for one that boots from its host."""
-        _, _, error, image, result, _ = self._state()
+        _, _, error, image, result, stage = self._state()
         return CardBootEnd(
             error,
             _IMAGES[image] if image < len(_IMAGES) else f"image {image}",
             result,
+            stage,
         )
 
     def send(self, request: bytes) -> Steps[None]:

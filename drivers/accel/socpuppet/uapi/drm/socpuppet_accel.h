@@ -74,7 +74,8 @@ struct drm_socpuppet_create_bo {
  * @boot_result: out: why the card refused it, if that is ENOEXEC: the
  *	card's own LOADER_RESULT or IMAGE_RESULT, whose reasons have the same
  *	numbers (regs/accelerator_rings.rdl)
- * @boot_stage: zero
+ * @boot_stage: out: where it stopped, if that is ETIME, for a card that
+ *	said nothing for too long: the card's own BOOT_STAGE
  *
  * It ends at @pad for a program built before a card could boot from its
  * host, which is given that much.

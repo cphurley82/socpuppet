@@ -25,6 +25,10 @@ last with the files mended:
     guest: boot: no loader: the kernel's log: cannot boot the card: ...
     guest: boot: a damaged firmware: reset ENOEXEC: the firmware: BAD_CRC
     guest: boot: mended: the next job right
+
+A card that cannot be booted at all it says that of, and no more:
+
+    guest: boot: at first: enable ETIME: at its stage STARTING
 """
 
 import errno
@@ -101,12 +105,14 @@ def why_it_fails(ask: Callable[[AccelCardDriver], Steps[None]]) -> str | None:
         HOST.carry_out(ask(driver))
     except OSError as error:
         end = driver.last_boot()
-        why = (
-            f": {name_of(end.result, 'IMAGE_RESULT_')}"
-            if error.errno == errno.ENOEXEC
-            else ""
-        )
-        return f"{errno.errorcode[error.errno or 0]}: the {end.image}{why}"
+        matters = {
+            errno.ENOENT: f"the {end.image}",
+            errno.ENOEXEC: f"the {end.image}: "
+            + name_of(end.result, "IMAGE_RESULT_"),
+            errno.ETIME: "at its stage " + name_of(end.stage, "BOOT_STAGE_"),
+        }
+        name = errno.errorcode[error.errno or 0]
+        return f"{name}: {matters.get(end.error)}"
     finally:
         HOST.carry_out(driver.close())
     return None
@@ -177,8 +183,11 @@ def say_what_was_logged(when: str) -> None:
 
 def main() -> None:
     """Say how the card booted, and how it does each time after."""
-    say("at first", a_job())
+    failed = why_it_fails(AccelCardDriver.enable)
+    say("at first", f"enable {failed}" if failed else a_job())
     say_what_was_logged("at first")
+    if failed:
+        return
     say("reset", reset())
     say("an older program", an_older_programs_state())
     with_no(LOADER, "no loader")
