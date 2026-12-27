@@ -229,7 +229,8 @@
 
 /*
  * The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
- * goes first. It is dropped if the card has asked nothing.
+ * goes first. It is dropped if the card has asked nothing, and so is `NONE`,
+ * which answers nothing.
  */
 #define ACCELERATOR_FRONTEND_IMAGE_ANSWER               0x70U
 /* The host has not answered. */

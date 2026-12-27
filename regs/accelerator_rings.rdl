@@ -115,7 +115,7 @@ reg accelerator_image_address_high_r {
 };
 
 reg accelerator_image_answer_r {
-    desc = "The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing.";
+    desc = "The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing, and so is `NONE`, which answers nothing.";
     field { sw = rw; encode = accelerator_image_answer_e; } VALUE[31:0] = 0;
 };
 

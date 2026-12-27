@@ -187,7 +187,8 @@ IMAGE_ADDRESS_LOW = 0x068
 IMAGE_ADDRESS_HIGH = 0x06C
 
 #: The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
-#: goes first. It is dropped if the card has asked nothing.
+#: goes first. It is dropped if the card has asked nothing, and so is `NONE`,
+#: which answers nothing.
 IMAGE_ANSWER = 0x070
 #: The host has not answered.
 IMAGE_ANSWER_NONE = 0

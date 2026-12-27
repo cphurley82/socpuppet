@@ -551,6 +551,21 @@ TEST(WhenTheHostAnswersALoaderThatHasAskedNothing,
   EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED));
 }
 
+// `NONE` is what the register reads as before the host has answered, so a
+// host that writes it has said nothing.
+TEST(WhenTheHostWritesAnAnswerOfNoneToALoaderThatAsked,
+     TheLoaderIsStillAskingAndTheCpuIsNotTold) {
+  Rig rig = ACardThatBootsFromItsHost();
+  rig.LoaderAsksForAPiece();
+
+  rig.HostWrite(ACCELERATOR_RINGS_IMAGE_ANSWER,
+                ACCELERATOR_RINGS_IMAGE_ANSWER_NONE);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_IMAGE_ASK),
+            ACCELERATOR_RINGS_IMAGE_ASK_READ);
+  EXPECT_FALSE(rig.CpuStatusSays(ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED));
+}
+
 TEST(WhenTheLoaderSaysWhatBecameOfAnImage, TheHostReadsWhichImageAndWhat) {
   Rig rig = ACardThatBootsFromItsHost();
 

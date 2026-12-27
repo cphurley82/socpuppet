@@ -275,6 +275,9 @@ void AcceleratorFrontendLogic::OfferLoader(std::uint32_t length) {
 void AcceleratorFrontendLogic::AnswerLoader(std::uint32_t answer) {
   // An answer to nothing is late news of the boot before a reset.
   if (image_ask_ == ACCELERATOR_RINGS_IMAGE_ASK_NOTHING) return;
+  // And `NONE` is no answer: it is what the register reads as until there
+  // is one, and a loader that polls for another value would wait for ever.
+  if (answer == ACCELERATOR_RINGS_IMAGE_ANSWER_NONE) return;
   image_ask_ = ACCELERATOR_RINGS_IMAGE_ASK_NOTHING;
   image_answer_ = answer;
   events_ |= ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED;
