@@ -153,7 +153,8 @@ def add_accelerator_function(
     `boot` is what that CPU starts in: its SRAM with none, or with
     `socpuppet.boards.boot.from_rom` a boot ROM that loads the firmware
     from the card's own flash. With `from_host` the card has no flash, and
-    its ROM waits for the host to hand it a loader.
+    its ROM waits for the host to hand it a loader, which 🎭 a script plays
+    too.
 
     `memory_size` is how many bytes of memory the card has, up to
     `MOST_MEMORY`, and `serial_number` what it says its serial number is.
@@ -170,11 +171,12 @@ def add_accelerator_function(
             f"{MEMORY_BASE:#x}, where the memory starts, to 4 GiB. Give it "
             "no more than that."
         )
-    if firmware is not None and boot is not None:
+    if firmware is not None and boot not in (None, from_host):
         raise ValueError(
             "A `boot` was asked for, which is what a CPU starts in. With a "
             "script standing in for its firmware the card has no CPU. Leave "
-            "out `firmware` for a card with a CPU, or leave out `boot`."
+            "out `firmware` for a card with a CPU, or leave out `boot`, or "
+            "give it `from_host`, which a script plays."
         )
     if firmware is not None and gdb_port:
         raise ValueError(

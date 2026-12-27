@@ -182,8 +182,9 @@ def accelerator(
     `platform.load_elf(file, via=card.cpu.socket)` for each of
     `board.cards`. 🎭 Or `firmware` is a script that stands in for it: one
     for each card, since each keeps what it knows of its own card. `boot`
-    is what the CPUs start in, and `memory_size` how much memory each card
-    has (see `add_accelerator_function`). With
+    is what the CPUs start in, `from_host` for cards with no flash, which
+    the host boots, and `memory_size` how much memory each card has (see
+    `add_accelerator_function`). With
     `trace`, everything the cards send up to the host is recorded in
     `platform.trace`.
 
