@@ -369,6 +369,19 @@ TEST(WhenTheHostHasEnabledNoBootInterruptAndTheCpuWritesItsBootStage,
   EXPECT_FALSE(rig.HostInterrupted());
 }
 
+TEST(WhenTheHostEnablesBootInterruptsThatThereAreNone,
+     ItReadsBackOnlyTheOnesThereAre) {
+  Rig rig = ACardThatBootsFromItsHost();
+
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE, 0xFFFF'FFFF);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE),
+            ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE |
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT |
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK |
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG);
+}
+
 TEST(WhenTheHostAcknowledgesTheBootStage, ItsInterruptStops) {
   Rig rig = ACardThatBootsFromItsHost();
   rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
