@@ -275,16 +275,15 @@
 
 /*
  * What the card has done in its boot that the host has not acknowledged yet.
+ * Write the ones back first, and then read what they are about: the card goes
+ * on meanwhile.
  */
 #define ACCELERATOR_RINGS_BOOT_STATUS               0x084U
 /* The card has got to another stage: read `BOOT_STAGE`. */
 #define ACCELERATOR_RINGS_BOOT_STATUS_STAGE         (1U << 0U)
 /* Its ROM has accepted or refused the loader: read `LOADER_RESULT`. */
 #define ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT (1U << 1U)
-/*
- * Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before
- * answering, or the next one may go with it.
- */
+/* Its loader has asked for something: read `IMAGE_ASK`. */
 #define ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK     (1U << 2U)
 /* It has written more of its boot log: read `BOOT_LOG_LENGTH`. */
 #define ACCELERATOR_RINGS_BOOT_STATUS_LOG           (1U << 3U)

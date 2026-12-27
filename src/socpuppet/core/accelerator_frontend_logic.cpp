@@ -375,7 +375,8 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       break;
     case ACCELERATOR_FRONTEND_BOOT_STAGE:
       // The same firmware may run on a card that boots itself, whose host
-      // was never told of stages.
+      // was never told of stages. It writes no other boot register: those
+      // are a ROM's and a loader's, which only this kind of card has.
       if (!straps_.boots_from_host) break;
       boot_stage_ = value;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_STAGE;

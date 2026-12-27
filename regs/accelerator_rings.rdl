@@ -254,7 +254,7 @@ addrmap accelerator_rings {
     BOOT_LOG_LENGTH.VALUE->sw = r;
 
     reg {
-        desc = "What the card has done in its boot that the host has not acknowledged yet.";
+        desc = "What the card has done in its boot that the host has not acknowledged yet. Write the ones back first, and then read what they are about: the card goes on meanwhile.";
         field {
             sw = rw; onwrite = woclr;
             desc = "The card has got to another stage: read `BOOT_STAGE`.";
@@ -265,7 +265,7 @@ addrmap accelerator_rings {
         } LOADER_RESULT[1:1] = 0;
         field {
             sw = rw; onwrite = woclr;
-            desc = "Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before answering, or the next one may go with it.";
+            desc = "Its loader has asked for something: read `IMAGE_ASK`.";
         } IMAGE_ASK[2:2] = 0;
         field {
             sw = rw; onwrite = woclr;

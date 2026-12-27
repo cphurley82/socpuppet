@@ -218,13 +218,14 @@ BOOT_LOG_SIZE = 0x07C
 BOOT_LOG_LENGTH = 0x080
 
 #: What the card has done in its boot that the host has not acknowledged yet.
+#: Write the ones back first, and then read what they are about: the card goes
+#: on meanwhile.
 BOOT_STATUS = 0x084
 #: The card has got to another stage: read `BOOT_STAGE`.
 BOOT_STATUS_STAGE = 1 << 0
 #: Its ROM has accepted or refused the loader: read `LOADER_RESULT`.
 BOOT_STATUS_LOADER_RESULT = 1 << 1
-#: Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before
-#: answering, or the next one may go with it.
+#: Its loader has asked for something: read `IMAGE_ASK`.
 BOOT_STATUS_IMAGE_ASK = 1 << 2
 #: It has written more of its boot log: read `BOOT_LOG_LENGTH`.
 BOOT_STATUS_LOG = 1 << 3

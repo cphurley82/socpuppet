@@ -95,20 +95,20 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x078` | `BOOT_LOG_ADDRESS_HIGH` | read, write | The host's: the high 32 bits of where it is. |
 | `0x07C` | `BOOT_LOG_SIZE` | read, write | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
 | `0x080` | `BOOT_LOG_LENGTH` | read | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
-| `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. Bit 1 `LOADER_RESULT` (write one to clear): Its ROM has accepted or refused the loader: read `LOADER_RESULT`. Bit 2 `IMAGE_ASK` (write one to clear): Its loader has asked for something: read `IMAGE_ASK`. Acknowledge it before answering, or the next one may go with it. Bit 3 `LOG` (write one to clear): It has written more of its boot log: read `BOOT_LOG_LENGTH`. |
+| `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Write the ones back first, and then read what they are about: the card goes on meanwhile. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. Bit 1 `LOADER_RESULT` (write one to clear): Its ROM has accepted or refused the loader: read `LOADER_RESULT`. Bit 2 `IMAGE_ASK` (write one to clear): Its loader has asked for something: read `IMAGE_ASK`. Bit 3 `LOG` (write one to clear): It has written more of its boot log: read `BOOT_LOG_LENGTH`. |
 | `0x088` | `BOOT_INTERRUPT_ENABLE` | read, write | Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card. Bit 0 `STAGE`. Bit 1 `LOADER_RESULT`. Bit 2 `IMAGE_ASK`. Bit 3 `LOG`. |
 
 <!-- regs:accelerator_rings end -->
 
 ### To the card's CPU
 
-`STATUS` and `INTERRUPT_ENABLE` work as a [command device's](command-device.md) do: a bit of `STATUS` is cleared by writing a one to it, and `cpu_irq` is high while a bit that is enabled is set. The four bits say what the host has done: enabled the card, disabled it, rung the doorbell, read responses.
+`STATUS` and `INTERRUPT_ENABLE` work as a [command device's](command-device.md) do: a bit of `STATUS` is cleared by writing a one to it, and `cpu_irq` is high while a bit that is enabled is set. The bits say what the host has done: enabled the card, disabled it, rung the doorbell, read responses, and, in [a boot from the host](#a-boot-from-the-host), offered a loader or answered one.
 
 ⚠️ The firmware may be in the middle of a request when the host disables the card, and the host may enable it again before the firmware has noticed. So the frontend keeps the two apart, as the NVMe frontend does: until the firmware writes a one to `DISABLED`, what it writes to `REQUEST_HEAD` or `RESPONSE_TAIL` is taken and dropped, and `READY` is not heard. Writing the one is a promise that the firmware holds nothing from before.
 
 #### The card's straps
 
-`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none.
+`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none. A fourth, `boots_from_host=True`, is for both: it says the card has no flash, and `BOOT_STAGE` tells the two sides so ([below](#a-boot-from-the-host)).
 
 #### The CPU's registers
 
@@ -152,16 +152,77 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 <!-- regs:accelerator_frontend end -->
 
+### A boot from the host
+
+The boot registers are for a card that has no flash (memory that keeps its contents with the power off) and so nothing to start from but its ROM, the small program that was fixed when the chip was made. Its host has to hand it everything else, at power-on and again after every reset. Two programs go across, each a [boot image](boot-image.md), which is the program's bytes behind a short header with a CRC, a sum that shows up damage:
+
+- **The loader**, a small program whose one job is to fetch bigger ones. The host offers it and the ROM takes it.
+- **The firmware**, which the loader asks the host for.
+
+🚧 So far this is the hardware's half: the registers are here, and the ROM, the loader and the driver that will use them are not written yet. 🎭 A script plays each in the tests.
+
+```mermaid
+sequenceDiagram
+    participant host as the host
+    participant fe as sp.AcceleratorFrontend
+    participant cpu as the card's CPU
+    Note over cpu: the ROM runs
+    cpu->>fe: BOOT_STAGE = ROM
+    fe-)host: irq0: BOOT_STATUS.STAGE
+    host->>fe: BOOT_LOG_ADDRESS and SIZE, LOADER_ADDRESS, then LOADER_LENGTH (the offer)
+    fe-)cpu: cpu_irq: STATUS.LOADER_OFFERED
+    Note over cpu: copies the loader in by DMA, and checks it
+    cpu->>fe: LOADER_RESULT = ACCEPTED
+    fe-)host: irq0: BOOT_STATUS.LOADER_RESULT
+    Note over cpu: the loader runs
+    cpu->>fe: BOOT_STAGE = LOADER
+    loop for each piece: the header, then the rest
+        cpu->>fe: IMAGE_NUMBER, OFFSET and LENGTH, then IMAGE_ASK = READ
+        fe-)host: irq0: BOOT_STATUS.IMAGE_ASK
+        host->>fe: IMAGE_ADDRESS, then IMAGE_ANSWER = OK
+        fe-)cpu: cpu_irq: STATUS.IMAGE_ANSWERED
+        Note over cpu: copies the piece in by DMA
+    end
+    cpu->>fe: IMAGE_RESULT = ACCEPTED, then IMAGE_ASK = END
+    host->>fe: IMAGE_ANSWER = OK
+    cpu->>fe: IMAGE_ASK = DONE
+    host->>fe: IMAGE_ANSWER = OK
+    Note over cpu: the firmware runs
+    cpu->>fe: BOOT_STAGE = FIRMWARE
+    fe-)host: irq0: BOOT_STATUS.STAGE
+    host->>fe: the rings, and CONTROL.ENABLE, as on any card
+```
+
+How to read it: time runs down, and the direction changes half way. The host leads while the ROM runs, because a ROM knows how to take one thing and no more; then the loader leads, because the card is the one that knows what it needs. After `BOOT_STAGE` says `FIRMWARE` the card is like any other.
+
+- **The stage says who is on stage.** `BOOT_STAGE` is the ROM, then the loader, then the firmware, each announcing itself. `STARTING` is a card whose ROM has not spoken yet. `BOOTS_ITSELF` is a card with a flash, or one whose firmware was loaded straight into its memory: its host has nothing to do but enable it, and what its firmware writes to `BOOT_STAGE` is dropped, so that one firmware serves both kinds.
+- **The offer is the length.** The host writes where the loader is and then `LOADER_LENGTH`, which is the doorbell of the ROM. ⚠️ Only a card at the stage `ROM` hears it: an offer at any other time is dropped, so wait for the stage first, after a reset too.
+- **An image is asked for by number, a piece at a time.** The loader says which bytes of which image, and the host says where in its memory they are, or `NO_SUCH_IMAGE`, or `NOT_IN_IMAGE` if the image ends before they do. A loader reads the header first and learns from it how much more to ask for. Image 1 is the card's firmware, and the only one yet.
+- **One thing at a time.** The loader waits for the answer to everything it asks, `END` and `DONE` among them, so the host misses none of it. Asking clears `IMAGE_ANSWER` and answering clears `IMAGE_ASK`, so either side can poll one register instead of taking interrupts.
+- **A refusal says which image and why.** The ROM's is in `LOADER_RESULT`, and it waits for another offer. The loader's is in `IMAGE_RESULT`, with the image's number beside it, when it asks `END`; the stage then stays `LOADER`, and the way out is a reset.
+- **The boot log is text in the host's memory.** A host has no wire to the card's UART, the serial port its ROM talks on, so it says where the text is to go and how much room there is. The ROM and then the loader copy what they say there with the DMA engine, each at the end of what is there, and write `BOOT_LOG_LENGTH`. They do it before they report a result, so a host that reads a refusal already has the sentence that explains it. When there is no more room the log just ends.
+- **A reset puts all of it back.** Every boot register is as at power-on, the log's place and `BOOT_INTERRUPT_ENABLE` among them, so the host writes those again for the next boot.
+
+The host's interrupt is the one it has, vector 0, with a second cause: a bit of `BOOT_STATUS` that `BOOT_INTERRUPT_ENABLE` names. 💡 A boot is over before the first response, so a vector of its own would sit idle for the rest of the card's life; and since nothing is enabled at power-on, a driver that has never heard of boots is never interrupted by one. ⚠️ A host that does enable it has three things to know:
+
+- **Write the ones back to `BOOT_STATUS` first**, and then read the registers they are about, or the card's next news may be cleared with the last.
+- **Look at both causes.** While a boot bit holds the vector high, a response does not make it rise. Writing `BOOT_STATUS` makes it fall, and rise again if there is a response, so nothing is lost by a host that acknowledges every bit it enables.
+- **Keep `STAGE` enabled after the boot.** A card back at the stage `ROM` that the host did not reset is one whose CPU started again by itself, bitten by its [watchdog](watchdog.md) say. Its frontend was not reset and still holds the rings of before, so the way out is `RESET.CARD` and another boot.
+
+🎓 **What it stands for**: an accelerator for a datacentre can be made with no flash. A ROM, a loader the host points it to, and a loader that then asks the host for the firmware image by image are how Linux's own documentation describes Qualcomm's Cloud AI 100 starting (its names for the pieces are PBL, SBL and the Sahara protocol). These registers have that shape and none of its details. A card with nothing to rot needs no field engineer with a programmer: the firmware is a file on the host, and updating it is a reset.
+
 ## What it leaves out
 
+- **Signatures.** A boot image has a CRC and nothing more, which catches damage and not malice: a card here runs whatever its host hands it. A real card's ROM checks who signed the loader, and the loader who signed the firmware.
 - **More than one vector.** One interrupt for every response, where `qaic` has one per channel. (A card with a [forwarder](scale-up-forwarder.md#each-neighbours-link) has a second vector, and it is the forwarder's, for its links, and not the frontend's.)
 - **Doorbells per channel.** One pair of rings; a real card has several, one for each user of it.
-- **Checking the host.** The rings' sizes and places are taken as read: a ring of 0 or 1 slots holds nothing, and the firmware leaves it alone.
-- **Time.** Nothing takes simulated time but the firmware's own work.
+- **Checking the host, or the card.** The rings' sizes and places are taken as read: a ring of 0 or 1 slots holds nothing, and the firmware leaves it alone. Nor does the frontend check that a boot goes in order: a stage or a result is whatever the card's CPU wrote.
+- **Time.** Nothing takes simulated time but the firmware's own work, so a boot from the host takes only as long as the card's CPU does.
 
 ## Under the hood
 
 - `src/socpuppet/core/accelerator_frontend_logic.h` is both register blocks and the interrupt rule, with no simulator in it.
 - `src/socpuppet/models/accelerator_frontend.h` is the SystemC wrapper: the sockets and the lines.
 - `tests/cpp/unit/accelerator_frontend_logic_test.cpp` says what it does, one behaviour each, and `tests/python/test_accelerator_contract.py` holds the whole card to its host interface.
+- `tests/python/test_accelerator_boot_contract.py` walks whole boots through the boot registers, refusals and a reset among them, with 🎭 the scripts of `tests/python/flashless_card.py` for the host and for the card's ROM, loader and firmware.
 - `python/socpuppet/zephyr_module/drivers/accelerator/accelerator_frontend.c` is Zephyr's driver for the CPU's side, with its functions in `<socpuppet/drivers/accelerator_frontend.h>`.

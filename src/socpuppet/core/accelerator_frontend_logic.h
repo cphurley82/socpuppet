@@ -37,8 +37,8 @@ namespace socpuppet {
 // and judges none of them: the card's ROM and loader do.
 //
 // It also holds the card's straps: what the board says of this card, for
-// its firmware, and in one case its host, to read. 🎓 A real card's firmware
-// learns them from fuses and pins set when the card is made.
+// its firmware or its host to read. 🎓 A real card's firmware learns them
+// from fuses and pins set when the card is made.
 class AcceleratorFrontendLogic : private InterruptRequests {
  public:
   // What the board says of the card.
