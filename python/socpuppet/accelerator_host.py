@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import NamedTuple, Protocol
 
+from socpuppet.accelerator_boot import CardBoot, CardImages
 from socpuppet.accelerator_messages import (
     HostBuffer,
     Identity,
@@ -72,7 +73,11 @@ class CardDriver(Protocol):
         ...
 
     def enable(self) -> Steps[None]:
-        """Enable the card, and wait for its firmware to say it is ready."""
+        """Enable the card, and wait for its firmware to say it is ready.
+
+        A card that boots from its host, and that nothing has booted since
+        it was powered on or reset, is booted first.
+        """
         ...
 
     def enabled(self) -> Steps[bool]:
@@ -100,7 +105,10 @@ class CardDriver(Protocol):
         ...
 
     def reset(self) -> Steps[None]:
-        """Reset the card, and enable it again once it has started."""
+        """Reset the card, and enable it again once it has started.
+
+        A card that boots from its host is booted again on the way.
+        """
         ...
 
     def abort(self, last: int) -> Steps[None]:
@@ -584,8 +592,9 @@ class PcieCardDriver:
     `registers` is where the host placed the card's BAR0, and `memory` and
     `memory_size` the host memory it may use for the rings and buffers.
     `interrupt` is steps that wait for the card's interrupt, or with a
-    timeout no longer than that (`MsiHost.wait`). Call `enable` before
-    anything else.
+    timeout no longer than that (`MsiHost.wait`). `images` is what the host
+    has for a card that boots from it, and a card that boots itself needs
+    none. Call `enable` before anything else.
     """
 
     def __init__(
@@ -595,8 +604,10 @@ class PcieCardDriver:
         memory: int,
         memory_size: int,
         interrupt: InterruptWait,
+        images: CardImages | None = None,
     ) -> None:
         self._registers = registers
+        self._images = images
         self._interrupt = interrupt
         self._memory = Arena(memory, memory_size)
         self._requests = self.allocate(_SLOTS * accelerator_request.SIZE)
@@ -605,7 +616,23 @@ class PcieCardDriver:
         self._response_head = 0
 
     def enable(self) -> Steps[None]:
-        """Tell the card where the rings are, enable it, and wait for it."""
+        """Tell the card where the rings are, enable it, and wait for it.
+
+        A card that boots from its host is booted first, unless its
+        firmware runs already.
+        """
+        stage = yield from self._get(accelerator_rings.BOOT_STAGE)
+        if stage not in (
+            accelerator_rings.BOOT_STAGE_BOOTS_ITSELF,
+            accelerator_rings.BOOT_STAGE_FIRMWARE,
+        ):
+            assert self._images is not None
+            yield from CardBoot(
+                self._images,
+                registers=self._registers,
+                memory=self._memory,
+                interrupt=self._interrupt,
+            ).run()
         for register, value in {
             accelerator_rings.REQUEST_BASE_LOW: self._requests.address,
             accelerator_rings.REQUEST_BASE_HIGH: self._requests.address >> 32,

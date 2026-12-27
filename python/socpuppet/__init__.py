@@ -1,5 +1,6 @@
 """socpuppet: a whole SoC in SystemC, with Python pulling the strings."""
 
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.accelerator_host import Card, Job
 from socpuppet.accelerator_messages import Identity
@@ -121,6 +122,7 @@ __all__ = [
     "BoardRun",
     "BusError",
     "Card",
+    "CardImages",
     "CardWasReset",
     "CollectiveError",
     "Communicator",

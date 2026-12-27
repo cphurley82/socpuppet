@@ -27,6 +27,7 @@ import contextlib
 from typing import NamedTuple
 
 from socpuppet import command_device
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_messages import (
     WORD,
     HostBuffer,
@@ -62,6 +63,9 @@ _RESPONSE_AT = 0x040
 _HEADER_AT = 0x080
 _IDENTITY_AT = 0x0C0
 _ROM_AND_LOADER_AT = 0x100
+#: How far after the stand-in's image of a loader its image of the firmware
+#: goes: the loader is still there while the firmware comes in.
+_LOADERS_ROOM = 0x100
 #: The most programs the card holds at once.
 _MOST_PROGRAMS = 16
 #: What the firmware says it is, in the card's identity.
@@ -176,6 +180,32 @@ class AcceleratorFirmware:
             images_from=memory + _OWN,
         )
         self._power_on()
+
+    def images(self) -> CardImages:
+        """What a host hands a card with this for its firmware, to boot it.
+
+        🎭 Two images that check out, whose programs are a sentence each:
+        the script runs neither. They go where the card has room for them.
+        """
+        # ⚠️ Imported here: a QEMU guest's Python imports this module by way
+        # of the cards' boards, and has no zlib, which an image needs.
+        from socpuppet.boot_image import BootImage
+
+        loader_at = self._own + _OWN
+        loader, firmware = (
+            BootImage(
+                name=f"stand-in {name}",
+                xlen=32,
+                load_address=at,
+                entry=at,
+                payload=f"The {name} would be here.".encode(),
+            ).to_bytes()
+            for name, at in (
+                ("loader", loader_at),
+                ("firmware", loader_at + _LOADERS_ROOM),
+            )
+        )
+        return CardImages(loader=loader, firmware=firmware)
 
     def _power_on(self) -> None:
         """Forget everything, as the firmware does when the card starts."""

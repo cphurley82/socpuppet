@@ -1,0 +1,154 @@
+"""🧵 The host's side of a boot: a card with no flash gets its programs.
+
+Such a card starts in its ROM and has nothing else to run. Its host offers
+the ROM a **loader**, a small program, and the loader asks the host for the
+card's **firmware**, an image by its number, a piece at a time
+(docs/models/accelerator-frontend.md, "A boot from the host"). `CardImages`
+is what the host has for the card, and `CardBoot` the steps that see the
+card through, which the runtime's driver takes before it enables the card
+(`socpuppet.accelerator_host.PcieCardDriver`).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, NamedTuple
+
+from socpuppet.accelerator_messages import HostBuffer
+from socpuppet.ops import Steps, read32, write, write32, write64
+from socpuppet.regs import accelerator_rings as rings
+from socpuppet.time import ms
+
+if TYPE_CHECKING:
+    from socpuppet.accelerator_host import InterruptWait
+    from socpuppet.arena import Arena
+
+#: How long the host waits for the card's interrupt before it looks at the
+#: card again, as the runtime does for a run (`LOOK_AGAIN`).
+_LOOK_AGAIN = ms(10)
+#: How much room the host gives a card for its boot log: a line for each
+#: image is a hundred bytes or so.
+_LOG_SIZE = 4096
+#: What interrupts the host during a boot: everything a boot has.
+_NEWS = (
+    rings.BOOT_INTERRUPT_ENABLE_STAGE
+    | rings.BOOT_INTERRUPT_ENABLE_LOADER_RESULT
+    | rings.BOOT_INTERRUPT_ENABLE_IMAGE_ASK
+    | rings.BOOT_INTERRUPT_ENABLE_LOG
+)
+
+
+class CardImages(NamedTuple):
+    """🧵 What a host has for a card that boots from it.
+
+    Each is a boot image, as `socpuppet.boot_image.wrap` makes one of an
+    ELF file. 🎓 On a real host they are files, which the card's driver
+    reads at every boot.
+    """
+
+    #: What the card's ROM is offered.
+    loader: bytes
+    #: What the loader asks for as image 1.
+    firmware: bytes
+
+    def numbered(self, number: int) -> bytes:
+        """The image a loader asks for as `number`."""
+        return {rings.IMAGE_NUMBER_FIRMWARE: self.firmware}[number]
+
+
+class CardBoot:
+    """🧵 One boot of a card, from its host: `run` is the steps.
+
+    `registers` is where the card's BAR0 is, `memory` the host's memory the
+    card can reach, for the images and the log while the card boots, and
+    `interrupt` steps that wait for the card's interrupt.
+    """
+
+    def __init__(
+        self,
+        images: CardImages,
+        *,
+        registers: int,
+        memory: Arena,
+        interrupt: InterruptWait,
+    ) -> None:
+        self._images = images
+        self._registers = registers
+        self._memory = memory
+        self._interrupt = interrupt
+        #: What the card may be reading, one piece of an image at a time.
+        self._lent: HostBuffer | None = None
+
+    def run(self) -> Steps[None]:
+        """Boot the card, from its reset until its firmware runs."""
+        # Whatever a host before this one left the card in the middle of,
+        # it starts from its ROM.
+        yield from self._set(rings.RESET, rings.RESET_CARD)
+        yield from self._set(rings.BOOT_INTERRUPT_ENABLE, _NEWS)
+        stage = rings.BOOT_STAGE_STARTING
+        while stage != rings.BOOT_STAGE_FIRMWARE:
+            happened = yield from self._news()
+            if happened & rings.BOOT_STATUS_IMAGE_ASK:
+                yield from self._answer((yield from self._get(rings.IMAGE_ASK)))
+            # The stage is looked at only when the card has said it is at
+            # another, so that none is left to be acknowledged at the end:
+            # it would hold the vector high, and no response would be heard.
+            if happened & rings.BOOT_STATUS_STAGE:
+                stage = yield from self._get(rings.BOOT_STAGE)
+                if stage == rings.BOOT_STAGE_ROM:
+                    yield from self._offer_the_loader()
+        self._take_back()
+        # From here a stage is news only if the card's CPU has started again
+        # by itself.
+        yield from self._set(
+            rings.BOOT_INTERRUPT_ENABLE, rings.BOOT_INTERRUPT_ENABLE_STAGE
+        )
+
+    def _news(self) -> Steps[int]:
+        """Wait until the card has done something, and acknowledge it."""
+        while not (happened := (yield from self._get(rings.BOOT_STATUS))):
+            yield from self._interrupt(timeout=_LOOK_AGAIN)
+        # First, and then what it is about: the card goes on meanwhile.
+        yield from self._set(rings.BOOT_STATUS, happened)
+        return happened
+
+    def _offer_the_loader(self) -> Steps[None]:
+        yield from self._lend(self._images.loader, rings.LOADER_ADDRESS_LOW)
+        yield from self._set(rings.LOADER_LENGTH, len(self._images.loader))
+
+    def _answer(self, ask: int) -> Steps[None]:
+        """Answer what the card's loader asked."""
+        if ask == rings.IMAGE_ASK_READ:
+            image = self._images.numbered(
+                (yield from self._get(rings.IMAGE_NUMBER))
+            )
+            offset = yield from self._get(rings.IMAGE_OFFSET)
+            length = yield from self._get(rings.IMAGE_LENGTH)
+            yield from self._lend(
+                image[offset : offset + length], rings.IMAGE_ADDRESS_LOW
+            )
+        yield from self._set(rings.IMAGE_ANSWER, rings.IMAGE_ANSWER_OK)
+
+    def _lend(self, data: bytes, address_registers: int) -> Steps[None]:
+        """Put `data` where the card can read it, and say where that is.
+
+        The card is done with what it was lent before: it asks for one
+        thing at a time.
+        """
+        self._take_back()
+        at = self._memory.allocate(len(data))
+        assert at is not None
+        self._lent = HostBuffer(at, len(data))
+        yield write(at, data)
+        yield from write64(self._registers + address_registers, at)
+
+    def _take_back(self) -> None:
+        if self._lent is not None:
+            self._memory.release(self._lent.address)
+            self._lent = None
+
+    def _get(self, register: int) -> Steps[int]:
+        value: int = yield read32(self._registers + register)
+        return value
+
+    def _set(self, register: int, value: int) -> Steps[None]:
+        yield write32(self._registers + register, value)

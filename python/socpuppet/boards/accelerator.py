@@ -46,6 +46,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
@@ -70,6 +71,7 @@ from socpuppet.boards.accelerator_card import (
     add_scripted_accelerator,
     card_group,
     scripted_firmware,
+    scripted_images,
 )
 from socpuppet.boards.boot import Boot
 from socpuppet.boards.scale_up import (
@@ -129,6 +131,7 @@ __all__ = [
     "bring_up_the_cards",
     "bring_up_the_switch",
     "scripted_firmware",
+    "scripted_images",
     "wait_for_an_interrupt",
 ]
 
@@ -275,6 +278,7 @@ def bring_up_the_card(
     window: int = PCIE_WINDOW_BASE,
     memory: int = RAM_BASE,
     memory_size: int = RAM_SIZE,
+    images: CardImages | None = None,
 ) -> Steps[Card]:
     """What the scripted host does before it uses the card: find it, open it.
 
@@ -286,6 +290,10 @@ def bring_up_the_card(
     `memory_size` bytes of the host's memory from `memory` for its rings
     and buffers, and enables the card. What comes back is the 🧵 runtime's
     `Card`, ready to load programs.
+
+    A card that boots from its host is booted first, with `images`, its
+    loader and its firmware: 🎭 `scripted_images()` for a card with the
+    stand-in for its firmware. A card that boots itself needs none.
 
     On a host with several cards it opens the first it finds, and
     `bring_up_the_cards` opens them all.
@@ -302,6 +310,7 @@ def bring_up_the_card(
             msi=MsiHost(receiver=MSI_BASE),
             memory=memory,
             memory_size=memory_size,
+            images=images,
         )
     )
 
@@ -321,6 +330,7 @@ def bring_up_the_cards(
     window: int = PCIE_WINDOW_BASE,
     memory: int = RAM_BASE,
     memory_size: int = RAM_SIZE,
+    images: CardImages | None = None,
 ) -> Steps[list[Card]]:
     """`bring_up_the_card` for every card on the host's bus.
 
@@ -328,7 +338,8 @@ def bring_up_the_cards(
     registers, and interrupt numbers at the host's MSI receiver: its own,
     until the receiver's 32 have gone round, and then shared. The host's
     memory from `memory` is shared out between their drivers, `memory_size`
-    bytes in all. The `Card`s come back in the order the scan found them.
+    bytes in all. Every card that boots from its host is booted with the
+    same `images`. The `Card`s come back in the order the scan found them.
 
     💡 A script can have jobs on every card at once. A card's interrupt
     may wake the host while it waits for another's, and is taken then;
@@ -363,6 +374,7 @@ def bring_up_the_cards(
                     ),
                     memory=memory + number * share,
                     memory_size=share,
+                    images=images,
                 )
             )
         )
@@ -476,12 +488,14 @@ def _open(
     msi: MsiHost,
     memory: int,
     memory_size: int,
+    images: CardImages | None,
 ) -> Steps[Card]:
     """Open `card`, and return its `Card`.
 
     Its registers go at `window`, its interrupts to `msi`, and its driver
-    has `memory_size` bytes of the host's memory from `memory`. The way to
-    it is open (`_open_the_way_to`).
+    has `memory_size` bytes of the host's memory from `memory`, and
+    `images` to boot it with if it asks. The way to it is open
+    (`_open_the_way_to`).
     """
     yield from pci.place(card, window)
     yield from pci.route_interrupts(card, to=msi)
@@ -490,6 +504,7 @@ def _open(
         memory=memory,
         memory_size=memory_size,
         interrupt=msi.wait,
+        images=images,
     )
     yield from driver.enable()
     return Card(driver)

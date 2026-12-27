@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import NamedTuple
 
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.boards.boot import Boot, from_host, from_rom
 from socpuppet.boards.cpu_kit import CpuKit, add_boot_flash, add_cpu_kit
@@ -120,6 +121,15 @@ def scripted_firmware() -> AcceleratorFirmware:
         port=PORT_BASE,
         memory=MEMORY_BASE,
     )
+
+
+def scripted_images() -> CardImages:
+    """🎭 What a host hands a card with `scripted_firmware`, to boot it.
+
+    For a card described with `boot=from_host`:
+    `bring_up_the_card(images=scripted_images())`.
+    """
+    return scripted_firmware().images()
 
 
 def add_accelerator_function(
