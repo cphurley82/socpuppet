@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_host import Card, InterruptWait
@@ -120,6 +120,20 @@ class IdLost:
 
     def __str__(self) -> str:
         return f"saw card {self.card} lose its ID, on port {self.port}"
+
+
+@dataclasses.dataclass(frozen=True)
+class BackInItsRom:
+    """Card `card`, which boots from its host, waits in its ROM to be booted.
+
+    It was reset, and the switch may not have heard its link go down yet, or
+    its CPU has started again by itself, which leaves the link up.
+    """
+
+    card: int
+
+    def __str__(self) -> str:
+        return f"saw card {self.card} back in its ROM"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -239,6 +253,7 @@ type FabricEvent = (
     | LinkCameUp
     | LinkStayedDown
     | IdLost
+    | BackInItsRom
     | ResetNotHeard
     | FabricMarked
     | CardTakenOut
@@ -332,13 +347,36 @@ def waits_to_be_booted(card: Card) -> Steps[bool]:
     return card.boots_from_host and (yield from card.was_reset())
 
 
-def boot_again(number: int, card: Card) -> Steps[CardBooted | CardDidNotBoot]:
-    """Boot `card`, a fabric's card `number`, and say what came of it."""
-    try:
-        yield from card.recover()
-    except CardBootError as error:
-        return CardDidNotBoot(number, error)
-    return CardBooted(number)
+def boot_those_that_wait(
+    cards: Mapping[int, Card],
+) -> Steps[list[CardBooted | CardDidNotBoot]]:
+    """Boot each of `cards` that waits for it, and say what came of each.
+
+    They are cards out of a fabric, by number. One that does not boot is an
+    event as well, so that its fabric's manager goes on to the others.
+    """
+    tried: list[CardBooted | CardDidNotBoot] = []
+    for number, card in cards.items():
+        if not (yield from waits_to_be_booted(card)):
+            continue
+        try:
+            yield from card.recover()
+        except CardBootError as error:
+            tried.append(CardDidNotBoot(number, error))
+        else:
+            tried.append(CardBooted(number))
+    return tried
+
+
+def refusals(
+    tried: Iterable[CardBooted | CardDidNotBoot],
+) -> dict[int, CardBootError]:
+    """Why each card of `tried` that did not boot did not, by number."""
+    return {
+        each.card: each.error
+        for each in tried
+        if isinstance(each, CardDidNotBoot)
+    }
 
 
 def look_until(seen: Callable[[], Steps[bool]], *, timeout: int) -> Steps[bool]:
@@ -553,11 +591,12 @@ class FabricManager:
         out of the fabric whose link has come up is brought in. A card that
         boots from its host is booted first if it was reset, and one that
         will not boot is `CardDidNotBoot`: the fabric is ready without it,
-        and each `mend` tries it again. A card not
-        back within `timeout` of simulated time is `LinkStayedDown`, and
-        stays missing: the fabric is ready again once every card taken out
-        is back, but those the manager holds out, whether in this `mend` or
-        a later one.
+        and each `mend` tries it again.
+
+        A card not back within `timeout` of simulated time is
+        `LinkStayedDown`, and stays missing: the fabric is ready again once
+        every card taken out is back, but those the manager holds out,
+        whether in this `mend` or a later one.
 
         Returns what the manager saw and did, an event each: nothing, if
         every link is as it was.
@@ -580,9 +619,13 @@ class FabricManager:
         for number, port in sorted(self._ports.items()):
             if number in out:
                 continue
-            if not (yield from self._has_its_id(number)):
+            if (yield from self._waits(number)):
+                events.append(BackInItsRom(number))
+            elif not (yield from self._has_its_id(number)):
                 events.append(IdLost(number, port))
-                out[number] = self._unheard[number] = port
+            else:
+                continue
+            out[number] = self._unheard[number] = port
         if out:
             yield from self._mark_ready(False)
             events.append(FabricMarked(ready=False))
@@ -796,7 +839,7 @@ class FabricManager:
             yield wait(_A_MOMENT)
             waited += _A_MOMENT
 
-    def _boot_the_reset(self) -> Steps[list[FabricEvent]]:
+    def _boot_the_reset(self) -> Steps[list[CardBooted | CardDidNotBoot]]:
         """Boot each card out of the fabric that waits for its host to.
 
         But for one whose port the manager holds down. One that boots is
@@ -804,25 +847,26 @@ class FabricManager:
         the others have the fabric meanwhile, and the next `mend` tries it
         again.
         """
-        done: list[FabricEvent] = []
         if self._let_go:
-            return done
-        for number in range(len(self._cards)):
-            held_out = self._last_port.get(number) in self._held
-            if number in self._ports or held_out:
-                continue
-            card = self._cards[number]
-            if not (yield from waits_to_be_booted(card)):
-                continue
-            tried = yield from boot_again(number, card)
-            done.append(tried)
-            if isinstance(tried, CardDidNotBoot):
-                self._did_not_boot[number] = tried.error
-                self._missing.discard(number)
-                self._unheard.pop(number, None)
-            else:
-                self._missing.add(number)
-        return done
+            return []
+        out = {
+            number: card
+            for number, card in enumerate(self._cards)
+            if number not in self._ports
+            and self._last_port.get(number) not in self._held
+        }
+        tried = yield from boot_those_that_wait(out)
+        # A card that did not boot before and does not wait now was booted
+        # by a program that uses it.
+        came_back = {each.card for each in tried} | (
+            self._did_not_boot.keys() & out.keys()
+        )
+        self._did_not_boot = refusals(tried)
+        self._missing |= came_back
+        self._missing -= self._did_not_boot.keys()
+        for number in self._did_not_boot:
+            self._unheard.pop(number, None)
+        return tried
 
     def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.
@@ -844,16 +888,22 @@ class FabricManager:
         yield from self._route(id_, port)
         done.append(Routed(id_, port))
         self._ports[number] = self._last_port[number] = port
-        self._did_not_boot.pop(number, None)
         return done
+
+    def _waits(self, number: int) -> Steps[bool]:
+        """Whether card `number` waits for its host to boot it.
+
+        As far as is known: with the cards let go it is for the programs that
+        have them to see.
+        """
+        if self._let_go:
+            return False
+        return (yield from waits_to_be_booted(self._cards[number]))
 
     def _has_its_id(self, number: int) -> Steps[bool]:
         """Whether card `number` has its ID, as far as the manager can tell."""
         if self._let_go:
             return True
-        # To ask a card that waits for its boot would be to boot it here.
-        if (yield from waits_to_be_booted(self._cards[number])):
-            return False
         identity = yield from self._cards[number].identify()
         return identity.accelerator_id == self._ids[number]
 

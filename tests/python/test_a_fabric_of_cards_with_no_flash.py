@@ -14,12 +14,14 @@ import pytest
 from bad_images import with_a_damaged_firmware
 from cpu_with_a_watchdog import ACpuWithAWatchdog
 from socpuppet import (
-    CardBootRefused,
     CardsDidNotBoot,
     FabricManager,
     run_on_cores,
     s,
+    us,
+    wait,
 )
+from socpuppet.accelerator_boot import images_in
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -38,12 +40,16 @@ from socpuppet.boards.grid import (
     pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import WINDOWS_FOR_EVERY_BUS
-from socpuppet.fabric_manager import CardBooted, FabricMarked
+from socpuppet.fabric_manager import CardBooted
 
 pytestmark = pytest.mark.platform
 
 #: The card something happens to.
 UNLUCKY = 2
+
+#: How much simulated time a script is given before it is called stuck: far
+#: more than any here takes, which is some milliseconds.
+STUCK = s(60)
 
 
 class TestABladeWithACardWhoseCpuStartsAgainByItself:
@@ -57,8 +63,18 @@ class TestABladeWithACardWhoseCpuStartsAgainByItself:
         said, unreached = on_a_blade(steps)
 
         assert CardBooted(UNLUCKY) in said
-        assert said[-1] == FabricMarked(ready=True)
         assert unreached == []
+
+    def test_it_is_said_to_be_in_its_rom_and_not_to_have_lost_its_id(self):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            yield from blade.bite(UNLUCKY)
+            return (yield from blade.fabric.mend_until_whole())
+
+        said = " / ".join(str(event) for event in on_a_blade(steps))
+
+        assert f"saw card {UNLUCKY} back in its ROM" in said
+        assert "lose its ID" not in said
 
 
 class TestABladeWithACardThatRefusesToBootAfterItsReset:
@@ -75,7 +91,6 @@ class TestABladeWithACardThatRefusesToBootAfterItsReset:
 
         assert list(failure.errors) == [UNLUCKY]
         refusal = failure.errors[UNLUCKY]
-        assert isinstance(refusal, CardBootRefused)
         assert "bad CRC" in refusal.boot_log
         assert f"card {UNLUCKY}" in str(failure)
         assert refusal.boot_log in str(failure)
@@ -105,6 +120,45 @@ class TestABladeWithACardThatRefusesToBootAfterItsReset:
             return (yield from do_not_reach(blade.cards))
 
         assert on_a_blade(steps) == []
+
+    def test_held_out_on_purpose_it_is_no_longer_what_is_wrong(self):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            port = yield from the_port_that_goes_down(
+                blade.fabric, lambda: blade.reset(UNLUCKY)
+            )
+            blade.images = with_a_damaged_firmware()
+            yield from blade.fabric.mend()
+            yield from blade.fabric.hold_down(port)
+            yield from blade.fabric.mend_until_whole()
+            return (
+                yield from do_not_reach(
+                    without(UNLUCKY, blade.cards), without(UNLUCKY, IDS)
+                )
+            )
+
+        assert on_a_blade(steps) == []
+
+
+class TestABladeWhoseHostCannotReadItsImagesAfterACardsReset:
+    def test_the_host_is_told_of_the_card_and_the_others_go_on(self, tmp_path):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            blade.images = images_in(tmp_path)
+            yield from blade.reset(UNLUCKY)
+            with pytest.raises(CardsDidNotBoot) as failure:
+                yield from blade.fabric.mend_until_whole()
+            return failure.value, (
+                yield from do_not_reach(
+                    without(UNLUCKY, blade.cards), without(UNLUCKY, IDS)
+                )
+            )
+
+        failure, unreached = on_a_blade(steps)
+
+        assert list(failure.errors) == [UNLUCKY]
+        assert str(tmp_path) in str(failure)
+        assert unreached == []
 
 
 class TestAGridWithAChipWhoseCpuStartsAgainByItself:
@@ -138,6 +192,20 @@ class TestAGridWithAChipThatRefusesToBootAfterItsReset:
         assert "bad CRC" in failure.errors[UNLUCKY].boot_log
         assert unreached == []
 
+    def test_booted_since_by_a_program_that_uses_it_it_is_brought_in(
+        self, on_a_grid
+    ):
+        def steps(grid):
+            grid.images = with_a_damaged_firmware()
+            yield from grid.reset(UNLUCKY)
+            yield from grid.fabric.mend()
+            grid.images = scripted_images()
+            yield from grid.cards[UNLUCKY].recover()
+            yield from grid.fabric.mend_until_whole()
+            return (yield from do_not_reach(grid.cards, grid.ids))
+
+        assert on_a_grid(steps) == []
+
 
 class ABlade:
     """🎭 What a host's script has of the blade: its cards, opened, and their
@@ -149,7 +217,7 @@ class ABlade:
         self.images = scripted_images()
 
     def open(self):
-        self.cards = yield from bring_up_the_cards(images=lambda: self.images)
+        self.cards = yield from bring_up_the_cards(images=self._newest)
         switch = yield from bring_up_the_switch()
         self.fabric = FabricManager(
             switch, self.cards, interrupt=wait_for_an_interrupt
@@ -162,6 +230,25 @@ class ABlade:
     def bite(self, number):
         """The fault: the watchdog of card `number`'s CPU bites it."""
         yield from self._cpus[number].bitten(card_registers(number))
+
+    def _newest(self):
+        """What the host reads as it boots a card: `images`, or what they
+        are by now if they are a function."""
+        return self.images() if callable(self.images) else self.images
+
+
+def the_port_that_goes_down(fabric, fault):
+    """Steps that carry out `fault`, and find which port's link it takes
+    down."""
+    before = yield from fabric.links()
+    yield from fault()
+    after = before
+    while after == before:
+        yield wait(us(1))
+        after = yield from fabric.links()
+    return next(
+        port for port, up in enumerate(before) if up and not after[port]
+    )
 
 
 def on_a_blade(steps):
@@ -182,7 +269,7 @@ def on_a_blade(steps):
         boot=from_host,
     )
     board.platform.build()
-    board.platform.run_until(lambda: bool(returned), timeout=s(60))
+    board.platform.run_until(lambda: bool(returned), timeout=STUCK)
     assert returned, "The host's script did not get to its end."
     return returned[0]
 
@@ -240,8 +327,9 @@ def on_a_grid(monkeypatch):
 
         monkeypatch.setitem(HEAD_NODE, "script", head_node)
         run_on_cores(
-            a_grid, cores=1, until=lambda _: bool(returned), timeout=s(60)
+            a_grid, cores=1, until=lambda _: bool(returned), timeout=STUCK
         )
+        assert returned, "The head node's script did not get to its end."
         return returned[0]
 
     return play

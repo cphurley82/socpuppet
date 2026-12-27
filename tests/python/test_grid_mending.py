@@ -1108,7 +1108,7 @@ class TestWithACardThatRefusesToBootAfterItsReset:
         assert [
             each.card for each in said if isinstance(each, CardDidNotBoot)
         ] == [4]
-        assert {4} == set.intersection(*map(set, grid.unreached()))
+        assert grid.unreached() == pairs_with(4, 9)
 
     def test_whoever_wants_the_whole_grid_is_told_which_card_and_why(
         self, booted_by_its_host

@@ -136,6 +136,7 @@ How to read it: a link is in one of three states, and each arrow is something th
 3. **Say the fabric is not ready**, if any card is out (`READY` = 0), so no new program that uses the link is loaded meanwhile.
 4. **Take each such card out**: its route is removed, so the switch refuses accesses for its ID.
 5. **Reset its port if its link is still down**: held down and let up, which trains the link again. A port the manager holds down on purpose is left down instead.
+   A card that [boots from its host](accelerator-card.md#a-boot-from-the-host) and was reset is booted now. One that will not boot is left out, and the fabric is ready without it.
 6. **Wait**, for no longer than `timeout` (100 ms of simulated time unless told), for two things in turn. First, for the switch to hear of each reset it has not heard of yet: a card that had lost its ID while its port still looked untouched (step 2) is left alone until that port says `CHANGED`. Then, for the links of the cards that are out to come up.
 7. **Bring in each card whose link is up**: it is given its ID again if a reset took it, and routed to again. That goes for a card this look took out, and equally for one left out before, by a `bring_up` that went ahead without it or by a port held down and since let up: its link has come up, so it is brought in, and bringing it in does not by itself change `READY`.
 8. **Say the fabric is ready again** (`READY` = 1), if this `mend` or one before it took a card out and every such card is back. A card still missing leaves `READY` at 0 for the next `mend`, and a `mend` that took nobody out and found nobody missing does not write `READY` at all.
@@ -173,9 +174,12 @@ What `mend` returns is a list of events, each a small frozen record from `socpup
 |---|---|---|
 | `LinkWentDown(card, port, came_up_again)` | saw a card's link go down since the last look, and whether it is up again already | `saw card 2's link go down, on port 2` |
 | `IdLost(card, port)` | saw a card that has lost its ID, so was reset, before its port said so | `saw card 2 lose its ID, on port 2` |
+| `BackInItsRom(card)` | saw a card that boots from its host waiting for it, reset or its CPU started again by itself | `saw card 2 back in its ROM` |
 | `LinkCameUp(card, port)` | saw the link of a card that was out of the fabric come up | `saw card 3's link come up, on port 3` |
 | `FabricMarked(ready)` | wrote the switch's `READY` | `did mark the fabric not ready` |
 | `CardTakenOut(card)` | removed the card's route | `did take card 2 out of the fabric` |
+| `CardBooted(card)` | booted a reset card that boots from its host | `did boot card 2 again, from its host` |
+| `CardDidNotBoot(card, error)` | tried to, and the card did not boot: `error` is its `sp.CardBootError` | `saw card 2 not boot, and left it out: …` |
 | `PortReset(port, trained_again)` | held a port down and let it up, and whether its link trained again in time | `did reset port 2, and its link trained again` |
 | `PortKeptDown(port)` | left down a port it holds down itself | `did keep port 2 down, as the fabric manager holds it` |
 | `IdGiven(card, id)` | gave a card its accelerator ID again | `did give card 2 its ID 0x3c` |

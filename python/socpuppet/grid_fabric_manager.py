@@ -45,9 +45,10 @@ from socpuppet.fabric_manager import (
     LinkStayedDown,
     LinkWentDown,
     MappedFabricRegisters,
-    boot_again,
+    boot_those_that_wait,
     look_until,
     mend_until_none_is_missing,
+    refusals,
     refuse_unless_one_id_each,
     waits_to_be_booted,
     watch_for_a_change,
@@ -486,9 +487,8 @@ class GridFabricManager:
         the second. Everything goes round it while it is away. One that
         boots from its host is then booted, and one that will not boot is
         `CardDidNotBoot`: the fabric is ready without it, and each `mend`
-        tries it again. Once a link
-        of its is up it is given both again, and everything goes the plain
-        way again.
+        tries it again. Once a link of its is up, a card is given its ID and
+        its table again, and everything goes the plain way again.
 
         The fabric is not ready while its tables are written, and is ready
         again, by a detour or not, once every card can reach every other. A
@@ -704,21 +704,22 @@ class GridFabricManager:
         the others have the fabric meanwhile, and the next `mend` tries it
         again.
         """
-        done: list[CardBooted | CardDidNotBoot] = []
-        for number, card in enumerate(self._cards):
-            if number in self._in or self._is_held_out(number):
-                continue
-            if not (yield from self._waits(number)):
-                continue
-            tried = yield from boot_again(number, card)
-            done.append(tried)
-            if isinstance(tried, CardDidNotBoot):
-                self._did_not_boot[number] = tried.error
-                self._missing -= {number}
-            else:
-                self._did_not_boot.pop(number, None)
-                self._missing |= {number}
-        return done
+        if self._let_go:
+            return []
+        out = {
+            number: card
+            for number, card in enumerate(self._cards)
+            if number not in self._in and not self._is_held_out(number)
+        }
+        tried = yield from boot_those_that_wait(out)
+        # A card that did not boot before and does not wait now was booted
+        # by a program that uses it.
+        came_back = {each.card for each in tried} | (
+            self._did_not_boot.keys() & out.keys()
+        )
+        self._did_not_boot = refusals(tried)
+        self._missing = (self._missing | came_back) - self._did_not_boot.keys()
+        return tried
 
     def _take_stock(
         self, reset: Collection[Link] = ()
