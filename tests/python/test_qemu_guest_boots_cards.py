@@ -178,6 +178,22 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             "the next job right"
         ], "\n".join(a_card_booted_said)
 
+    def test_a_driver_that_takes_it_over_leaves_its_firmware_running(
+        self, a_card_booted_said
+    ):
+        assert what_was_said(a_card_booted_said, "bound again") == [
+            "the next job right"
+        ], "\n".join(a_card_booted_said)
+
+    def test_a_driver_taken_away_as_it_boots_boots_it_when_it_is_back(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(
+            a_card_booted_said, "taken away in the middle of a boot"
+        )
+
+        assert said == ["the next job right"], "\n".join(a_card_booted_said)
+
     def test_a_program_built_before_the_driver_booted_cards_reads_its_state(
         self, a_card_booted_said
     ):

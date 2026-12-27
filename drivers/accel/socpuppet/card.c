@@ -713,8 +713,7 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = drm_dev_register(&card->drm, 0);
 	if (ret)
 		return ret;
-	if (card->boot.from_host)
-		sp_boot_begin(&card->boot);
+	sp_boot_take_over(&card->boot);
 	return 0;
 }
 

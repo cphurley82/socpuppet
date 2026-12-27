@@ -147,6 +147,13 @@ static void sp_boot_again_locked(struct sp_boot *boot, const char *who)
 	sp_boot_begin_locked(boot);
 }
 
+/* Have the card interrupt for one thing: that it has started again. */
+static void sp_boot_listen_for_a_restart(struct sp_boot *boot)
+{
+	sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+		      ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+}
+
 /* Reset the card. What it did before that is no news, and it interrupts for
  * nothing until it is told to.
  */
@@ -480,9 +487,7 @@ static void sp_boot_work(struct work_struct *work)
 		sp_boot_reset_card(boot);
 	} else {
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);
-		/* From here on the one news is that it has started again. */
-		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
-			      ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+		sp_boot_listen_for_a_restart(boot);
 		/* A read, so that the card has been told. */
 		sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE);
 	}
@@ -536,6 +541,17 @@ void sp_boot_interrupt(struct sp_boot *boot)
 	wake_up_all(&boot->happened);
 }
 
+void sp_boot_take_over(struct sp_boot *boot)
+{
+	if (!boot->from_host)
+		return;
+	guard(spinlock_irqsave)(&boot->lock);
+	if (sp_boot_firmware_runs(boot))
+		sp_boot_listen_for_a_restart(boot);
+	else
+		sp_boot_begin_locked(boot);
+}
+
 void sp_boot_begin(struct sp_boot *boot)
 {
 	guard(spinlock_irqsave)(&boot->lock);
@@ -575,4 +591,5 @@ void sp_boot_stop(struct sp_boot *boot)
 		boot->stopped = true;
 	wake_up_all(&boot->happened);
 	cancel_work_sync(&boot->work);
+	sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE, 0);
 }

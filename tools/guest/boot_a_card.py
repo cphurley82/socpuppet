@@ -16,6 +16,13 @@ Then it has the driver reset the card, which boots it again:
     guest: boot: reset: the next job right
     guest: boot: an older program: flags 1, in 8 bytes
 
+Then it takes the driver away from the card and gives it back, which finds
+the firmware running, says nothing of a boot, and boots nothing; and once
+more with the card reset, and the driver taken away before it has booted it:
+
+    guest: boot: bound again: the next job right
+    guest: boot: taken away in the middle of a boot: the next job right
+
 And each time with something wrong with a file, which the driver finds and
 reports, in the kernel's log and to a program that asks for the card; and
 last with the files mended:
@@ -49,10 +56,14 @@ from socpuppet.accel import (
 )
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_rings
+from socpuppet.sysfs import SysfsFunction
 
 #: Where the driver keeps what the card said as it last booted: in debugfs,
 #: Linux's file system for looking into its drivers, by the card's address.
-BOOT_LOG = Path("/sys/kernel/debug/accel") / function_of("accel0") / "boot_log"
+ADDRESS = function_of("accel0")
+BOOT_LOG = Path("/sys/kernel/debug/accel") / ADDRESS / "boot_log"
+#: And where it is told which cards to let go of, and to take.
+DRIVER = Path("/sys/bus/pci/drivers/socpuppet_accel")
 #: The files the driver boots the card from.
 FILES = Path("/lib/firmware/socpuppet")
 LOADER = FILES / "accelerator_loader.img"
@@ -72,7 +83,7 @@ def the_kernels_log() -> list[str]:
     said = subprocess.run(
         ["dmesg", "-c"], capture_output=True, text=True, check=True
     ).stdout
-    of_the_card = f"socpuppet_accel {function_of('accel0')}: "
+    of_the_card = f"socpuppet_accel {ADDRESS}: "
     return [
         line.partition(of_the_card)[2]
         for line in said.splitlines()
@@ -93,6 +104,22 @@ def reset() -> str:
     """Have the driver reset the card, and run a job on it."""
     failed = why_it_fails(AccelCardDriver.reset)
     return f"reset {failed}" if failed else a_job()
+
+
+def bind_again(*, between: Callable[[], None] = lambda: None) -> None:
+    """Take the driver away from the card, and give it back.
+
+    `between` is called while the card has no driver.
+    """
+    (DRIVER / "unbind").write_text(ADDRESS)
+    between()
+    (DRIVER / "bind").write_text(ADDRESS)
+
+
+def reset_by_its_register() -> None:
+    """Reset the card, which its driver has let go of."""
+    with SysfsFunction(ADDRESS) as function:
+        function.write32(accelerator_rings.RESET, accelerator_rings.RESET_CARD)
 
 
 def why_it_fails(ask: Callable[[AccelCardDriver], Steps[None]]) -> str | None:
@@ -191,6 +218,13 @@ def main() -> None:
     if failed:
         return
     say("reset", reset())
+    the_kernels_log()
+    bind_again()
+    say("bound again", a_job())
+    say_what_was_logged("bound again")
+    bind_again(between=reset_by_its_register)
+    bind_again()
+    say("taken away in the middle of a boot", a_job())
     say("an older program", an_older_programs_state())
     with_no(LOADER, "no loader")
     with_a_damaged(LOADER, "a damaged loader")
