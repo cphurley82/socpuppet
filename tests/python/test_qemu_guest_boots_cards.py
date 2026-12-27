@@ -112,6 +112,11 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
         assert its_log, "\n".join(a_card_booted_said)
         assert the_kernels == its_log
 
+    def test_a_reset_boots_it_again(self, a_card_booted_said):
+        assert what_was_said(a_card_booted_said, "reset") == [
+            "the next job right"
+        ], "\n".join(a_card_booted_said)
+
 
 def what_was_said(said, when, *, of=""):
     """What the guest's program said `when`, of what starts with `of`."""

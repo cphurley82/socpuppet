@@ -298,23 +298,39 @@ static int sp_enable(struct sp_card *card)
 	return ret;
 }
 
+/*
+ * Enable the card once its firmware is there to answer, or with @reset,
+ * reset it first, as at power-on. A card that boots from its host is reset
+ * by its boot, which this waits for.
+ */
+static int sp_start(struct sp_card *card, bool reset)
+{
+	int ret;
+
+	if (reset && card->boot.from_host)
+		sp_boot_begin(&card->boot);
+	ret = sp_boot_wait(&card->boot);
+	if (ret)
+		return ret;
+	mutex_lock(&card->sending);
+	mutex_lock(&card->receiving);
+	if (reset && !card->boot.from_host)
+		sp_write(card, ACCELERATOR_RINGS_RESET,
+			 ACCELERATOR_RINGS_RESET_CARD);
+	ret = sp_enable(card);
+	mutex_unlock(&card->receiving);
+	mutex_unlock(&card->sending);
+	return ret;
+}
+
 static int sp_enable_ioctl(struct drm_device *drm, void *data,
 			   struct drm_file *file)
 {
-	struct sp_card *card = to_sp_card(drm);
 	int idx, ret;
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	ret = sp_boot_wait(&card->boot);
-	if (ret)
-		goto exit;
-	mutex_lock(&card->sending);
-	mutex_lock(&card->receiving);
-	ret = sp_enable(card);
-	mutex_unlock(&card->receiving);
-	mutex_unlock(&card->sending);
-exit:
+	ret = sp_start(to_sp_card(drm), false);
 	drm_dev_exit(idx);
 	return ret;
 }
@@ -526,17 +542,11 @@ static int sp_abort_ioctl(struct drm_device *drm, void *data,
 static int sp_reset_ioctl(struct drm_device *drm, void *data,
 			  struct drm_file *file)
 {
-	struct sp_card *card = to_sp_card(drm);
 	int idx, ret;
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	mutex_lock(&card->sending);
-	mutex_lock(&card->receiving);
-	sp_write(card, ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
-	ret = sp_enable(card);
-	mutex_unlock(&card->receiving);
-	mutex_unlock(&card->sending);
+	ret = sp_start(to_sp_card(drm), true);
 	drm_dev_exit(idx);
 	return ret;
 }

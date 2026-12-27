@@ -10,15 +10,22 @@ said as it booted, which the driver keeps and gives the kernel's log too:
     guest: boot: at first: the next job right
     guest: boot: at first: its boot log: loader: ...
     guest: boot: at first: the kernel's log: the card says: loader: ...
+
+Then it has the driver reset the card, which boots it again:
+
+    guest: boot: reset: the next job right
 """
 
+import errno
+import fcntl
+import os
 import subprocess
 from pathlib import Path
 
 from drive_the_cards_by_their_driver import function_of
 from stop_and_reset_a_card import DEVICE, HOST, the_next_job
 
-from socpuppet.accel import open_card
+from socpuppet.accel import DRM_IOCTL_SOCPUPPET_RESET, open_card
 
 #: Where the driver keeps what the card said as it last booted: in debugfs,
 #: Linux's file system for looking into its drivers, by the card's address.
@@ -52,6 +59,18 @@ def a_job() -> str:
         HOST.carry_out(card.close())
 
 
+def reset() -> str:
+    """Have the driver reset the card, and run a job on it."""
+    device = os.open(DEVICE, os.O_RDWR)
+    try:
+        fcntl.ioctl(device, DRM_IOCTL_SOCPUPPET_RESET)
+    except OSError as error:
+        return f"{errno.errorcode[error.errno or 0]}"
+    finally:
+        os.close(device)
+    return a_job()
+
+
 def say_what_was_logged(when: str) -> None:
     """Say what the card's boot log has, and what the kernel's has."""
     for line in BOOT_LOG.read_text().splitlines():
@@ -61,9 +80,10 @@ def say_what_was_logged(when: str) -> None:
 
 
 def main() -> None:
-    """Say how the card booted."""
+    """Say how the card booted, and how it does each time after."""
     say("at first", a_job())
     say_what_was_logged("at first")
+    say("reset", reset())
 
 
 if __name__ == "__main__":
