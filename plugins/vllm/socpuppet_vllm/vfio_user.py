@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import NoReturn
 
+from socpuppet.accelerator_boot import ImageSource
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
 from socpuppet.fabric_manager import FabricManager
 from socpuppet.grid_fabric_manager import (
@@ -55,14 +56,18 @@ _OPERATORS_SHARE = 1024 * 1024
 
 @contextlib.contextmanager
 def the_fabric_up(
-    sockets: Sequence[str | os.PathLike[str]], ids: Sequence[int]
+    sockets: Sequence[str | os.PathLike[str]],
+    ids: Sequence[int],
+    *,
+    images: ImageSource | None = None,
 ) -> Iterator[TheFabric]:
     """🧵 The operator's part: the fabric of the cards at `sockets`, up.
 
     The cards' IDs are `ids`, in the cards' order, and are recorded beside
     the sockets for the workers. The cards are let go of, so that each
     worker can connect to its own; the switch is kept until the end, for
-    its counters and to mend links with. Raises RuntimeError if a card's
+    its counters and to mend links with. `images` is what the operator boots
+    the cards with, for cards with no flash. Raises RuntimeError if a card's
     link did not come up.
     """
     with contextlib.ExitStack() as stack:
@@ -75,7 +80,10 @@ def the_fabric_up(
         for function in functions:
             function.share(memory)
         blade = open_the_blade(
-            UserSpaceHost(memory), functions, memory_per_card=_OPERATORS_SHARE
+            UserSpaceHost(memory),
+            functions,
+            memory_per_card=_OPERATORS_SHARE,
+            images=images,
         )
         manager = FabricManager(blade.switch, blade.cards)
         bring_up(blade.host, manager, ids)
@@ -188,6 +196,7 @@ def the_grid_up(
     ids: Sequence[int],
     *,
     columns: int,
+    images: ImageSource | None = None,
 ) -> Iterator[TheGridLeftUp]:
     """🧵 The operator's part on a grid: the cards at `sockets`' fabric, up.
 
@@ -195,8 +204,9 @@ def the_grid_up(
     in the same order: both are recorded beside the sockets for the workers.
     The fabric is made by `sp.GridFabricManager`, which marks each card's
     forwarder ready, and the cards are let go of, so that each worker can
-    connect to its own. Raises TimeoutError, naming them, if links did not
-    come up.
+    connect to its own. `images` is what the operator boots the cards with,
+    for cards with no flash. Raises TimeoutError, naming them, if links did
+    not come up.
     """
     with contextlib.ExitStack() as stack:
         cards = [_CardAt(socket) for socket in sockets]
@@ -207,7 +217,10 @@ def the_grid_up(
             stack.callback(card.hang_up)
             card.connect().share(memory)
         grid = open_the_grid(
-            UserSpaceHost(memory), cards, memory_per_card=_OPERATORS_SHARE
+            UserSpaceHost(memory),
+            cards,
+            memory_per_card=_OPERATORS_SHARE,
+            images=images,
         )
         manager = GridFabricManager(
             grid.forwarders, grid.cards, columns=columns
@@ -222,11 +235,17 @@ def the_grid_up(
 
 @contextlib.contextmanager
 def open_card(
-    directory: str | os.PathLike[str], rank: int, *, shared: int
+    directory: str | os.PathLike[str],
+    rank: int,
+    *,
+    shared: int,
+    images: ImageSource | None = None,
 ) -> Iterator[OpenCard]:
     """🧵 Card `rank` of those served in `directory`, opened, until the end.
 
-    Its DMA reaches `shared` bytes of this process's memory. Raises
+    Its DMA reaches `shared` bytes of this process's memory. `images` is
+    what this process boots the card with, if it has no flash: once if the
+    operator has not, and again after each reset. Raises
     FileNotFoundError if the operator has not brought the fabric up. On a
     grid, the card's fabric is ready when the record and the card's own
     forwarder both say so (`OnAGrid`).
@@ -239,7 +258,7 @@ def open_card(
     ):
         function.share(memory)
         host = UserSpaceHost(memory)
-        card = host.open_card(function, memory_size=shared)
+        card = host.open_card(function, memory_size=shared, images=images)
         card.fabric = (
             record
             if standing.columns is None

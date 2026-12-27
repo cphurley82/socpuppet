@@ -332,6 +332,19 @@ The tests play the fault among a prompt's runs, which come one straight after an
 
 **When it cannot be mended**, the request fails and vLLM does not. A worker gives a step `SOCPUPPET_PATIENCE` seconds, 120 unless told, its mending and the runs it does again with it, and three tries. After that every rank ends its run, and the request ends with the reason `error` and no engine lost: the next one starts by joining the newest generation, so it is answered if the operator has mended the fabric by then. ⚠️ vLLM has no way for a worker to say that: an exception in a worker ends the engine (`MultiprocExecutor.collective_rpc` raises, and `EngineCore` stops on it). So the worker hands back an output that names the failure, and `socpuppet_vllm.scheduler.CardScheduler`, vLLM's own scheduler with one method more, ends that request as vLLM's ends one whose cache could not be fetched. vLLM takes a scheduler by name in its configuration, and warns that the interface may change ([what we would propose](upstream.md#a-worker-cannot-fail-one-request-only-the-engine)).
 
+**Cards with no flash** are served too: whoever has a card boots it ([how a card boots so](models/accelerator-card.md#a-boot-from-the-host)). Serve them with `serve_in_a_process(..., boots_from_host=True)`, and put the two images in a directory for the operator and the workers to read:
+
+```python
+from socpuppet.accelerator_boot import images_in
+from socpuppet.boards.accelerator import scripted_images  # or real_images, for cards served with a card_image
+
+scripted_images().write_to(where)
+fabric = the_fabric_up(served.sockets, IDS, images=images_in(where))  # used as a `with`, as above
+told["SOCPUPPET_CARD_IMAGES"] = str(where)                            # and for vLLM's workers
+```
+
+The operator boots the cards to bring the fabric up. After a reset it is the card's worker that boots it, as it enables it, and the request is answered. ⚠️ If the card refuses its image, the worker's word to the operator is the refusal, with the card's boot log in it, and `tended()` says it: `heard card 2's worker say: The accelerator card refused the firmware …`. Every request needs every card, so the request fails when its patience runs out, as above, and so do those after it. The files are read at each boot: put a good one back, and the next request is answered. 🐧 Through the Linux driver, `accel:`, the driver has files of its own and the setting is not read.
+
 ⚠️ The switch's own `READY` mark says that the links are up and the routes written, and once the operator has let the cards go it cannot say more: the workers go by the record, not by it.
 
 ### On a grid

@@ -46,8 +46,10 @@ from socpuppet_vllm import cards
 from socpuppet_vllm.conversation import Conversation
 from socpuppet_vllm.vfio_user import the_fabric_up
 
+from card_with_a_cpu import boots_from_its_host, images_for
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import stories
+from socpuppet.accelerator_boot import images_in
 from socpuppet.blade_scenarios import UNLUCKY
 from socpuppet.boards.blade import CARDS, IDS
 from socpuppet.boards.guest_accelerator import serve_in_a_process
@@ -92,30 +94,41 @@ A_SHORT_PATIENCE = 20.0
 
 
 @contextlib.contextmanager
-def the_blade(firmware, cards_run="the stand-in"):
+def the_blade(firmware, cards_run="the stand-in", *, booted_with=None):
     """🧵 The blade's cards served, the fabric up, and how vLLM finds them.
 
     `told` is what vLLM's environment needs to be told, `fabric` the
     operator's, and `served` the simulation's process. Zephyr's cards boot
-    from their ROMs, as a card that is reset needs.
+    from their ROMs, as a card that is reset needs. Or `booted_with` is
+    a directory of images: the cards have no flash, and the operator and
+    vLLM's workers boot them with those.
     """
     zephyr = cards_run == "Zephyr"
+    programs = {
+        "card_image": firmware(IMAGE) if zephyr else None,
+        "card_rom": firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
+    }
+    told, images = {}, None
+    if booted_with is not None:
+        programs = boots_from_its_host(firmware, cards_run)
+        told = {cards.IMAGES: str(booted_with)}
+        images = images_in(booted_with)
     with (
         tempfile.TemporaryDirectory(prefix="sp-") as directory,
         serve_in_a_process(
             directory,
             cards=CARDS,
-            card_image=firmware(IMAGE) if zephyr else None,
-            card_rom=firmware(ROM_FOR_A_32_BIT_CPU) if zephyr else None,
             scale_up=True,
             memory_size=CARD_MEMORY,
+            **programs,
         ) as served,
-        the_fabric_up(served.sockets, IDS) as fabric,
+        the_fabric_up(served.sockets, IDS, images=images) as fabric,
     ):
         yield SimpleNamespace(
             told={
                 cards.WHERE: f"vfio-user:{directory}",
                 cards.SHARED_MEMORY: str(SHARED),
+                **told,
             },
             fabric=fabric,
             served=served,
@@ -288,6 +301,32 @@ def test_a_fault_in_the_middle_of_a_request_is_mended_and_its_tokens_run_again(
     assert each_rank >= 1
     sent_again = runs_sent_again(*sent, before, IN_SEVERAL_RUNS)
     assert 0 <= sent_again - each_rank <= 1
+
+
+@FIRMWARES
+def test_a_card_with_no_flash_reset_in_the_middle_of_a_request_is_booted_and_it_has_the_cpus_tokens(
+    firmware, cards_run, tmp_path, record_property
+):
+    images_for(firmware, cards_run).write_to(tmp_path)
+    with (
+        the_blade(firmware, cards_run, booted_with=tmp_path) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade, told=STEPS[IN_SEVERAL_RUNS].told) as vllm,
+    ):
+        before, answered, _ = asked_with_a_fault_in_the_middle(
+            vllm, blade, reset_the_card
+        )
+
+    record_property(
+        "report",
+        "cards booted from their host, "
+        + mending_report(cards_run, reset_the_card, said),
+    )
+    assert [before["tokens"], answered["tokens"]] == [REFERENCE] * 2
+    assert_it_was_mended(said)
+    # The card forgot its program, so every rank ran the first tokens again.
+    (each_rank,) = set(answered["ran_again"])
+    assert each_rank >= 1
 
 
 @FAULTS

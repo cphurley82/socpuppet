@@ -46,7 +46,9 @@ from socpuppet_vllm.fabric import recorded
 from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
+from bad_images import with_a_damaged_firmware
 from socpuppet.accelerator_program import Program
+from socpuppet.boards.accelerator import scripted_images
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.collectives import Communicator
 from socpuppet.errors import FabricNotReady, StaleHandle
@@ -86,6 +88,31 @@ def blade():
         yield SimpleNamespace(directory=directory, fabric=fabric, served=served)
 
 
+@pytest.fixture
+def flashless_blade():
+    """The same, its cards with no flash: whoever has one boots it, with the
+    last of `images`."""
+    images = [scripted_images()]
+
+    def newest():
+        return images[-1]
+
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory, cards=len(IDS), scale_up=True, boots_from_host=True
+        ) as served,
+        the_fabric_up(served.sockets, IDS, images=newest) as fabric,
+    ):
+        yield SimpleNamespace(
+            directory=directory,
+            fabric=fabric,
+            served=served,
+            images=images,
+            newest=newest,
+        )
+
+
 def reset_the_card(blade):
     blade.served.tell(f"reset {UNLUCKY}")
 
@@ -109,6 +136,43 @@ class TestWhenAFaultComesBetweenTwoStepsAndTheOperatorTendsTheFabric:
 
         assert (first, second) == ([3, 3], [7, 7])
         assert_something_was_mended(said)
+
+
+class TestWhenTheRanksCardsBootFromThem:
+    def test_a_card_reset_in_the_middle_of_a_step_is_booted_and_it_is_done(
+        self, flashless_blade
+    ):
+        blade = flashless_blade
+        with (
+            blade.fabric.tended() as said,
+            a_group(blade, images=blade.newest) as group,
+        ):
+            group.as_the_unlucky_run_starts(lambda: reset_the_card(blade))
+
+            assert group.adds_up(1, 2) == [3, 3]
+
+        assert_something_was_mended(said)
+
+    def test_a_card_that_refuses_to_boot_fails_the_step_until_its_image_is_mended(
+        self, flashless_blade
+    ):
+        blade = flashless_blade
+        with (
+            blade.fabric.tended() as said,
+            a_group(blade, patience=SOON, images=blade.newest) as group,
+        ):
+            blade.images.append(with_a_damaged_firmware())
+            group.as_the_unlucky_run_starts(lambda: reset_the_card(blade))
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+            blade.images.append(scripted_images())
+            assert group.adds_up(3, 4) == [7, 7]
+
+        assert any(
+            f"card {UNLUCKY}'s worker say: " in line and "bad CRC" in line
+            for line in said
+        ), said
 
 
 class TestWhenAFaultComesInTheMiddleOfAStepAndTheOperatorTendsTheFabric:
@@ -557,11 +621,12 @@ class Backend:
 
 
 @contextlib.contextmanager
-def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None):
+def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None, images=None):
     """The two ranks, their cards opened and their programs loaded.
 
     The programs name the cards by `ids`, and with `columns` add up as a
-    grid's do, so many to a row. What every rank says is pooled as vLLM's
+    grid's do, so many to a row. Each rank boots its card with `images`, if
+    it has no flash. What every rank says is pooled as vLLM's
     group does it, each waiting for the other.
     """
     said = [None] * len(IDS)
@@ -580,7 +645,7 @@ def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None):
     with contextlib.ExitStack() as opened, ThreadPoolExecutor() as threads:
         cards = [
             opened.enter_context(
-                open_card(blade.directory, rank, shared=SHARED)
+                open_card(blade.directory, rank, shared=SHARED, images=images)
             )
             for rank in RANKS
         ]

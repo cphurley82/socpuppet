@@ -22,6 +22,7 @@ import os
 from collections.abc import Iterator
 from typing import NamedTuple
 
+from socpuppet.accelerator_boot import images_in
 from socpuppet.accelerator_host import Card
 from socpuppet.user_space import UserSpaceHost
 from socpuppet_vllm.fabric import FabricRecord
@@ -33,6 +34,10 @@ WHERE = "SOCPUPPET_CARDS"
 #: load copies it. Through the driver, the driver has the memory.
 SHARED_MEMORY = "SOCPUPPET_CARD_SHARED_MEMORY"
 DEFAULT_SHARED_MEMORY = 64 * 1024 * 1024
+#: Over vfio-user, the directory of the images a worker boots its card with,
+#: if the cards have no flash (`socpuppet.accelerator_boot.images_in`). They
+#: are read at each boot. Through the driver, the driver has its own.
+IMAGES = "SOCPUPPET_CARD_IMAGES"
 #: How many seconds a worker gives a step, a token, before its request
 #: fails: the time a fault takes to mend is in it. A request the card is
 #: slow to answer, a load for one, is waited for past it. ⚠️ Less than vLLM's own
@@ -94,7 +99,11 @@ def open_card(rank: int) -> Iterator[OpenCard]:
         from socpuppet_vllm import vfio_user
 
         shared = int(os.environ.get(SHARED_MEMORY, DEFAULT_SHARED_MEMORY))
-        with vfio_user.open_card(place, rank, shared=shared) as opened:
+        where_images = os.environ.get(IMAGES)
+        images = images_in(where_images) if where_images else None
+        with vfio_user.open_card(
+            place, rank, shared=shared, images=images
+        ) as opened:
             yield opened
         return
     if how == "accel":
