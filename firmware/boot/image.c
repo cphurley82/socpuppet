@@ -113,6 +113,15 @@ void image_start(uintptr_t header)
 	uintptr_t hart;
 
 	__asm__ volatile("csrr %0, mhartid" : "=r"(hart));
+	/*
+	 * The program's bytes were written as data, and a CPU with an
+	 * instruction cache may hold what was there before: this has it look
+	 * again. Every CPU here has it, which the assembler has to be told.
+	 */
+	__asm__ volatile(".option push\n"
+			 ".option arch, +zifencei\n"
+			 "fence.i\n"
+			 ".option pop");
 	((void (*)(uintptr_t, uintptr_t))image_entry(header))(
 		hart, address_at(header + BOOT_IMAGE_HEADER_ARGUMENT_LOW));
 }
