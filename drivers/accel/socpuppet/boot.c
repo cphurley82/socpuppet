@@ -88,6 +88,8 @@ struct sp_booting {
 	void *lent;
 	dma_addr_t lent_dma;
 	size_t lent_length;
+	/* The card is offered one loader a boot. */
+	bool loader_offered;
 	/* Where the card writes its boot log, if there was memory for it, and
 	 * how much of the log the kernel's own has been given.
 	 */
@@ -270,6 +272,16 @@ static int sp_boot_offer_the_loader(struct sp_booting *booting)
 	const struct firmware *loader = booting->files[DRM_SOCPUPPET_BOOT_LOADER];
 	int ret;
 
+	/* It would go on for ever with a loader, or firmware, that has it
+	 * start again each time.
+	 */
+	if (booting->loader_offered) {
+		booting->end.stage = ACCELERATOR_RINGS_BOOT_STAGE_ROM;
+		dev_err(booting->boot->dev,
+			"cannot boot the card: it started again by itself in the middle of its boot\n");
+		return -ECONNRESET;
+	}
+	booting->loader_offered = true;
 	ret = sp_boot_lend(booting, loader->data, loader->size,
 			   ACCELERATOR_RINGS_LOADER_ADDRESS_LOW);
 	if (ret)

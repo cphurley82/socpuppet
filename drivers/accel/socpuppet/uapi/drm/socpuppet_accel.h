@@ -75,7 +75,8 @@ struct drm_socpuppet_create_bo {
  *	card's own LOADER_RESULT or IMAGE_RESULT, whose reasons have the same
  *	numbers (regs/accelerator_rings.rdl)
  * @boot_stage: out: where it stopped, if that is ETIME, for a card that
- *	said nothing for too long: the card's own BOOT_STAGE
+ *	said nothing for too long, or ECONNRESET, for one that started again
+ *	by itself: the card's own BOOT_STAGE
  *
  * It ends at @pad for a program built before a card could boot from its
  * host, which is given that much.

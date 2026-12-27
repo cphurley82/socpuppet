@@ -49,6 +49,19 @@ FIRMWARE_FILE = "lib/firmware/socpuppet/accelerator_firmware.img"
 #: CPU sleep until an interrupt, and a jump back to it.
 SLEEPS_FOR_EVER = struct.pack("<II", 0x1050_0073, 0xFFDF_F06F)
 
+#: Where a loader goes in the card's SRAM, and a program in place of one that
+#: asks the system controller for a reset of its own CPU, and then sleeps.
+LOADER_BASE = 0x2003_D000
+STARTS_ITS_CPU_AGAIN = (
+    struct.pack(
+        "<III",
+        SYSCON_BASE | 0x2B7,  # lui t0, the system controller
+        0x0010_0313,  # li t1, 1
+        0x0062_A623,  # sw t1, RESET_REQUEST(t0)
+    )
+    + SLEEPS_FOR_EVER
+)
+
 #: The program that says how a card booted, and what it says before each line.
 BOOTS_A_CARD = REPO / "tools" / "guest" / "boot_a_card.py"
 OF_A_BOOT = "guest: boot: "
@@ -264,6 +277,27 @@ class TestWhenTheCardsDriverCannotBootACard:
             "the kernel's log: cannot boot the card: it has said nothing for "
             "10 s, at its stage STARTING",
         ], "\n".join(said)
+
+    def test_a_card_that_starts_again_in_the_middle_of_its_boot_is_given_up(
+        self, flashless_cards, the_files
+    ):
+        starts_again = boot_image.BootImage(
+            name="spam",
+            xlen=32,
+            load_address=LOADER_BASE,
+            entry=LOADER_BASE,
+            payload=STARTS_ITS_CPU_AGAIN,
+        ).to_bytes()
+
+        said = booted(
+            flashless_cards(1),
+            program=BOOTS_A_CARD,
+            files={**the_files, LOADER_FILE: starts_again},
+        )
+
+        assert "enable ECONNRESET: at its stage ROM" in what_was_said(
+            said, "at first"
+        ), "\n".join(said)
 
 
 def what_was_said(said, when, *, of=""):

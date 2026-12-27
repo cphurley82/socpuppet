@@ -109,6 +109,8 @@ def why_it_fails(ask: Callable[[AccelCardDriver], Steps[None]]) -> str | None:
             errno.ENOENT: f"the {end.image}",
             errno.ENOEXEC: f"the {end.image}: "
             + name_of(end.result, "IMAGE_RESULT_"),
+            errno.ECONNRESET: "at its stage "
+            + name_of(end.stage, "BOOT_STAGE_"),
             errno.ETIME: "at its stage " + name_of(end.stage, "BOOT_STAGE_"),
         }
         name = errno.errorcode[error.errno or 0]
