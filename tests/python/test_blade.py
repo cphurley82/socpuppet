@@ -30,7 +30,7 @@ import time
 import pytest
 
 import socpuppet as sp
-from card_with_a_cpu import LOADER, ROM
+from card_with_a_cpu import boots_from_its_host
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
 from socpuppet.blade_scenarios import (
@@ -529,10 +529,7 @@ def cards(firmware, cards_run, *, from_rom=False, from_host=False):
     stand-in, or Zephyr's image, and with `from_rom` the ROM it boots from
     too. Or `from_host`, that its cards have no flash and boot from it."""
     if from_host:
-        return {
-            "boots_from_host": True,
-            **the_real_programs(firmware, cards_run),
-        }
+        return boots_from_its_host(firmware, cards_run)
     if cards_run == "the stand-in":
         return {}
     return {
@@ -543,16 +540,6 @@ def cards(firmware, cards_run, *, from_rom=False, from_host=False):
             else {}
         ),
     }
-
-
-def the_real_programs(firmware, cards_run):
-    """Zephyr's image for cards that run it. The ROM and the loader such a
-    card needs too are found by the board: a test is skipped without."""
-    if cards_run == "the stand-in":
-        return {}
-    for program in (ROM, LOADER):
-        firmware(program)
-    return {"card_image": str(firmware(IMAGE))}
 
 
 def the_order_of(did, starts):

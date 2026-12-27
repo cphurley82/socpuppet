@@ -23,6 +23,7 @@ import time
 import pytest
 
 import socpuppet as sp
+from card_with_a_cpu import boots_from_its_host
 from fake_card import ADriverThatSaysWhatItIsAsked, AReadyFabric
 from grid_talk import (
     BYTES_AN_ACCESS,
@@ -58,7 +59,7 @@ def the_grid(record_property):
     """Runs a grid on `cores` cores and reports what came of it, and its
     wall time. Returns what its head node said, line by line."""
 
-    def run(rows, columns, cores=1, card_image=None, board=grid):
+    def run(rows, columns, cores=1, card_image=None, board=grid, **more):
         started = time.perf_counter()
         board_run = sp.run_on_cores(
             board,
@@ -68,6 +69,7 @@ def the_grid(record_property):
             rows=rows,
             columns=columns,
             card_image=card_image,
+            **more,
         )
         wall = time.perf_counter() - started
         said = the_head_node_said(board_run.transcript)
@@ -136,6 +138,24 @@ class TestAGridWhoseChipsRunZephyr:
 
         assert what_was_reached(said) == every_pair(rows, columns)
         assert what_was_sent(said) == by_the_rule(rows, columns)
+
+
+@pytest.mark.platform
+class TestAGridWhoseChipsBootFromTheirHost:
+    # The stand-in's in one kernel, and the real programs' with a process
+    # for each chip.
+    @pytest.mark.parametrize(
+        ("chips_run", "cores"), [("the stand-in", 1), ("Zephyr", 5)]
+    )
+    def test_every_chip_reaches_every_other_the_same_way_as_from_their_flash(
+        self, the_grid, firmware, chips_run, cores
+    ):
+        said = the_grid(
+            2, 2, cores=cores, **boots_from_its_host(firmware, chips_run)
+        )
+
+        assert what_was_reached(said) == every_pair(2, 2)
+        assert what_was_sent(said) == by_the_rule(2, 2)
 
 
 @pytest.mark.platform

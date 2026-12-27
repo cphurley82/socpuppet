@@ -121,6 +121,7 @@ def grid(
     columns: int,
     card_image: str | None = None,
     card_rom: str | None = None,
+    boots_from_host: bool = False,
     script: HeadNodeScript = try_every_pair,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips and its head node.
@@ -128,7 +129,10 @@ def grid(
     Each chip runs `card_image`, the Zephyr firmware's ELF file, or 🎭 with
     None the Python stand-in for it. With `card_rom`, the boot ROM's ELF
     file, each boots from its ROM, with `card_image` in its flash: ⚠️ a chip
-    that is reset has to, to start afresh. A grid need not be square.
+    that is reset has to, to start afresh. With `boots_from_host` the chips
+    have no flash, and the head node boots each one, 🎭 the stand-ins too:
+    `card_image` is then what it hands them, and the ROM and the loader are
+    found beside that file. A grid need not be square.
 
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls
@@ -136,10 +140,18 @@ def grid(
     """
     _refuse_a_grid_there_is_no_room_for(rows, columns)
     chips = range(rows * columns)
-    card_programs = CardPrograms(card_image, card_rom)
+    card_programs = CardPrograms(
+        card_image, card_rom, from_host=boots_from_host
+    )
     board.soc(
         "head",
-        functools.partial(_the_head, rows=rows, columns=columns, script=script),
+        functools.partial(
+            _the_head,
+            card_programs=card_programs,
+            rows=rows,
+            columns=columns,
+            script=script,
+        ),
     )
     for chip in chips:
         neighbours = neighbours_of(chip, rows=rows, columns=columns)
@@ -219,7 +231,12 @@ def _refuse_a_grid_there_is_no_room_for(rows: int, columns: int) -> None:
 
 
 def _the_head(
-    platform: Platform, *, rows: int, columns: int, script: HeadNodeScript
+    platform: Platform,
+    *,
+    card_programs: CardPrograms,
+    rows: int,
+    columns: int,
+    script: HeadNodeScript,
 ) -> Soc:
     """The head node: the scripted host, and the PCIe switches.
 
@@ -233,7 +250,13 @@ def _the_head(
     first_chips = range(0, chips, CHIPS_A_SWITCH)
     host = add_scripted_host(
         platform,
-        functools.partial(_open_and_run, script, chips=chips, columns=columns),
+        functools.partial(
+            _open_and_run,
+            script,
+            card_programs=card_programs,
+            chips=chips,
+            columns=columns,
+        ),
         group=group,
         root_ports=True,
         devices=len(first_chips),
@@ -260,7 +283,11 @@ def _the_head(
 
 
 def _open_and_run(
-    script: HeadNodeScript, *, chips: int, columns: int
+    script: HeadNodeScript,
+    *,
+    card_programs: CardPrograms,
+    chips: int,
+    columns: int,
 ) -> Steps[None]:
     """The chips opened, and `script` run on them."""
     window = WINDOWS_FOR_EVERY_BUS.memory
@@ -268,6 +295,7 @@ def _open_and_run(
         ecam=WINDOWS_FOR_EVERY_BUS.ecam,
         window=window,
         memory_size=chips * MEMORY_A_CHIP,
+        images=card_programs.images(),
     )
     forwarders = []
     for number in range(chips):

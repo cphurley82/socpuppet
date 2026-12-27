@@ -28,10 +28,26 @@ from socpuppet.placed import Placed
 #: ROM's, and the loader its host offers.
 ROM = "rom_accelerator.elf"
 LOADER = "loader_accelerator.elf"
+#: And what the loader starts: the card's Zephyr application.
+FIRMWARE = "accelerator_socpuppet_accelerator.elf"
 
 #: Where those two keep the line they are saying, in the card's SRAM, with
 #: its length first.
 BOOT_RAM_BASE = 0x2003_F000
+
+
+def boots_from_its_host(firmware, runs):
+    """What a board is given for cards with no flash that run `runs`: 🎭 the
+    stand-in for their firmware, or "Zephyr", whose image the board finds
+    the ROM and the loader beside. A test is skipped without the three."""
+    if runs == "the stand-in":
+        return {"boots_from_host": True}
+    for program in (ROM, LOADER):
+        firmware(program)
+    return {
+        "boots_from_host": True,
+        "card_image": str(firmware(FIRMWARE)),
+    }
 
 
 def an_image(payload, *, at=SRAM_BASE, xlen=32):
