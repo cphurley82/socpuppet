@@ -25,6 +25,7 @@ from test_qemu_guest import (
     CARDS,
     IMAGE,
     REPO,
+    STOPS_AND_RESETS,
     booted,
     drivers_jobs,
     pytestmark,
@@ -165,6 +166,22 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
         assert what_was_said(a_card_booted_said, "mended") == [
             "the next job right"
         ], "\n".join(a_card_booted_said)
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenACardThatBootsFromItsHostIsResetBehindItsDriversBack:
+    def test_the_next_program_to_enable_it_has_it_booted_again(
+        self, flashless_cards, the_files
+    ):
+        said = booted(
+            flashless_cards(1), program=STOPS_AND_RESETS, files=the_files
+        )
+
+        assert (
+            "guest: reset behind the driver on accel0: not enabled; "
+            "receive EIO; the run lost; the next job right" in said
+        ), "\n".join(said)
 
 
 @pytest.mark.long

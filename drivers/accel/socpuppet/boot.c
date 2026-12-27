@@ -114,6 +114,13 @@ static void sp_boot_write_address(struct sp_boot *boot, unsigned int low,
 	sp_boot_write(boot, low + sizeof(u32), upper_32_bits(address));
 }
 
+bool sp_boot_firmware_runs(struct sp_boot *boot)
+{
+	return !boot->from_host ||
+	       sp_boot_read(boot, ACCELERATOR_RINGS_BOOT_STAGE) ==
+	       ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE;
+}
+
 /* Reset the card. What it did before that is no news, and it interrupts for
  * nothing until it is told to.
  */
@@ -510,6 +517,13 @@ int sp_boot_wait(struct sp_boot *boot)
 
 	if (!boot->from_host)
 		return 0;
+	/* A card can be reset by others than its driver, and says nothing of
+	 * it. One whose last boot failed is left at that: a reset by its
+	 * driver is what tries again.
+	 */
+	scoped_guard(spinlock_irq, &boot->lock)
+		if (!boot->end.error && !sp_boot_firmware_runs(boot))
+			sp_boot_begin_locked(boot);
 	ret = wait_event_interruptible(boot->happened,
 				       !READ_ONCE(boot->under_way) ||
 				       READ_ONCE(boot->stopped));
