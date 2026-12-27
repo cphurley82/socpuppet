@@ -1,4 +1,4 @@
-"""A card with no flash and the host that boots it, 🎭 a script on each side.
+"""A card with no flash and the host that boots it, 🎭 a script for each.
 
     host ─▶ host_bus ─┬─▶ ram                 card ─▶ bus ─┬─▶ frontend.cpu
      ▲        ▲       └─▶ frontend.bar0         ▲      ▲   ├─▶ dma.cpu
@@ -6,24 +6,15 @@
      └─────────── frontend.irq0                 dma.local
 
 There is no PCIe between them: the card's registers are on the host's bus.
-`HostThatBootsTheCard` stands in for a host's driver, and `FlashlessCard`
-for the card's ROM, its loader and the start of its firmware. What passes
-between them is the frontend's boot registers, and the bytes the DMA engine
+`HostThatBootsTheCard` stands in for a host's driver, and a test gives the
+card's CPU a script of its own. What passes between them is the frontend's boot registers, and the bytes the DMA engine
 copies, and nothing else (docs/models/accelerator-frontend.md).
 """
 
-import zlib
 from typing import NamedTuple
 
 import socpuppet as sp
-from socpuppet import command_device
-from socpuppet.accelerator_messages import word
-from socpuppet.regs import (
-    accelerator_frontend,
-    accelerator_rings,
-    boot_image_header,
-    dma_engine,
-)
+from socpuppet.regs import accelerator_rings
 
 # ---- The host's address map. Its memory is above 4 GiB, so that an
 # address is lost if either half of it is.
@@ -43,9 +34,7 @@ DMA = 0x1002_0000
 PORT = 0x1004_0000
 MEMORY_BASE = 0x4000_0000
 MEMORY_SIZE = 0x1_0000
-#: Where the ROM and the loader look at a header, and put what they say on
-#: its way to the host; and where the images go.
-SCRATCH = MEMORY_BASE
+#: Where the images go.
 LOADER_RUNS_AT = MEMORY_BASE + 0x1000
 FIRMWARE_RUNS_AT = MEMORY_BASE + 0x4000
 
@@ -226,166 +215,6 @@ class HostThatBootsTheCard:
     def _set_pair(self, registers, value):
         yield from self._set(f"{registers}_LOW", value & 0xFFFF_FFFF)
         yield from self._set(f"{registers}_HIGH", value >> 32)
-
-
-class FlashlessCard:
-    """🎭 What runs on the card: its ROM, its loader, and then its firmware.
-
-    An image's result is one list of numbers, whichever register it goes
-    in, so the ROM and the loader check one with the same steps.
-    """
-
-    def __init__(self):
-        #: What its ROM and its loader have put in the boot log.
-        self.said = ""
-
-    def script(self):
-        """What the card's CPU does from power-on, and after each reset."""
-        yield from self._rom()
-        if (yield from self._loader()):
-            yield from self._firmware()
-
-    def _rom(self):
-        yield from self._set(
-            "INTERRUPT_ENABLE",
-            accelerator_frontend.INTERRUPT_ENABLE_LOADER_OFFERED
-            | accelerator_frontend.INTERRUPT_ENABLE_IMAGE_ANSWERED
-            | accelerator_frontend.INTERRUPT_ENABLE_ENABLED,
-        )
-        yield from self._set("BOOT_STAGE", accelerator_frontend.BOOT_STAGE_ROM)
-        result = accelerator_frontend.LOADER_RESULT_NONE
-        while result != accelerator_frontend.LOADER_RESULT_ACCEPTED:
-            yield from self._wait_for(
-                accelerator_frontend.STATUS_LOADER_OFFERED
-            )
-            result = yield from self._take_an_image(self._piece_of_the_loader)
-            yield from self._say(f"rom: loader: {result}\n")
-            yield from self._set("LOADER_RESULT", result)
-
-    def _loader(self):
-        """Ask for the firmware, and return whether it is here."""
-        yield from self._set(
-            "BOOT_STAGE", accelerator_frontend.BOOT_STAGE_LOADER
-        )
-        yield from self._set("IMAGE_NUMBER", FIRMWARE)
-        result = yield from self._take_an_image(self._piece_of_the_firmware)
-        yield from self._say(f"loader: image {FIRMWARE}: {result}\n")
-        yield from self._set("IMAGE_RESULT", result)
-        yield from self._ask(accelerator_frontend.IMAGE_ASK_END)
-        yield from self._ask(accelerator_frontend.IMAGE_ASK_DONE)
-        return result == accelerator_frontend.IMAGE_RESULT_ACCEPTED
-
-    def _firmware(self):
-        yield from self._set(
-            "BOOT_STAGE", accelerator_frontend.BOOT_STAGE_FIRMWARE
-        )
-        yield from self._wait_for(accelerator_frontend.STATUS_ENABLED)
-        yield from self._set("CONTROL", accelerator_frontend.CONTROL_READY)
-
-    def _take_an_image(self, fetch):
-        """Bring an image in, header first, and return what became of it.
-
-        `fetch(offset, length, to)` is steps that bring a piece of it to
-        `to` in the card's memory, and return why they could not.
-        """
-        refused = yield from fetch(0, boot_image_header.SIZE, SCRATCH)
-        if refused:
-            return refused
-        header = yield sp.read(SCRATCH, boot_image_header.SIZE)
-        if word(header, boot_image_header.MAGIC) != (
-            boot_image_header.MAGIC_NUMBER
-        ):
-            return accelerator_frontend.IMAGE_RESULT_NOT_AN_IMAGE
-        if word(header, boot_image_header.XLEN) != boot_image_header.XLEN_RV32:
-            return accelerator_frontend.IMAGE_RESULT_WRONG_WIDTH
-        length = word(header, boot_image_header.LENGTH)
-        to = word(header, boot_image_header.LOAD_ADDRESS_LOW)
-        if to + length > MEMORY_BASE + MEMORY_SIZE:
-            return accelerator_frontend.IMAGE_RESULT_TOO_BIG
-        refused = yield from fetch(boot_image_header.SIZE, length, to)
-        if refused:
-            return refused
-        if zlib.crc32((yield sp.read(to, length))) != word(
-            header, boot_image_header.CRC
-        ):
-            return accelerator_frontend.IMAGE_RESULT_BAD_CRC
-        return accelerator_frontend.IMAGE_RESULT_ACCEPTED
-
-    def _piece_of_the_loader(self, offset, length, to):
-        if offset + length > (yield from self._get("LOADER_LENGTH")):
-            return accelerator_frontend.LOADER_RESULT_CUT_SHORT
-        at = yield from self._get_pair("LOADER_ADDRESS")
-        return (yield from self._copy_in(at + offset, length, to))
-
-    def _piece_of_the_firmware(self, offset, length, to):
-        yield from self._set("IMAGE_OFFSET", offset)
-        yield from self._set("IMAGE_LENGTH", length)
-        answer = yield from self._ask(accelerator_frontend.IMAGE_ASK_READ)
-        if answer == accelerator_frontend.IMAGE_ANSWER_NO_SUCH_IMAGE:
-            return accelerator_frontend.IMAGE_RESULT_MISSING
-        if answer == accelerator_frontend.IMAGE_ANSWER_NOT_IN_IMAGE:
-            return accelerator_frontend.IMAGE_RESULT_CUT_SHORT
-        at = yield from self._get_pair("IMAGE_ADDRESS")
-        return (yield from self._copy_in(at, length, to))
-
-    def _ask(self, what):
-        """Ask the host for something, and return its answer."""
-        yield from self._set("IMAGE_ASK", what)
-        yield from self._wait_for(accelerator_frontend.STATUS_IMAGE_ANSWERED)
-        return (yield from self._get("IMAGE_ANSWER"))
-
-    def _say(self, text):
-        """Put `text` at the end of the boot log, if there is room for it."""
-        said = text.encode()
-        length = yield from self._get("BOOT_LOG_LENGTH")
-        if length + len(said) > (yield from self._get("BOOT_LOG_SIZE")):
-            return
-        yield sp.write(SCRATCH, said)
-        yield from command_device.copy(
-            DMA,
-            dma_engine.COMMAND_TO_HOST,
-            host_address=(yield from self._get_pair("BOOT_LOG_ADDRESS"))
-            + length,
-            local_address=SCRATCH,
-            length=len(said),
-        )
-        yield from self._set("BOOT_LOG_LENGTH", length + len(said))
-        self.said += text
-
-    def _copy_in(self, host_address, length, to):
-        copied = yield from command_device.copy(
-            DMA,
-            dma_engine.COMMAND_FROM_HOST,
-            host_address=host_address,
-            local_address=to,
-            length=length,
-        )
-        return (
-            accelerator_frontend.IMAGE_RESULT_NONE
-            if copied
-            else accelerator_frontend.IMAGE_RESULT_HOST_MEMORY
-        )
-
-    def _wait_for(self, bit):
-        """Wait for the host to do something, and acknowledge it."""
-        while not (yield from self._get("STATUS")) & bit:
-            yield sp.wait_irq()
-        yield from self._set("STATUS", bit)
-
-    def _get(self, register):
-        return (
-            yield sp.read32(FRONTEND + getattr(accelerator_frontend, register))
-        )
-
-    def _get_pair(self, registers):
-        low = yield from self._get(f"{registers}_LOW")
-        high = yield from self._get(f"{registers}_HIGH")
-        return high << 32 | low
-
-    def _set(self, register, value):
-        yield sp.write32(
-            FRONTEND + getattr(accelerator_frontend, register), value
-        )
 
 
 def a_card_and_its_host(host_script, card_script, *, boots_from_host=True):

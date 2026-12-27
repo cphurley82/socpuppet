@@ -18,7 +18,7 @@ from collections.abc import Callable
 
 from socpuppet import command_device
 from socpuppet.accelerator_messages import word
-from socpuppet.ops import Steps, read, read32, read64, wait_irq, write32
+from socpuppet.ops import Steps, read, read32, read64, wait_irq, write, write32
 from socpuppet.regs import accelerator_frontend as frontend
 from socpuppet.regs import boot_image_header as header
 from socpuppet.regs import dma_engine
@@ -34,12 +34,23 @@ type _Fetch = Callable[[int, int, int], Steps[int]]
 _HERE = frontend.IMAGE_RESULT_NONE
 
 
+#: Why a piece of an image is not here, in words for the boot log.
+_WHY_NOT_HERE = {
+    frontend.IMAGE_RESULT_CUT_SHORT: "cut short",
+    frontend.IMAGE_RESULT_MISSING: "the host has no such image",
+    frontend.IMAGE_RESULT_HOST_MEMORY: (
+        "the host's memory could not be read where it said the image is"
+    ),
+}
+
+
 class RomAndLoader:
     """🎭 Stand-in for what a flashless card runs before its firmware.
 
     `frontend_at` and `dma_at` are where the two devices' register blocks
     are on the card's bus. `scratch` is where in the card's memory there is
-    room for an image's header on its way through, and `images_from` where
+    room for an image's header, or a line of the boot log, on its way
+    through, and `images_from` where
     the memory an image may be loaded into starts.
     """
 
@@ -82,7 +93,12 @@ class RomAndLoader:
         result = frontend.LOADER_RESULT_NONE
         while result != frontend.LOADER_RESULT_ACCEPTED:
             yield from self._wait_for(frontend.STATUS_LOADER_OFFERED)
-            result = yield from self._take_an_image(self._piece_of_the_offer)
+            result, said = yield from self._take_an_image(
+                self._piece_of_the_offer
+            )
+            # Before the result, so that a host that reads a refusal has
+            # the line that explains it.
+            yield from self._say(f"rom: loader: {said}\n")
             yield from self._set(frontend.LOADER_RESULT, result)
 
     def _loader(self) -> Steps[bool]:
@@ -94,37 +110,52 @@ class RomAndLoader:
         yield from self._set(
             frontend.IMAGE_NUMBER, frontend.IMAGE_NUMBER_FIRMWARE
         )
-        result = yield from self._take_an_image(self._piece_from_the_host)
+        result, said = yield from self._take_an_image(self._piece_from_the_host)
+        yield from self._say(f"loader: firmware: {said}\n")
         yield from self._set(frontend.IMAGE_RESULT, result)
         yield from self._ask(frontend.IMAGE_ASK_END)
         yield from self._ask(frontend.IMAGE_ASK_DONE)
         return result == frontend.IMAGE_RESULT_ACCEPTED
 
-    def _take_an_image(self, fetch: _Fetch) -> Steps[int]:
-        """Bring an image in, header first, and return what became of it.
+    def _take_an_image(self, fetch: _Fetch) -> Steps[tuple[int, str]]:
+        """Bring an image in, header first, and check it.
 
-        It is checked as the boot ROM in firmware/rom checks one, and the
-        sum is of what is now in the card's memory.
+        Returns what became of it, and that in words for the boot log. It
+        is checked as the boot ROM in firmware/rom checks one, and the sum
+        is of what is now in the card's memory.
         """
         refused = yield from fetch(0, header.SIZE, self._scratch)
         if refused:
-            return refused
+            return refused, _WHY_NOT_HERE[refused]
         head = yield read(self._scratch, header.SIZE)
         if word(head, header.MAGIC) != header.MAGIC_NUMBER:
-            return frontend.IMAGE_RESULT_NOT_AN_IMAGE
+            return frontend.IMAGE_RESULT_NOT_AN_IMAGE, "not a boot image"
+        name = _name_in(head)
         # The card's CPU, which the script stands in for, is a 32-bit one.
-        if word(head, header.XLEN) != header.XLEN_RV32:
-            return frontend.IMAGE_RESULT_WRONG_WIDTH
+        xlen = word(head, header.XLEN)
+        if xlen != header.XLEN_RV32:
+            return frontend.IMAGE_RESULT_WRONG_WIDTH, (
+                f"{name} is a {xlen}-bit image, and this is a 32-bit CPU"
+            )
         length = word(head, header.LENGTH)
         to = word(head, header.LOAD_ADDRESS_LOW)
         if to < self._images_from or to + length > self._memory_end:
-            return frontend.IMAGE_RESULT_TOO_BIG
+            return frontend.IMAGE_RESULT_TOO_BIG, (
+                f"{name}: no room for {length} bytes at {to:#x}"
+            )
         refused = yield from fetch(header.SIZE, length, to)
         if refused:
-            return refused
-        if _crc32((yield read(to, length))) != word(head, header.CRC):
-            return frontend.IMAGE_RESULT_BAD_CRC
-        return frontend.IMAGE_RESULT_ACCEPTED
+            return refused, f"{name}: {_WHY_NOT_HERE[refused]}"
+        expected = word(head, header.CRC)
+        found = _crc32((yield read(to, length)))
+        if found != expected:
+            return frontend.IMAGE_RESULT_BAD_CRC, (
+                f"{name}: bad CRC: its header says {expected:#010x}, and its "
+                f"bytes come to {found:#010x}"
+            )
+        return frontend.IMAGE_RESULT_ACCEPTED, (
+            f"{name}: {length} bytes to {to:#x}"
+        )
 
     def _piece_of_the_offer(
         self, offset: int, length: int, to: int
@@ -166,6 +197,24 @@ class RomAndLoader:
         )
         return _HERE if copied else frontend.IMAGE_RESULT_HOST_MEMORY
 
+    def _say(self, text: str) -> Steps[None]:
+        """Put `text` at the end of the boot log, as much as has room."""
+        length = yield from self._get(frontend.BOOT_LOG_LENGTH)
+        room = (yield from self._get(frontend.BOOT_LOG_SIZE)) - length
+        said = text.encode()[: max(room, 0)]
+        if not said:
+            return
+        yield write(self._scratch, said)
+        at = yield from read64(self._frontend + frontend.BOOT_LOG_ADDRESS_LOW)
+        yield from command_device.copy(
+            self._dma,
+            dma_engine.COMMAND_TO_HOST,
+            host_address=at + length,
+            local_address=self._scratch,
+            length=len(said),
+        )
+        yield from self._set(frontend.BOOT_LOG_LENGTH, length + len(said))
+
     def _wait_for(self, bit: int) -> Steps[None]:
         """Wait for the host to do what `bit` of STATUS says it has."""
         while not (yield from self._get(frontend.STATUS)) & bit:
@@ -178,6 +227,12 @@ class RomAndLoader:
 
     def _set(self, register: int, value: int) -> Steps[None]:
         yield write32(self._frontend + register, value)
+
+
+def _name_in(head: bytes) -> str:
+    """What an image's header says the image is called."""
+    name = head[header.NAME : header.NAME + header.NAME_SIZE]
+    return name.rstrip(b"\0").decode(errors="replace")
 
 
 def _crc32(data: bytes) -> int:

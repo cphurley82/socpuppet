@@ -1,9 +1,9 @@
 """How a card with no flash boots from its host: the contract, from both sides.
 
 What a host and a card's ROM and loader can count on of the frontend's boot
-registers (docs/models/accelerator-frontend.md), with 🎭 a script playing
-each (flashless_card.py). There is no ROM and no loader yet: these pin what
-they will be written to.
+registers (docs/models/accelerator-frontend.md). 🎭 A script plays the host
+(flashless_card.py), and the stand-in for the card's firmware the card: its
+ROM, its loader and then its firmware.
 """
 
 from typing import Any, NamedTuple
@@ -17,12 +17,12 @@ from flashless_card import (
     FIRMWARE_RUNS_AT,
     FRONTEND,
     LOADER_RUNS_AT,
+    LOG_AT,
     MEMORY_BASE,
     MEMORY_SIZE,
     NOWHERE,
     PORT,
     Ask,
-    FlashlessCard,
     HostThatBootsTheCard,
     Offer,
     a_card_and_its_host,
@@ -80,15 +80,15 @@ class Played(NamedTuple):
     cpu: Any
 
 
-def play(steps, *, card=None, **options):
-    """Plays `steps`, the host's, to their end, opposite `card`."""
+def play(steps, **options):
+    """Plays `steps`, the host's, to their end, opposite the stand-in."""
     returned = []
 
     def script():
         returned.append((yield from steps))
 
     platform, cpu = a_card_and_its_host(
-        script, (card or FlashlessCard()).script, **options
+        script, the_stand_in().script, **options
     )
     # The scripts take next to no simulated time. A millisecond is far more,
     # and still ends a boot that is stuck.
@@ -97,11 +97,12 @@ def play(steps, *, card=None, **options):
     return Played(returned[0], platform, cpu)
 
 
-def a_host(*, offers=None, firmware=GOOD_FIRMWARE):
+def a_host(*, offers=None, firmware=GOOD_FIRMWARE, **options):
     """A host with a good loader to offer, unless told, and the firmware."""
     return HostThatBootsTheCard(
         offers=[Offer(GOOD_LOADER)] if offers is None else offers,
         images={} if firmware is None else {FIRMWARE: firmware},
+        **options,
     )
 
 
@@ -111,12 +112,12 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     ):
         host = a_host()
 
-        play(host.boot(), card=the_stand_in())
+        play(host.boot())
 
         assert host.stages == [ROM, LOADER, RUNNING]
 
     def test_the_loader_and_the_firmware_are_in_the_cards_memory(self):
-        _, platform, cpu = play(a_host().boot(), card=the_stand_in())
+        _, platform, cpu = play(a_host().boot())
 
         for at, program in (
             (LOADER_RUNS_AT, A_LOADER),
@@ -127,7 +128,7 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     def test_the_loader_asks_for_the_firmware_in_two_pieces_and_is_done(self):
         host = a_host()
 
-        play(host.boot(), card=the_stand_in())
+        play(host.boot())
 
         assert host.asks == [
             Ask(
@@ -149,20 +150,24 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     def test_the_host_reads_that_both_images_were_accepted(self):
         host = a_host()
 
-        play(host.boot(), card=the_stand_in())
+        play(host.boot())
 
         assert host.loader_results == [LOADER_ACCEPTED]
         assert host.image_results == {
             FIRMWARE: accelerator_rings.IMAGE_RESULT_ACCEPTED
         }
 
-    def test_the_host_has_all_that_the_rom_and_the_loader_said(self):
+    def test_the_host_has_a_line_from_the_rom_and_then_one_from_the_loader(
+        self,
+    ):
         host = a_host()
-        card = FlashlessCard()
 
-        play(host.boot(), card=card)
+        play(host.boot())
 
-        assert host.log == card.said != ""
+        assert [line.split(":")[0] for line in host.log.splitlines()] == [
+            "rom",
+            "loader",
+        ]
 
     def test_the_firmware_takes_the_host_enabling_the_card(self):
         host = a_host()
@@ -172,9 +177,25 @@ class TestWhenTheHostHasWhatTheCardNeeds:
             yield from host.enable()
             return (yield from host.get("STATUS"))
 
-        status = play(steps(), card=the_stand_in()).returned
+        status = play(steps()).returned
 
         assert status == accelerator_rings.STATUS_READY
+
+
+class TestWhenTheHostHasLessRoomForTheLogThanTheCardHasToSay:
+    @pytest.mark.parametrize("room", [0, 10])
+    def test_the_card_writes_what_there_is_room_for_and_boots(self, room):
+        host = a_host(log_size=room)
+
+        def steps():
+            yield from host.boot()
+            return (yield sp.read(LOG_AT + room, 4))
+
+        after_the_log = play(steps()).returned
+
+        assert len(host.log) == room
+        assert after_the_log == bytes(4)
+        assert host.stages == [ROM, LOADER, RUNNING]
 
 
 class TestWhenTheRomRefusesALoader:
@@ -218,7 +239,7 @@ class TestWhenTheRomRefusesALoader:
     ):
         host = a_host(offers=[bad, Offer(GOOD_LOADER)])
 
-        play(host.boot(), card=the_stand_in())
+        play(host.boot())
 
         assert host.loader_results == [reason, LOADER_ACCEPTED]
         assert host.stages == [ROM, LOADER, RUNNING]
