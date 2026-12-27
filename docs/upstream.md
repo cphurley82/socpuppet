@@ -1726,6 +1726,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: portability.
 - **When it lands**: delete the patch file.
 
+### The Hexagon components and QEMU disagree on which revisions there are
+
+- **Where**: `parse_dsp_arch` in `qemu-components/common/include/libqemu-cxx/target/hexagon.h`, whose table is v66, v68, v69, v73, v79, v81, v85, v89 and v91, beside the CPUs of `target/hexagon` in the libqemu it is built with.
+- **What is wrong**: that libqemu has v71 and v75, which QBox refuses, and has no v85, v89 or v91, which QBox lets through. The first stops with `Unrecognized Architecture Revision: v75`, the second with QEMU's `unknown type 'v85-hexagon-cpu'`, and neither says what may be asked for.
+- **How to see it**: `spikes/hexagon-engine`'s `hexagon_engine_bench --revision v75`, and `--revision v85`.
+- **What we do**: no patch. The spike runs as v73.
+- **Upstream fix**: add v71 and v75 to the table, and have the error list the revisions that the libqemu it is linked with has.
+- **Kind**: missing feature.
+- **When it lands**: nothing to delete.
+
 ### A header called `semaphore.h` hides the C library's in C++20
 
 - **Where**: `systemc-components/common/include/semaphore.h`, included by `qkmulti-rolling.h`.
@@ -2009,6 +2019,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Upstream fix**: none to propose until QEMU's source says why: if a region access waits for its reply with QEMU's big lock held, the fix is to let it go while it waits.
 - **Kind**: a surprise, perhaps a missing feature.
 - **When it lands**: nothing to delete: looking sooner at a far end that talks is right whoever the client is.
+
+### A Hexagon is not told that a bus access failed
+
+- **Where**: `hexagon_tcg_ops` in `target/hexagon/cpu.c`, which sets no `do_transaction_failed`. Upstream QEMU's has none either, at 11.1.0 and in its development version of 2026-12-27.
+- **What is wrong**: an access that the bus answers with an error raises no exception, so a store to an address where nothing is mapped is dropped and the program goes on. The RISC-V target has the hook, and raises an access fault.
+- **How to see it**: `spikes/hexagon-engine`'s bench with a result that runs past the end of the card's memory: `hexagon_engine_bench --operation 0x5004 --m 525 --k 1 --n 32000 --a A --b B`, with any two files of 128,000 bytes or more. The router warns of each byte, and the job ends as done.
+- **What we do**: no patch, and no workaround in the spike. Firmware that has to notice must check its addresses first; mapping only the memory it may touch, with the MMU on, should do it too and was not tried.
+- **Upstream fix**: a `do_transaction_failed` that raises the bus error the architecture's manual gives for the access.
+- **Kind**: missing feature.
+- **When it lands**: nothing to delete.
 
 ## pciem
 
