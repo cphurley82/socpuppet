@@ -206,11 +206,36 @@ cat /sys/kernel/debug/accel/0000:00:01.0/boot_log
 | `ETIME` | The card said nothing for 10 s | `boot_stage`: where it stopped | `cannot boot the card: it has said nothing for 10 s, at its stage STARTING` |
 | `ECONNRESET` | The card started again in the middle of its boot | `boot_stage`: `ROM` | `cannot boot the card: it started again by itself in the middle of its boot` |
 
-A card whose boot failed is reset, so that it reads and writes nothing more of the host's memory, and is left at that: `ENABLE` goes on failing with the same errno, and does not try again. Mend the file, and `RESET` boots the card, as does unbinding the driver and binding it again. From Python, `AccelCardDriver.last_boot()` has the four fields.
+A card whose boot failed is reset, so that it reads and writes nothing more of the host's memory, and is left at that: `ENABLE` goes on failing with the same errno, and does not try again. Mend the file, and `RESET` boots the card, as does unbinding the driver and binding it again.
 
 ⚠️ `ETIME` is this one, a boot. `ETIMEDOUT` is a card whose firmware runs and does not say it is ready.
 
 🎓 **What it stands for**: drivers of datacentre accelerators do this at every probe, and most of what goes wrong with a new card goes wrong here, before there is a program to blame: a file left out of the boot archive, a loader of last year's, a card that is silent. A real driver also has the card check a signature on each image, so that only its maker's firmware runs, holds the boot as a whole to a time, and gives up on a card that starts again and again after its boots. This one leaves those out: a card's images carry a checksum and no signature, its only limit is on silence, and a card whose firmware starts it again every minute is booted every minute, with a warning each time.
+
+#### From Python
+
+The 🧵 runtime over the driver raises what it raises [over any host](accelerator-card.md#a-boot-from-the-host), from `open_card`, `card.reset()` and `card.recover()`:
+
+```python
+import socpuppet as sp
+from socpuppet.accel import open_card
+
+try:
+    card = open_card("/dev/accel/accel0")
+except sp.CardBootRefused as refusal:
+    print(refusal.image, refusal.reason)  # "firmware", and one of the IMAGE_RESULT_* numbers
+    print(refusal.boot_log)
+```
+
+| Errno | The error |
+|---|---|
+| `ENOEXEC` | `sp.CardBootRefused`, with `image` and `reason` |
+| `ETIME` | `sp.CardBootStalled`, with `stage` |
+| `ECONNRESET`, `ENOENT` and any other a boot ends with | `sp.CardBootError` |
+
+- **`boot_log`**, the error's and the card's, is the file in debugfs. ⚠️ Root alone may read it, so for another user, or with debugfs not mounted, it is empty, and the kernel's log is where to look.
+- **Opening the card again boots it again** after a failure, as over any host: the runtime asks for a `RESET` where it finds that the last boot failed. So mend the file and open the card.
+- 🎓 **A missing file is where the two hosts differ.** The runtime with no firmware to give is asked for it by the card's loader, and says so, which is a refusal. The driver looks for both files before it starts, and the card never hears of it.
 
 ### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 

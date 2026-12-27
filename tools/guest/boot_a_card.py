@@ -27,15 +27,20 @@ And each time with something wrong with a file, which the driver finds and
 reports, in the kernel's log and to a program that asks for the card; and
 last with the files mended:
 
-    guest: boot: no loader: reset ENOENT: the loader
-    guest: boot: no loader: enable ENOENT: the loader
+    guest: boot: no loader: reset CardBootError: ENOENT
+    guest: boot: no loader: ENABLE fails with ENOENT
     guest: boot: no loader: the kernel's log: cannot boot the card: ...
-    guest: boot: a damaged firmware: reset ENOEXEC: the firmware: BAD_CRC
+    guest: boot: a damaged firmware: reset CardBootRefused: firmware BAD_CRC
     guest: boot: mended: the next job right
+
+And with each bad image the guest was given, in /bad, what the card says:
+
+    guest: boot: loader 0: CardBootRefused: loader NOT_AN_IMAGE
+    guest: boot: loader 0: its last words: rom: what the host has is not ...
 
 A card that cannot be booted at all it says that of, and no more:
 
-    guest: boot: at first: enable ETIME: at its stage STARTING
+    guest: boot: at first: enable CardBootStalled: at STARTING
 """
 
 import errno
@@ -54,6 +59,7 @@ from socpuppet.accel import (
     AccelCardDriver,
     open_card,
 )
+from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_rings
 from socpuppet.sysfs import SysfsFunction
@@ -68,6 +74,9 @@ DRIVER = Path("/sys/bus/pci/drivers/socpuppet_accel")
 FILES = Path("/lib/firmware/socpuppet")
 LOADER = FILES / "accelerator_loader.img"
 FIRMWARE = FILES / "accelerator_firmware.img"
+#: Images to boot the card with that it refuses, if the guest was given any:
+#: a folder of them for each image they are in place of.
+BAD_IMAGES = Path("/bad")
 
 
 def say(when: str, what: str) -> None:
@@ -130,21 +139,36 @@ def why_it_fails(ask: Callable[[AccelCardDriver], Steps[None]]) -> str | None:
     driver = AccelCardDriver(DEVICE)
     try:
         HOST.carry_out(ask(driver))
-    except OSError as error:
-        end = driver.last_boot()
-        matters = {
-            errno.ENOENT: f"the {end.image}",
-            errno.ENOEXEC: f"the {end.image}: "
-            + name_of(end.result, "IMAGE_RESULT_"),
-            errno.ECONNRESET: "at its stage "
-            + name_of(end.stage, "BOOT_STAGE_"),
-            errno.ETIME: "at its stage " + name_of(end.stage, "BOOT_STAGE_"),
-        }
-        name = errno.errorcode[error.errno or 0]
-        return f"{name}: {matters.get(end.error)}"
+    except CardBootError as error:
+        return what_failed(error)
     finally:
         HOST.carry_out(driver.close())
     return None
+
+
+def what_failed(error: CardBootError) -> str:
+    """The kind of error a boot failed with, and what it carries."""
+    kind = type(error).__name__
+    if isinstance(error, CardBootRefused):
+        reason = name_of(error.reason, "IMAGE_RESULT_")
+        return f"{kind}: {error.image} {reason}"
+    if isinstance(error, CardBootStalled):
+        return f"{kind}: at {name_of(error.stage, 'BOOT_STAGE_')}"
+    cause = error.__cause__
+    number = cause.errno if isinstance(cause, OSError) else None
+    return f"{kind}: {errno.errorcode[number or 0]}"
+
+
+def the_kernels_errno() -> str:
+    """What the driver's own ENABLE fails with, from no runtime."""
+    device = os.open(DEVICE, os.O_RDWR)
+    try:
+        fcntl.ioctl(device, DRM_IOCTL_SOCPUPPET_ENABLE)
+    except OSError as error:
+        return errno.errorcode[error.errno or 0]
+    finally:
+        os.close(device)
+    return "nothing"
 
 
 def an_older_programs_state() -> str:
@@ -198,8 +222,29 @@ def say_how_it_fails(when: str) -> None:
     """
     the_kernels_log()
     say(when, f"reset {why_it_fails(AccelCardDriver.reset)}")
-    say(when, f"enable {why_it_fails(AccelCardDriver.enable)}")
+    say(when, f"ENABLE fails with {the_kernels_errno()}")
     say_what_was_logged(when)
+
+
+def say_what_is_wrong_with(image: Path) -> None:
+    """Give the card a bad `image` to boot with, and say what it says of it.
+
+    Its folder is named for which image it is in place of.
+    """
+    file = {"loader": LOADER, "firmware": FIRMWARE}[image.parent.name]
+    kept = file.read_bytes()
+    file.write_bytes(image.read_bytes())
+    driver = AccelCardDriver(DEVICE)
+    when = f"{image.parent.name} {image.stem}"
+    try:
+        HOST.carry_out(driver.reset())
+        say(when, "it boots")
+    except CardBootError as error:
+        say(when, what_failed(error))
+        say(when, f"its last words: {error.boot_log.splitlines()[-1]}")
+    finally:
+        HOST.carry_out(driver.close())
+        file.write_bytes(kept)
 
 
 def say_what_was_logged(when: str) -> None:
@@ -229,7 +274,9 @@ def main() -> None:
     with_no(LOADER, "no loader")
     with_a_damaged(LOADER, "a damaged loader")
     with_a_damaged(FIRMWARE, "a damaged firmware")
-    say("mended", reset())
+    say("mended", a_job())
+    for image in sorted(BAD_IMAGES.glob("*/*.img")):
+        say_what_is_wrong_with(image)
 
 
 if __name__ == "__main__":

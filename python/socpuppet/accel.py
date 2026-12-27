@@ -33,12 +33,14 @@ import mmap
 import os
 import select
 import struct
+from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
+from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
 from socpuppet.ops import Steps
-from socpuppet.regs import accelerator_response
+from socpuppet.regs import accelerator_response, accelerator_rings
 from socpuppet.time import s
 
 # 🎓 The driver's ioctls, from drivers/accel/socpuppet's
@@ -81,6 +83,11 @@ DRM_IOCTL_SOCPUPPET_RECEIVE = _ioc(
 DRM_IOCTL_SOCPUPPET_ABORT = _ioc(_WRITE, _DRM_COMMAND_BASE + 0x05, _ABORT.size)
 DRM_IOCTL_SOCPUPPET_RESET = _ioc(0, _DRM_COMMAND_BASE + 0x06, 0)
 
+#: Where Linux says which device each device file is, by its number.
+_CHARACTER_DEVICES = Path("/sys/dev/char")
+#: Where the driver keeps each card's boot log, by its PCI address.
+_DEBUGFS = Path("/sys/kernel/debug/accel")
+
 #: How long a wait for the card's answer lasts before it gives up: far
 #: longer than a card takes, which is well under a second.
 _PATIENCE_MS = 60_000
@@ -111,13 +118,9 @@ class AccelCardDriver:
     at a time may have a card: the card has one pair of rings. Call
     `enable` before anything else.
 
-    🚧 It has no way yet to boot a card that boots from its host: such a
-    card needs `PcieCardDriver`.
+    A card that boots from its host the kernel's driver boots, with files of
+    this machine's, so there are no images to give it here.
     """
-
-    #: What the card said as it booted: nothing, for a card that boots
-    #: itself, and the kernel's driver boots no other kind.
-    boot_log = ""
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
@@ -125,10 +128,36 @@ class AccelCardDriver:
         #: handle, and its mapping.
         self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
 
+    @property
+    def boot_log(self) -> str:
+        """What the card's ROM and loader said as the driver last booted it.
+
+        Nothing, for a card that boots itself or that the driver found
+        running. The driver keeps it in debugfs, which root alone may read:
+        for anyone else, or with no debugfs mounted, it is empty too, and
+        the kernel's log has the lines.
+        """
+        number = os.fstat(self._device).st_rdev
+        device = f"{os.major(number)}:{os.minor(number)}"
+        address = (_CHARACTER_DEVICES / device / "device").resolve().name
+        try:
+            return (_DEBUGFS / address / "boot_log").read_text()
+        except OSError:
+            return ""
+
     def enable(self) -> Steps[None]:
-        """Enable the card, and wait for its firmware to say it is ready."""
+        """Enable the card, and wait for its firmware to say it is ready.
+
+        A card that boots from its host is waited for while the driver boots
+        it. Raises CardBootError, or one of its kinds, if the boot fails.
+        """
         yield from ()
-        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_ENABLE)
+        # The driver does not try a boot that failed again until a reset,
+        # and a program that asks for the card wants it tried.
+        failed = self.last_boot().error
+        self._bring_up(
+            DRM_IOCTL_SOCPUPPET_RESET if failed else DRM_IOCTL_SOCPUPPET_ENABLE
+        )
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it."""
@@ -246,9 +275,13 @@ class AccelCardDriver:
         os.close(self._device)
 
     def reset(self) -> Steps[None]:
-        """Reset the card, and enable it again once it has started."""
+        """Reset the card, and enable it again once it has started.
+
+        A card that boots from its host is booted again on the way, and
+        fails as it does for `enable`.
+        """
         yield from ()
-        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_RESET)
+        self._bring_up(DRM_IOCTL_SOCPUPPET_RESET)
 
     def abort(self, last: int) -> Steps[None]:
         """Have the card stop the runs of request `last` and before."""
@@ -256,6 +289,19 @@ class AccelCardDriver:
         fcntl.ioctl(
             self._device, DRM_IOCTL_SOCPUPPET_ABORT, _ABORT.pack(last, 0)
         )
+
+    def _bring_up(self, request: int) -> None:
+        """Have the driver enable or reset the card, by its ioctl `request`.
+
+        Raises CardBootError, or one of its kinds, if what failed is a boot.
+        """
+        try:
+            fcntl.ioctl(self._device, request)
+        except OSError as error:
+            end = self.last_boot()
+            if error.errno != end.error:
+                raise
+            raise _boot_error(end, self.boot_log) from error
 
     def _state(self) -> tuple[int, ...]:
         """What the driver says of the card, field by field."""
@@ -277,6 +323,54 @@ class AccelCardDriver:
                 return None
             raise
         return room.raw
+
+
+def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:
+    """The runtime's error for a boot that ended as `end`."""
+    look = "The kernel's log says more: dmesg."
+    if end.error == errno.ENOEXEC:
+        return CardBootRefused(
+            f"The accelerator card refused its {end.image}: "
+            f"{_name_of(end.result, 'IMAGE_RESULT_')}. Mend its file in "
+            f"/lib/firmware/socpuppet, and open the card again. {look}",
+            image=end.image,
+            reason=end.result,
+            boot_log=boot_log,
+        )
+    if end.error == errno.ETIME:
+        return CardBootStalled(
+            "The accelerator card said nothing for too long in the middle of "
+            f"its boot, at the stage {_name_of(end.stage, 'BOOT_STAGE_')}. "
+            f"{look}",
+            stage=end.stage,
+            boot_log=boot_log,
+        )
+    if end.error == errno.ECONNRESET:
+        return CardBootError(
+            "The accelerator card started again from its ROM in the middle "
+            f"of its boot. {look}",
+            boot_log=boot_log,
+        )
+    if end.error == errno.ENOENT:
+        return CardBootError(
+            f"The accelerator card has no {end.image} to boot with: its file "
+            "is missing from /lib/firmware/socpuppet. Put it there, and open "
+            f"the card again. {look}",
+            boot_log=boot_log,
+        )
+    return CardBootError(
+        "The kernel's driver could not boot the accelerator card: "
+        f"{os.strerror(end.error)}. {look}",
+        boot_log=boot_log,
+    )
+
+
+def _name_of(value: int, prefix: str) -> str:
+    """What the card's register map calls `value`, less the `prefix`."""
+    for name, number in vars(accelerator_rings).items():
+        if name.startswith(prefix) and number == value:
+            return name.removeprefix(prefix)
+    return str(value)
 
 
 def open_card(path: str | os.PathLike[str]) -> Card:

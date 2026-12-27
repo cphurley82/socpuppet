@@ -498,7 +498,7 @@ rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000
 loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
 ```
 
-🚧 The card's Linux driver does not hand a card its programs yet. The host here is the 🧵 runtime.
+The host here is the 🧵 runtime. 🐧 On Linux it is the card's driver, which reads the two images from files: `socpuppet.accel.open_card` takes no `images=`, and what follows is as true of it, but for a missing file and how long a silent card is given ([the driver's page](card-linux-driver.md#from-python)).
 
 What the runtime does, whichever plays the card:
 

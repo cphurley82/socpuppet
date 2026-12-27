@@ -16,14 +16,16 @@ import struct
 import pytest
 
 import socpuppet as sp
+from bad_images import bad_images
 from card_with_a_cpu import LOADER, ROM
 from socpuppet import boot_image
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.boot import ROM_BASE, from_host
-from socpuppet.boards.cpu_kit import SYSCON_BASE
+from socpuppet.boards.cpu_kit import SRAM_BASE, SYSCON_BASE
 from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import (
     accelerator_frontend,
+    accelerator_rings,
     boot_image_header,
     system_controller,
 )
@@ -65,6 +67,15 @@ STARTS_ITS_CPU_AGAIN = (
 #: The program that says how a card booted, and what it says before each line.
 BOOTS_A_CARD = REPO / "tools" / "guest" / "boot_a_card.py"
 OF_A_BOOT = "guest: boot: "
+
+#: The images every card's ROM and loader are held to refusing, by what the
+#: program calls each: which it is in place of, and a number. An image that
+#: the host has not got is a file that is missing, a test of its own.
+IMAGES_IT_REFUSES = {
+    f"{bad.values[0]} {number}": bad.values
+    for number, bad in enumerate(bad_images(at=SRAM_BASE))
+    if bad.values[1] is not None
+}
 
 #: The program whose card's CPU starts again unasked, what it says before
 #: each line, and the ID of the run it aborts to have the board do that.
@@ -127,7 +138,13 @@ def a_card_restarted_said(firmware, the_files) -> list[str]:
 @pytest.fixture(scope="class")
 def a_card_booted_said(flashless_cards, the_files) -> list[str]:
     """What the guest's program said of a card its driver booted."""
-    return booted(flashless_cards(1), program=BOOTS_A_CARD, files=the_files)
+    bad = {
+        f"bad/{name.replace(' ', '/')}.img": image
+        for name, (_, image, _, _) in IMAGES_IT_REFUSES.items()
+    }
+    return booted(
+        flashless_cards(1), program=BOOTS_A_CARD, files=the_files | bad
+    )
 
 
 @pytest.mark.long
@@ -207,8 +224,8 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
         said = what_was_said(a_card_booted_said, "no loader")
 
         assert said == [
-            "reset ENOENT: the loader",
-            "enable ENOENT: the loader",
+            "reset CardBootError: ENOENT",
+            "ENABLE fails with ENOENT",
             "the kernel's log: cannot boot the card: its loader, "
             "socpuppet/accelerator_loader.img, could not be read from "
             "/lib/firmware: -ENOENT",
@@ -230,7 +247,21 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             said
         )
 
-    def test_a_reset_boots_it_once_its_files_are_mended(
+    def test_each_image_it_refuses_raises_which_and_why_and_its_words(
+        self, a_card_booted_said
+    ):
+        assert {
+            name: what_was_said(a_card_booted_said, name)
+            for name in IMAGES_IT_REFUSES
+        } == {
+            name: [
+                f"CardBootRefused: {which} {image_result(reason)}",
+                f"its last words: {words.rstrip()}",
+            ]
+            for name, (which, _, reason, words) in IMAGES_IT_REFUSES.items()
+        }, "\n".join(a_card_booted_said)
+
+    def test_a_program_that_opens_it_once_its_files_are_mended_has_it_booted(
         self, a_card_booted_said
     ):
         assert what_was_said(a_card_booted_said, "mended") == [
@@ -289,7 +320,7 @@ class TestWhenTheCardsDriverCannotBootACard:
         said = booted(board, program=BOOTS_A_CARD, files=the_files)
 
         assert what_was_said(said, "at first") == [
-            "enable ETIME: at its stage STARTING",
+            "enable CardBootStalled: at STARTING",
             "the kernel's log: cannot boot the card: it has said nothing for "
             "10 s, at its stage STARTING",
         ], "\n".join(said)
@@ -311,7 +342,7 @@ class TestWhenTheCardsDriverCannotBootACard:
             files={**the_files, LOADER_FILE: starts_again},
         )
 
-        assert "enable ECONNRESET: at its stage ROM" in what_was_said(
+        assert "enable CardBootError: ECONNRESET" in what_was_said(
             said, "at first"
         ), "\n".join(said)
 
@@ -322,12 +353,23 @@ def what_was_said(said, when, *, of=""):
     return [line.removeprefix(start) for line in said if line.startswith(start)]
 
 
+def image_result(reason):
+    """What the card's register map calls a reason to refuse an image."""
+    (name,) = (
+        name.removeprefix("IMAGE_RESULT_")
+        for name, value in vars(accelerator_rings).items()
+        if name.startswith("IMAGE_RESULT_") and value == reason
+    )
+    return name
+
+
 def says_the_card_refused(said, image, *, by):
     """Whether the program and the kernel's log say that the card refused a
     damaged `image`, in the words of the card's `by` too."""
     *_, refusal, last_words = said
     return (
-        f"reset ENOEXEC: the {image}: BAD_CRC" in said
+        f"reset CardBootRefused: {image} BAD_CRC" in said
+        and "ENABLE fails with ENOEXEC" in said
         and refusal
         == f"the kernel's log: cannot boot the card: it refused its {image}, "
         f"socpuppet/accelerator_{image}.img: BAD_CRC"
