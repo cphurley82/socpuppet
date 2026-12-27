@@ -259,8 +259,12 @@ class TestWatchingWithTheSwitchsInterrupt:
 
 
 class TestWhenTheManagerHasLetItsCardsGo:
-    def test_a_link_that_went_down_is_mended_with_no_card_asked_anything(self):
-        blade = Blade()
+    # A card that boots from its host is one a manager would ask of a reset.
+    @pytest.mark.parametrize("boots_from_host", [False, True])
+    def test_a_link_that_went_down_is_mended_with_no_card_asked_anything(
+        self, boots_from_host
+    ):
+        blade = Blade(boots_from_host=boots_from_host)
         blade.play(blade.fabric.bring_up([A, B]))
         blade.fabric.let_the_cards_go()
         for card in blade.cards:
@@ -294,9 +298,14 @@ class Blade(FakeHost):
     With `interrupts`, the manager waits for the switch's interrupt.
     """
 
-    def __init__(self, *, interrupts: bool = False) -> None:
+    def __init__(
+        self, *, interrupts: bool = False, boots_from_host: bool = False
+    ) -> None:
         super().__init__()
-        self.cards = [FakeCard(serial, self) for serial in (0x51, 0x52)]
+        self.cards = [
+            FakeCard(serial, self, boots_from_host=boots_from_host)
+            for serial in (0x51, 0x52)
+        ]
         self.switch = FakeSwitch([card.serial for card in self.cards], self)
         self.fabric = sp.FabricManager(
             self.switch,
@@ -310,21 +319,25 @@ class FakeCard:
 
     `given_at` is the clock's time when it was given its ID, since it was
     last reset. Once it `is_anothers`, another program has it open, and it
-    answers the manager nothing.
+    answers the manager nothing. If it `boots_from_host`, a reset leaves it
+    waiting for its host to boot it, which trains its link again.
     """
 
-    def __init__(self, serial: int, blade: Blade) -> None:
+    def __init__(
+        self, serial: int, blade: Blade, *, boots_from_host: bool
+    ) -> None:
         self.serial = serial
         self.accelerator_id: int | None = None
         self.given_at: int | None = None
         self.fabric = None
         self.is_anothers = False
+        self.boots_from_host = boots_from_host
+        self._waits_to_be_booted = False
         self._blade = blade
 
     def identify(self):
         yield from ()
-        if self.is_anothers:
-            raise OSError("Another program has the card open.")
+        self._refuse_if_anothers()
         return SimpleNamespace(
             serial_number=self.serial, accelerator_id=self.accelerator_id
         )
@@ -337,6 +350,22 @@ class FakeCard:
     def reset(self) -> None:
         """The card forgets its ID, as a reset card does."""
         self.accelerator_id = self.given_at = None
+        self._waits_to_be_booted = self.boots_from_host
+
+    def was_reset(self):
+        yield from ()
+        self._refuse_if_anothers()
+        return self._waits_to_be_booted
+
+    def recover(self):
+        yield from ()
+        self._refuse_if_anothers()
+        self._waits_to_be_booted = False
+        self._blade.switch.link_comes_up(self._blade.cards.index(self))
+
+    def _refuse_if_anothers(self) -> None:
+        if self.is_anothers:
+            raise OSError("Another program has the card open.")
 
 
 class FakeSwitch:

@@ -279,14 +279,15 @@ class TestTheBladeWhenThingsGoWrong:
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
 
     @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("boots", ["from_rom", "from_host"])
     def test_a_card_reset_is_noticed_given_its_id_and_program_again_and_it_answers(
-        self, the_blade, firmware, numpy_s_answer, cards_run, cores
+        self, the_blade, firmware, numpy_s_answer, cards_run, boots, cores
     ):
         transcript = the_blade(
             "tensor parallel",
             cores,
             scenario="card reset",
-            **cards(firmware, cards_run, from_rom=True),
+            **cards(firmware, cards_run, **{boots: True}),
         )
 
         saw = what_the_host_said(transcript, "saw")
@@ -298,14 +299,15 @@ class TestTheBladeWhenThingsGoWrong:
         ]
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
 
+    @pytest.mark.parametrize("boots", ["from_rom", "from_host"])
     def test_a_card_reset_mid_job_loses_its_run_and_it_answers_again(
-        self, the_blade, firmware, numpy_s_answer, cards_run
+        self, the_blade, firmware, numpy_s_answer, cards_run, boots
     ):
         transcript = the_blade(
             "tensor parallel",
             1,
             scenario="card reset mid-job",
-            **cards(firmware, cards_run, from_rom=True),
+            **cards(firmware, cards_run, **{boots: True}),
         )
 
         saw = what_the_host_said(transcript, "saw")

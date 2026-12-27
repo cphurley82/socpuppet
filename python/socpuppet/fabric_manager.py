@@ -160,6 +160,16 @@ class CardTakenOut:
 
 
 @dataclasses.dataclass(frozen=True)
+class CardBooted:
+    """Card `card`, which boots from its host, was booted again."""
+
+    card: int
+
+    def __str__(self) -> str:
+        return f"did boot card {self.card} again, from its host"
+
+
+@dataclasses.dataclass(frozen=True)
 class PortReset:
     """Port `port`'s link was taken down and let up, so it trains again.
 
@@ -215,6 +225,7 @@ type FabricEvent = (
     | ResetNotHeard
     | FabricMarked
     | CardTakenOut
+    | CardBooted
     | PortReset
     | PortKeptDown
     | IdGiven
@@ -543,6 +554,7 @@ class FabricManager:
         self._missing |= {
             number for number, port in out.items() if port not in self._held
         }
+        events.extend((yield from self._boot_the_reset()))
         yield from self._hear(timeout)
         port_of = yield from self._wait_for_links(
             [
@@ -734,6 +746,18 @@ class FabricManager:
                 return
             yield wait(_A_MOMENT)
             waited += _A_MOMENT
+
+    def _boot_the_reset(self) -> Steps[list[FabricEvent]]:
+        """Boot each missing card that was reset and waits for its host to."""
+        done: list[FabricEvent] = []
+        if self._let_go:
+            return done
+        for number in sorted(self._missing):
+            card = self._cards[number]
+            if card.boots_from_host and (yield from card.was_reset()):
+                yield from card.recover()
+                done.append(CardBooted(number))
+        return done
 
     def _bring_in(self, number: int, port: int) -> Steps[list[FabricEvent]]:
         """Bring card `number`, on `port`, into the fabric.

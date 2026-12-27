@@ -249,6 +249,16 @@ class Card:
         """
         return self._driver.boot_log
 
+    @property
+    def boots_from_host(self) -> bool:
+        """Whether it is this runtime that boots the card, which has no flash.
+
+        Then nobody else will: after a reset by someone else the card waits
+        in its ROM until `recover`. A driver that does not say is taken to
+        have a card that starts by itself.
+        """
+        return getattr(self._driver, "boots_from_host", False)
+
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
 
@@ -492,6 +502,14 @@ class Card:
         yield from self._look_for_a_reset()
         self._refuse_if_stale(handle)
 
+    def was_reset(self) -> Steps[bool]:
+        """Whether someone else has reset the card, and it is not yet back.
+
+        The card is left as it is, as by `check`: `recover` enables it again.
+        """
+        yield from self._look_for_a_reset()
+        return self._disabled_by_a_reset
+
     def recover(self) -> Steps[None]:
         """Enable the card again if someone else has reset it.
 
@@ -637,7 +655,9 @@ class PcieCardDriver:
         self._request_tail = 0
         self._response_head = 0
         #: Whether the card boots from its host, which `enable` finds out.
-        self._boots_from_host = False
+        #: Whether the card has no flash, and boots from this host: known
+        #: once it has been enabled.
+        self.boots_from_host = False
         self.boot_log = ""
 
     def enable(self) -> Steps[None]:
@@ -647,11 +667,11 @@ class PcieCardDriver:
         firmware runs already.
         """
         stage = yield from self._get(accelerator_rings.BOOT_STAGE)
-        self._boots_from_host = (
+        self.boots_from_host = (
             stage != accelerator_rings.BOOT_STAGE_BOOTS_ITSELF
         )
         if (
-            self._boots_from_host
+            self.boots_from_host
             and stage != accelerator_rings.BOOT_STAGE_FIRMWARE
         ):
             if self._images is None:
@@ -778,7 +798,7 @@ class PcieCardDriver:
             return False
         # A card that boots itself says nothing of it, and is not asked.
         return (
-            not self._boots_from_host
+            not self.boots_from_host
             or (yield from self._get(accelerator_rings.BOOT_STAGE))
             == accelerator_rings.BOOT_STAGE_FIRMWARE
         )
