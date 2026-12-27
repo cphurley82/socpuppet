@@ -1907,6 +1907,32 @@ inline Program TakeOneTimerInterrupt(std::uint64_t mtimecmp, std::int32_t ticks,
   return program;
 }
 
+// A program that executes `wfi` `times` times over (below 2048) with the
+// machine timer's interrupt pending all the while, writes a word to
+// `probe`, and then disables the interrupt and sleeps. The interrupt is
+// enabled in `mie`, so it ends every `wfi` at once, and interrupts as a
+// whole are switched off, so it is never taken. Both addresses are as for
+// StoreWordThenSleep, and each time round the loop is three instructions.
+inline Program ExecuteWfiWithTheTimerInterruptPendingThenStoreWord(
+    std::uint64_t mtimecmp, std::uint64_t probe, std::int32_t times) {
+  Program program;
+  program.push_back(Lui(kT3, static_cast<Word>(mtimecmp >> 12U)));
+  program.push_back(Sw(kZero, kT3, 0));
+  program.push_back(Sw(kZero, kT3, 4));
+  program.push_back(Li(kT1, 1));
+  program.push_back(Slli(kT1, kT1, kMachineTimerInterrupt));
+  program.push_back(Csrs(kMie, kT1));
+  program.push_back(Li(kT4, times));
+  program.push_back(kWfi);
+  program.push_back(Addi(kT4, kT4, -1));
+  program.push_back(Bne(kT4, kZero, -8));
+  program.push_back(Lui(kT0, static_cast<Word>(probe >> 12U)));
+  program.push_back(Sw(kZero, kT0, 0));
+  program.push_back(Csrw(kMie, kZero));
+  AppendSleepForEver(program);
+  return program;
+}
+
 // A program that takes interrupts from one device through a PLIC, the way
 // an operating system does. It gives the PLIC's source 1 a priority,
 // enables it, switches the external interrupt on and sleeps. Its handler

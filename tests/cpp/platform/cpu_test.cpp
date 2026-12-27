@@ -837,6 +837,24 @@ TEST(WhenACpuSleepsUntilItsTimerAndThenWorks, ItsWorkMovesTheClockOn) {
             due + an_instruction * (2 * kIterations));
 }
 
+TEST(WhenAnInterruptThatIsNotTakenEndsEveryWfiAtOnce,
+     TheCpuStaysWithinAQuantumOfTheClock) {
+  // 🎓 `wfi` may end whenever an enabled interrupt is pending, taken or
+  // not. A program that waits for something else in a loop around it then
+  // goes round and round, and the something else needs the clock to move.
+  using Rig = CpuPlatformWithAMachineTimerAndAProbe;
+  Rig rig;
+  // Three instructions each time round: well over two quanta in all.
+  constexpr std::int32_t kTimes = 1000;
+  rig.Load(riscv::ExecuteWfiWithTheTimerInterruptPendingThenStoreWord(
+      Rig::kMtimecmp, Rig::kProbeBase, kTimes));
+
+  rig.platform.Run(sc_core::sc_time{1, sc_core::SC_MS});
+
+  ASSERT_THAT(rig.probed, ::testing::SizeIs(1));
+  EXPECT_LE(rig.probed.front().delay, rig.quantum);
+}
+
 // A platform with a CPU, a RAM for its program and a machine timer, whose
 // count the CPU can read two ways: from the timer's register on the bus,
 // and, if the two are connected, from its own `time` register.

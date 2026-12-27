@@ -386,6 +386,16 @@ Each entry says:
 - **Kind**: bug, or at least a surprise.
 - **When it lands**: the test above can move into the contract that both masters pass.
 
+### A `wfi` that does not sleep puts the core's next synchronization off, for ever in a loop
+
+- **Where**: `wait_until` in `src/sysc/core2sc_adapter.h`, which is where `wfi` ends up, and `qk_reset` in `src/sysc/core_complex.h`.
+- **What is wrong**: a core runs ahead of the simulation's clock by up to a quantum and then synchronizes: it waits for the clock to catch up. After every `wfi`, `wait_until` has the quantum keeper start a new quantum from the core's own time, which is right once the clock has moved while the core slept. 🎓 But a `wfi` need not sleep: an interrupt that is pending and enabled in `mie` ends it at once, even with interrupts as a whole switched off (`mstatus.MIE`), when it is never taken. A program that waits for something else in a loop around such a `wfi` moves its next synchronization a quantum further off each time round, and never gets there. The clock stands still, nothing else in the simulation runs, and what the program waits for never comes.
+- **How to see it**: `WhenAnInterruptThatIsNotTakenEndsEveryWfiAtOnce` in `tests/cpp/platform/cpu_test.cpp`, with the patch taken out: the CPU is 300 µs ahead with a quantum of 100 µs. 🧦 It was met as an accelerator card that boots from its host and never came back from a reset, about one time in three: a reset leaves `mie` as it was, which the specification allows, so the timer interrupt that Zephyr had enabled was pending under the card's boot ROM and loader, which wait for the host in a loop around `wfi`.
+- **What we do**: `cmake/patches/dbt-rise-riscv-wfi-keeps-the-quantum.patch` starts a new quantum only if the clock has moved during the wait.
+- **Upstream fix**: the patch as it is, with the scenario above as the test.
+- **Kind**: bug.
+- **When it lands**: drop the patch.
+
 ### A debugger's register read is not answered by the simulation's thread
 
 - **Where**: `src/iss/debugger/riscv_target_adapter.h`, `read_single_register`, `write_single_register` and the two that take every register at once. `read_mem` and `write_mem`, lower in the same file, show the other way: `srv->execute_synchronized(f)`.

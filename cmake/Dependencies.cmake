@@ -428,7 +428,9 @@ FetchContent_Declare(dbt_rise_riscv
   # not ask `stopi` which interrupt it took. debugger-waits-for-reset: a
   # core with a GDB server stopped for the debugger before a reset that
   # came through more stages than the host's, and the debugger's continue
-  # ran it through its reset.
+  # ran it through its reset. wfi-keeps-the-quantum: every `wfi` started a
+  # new quantum, slept or not, so a loop around one that an interrupt ends
+  # at once ran ahead for ever, with the clock standing still.
   PATCH_COMMAND git apply
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-offsetof.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-reset-restart.patch
@@ -463,6 +465,7 @@ FetchContent_Declare(dbt_rise_riscv
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-llvm-wfi-call.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-topi.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-debugger-waits-for-reset.patch
+    ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-wfi-keeps-the-quantum.patch
   UPDATE_DISCONNECTED TRUE
   EXCLUDE_FROM_ALL SYSTEM)
 # DBT-RISE-RISCV fetches its core library itself, under this name and at

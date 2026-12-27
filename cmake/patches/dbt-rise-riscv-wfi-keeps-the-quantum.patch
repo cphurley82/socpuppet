@@ -1,0 +1,16 @@
+diff --git a/src/sysc/core2sc_adapter.h b/src/sysc/core2sc_adapter.h
+--- a/src/sysc/core2sc_adapter.h
++++ b/src/sysc/core2sc_adapter.h
+@@ -277,7 +277,11 @@
+                 this->reg.cycle += cycles;
+                 SCCDEBUG(owner->hier_name()) << "Increasing cycles by " << cycles << " after WFI";
+             }
+-            owner->qk_reset(this->instr_if.get_total_cycles());
++            // A quantum starts afresh once the clock has moved while the core slept. An interrupt that is pending but
++            // not taken ends every wfi at once, and a program that waits for something else in a loop around its wfi
++            // would then put its next synchronization off for ever, with the clock standing still.
++            if(duration > sc_core::SC_ZERO_TIME)
++                owner->qk_reset(this->instr_if.get_total_cycles());
+         };
+         owner->exec_on_sysc(f);
+         wfi_inst.store(false, std::memory_order_relaxed);
