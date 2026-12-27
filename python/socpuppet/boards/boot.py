@@ -120,10 +120,17 @@ def from_rom(place: Platform | Group, bus: PlacedRouter) -> Placed:
 
 
 def from_host(place: Platform | Group, bus: PlacedRouter) -> Placed:
-    """Put a boot ROM on the CPU's bus of a card with no flash.
+    """Say that a card has no flash, and boots from its host.
 
-    It is `from_rom`'s, for another program: one that waits for the card's
-    host to hand it the loader (docs/models/accelerator-frontend.md). Only
-    an accelerator card boots so.
+    Its ROM waits for the host to hand it the loader
+    (docs/models/accelerator-frontend.md). Only an accelerator card boots
+    so, and it knows this function when it is given it: it leaves out the
+    flash, and puts a ROM on the CPU's bus with `from_rom`. A board that
+    calls this one is another kind, and is refused.
     """
-    return from_rom(place, bus)
+    raise ValueError(
+        "`boot=from_host` was asked for, and only an accelerator card can "
+        "boot from its host, which hands it its programs. This board's CPU "
+        "has a flash to boot from: use `boot=from_rom`, or leave out `boot` "
+        "to start it in RAM."
+    )

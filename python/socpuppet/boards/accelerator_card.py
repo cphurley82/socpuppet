@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from typing import NamedTuple
 
 from socpuppet.accelerator_firmware import AcceleratorFirmware
-from socpuppet.boards.boot import Boot, from_host
+from socpuppet.boards.boot import Boot, from_host, from_rom
 from socpuppet.boards.cpu_kit import CpuKit, add_boot_flash, add_cpu_kit
 from socpuppet.boards.drive import connect_the_link
 from socpuppet.components import (
@@ -214,7 +214,9 @@ def add_accelerator_function(
                 PORT_SOURCE: port.irq,
             },
             gdb_port=gdb_port,
-            boot=boot,
+            # A card that boots from its host has a ROM like any other. The
+            # program in it is what is different.
+            boot=from_rom if boot is from_host else boot,
         )
     else:
         # The frontend's line goes straight to the script, which has one
