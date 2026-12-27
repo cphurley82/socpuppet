@@ -17,7 +17,11 @@ from riscv_program import says
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, UART_BASE
 from socpuppet.boot_image import BootImage
-from socpuppet.regs import accelerator_frontend, accelerator_rings
+from socpuppet.regs import (
+    accelerator_frontend,
+    accelerator_rings,
+    boot_image_header,
+)
 
 pytestmark = pytest.mark.platform
 
@@ -116,6 +120,14 @@ def damaged(image):
     return image[:-1] + bytes([image[-1] ^ 1])
 
 
+def said_to_have(length, image):
+    """`image`, with a header that says it has `length` bytes."""
+    at = boot_image_header.LENGTH
+    return image[:at] + length.to_bytes(4, "little") + image[at + 4 :]
+
+
+#: So many bytes that adding them to an address comes round to a low one.
+NEARLY_ALL_THERE_ARE = 0xFFFF_FFF0
 #: The last address of the card's SRAM, where no program fits.
 THE_LAST_BYTE = SRAM_BASE + SRAM_SIZE - 1
 #: What is wrong with a loader, the reason the ROM gives for refusing it,
@@ -146,6 +158,13 @@ REFUSALS = [
         accelerator_rings.LOADER_RESULT_TOO_BIG,
         f"rom: spam: no room for {len(A_PROGRAM)} bytes at {THE_LAST_BYTE:#x}",
         id="too big for where it goes",
+    ),
+    pytest.param(
+        Offer(said_to_have(NEARLY_ALL_THERE_ARE, GOOD_LOADER)),
+        accelerator_rings.LOADER_RESULT_TOO_BIG,
+        f"rom: spam: no room for {NEARLY_ALL_THERE_ARE} bytes at "
+        f"{SRAM_BASE:#x}",
+        id="said to be nearly 4 GiB",
     ),
     pytest.param(
         Offer(an_image(A_PROGRAM, at=0)),

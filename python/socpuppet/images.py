@@ -49,6 +49,7 @@ _BUILD_SCRIPT = pathlib.Path("firmware/build.py")
 #: for together. Zephyr's are each named for the board they were built for.
 _BUILT_BY = {
     "rom_*": "rom",
+    "loader_*": "rom",
     "sbi_payload.*": "rom",
     "test_payload.*": "opensbi",
     "fw_jump.*": "opensbi linux",

@@ -22,8 +22,10 @@ from socpuppet.boards.accelerator_card import (
 from socpuppet.boards.boot import from_host
 from socpuppet.placed import Placed
 
-#: The program of such a card's ROM (firmware/accelerator_boot).
+#: The programs such a card boots with (firmware/accelerator_boot): its
+#: ROM's, and the loader its host offers.
 ROM = "rom_accelerator.elf"
+LOADER = "loader_accelerator.elf"
 
 
 class Played(NamedTuple):

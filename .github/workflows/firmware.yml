@@ -44,10 +44,11 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   firmware-rom:
-    # The boot ROMs, and sbi_payload, built with the SDK's compiler. An ELF
-    # image is the same file whatever machine the simulator runs on, so
-    # each part of the firmware is built once, here, and handed to the
-    # jobs that boot it. Each is cached on what it is built from.
+    # The boot ROMs, a card's loader, and sbi_payload, built with the
+    # SDK's compiler. An ELF image is the same file whatever machine the
+    # simulator runs on, so each part of the firmware is built once, here,
+    # and handed to the jobs that boot it. Each is cached on what it is
+    # built from.
     name: The boot ROMs
     needs: zephyr
     runs-on: ubuntu-26.04
@@ -58,6 +59,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
+            build/firmware/loader_*.bin
+            build/firmware/loader_*.elf
             build/firmware/rom_*.bin
             build/firmware/rom_*.elf
             build/firmware/sbi_payload.bin
@@ -78,6 +81,8 @@ jobs:
         with:
           name: firmware-rom
           path: |
+            build/firmware/loader_*.bin
+            build/firmware/loader_*.elf
             build/firmware/rom_*.bin
             build/firmware/rom_*.elf
             build/firmware/sbi_payload.bin

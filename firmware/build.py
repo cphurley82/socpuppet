@@ -10,9 +10,9 @@ The parts, each of which fetches or builds what it needs first:
   llvm         the SDK's LLVM, for OpenSBI and EDK2
   zephyr-tree  Zephyr itself, a venv for its build scripts and twister's,
                and a west workspace around it
-  rom          the boot ROM, for each kind of CPU, the ROM of a card that
-               boots from its host, and sbi_payload, a program of ours for
-               OpenSBI to jump to
+  rom          the boot ROM, for each kind of CPU, the ROM and the loader
+               of a card that boots from its host, and sbi_payload, a program
+               of ours for OpenSBI to jump to
   opensbi      OpenSBI for the host, as fw_jump, with its test_payload
   zephyr       Zephyr's images: four samples and two of its tests, and
                four applications of ours, for the boards they run on
@@ -647,8 +647,8 @@ class Build:
         includes the register maps the Zephyr module carries, for the
         system controller and for the header of the image it loads.
 
-        An accelerator card with no flash has a ROM of its own, which gets
-        its loader from the card's host.
+        An accelerator card with no flash has a ROM of its own, and the
+        loader that ROM gets from the card's host.
 
         sbi_payload is a program in supervisor mode that makes the calls of
         SBI's that OpenSBI's test_payload does not. It is built as the ROM
@@ -679,6 +679,15 @@ class Build:
             card / "board.h",
             rom / "rom.ld",
             (BOOT, card, card / "rom"),
+        )
+        say("Building the loader that ROM gets from the card's host")
+        self.bare_metal(
+            self.out / "loader_accelerator",
+            "rv32imac_zicsr",
+            "ilp32",
+            card / "board.h",
+            card / "loader" / "loader.ld",
+            (BOOT, card, card / "loader"),
         )
         say("Building the payload of ours for OpenSBI")
         payload = REPOSITORY / "firmware" / "sbi_payload"

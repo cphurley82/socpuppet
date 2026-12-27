@@ -362,12 +362,14 @@ def test_the_rom_is_built_for_each_kind_of_cpu_and_the_cards_and_the_payload(
         "rom_rv64",
         "rom_rv32",
         "rom_accelerator",
+        "loader_accelerator",
         "sbi_payload",
     }
     for image, march, mabi in (
         ("rom_rv64", "-march=rv64imac_zicsr", "-mabi=lp64"),
         ("rom_rv32", "-march=rv32imac_zicsr", "-mabi=ilp32"),
         ("rom_accelerator", "-march=rv32imac_zicsr", "-mabi=ilp32"),
+        ("loader_accelerator", "-march=rv32imac_zicsr", "-mabi=ilp32"),
         ("sbi_payload", "-march=rv64imac_zicsr", "-mabi=lp64"),
     ):
         assert march in compiled[image]
@@ -1197,6 +1199,7 @@ class Firmware:
             "firmware/accelerator_boot/spam.c",
             "firmware/accelerator_boot/board.h",
             "firmware/accelerator_boot/rom/spam.c",
+            "firmware/accelerator_boot/loader/spam.c",
             "firmware/boot/start.S",
             "firmware/boot/eggs.c",
             "firmware/rom/spam.c",

@@ -71,14 +71,23 @@ class HostThatBootsTheCard:
     """🎭 A host's side of a boot, which keeps what the card told it.
 
     It offers each of `offers` in turn, the next when one is refused, and
-    has the `images` a loader may ask for, by number. It has room for
-    `log_size` bytes of the card's boot log.
+    has the `images` a loader may ask for, by number, which it says are at
+    `images_said_to_be_at`. It has room for `log_size` bytes of the card's
+    boot log.
     """
 
-    def __init__(self, *, offers, images, log_size=LOG_SIZE):
+    def __init__(
+        self,
+        *,
+        offers,
+        images,
+        log_size=LOG_SIZE,
+        images_said_to_be_at=FIRMWARE_AT,
+    ):
         self._offers = list(offers)
         self._images = images
         self._log_size = log_size
+        self._images_said_to_be_at = images_said_to_be_at
         self.stages = []
         self.loader_results = []
         self.asks = []
@@ -90,6 +99,12 @@ class HostThatBootsTheCard:
         """Steps that boot the card: until its firmware runs, or is refused."""
         yield from self.make_ready()
         while not self._loader_is_done() or self._firmware_is_to_run():
+            yield from self.see_to(self._answer)
+
+    def see_the_loader_through(self):
+        """Steps that boot the card until its loader has no more to ask."""
+        yield from self.make_ready()
+        while not self._loader_is_done():
             yield from self.see_to(self._answer)
 
     def make_ready(self):
@@ -191,7 +206,7 @@ class HostThatBootsTheCard:
             else:
                 yield sp.write(FIRMWARE_AT, image)
                 yield from self._set_pair(
-                    "IMAGE_ADDRESS", FIRMWARE_AT + ask.offset
+                    "IMAGE_ADDRESS", self._images_said_to_be_at + ask.offset
                 )
         yield from self._set("IMAGE_ANSWER", answer)
 

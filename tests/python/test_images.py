@@ -101,6 +101,7 @@ class TestFindingAnImage:
         [
             ("rom_rv64.elf", "rom"),
             ("sbi_payload.elf", "rom"),
+            ("loader_accelerator.elf", "rom"),
             (opensbi.FW_JUMP_BIN, "opensbi linux"),
             ("test_payload.elf", "opensbi"),
             (linux.LINUX_BIN, "opensbi linux"),
