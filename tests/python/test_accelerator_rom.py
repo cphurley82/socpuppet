@@ -11,9 +11,9 @@ import zlib
 import pytest
 
 import socpuppet as sp
-from card_with_a_cpu import play
+from card_with_a_cpu import BOOT_RAM_BASE, play
 from flashless_card import LOG_AT, NOWHERE, HostThatBootsTheCard, Offer
-from riscv_program import says
+from riscv_program import T0, T1, li, lui, machine_code, says, store
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, UART_BASE
 from socpuppet.boot_image import BootImage
@@ -49,12 +49,13 @@ def a_host(*offers, **options):
     return HostThatBootsTheCard(offers=offers, images={}, **options)
 
 
+def nothing_is_asked(_):
+    """No steps: these loaders ask the host nothing."""
+    yield from ()
+
+
 def until_a_loader_is_accepted(host):
     """The host's steps until the ROM has accepted a loader of its."""
-
-    def nothing_is_asked(_):
-        yield from ()
-
     yield from host.make_ready()
     while ACCEPTED not in host.loader_results:
         yield from host.see_to(nothing_is_asked)
@@ -82,6 +83,43 @@ class TestWhenTheHostOffersALoader:
         assert host.log == (
             f"rom: spam: {len(A_PROGRAM)} bytes to {SRAM_BASE:#x}, "
             f"jumping to {SRAM_BASE:#x}\n"
+        )
+
+
+def that_overwrites_the_roms_line(length):
+    """A loader that puts `length` where the ROM has its line's, and traps.
+
+    Its last instruction is four bytes of zeros, which RISC-V keeps as one
+    no CPU has.
+    """
+    return an_image(
+        machine_code(
+            [
+                lui(T0, BOOT_RAM_BASE >> 12),
+                li(T1, length),
+                store(T1, T0, 0, xlen=32),
+                0,
+            ]
+        )
+    )
+
+
+class TestWhenALoaderOverwritesTheRomsMemoryAndThenTraps:
+    @pytest.mark.parametrize("length", [5, 2047])
+    def test_the_host_reads_which_trap_and_where(self, length, firmware):
+        host = a_host(Offer(that_overwrites_the_roms_line(length)))
+
+        def steps():
+            yield from until_a_loader_is_accepted(host)
+            while "trap" not in host.log:
+                yield from host.see_to(nothing_is_asked)
+
+        play(steps(), firmware, timeout=LONG_ENOUGH)
+
+        # mcause 2 is an instruction the CPU does not have.
+        assert host.log.endswith(
+            "\nrom: stopped by a trap: mcause 0x2, "
+            f"mepc {SRAM_BASE + 12:#x}, mtval 0x0\n"
         )
 
 

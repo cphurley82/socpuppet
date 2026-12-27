@@ -27,6 +27,10 @@ from socpuppet.placed import Placed
 ROM = "rom_accelerator.elf"
 LOADER = "loader_accelerator.elf"
 
+#: Where those two keep the line they are saying, in the card's SRAM, with
+#: its length first.
+BOOT_RAM_BASE = 0x2003_F000
+
 
 class Played(NamedTuple):
     """What came of a host's steps, and the card they were played opposite."""

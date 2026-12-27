@@ -21,10 +21,7 @@
  */
 #define PIECE 4096U
 
-void say_who(void)
-{
-	say("loader: ");
-}
+const char program_name[] = "loader: ";
 
 /* Asks the host for something, and returns its answer. */
 static uint32_t ask(uint32_t what)

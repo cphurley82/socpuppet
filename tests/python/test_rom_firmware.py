@@ -12,6 +12,7 @@ import re
 
 import pytest
 
+from card_with_a_cpu import BOOT_RAM_BASE
 from socpuppet.boards import accelerator_card, boot, cpu_kit, host
 
 ROM = pathlib.Path(__file__).parents[2] / "firmware/rom"
@@ -94,6 +95,9 @@ class TestWhereACardsBootProgramsHaveItsThings:
     )
     def test_each_is_where_the_board_has_it(self, name, address):
         assert defined(name, FOR_A_CARD) == address
+
+    def test_their_own_memory_is_where_other_tests_take_it_to_be(self):
+        assert defined("BOOT_RAM_BASE", FOR_A_CARD) == BOOT_RAM_BASE
 
 
 class TestWhereTheBootRomIsLinkedToRunFrom:

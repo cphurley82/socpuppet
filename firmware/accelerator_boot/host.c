@@ -167,9 +167,20 @@ void put(char character)
 	}
 }
 
-void host_start(uint32_t stage)
+/*
+ * Every line starts here, and starts afresh. What is in memory may not be
+ * the end of the last line: after a jump the memory is the next program's
+ * to write in, and if that traps with no handler of its own, start.S has
+ * this program say so.
+ */
+void say_who(void)
 {
 	LINE->length = 0;
+	say(program_name);
+}
+
+void host_start(uint32_t stage)
+{
 	frontend_set(ACCELERATOR_FRONTEND_BOOT_STAGE, stage);
 }
 

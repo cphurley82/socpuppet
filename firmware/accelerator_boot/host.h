@@ -14,10 +14,10 @@
 uint32_t frontend_get(uint32_t offset);
 void frontend_set(uint32_t offset, uint32_t value);
 
-/*
- * What a boot program does first: nothing is said yet, and the host is
- * told which stage the boot has got to.
- */
+/* What each program has of its own: its name, "rom: ", for its lines. */
+extern const char program_name[];
+
+/* What a boot program does first: tells the host which stage this is. */
 void host_start(uint32_t stage);
 
 /*

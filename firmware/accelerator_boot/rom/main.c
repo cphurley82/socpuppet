@@ -13,13 +13,9 @@
 #include <stdint.h>
 
 #include "../../boot/image.h"
-#include "../../boot/say.h"
 #include "../host.h"
 
-void say_who(void)
-{
-	say("rom: ");
-}
+const char program_name[] = "rom: ";
 
 static uint32_t from_the_offer(uint32_t offset, uint32_t length, uintptr_t to)
 {
