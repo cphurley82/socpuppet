@@ -10,7 +10,9 @@
  * the firmware when the host rings the doorbell, and interrupts the host
  * when its response ring goes from empty to not.
  *
- * What a firmware does with it, for ever:
+ * What a firmware does with it, once and then for ever:
+ *
+ *	accelerator_frontend_say_running(dev);
  *
  *	uint32_t happened = accelerator_frontend_wait(dev);
  *
@@ -52,6 +54,12 @@ struct accelerator_ring {
 	uint64_t base;
 	uint32_t slots;
 };
+
+/*
+ * Says that the firmware runs, which is the last stage of a boot from the
+ * host. A card that boots from a flash has no stages, and drops it.
+ */
+void accelerator_frontend_say_running(const struct device *dev);
 
 /*
  * Sleeps until the host has enabled or disabled the card, or rung the

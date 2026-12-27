@@ -52,6 +52,11 @@ static void set(const struct device *dev, uint32_t offset, uint32_t value)
 	sys_write32(value, config->base + offset);
 }
 
+void accelerator_frontend_say_running(const struct device *dev)
+{
+	set(dev, ACCELERATOR_FRONTEND_BOOT_STAGE, ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE);
+}
+
 uint32_t accelerator_frontend_wait(const struct device *dev)
 {
 	struct accelerator_frontend_data *data = dev->data;

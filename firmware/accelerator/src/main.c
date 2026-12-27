@@ -3,7 +3,8 @@
  *
  * The card's hardware keeps the heads and tails of the host's two rings,
  * copies data and does the arithmetic, and the firmware makes the
- * decisions. What it does, for ever:
+ * decisions. First it says that it runs, which a host that booted the card
+ * waits for. Then, for ever:
  *
  *   1. Wait for the frontend to say something has happened.
  *   2. If the host has disabled the card, forget every program, and say so.
@@ -138,6 +139,7 @@ static void the_host_rang_the_doorbell(void)
 
 int main(void)
 {
+	accelerator_frontend_say_running(card_frontend);
 	programs_start(accelerator_frontend_memory_size(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
 	/* The scale-up link comes up as the card does, saying which card
