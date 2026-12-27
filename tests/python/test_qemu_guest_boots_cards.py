@@ -18,6 +18,18 @@ import pytest
 import socpuppet as sp
 from bad_images import bad_images
 from card_with_a_cpu import LOADER, ROM
+from riscv_program import (
+    BACK_ONE,
+    T0,
+    T1,
+    WFI,
+    ZERO,
+    li,
+    lui,
+    lw,
+    machine_code,
+    store,
+)
 from socpuppet import boot_image
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.boot import ROM_BASE, from_host
@@ -62,6 +74,30 @@ STARTS_ITS_CPU_AGAIN = (
         0x0062_A623,  # sw t1, RESET_REQUEST(t0)
     )
     + SLEEPS_FOR_EVER
+)
+
+#: A loader that asks for none of the firmware's bytes, and then says that
+#: the firmware is refused, for the reason numbered one past the host's
+#: answer: a host that says OK, which is 1, is told NOT_AN_IMAGE, which is 2.
+#: So the error it raises says what it answered.
+ASKS_FOR_NO_BYTES = machine_code(
+    (
+        lui(T0, FRONTEND_BASE >> 12),
+        li(T1, accelerator_frontend.IMAGE_NUMBER_FIRMWARE),
+        store(T1, T0, accelerator_frontend.IMAGE_NUMBER, xlen=32),
+        store(ZERO, T0, accelerator_frontend.IMAGE_OFFSET, xlen=32),
+        store(ZERO, T0, accelerator_frontend.IMAGE_LENGTH, xlen=32),
+        li(T1, accelerator_frontend.IMAGE_ASK_READ),
+        store(T1, T0, accelerator_frontend.IMAGE_ASK, xlen=32),
+        lw(T1, T0, accelerator_frontend.IMAGE_ANSWER),
+        0xFE03_0EE3,  # beqz t1, back to the load, until there is an answer
+        0x0013_0313,  # addi t1, t1, 1
+        store(T1, T0, accelerator_frontend.IMAGE_RESULT, xlen=32),
+        li(T1, accelerator_frontend.IMAGE_ASK_END),
+        store(T1, T0, accelerator_frontend.IMAGE_ASK, xlen=32),
+        WFI,
+        BACK_ONE,
+    )
 )
 
 #: The program that says how a card booted, and what it says before each line.
@@ -142,6 +178,7 @@ def a_card_booted_said(flashless_cards, the_files) -> list[str]:
         f"bad/{name.replace(' ', '/')}.img": image
         for name, (_, image, _, _) in IMAGES_IT_REFUSES.items()
     }
+    bad["bad/loader/asks for no bytes.img"] = a_loader(ASKS_FOR_NO_BYTES)
     return booted(
         flashless_cards(1), program=BOOTS_A_CARD, files=the_files | bad
     )
@@ -288,6 +325,15 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             for name, (which, _, reason, words) in IMAGES_IT_REFUSES.items()
         }, "\n".join(a_card_booted_said)
 
+    def test_a_loader_that_asks_for_no_bytes_is_told_the_image_has_them(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "loader asks for no bytes")
+
+        assert "CardBootRefused: firmware NOT_AN_IMAGE" in said, "\n".join(
+            a_card_booted_said
+        )
+
     def test_a_program_that_opens_it_once_its_files_are_mended_has_it_booted(
         self, a_card_booted_said
     ):
@@ -355,24 +401,27 @@ class TestWhenTheCardsDriverCannotBootACard:
     def test_a_card_that_starts_again_in_the_middle_of_its_boot_is_given_up(
         self, flashless_cards, the_files
     ):
-        starts_again = boot_image.BootImage(
-            name="spam",
-            xlen=32,
-            load_address=LOADER_BASE,
-            entry=LOADER_BASE,
-            payload=STARTS_ITS_CPU_AGAIN,
-        ).to_bytes()
-
         said = booted(
             flashless_cards(1),
             program=BOOTS_A_CARD,
-            files={**the_files, LOADER_FILE: starts_again},
+            files={**the_files, LOADER_FILE: a_loader(STARTS_ITS_CPU_AGAIN)},
         )
 
         assert any(
             line.startswith("enable CardBootError: ECONNRESET: ")
             for line in what_was_said(said, "at first")
         ), "\n".join(said)
+
+
+def a_loader(program):
+    """`program`, in machine code, as a loader's boot image."""
+    return boot_image.BootImage(
+        name="spam",
+        xlen=32,
+        load_address=LOADER_BASE,
+        entry=LOADER_BASE,
+        payload=program,
+    ).to_bytes()
 
 
 def what_was_said(said, when, *, of=""):

@@ -314,8 +314,11 @@ static int sp_boot_find_the_piece(struct sp_booting *booting, u32 number)
 		return ACCELERATOR_RINGS_IMAGE_ANSWER_NO_SUCH_IMAGE;
 	offset = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_OFFSET);
 	length = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_LENGTH);
-	if (!length || length > image->size || offset > image->size - length)
+	if (length > image->size || offset > image->size - length)
 		return ACCELERATOR_RINGS_IMAGE_ANSWER_NOT_IN_IMAGE;
+	/* The image has all of no bytes, and there is nothing to lend. */
+	if (!length)
+		return ACCELERATOR_RINGS_IMAGE_ANSWER_OK;
 	ret = sp_boot_lend(booting, image->data + offset, length,
 			   ACCELERATOR_RINGS_IMAGE_ADDRESS_LOW);
 	return ret ? ret : ACCELERATOR_RINGS_IMAGE_ANSWER_OK;

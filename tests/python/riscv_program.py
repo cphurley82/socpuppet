@@ -55,6 +55,11 @@ def auipc(rd):
     return (rd << 7) | 0x17
 
 
+def lw(rd, rs1, offset):
+    """rd = the 32-bit word at `offset` (below 2048) past rs1."""
+    return (offset << 20) | (rs1 << 15) | (2 << 12) | (rd << 7) | 0x03
+
+
 def store(rs2, rs1, offset, *, xlen):
     """Store rs2, all `xlen` bits of it, at `offset` (below 2048) past rs1."""
     width = {32: 2, 64: 3}[xlen]
