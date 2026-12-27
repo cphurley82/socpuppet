@@ -9,7 +9,7 @@ import pytest
 
 import socpuppet as sp
 from accelerator_mlp import a_small_mlp
-from card_with_a_cpu import LOADER, play
+from card_with_a_cpu import LOADER, leave_it, play
 from flashless_card import (
     FIRMWARE,
     RAM_BASE,
@@ -83,9 +83,6 @@ class TestACardWithNoFlash:
         self, a_host, firmware
     ):
         first, second = a_host(), a_host()
-
-        def leave_it(_):
-            yield from ()
 
         def steps():
             yield from first.make_ready()

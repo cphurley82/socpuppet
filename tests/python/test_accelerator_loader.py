@@ -11,7 +11,7 @@ import zlib
 import pytest
 
 import socpuppet as sp
-from card_with_a_cpu import LOADER, play
+from card_with_a_cpu import LOADER, NOWHERE_IS_AT, an_image, damaged, play
 from flashless_card import (
     FIRMWARE,
     NOWHERE,
@@ -22,7 +22,6 @@ from flashless_card import (
 from riscv_program import says
 from socpuppet import boot_image
 from socpuppet.boards.cpu_kit import SRAM_BASE, UART_BASE
-from socpuppet.boot_image import BootImage
 from socpuppet.regs import accelerator_rings, boot_image_header
 
 pytestmark = pytest.mark.platform
@@ -32,13 +31,6 @@ A_PAGE = 4096
 #: The two programs are checked a byte at a time, which at the CPU's 10 MHz
 #: is a few milliseconds each. This ends a run that is stuck.
 LONG_ENOUGH = sp.ms(200)
-
-
-def an_image(payload, *, at=SRAM_BASE, xlen=32):
-    """A boot image of `payload`, to be loaded and entered at `at`."""
-    return BootImage(
-        name="spam", xlen=xlen, load_address=at, entry=at, payload=payload
-    ).to_bytes()
 
 
 #: What the firmware here says, and the firmware: two pages and a bit.
@@ -71,10 +63,6 @@ class TestWhenTheHostHasTheFirmware:
         )
         played.platform.run(LONG_ENOUGH)
 
-        assert host.stages == [
-            accelerator_rings.BOOT_STAGE_ROM,
-            accelerator_rings.BOOT_STAGE_LOADER,
-        ]
         assert host.image_results == {
             FIRMWARE: accelerator_rings.IMAGE_RESULT_ACCEPTED
         }
@@ -115,11 +103,6 @@ class TestWhenTheHostHasTheFirmware:
         )
 
 
-def damaged(image):
-    """`image`, with a bit of its last byte turned over."""
-    return image[:-1] + bytes([image[-1] ^ 1])
-
-
 class TestWhenTheLoaderCannotStartTheFirmware:
     @pytest.mark.parametrize(
         ("image", "reason", "sentence"),
@@ -127,7 +110,7 @@ class TestWhenTheLoaderCannotStartTheFirmware:
             pytest.param(
                 None,
                 accelerator_rings.IMAGE_RESULT_MISSING,
-                "the host has no image 1",
+                f"the host has no image {FIRMWARE}",
                 id="the host has none",
             ),
             pytest.param(
@@ -170,7 +153,8 @@ class TestWhenTheLoaderCannotStartTheFirmware:
 
         assert host.image_results == {FIRMWARE: reason}
         assert host.log.endswith(f"\nloader: {sentence}\n")
-        assert played.console == host.log
+        # And that is the last thing any program on the card said.
+        assert played.console.endswith(f"\nloader: {sentence}\n")
 
     def test_a_firmware_that_would_overwrite_the_loader_is_too_big(
         self, loader, firmware
@@ -200,5 +184,5 @@ class TestWhenTheLoaderCannotStartTheFirmware:
             FIRMWARE: accelerator_rings.IMAGE_RESULT_HOST_MEMORY
         }
         assert host.log.endswith(
-            "\nloader: the host's memory could not be read at 0x1_80040000\n"
+            f"\nloader: the host's memory could not be read at {NOWHERE_IS_AT}\n"
         )

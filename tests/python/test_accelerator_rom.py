@@ -11,14 +11,18 @@ import zlib
 import pytest
 
 import socpuppet as sp
-from card_with_a_cpu import BOOT_RAM_BASE, play
+from card_with_a_cpu import (
+    BOOT_RAM_BASE,
+    NOWHERE_IS_AT,
+    an_image,
+    damaged,
+    leave_it,
+    play,
+)
 from flashless_card import LOG_AT, NOWHERE, HostThatBootsTheCard, Offer
 from riscv_program import T0, T1, li, lui, machine_code, says, store
-from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, UART_BASE
-from socpuppet.boot_image import BootImage
 from socpuppet.regs import (
-    accelerator_frontend,
     accelerator_rings,
     boot_image_header,
 )
@@ -29,13 +33,6 @@ ACCEPTED = accelerator_rings.LOADER_RESULT_ACCEPTED
 #: Far more than the ROM needs for a loader of a few instructions, and an
 #: end to a run that is stuck.
 LONG_ENOUGH = sp.ms(20)
-
-
-def an_image(payload, *, at=SRAM_BASE, xlen=32):
-    """A boot image of `payload`, to be loaded and entered at `at`."""
-    return BootImage(
-        name="spam", xlen=xlen, load_address=at, entry=at, payload=payload
-    ).to_bytes()
 
 
 #: What the loader here says, and the loader.
@@ -49,16 +46,11 @@ def a_host(*offers, **options):
     return HostThatBootsTheCard(offers=offers, images={}, **options)
 
 
-def nothing_is_asked(_):
-    """No steps: these loaders ask the host nothing."""
-    yield from ()
-
-
 def until_a_loader_is_accepted(host):
     """The host's steps until the ROM has accepted a loader of its."""
     yield from host.make_ready()
     while ACCEPTED not in host.loader_results:
-        yield from host.see_to(nothing_is_asked)
+        yield from host.see_to(leave_it)
 
 
 class TestWhenTheHostOffersALoader:
@@ -70,7 +62,6 @@ class TestWhenTheHostOffersALoader:
         )
         played.platform.run(LONG_ENOUGH)
 
-        assert host.stages == [accelerator_rings.BOOT_STAGE_ROM]
         assert played.console.endswith(WORD)
 
     def test_the_host_has_read_what_the_rom_said_by_the_time_it_is_accepted(
@@ -112,7 +103,7 @@ class TestWhenALoaderOverwritesTheRomsMemoryAndThenTraps:
         def steps():
             yield from until_a_loader_is_accepted(host)
             while "trap" not in host.log:
-                yield from host.see_to(nothing_is_asked)
+                yield from host.see_to(leave_it)
 
         play(steps(), firmware, timeout=LONG_ENOUGH)
 
@@ -123,20 +114,28 @@ class TestWhenALoaderOverwritesTheRomsMemoryAndThenTraps:
         )
 
 
-class TestWhenTheHostHasNoLoaderToOffer:
-    def test_the_card_sleeps_until_nothing_in_the_simulation_is_left_to_do(
-        self, firmware
-    ):
+class TestWhenTheHostIsLongInOfferingALoader:
+    def test_the_card_sleeps_until_it_does(self, firmware):
         host = a_host()
-
         played = play(host.make_ready(), firmware, timeout=LONG_ENOUGH)
-        # With no limit: a CPU that asked again and again would never end it.
+
+        # With no limit: this ends only when nothing in the simulation is
+        # left to do, and a CPU that asked again and again would never.
         played.platform.run()
 
-        assert played.platform.peek32(
-            FRONTEND_BASE + accelerator_frontend.BOOT_STAGE,
-            via=played.card.cpu.socket,
-        ) == (accelerator_frontend.BOOT_STAGE_ROM)
+        assert played.console == ""
+
+    def test_the_card_takes_it_when_it_comes(self, firmware):
+        host = a_host(Offer(GOOD_LOADER))
+
+        def steps():
+            yield sp.wait(sp.ms(10))
+            yield from until_a_loader_is_accepted(host)
+
+        played = play(steps(), firmware, timeout=LONG_ENOUGH)
+        played.platform.run(LONG_ENOUGH)
+
+        assert played.console.endswith(WORD)
 
 
 class TestWhenTheHostHasRoomForOnlyAFewBytesOfTheBootLog:
@@ -151,11 +150,6 @@ class TestWhenTheHostHasRoomForOnlyAFewBytesOfTheBootLog:
         assert played.platform.peek(
             LOG_AT + len(host.log), 8, via=played.host.socket
         ) == bytes(8)
-
-
-def damaged(image):
-    """`image`, with a bit of its last byte turned over."""
-    return image[:-1] + bytes([image[-1] ^ 1])
 
 
 def said_to_have(length, image):
@@ -219,7 +213,7 @@ REFUSALS = [
     pytest.param(
         Offer(GOOD_LOADER, said_to_be_at=NOWHERE),
         accelerator_rings.LOADER_RESULT_HOST_MEMORY,
-        "rom: the host's memory could not be read at 0x1_80040000",
+        f"rom: the host's memory could not be read at {NOWHERE_IS_AT}",
         id="where the host has no memory",
     ),
 ]

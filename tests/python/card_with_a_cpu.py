@@ -14,12 +14,14 @@ anything.
 from typing import Any, NamedTuple
 
 import socpuppet as sp
-from flashless_card import RAM_BASE, RAM_SIZE, REGISTERS
+from flashless_card import NOWHERE, RAM_BASE, RAM_SIZE, REGISTERS
 from socpuppet.boards.accelerator_card import (
     AcceleratorCard,
     add_accelerator_function,
 )
 from socpuppet.boards.boot import from_host
+from socpuppet.boards.cpu_kit import SRAM_BASE
+from socpuppet.boot_image import BootImage
 from socpuppet.placed import Placed
 
 #: The programs such a card boots with (firmware/accelerator_boot): its
@@ -30,6 +32,28 @@ LOADER = "loader_accelerator.elf"
 #: Where those two keep the line they are saying, in the card's SRAM, with
 #: its length first.
 BOOT_RAM_BASE = 0x2003_F000
+
+
+def an_image(payload, *, at=SRAM_BASE, xlen=32):
+    """A boot image of `payload`, to be loaded and entered at `at`."""
+    return BootImage(
+        name="spam", xlen=xlen, load_address=at, entry=at, payload=payload
+    ).to_bytes()
+
+
+def damaged(image):
+    """`image`, with a bit of its last byte turned over."""
+    return image[:-1] + bytes([image[-1] ^ 1])
+
+
+def leave_it(_):
+    """An answer to what a loader asks that is none: no steps at all."""
+    yield from ()
+
+
+#: Where the ROM and the loader say `NOWHERE` is, as they write an address
+#: of the host's.
+NOWHERE_IS_AT = f"{NOWHERE >> 32:#x}_{NOWHERE & 0xFFFF_FFFF:08x}"
 
 
 class Played(NamedTuple):

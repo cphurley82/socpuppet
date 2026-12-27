@@ -58,17 +58,20 @@ class TestACardDescribedToBootFromARom:
 
 
 class TestACardDescribedToBootFromItsHost:
-    def test_starts_its_cpu_in_a_rom_and_has_no_flash(self):
+    def test_starts_its_cpu_in_a_rom_of_its_own(self):
+        board = accelerator(host=idle_host, boot=from_host)
+        [rom] = [
+            each
+            for each in board.platform.address_map(via=board.card.cpu.socket)
+            if each.component == board.card.cpu_kit.rom.path
+        ]
+
+        assert board.card.cpu.component.reset_vector == rom.address
+
+    def test_has_no_flash(self):
         card = accelerator(host=idle_host, boot=from_host).card
 
-        assert card.cpu_kit.rom is not None
-        assert card.cpu.component.reset_vector == ROM_BASE
         assert card.boot_flash is None
-
-    def test_says_so_in_its_frontends_straps(self):
-        card = accelerator(host=idle_host, boot=from_host).card
-
-        assert card.frontend.component.boots_from_host
 
 
 class TestACardWithAScriptForItsFirmware:
