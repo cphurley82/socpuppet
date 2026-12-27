@@ -658,9 +658,9 @@ class PcieCardDriver:
                     "This card has no flash and boots from its host, and the "
                     "host was given nothing to boot it with. Give it a "
                     "loader and the card's firmware: bring_up_the_card("
-                    "images=sp.CardImages(loader=..., firmware=...)), or 🎭 "
-                    "images=scripted_images() for a card with the stand-in "
-                    "for its firmware."
+                    "images=real_images()), or 🎭 images=scripted_images() "
+                    "for a card with the stand-in for its firmware. Images "
+                    "of your own go in an sp.CardImages."
                 )
             self.boot_log = yield from CardBoot(
                 self._images,

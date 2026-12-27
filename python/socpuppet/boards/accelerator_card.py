@@ -14,7 +14,8 @@ host board's slots (docs/models/accelerator-card.md).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import CardImages
@@ -130,6 +131,30 @@ def scripted_images() -> CardImages:
     `bring_up_the_card(images=scripted_images())`.
     """
     return scripted_firmware().images()
+
+
+def real_images(
+    find: Callable[[str], os.PathLike[str]] | None = None,
+) -> CardImages:
+    """What a host hands a card with a CPU, to boot it: the real programs.
+
+    For a card described with `boot=from_host`, whose ROM has been given
+    `rom_accelerator.elf`: `bring_up_the_card(images=real_images())`. They
+    are the loader of firmware/accelerator_boot and the Zephyr application
+    of firmware/accelerator.
+
+    `find` says where an image is, by its file's name. Unless told it is
+    `socpuppet.images.find`: in the build directory, or fetched.
+    """
+    # ⚠️ Imported here: a QEMU guest's Python imports this module, and has no
+    # zlib, which both of these need.
+    from socpuppet import boot_image, images
+
+    find = find or images.find
+    return CardImages(
+        loader=boot_image.wrap(find("loader_accelerator.elf")),
+        firmware=boot_image.wrap(find("accelerator_socpuppet_accelerator.elf")),
+    )
 
 
 def add_accelerator_function(

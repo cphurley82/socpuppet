@@ -32,6 +32,7 @@ from accelerator_mlp import (
     an_input,
     from_floats,
 )
+from card_with_a_cpu import ROM as ROM_OF_A_CARD
 from cast import ROM_FOR_A_32_BIT_CPU
 from fake_card import AReadyFabric
 from socpuppet import tensor_operations
@@ -43,6 +44,7 @@ from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
     card_registers,
+    real_images,
     scripted_firmware,
     scripted_images,
 )
@@ -62,17 +64,21 @@ from socpuppet.regs import (
 IMAGE = "accelerator_socpuppet_accelerator.elf"
 
 
-#: The fixture's name for a card with no flash.
-BOOTED_BY_ITS_HOST = "the stand-in, booted by its host"
+#: The fixture's names for a card, by what firmware it has and how it gets
+#: it: the last two have no flash, and are booted by their host.
+STAND_IN = "the stand-in"
+ZEPHYR = "Zephyr"
+STAND_IN_FROM_HOST = "the stand-in, booted by its host"
+ZEPHYR_FROM_HOST = "Zephyr, booted by its host"
 
 
-@pytest.fixture(params=["the stand-in", BOOTED_BY_ITS_HOST, "Zephyr"])
+@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST])
 def a_card_runs(request, firmware):
     """Runs `steps(card)` as the host, with the card open.
 
-    Every test that asks for this runs three times: with 🎭 the stand-in
-    for the card's firmware, on a card that boots itself and on one that
-    its host boots, and with the Zephyr application. With `trace`,
+    Every test that asks for this runs four times: with 🎭 the stand-in for
+    the card's firmware and with the Zephyr application, each on a card that
+    boots itself and on one that its host boots. With `trace`,
     everything the card sends up to the host is recorded. Returns what
     the steps return, and the platform. Its `firmware_name` is what that
     firmware says it is, and its `traced_before` how many records there
@@ -84,38 +90,53 @@ def a_card_runs(request, firmware):
     into RAM, sets its variables only once, when it is loaded, so after a
     reset it starts with what it had.
     """
-    image = firmware(IMAGE) if request.param == "Zephyr" else None
+    is_scripted = request.param in (STAND_IN, STAND_IN_FROM_HOST)
+    is_booted_by_its_host = request.param in (
+        STAND_IN_FROM_HOST,
+        ZEPHYR_FROM_HOST,
+    )
+    images = None
+    if is_booted_by_its_host:
+        images = (
+            scripted_images() if is_scripted else real_images(find=firmware)
+        )
 
     def way_to_boot(*, from_rom):
-        if request.param == BOOTED_BY_ITS_HOST:
+        if is_booted_by_its_host:
             return boot.from_host
-        return boot.from_rom if image and from_rom else None
+        return boot.from_rom if from_rom and not is_scripted else None
+
+    def load(card, platform, *, from_rom):
+        if is_booted_by_its_host:
+            platform.load_elf(firmware(ROM_OF_A_CARD), via=card.cpu.socket)
+        else:
+            load_firmware(
+                platform,
+                firmware(IMAGE),
+                via=card.cpu.socket,
+                rom=firmware(ROM_FOR_A_32_BIT_CPU) if from_rom else None,
+            )
 
     def run(steps, *, trace=False, memory_size=MEMORY_SIZE, from_rom=False):
         returned = []
 
         def host():
-            card = yield from bring_up_the_card(images=scripted_images())
+            card = yield from bring_up_the_card(images=images)
             run.traced_before = len(board.platform.trace)
             returned.append((yield from steps(card)))
 
         board = accelerator(
             host=host,
-            firmware=None if image else scripted_firmware().script,
+            firmware=scripted_firmware().script if is_scripted else None,
             trace=trace,
             memory_size=memory_size,
             boot=way_to_boot(from_rom=from_rom),
         )
         board.platform.build()
-        if image:
-            load_firmware(
-                board.platform,
-                image,
-                via=board.card.cpu.socket,
-                rom=firmware(ROM_FOR_A_32_BIT_CPU) if from_rom else None,
-            )
+        if not is_scripted:
+            load(board.card, board.platform, from_rom=from_rom)
         # A script takes no simulated time, and the firmware a few
-        # milliseconds to boot and less for a request. A second is far
+        # milliseconds to boot, or 50 from its host, and less for a request. A second is far
         # more than either, and still ends a run that would never finish.
         board.platform.run_until(lambda: bool(returned), timeout=sp.ms(1000))
         assert returned, "The host's script did not get to its end."
@@ -140,9 +161,10 @@ def what_the_host_gets(a_card_runs):
 
 #: What each firmware says it is, by the fixture's name for it.
 FIRMWARE_NAMES = {
-    "the stand-in": "socpuppet script",
-    BOOTED_BY_ITS_HOST: "socpuppet script",
-    "Zephyr": "socpuppet zephyr",
+    STAND_IN: "socpuppet script",
+    STAND_IN_FROM_HOST: "socpuppet script",
+    ZEPHYR: "socpuppet zephyr",
+    ZEPHYR_FROM_HOST: "socpuppet zephyr",
 }
 #: Which step of waiting_for_nobody() waits.
 WAITING_STEP = 0

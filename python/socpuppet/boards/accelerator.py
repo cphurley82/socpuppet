@@ -70,6 +70,7 @@ from socpuppet.boards.accelerator_card import (
     add_accelerator_function,
     add_scripted_accelerator,
     card_group,
+    real_images,
     scripted_firmware,
     scripted_images,
 )
@@ -130,6 +131,7 @@ __all__ = [
     "bring_up_the_card",
     "bring_up_the_cards",
     "bring_up_the_switch",
+    "real_images",
     "scripted_firmware",
     "scripted_images",
     "wait_for_an_interrupt",
@@ -292,8 +294,9 @@ def bring_up_the_card(
     `Card`, ready to load programs.
 
     A card that boots from its host is booted first, with `images`, its
-    loader and its firmware: 🎭 `scripted_images()` for a card with the
-    stand-in for its firmware. A card that boots itself needs none.
+    loader and its firmware: `real_images()`, or 🎭 `scripted_images()` for
+    a card with the stand-in for its firmware. A card that boots itself
+    needs none.
 
     On a host with several cards it opens the first it finds, and
     `bring_up_the_cards` opens them all.

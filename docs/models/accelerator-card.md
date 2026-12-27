@@ -467,7 +467,40 @@ rom: stand-in loader: 25 bytes to 0x40001000, jumping to 0x40001000
 loader: stand-in firmware: 27 bytes to 0x40001100, jumping to 0x40001100
 ```
 
-🎭 The card here has the stand-in for its firmware, which plays the ROM and the loader before its own part. It copies each image in, checks it and speaks of it as the real two do, and runs neither, because a script runs no instructions. So `scripted_images()` are two small images whose programs are a sentence each. A card with a CPU has real ones, whose [own page](../../firmware/accelerator_boot/README.md) has every line they print. 🚧 The card's Linux driver does not hand a card its programs yet.
+🎭 The card here has the stand-in for its firmware, which plays the ROM and the loader before its own part. It copies each image in, checks it and speaks of it as the real two do, and runs neither, because a script runs no instructions. So `scripted_images()` are two small images whose programs are a sentence each.
+
+**With the real programs.** Leave `firmware=` out, and the card has a RISC-V CPU, which runs [the real ROM and loader](../../firmware/accelerator_boot/README.md) and then the Zephyr firmware. That page has what each does and every line it can print. Only the ROM's program is loaded from outside, since silicon has it from the factory, and `real_images()` is the other two, found by `images.find` as any firmware is:
+
+```python
+import socpuppet as sp
+from socpuppet import images
+from socpuppet.boards.accelerator import accelerator, bring_up_the_card, real_images
+from socpuppet.boards.boot import from_host
+
+logs = []
+
+def host():
+    card = yield from bring_up_the_card(images=real_images())
+    logs.append(card.boot_log)
+    yield from card.close()
+
+board = accelerator(host=host, boot=from_host)
+board.platform.build()
+board.platform.load_elf(images.find("rom_accelerator.elf"), via=board.card.cpu.socket)
+board.platform.run_until(lambda: logs, timeout=sp.ms(500))
+print(logs[0], end="")
+```
+
+It prints the same two lines, about other programs (an image's name has room for 32 characters):
+
+```text
+rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000
+loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
+```
+
+🚧 The card's Linux driver does not hand a card its programs yet. The host here is the 🧵 runtime.
+
+What the runtime does, whichever plays the card:
 
 - **The images are the host's, so the host gives them.** `sp.CardImages(loader=..., firmware=...)` is the two, as bytes, and `boot_image.wrap("zephyr.elf")` makes one of an ELF file. `bring_up_the_card`, `bring_up_the_cards` (the same images for every card) and `UserSpaceHost.open_card` take them as `images=`. The runtime keeps them, for the next boot. A card that boots itself needs none, and its host asks it nothing more than which kind it is.
 - **A boot starts with a reset.** The runtime cannot know what a host before it left the card in the middle of, so it puts the card back at its ROM first. A card whose firmware already runs is enabled as it is.
@@ -480,7 +513,7 @@ loader: stand-in firmware: 27 bytes to 0x40001100, jumping to 0x40001100
 | The error | What happened | What it carries |
 |---|---|---|
 | `sp.CardBootRefused` | The ROM refused the loader, or the loader the firmware. | `image`, which is `"loader"` or `"firmware"`, and `reason`, one of the results [the frontend's page](accelerator-frontend.md#the-hosts-registers) lists under `IMAGE_RESULT` |
-| `sp.CardBootStalled` | The card said nothing for 5 s of simulated time. | `stage`, the one it stopped at |
+| `sp.CardBootStalled` | The card said nothing for 5 s of simulated time. | `stage`, the one it stopped at. A program that came to an instruction the CPU has not got says so in the last line of the log |
 | `sp.CardBootError` itself | The card was back at its ROM in the middle of its boot: somebody else reset it, or its CPU started again. | |
 
 For a firmware image with a damaged byte, the message ends:
@@ -618,6 +651,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 |---|---|---|
 | The host interface's contract: identify, load, run, unload, abort, reset and every refusal, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | A boot from the host, on 🎭 the stand-in: a good one, every refusal, a card that stops or starts again half way, and a reset | `uv run pytest tests/python/test_accelerator_host_boot.py` | the build |
+| The same with the real ROM, loader and firmware on the card's CPU | `uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py` | the build; the Zephyr firmware and the boot ROMs (`uv run firmware/build.py zephyr rom`) |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the same |
 
 ## What it leaves out
@@ -635,4 +669,4 @@ Every request carries an `ID`, which its response echoes, and every response a `
 - `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
 - `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_boot.py` the host's side of a boot, `accelerator_rom.py` 🎭 the stand-in for the card's ROM and loader, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
 - `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl`, `accelerator_program.rdl` and `accelerator_entry.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
-- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it, and the stand-in on a card its host boots too: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, `tests/python/test_scale_up_forwarder.py` three joined with no switch, `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board, and `tests/python/test_linux_card_driver.py` has its driver bind them ([card-linux-driver.md](card-linux-driver.md)). `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
+- `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it, on a card that boots itself and on one its host boots: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, `tests/python/test_scale_up_forwarder.py` three joined with no switch, `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board, and `tests/python/test_linux_card_driver.py` has its driver bind them ([card-linux-driver.md](card-linux-driver.md)). `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
