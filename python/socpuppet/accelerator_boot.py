@@ -14,10 +14,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from socpuppet.accelerator_messages import HostBuffer
-from socpuppet.errors import CardBootRefused
+from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
 from socpuppet.ops import Steps, read, read32, write, write32, write64
 from socpuppet.regs import accelerator_rings as rings
-from socpuppet.time import ms
+from socpuppet.time import ms, s
 
 if TYPE_CHECKING:
     from socpuppet.accelerator_host import InterruptWait
@@ -26,6 +26,11 @@ if TYPE_CHECKING:
 #: How long the host waits for the card's interrupt before it looks at the
 #: card again, as the runtime does for a run (`LOOK_AGAIN`).
 _LOOK_AGAIN = ms(10)
+#: How long a card may say nothing before the host gives it up. The longest
+#: it is busy for is the sum of an image's bytes, which takes a small CPU a
+#: part of a second. ⚠️ For a host outside the simulation it is time on the
+#: wall, in which the card's CPU does less.
+_PATIENCE = s(5)
 #: How much room the host gives a card for its boot log: a line for each
 #: image is a hundred bytes or so.
 _LOG_SIZE = 4096
@@ -82,12 +87,15 @@ class CardBoot:
         #: Where the card is to write its boot log, if there was room.
         self._log_at: int | None = None
         self._log = ""
+        #: Whether the card's ROM has been offered the loader.
+        self._offered = False
 
     def run(self) -> Steps[str]:
         """Boot the card, from its reset until its firmware runs.
 
         Returns its boot log: what its ROM and its loader said. Raises
-        CardBootRefused if the card refused an image.
+        CardBootRefused if the card refused an image, CardBootStalled if it
+        said nothing for too long, and CardBootError if it started again.
         """
         # Whatever a host before this one left the card in the middle of,
         # it starts from its ROM.
@@ -136,7 +144,18 @@ class CardBoot:
             if happened & rings.BOOT_STATUS_STAGE:
                 stage = yield from self._get(rings.BOOT_STAGE)
                 if stage == rings.BOOT_STAGE_ROM:
+                    self._check_it_has_not_started_again()
                     yield from self._offer_the_loader()
+
+    def _check_it_has_not_started_again(self) -> None:
+        """Raise CardBootError if the card's ROM has been offered a loader."""
+        if self._offered:
+            raise CardBootError(
+                "The accelerator card started again from its ROM in the "
+                "middle of its boot: someone else reset it, or its CPU "
+                "started again by itself. Bring the card up again.",
+                boot_log=self._log,
+            )
 
     def _check(self, image: str, result: int) -> None:
         """Raise CardBootRefused unless the card accepted `image`."""
@@ -173,14 +192,36 @@ class CardBoot:
             self._log = text.decode(errors="replace")
 
     def _news(self) -> Steps[int]:
-        """Wait until the card has done something, and acknowledge it."""
+        """Wait until the card has done something, and acknowledge it.
+
+        Raises CardBootStalled if it does nothing for too long.
+        """
+        silent = 0
         while not (happened := (yield from self._get(rings.BOOT_STATUS))):
-            yield from self._interrupt(timeout=_LOOK_AGAIN)
+            if silent >= _PATIENCE:
+                yield from self._give_up()
+            # Another device's interrupt may end a wait early: only a whole
+            # one is counted.
+            if not (yield from self._interrupt(timeout=_LOOK_AGAIN)):
+                silent += _LOOK_AGAIN
         # First, and then what it is about: the card goes on meanwhile.
         yield from self._set(rings.BOOT_STATUS, happened)
         return happened
 
+    def _give_up(self) -> Steps[None]:
+        """Raise CardBootStalled, naming the stage the card is at."""
+        stage = yield from self._get(rings.BOOT_STAGE)
+        raise CardBootStalled(
+            f"The accelerator card has said nothing for {_PATIENCE // s(1)} s "
+            f"in the middle of its boot, at the stage "
+            f"{_name_of(stage, 'BOOT_STAGE_')}. Is that stage's program "
+            "there, and running?",
+            stage=stage,
+            boot_log=self._log,
+        )
+
     def _offer_the_loader(self) -> Steps[None]:
+        self._offered = True
         yield from self._lend(self._images.loader, rings.LOADER_ADDRESS_LOW)
         yield from self._set(rings.LOADER_LENGTH, len(self._images.loader))
 

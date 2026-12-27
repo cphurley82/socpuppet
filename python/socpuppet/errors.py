@@ -69,6 +69,18 @@ class CardBootRefused(CardBootError):
         self.reason = reason
 
 
+class CardBootStalled(CardBootError):
+    """A card said nothing for too long in the middle of its boot.
+
+    `stage` is the stage it had got to, one of
+    `socpuppet.regs.accelerator_rings`'s `BOOT_STAGE_*`.
+    """
+
+    def __init__(self, message: str, *, stage: int, boot_log: str) -> None:
+        super().__init__(message, boot_log=boot_log)
+        self.stage = stage
+
+
 class CollectiveError(RuntimeError):
     """A group's runs did not all finish: at least one card's failed.
 

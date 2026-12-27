@@ -13,7 +13,9 @@ import pytest
 
 import socpuppet as sp
 from accelerator_mlp import OUTPUT_LENGTH, a_small_mlp, an_input, from_floats
+from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
+    FRONTEND_BASE,
     MEMORY_BASE,
     MEMORY_SIZE,
     accelerator,
@@ -24,6 +26,7 @@ from socpuppet.boards.accelerator import (
 )
 from socpuppet.boards.boot import from_host
 from socpuppet.boot_image import BootImage
+from socpuppet.regs import accelerator_frontend
 from socpuppet.regs import accelerator_rings as rings
 
 pytestmark = pytest.mark.platform
@@ -46,10 +49,11 @@ def damaged(image):
     return image[:-1] + bytes([image[-1] ^ 1])
 
 
-def play(steps, *, boot=from_host):
+def play(steps, *, card=None, boot=from_host):
     """Plays `steps`, the host's, to their end, on a board with one card.
 
-    Returns what they return.
+    The card's CPU plays `card`, or the stand-in for its firmware. Returns
+    what the steps return.
     """
     returned = []
 
@@ -57,14 +61,61 @@ def play(steps, *, boot=from_host):
         returned.append((yield from steps))
 
     board = accelerator(
-        host=host, firmware=scripted_firmware().script, boot=boot
+        host=host, firmware=card or scripted_firmware().script, boot=boot
     )
     board.platform.build()
-    # The scripts take next to no simulated time: a second ends a boot that
-    # is stuck.
-    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(1000))
+    # The scripts take next to no simulated time, but for the few seconds
+    # the runtime gives a silent card: a minute ends a boot that is stuck.
+    board.platform.run_until(lambda: bool(returned), timeout=sp.s(60))
     assert returned, "The host's script did not get to its end."
     return returned[0]
+
+
+def silent_after(stage):
+    """A script for a card's CPU: the stand-in's, until it has said it is at
+    `stage`, and no more. With None, it says nothing at all."""
+
+    def script():
+        if stage is not None:
+            yield from until_it_says(stage)
+        yield from ()
+
+    return script
+
+
+def starting_again_after(stage):
+    """A script for a card's CPU that starts again by itself, once, as one
+    its watchdog has bitten does: when it has said it is at `stage`."""
+
+    def script():
+        yield from until_it_says(stage)
+        yield from scripted_firmware().script()
+
+    return script
+
+
+def until_it_says(stage):
+    """The stand-in's steps, up to the one that says it is at `stage`."""
+    saying_it = sp.write32(
+        FRONTEND_BASE + accelerator_frontend.BOOT_STAGE, stage
+    )
+    steps = scripted_firmware().script()
+    operation = next(steps)
+    while operation != saying_it:
+        operation = steps.send((yield operation))
+    yield saying_it
+
+
+def reset_after_the_offer(steps):
+    """`steps`, a host's, with a reset of the card by someone else as soon
+    as they have offered it a loader."""
+    offering = card_registers(0) + rings.LOADER_LENGTH
+    operation = next(steps)
+    while operation.operands[:1] != (offering,):
+        operation = steps.send((yield operation))
+    yield operation
+    yield from reset_through_its_register(card_registers(0))
+    return (yield from steps)
 
 
 def register(name):
@@ -221,3 +272,47 @@ class TestWhenTheHostHasNoImagesForACardThatBootsFromIt:
             return (yield from register("BOOT_STAGE"))
 
         assert play(steps()) == rings.BOOT_STAGE_ROM
+
+
+class TestWhenTheCardSaysNothingMoreInTheMiddleOfItsBoot:
+    @pytest.mark.parametrize(
+        ("last_word", "stage"),
+        [
+            (None, rings.BOOT_STAGE_STARTING),
+            (rings.BOOT_STAGE_ROM, rings.BOOT_STAGE_ROM),
+            (rings.BOOT_STAGE_LOADER, rings.BOOT_STAGE_LOADER),
+        ],
+        ids=["its ROM never speaks", "its ROM stops", "its loader stops"],
+    )
+    def test_the_error_names_the_stage_it_stopped_at(self, last_word, stage):
+        def steps():
+            with pytest.raises(sp.CardBootStalled) as stalled:
+                yield from bring_up_the_card(images=scripted_images())
+            return stalled.value
+
+        error = play(steps(), card=silent_after(last_word))
+
+        assert error.stage == stage
+
+
+class TestWhenTheCardStartsAgainInTheMiddleOfItsBoot:
+    def test_by_itself_the_error_says_so(self):
+        def steps():
+            with pytest.raises(sp.CardBootError, match="started again"):
+                yield from bring_up_the_card(images=scripted_images())
+            return True
+
+        assert play(steps(), card=starting_again_after(rings.BOOT_STAGE_LOADER))
+
+    def test_reset_by_someone_else_the_error_says_so_and_it_boots_next_time(
+        self,
+    ):
+        def steps():
+            with pytest.raises(sp.CardBootError, match="started again"):
+                yield from reset_after_the_offer(
+                    bring_up_the_card(images=scripted_images())
+                )
+            card = yield from bring_up_the_card(images=scripted_images())
+            return (yield from card.identify())
+
+        assert play(steps()).firmware_name == "socpuppet script"
