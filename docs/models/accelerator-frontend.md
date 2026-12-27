@@ -159,7 +159,7 @@ The boot registers are for a card that has no flash (memory that keeps its conte
 - **The loader**, a small program whose one job is to fetch bigger ones. The host offers it and the ROM takes it.
 - **The firmware**, which the loader asks the host for.
 
-The ROM and the loader are real programs for the card's RISC-V CPU, in [`firmware/accelerator_boot`](../../firmware/accelerator_boot/README.md), which has what each one does and every line it can say. The firmware is the same [Zephyr application](../../firmware/accelerator/README.md) as on any card. A card is described to boot this way with `boot=from_host`, from `socpuppet.boards.boot`. 🚧 The Linux driver does not hand a card its programs yet: 🎭 in the tests a script plays the host.
+The ROM and the loader are real programs for the card's RISC-V CPU, in [`firmware/accelerator_boot`](../../firmware/accelerator_boot/README.md), which has what each one does and every line it can say. The firmware is the same [Zephyr application](../../firmware/accelerator/README.md) as on any card. A card is described to boot this way with `boot=from_host`, from `socpuppet.boards.boot`. 🎭 The card's stand-in, a script in place of its CPU, plays all three, and the 🧵 runtime plays the host's part: [the card's page](accelerator-card.md#a-boot-from-the-host) has how to boot a card with it, and what a failure looks like. 🚧 The Linux driver does not hand a card its programs yet.
 
 ```mermaid
 sequenceDiagram
@@ -224,6 +224,6 @@ The host's interrupt is the one it has, vector 0, with a second cause: a bit of 
 - `src/socpuppet/core/accelerator_frontend_logic.h` is both register blocks and the interrupt rule, with no simulator in it.
 - `src/socpuppet/models/accelerator_frontend.h` is the SystemC wrapper: the sockets and the lines.
 - `tests/cpp/unit/accelerator_frontend_logic_test.cpp` says what it does, one behaviour each, and `tests/python/test_accelerator_contract.py` holds the whole card to its host interface.
-- `tests/python/test_accelerator_boot_contract.py` walks whole boots through the boot registers, refusals and a reset among them, with 🎭 the scripts of `tests/python/flashless_card.py` for the host and for the card's ROM, loader and firmware.
+- `tests/python/test_accelerator_boot_contract.py` walks whole boots through the boot registers, refusals and a reset among them, with 🎭 the script of `tests/python/flashless_card.py` for the host and the firmware's stand-in for the card. `tests/python/test_accelerator_host_boot.py` has the runtime for the host.
 - `tests/python/test_accelerator_rom.py`, `test_accelerator_loader.py` and `test_accelerator_boots_from_its_host.py` have the real ROM, loader and firmware on the card's own CPU, with 🎭 the same script for the host.
 - `python/socpuppet/zephyr_module/drivers/accelerator/accelerator_frontend.c` is Zephyr's driver for the CPU's side, with its functions in `<socpuppet/drivers/accelerator_frontend.h>`.
