@@ -196,6 +196,16 @@ class TestWhenTheHostBringsUpACardThatBootsFromIt:
 
         assert play(steps()) == 0
 
+    def test_only_another_stage_interrupts_the_host_from_then_on(self):
+        # A stage is news once the firmware runs: the card's CPU has started
+        # again by itself. Nothing else of a boot is, and a bit of it left
+        # enabled and unacknowledged would hide the card's responses.
+        def steps():
+            yield from bring_up_the_card(images=scripted_images())
+            return (yield from register("BOOT_INTERRUPT_ENABLE"))
+
+        assert play(steps()) == rings.BOOT_INTERRUPT_ENABLE_STAGE
+
 
 class TestWhenTheHostHasNoRoomForABootLog:
     def test_the_card_boots_without_one(self):
