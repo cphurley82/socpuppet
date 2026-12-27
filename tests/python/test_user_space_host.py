@@ -99,6 +99,40 @@ class FakeFunction:
         return self.registers[high] << 32 | self.registers[low]
 
 
+class AFlashlessCard(FakeFunction):
+    """🎭 A card with no flash, whose loader needs no firmware image: its
+    firmware runs as soon as it is offered a loader, which it keeps."""
+
+    def __init__(self, memory: FakeMemory) -> None:
+        super().__init__(A_CARD)
+        self.registers[accelerator_rings.BOOT_STAGE] = (
+            accelerator_rings.BOOT_STAGE_ROM
+        )
+        self.loader = b""
+        self._memory = memory
+
+    def write32(self, offset: int, value: int) -> None:
+        if offset == accelerator_rings.BOOT_STATUS:
+            # A one written back clears the bit.
+            value = self.read32(offset) & ~value
+        super().write32(offset, value)
+        if offset == accelerator_rings.RESET:
+            self._says_it_is_at(accelerator_rings.BOOT_STAGE_ROM)
+        elif offset == accelerator_rings.LOADER_LENGTH:
+            at = self.register64(
+                accelerator_rings.LOADER_ADDRESS_LOW,
+                accelerator_rings.LOADER_ADDRESS_HIGH,
+            )
+            self.loader = self._memory.at(at, value)
+            self._says_it_is_at(accelerator_rings.BOOT_STAGE_FIRMWARE)
+
+    def _says_it_is_at(self, stage: int) -> None:
+        self.registers[accelerator_rings.BOOT_STAGE] = stage
+        self.registers[accelerator_rings.BOOT_STATUS] = (
+            accelerator_rings.BOOT_STATUS_STAGE
+        )
+
+
 class FakeMemory:
     """🎭 Memory the cards can reach, at `PHYSICAL`."""
 
@@ -178,6 +212,23 @@ class TestWhenTheHostOpensACard:
             PHYSICAL <= ring < PHYSICAL + MEMORY_SIZE
             for ring in rings_of(function)
         )
+
+
+class TestWhenTheHostOpensACardThatBootsFromIt:
+    def test_the_card_is_booted_with_its_images_and_then_enabled(
+        self, host, memory
+    ):
+        card = AFlashlessCard(memory)
+
+        host.open_card(
+            card,
+            memory_size=SHARE,
+            images=sp.CardImages(loader=b"spam", firmware=b"eggs"),
+        )
+
+        control = card.registers[accelerator_rings.CONTROL]
+        assert card.loader == b"spam"
+        assert control & accelerator_rings.CONTROL_ENABLE
 
 
 class TestWhenTheHostOpensTwoCards:

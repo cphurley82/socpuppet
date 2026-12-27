@@ -52,6 +52,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import NamedTuple, Protocol
 
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_host import Card, PcieCardDriver
 from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
@@ -157,12 +158,17 @@ class UserSpaceHost:
         self._interrupting: list[Interrupting] = []
 
     def open_card(
-        self, function: InterruptingFunction, *, memory_size: int
+        self,
+        function: InterruptingFunction,
+        *,
+        memory_size: int,
+        images: CardImages | None = None,
     ) -> Card:
         """Enable the card at `function`, and return its `Card`.
 
         Its driver has `memory_size` bytes of the memory for its rings and
-        buffers. ⚠️ Raises MemoryError if the memory has not that much left,
+        buffers. A card that boots from its host is booted first, with
+        `images`. ⚠️ Raises MemoryError if the memory has not that much left,
         and ValueError if the host has no memory at all.
         """
         if self._memory is _NO_MEMORY:
@@ -185,6 +191,7 @@ class UserSpaceHost:
             memory=share,
             memory_size=memory_size,
             interrupt=self.interrupt,
+            images=images,
         )
         self.carry_out(driver.enable())
         return Card(driver)
