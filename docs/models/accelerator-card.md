@@ -463,11 +463,11 @@ print(logs[0], end="")
 It prints what the card said as it booted:
 
 ```text
-rom: loader: stand-in loader: 25 bytes to 0x40001000
-loader: firmware: stand-in firmware: 27 bytes to 0x40001100
+rom: stand-in loader: 25 bytes to 0x40001000, jumping to 0x40001000
+loader: stand-in firmware: 27 bytes to 0x40001100, jumping to 0x40001100
 ```
 
-🎭 The card here has the stand-in for its firmware, which plays the ROM and the loader before its own part. It copies each image in and checks it as a ROM does, and runs neither, because a script runs no instructions. So `scripted_images()` are two small images whose programs are a sentence each. A card with a CPU has real ones, whose [own page](../../firmware/accelerator_boot/README.md) has every line they print. 🚧 The card's Linux driver does not hand a card its programs yet.
+🎭 The card here has the stand-in for its firmware, which plays the ROM and the loader before its own part. It copies each image in, checks it and speaks of it as the real two do, and runs neither, because a script runs no instructions. So `scripted_images()` are two small images whose programs are a sentence each. A card with a CPU has real ones, whose [own page](../../firmware/accelerator_boot/README.md) has every line they print. 🚧 The card's Linux driver does not hand a card its programs yet.
 
 - **The images are the host's, so the host gives them.** `sp.CardImages(loader=..., firmware=...)` is the two, as bytes, and `boot_image.wrap("zephyr.elf")` makes one of an ELF file. `bring_up_the_card`, `bring_up_the_cards` (the same images for every card) and `UserSpaceHost.open_card` take them as `images=`. The runtime keeps them, for the next boot. A card that boots itself needs none, and its host asks it nothing more than which kind it is.
 - **A boot starts with a reset.** The runtime cannot know what a host before it left the card in the middle of, so it puts the card back at its ROM first. A card whose firmware already runs is enabled as it is.
@@ -487,8 +487,8 @@ For a firmware image with a damaged byte, the message ends:
 
 ```text
 It said:
-rom: loader: stand-in loader: 25 bytes to 0x40001000
-loader: firmware: spam: bad CRC: its header says 0x2c0e6100, and its bytes come to 0x5b095196
+rom: stand-in loader: 25 bytes to 0x40001000, jumping to 0x40001000
+loader: spam: bad CRC: its header says 0x2c0e6100, and its bytes come to 0x5b095196
 ```
 
 💡 The runtime does not try again by itself, because a card that fails once with an image will most likely fail with it again, for ever. It resets the card before it takes its memory back, so that the card is not still copying into memory that is somebody else's by then. Mend the image and bring the card up again.

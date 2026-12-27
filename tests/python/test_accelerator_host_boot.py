@@ -19,11 +19,11 @@ from accelerator_mlp import (
     an_input,
     from_floats,
 )
+from bad_images import bad_images
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     FRONTEND_BASE,
     MEMORY_BASE,
-    MEMORY_SIZE,
     accelerator,
     bring_up_the_card,
     bring_up_the_cards,
@@ -32,7 +32,6 @@ from socpuppet.boards.accelerator import (
     scripted_images,
 )
 from socpuppet.boards.boot import from_host
-from socpuppet.boot_image import BootImage
 from socpuppet.regs import accelerator_frontend
 from socpuppet.regs import accelerator_rings as rings
 
@@ -41,19 +40,6 @@ pytestmark = pytest.mark.platform
 #: Memory for the driver's rings, the images and an identity, and not for
 #: the 4 KiB the runtime would give a boot log.
 LESS_THAN_A_LOG = 2048
-
-
-def an_image(*, xlen=32, at=MEMORY_BASE + 0x1000):
-    """A boot image with nothing wrong with it, to go `at` an address the
-    stand-in has room at, unless told."""
-    return BootImage(
-        name="spam", xlen=xlen, load_address=at, entry=at, payload=b"eggs"
-    ).to_bytes()
-
-
-def damaged(image):
-    """`image`, with a bit of its last byte turned over."""
-    return image[:-1] + bytes([image[-1] ^ 1])
 
 
 def play(steps, *, card=None, cards=1, boot=from_host):
@@ -193,12 +179,13 @@ class TestWhenTheHostBringsUpACardThatBootsFromIt:
             card = yield from bring_up_the_card(images=scripted_images())
             return card.boot_log
 
-        log = play(steps())
-
-        assert [line.split(":")[0] for line in log.splitlines()] == [
-            "rom",
-            "loader",
-        ]
+        # Word for word what the real two say of an image they start.
+        assert play(steps()) == (
+            "rom: stand-in loader: 25 bytes to 0x40001000, "
+            "jumping to 0x40001000\n"
+            "loader: stand-in firmware: 27 bytes to 0x40001100, "
+            "jumping to 0x40001100\n"
+        )
 
     def test_the_card_has_no_room_for_a_log_once_the_host_has_it_back(self):
         # A ROM that started again by itself would write in memory the
@@ -265,61 +252,19 @@ class TestWhenTheHostBringsUpFourCardsThatBootFromIt:
 
 
 class TestWhenTheCardRefusesAnImage:
+    # The addresses are the card's memory's, where the stand-in has room.
     @pytest.mark.parametrize(
-        ("change", "image", "reason"),
-        [
-            pytest.param(
-                {"loader": b"spam" * 100},
-                "loader",
-                rings.LOADER_RESULT_NOT_AN_IMAGE,
-                id="a loader that is no image",
-            ),
-            pytest.param(
-                {"loader": an_image(xlen=64)},
-                "loader",
-                rings.LOADER_RESULT_WRONG_WIDTH,
-                id="a loader for a 64-bit CPU",
-            ),
-            pytest.param(
-                {"loader": damaged(an_image())},
-                "loader",
-                rings.LOADER_RESULT_BAD_CRC,
-                id="a damaged loader",
-            ),
-            pytest.param(
-                {"loader": an_image(at=MEMORY_BASE + MEMORY_SIZE - 1)},
-                "loader",
-                rings.LOADER_RESULT_TOO_BIG,
-                id="a loader too big for where it goes",
-            ),
-            pytest.param(
-                {"firmware": damaged(an_image())},
-                "firmware",
-                rings.IMAGE_RESULT_BAD_CRC,
-                id="a damaged firmware",
-            ),
-            pytest.param(
-                {"firmware": an_image()[:-1]},
-                "firmware",
-                rings.IMAGE_RESULT_CUT_SHORT,
-                id="a firmware cut short",
-            ),
-            pytest.param(
-                {"firmware": None},
-                "firmware",
-                rings.IMAGE_RESULT_MISSING,
-                id="no firmware",
-            ),
-        ],
+        ("which", "image", "reason", "said"),
+        bad_images(at=MEMORY_BASE + 0x1000),
     )
-    def test_the_error_says_which_and_why_and_has_the_cards_own_words(
-        self, change, image, reason
+    def test_the_error_says_which_and_why_and_ends_with_the_cards_words(
+        self, which, image, reason, said
     ):
-        refusal = play(refused(scripted_images()._replace(**change)))
+        refusal = play(refused(scripted_images()._replace(**{which: image})))
 
-        assert (refusal.image, refusal.reason) == (image, reason)
-        assert f"{image}: " in refusal.boot_log
-        assert refusal.boot_log in str(refusal)
+        assert (refusal.image, refusal.reason) == (which, reason)
+        assert refusal.boot_log.endswith(said)
+        assert str(refusal).endswith(refusal.boot_log)
 
     def test_brought_up_again_with_good_images_the_card_boots(self):
         def steps():

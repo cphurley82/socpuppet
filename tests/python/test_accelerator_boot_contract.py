@@ -6,6 +6,7 @@ registers (docs/models/accelerator-frontend.md). 🎭 A script plays the host
 ROM, its loader and then its firmware.
 """
 
+import itertools
 from typing import Any, NamedTuple
 
 import pytest
@@ -54,7 +55,9 @@ def damaged(image):
 #: Where the card has no tensor engine, and nothing else.
 NO_ENGINE = 0x1003_0000
 A_LOADER = b"a loader's instructions"
-THE_FIRMWARE = b"the firmware's instructions, " * 100
+#: The most a loader asks for at once. The firmware is two of it and a bit.
+A_PAGE = 4096
+THE_FIRMWARE = b"the firmware's instructions, " * 300
 GOOD_LOADER = an_image(A_LOADER, at=LOADER_RUNS_AT)
 GOOD_FIRMWARE = an_image(THE_FIRMWARE, at=FIRMWARE_RUNS_AT)
 
@@ -125,23 +128,24 @@ class TestWhenTheHostHasWhatTheCardNeeds:
         ):
             assert platform.peek(at, len(program), via=cpu.socket) == program
 
-    def test_the_loader_asks_for_the_firmware_in_two_pieces_and_is_done(self):
+    def test_the_loader_asks_for_the_header_and_then_a_page_at_a_time(self):
         host = a_host()
 
         play(host.boot())
 
+        # A piece ends where a page of the image does, as the real loader's
+        # do: a driver can say where one page of a file is in its memory.
+        size = len(GOOD_FIRMWARE)
+        ends = [0, boot_image_header.SIZE, A_PAGE, 2 * A_PAGE, size]
         assert host.asks == [
-            Ask(
-                accelerator_rings.IMAGE_ASK_READ,
-                FIRMWARE,
-                offset=0,
-                length=boot_image_header.SIZE,
-            ),
-            Ask(
-                accelerator_rings.IMAGE_ASK_READ,
-                FIRMWARE,
-                offset=boot_image_header.SIZE,
-                length=len(THE_FIRMWARE),
+            *(
+                Ask(
+                    accelerator_rings.IMAGE_ASK_READ,
+                    FIRMWARE,
+                    offset=start,
+                    length=end - start,
+                )
+                for start, end in itertools.pairwise(ends)
             ),
             Ask(accelerator_rings.IMAGE_ASK_END, FIRMWARE),
             Ask(accelerator_rings.IMAGE_ASK_DONE),
@@ -243,6 +247,17 @@ class TestWhenTheRomRefusesALoader:
 
         assert host.loader_results == [reason, LOADER_ACCEPTED]
         assert host.stages == [ROM, LOADER, RUNNING]
+
+    def test_its_line_has_where_the_hosts_memory_could_not_be_read(self):
+        nowhere = Offer(GOOD_LOADER, said_to_be_at=NOWHERE)
+        host = a_host(offers=[nowhere, Offer(GOOD_LOADER)])
+
+        play(host.boot())
+
+        assert host.log.startswith(
+            "rom: the host's memory could not be read at "
+            f"{NOWHERE >> 32:#x}_{NOWHERE & 0xFFFF_FFFF:08x}\n"
+        )
 
 
 class TestWhenTheLoaderCannotHaveTheFirmware:

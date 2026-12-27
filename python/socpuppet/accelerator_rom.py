@@ -10,6 +10,10 @@ own part.
 
 ⚠️ A script runs no instructions, so it runs neither image. It copies each
 in and checks it as a ROM does, and then plays the program itself.
+
+What a host sees of the two is what it sees of the real ones, which are in
+firmware/accelerator_boot: the same results and the same sentences for them,
+and the same pieces asked for (tests/python/bad_images.py).
 """
 
 from __future__ import annotations
@@ -23,23 +27,25 @@ from socpuppet.regs import accelerator_frontend as frontend
 from socpuppet.regs import boot_image_header as header
 from socpuppet.regs import dma_engine
 
-#: How a program gets a piece of its next image: steps that bring `length`
+#: What became of an image, or of a piece of one: one of the results the
+#: host is told, and the sentence for the boot log.
+type _Outcome = tuple[int, str]
+
+#: How a program gets some of its next image: steps that bring `length`
 #: bytes from `offset` of it `to` an address of the card's, and return why
 #: they could not, or `_HERE`.
-type _Fetch = Callable[[int, int, int], Steps[int]]
+type _Fetch = Callable[[int, int, int], Steps[_Outcome]]
 
-#: What a fetch says of a piece that is in the card's memory: nothing yet.
-_HERE = frontend.IMAGE_RESULT_NONE
-
-
-#: Why a piece of an image is not here, in words for the boot log.
-_WHY_NOT_HERE = {
-    frontend.IMAGE_RESULT_CUT_SHORT: "cut short",
-    frontend.IMAGE_RESULT_MISSING: "the host has no such image",
-    frontend.IMAGE_RESULT_HOST_MEMORY: (
-        "the host's memory could not be read where it said the image is"
-    ),
-}
+#: What a fetch says of bytes that are in the card's memory: nothing yet.
+_HERE: _Outcome = (frontend.IMAGE_RESULT_NONE, "")
+_CUT_SHORT: _Outcome = (
+    frontend.IMAGE_RESULT_CUT_SHORT,
+    "the host has less of the image than there is",
+)
+#: The most the loader asks for at once, and where in the image each piece
+#: ends, as firmware/accelerator_boot's does: a page, since the pages of a
+#: host's file may be anywhere in its memory.
+_PIECE = 4096
 
 
 class RomAndLoader:
@@ -91,12 +97,10 @@ class RomAndLoader:
         result = frontend.LOADER_RESULT_NONE
         while result != frontend.LOADER_RESULT_ACCEPTED:
             yield from self._wait_for(frontend.STATUS_LOADER_OFFERED)
-            result, said = yield from self._take_an_image(
-                self._piece_of_the_offer
-            )
+            result, said = yield from self._take_an_image(self._from_the_offer)
             # Before the result, so that a host that reads a refusal has
             # the line that explains it.
-            yield from self._say(f"rom: loader: {said}\n")
+            yield from self._say(f"rom: {said}\n")
             yield from self._set(frontend.LOADER_RESULT, result)
 
     def _loader(self) -> Steps[bool]:
@@ -108,28 +112,30 @@ class RomAndLoader:
         yield from self._set(
             frontend.IMAGE_NUMBER, frontend.IMAGE_NUMBER_FIRMWARE
         )
-        result, said = yield from self._take_an_image(self._piece_from_the_host)
-        yield from self._say(f"loader: firmware: {said}\n")
+        result, said = yield from self._take_an_image(self._from_the_host)
+        yield from self._say(f"loader: {said}\n")
         yield from self._set(frontend.IMAGE_RESULT, result)
         yield from self._ask(frontend.IMAGE_ASK_END)
         yield from self._ask(frontend.IMAGE_ASK_DONE)
         return result == frontend.IMAGE_RESULT_ACCEPTED
 
-    def _take_an_image(self, fetch: _Fetch) -> Steps[tuple[int, str]]:
+    def _take_an_image(self, fetch: _Fetch) -> Steps[_Outcome]:
         """Bring an image in, header first, and check it.
 
         Returns what became of it, and that in words for the boot log. It
-        is checked as the boot ROM in firmware/rom checks one, and the sum
-        is of what is now in the card's memory. A result is out of one list
+        is checked as the real ROM and loader check one, and the sum is of
+        what is now in the card's memory. A result is out of one list
         of numbers, whichever of the two registers it goes in, so the ROM
         and the loader share these steps.
         """
-        refused = yield from fetch(0, header.SIZE, self._scratch)
-        if refused:
-            return refused, _WHY_NOT_HERE[refused]
+        fetched = yield from fetch(0, header.SIZE, self._scratch)
+        if fetched != _HERE:
+            return fetched
         head = yield read(self._scratch, header.SIZE)
         if word(head, header.MAGIC) != header.MAGIC_NUMBER:
-            return frontend.IMAGE_RESULT_NOT_AN_IMAGE, "not a boot image"
+            return frontend.IMAGE_RESULT_NOT_AN_IMAGE, (
+                "what the host has is not an image"
+            )
         name = _name_in(head)
         # The card's CPU, which the script stands in for, is a 32-bit one.
         xlen = word(head, header.XLEN)
@@ -144,9 +150,9 @@ class RomAndLoader:
             return frontend.IMAGE_RESULT_TOO_BIG, (
                 f"{name}: no room for {length} bytes at {to:#x}"
             )
-        refused = yield from fetch(header.SIZE, length, to)
-        if refused:
-            return refused, f"{name}: {_WHY_NOT_HERE[refused]}"
+        fetched = yield from fetch(header.SIZE, length, to)
+        if fetched != _HERE:
+            return fetched
         expected = word(head, header.CRC)
         found = _crc32((yield read(to, length)))
         if found != expected:
@@ -155,29 +161,48 @@ class RomAndLoader:
                 f"bytes come to {found:#010x}"
             )
         return frontend.IMAGE_RESULT_ACCEPTED, (
-            f"{name}: {length} bytes to {to:#x}"
+            f"{name}: {length} bytes to {to:#x}, jumping to "
+            f"{word(head, header.ENTRY_LOW):#x}"
         )
 
-    def _piece_of_the_offer(
+    def _from_the_offer(
         self, offset: int, length: int, to: int
-    ) -> Steps[int]:
+    ) -> Steps[_Outcome]:
         """The ROM's fetch: from where the host said the loader is."""
         if offset + length > (yield from self._get(frontend.LOADER_LENGTH)):
-            return frontend.LOADER_RESULT_CUT_SHORT
+            return _CUT_SHORT
         at = yield from read64(self._frontend + frontend.LOADER_ADDRESS_LOW)
         return (yield from self._copy_in(at + offset, length, to))
 
+    def _from_the_host(
+        self, offset: int, length: int, to: int
+    ) -> Steps[_Outcome]:
+        """The loader's fetch: a piece at a time, each asked for."""
+        end = offset + length
+        while offset < end:
+            piece = min(end - offset, _PIECE - offset % _PIECE)
+            fetched = yield from self._piece_from_the_host(offset, piece, to)
+            if fetched != _HERE:
+                return fetched
+            offset += piece
+            to += piece
+        return _HERE
+
     def _piece_from_the_host(
         self, offset: int, length: int, to: int
-    ) -> Steps[int]:
-        """The loader's fetch: the host says where each piece is."""
+    ) -> Steps[_Outcome]:
+        """Ask the host for one piece, which it says the place of."""
         yield from self._set(frontend.IMAGE_OFFSET, offset)
         yield from self._set(frontend.IMAGE_LENGTH, length)
         answer = yield from self._ask(frontend.IMAGE_ASK_READ)
         if answer == frontend.IMAGE_ANSWER_NO_SUCH_IMAGE:
-            return frontend.IMAGE_RESULT_MISSING
+            number = yield from self._get(frontend.IMAGE_NUMBER)
+            return (
+                frontend.IMAGE_RESULT_MISSING,
+                f"the host has no image {number}",
+            )
         if answer == frontend.IMAGE_ANSWER_NOT_IN_IMAGE:
-            return frontend.IMAGE_RESULT_CUT_SHORT
+            return _CUT_SHORT
         at = yield from read64(self._frontend + frontend.IMAGE_ADDRESS_LOW)
         return (yield from self._copy_in(at, length, to))
 
@@ -187,7 +212,9 @@ class RomAndLoader:
         yield from self._wait_for(frontend.STATUS_IMAGE_ANSWERED)
         return (yield from self._get(frontend.IMAGE_ANSWER))
 
-    def _copy_in(self, host_address: int, length: int, to: int) -> Steps[int]:
+    def _copy_in(
+        self, host_address: int, length: int, to: int
+    ) -> Steps[_Outcome]:
         """Copy from the host's memory: `_HERE`, or that it could not."""
         copied = yield from command_device.copy(
             self._dma,
@@ -196,7 +223,14 @@ class RomAndLoader:
             local_address=to,
             length=length,
         )
-        return _HERE if copied else frontend.IMAGE_RESULT_HOST_MEMORY
+        if copied:
+            return _HERE
+        # In two halves, as the card's 32-bit CPU says an address of the
+        # host's, which has 64 bits.
+        high, low = host_address >> 32, host_address & 0xFFFF_FFFF
+        return frontend.IMAGE_RESULT_HOST_MEMORY, (
+            f"the host's memory could not be read at {high:#x}_{low:08x}"
+        )
 
     def _say(self, text: str) -> Steps[None]:
         """Put `text` at the end of the boot log, as much as has room."""
