@@ -12,18 +12,22 @@ import pytest
 
 import socpuppet as sp
 from flashless_card import (
+    DMA,
     FIRMWARE,
     FIRMWARE_RUNS_AT,
+    FRONTEND,
     LOADER_RUNS_AT,
     MEMORY_BASE,
     MEMORY_SIZE,
     NOWHERE,
+    PORT,
     Ask,
     FlashlessCard,
     HostThatBootsTheCard,
     Offer,
     a_card_and_its_host,
 )
+from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.boot_image import BootImage
 from socpuppet.regs import accelerator_rings, boot_image_header
 
@@ -47,10 +51,24 @@ def damaged(image):
     return image[:-1] + bytes([image[-1] ^ 1])
 
 
+#: Where the card has no tensor engine, and nothing else.
+NO_ENGINE = 0x1003_0000
 A_LOADER = b"a loader's instructions"
 THE_FIRMWARE = b"the firmware's instructions, " * 100
 GOOD_LOADER = an_image(A_LOADER, at=LOADER_RUNS_AT)
 GOOD_FIRMWARE = an_image(THE_FIRMWARE, at=FIRMWARE_RUNS_AT)
+
+
+def the_stand_in():
+    """🎭 The stand-in for the card's firmware, on the card of
+    flashless_card.py, which has no tensor engine: it runs no program."""
+    return AcceleratorFirmware(
+        frontend=FRONTEND,
+        dma=DMA,
+        engine=NO_ENGINE,
+        port=PORT,
+        memory=MEMORY_BASE,
+    )
 
 
 class Played(NamedTuple):
@@ -93,7 +111,7 @@ class TestWhenTheHostHasWhatTheCardNeeds:
     ):
         host = a_host()
 
-        play(host.boot())
+        play(host.boot(), card=the_stand_in())
 
         assert host.stages == [ROM, LOADER, RUNNING]
 

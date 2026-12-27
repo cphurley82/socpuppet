@@ -40,6 +40,7 @@ NOWHERE = RAM_BASE + RAM_SIZE
 # ---- The card's.
 FRONTEND = 0x1001_0000
 DMA = 0x1002_0000
+PORT = 0x1004_0000
 MEMORY_BASE = 0x4000_0000
 MEMORY_SIZE = 0x1_0000
 #: Where the ROM and the loader look at a header, and put what they say on
@@ -400,9 +401,13 @@ def a_card_and_its_host(host_script, card_script, *, boots_from_host=True):
     cpu = card.add("cpu", sp.ScriptedBusMaster(card_script))
     bus = card.add("bus", sp.Router())
     frontend = card.add(
-        "frontend", sp.AcceleratorFrontend(boots_from_host=boots_from_host)
+        "frontend",
+        sp.AcceleratorFrontend(
+            boots_from_host=boots_from_host, memory_size=MEMORY_SIZE
+        ),
     )
     dma = card.add("dma", sp.DmaEngine())
+    port = card.add("port", sp.ScaleUpPort())
     memory = card.add("memory", sp.Memory(size=MEMORY_SIZE))
     platform.connect(host.socket, host_bus.target)
     host_bus.map(ram.socket, base=RAM_BASE)
@@ -411,10 +416,13 @@ def a_card_and_its_host(host_script, card_script, *, boots_from_host=True):
     platform.connect(cpu.socket, bus.target)
     bus.map(frontend.cpu, base=FRONTEND)
     bus.map(dma.cpu, base=DMA)
+    bus.map(port.cpu, base=PORT)
     bus.map(memory.socket, base=MEMORY_BASE)
     platform.connect(dma.local, bus.add_input())
+    platform.connect(port.local, bus.add_input())
     platform.connect(dma.host, host_bus.add_input())
     platform.connect(frontend.cpu_irq, cpu.irq)
     platform.connect(frontend.card_reset, cpu.reset)
+    platform.connect(frontend.card_reset, port.reset)
     platform.build()
     return platform, cpu

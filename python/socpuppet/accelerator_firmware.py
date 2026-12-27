@@ -15,6 +15,10 @@ read how the card answers its host:
    card is ready.
 4. If the host has rung the doorbell, take each request in turn, do what
    it asks, and put a response in the other ring.
+
+A card that its frontend says boots from its host has two programs to run
+before this one, its ROM and its loader: the script plays those first
+(`socpuppet.accelerator_rom`), and then says it is the firmware.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from socpuppet.accelerator_messages import (
     Response,
     word,
 )
+from socpuppet.accelerator_rom import RomAndLoader
 from socpuppet.arena import Arena
 from socpuppet.ops import Steps, read, read32, wait, wait_irq, write, write32
 from socpuppet.regs import (
@@ -49,12 +54,14 @@ from socpuppet.time import ns, us
 
 #: What the firmware keeps for itself at the start of the card's memory:
 #: room for a request, a response, a program's header and the card's
-#: identity as they pass through. The programs have the rest.
+#: identity as they pass through, and for what the ROM and the loader have
+#: passing through before it. The programs have the rest.
 _OWN = 0x1000
 _REQUEST_AT = 0x000
 _RESPONSE_AT = 0x040
 _HEADER_AT = 0x080
 _IDENTITY_AT = 0x0C0
+_ROM_AND_LOADER_AT = 0x100
 #: The most programs the card holds at once.
 _MOST_PROGRAMS = 16
 #: What the firmware says it is, in the card's identity.
@@ -162,6 +169,11 @@ class AcceleratorFirmware:
         self._engine = engine
         self._port = port
         self._own = memory
+        self._rom_and_loader = RomAndLoader(
+            frontend_at=frontend,
+            dma_at=dma,
+            scratch=memory + _ROM_AND_LOADER_AT,
+        )
         self._power_on()
 
     def _power_on(self) -> None:
@@ -182,6 +194,14 @@ class AcceleratorFirmware:
         the card starting again.
         """
         self._power_on()
+        if (
+            yield from self._get(accelerator_frontend.BOOT_STAGE)
+        ) != accelerator_frontend.BOOT_STAGE_BOOTS_ITSELF:
+            yield from self._rom_and_loader.boot()
+            yield write32(
+                self._frontend + accelerator_frontend.BOOT_STAGE,
+                accelerator_frontend.BOOT_STAGE_FIRMWARE,
+            )
         memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
         # A card too small for the firmware's own area has no room for
         # programs, as the Zephyr firmware says too.
