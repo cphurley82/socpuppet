@@ -68,9 +68,12 @@ struct drm_socpuppet_create_bo {
  * @boot_error: out: how the last boot of a card with no flash ended: 0 if
  *	its firmware runs or is on its way, or the errno that ENABLE and
  *	RESET fail with. Always 0 for a card that boots itself
- * @boot_image: out: which image was the matter, if that is ENOENT:
+ * @boot_image: out: which image was the matter, if that is ENOENT, for a
+ *	file that is missing, or ENOEXEC, for an image the card refused:
  *	DRM_SOCPUPPET_BOOT_*
- * @boot_result: zero
+ * @boot_result: out: why the card refused it, if that is ENOEXEC: the
+ *	card's own LOADER_RESULT or IMAGE_RESULT, whose reasons have the same
+ *	numbers (regs/accelerator_rings.rdl)
  * @boot_stage: zero
  *
  * It ends at @pad for a program built before a card could boot from its

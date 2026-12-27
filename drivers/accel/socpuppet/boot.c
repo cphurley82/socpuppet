@@ -56,6 +56,19 @@ static const struct {
 	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK | \
 	 ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG)
 
+/* Why a card refuses an image, by its own names. The loader's results have
+ * the same numbers as the other images'.
+ */
+static const char * const sp_results[] = {
+	[ACCELERATOR_RINGS_IMAGE_RESULT_NOT_AN_IMAGE] = "NOT_AN_IMAGE",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_WRONG_WIDTH] = "WRONG_WIDTH",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_BAD_CRC] = "BAD_CRC",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_TOO_BIG] = "TOO_BIG",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_CUT_SHORT] = "CUT_SHORT",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_HOST_MEMORY] = "HOST_MEMORY",
+	[ACCELERATOR_RINGS_IMAGE_RESULT_MISSING] = "MISSING",
+};
+
 /* What one boot has in hand, until it ends. */
 struct sp_booting {
 	struct sp_boot *boot;
@@ -184,6 +197,24 @@ static void sp_boot_read_the_log(struct sp_booting *booting)
 	booting->log_passed_on = line - boot->log;
 }
 
+/* Give the kernel's log the last line the card said, beside why its boot
+ * failed: the lines as they came are at a level a console may leave out.
+ */
+static void sp_boot_repeat_its_last_words(struct sp_boot *boot)
+{
+	const char *start, *end;
+
+	guard(mutex)(&boot->log_lock);
+	end = boot->log + boot->log_length;
+	if (end > boot->log && end[-1] == '\n')
+		end--;
+	for (start = end; start > boot->log && start[-1] != '\n'; start--)
+		;
+	if (start < end)
+		dev_err(boot->dev, "its last words were: %.*s\n",
+			(int)(end - start), start);
+}
+
 static int sp_boot_log_show(struct seq_file *file, void *unused)
 {
 	struct sp_boot *boot = file->private;
@@ -209,10 +240,10 @@ static int sp_boot_offer_the_loader(struct sp_booting *booting)
 	return 0;
 }
 
-/* Lend the card the piece of an image it asks for. Returns the answer: that
+/* Lend the card the piece it asks for of image @number. Returns the answer: that
  * the piece is there, or why it is not; or a negative errno.
  */
-static int sp_boot_find_the_piece(struct sp_booting *booting)
+static int sp_boot_find_the_piece(struct sp_booting *booting, u32 number)
 {
 	struct sp_boot *boot = booting->boot;
 	const struct firmware *image =
@@ -220,8 +251,7 @@ static int sp_boot_find_the_piece(struct sp_booting *booting)
 	u32 offset, length;
 	int ret;
 
-	if (sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_NUMBER) !=
-	    ACCELERATOR_RINGS_IMAGE_NUMBER_FIRMWARE)
+	if (number != ACCELERATOR_RINGS_IMAGE_NUMBER_FIRMWARE)
 		return ACCELERATOR_RINGS_IMAGE_ANSWER_NO_SUCH_IMAGE;
 	offset = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_OFFSET);
 	length = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_LENGTH);
@@ -232,19 +262,49 @@ static int sp_boot_find_the_piece(struct sp_booting *booting)
 	return ret ? ret : ACCELERATOR_RINGS_IMAGE_ANSWER_OK;
 }
 
+/* See what the card made of @image: -ENOEXEC unless it accepted it. */
+static int sp_boot_check(struct sp_booting *booting, u32 image, u32 result)
+{
+	const char *why = NULL;
+
+	if (result == ACCELERATOR_RINGS_IMAGE_RESULT_ACCEPTED)
+		return 0;
+	if (result < ARRAY_SIZE(sp_results))
+		why = sp_results[result];
+	booting->end.image = image;
+	booting->end.result = result;
+	if (image < ARRAY_SIZE(sp_images))
+		dev_err(booting->boot->dev,
+			"cannot boot the card: it refused its %s, %s: %s\n",
+			sp_images[image].name, sp_images[image].file,
+			why ?: "for no reason this driver knows");
+	else
+		dev_err(booting->boot->dev,
+			"cannot boot the card: it wants an image %u, which this driver has no file for\n",
+			image);
+	return -ENOEXEC;
+}
+
 /* Answer what the card's loader asks. */
 static int sp_boot_answer(struct sp_booting *booting)
 {
 	struct sp_boot *boot = booting->boot;
+	u32 ask = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_ASK);
+	/* Read before the answer, after which the loader may ask about
+	 * another image.
+	 */
+	u32 image = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_NUMBER);
+	u32 result = sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_RESULT);
 	int answer = ACCELERATOR_RINGS_IMAGE_ANSWER_OK;
 
-	if (sp_boot_read(boot, ACCELERATOR_RINGS_IMAGE_ASK) ==
-	    ACCELERATOR_RINGS_IMAGE_ASK_READ)
-		answer = sp_boot_find_the_piece(booting);
+	if (ask == ACCELERATOR_RINGS_IMAGE_ASK_READ)
+		answer = sp_boot_find_the_piece(booting, image);
 	if (answer < 0)
 		return answer;
 	/* Ordered after the bytes it is about. */
 	sp_boot_write(boot, ACCELERATOR_RINGS_IMAGE_ANSWER, answer);
+	if (ask == ACCELERATOR_RINGS_IMAGE_ASK_END)
+		return sp_boot_check(booting, image, result);
 	return 0;
 }
 
@@ -278,7 +338,11 @@ static int sp_boot_see_the_card_through(struct sp_booting *booting)
 		/* The log first: what explains the rest is in it by now. */
 		if (news & ACCELERATOR_RINGS_BOOT_STATUS_LOG)
 			sp_boot_read_the_log(booting);
-		if (news & ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK)
+		if (news & ACCELERATOR_RINGS_BOOT_STATUS_LOADER_RESULT)
+			ret = sp_boot_check(booting, DRM_SOCPUPPET_BOOT_LOADER,
+					    sp_boot_read(boot,
+							 ACCELERATOR_RINGS_LOADER_RESULT));
+		if (!ret && (news & ACCELERATOR_RINGS_BOOT_STATUS_IMAGE_ASK))
 			ret = sp_boot_answer(booting);
 		if (!ret && (news & ACCELERATOR_RINGS_BOOT_STATUS_STAGE)) {
 			switch (sp_boot_read(boot,
@@ -346,6 +410,7 @@ static void sp_boot_work(struct work_struct *work)
 	 * was told of.
 	 */
 	if (booting.end.error) {
+		sp_boot_repeat_its_last_words(boot);
 		sp_boot_reset_card(boot);
 	} else {
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);

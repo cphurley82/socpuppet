@@ -23,6 +23,7 @@ last with the files mended:
     guest: boot: no loader: reset ENOENT: the loader
     guest: boot: no loader: enable ENOENT: the loader
     guest: boot: no loader: the kernel's log: cannot boot the card: ...
+    guest: boot: a damaged firmware: reset ENOEXEC: the firmware: BAD_CRC
     guest: boot: mended: the next job right
 """
 
@@ -43,6 +44,7 @@ from socpuppet.accel import (
     open_card,
 )
 from socpuppet.ops import Steps
+from socpuppet.regs import accelerator_rings
 
 #: Where the driver keeps what the card said as it last booted: in debugfs,
 #: Linux's file system for looking into its drivers, by the card's address.
@@ -50,6 +52,7 @@ BOOT_LOG = Path("/sys/kernel/debug/accel") / function_of("accel0") / "boot_log"
 #: The files the driver boots the card from.
 FILES = Path("/lib/firmware/socpuppet")
 LOADER = FILES / "accelerator_loader.img"
+FIRMWARE = FILES / "accelerator_firmware.img"
 
 
 def say(when: str, what: str) -> None:
@@ -98,7 +101,12 @@ def why_it_fails(ask: Callable[[AccelCardDriver], Steps[None]]) -> str | None:
         HOST.carry_out(ask(driver))
     except OSError as error:
         end = driver.last_boot()
-        return f"{errno.errorcode[error.errno or 0]}: the {end.image}"
+        why = (
+            f": {name_of(end.result, 'IMAGE_RESULT_')}"
+            if error.errno == errno.ENOEXEC
+            else ""
+        )
+        return f"{errno.errorcode[error.errno or 0]}: the {end.image}{why}"
     finally:
         HOST.carry_out(driver.close())
     return None
@@ -122,10 +130,28 @@ def an_older_programs_state() -> str:
     return f"flags {state[0]}, in {len(state)} bytes"
 
 
+def name_of(value: int, prefix: str) -> str:
+    """What the card's register map calls `value`, less the `prefix`."""
+    (name,) = (
+        name.removeprefix(prefix)
+        for name, number in vars(accelerator_rings).items()
+        if name.startswith(prefix) and number == value
+    )
+    return name
+
+
 def with_no(file: Path, when: str) -> None:
     """Take `file` away, and say how the card's boot fails; put it back."""
     kept = file.read_bytes()
     file.unlink()
+    say_how_it_fails(when)
+    file.write_bytes(kept)
+
+
+def with_a_damaged(file: Path, when: str) -> None:
+    """Turn over a bit of `file`, say how the boot fails, and mend it."""
+    kept = file.read_bytes()
+    file.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
     say_how_it_fails(when)
     file.write_bytes(kept)
 
@@ -156,6 +182,8 @@ def main() -> None:
     say("reset", reset())
     say("an older program", an_older_programs_state())
     with_no(LOADER, "no loader")
+    with_a_damaged(LOADER, "a damaged loader")
+    with_a_damaged(FIRMWARE, "a damaged firmware")
     say("mended", reset())
 
 

@@ -93,8 +93,12 @@ class CardBootEnd(NamedTuple):
     #: runs or is on its way.
     error: int
     #: Which image was the matter, "loader" or "firmware", if `error` is
-    #: `ENOENT`: there was no file of it.
+    #: `ENOENT`, for a file that is missing, or `ENOEXEC`, for an image the
+    #: card refused.
     image: str
+    #: Why the card refused it, if it did: one of
+    #: `socpuppet.regs.accelerator_rings`'s `IMAGE_RESULT_*`.
+    result: int
 
 
 class AccelCardDriver:
@@ -131,8 +135,12 @@ class AccelCardDriver:
 
     def last_boot(self) -> CardBootEnd:
         """How the card last booted, for one that boots from its host."""
-        _, _, error, image, _, _ = self._state()
-        return CardBootEnd(error, _IMAGES[image])
+        _, _, error, image, result, _ = self._state()
+        return CardBootEnd(
+            error,
+            _IMAGES[image] if image < len(_IMAGES) else f"image {image}",
+            result,
+        )
 
     def send(self, request: bytes) -> Steps[None]:
         """Have the driver put a request in the ring, and ring the doorbell."""

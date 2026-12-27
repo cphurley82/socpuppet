@@ -25,6 +25,8 @@ struct sp_boot_end {
 	int error;
 	/* Which image was the matter: DRM_SOCPUPPET_BOOT_*. */
 	u32 image;
+	/* What the card made of it, if it refused it. */
+	u32 result;
 };
 
 /*

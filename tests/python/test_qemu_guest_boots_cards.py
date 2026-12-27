@@ -137,6 +137,22 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             "/lib/firmware: -ENOENT",
         ], "\n".join(a_card_booted_said)
 
+    def test_a_loader_the_card_refuses_is_named_with_the_cards_own_reason(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "a damaged loader")
+
+        assert says_the_card_refused(said, "loader", by="rom"), "\n".join(said)
+
+    def test_firmware_the_card_refuses_is_named_with_the_cards_own_reason(
+        self, a_card_booted_said
+    ):
+        said = what_was_said(a_card_booted_said, "a damaged firmware")
+
+        assert says_the_card_refused(said, "firmware", by="loader"), "\n".join(
+            said
+        )
+
     def test_a_reset_boots_it_once_its_files_are_mended(
         self, a_card_booted_said
     ):
@@ -149,6 +165,22 @@ def what_was_said(said, when, *, of=""):
     """What the guest's program said `when`, of what starts with `of`."""
     start = f"{OF_A_BOOT}{when}: {of}"
     return [line.removeprefix(start) for line in said if line.startswith(start)]
+
+
+def says_the_card_refused(said, image, *, by):
+    """Whether the program and the kernel's log say that the card refused a
+    damaged `image`, in the words of the card's `by` too."""
+    *_, refusal, last_words = said
+    return (
+        f"reset ENOEXEC: the {image}: BAD_CRC" in said
+        and refusal
+        == f"the kernel's log: cannot boot the card: it refused its {image}, "
+        f"socpuppet/accelerator_{image}.img: BAD_CRC"
+        and last_words.startswith(
+            f"the kernel's log: its last words were: {by}: "
+        )
+        and "bad CRC: its header says" in last_words
+    )
 
 
 def programs_started(log):
