@@ -31,6 +31,7 @@ from riscv_program import (
     store,
 )
 from socpuppet import boot_image
+from socpuppet.accelerator_boot import name_of
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.boot import ROM_BASE, from_host
 from socpuppet.boards.cpu_kit import SRAM_BASE, SYSCON_BASE
@@ -319,7 +320,7 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
             for name in IMAGES_IT_REFUSES
         } == {
             name: [
-                f"CardBootRefused: {which} {image_result(reason)}",
+                f"CardBootRefused: {which} {name_of(reason, 'IMAGE_RESULT_')}",
                 f"its last words: {words.rstrip()}",
             ]
             for name, (which, _, reason, words) in IMAGES_IT_REFUSES.items()
@@ -428,16 +429,6 @@ def what_was_said(said, when, *, of=""):
     """What the guest's program said `when`, of what starts with `of`."""
     start = f"{OF_A_BOOT}{when}: {of}"
     return [line.removeprefix(start) for line in said if line.startswith(start)]
-
-
-def image_result(reason):
-    """What the card's register map calls a reason to refuse an image."""
-    (name,) = (
-        name.removeprefix("IMAGE_RESULT_")
-        for name, value in vars(accelerator_rings).items()
-        if name.startswith("IMAGE_RESULT_") and value == reason
-    )
-    return name
 
 
 def says_there_is_no(image):

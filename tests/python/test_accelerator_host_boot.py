@@ -20,6 +20,7 @@ from accelerator_mlp import (
     from_floats,
 )
 from bad_images import bad_images
+from socpuppet.accelerator_boot import name_of
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     FRONTEND_BASE,
@@ -400,3 +401,10 @@ class TestWhenTheCardsCpuHasStartedAgainByItself:
                 yield from card.wait(job)
 
         play(steps(), card=cpu.script)
+
+
+class TestWhenTheRegisterMapHasNoNameForANumber:
+    def test_the_number_is_said_and_that_it_has_none(self):
+        assert name_of(99, "IMAGE_RESULT_") == (
+            "99, which the register map has no name for"
+        )

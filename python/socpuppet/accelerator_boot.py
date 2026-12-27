@@ -170,7 +170,7 @@ class CardBoot:
             return
         raise CardBootRefused(
             f"The accelerator card refused the {image} its host gave it: "
-            f"{_name_of(result, 'IMAGE_RESULT_')}. What each reason means is "
+            f"{name_of(result, 'IMAGE_RESULT_')}. What each reason means is "
             "in docs/models/accelerator-frontend.md. Mend the image, and "
             "bring the card up again.",
             image=image,
@@ -226,7 +226,7 @@ class CardBoot:
         raise CardBootStalled(
             f"The accelerator card has said nothing for {_PATIENCE // s(1)} s "
             f"in the middle of its boot, at the stage "
-            f"{_name_of(stage, 'BOOT_STAGE_')}. Is that stage's program "
+            f"{name_of(stage, 'BOOT_STAGE_')}. Is that stage's program "
             "there, and running?",
             stage=stage,
             boot_log=self._log,
@@ -249,7 +249,7 @@ class CardBoot:
         result = yield from self._get(rings.IMAGE_RESULT)
         yield from self._set(rings.IMAGE_ANSWER, rings.IMAGE_ANSWER_OK)
         if ask == rings.IMAGE_ASK_END:
-            self._check(_name_of(number, "IMAGE_NUMBER_").lower(), result)
+            self._check(name_of(number, "IMAGE_NUMBER_").lower(), result)
 
     def _find_the_piece(self) -> Steps[int]:
         """Lend the card the piece of an image it asks for.
@@ -302,8 +302,11 @@ class CardBoot:
         yield write32(self._registers + register, value)
 
 
-def _name_of(value: int, prefix: str) -> str:
-    """What the register map calls `value`, among names with `prefix`."""
+def name_of(value: int, prefix: str) -> str:
+    """What the card's register map calls `value`, among names with `prefix`.
+
+    `name_of(4, "IMAGE_RESULT_")` is "BAD_CRC".
+    """
     for name, number in vars(rings).items():
         if name.startswith(prefix) and number == value:
             return name.removeprefix(prefix)

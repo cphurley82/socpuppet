@@ -36,11 +36,12 @@ import struct
 from pathlib import Path
 from typing import NamedTuple
 
+from socpuppet.accelerator_boot import name_of
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
 from socpuppet.ops import Steps
-from socpuppet.regs import accelerator_response, accelerator_rings
+from socpuppet.regs import accelerator_response
 from socpuppet.time import s
 
 # 🎓 The driver's ioctls, from drivers/accel/socpuppet's
@@ -331,7 +332,7 @@ def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:
     if end.error == errno.ENOEXEC:
         return CardBootRefused(
             f"The accelerator card refused its {end.image}: "
-            f"{_name_of(end.result, 'IMAGE_RESULT_')}. Mend its file in "
+            f"{name_of(end.result, 'IMAGE_RESULT_')}. Mend its file in "
             f"/lib/firmware/socpuppet, and open the card again. {look}",
             image=end.image,
             reason=end.result,
@@ -340,7 +341,7 @@ def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:
     if end.error == errno.ETIME:
         return CardBootStalled(
             "The accelerator card said nothing for too long in the middle of "
-            f"its boot, at the stage {_name_of(end.stage, 'BOOT_STAGE_')}. "
+            f"its boot, at the stage {name_of(end.stage, 'BOOT_STAGE_')}. "
             f"{look}",
             stage=end.stage,
             boot_log=boot_log,
@@ -363,14 +364,6 @@ def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:
         f"{os.strerror(end.error)}. {look}",
         boot_log=boot_log,
     )
-
-
-def _name_of(value: int, prefix: str) -> str:
-    """What the card's register map calls `value`, less the `prefix`."""
-    for name, number in vars(accelerator_rings).items():
-        if name.startswith(prefix) and number == value:
-            return name.removeprefix(prefix)
-    return str(value)
 
 
 def open_card(path: str | os.PathLike[str]) -> Card:

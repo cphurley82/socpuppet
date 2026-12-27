@@ -64,6 +64,7 @@ from socpuppet.accel import (
     AccelCardDriver,
     open_card,
 )
+from socpuppet.accelerator_boot import name_of
 from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_rings
@@ -193,16 +194,6 @@ def an_older_programs_state() -> str:
     finally:
         os.close(device)
     return f"flags {state[0]}, in {len(state)} bytes"
-
-
-def name_of(value: int, prefix: str) -> str:
-    """What the card's register map calls `value`, less the `prefix`."""
-    (name,) = (
-        name.removeprefix(prefix)
-        for name, number in vars(accelerator_rings).items()
-        if name.startswith(prefix) and number == value
-    )
-    return name
 
 
 def with_no(file: Path, when: str) -> None:
