@@ -12,8 +12,9 @@ for each in a second ring, with the request's ID and how it went
 response to its request by that ID, so every test here that gets an
 answer has checked the ID too.
 
-Every test runs twice: once with 🎭 the Python stand-in for the card's
-firmware, and once with the real thing, the Zephyr application in
+Every test runs three times: with 🎭 the Python stand-in for the card's
+firmware, on a card that boots itself and then on one with no flash, which
+its host boots; and with the real thing, the Zephyr application in
 firmware/accelerator on the card's own CPU. What a host sees has to be
 the same.
 """
@@ -43,6 +44,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_card,
     card_registers,
     scripted_firmware,
+    scripted_images,
 )
 from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.errors import AcceleratorError
@@ -60,15 +62,19 @@ from socpuppet.regs import (
 IMAGE = "accelerator_socpuppet_accelerator.elf"
 
 
-@pytest.fixture(params=["the stand-in", "Zephyr"])
+@pytest.fixture(
+    params=["the stand-in", "the stand-in, booted by its host", "Zephyr"]
+)
 def a_card_runs(request, firmware):
     """Runs `steps(card)` as the host, with the card open.
 
-    Every test that asks for this runs twice: with 🎭 the stand-in for the
-    card's firmware, and with the Zephyr application. With `trace`,
+    Every test that asks for this runs three times: with 🎭 the stand-in
+    for the card's firmware, on a card that boots itself and on one that
+    its host boots, and with the Zephyr application. With `trace`,
     everything the card sends up to the host is recorded. Returns what
     the steps return, and the platform. Its `firmware_name` is what that
-    firmware says it is.
+    firmware says it is, and its `traced_before` how many records there
+    were before the steps: a boot from the host has some of its own.
 
     With `from_rom`, Zephyr's card starts in its boot ROM, which copies the
     firmware from its flash each time the card starts, as silicon's does.
@@ -77,12 +83,19 @@ def a_card_runs(request, firmware):
     reset it starts with what it had.
     """
     image = firmware(IMAGE) if request.param == "Zephyr" else None
+    booted_by_its_host = "booted by its host" in request.param
+
+    def way_to_boot(*, from_rom):
+        if booted_by_its_host:
+            return boot.from_host
+        return boot.from_rom if image and from_rom else None
 
     def run(steps, *, trace=False, memory_size=MEMORY_SIZE, from_rom=False):
         returned = []
 
         def host():
-            card = yield from bring_up_the_card()
+            card = yield from bring_up_the_card(images=scripted_images())
+            run.traced_before = len(board.platform.trace)
             returned.append((yield from steps(card)))
 
         board = accelerator(
@@ -90,7 +103,7 @@ def a_card_runs(request, firmware):
             firmware=None if image else scripted_firmware().script,
             trace=trace,
             memory_size=memory_size,
-            boot=boot.from_rom if image and from_rom else None,
+            boot=way_to_boot(from_rom=from_rom),
         )
         board.platform.build()
         if image:
@@ -127,6 +140,7 @@ def what_the_host_gets(a_card_runs):
 #: What each firmware says it is, by the fixture's name for it.
 FIRMWARE_NAMES = {
     "the stand-in": "socpuppet script",
+    "the stand-in, booted by its host": "socpuppet script",
     "Zephyr": "socpuppet zephyr",
 }
 #: Which step of waiting_for_nobody() waits.
@@ -619,7 +633,8 @@ class TestWhenTheCardAnswersTwoRequestsBeforeTheHostLooks:
 
         _, platform = a_card_runs(steps, trace=True)
 
-        assert len(messages_to_the_host(platform.trace)) == 1
+        meanwhile = platform.trace[a_card_runs.traced_before :]
+        assert len(messages_to_the_host(meanwhile)) == 1
 
 
 @pytest.mark.platform

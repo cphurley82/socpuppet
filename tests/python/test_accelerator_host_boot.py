@@ -12,7 +12,13 @@ import numpy as np
 import pytest
 
 import socpuppet as sp
-from accelerator_mlp import OUTPUT_LENGTH, a_small_mlp, an_input, from_floats
+from accelerator_mlp import (
+    OUTPUT_LENGTH,
+    Mlp,
+    a_small_mlp,
+    an_input,
+    from_floats,
+)
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     FRONTEND_BASE,
@@ -20,6 +26,7 @@ from socpuppet.boards.accelerator import (
     MEMORY_SIZE,
     accelerator,
     bring_up_the_card,
+    bring_up_the_cards,
     card_registers,
     scripted_firmware,
     scripted_images,
@@ -49,10 +56,10 @@ def damaged(image):
     return image[:-1] + bytes([image[-1] ^ 1])
 
 
-def play(steps, *, card=None, boot=from_host):
-    """Plays `steps`, the host's, to their end, on a board with one card.
+def play(steps, *, card=None, cards=1, boot=from_host):
+    """Plays `steps`, the host's, to their end, on a board with `cards` cards.
 
-    The card's CPU plays `card`, or the stand-in for its firmware. Returns
+    A card's CPU plays `card`, or the stand-in for its firmware. Returns
     what the steps return.
     """
     returned = []
@@ -61,7 +68,10 @@ def play(steps, *, card=None, boot=from_host):
         returned.append((yield from steps))
 
     board = accelerator(
-        host=host, firmware=card or scripted_firmware().script, boot=boot
+        host=host,
+        cards=cards,
+        firmware=[card or scripted_firmware().script for _ in range(cards)],
+        boot=boot,
     )
     board.platform.build()
     # The scripts take next to no simulated time, but for the few seconds
@@ -216,6 +226,24 @@ class TestWhenTheHostBringsUpACardThatBootsItself:
             return card.boot_log
 
         assert play(steps(), boot=None) == ""
+
+
+class TestWhenTheHostBringsUpFourCardsThatBootFromIt:
+    def test_each_boots_and_runs_a_program_of_its_own_as_numpy_does(self):
+        mlps = [Mlp(seed=number) for number in range(4)]
+        x = an_input(seed=99)
+
+        def steps():
+            cards = yield from bring_up_the_cards(images=scripted_images())
+            outputs = []
+            for card, mlp in zip(cards, mlps, strict=True):
+                outputs.append((yield from the_answer_of(card, mlp, x)))
+            return outputs
+
+        outputs = play(steps(), cards=4)
+
+        for output, mlp in zip(outputs, mlps, strict=True):
+            np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
 
 
 class TestWhenTheCardRefusesAnImage:
