@@ -78,7 +78,7 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   bool WriteCpuRegister(std::uint64_t offset, std::span<const std::uint8_t> in);
 
   // Whether the frontend is asking for its own CPU's attention.
-  bool CpuInterrupting() const;
+  bool CpuInterrupting() const { return ChannelsInterruptingTheCpu() != 0; }
 
   // What the frontend asks of the host on its interrupt vector.
   InterruptRequests& HostInterrupts() { return *this; }
@@ -149,6 +149,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Which of the data channels has its registers at `offset` of either
   // block, counted from 0. Nothing if the card has none there.
   std::optional<std::size_t> DataChannelAt(std::uint64_t offset) const;
+
+  // Which channels are asking for the CPU's attention: bit n for channel n,
+  // and bit 0 for the control channel.
+  std::uint32_t ChannelsInterruptingTheCpu() const;
 
   // InterruptRequests, for the host's vectors: vector 0 is the control
   // channel's and the boot's, and vector n is data channel n's.

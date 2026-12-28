@@ -229,6 +229,14 @@ BOOT_LOG_LENGTH = 0x080
 #: its `STATUS`.
 CHANNELS = 0x084
 
+#: Which channels are raising `cpu_irq`, bit n for channel n and bit 0 for the
+#: control channel: each has a bit of its `STATUS` set that its
+#: `INTERRUPT_ENABLE` enables. It is one read to find whose `STATUS` to look
+#: at, and it clears as they are acknowledged there.
+INTERRUPTING = 0x088
+INTERRUPTING_VALUE_MASK = 0x0000FFFF
+INTERRUPTING_VALUE_SHIFT = 0
+
 #: The data channels' registers: channel n's are at n times `0x100`, so the
 #: first here is channel 1's. Each register is at the offset the control
 #: channel has its own at. A card has the first `CHANNELS` of them, and an

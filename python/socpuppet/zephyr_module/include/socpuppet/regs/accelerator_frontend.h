@@ -278,6 +278,16 @@
 #define ACCELERATOR_FRONTEND_CHANNELS 0x084U
 
 /*
+ * Which channels are raising `cpu_irq`, bit n for channel n and bit 0 for the
+ * control channel: each has a bit of its `STATUS` set that its
+ * `INTERRUPT_ENABLE` enables. It is one read to find whose `STATUS` to look
+ * at, and it clears as they are acknowledged there.
+ */
+#define ACCELERATOR_FRONTEND_INTERRUPTING             0x088U
+#define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK  0x0000FFFFU
+#define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_SHIFT 0U
+
+/*
  * The data channels' registers: channel n's are at n times `0x100`, so the
  * first here is channel 1's. Each register is at the offset the control
  * channel has its own at. A card has the first `CHANNELS` of them, and an

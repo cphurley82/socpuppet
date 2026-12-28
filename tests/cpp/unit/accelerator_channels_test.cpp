@@ -559,4 +559,24 @@ TEST(WhenTheHostEnablesAChannelAgain, ItStartsWithEmptyRingsAndNoAbort) {
   }
 }
 
+TEST(WhenTheHostHasRungTheDoorbellsOfSomeChannels,
+     OneRegisterTellsTheCpuWhichOfThoseItListensTo) {
+  Rig rig(3);
+  rig.BringTheCardUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL);
+  for (const std::uint32_t channel : {1U, 3U}) {
+    rig.CpuWrite(
+        CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE),
+        ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL);
+  }
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_INTERRUPTING), 0U);
+
+  rig.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 1);
+  rig.HostWrite(HostsChannel(2, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 1);
+  rig.HostWrite(HostsChannel(3, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 1);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_INTERRUPTING), 0b1001U);
+}
+
 }  // namespace socpuppet

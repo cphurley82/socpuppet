@@ -460,6 +460,8 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
       return straps_.memory_size;
     case ACCELERATOR_FRONTEND_CHANNELS:
       return straps_.channels;
+    case ACCELERATOR_FRONTEND_INTERRUPTING:
+      return ChannelsInterruptingTheCpu();
     default:
       const auto boot = ReadBootRegister(offset);
       return boot ? boot : control_.ReadCpuRegister(offset);
@@ -527,9 +529,12 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
   return true;
 }
 
-bool AcceleratorFrontendLogic::CpuInterrupting() const {
-  return control_.CpuInterrupting() ||
-         std::ranges::any_of(data_channels_, &Channel::CpuInterrupting);
+std::uint32_t AcceleratorFrontendLogic::ChannelsInterruptingTheCpu() const {
+  std::uint32_t channels = control_.CpuInterrupting() ? 1U : 0U;
+  for (std::size_t i = 0; i < data_channels_.size(); ++i) {
+    if (data_channels_[i].CpuInterrupting()) channels |= 1U << (i + 1);
+  }
+  return channels;
 }
 
 bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
