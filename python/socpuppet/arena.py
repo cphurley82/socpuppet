@@ -43,7 +43,3 @@ class Arena:
     def release(self, at: int) -> None:
         """Take back the piece that starts at `at`."""
         del self._allocated[at]
-
-    def release_everything(self) -> None:
-        """Take back every piece."""
-        self._allocated.clear()

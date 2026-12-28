@@ -132,8 +132,10 @@ class _Entry(NamedTuple):
 
 
 class _Program(NamedTuple):
-    """A program the card holds: where its image is, and its header."""
+    """A program the card holds: whose it is, where, and its header."""
 
+    #: The channel its LOAD came by, by number: nobody else's to name.
+    channel: int
     at: int
     steps_offset: int
     steps: int
@@ -310,16 +312,20 @@ class AcceleratorFirmware:
         if number == _CONTROL_CHANNEL:
             # The card is disabled, and every channel with it. ⚠️ The one
             # acknowledgement says that they have all been let go of.
-            self._programs.clear()
-            self._arena.release_everything()
-            if self._exporter is not None:
-                yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
-                self._exporter = None
-            self._channels.clear()
-        self._channels.pop(number, None)
+            for each in tuple(self._channels):
+                yield from self._let_go_of(each)
+        else:
+            yield from self._let_go_of(number)
         yield from self._acknowledge(
             number, accelerator_frontend.CHANNEL_STATUS_DISABLED
         )
+
+    def _let_go_of(self, number: int) -> Steps[None]:
+        """Forget channel `number`, and unload the programs it holds."""
+        self._channels.pop(number, None)
+        for handle, program in tuple(self._programs.items()):
+            if program.channel == number:
+                yield from self._forget(handle)
 
     def _the_host_enabled(self, number: int) -> Steps[None]:
         yield from self._acknowledge(
@@ -401,14 +407,13 @@ class AcceleratorFirmware:
             status = yield from self._identify(request.to_host)
             return Response(request.id, status)
         if request.opcode == accelerator_request.OPCODE_LOAD:
-            status, handle = yield from self._load(request.from_host)
+            status, handle = yield from self._load(channel, request.from_host)
             return Response(request.id, status, handle=handle)
         if request.opcode == accelerator_request.OPCODE_UNLOAD:
-            return Response(
-                request.id, (yield from self._unload(request.handle))
-            )
+            status = yield from self._unload(channel, request.handle)
+            return Response(request.id, status)
         if request.opcode == accelerator_request.OPCODE_EXECUTE:
-            status, detail = yield from self._execute(request)
+            status, detail = yield from self._execute(channel, request)
             return Response(request.id, status, detail=detail)
         if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
             status = yield from self._assign_id(channel, request.accelerator_id)
@@ -468,7 +473,9 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_HOST_MEMORY
         return accelerator_response.STATUS_OK
 
-    def _load(self, image: HostBuffer) -> Steps[tuple[int, int]]:
+    def _load(
+        self, channel: _Channel, image: HostBuffer
+    ) -> Steps[tuple[int, int]]:
         """Copy a program in. Returns the status, and the program's handle."""
         if image.length < accelerator_program.SIZE:
             return accelerator_response.STATUS_BAD_PROGRAM, 0
@@ -493,6 +500,7 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_BAD_LENGTH, 0
         memory = word(header, accelerator_program.MEMORY)
         program = _Program(
+            channel=channel.number,
             at=0,
             steps_offset=word(header, accelerator_program.STEPS_OFFSET),
             steps=word(header, accelerator_program.STEPS),
@@ -654,23 +662,39 @@ class AcceleratorFirmware:
             yield write(step, bytes(descriptor))
         return True
 
-    def _unload(self, handle: int) -> Steps[int]:
-        program = self._programs.pop(handle, None)
-        if program is None:
+    def _unload(self, channel: _Channel, handle: int) -> Steps[int]:
+        if self._held_by(channel, handle) is None:
             return accelerator_response.STATUS_BAD_HANDLE
+        yield from self._forget(handle)
+        return accelerator_response.STATUS_OK
+
+    def _held_by(self, channel: _Channel, handle: int) -> _Program | None:
+        """The program `handle` names on `channel`, or None if none does.
+
+        A program loaded on another channel is no program on this one.
+        """
+        program = self._programs.get(handle)
+        if program is None or program.channel != channel.number:
+            return None
+        return program
+
+    def _forget(self, handle: int) -> Steps[None]:
+        """Unload the program `handle`, and give its memory back."""
+        program = self._programs.pop(handle)
         if handle == self._exporter:
             # Its memory is no longer its: no other card may reach it.
             yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
             self._exporter = None
         self._arena.release(program.at)
-        return accelerator_response.STATUS_OK
 
-    def _execute(self, request: Request) -> Steps[tuple[int, int]]:
+    def _execute(
+        self, channel: _Channel, request: Request
+    ) -> Steps[tuple[int, int]]:
         """Run one entry of a program once: its status and detail."""
         id_, input_, output = request.id, request.from_host, request.to_host
         if (yield from self._host_stops(id_)):
             return accelerator_response.STATUS_ABORTED, 0
-        program = self._programs.get(request.handle)
+        program = self._held_by(channel, request.handle)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE, 0
         if request.entry >= len(program.entries):

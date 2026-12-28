@@ -7,7 +7,7 @@ host's script. A test keeps to a ring's worth of requests.
 """
 
 import socpuppet as sp
-from socpuppet.accelerator_messages import HostBuffer, Response
+from socpuppet.accelerator_messages import HostBuffer, Request, Response
 from socpuppet.regs import (
     accelerator_request,
     accelerator_response,
@@ -19,6 +19,8 @@ SLOTS = 16
 MEMORY_SIZE = 0x1000
 _RESPONSES_AT = SLOTS * accelerator_request.SIZE
 _BUFFER_AT = _RESPONSES_AT + SLOTS * accelerator_response.SIZE
+#: Where in the buffer a run's output goes, after room for its input.
+_OUTPUT_AT = 0x100
 
 READY = accelerator_rings.CHANNEL_STATUS_READY
 RELEASING = accelerator_rings.CHANNEL_STATUS_RELEASING
@@ -74,6 +76,56 @@ class ChannelHost:
             )
             tail = (tail + 1) % SLOTS
         yield from self._set("REQUEST_TAIL", tail)
+
+    def ask(self, request):
+        """Send `request`, and return the next response, waiting for it."""
+        yield from self.send(request)
+        return (yield from self.next_response())
+
+    def load(self, image, *, id_):
+        """Have the card load a program from the channel's buffer. Returns
+        the response."""
+        yield sp.write(self.buffer.address, image)
+        return (
+            yield from self.ask(
+                Request(
+                    opcode=accelerator_request.OPCODE_LOAD,
+                    id=id_,
+                    from_host=self.buffer._replace(length=len(image)),
+                )
+            )
+        )
+
+    def start(self, handle, input_, *, id_):
+        """Send a run of the program `handle`, whose output is as long as its
+        input. `output` is where that comes."""
+        yield sp.write(self.buffer.address, input_)
+        yield from self.send(
+            Request(
+                opcode=accelerator_request.OPCODE_EXECUTE,
+                id=id_,
+                handle=handle,
+                from_host=HostBuffer(self.buffer.address, len(input_)),
+                to_host=HostBuffer(
+                    self.buffer.address + _OUTPUT_AT, len(input_)
+                ),
+            )
+        )
+
+    def output(self, length):
+        """The `length` bytes that the last run's output is."""
+        return (yield sp.read(self.buffer.address + _OUTPUT_AT, length))
+
+    def abort(self, last):
+        """Have the card stop the runs of request `last` and before it."""
+        yield from self._set("ABORT", last)
+
+    def next_response(self):
+        """The next response, waiting for it: only one is to come."""
+        while not (responses := (yield from self.take_responses())):
+            yield sp.wait(sp.us(1))
+        [response] = responses
+        return response
 
     def take_responses(self):
         """The responses that are waiting, which it takes. It may be none."""

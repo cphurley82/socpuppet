@@ -32,6 +32,7 @@ from accelerator_mlp import (
     an_input,
     from_floats,
 )
+from card_programs import exporting, waiting_for_nobody
 from card_with_a_cpu import ROM as ROM_OF_A_CARD
 from cast import ROM_FOR_A_32_BIT_CPU
 from fake_card import AReadyFabric
@@ -1141,19 +1142,6 @@ def resetting_the_card_behind_its_back():
     )
 
 
-def waiting_for_nobody():
-    """The image of a program that waits for a word of its export that no
-    card adds to, at step WAITING_STEP."""
-    program = Program()
-    x = program.input(16)
-    exported = program.export(16)
-    program.wait_for(
-        program.part(exported, 0, 4), at_least=1, seen=program.scratch(4)
-    )
-    program.output(x)
-    return program.image()
-
-
 def exporting_its_input():
     """The image of a program that copies its input into what it exports,
     and outputs that."""
@@ -1294,17 +1282,6 @@ def executing(mlp, inputs):
         return outputs
 
     return steps
-
-
-def exporting(length=16):
-    """A program that exports `length` bytes of its memory, 16 unless
-    told."""
-    program = Program()
-    x = program.input(16)
-    program.export(length)
-    program.step(tensor_operations.RELU, [x], x)
-    program.output(x)
-    return program
 
 
 def failure_of(steps, kind=AcceleratorError):

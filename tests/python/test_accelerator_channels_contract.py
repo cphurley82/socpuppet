@@ -10,9 +10,12 @@ Every test runs with each firmware that has channels: so far 🎭 the stand-in
 for a card's (python/socpuppet/accelerator_firmware.py).
 """
 
+import struct
+
 import pytest
 
 import socpuppet as sp
+from card_programs import FLOAT, adding, exporting, taking
 from channel_host import MEMORY_SIZE, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Identity, Request
 from socpuppet.boards.accelerator import (
@@ -32,6 +35,8 @@ from socpuppet.regs import (
 pytestmark = pytest.mark.platform
 
 OK = accelerator_response.STATUS_OK
+NO_ROOM = accelerator_response.STATUS_NO_ROOM
+BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
 #: The runtime has the first half of the host's memory, for the control
 #: channel, and the data channels the second.
 RUNTIMES_MEMORY = RAM_SIZE // 2
@@ -91,6 +96,18 @@ def identify(channel, id_):
     )
 
 
+def unloading(handle, *, id_):
+    """A request to unload the program `handle`."""
+    return Request(
+        opcode=accelerator_request.OPCODE_UNLOAD, id=id_, handle=handle
+    )
+
+
+def a_float(number):
+    """`number` as the card takes it: a 32-bit float."""
+    return struct.pack("<f", number)
+
+
 def interrupts_until(*vectors):
     """Wait until the host has been interrupted on `vectors`, or more.
 
@@ -112,10 +129,9 @@ def ids_answered(channel, count):
     return [each.id for each in responses]
 
 
-def identity_by_way_of(channel, vector):
+def identity_by_way_of(channel):
     """What the card says it is, asked on `channel`."""
-    yield from channel.send(identify(channel, 11))
-    yield from interrupts_until(vector)
+    yield from channel.ask(identify(channel, 11))
     return Identity.from_bytes(
         (yield sp.read(channel.buffer.address, accelerator_identity.SIZE))
     )
@@ -204,7 +220,7 @@ class TestWhenARequestThatIsTheCardsOwnComes:
     ):
         def steps(card, one, other):
             yield from card.assign_id(3)
-            return (yield from identity_by_way_of(one, 1))
+            return (yield from identity_by_way_of(one))
 
         identity, _ = a_card_with_two_channels_runs(steps)
 
@@ -216,7 +232,7 @@ class TestWhenAHostAsksWhatTheCardIsOnADataChannel:
         self, a_card_with_two_channels_runs
     ):
         def steps(card, one, other):
-            return (yield from identity_by_way_of(one, 1))
+            return (yield from identity_by_way_of(one))
 
         identity, _ = a_card_with_two_channels_runs(steps)
 
@@ -272,7 +288,144 @@ class TestWhenOneOfTwoChannelsIsDisabled:
         assert answered == [13]
 
 
+class TestWhenTwoChannelsEachLoadAndRunAProgram:
+    def test_each_gets_the_output_of_its_own(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            ones = yield from one.load(adding(1), id_=1)
+            others = yield from other.load(adding(10), id_=1)
+            yield from one.start(ones.handle, a_float(0.5), id_=2)
+            yield from other.start(others.handle, a_float(0.25), id_=2)
+            yield from ids_answered(one, 1)
+            yield from ids_answered(other, 1)
+            return (
+                (yield from one.output(FLOAT)),
+                (yield from other.output(FLOAT)),
+            )
+
+        outputs, _ = a_card_with_two_channels_runs(steps)
+
+        assert outputs == (a_float(1.5), a_float(10.25))
+
+
+class TestWhenAProgramIsNamedOnAChannelItWasNotLoadedOn:
+    @pytest.mark.parametrize(
+        "opcode",
+        [
+            accelerator_request.OPCODE_EXECUTE,
+            accelerator_request.OPCODE_UNLOAD,
+        ],
+        ids=["to run it", "to unload it"],
+    )
+    @pytest.mark.parametrize("asker", ["a data channel", "the control channel"])
+    def test_the_card_holds_no_such_program_there(
+        self, a_card_with_two_channels_runs, asker, opcode
+    ):
+        def steps(card, one, other):
+            loaded = yield from one.load(adding(1), id_=1)
+            asks = {"a data channel": other, "the control channel": card}[asker]
+            return (
+                yield from asks.ask(
+                    Request(opcode=opcode, id=1, handle=loaded.handle)
+                )
+            )
+
+        response, _ = a_card_with_two_channels_runs(steps)
+
+        assert response.status == BAD_HANDLE
+
+    def test_a_data_channel_cannot_name_one_of_the_control_channels(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            handle = yield from card.load(adding(1))
+            return (yield from one.ask(unloading(handle, id_=1)))
+
+        response, _ = a_card_with_two_channels_runs(steps)
+
+        assert response.status == BAD_HANDLE
+
+    def test_it_still_runs_on_its_own(self, a_card_with_two_channels_runs):
+        def steps(card, one, other):
+            loaded = yield from one.load(adding(1), id_=1)
+            yield from other.ask(unloading(loaded.handle, id_=1))
+            yield from one.start(loaded.handle, a_float(0.5), id_=2)
+            yield from ids_answered(one, 1)
+            return (yield from one.output(FLOAT))
+
+        output, _ = a_card_with_two_channels_runs(steps)
+
+        assert output == a_float(1.5)
+
+
+class TestWhenAChannelWithProgramsIsDisabled:
+    def test_their_memory_can_be_loaded_into_from_another(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            identity = yield from card.identify()
+            most_of_it = taking(identity.memory_free * 3 // 4)
+            yield from one.load(most_of_it, id_=1)
+            before = yield from other.load(most_of_it, id_=1)
+            yield from one.disable()
+            after = yield from other.load(most_of_it, id_=2)
+            return before.status, after.status
+
+        statuses, _ = a_card_with_two_channels_runs(steps)
+
+        assert statuses == (NO_ROOM, OK)
+
+    def test_another_may_export_as_one_of_them_did(
+        self, a_card_with_two_channels_runs
+    ):
+        image = exporting().image()
+
+        def steps(card, one, other):
+            yield from one.load(image, id_=1)
+            before = yield from other.load(image, id_=1)
+            yield from one.disable()
+            after = yield from other.load(image, id_=2)
+            return before.status, after.status
+
+        statuses, _ = a_card_with_two_channels_runs(steps)
+
+        assert statuses == (NO_ROOM, OK)
+
+    def test_the_other_channels_programs_stay(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            on_control = yield from card.load(adding(100))
+            yield from one.load(adding(1), id_=1)
+            on_other = yield from other.load(adding(10), id_=1)
+            yield from one.disable()
+            yield from other.start(on_other.handle, a_float(0.5), id_=2)
+            yield from ids_answered(other, 1)
+            return (
+                (yield from card.run(on_control, a_float(0.5), FLOAT)),
+                (yield from other.output(FLOAT)),
+            )
+
+        outputs, _ = a_card_with_two_channels_runs(steps)
+
+        assert outputs == (a_float(100.5), a_float(10.5))
+
+
 class TestWhenTheWholeCardIsDisabledAndEnabledAgain:
+    def test_no_channels_programs_are_left(self, a_card_with_two_channels_runs):
+        def steps(card, one, other):
+            yield from one.load(adding(1), id_=1)
+            yield from other.load(adding(10), id_=1)
+            yield from card.close()
+            yield from enable_the_card(card_registers(0))
+            yield from one.enable()
+            return (yield from identity_by_way_of(one))
+
+        identity, _ = a_card_with_two_channels_runs(steps)
+
+        assert identity.programs == 0
+
     def test_a_channel_that_was_enabled_can_be_again(
         self, a_card_with_two_channels_runs
     ):
