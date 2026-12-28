@@ -17,8 +17,10 @@ from socpuppet.boards.accelerator import (
     MEMORY_SIZE,
     VENDOR_ID,
     accelerator,
+    add_accelerator_behind_an_endpoint,
     scripted_firmware,
 )
+from socpuppet.boards.accelerator_card import interrupt_lines
 from socpuppet.boards.boot import ROM_BASE, from_host, from_rom
 from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
 from socpuppet.pcie_host import PcieFunction
@@ -97,6 +99,28 @@ class TestACardWithAScriptForItsFirmware:
             )
 
         assert "a debugger attaches to a CPU" in str(refused.value)
+
+
+class TestACardDescribedWithDataChannels:
+    def test_has_a_vector_for_the_control_channel_and_then_one_for_each(
+        self,
+    ):
+        card = accelerator(host=idle_host, channels=2).card
+
+        assert card.endpoint.component.vectors == 3
+        assert [line.path for line in interrupt_lines(card)] == [
+            card.frontend.irq0.path,
+            card.frontend.irq1.path,
+            card.frontend.irq2.path,
+        ]
+
+    def test_has_its_forwarders_vector_after_those_of_its_channels(self):
+        card = add_accelerator_behind_an_endpoint(
+            sp.Platform(), channels=2, neighbours=1
+        )
+
+        assert card.endpoint.component.vectors == 4
+        assert interrupt_lines(card)[3].path == card.forwarder.irq0.path
 
 
 class TestACardsMemory:
