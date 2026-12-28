@@ -16,11 +16,24 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import dsp_toolchain  # noqa: E402
 
+#: What the tool stops without, when it fetches the archive it is pinned to.
+PROGRAMS_FOR_THE_PINNED_ARCHIVE = dsp_toolchain.PROGRAMS
+#: The tests' archive is gzip's, and not zstd's as the pinned one is, so a
+#: machine without zstd can run them.
+PROGRAMS_FOR_THE_TESTS_ARCHIVE = tuple(
+    (program, package)
+    for program, package in dsp_toolchain.PROGRAMS
+    if program != "zstd"
+)
+
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
     """Pins the tool to an archive whose clang says what it is given."""
     monkeypatch.setattr(dsp_toolchain, "this_machine", lambda: "Linux x86_64")
+    monkeypatch.setattr(
+        dsp_toolchain, "PROGRAMS", PROGRAMS_FOR_THE_TESTS_ARCHIVE
+    )
 
     def pin(says):
         made = tmp_path / f"release-{says}"
@@ -105,6 +118,9 @@ def test_a_machine_without_zstd_is_told_its_package(
     release, tmp_path, monkeypatch
 ):
     release("spam")
+    monkeypatch.setattr(
+        dsp_toolchain, "PROGRAMS", PROGRAMS_FOR_THE_PINNED_ARCHIVE
+    )
     monkeypatch.setenv("PATH", str(tmp_path))
 
     with pytest.raises(dsp_toolchain.Failed, match=r"apt install .*zstd"):
