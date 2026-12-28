@@ -9,12 +9,16 @@ same ones in the same order, and the two are held to the same contract
 (tests/python/test_accelerator_contract.py), so this is also the place to
 read how the card answers its host:
 
-1. Wait for the frontend to say something has happened.
-2. If the host has disabled the card, forget every program, and say so.
+1. Wait for the frontend to say something has happened, and on which of the
+   card's channels: its control channel, and each of its data channels if it
+   has any (docs/models/accelerator-frontend.md).
+2. If the host has disabled the channel, let go of all it held, and say so.
+   Disabling the control channel disables the card, and every channel.
 3. If the host has enabled it, find out where its rings are, and say the
-   card is ready.
-4. If the host has rung the doorbell, take each request in turn, do what
-   it asks, and put a response in the other ring.
+   channel is ready.
+4. Take one request from each channel that has one, in turn, do what it
+   asks, and put a response in that channel's other ring. Go on until none
+   has any.
 
 A card that its frontend says boots from its host has two programs to run
 before this one, its ROM and its loader: the script plays those first
@@ -66,6 +70,8 @@ _ROM_AND_LOADER_AT = 0x100
 #: How far after the stand-in's image of a loader its image of the firmware
 #: goes: the loader is still there while the firmware comes in.
 _LOADERS_ROOM = 0x100
+#: The control channel's number: the data channels are numbered after it.
+_CONTROL_CHANNEL = 0
 #: The most programs the card holds at once.
 _MOST_PROGRAMS = 16
 #: What the firmware says it is, in the card's identity.
@@ -145,8 +151,16 @@ class _Ring(NamedTuple):
     slots: int = 0
 
 
+class _Channel(NamedTuple):
+    """A channel the host has enabled: its number, and its two rings."""
+
+    number: int
+    requests: _Ring
+    responses: _Ring
+
+
 class _Disabled(Exception):
-    """The host disabled the card while the firmware was answering it."""
+    """The host disabled a channel while the firmware was answering it."""
 
 
 class AcceleratorFirmware:
@@ -216,8 +230,8 @@ class AcceleratorFirmware:
         self._arena = Arena(self._own + _OWN, 0)
         self._programs: dict[int, _Program] = {}
         self._last_handle = 0
-        self._requests = _Ring()
-        self._responses = _Ring()
+        #: The channels the host has enabled, by number.
+        self._channels: dict[int, _Channel] = {}
 
     def script(self) -> Steps[None]:
         """What the firmware does, for ever: hand it to a ScriptedBusMaster.
@@ -247,81 +261,132 @@ class AcceleratorFirmware:
         yield write32(
             self._port + scale_up_port.CONTROL, scale_up_port.CONTROL_TRAIN
         )
-        yield write32(
-            self._frontend + accelerator_frontend.INTERRUPT_ENABLE,
-            accelerator_frontend.INTERRUPT_ENABLE_ENABLED
-            | accelerator_frontend.INTERRUPT_ENABLE_DISABLED
-            | accelerator_frontend.INTERRUPT_ENABLE_DOORBELL,
+        numbers = range(
+            1 + (yield from self._get(accelerator_frontend.CHANNELS))
         )
+        for number in numbers:
+            yield from self._set(
+                accelerator_frontend.CHANNEL_INTERRUPT_ENABLE,
+                accelerator_frontend.CHANNEL_INTERRUPT_ENABLE_ENABLED
+                | accelerator_frontend.CHANNEL_INTERRUPT_ENABLE_DISABLED
+                | accelerator_frontend.CHANNEL_INTERRUPT_ENABLE_DOORBELL,
+                channel=number,
+            )
         while True:
-            yield wait_irq()
-            status = yield from self._get(accelerator_frontend.STATUS)
-            # The reset first: what the host enabled is the card as it is
-            # after it.
-            if status & accelerator_frontend.STATUS_DISABLED:
-                yield from self._the_host_disabled_the_card()
-            if status & accelerator_frontend.STATUS_ENABLED:
-                yield from self._the_host_enabled_the_card()
-            if status & accelerator_frontend.STATUS_DOORBELL:
-                # If the host disables the card meanwhile, the next time
+            interrupting = yield from self._get(
+                accelerator_frontend.INTERRUPTING
+            )
+            for number in numbers:
+                if interrupting >> number & 1:
+                    yield from self._hear(number)
+            answered = False
+            for channel in tuple(self._channels.values()):
+                # If the host disables the channel meanwhile, the next time
                 # round sees to that.
                 with contextlib.suppress(_Disabled):
-                    yield from self._the_host_rang_the_doorbell()
+                    answered |= yield from self._answer_one_from(channel)
+            if not answered:
+                yield wait_irq()
 
-    def _the_host_disabled_the_card(self) -> Steps[None]:
-        self._programs.clear()
-        self._arena.release_everything()
-        if self._exporter is not None:
-            yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
-            self._exporter = None
-        self._requests = self._responses = _Ring()
-        yield from self._acknowledge(accelerator_frontend.STATUS_DISABLED)
-
-    def _the_host_enabled_the_card(self) -> Steps[None]:
-        yield from self._acknowledge(accelerator_frontend.STATUS_ENABLED)
-        self._requests = yield from self._ring(
-            accelerator_frontend.REQUEST_BASE_LOW,
-            accelerator_frontend.REQUEST_BASE_HIGH,
-            accelerator_frontend.REQUEST_SLOTS,
+    def _hear(self, number: int) -> Steps[None]:
+        """Do what the host has done to channel `number` asks for."""
+        status = yield from self._get(
+            accelerator_frontend.CHANNEL_STATUS, channel=number
         )
-        self._responses = yield from self._ring(
-            accelerator_frontend.RESPONSE_BASE_LOW,
-            accelerator_frontend.RESPONSE_BASE_HIGH,
-            accelerator_frontend.RESPONSE_SLOTS,
-        )
-        yield write32(
-            self._frontend + accelerator_frontend.CONTROL,
-            accelerator_frontend.CONTROL_READY,
-        )
-
-    def _the_host_rang_the_doorbell(self) -> Steps[None]:
-        # Acknowledged first, so that the host's next ring, while these
-        # are being answered, is heard.
-        yield from self._acknowledge(accelerator_frontend.STATUS_DOORBELL)
-        # A ring of no slots, or of one, can hold no requests.
-        if self._requests.slots < 2 or self._responses.slots < 2:
-            return
-        head = yield from self._get(accelerator_frontend.REQUEST_HEAD)
-        while head != (yield from self._get(accelerator_frontend.REQUEST_TAIL)):
-            yield from self._still_enabled()
-            request = yield from self._take(head)
-            # A request the card could not read is nobody's: there is no
-            # ID to answer it with, so it is passed over.
-            if request is not None:
-                yield from self._post((yield from self._answer(request)))
-            head = (head + 1) % self._requests.slots
-            yield write32(
-                self._frontend + accelerator_frontend.REQUEST_HEAD, head
+        # The disabling first: what the host enabled is the channel as it is
+        # after it.
+        if status & accelerator_frontend.CHANNEL_STATUS_DISABLED:
+            yield from self._the_host_disabled(number)
+        if status & accelerator_frontend.CHANNEL_STATUS_ENABLED:
+            yield from self._the_host_enabled(number)
+        if status & accelerator_frontend.CHANNEL_STATUS_DOORBELL:
+            # Acknowledged before the requests are looked for, so that the
+            # host's next ring, while they are being answered, is heard.
+            yield from self._acknowledge(
+                number, accelerator_frontend.CHANNEL_STATUS_DOORBELL
             )
 
-    def _take(self, slot: int) -> Steps[Request | None]:
-        """The request in `slot` of the ring, or None if out of reach."""
+    def _the_host_disabled(self, number: int) -> Steps[None]:
+        if number == _CONTROL_CHANNEL:
+            # The card is disabled, and every channel with it. ⚠️ The one
+            # acknowledgement says that they have all been let go of.
+            self._programs.clear()
+            self._arena.release_everything()
+            if self._exporter is not None:
+                yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+                self._exporter = None
+            self._channels.clear()
+        self._channels.pop(number, None)
+        yield from self._acknowledge(
+            number, accelerator_frontend.CHANNEL_STATUS_DISABLED
+        )
+
+    def _the_host_enabled(self, number: int) -> Steps[None]:
+        yield from self._acknowledge(
+            number, accelerator_frontend.CHANNEL_STATUS_ENABLED
+        )
+        self._channels[number] = _Channel(
+            number,
+            requests=(
+                yield from self._ring(
+                    number,
+                    accelerator_frontend.CHANNEL_REQUEST_BASE_LOW,
+                    accelerator_frontend.CHANNEL_REQUEST_BASE_HIGH,
+                    accelerator_frontend.CHANNEL_REQUEST_SLOTS,
+                )
+            ),
+            responses=(
+                yield from self._ring(
+                    number,
+                    accelerator_frontend.CHANNEL_RESPONSE_BASE_LOW,
+                    accelerator_frontend.CHANNEL_RESPONSE_BASE_HIGH,
+                    accelerator_frontend.CHANNEL_RESPONSE_SLOTS,
+                )
+            ),
+        )
+        yield from self._set(
+            accelerator_frontend.CHANNEL_CONTROL,
+            accelerator_frontend.CHANNEL_CONTROL_READY,
+            channel=number,
+        )
+
+    def _answer_one_from(self, channel: _Channel) -> Steps[bool]:
+        """Answer the next request of `channel`. Whether there was one."""
+        # A ring of no slots, or of one, can hold no requests.
+        if channel.requests.slots < 2 or channel.responses.slots < 2:
+            return False
+        head = yield from self._get(
+            accelerator_frontend.CHANNEL_REQUEST_HEAD, channel=channel.number
+        )
+        if head == (
+            yield from self._get(
+                accelerator_frontend.CHANNEL_REQUEST_TAIL,
+                channel=channel.number,
+            )
+        ):
+            return False
+        yield from self._still_enabled(channel)
+        request = yield from self._take(channel, head)
+        # A request the card could not read is nobody's: there is no
+        # ID to answer it with, so it is passed over.
+        if request is not None:
+            response = yield from self._answer(channel, request)
+            yield from self._post(channel, response)
+        yield from self._set(
+            accelerator_frontend.CHANNEL_REQUEST_HEAD,
+            (head + 1) % channel.requests.slots,
+            channel=channel.number,
+        )
+        return True
+
+    def _take(self, channel: _Channel, slot: int) -> Steps[Request | None]:
+        """The request in `slot` of its ring, or None if out of reach."""
         at = self._own + _REQUEST_AT
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_FROM_HOST,
                 HostBuffer(
-                    self._requests.base + slot * accelerator_request.SIZE,
+                    channel.requests.base + slot * accelerator_request.SIZE,
                     accelerator_request.SIZE,
                 ),
                 at,
@@ -330,8 +395,8 @@ class AcceleratorFirmware:
             return None
         return Request.from_bytes((yield read(at, accelerator_request.SIZE)))
 
-    def _answer(self, request: Request) -> Steps[Response]:
-        """Do what `request` asks. Returns the response."""
+    def _answer(self, channel: _Channel, request: Request) -> Steps[Response]:
+        """Do what `request` asks, which came by `channel`: the response."""
         if request.opcode == accelerator_request.OPCODE_IDENTIFY:
             status = yield from self._identify(request.to_host)
             return Response(request.id, status)
@@ -346,14 +411,17 @@ class AcceleratorFirmware:
             status, detail = yield from self._execute(request)
             return Response(request.id, status, detail=detail)
         if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
-            status = yield from self._assign_id(request.accelerator_id)
+            status = yield from self._assign_id(channel, request.accelerator_id)
             return Response(request.id, status)
         return Response(request.id, accelerator_response.STATUS_UNKNOWN_OPCODE)
 
     # ---- The requests.
 
-    def _assign_id(self, accelerator_id: int) -> Steps[int]:
+    def _assign_id(self, channel: _Channel, accelerator_id: int) -> Steps[int]:
         """Give the port the card's ID. Returns the status."""
+        if channel.number != _CONTROL_CHANNEL:
+            # The ID is the whole card's, and not one user's to change.
+            return accelerator_response.STATUS_CONTROL_CHANNEL_ONLY
         if accelerator_id > scale_up_port.ACCELERATOR_ID_ID_MASK:
             return accelerator_response.STATUS_BAD_ID
         yield write32(
@@ -378,7 +446,7 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_FOURTH,
+            interface_version=accelerator_identity.INTERFACE_VERSION_FIFTH,
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
@@ -707,47 +775,83 @@ class AcceleratorFirmware:
 
     # ---- The rings.
 
-    def _post(self, response: Response) -> Steps[None]:
-        """Put a response in the host's ring, once there is room."""
-        slots = self._responses.slots
-        tail = yield from self._get(accelerator_frontend.RESPONSE_TAIL)
+    def _post(self, channel: _Channel, response: Response) -> Steps[None]:
+        """Put a response in the ring of `channel`, once there is room."""
+        slots = channel.responses.slots
+        tail = yield from self._get(
+            accelerator_frontend.CHANNEL_RESPONSE_TAIL, channel=channel.number
+        )
         while (tail + 1) % slots == (
-            yield from self._get(accelerator_frontend.RESPONSE_HEAD)
+            yield from self._get(
+                accelerator_frontend.CHANNEL_RESPONSE_HEAD,
+                channel=channel.number,
+            )
         ):
-            yield from self._still_enabled()
+            yield from self._still_enabled(channel)
             yield wait(_A_MOMENT)
         at = self._own + _RESPONSE_AT
         yield write(at, response.to_bytes())
         yield from self._copy(
             dma_engine.COMMAND_TO_HOST,
             HostBuffer(
-                self._responses.base + tail * accelerator_response.SIZE,
+                channel.responses.base + tail * accelerator_response.SIZE,
                 accelerator_response.SIZE,
             ),
             at,
         )
-        yield write32(
-            self._frontend + accelerator_frontend.RESPONSE_TAIL,
+        yield from self._set(
+            accelerator_frontend.CHANNEL_RESPONSE_TAIL,
             (tail + 1) % slots,
+            channel=channel.number,
         )
 
-    def _ring(self, low: int, high: int, slots: int) -> Steps[_Ring]:
-        base_low = yield from self._get(low)
-        base_high = yield from self._get(high)
-        return _Ring(base_low | base_high << 32, (yield from self._get(slots)))
+    def _ring(
+        self, number: int, low: int, high: int, slots: int
+    ) -> Steps[_Ring]:
+        base_low = yield from self._get(low, channel=number)
+        base_high = yield from self._get(high, channel=number)
+        return _Ring(
+            base_low | base_high << 32,
+            (yield from self._get(slots, channel=number)),
+        )
 
-    def _still_enabled(self) -> Steps[None]:
-        """Raise _Disabled if the host has disabled the card since."""
-        status = yield from self._get(accelerator_frontend.STATUS)
-        if status & accelerator_frontend.STATUS_DISABLED:
+    def _still_enabled(self, channel: _Channel) -> Steps[None]:
+        """Raise _Disabled if the host has disabled `channel` since."""
+        status = yield from self._get(
+            accelerator_frontend.CHANNEL_STATUS, channel=channel.number
+        )
+        if status & accelerator_frontend.CHANNEL_STATUS_DISABLED:
             raise _Disabled
 
-    def _acknowledge(self, bit: int) -> Steps[None]:
-        yield write32(self._frontend + accelerator_frontend.STATUS, bit)
+    def _acknowledge(self, number: int, bit: int) -> Steps[None]:
+        yield from self._set(
+            accelerator_frontend.CHANNEL_STATUS, bit, channel=number
+        )
 
-    def _get(self, register: int) -> Steps[int]:
-        value: int = yield read32(self._frontend + register)
+    def _get(
+        self, register: int, *, channel: int = _CONTROL_CHANNEL
+    ) -> Steps[int]:
+        """Read one of the card's registers, or of a channel's.
+
+        💡 Each channel has its registers at the same offsets, from a place
+        of its own, and the control channel's are among the card's.
+        """
+        value: int = yield read32(
+            self._frontend
+            + channel * accelerator_frontend.CHANNEL_STRIDE
+            + register
+        )
         return value
+
+    def _set(
+        self, register: int, value: int, *, channel: int = _CONTROL_CHANNEL
+    ) -> Steps[None]:
+        yield write32(
+            self._frontend
+            + channel * accelerator_frontend.CHANNEL_STRIDE
+            + register,
+            value,
+        )
 
     # ---- The two devices.
 
