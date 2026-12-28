@@ -435,6 +435,27 @@ class TestWhenAProgramIsNamedOnAChannelItWasNotLoadedOn:
         assert output == a_float(1.5)
 
 
+class TestWhenAChannelUnloadsAProgramThatExportsNothing:
+    def test_what_anothers_program_exports_is_exported_still(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+        image = exporting().image()
+
+        def steps(card, one, other):
+            yield from one.load(image, id_=1)
+            exports_nothing = yield from other.load(adding(1), id_=1)
+            yield from other.ask(unloading(exports_nothing.handle, id_=2))
+            is_let_in = run.lets_other_cards_in()
+            # The card has one window, so a second program may not export.
+            second = yield from other.load(image, id_=3)
+            return is_let_in, second.status
+
+        still, _ = run(steps)
+
+        assert still == (True, NO_ROOM)
+
+
 class TestWhenAChannelWithProgramsIsDisabled:
     def test_their_memory_can_be_loaded_into_from_another(
         self, a_card_with_two_channels_runs
