@@ -22,6 +22,7 @@
 #include "socpuppet/models/dma_engine.h"
 #if SOCPUPPET_HAS_DSP_CORE
 #include "socpuppet/models/dsp_core.h"
+#include "socpuppet/models/dsp_engine.h"
 #endif
 #include "socpuppet/models/flash_controller.h"
 #include "socpuppet/models/gpio.h"
@@ -270,14 +271,33 @@ Registry BuiltinComponents() {
     AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
-#else
-  registry.Add("dsp_core", [](const char*, Parameters&) -> Instance {
-    throw std::invalid_argument(
-        "This build of socpuppet has no dsp_core. Build QBox with "
-        "`tools/build_qbox.py --dsp`, then socpuppet with `cmake --preset "
-        "qbox`, which sets SOCPUPPET_QBOX_DIR to where the tool installs "
-        "it (docs/models/dsp-core.md).");
+  registry.Add("dsp_engine", [](const char* name, Parameters& parameters) {
+    auto module = std::make_unique<DspEngine>(
+        name, DspEngineMemory{
+                  .address = static_cast<std::uint32_t>(
+                      parameters.Required("memory_base", kFitsIn32Bits)),
+                  .length = static_cast<std::uint32_t>(
+                      parameters.Required("memory_size", kFitsIn32Bits)),
+              });
+    std::vector<Port> ports{
+        TargetPort("cpu", module->cpu),
+        InitiatorPort("local", module->local),
+        InitiatorPort("remote", module->remote, /*required=*/false),
+        WireSourcePort("irq", module->irq, /*required=*/false),
+        WireSinkPort("reset", module->reset),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
+#else
+  for (const std::string name : {"dsp_core", "dsp_engine"}) {
+    registry.Add(name, [name](const char*, Parameters&) -> Instance {
+      throw std::invalid_argument(
+          "This build of socpuppet has no " + name +
+          ". Build QBox with `tools/build_qbox.py --dsp`, then socpuppet with "
+          "`cmake --preset qbox`, which sets SOCPUPPET_QBOX_DIR to where the "
+          "tool installs it (docs/models/dsp-core.md).");
+    });
+  }
 #endif
   // pciem is GPL-2.0-only, so a real host is built only by whoever asks
   // for it (tools/build_pciem.py). The name is here either way, so that a

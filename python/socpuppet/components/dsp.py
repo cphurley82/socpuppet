@@ -1,11 +1,22 @@
-"""The DSP core: a processor for arithmetic, which runs firmware of its own."""
+"""The DSP core, which runs firmware of its own, and the engine made of one."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import override
+from typing import TYPE_CHECKING, override
 
-from socpuppet.components.base import Component, initiator, wire_in
+from socpuppet.components.base import (
+    Component,
+    initiator,
+    target,
+    wire_in,
+    wire_out,
+)
+from socpuppet.placed import PlacedDspEngine
+from socpuppet.regs import tensor_engine
+
+if TYPE_CHECKING:
+    from socpuppet.platform import Platform
 
 
 class DspCore(Component):
@@ -65,3 +76,53 @@ class DspCore(Component):
                 "firmware to start there, or describe the core with "
                 f"reset_vector={entry:#x}."
             )
+
+
+class DspEngine(Component):
+    """The accelerator card's engine as a DSP core with firmware of its own.
+
+    It has the ports and the registers of the 🎭 `TensorEngine`, and can take
+    its place: the card's CPU writes a list of steps into the card's memory
+    and tells the engine where it is. Here a `DspCore` inside the engine then
+    wakes, and its firmware (firmware/dsp/engine) carries the steps out with
+    the core's own arithmetic. 🚧 It has no way to other cards yet: a step
+    for one is refused, and nothing goes out through `remote`.
+
+    The engine reads and writes the card's memory through `local`, at the
+    card's own addresses. `memory_base` and `memory_size` say which of them
+    are its to touch, in whole pages of 4 KiB from 0x0400_0000 up: a step
+    with a tensor anywhere else is refused. ⚠️ Give it no more than there
+    is. The core says nothing of a store to where no memory answers.
+
+    Once the platform is built, `load_firmware` gives the engine its
+    program:
+
+        engine = card.add(
+            "engine", sp.DspEngine(memory_base=0x4000_0000, memory_size=size)
+        )
+        ...
+        card.build()
+        engine.load_firmware()
+
+    It is in the builds of socpuppet that have the DSP core
+    (docs/models/dsp-engine.md).
+    """
+
+    implementation = "dsp_engine"
+    port_specs = (
+        target("cpu"),
+        initiator("local"),
+        initiator("remote", required=False),
+        # The card's CPU may poll the status register instead.
+        wire_out("irq", required=False),
+        wire_in("reset"),
+    )
+    #: What the engine's register map says it takes.
+    mapped_size = tensor_engine.SIZE
+
+    memory_base: int
+    memory_size: int
+
+    @override
+    def place(self, platform: Platform, path: str) -> PlacedDspEngine:
+        return PlacedDspEngine(platform, path, self)

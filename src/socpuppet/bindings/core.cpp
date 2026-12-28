@@ -33,6 +33,9 @@
 #include "socpuppet/core/silkit_pipe.h"
 #endif
 #include "socpuppet/models/builtin_components.h"
+#if SOCPUPPET_HAS_DSP_CORE
+#include "socpuppet/models/dsp_engine.h"
+#endif
 #include "socpuppet/models/far_end.h"
 #include "socpuppet/models/gpio.h"
 #include "socpuppet/models/i2c_controller.h"
@@ -242,6 +245,12 @@ PYBIND11_MODULE(_core, m) {
   // Whether its QBox has the DSP core. Every build has the name "dsp_core",
   // and one without it refuses it.
   m.attr("has_dsp_core") = SOCPUPPET_HAS_DSP_CORE != 0;
+  // Where the DSP engine's firmware is, in a build with a compiler for it.
+#ifdef SOCPUPPET_DSP_ENGINE_FIRMWARE
+  m.attr("dsp_engine_firmware") = SOCPUPPET_DSP_ENGINE_FIRMWARE;
+#else
+  m.attr("dsp_engine_firmware") = py::none();
+#endif
   // Whether this build has pciem, for a real host. Every build has the
   // name "pciem_host", and one without pciem refuses it.
   m.attr("has_pciem") = SOCPUPPET_HAS_PCIEM != 0;
@@ -344,6 +353,16 @@ PYBIND11_MODULE(_core, m) {
             self.platform.ModuleAt<socpuppet::TensorEngine>(path).SetOperations(
                 wrapped);
           })
+#if SOCPUPPET_HAS_DSP_CORE
+      // Puts the firmware in the ELF file `firmware` in the dsp_engine at
+      // `path`.
+      .def("dsp_engine_load",
+           [](NativePlatform& self, const std::string& path,
+              const std::string& firmware) {
+             self.platform.ModuleAt<socpuppet::DspEngine>(path).LoadFirmware(
+                 socpuppet::ReadElfImage(firmware));
+           })
+#endif
       // What the GPIO at `path` drives on `pin`: True, False, or None.
       .def("gpio_level",
            [](NativePlatform& self, const std::string& path, unsigned pin) {
