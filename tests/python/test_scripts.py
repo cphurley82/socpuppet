@@ -357,6 +357,39 @@ class TestWhenThePlatformIsStepped:
         assert not platform.step()
 
 
+#: The clock counts picoseconds in 64 bits.
+HALF_OF_ALL_TIME = 1 << 63
+
+
+def waiting_past_the_end_of_time():
+    yield sp.wait(HALF_OF_ALL_TIME)
+    yield sp.wait(HALF_OF_ALL_TIME)
+
+
+@pytest.mark.platform
+class TestWhenWhatIsScheduledIsPastTheEndOfTime:
+    # ⚠️ A timer whose software has nothing to wait for is set as far ahead as
+    # it goes.
+    def test_step_returns_false(self):
+        platform = master_with_ram(waiting_past_the_end_of_time)
+        platform.step()
+        assert platform.time == HALF_OF_ALL_TIME
+
+        assert not platform.step()
+
+    def test_a_run_until_a_condition_ends(self):
+        platform = master_with_ram(waiting_past_the_end_of_time)
+
+        assert not platform.run_until(lambda: False)
+
+    def test_a_free_run_says_that_nothing_will_come(self):
+        platform = master_with_ram(waiting_past_the_end_of_time)
+        platform.step()
+
+        with pytest.raises(RuntimeError, match="nothing will come"):
+            platform.run_free(lambda: False)
+
+
 @pytest.mark.platform
 class TestWhenThePlatformRunsUntilACondition:
     def test_it_stops_as_soon_as_the_condition_holds(self):

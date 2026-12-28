@@ -200,7 +200,7 @@ bool Platform::Step() {
 std::optional<sc_core::sc_time> Platform::TimeToNextActivity() {
   RefuseUnlessElaborated("look for its next activity");
   FinishThisMoment();
-  while (!sc_core::sc_pending_activity()) {
+  while (!TimeToWhatIsScheduled()) {
     if (CpusHoldingTheClock() == 0) return std::nullopt;
     // A CPU is stopped in its debugger, and time with it: the kernel has
     // nothing scheduled and waits for the debugger, which is outside it.
@@ -210,11 +210,21 @@ std::optional<sc_core::sc_time> Platform::TimeToNextActivity() {
     // cycle and back, and never waits.)
     Run(sc_core::sc_time(1, sc_core::SC_PS));
   }
-  return sc_core::sc_time_to_pending_activity();
+  return TimeToWhatIsScheduled();
 }
 
 bool Platform::HasActivity() const {
-  return sc_core::sc_pending_activity() || CpusHoldingTheClock() > 0;
+  return TimeToWhatIsScheduled() || CpusHoldingTheClock() > 0;
+}
+
+std::optional<sc_core::sc_time> Platform::TimeToWhatIsScheduled() const {
+  if (!sc_core::sc_pending_activity()) return std::nullopt;
+  const sc_core::sc_time ahead = sc_core::sc_time_to_pending_activity();
+  // Past the last moment the kernel can count to, nothing ever happens. ⚠️ It
+  // refuses a run that long. A timer that software leaves set as far ahead as
+  // it goes is due there.
+  if (ahead > sc_core::sc_max_time() - Time()) return std::nullopt;
+  return ahead;
 }
 
 std::optional<std::chrono::steady_clock::duration>
