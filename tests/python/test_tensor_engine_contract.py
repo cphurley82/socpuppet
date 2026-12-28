@@ -493,6 +493,34 @@ class TestTheLongestOperand:
         assert self.ended_with_a_table_of(engine, self.ROWS + 1) == refused()
 
 
+@pytest.mark.engine_needs(GATHER)
+class TestTheLongestResult:
+    """256 MiB: a table's one row, taken again and again."""
+
+    COLUMNS = 1024
+    TIMES = 256 * 1024 * 1024 // (4 * COLUMNS)
+
+    def ended_with_the_row_taken(self, engine, times):
+        card = CardWithAnEngine(engine, memory_size=0x1200_0000)
+        row = At(TENSORS + 0x100, self.COLUMNS * 4)
+        # The memory is zeros at first, so each index is the one row's.
+        indices = At(TENSORS + 0x1_0000, times * 4)
+        result = At(TENSORS + 0x10_0000, times * self.COLUMNS * 4)
+        return card.play(
+            card.carry_out(
+                [Step(GATHER, [row, indices], result, [1, self.COLUMNS])]
+            )
+        )
+
+    def test_is_256_mib(self, engine):
+        assert self.ended_with_the_row_taken(engine, self.TIMES) == DONE
+
+    def test_is_no_longer_than_that(self, engine):
+        assert self.ended_with_the_row_taken(engine, self.TIMES + 1) == (
+            refused()
+        )
+
+
 @pytest.mark.engine_needs(ATOMICS)
 class TestAnAtomicOnAWordOfTheCardsOwn:
     @pytest.mark.parametrize(

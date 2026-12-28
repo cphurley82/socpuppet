@@ -65,7 +65,10 @@ class EngineUnderContract:
     #: How many bytes a test's process may allocate. Some steps say lengths and
     #: counts far past what is there, and an engine that believed one would
     #: otherwise take the machine's memory: here its test fails, and no other.
-    memory_limit: int = 2 << 30
+    #: 💡 4 GiB, since the longest result takes more than 2 on the stand-in:
+    #: 256 MiB each for the card's memory, numpy's answer and the engine's
+    #: copy of it, on top of what a platform's process has anyway.
+    memory_limit: int = 4 << 30
     #: Gives it what it runs, once the platform is built: its firmware, say.
     load: Callable[[sp.Platform, Any], None] = lambda platform, engine: None
     #: Why it cannot be tested here, and what to do about it, or None if it

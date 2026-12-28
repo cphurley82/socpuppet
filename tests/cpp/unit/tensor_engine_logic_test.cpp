@@ -464,6 +464,21 @@ TEST(WhenAnOperandIsLongerThanTheEngineTakes, TheStepFails) {
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
 }
 
+TEST(WhenAResultIsSaidToBeLongerThanTheEngineTakes,
+     TheStepFailsAndItsOperandsAreNotRead) {
+  Rig rig;
+  Step too_long;
+  too_long.operation = kEcho;
+  too_long.operands = {kA};
+  too_long.result = kD;
+  too_long.result_length = TensorEngineLogic::kLargestTensor + 1;
+
+  rig.Run({too_long});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_THAT(rig.memory.reads_began_at, ElementsAre(kList));
+}
+
 // A language model's table of embeddings is longer than 64 MiB: SmolLM2's
 // is 49152 tokens' rows of 576 floats, 113 MB.
 TEST(WhenAnOperandIsAsLongAsALanguageModelsTable, TheStepIsCarriedOut) {

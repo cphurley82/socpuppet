@@ -41,13 +41,14 @@ class Pause {
 // The arithmetic is done by whoever implements TensorOperations.
 class TensorEngineLogic {
  public:
-  // The longest operand a step may name: 256 MiB, an 8192 by 8192 matrix
-  // of floats. A small language model's table of embeddings is longer
-  // than 64 MiB (SmolLM2-135M's is 113 MB), and 128 MiB would leave no
-  // room for its next size up (SmolLM2-360M's, 189 MB).
+  // The longest operand or result a step may name: 256 MiB, an 8192 by
+  // 8192 matrix of floats. A small language model's table of embeddings is
+  // longer than 64 MiB (SmolLM2-135M's is 113 MB), and 128 MiB would leave
+  // no room for its next size up (SmolLM2-360M's, 189 MB).
   // Nothing in a descriptor says the firmware is being reasonable, and the
   // engine copies an operand whole before the operation sees it, unless
-  // the card's memory shows its bytes where they lie (MemoryPort::View).
+  // the card's memory shows its bytes where they lie (MemoryPort::View). A
+  // result is made whole before it is written.
   static constexpr std::uint32_t kLargestTensor = 256U * 1024U * 1024U;
   TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
                     TensorOperations& operations, Pause& pause);

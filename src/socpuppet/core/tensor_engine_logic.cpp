@@ -226,7 +226,9 @@ std::uint32_t TensorEngineLogic::Step(std::uint64_t descriptor) {
       TENSOR_DESCRIPTOR_OPERATION_WAIT) {
     return WaitFor(words, word, result);
   }
-  if (operands > kMostOperands) return TENSOR_ENGINE_FAULT_STEP;
+  if (operands > kMostOperands || result_length > kLargestTensor) {
+    return TENSOR_ENGINE_FAULT_STEP;
+  }
   // Each operand's bytes: where they lie, from a memory of the card's own
   // that shows them, and a copy of them otherwise.
   std::vector<std::span<const std::uint8_t>> handed(operands);
