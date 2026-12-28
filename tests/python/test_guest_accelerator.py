@@ -26,6 +26,7 @@ from socpuppet.boards.accelerator_card import (
     VENDOR_ID,
     scripted_firmware,
 )
+from socpuppet.boards.boot import from_host
 from socpuppet.boards.grid import run_script, try_every_pair
 from socpuppet.boards.guest_accelerator import (
     MOST_CARDS,
@@ -113,6 +114,14 @@ class TestAGuestGrid:
 
         assert len(board.hosts) == 6
         assert board.switch is None
+
+    def test_with_boot_from_host_has_cards_with_no_flash(self):
+        board = guest_grid(rows=1, columns=2, boot=from_host)
+
+        assert [
+            (card.frontend.component.boots_from_host, card.boot_flash)
+            for card in board.cards
+        ] == [(True, None)] * 2
 
     @pytest.mark.parametrize(
         ("rows", "columns", "says"),

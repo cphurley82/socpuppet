@@ -170,7 +170,10 @@ def guest_accelerator(
     each with `platform.load_elf(file, via=card.cpu.socket)`; 🎭 or
     `firmware` is a script for each card that stands in for it
     (`scripted_firmware`). `boot`, `memory_size` and `operations` are as
-    `add_accelerator_function` has them.
+    `add_accelerator_function` has them: with `boot=from_host`
+    (`socpuppet.boards.boot`) the cards have no flash. Each is given its
+    ROM's program alone, and the guest boots it, with files of its own
+    (docs/models/card-linux-driver.md#a-card-that-boots-from-its-host).
 
     With `scale_up`, card n's scale-up port is joined to port n of 🎭 a
     switch in the group `switch`, whose management function is served by
@@ -219,6 +222,7 @@ def guest_grid(
     rows: int,
     columns: int,
     firmware: Sequence[Script] | None = None,
+    boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
 ) -> GuestAcceleratorBoard:
     """🧦 Describe a grid of `rows` by `columns` cards, served to a QEMU guest.
@@ -226,15 +230,16 @@ def guest_grid(
     The cards come row by row, each with a forwarder, joined to every card
     of its row and of its column by the grid's one rule
     (`socpuppet.boards.grid.links_of`), and served by a host of its own as
-    `guest_accelerator`'s are. `firmware` and `memory_size` are as it has
-    them. The guest is the
-    grid's head node: its fabric manager reaches each forwarder in its own
-    card's BAR0. A grid need not be square, and has at most `MOST_CARDS`.
+    `guest_accelerator`'s are. `firmware`, `boot` and `memory_size` are as
+    it has them. The guest is the grid's head node: its fabric manager
+    reaches each forwarder in its own card's BAR0. A grid need not be
+    square, and has at most `MOST_CARDS`.
     """
     refuse_unless_a_grid(rows, columns)
     board = guest_accelerator(
         cards=rows * columns,
         firmware=firmware,
+        boot=boot,
         memory_size=memory_size,
         neighbours=rows + columns - 2,
     )
