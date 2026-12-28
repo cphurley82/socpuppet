@@ -24,12 +24,19 @@
 #define ACCELERATOR_RINGS_CONTROL_ENABLE (1U << 0U)
 
 /* What the card says of itself. */
-#define ACCELERATOR_RINGS_STATUS       0x004U
+#define ACCELERATOR_RINGS_STATUS                0x004U
 /*
  * The card's firmware has seen the host enable it and takes requests. Clear
  * while the host has not enabled it.
  */
-#define ACCELERATOR_RINGS_STATUS_READY (1U << 0U)
+#define ACCELERATOR_RINGS_STATUS_READY          (1U << 0U)
+/*
+ * How many data channels the card has beside its control channel, as the
+ * board made it: the same from power-on, whatever `READY` says, and 0 for a
+ * card with none.
+ */
+#define ACCELERATOR_RINGS_STATUS_CHANNELS_MASK  0x00000F00U
+#define ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT 8U
 
 /*
  * Where the request ring is in the host's memory, the low 32 bits. Set it

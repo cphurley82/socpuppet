@@ -22,6 +22,11 @@ STATUS = 0x004
 #: The card's firmware has seen the host enable it and takes requests. Clear
 #: while the host has not enabled it.
 STATUS_READY = 1 << 0
+#: How many data channels the card has beside its control channel, as the
+#: board made it: the same from power-on, whatever `READY` says, and 0 for a
+#: card with none.
+STATUS_CHANNELS_MASK = 0x00000F00
+STATUS_CHANNELS_SHIFT = 8
 
 #: Where the request ring is in the host's memory, the low 32 bits. Set it
 #: before `ENABLE`.

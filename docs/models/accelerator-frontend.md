@@ -64,7 +64,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
 | `0x000` | `CONTROL` | read, write | What the host asks of the card. Bit 0 `ENABLE`: The host has set its rings up and wants the card to take requests. Setting it puts both rings' heads and tails at 0; clearing it is a reset, after which the card holds nothing from before. |
-| `0x004` | `STATUS` | read | What the card says of itself. Bit 0 `READY`: The card's firmware has seen the host enable it and takes requests. Clear while the host has not enabled it. |
+| `0x004` | `STATUS` | read | What the card says of itself. Bit 0 `READY`: The card's firmware has seen the host enable it and takes requests. Clear while the host has not enabled it. Bits 11 to 8 `CHANNELS`: How many data channels the card has beside its control channel, as the board made it: the same from power-on, whatever `READY` says, and 0 for a card with none. |
 | `0x008` | `REQUEST_BASE_LOW` | read, write | Where the request ring is in the host's memory, the low 32 bits. Set it before `ENABLE`. |
 | `0x00C` | `REQUEST_BASE_HIGH` | read, write | The high 32 bits of where it is. |
 | `0x010` | `REQUEST_SLOTS` | read, write | How many requests of 64 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
@@ -149,6 +149,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x78` | `BOOT_LOG_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
 | `0x7C` | `BOOT_LOG_SIZE` | read | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
 | `0x80` | `BOOT_LOG_LENGTH` | read, write | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
+| `0x84` | `CHANNELS` | read | How many data channels the card has beside its control channel, as the board made it. 0 for a card with none. The host reads it as `CHANNELS` of its `STATUS`. |
 
 <!-- regs:accelerator_frontend end -->
 

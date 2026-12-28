@@ -269,4 +269,11 @@
  */
 #define ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH 0x80U
 
+/*
+ * How many data channels the card has beside its control channel, as the
+ * board made it. 0 for a card with none. The host reads it as `CHANNELS` of
+ * its `STATUS`.
+ */
+#define ACCELERATOR_FRONTEND_CHANNELS 0x84U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

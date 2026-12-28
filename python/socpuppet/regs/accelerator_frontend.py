@@ -222,3 +222,8 @@ BOOT_LOG_SIZE = 0x7C
 #: Its ROM and then its loader each add to the end, and write this once the
 #: bytes are there.
 BOOT_LOG_LENGTH = 0x80
+
+#: How many data channels the card has beside its control channel, as the
+#: board made it. 0 for a card with none. The host reads it as `CHANNELS` of
+#: its `STATUS`.
+CHANNELS = 0x84

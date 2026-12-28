@@ -263,7 +263,8 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
   std::uint32_t value = 0;
   switch (offset) {
     case ACCELERATOR_RINGS_STATUS:
-      value = control_.ready ? ACCELERATOR_RINGS_STATUS_READY : 0U;
+      value = (control_.ready ? ACCELERATOR_RINGS_STATUS_READY : 0U) |
+              straps_.channels << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT;
       break;
     case ACCELERATOR_RINGS_FORWARDER:
       value = straps_.forwarder_offset;
@@ -381,6 +382,9 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
       break;
     case ACCELERATOR_FRONTEND_MEMORY_SIZE:
       value = straps_.memory_size;
+      break;
+    case ACCELERATOR_FRONTEND_CHANNELS:
+      value = straps_.channels;
       break;
     default:
       const auto boot = ReadBootRegister(offset);
