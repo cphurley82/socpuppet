@@ -208,7 +208,7 @@ def test_the_table_of_owned_trees_covers_every_tree_a_tool_of_today_builds_in():
 
 
 def trees_the_tools_build_in():
-    """Every path under build/ that ci.py, the presets or pyproject names."""
+    """Every path under build/ ci.py, the presets, pyproject or a fetch names."""
     runner = load("ci")
     presets = json.loads((REPO / "CMakePresets.json").read_text())
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())
@@ -229,6 +229,7 @@ def trees_the_tools_build_in():
             if "binaryDir" in preset
         ),
         pyproject["tool"]["scikit-build"]["build-dir"],
+        load("dsp_toolchain").ROOT.as_posix(),
     }
 
 

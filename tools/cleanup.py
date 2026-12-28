@@ -97,6 +97,9 @@ TREES = (
     Tree(
         "build/vllm-guest", "tools/build_vllm_guest.py", "a minute", Level.TREES
     ),
+    Tree(
+        "build/dsp-toolchain", "tools/dsp_toolchain.py", "a minute", Level.TREES
+    ),
     Tree("build/twister", "firmware/twister.py", "minutes", Level.TREES),
     Tree("build/container", DEVCONTAINER, "tens of minutes", Level.TREES),
     Tree("build/linux-venv", DEVCONTAINER, "minutes", Level.TREES),
