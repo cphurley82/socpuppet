@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_MODELS_DSP_CORE_H_
 #define SOCPUPPET_MODELS_DSP_CORE_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -34,9 +35,18 @@ class DspCore : public sc_core::sc_module {
  public:
   // Every fetch, load and store leaves through here.
   tlm_utils::simple_initiator_socket<DspCore> socket{"socket"};
+  // The interrupt controller's first inputs. A rise is one interrupt, and
+  // one that comes while its input is off is kept until firmware arms the
+  // input. Left unconnected, one is tied low.
+  static constexpr std::size_t kInterrupts = 8;
+  sc_core::sc_vector<sc_core::sc_in<bool>> irq{"irq", kInterrupts};
 
   DspCore(const sc_core::sc_module_name& name, const DspCoreConfig& config);
   ~DspCore() override;
+
+  // SystemC's last chance to bind a port. By now we know whether anyone
+  // connected the inputs.
+  void before_end_of_elaboration() override;
 
  private:
   struct Core;
@@ -47,6 +57,10 @@ class DspCore : public sc_core::sc_module {
   // A target taking back direct memory access it granted earlier.
   void invalidate_direct_mem_ptr(sc_dt::uint64 start, sc_dt::uint64 end);
 
+  void OnInterrupts();
+
+  // What an input left unconnected is bound to.
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
   std::unique_ptr<Core> core_;
 };
 

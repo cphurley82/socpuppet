@@ -17,6 +17,7 @@
 #include <tlm_utils/simple_target_socket.h>
 
 #include "socpuppet/models/qbox_bus.h"
+#include "socpuppet/models/tie_low.h"
 
 namespace socpuppet {
 
@@ -86,6 +87,9 @@ struct DspCore::Core {
     }
   }
 
+  void SetInterrupt(std::size_t input, bool high) {
+    controller_.irq_in[input]->write(high);
+  }
   void InvalidateDirectMemory(sc_dt::uint64 start, sc_dt::uint64 end) {
     bus_.InvalidateDirectMemory(start, end);
   }
@@ -145,6 +149,9 @@ DspCore::DspCore(const sc_core::sc_module_name& name,
     : sc_module(name), core_(MakeCore(*this, config)) {
   socket.register_invalidate_direct_mem_ptr(
       this, &DspCore::invalidate_direct_mem_ptr);
+  SC_METHOD(OnInterrupts);
+  for (const auto& input : irq) sensitive << input;
+  dont_initialize();
 }
 
 DspCore::~DspCore() = default;
@@ -153,6 +160,16 @@ std::unique_ptr<DspCore::Core> DspCore::MakeCore(DspCore& dsp,
                                                  const DspCoreConfig& config) {
   Configure(dsp.name(), config.reset_vector);
   return std::make_unique<Core>(dsp, config.interrupt_controller);
+}
+
+void DspCore::before_end_of_elaboration() {
+  TieLowIfUnconnected(irq, tied_low_);
+}
+
+void DspCore::OnInterrupts() {
+  for (std::size_t input = 0; input < irq.size(); ++input) {
+    if (irq[input].event()) core_->SetInterrupt(input, irq[input].read());
+  }
 }
 
 void DspCore::invalidate_direct_mem_ptr(sc_dt::uint64 start,

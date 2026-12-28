@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -23,6 +24,7 @@
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/platform/platform.h"
 #include "tests/cpp/dsp/scene.h"
+#include "tests/cpp/support/line_driver.h"
 #include "tests/cpp/support/recording_target.h"
 #include "tests/cpp/support/test_components.h"
 
@@ -69,6 +71,9 @@ class DspCoreContract : public ::testing::Test {
   void Build() {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
     AddRecordingTarget(registry, "probe", probed_, sc_core::SC_ZERO_TIME);
+    for (const auto& [input, body] : lines_) {
+      AddLineDriver(registry, "drives_" + input, body);
+    }
     platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
     platform_->SetQuantum(sc_core::sc_time(100, sc_core::SC_US));
     platform_->Add("dsp", "dsp_core",
@@ -89,6 +94,10 @@ class DspCoreContract : public ::testing::Test {
     platform_->Bind("dsp.socket", "bus.target");
     platform_->Bind("bus.out0", "ram.socket");
     platform_->Bind("bus.out1", "probe.socket");
+    for (const auto& [input, body] : lines_) {
+      platform_->Add("drives_" + input, "drives_" + input);
+      platform_->Bind("drives_" + input + ".line", "dsp." + input);
+    }
     platform_->Elaborate();
   }
 
@@ -145,6 +154,9 @@ class DspCoreContract : public ::testing::Test {
     platform_->Run(sc_core::sc_time(microseconds, sc_core::SC_US));
   }
 
+  // What drives the core's inputs, by their names. An input that is not
+  // here is left unconnected.
+  std::map<std::string, Drive> lines_;
   std::vector<RecordedAccess> probed_;
   std::unique_ptr<socpuppet::Platform> platform_;
 };
@@ -203,6 +215,60 @@ TEST_F(WhenADspCoreAddsVectors, EachLaneOfFloatsIsTheSumThisMachineGets) {
   RunFor(100);
 
   EXPECT_EQ(Letters(kFloats + (2 * kLanes), kLanes), sums);
+}
+
+sc_core::sc_time Microseconds(double count) { return {count, sc_core::SC_US}; }
+
+class WhenADspCoreSleepsUntilAnInterrupt : public DspCoreContract {};
+
+TEST_F(WhenADspCoreSleepsUntilAnInterrupt, EachRiseOfTheLineWakesItOnce) {
+  lines_["irq0"] = [](LineDriver& line) {
+    for (int rise = 0; rise < 3; ++rise) {
+      line.WaitFor(Microseconds(200));
+      line.Set(true);
+      line.WaitFor(Microseconds(200));
+      line.Set(false);
+    }
+  };
+  Build();
+  Load("count_interrupts");
+
+  RunFor(2000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 2, 3));
+}
+
+TEST_F(WhenADspCoreSleepsUntilAnInterrupt, ItSleepsUntilTheLineRises) {
+  lines_["irq0"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(500));
+    line.Set(true);
+  };
+  Build();
+  Load("count_interrupts");
+
+  RunFor(2000);
+
+  ASSERT_THAT(Probed(), ElementsAre(1));
+  EXPECT_GE(probed_[0].Time(), Microseconds(500));
+  EXPECT_LE(probed_[0].Time(), Microseconds(501));
+}
+
+TEST_F(WhenADspCoreSleepsUntilAnInterrupt,
+       ARiseOfAnInputItHasNotArmedIsKeptUntilItDoes) {
+  lines_["irq1"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(200));
+    line.Set(true);
+  };
+  lines_["irq5"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(500));
+    line.Set(true);
+  };
+  Build();
+  Load("wait_for_two_inputs");
+
+  RunFor(2000);
+
+  EXPECT_THAT(Probed(), ElementsAre(5, 1));
 }
 
 #endif
