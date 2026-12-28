@@ -280,7 +280,7 @@ def guest_cards(
     `card_rom` boots it from its flash. With `boots_from_host` the cards
     have no flash, and whoever opens one boots it: `card_image` then says
     only that they have CPUs to run it, and where their ROM's program is,
-    beside it.
+    beside it, unless `card_rom` is another to use in its place.
     """
     neighbours = 0
     links: list[tuple[tuple[int, int], tuple[int, int]]] = []
@@ -562,7 +562,8 @@ def serve_in_a_process(
     switch too (`guest_accelerator`). With `card_rom`, the boot ROM's ELF
     file, each card boots from its ROM, with `card_image` in its flash, as
     a card that is reset needs. With `boots_from_host` the cards have no
-    flash, and wait for whoever opens them to boot them (`guest_cards`).
+    flash, and wait for whoever opens them to boot them, and `card_rom` is
+    the ROM to use in place of the one beside `card_image` (`guest_cards`).
 
     It returns once they are served. Told `reset 2` (`ServingProcess.tell`),
     it resets card 2 behind the back of whoever has it open. ⚠️ A socket's

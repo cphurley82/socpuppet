@@ -132,7 +132,8 @@ def grid(
     that is reset has to, to start afresh. With `boots_from_host` the chips
     have no flash, and the head node boots each one, 🎭 the stand-ins too:
     `card_image` is then what it hands them, and the ROM and the loader are
-    found beside that file. A grid need not be square.
+    found beside that file, or `card_rom` is the ROM in place of the one
+    there. A grid need not be square.
 
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls

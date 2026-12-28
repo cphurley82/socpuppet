@@ -25,12 +25,13 @@ Every run is free-running: none of these must repeat to the nanosecond,
 only give the same tokens, and they do whatever the clocks do.
 """
 
+import shutil
 import time
 
 import pytest
 
 import socpuppet as sp
-from card_with_a_cpu import boots_from_its_host
+from card_with_a_cpu import FIRMWARE, LOADER, ROM, boots_from_its_host
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet import transformer
 from socpuppet.blade_scenarios import (
@@ -160,6 +161,24 @@ class TestTheBladeWhoseCardsBootFromTheirHost:
     ):
         transcript = the_blade(
             split, cores, **cards(firmware, cards_run, from_host=True)
+        )
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+    def test_given_a_rom_it_is_the_one_they_start_in(
+        self, the_blade, firmware, numpy_s_answer, tmp_path
+    ):
+        # The firmware and the loader are in a directory with no ROM, so the
+        # ROM can only be the one that is given.
+        for program in (LOADER, FIRMWARE):
+            shutil.copy(firmware(program), tmp_path)
+
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            boots_from_host=True,
+            card_image=str(tmp_path / FIRMWARE),
+            card_rom=str(firmware(ROM)),
         )
 
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]

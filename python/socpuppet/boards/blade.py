@@ -98,12 +98,13 @@ def blade(
     its variables only once. With `boots_from_host` the cards have no flash,
     and the host boots each one, 🎭 the stand-ins too: `card_image` is then
     what it hands them, and the ROM and the loader are found beside that
-    file. With `held_down`, a port of the switch's, the
-    host holds that card's link down before it brings the fabric up, and
-    the fabric manager names the card. With `scenario`, something goes
-    wrong, and the host's software mends it (`SCENARIOS`). With `cache`,
-    the cards keep a key-value cache (`socpuppet.transformer`): a run is
-    one token's, and a fault costs the host the cache.
+    file, or `card_rom` is the ROM in place of the one there. With `held_down`,
+    a port of the switch's, the host holds that card's link down before it
+    brings the fabric up, and the fabric manager names the card. With
+    `scenario`, something goes wrong, and the host's software mends it
+    (`SCENARIOS`). With `cache`, the cards keep a key-value cache
+    (`socpuppet.transformer`): a run is one token's, and a fault costs the host
+    the cache.
     """
     if split not in SPLITS:
         raise ValueError(

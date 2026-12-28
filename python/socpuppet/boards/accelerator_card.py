@@ -174,7 +174,8 @@ class CardPrograms(NamedTuple):
     #: The Zephyr firmware's ELF file, or 🎭 None for the stand-in for it.
     image: str | None = None
     #: The boot ROM's ELF file, for cards with `image` in their flash. For
-    #: those that boot from their host, it is found beside `image`.
+    #: those that boot from their host, the ROM to use in place of the one
+    #: beside `image`.
     rom: str | None = None
     #: Whether the cards have no flash, and boot from their host.
     from_host: bool = False
