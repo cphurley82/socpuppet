@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from socpuppet.elf import existing
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -221,6 +223,31 @@ class PlacedBlock(Placed):
         refused with a `ValueError`.
         """
         self._platform.native().disk_load(self.path, image)
+
+
+class PlacedDspEngine(Placed):
+    """A DSP engine at its place in a platform, which wants its firmware."""
+
+    def load_firmware(self, path: str | os.PathLike[str] | None = None) -> None:
+        """Give the engine's DSP core its program, once, and let it go.
+
+        The firmware is this build's own (firmware/dsp/engine), or the ELF
+        file at `path`. Until it has one its core is held in reset, and a
+        list it is given waits. A program that was not linked for the engine
+        is refused with a `ValueError`.
+        """
+        native = self._platform.native()
+        from socpuppet import _core
+
+        firmware = path or _core.dsp_engine_firmware
+        if firmware is None:
+            raise FileNotFoundError(
+                "This build of socpuppet has no firmware for a DspEngine, as "
+                "it had no compiler for it. Fetch one with "
+                "`tools/dsp_toolchain.py` and configure the build again "
+                "(docs/models/dsp-engine.md), or give the path of an image."
+            )
+        native.dsp_engine_load(self.path, existing(firmware))
 
 
 class PlacedNand(Placed):

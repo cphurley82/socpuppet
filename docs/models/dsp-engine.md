@@ -1,6 +1,8 @@
 # DSP engine
 
-🚧 Being built. It will be the accelerator card's engine as a real one is made: a [DSP core](dsp-core.md) that runs firmware of its own, behind the registers of the 🎭 [tensor engine](tensor-engine.md), the simplified model that has the part today.
+🚧 Being built: it has one operation so far, `COPY`. It is the accelerator card's engine as a real one is made: a [DSP core](dsp-core.md) that runs firmware of its own, behind the registers of the 🎭 [tensor engine](tensor-engine.md), the simplified model that otherwise has the part.
+
+`sp.DspEngine(memory_base=..., memory_size=...)` describes one, and says which of the card's memory it may touch. It has the tensor engine's ports, and once the platform is built `load_firmware()` gives it its program, `firmware/dsp/engine`. It is in a build with the DSP core and its compiler ([DSP core](dsp-core.md) has how to make one).
 
 ## The mailbox
 

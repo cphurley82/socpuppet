@@ -1,0 +1,161 @@
+"""What is the DSP engine's own, beside the contract it shares.
+
+That it is a tensor engine, register by register and operation by operation,
+is test_tensor_engine_contract.py's and test_tensor_operations_contract.py's
+to say. Here is what those cannot ask of every engine: the memory it is
+given, the firmware it is loaded with, and a list that takes the core time
+(docs/models/dsp-engine.md).
+"""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import socpuppet as sp
+from card_with_an_engine import (
+    DONE,
+    MEMORY_BASE,
+    MEMORY_SIZE,
+    TENSORS,
+    At,
+    CardWithAnEngine,
+    Step,
+    refused,
+)
+from socpuppet.regs import tensor_engine
+from socpuppet.tensor_operations import COPY
+from tensor_engines import DSP_ENGINE, why_there_is_no_dsp_engine
+
+pytestmark = pytest.mark.platform
+
+A, B, C = (At(TENSORS + 0x100 * place) for place in range(3))
+SPAM, EGGS = 0x5A5A_1975, 0x0BAD_C0DE
+
+#: Copies that take the core a millisecond or so in all.
+LARGE = 0x1_0000
+LONG_LIST = [
+    Step(COPY, [At(TENSORS, LARGE)], At(TENSORS + LARGE, LARGE))
+] * 1000
+
+
+@pytest.fixture(autouse=True)
+def _only_where_there_is_one():
+    missing = why_there_is_no_dsp_engine()
+    if missing is not None:
+        pytest.skip(missing)
+
+
+def a_card(**changes):
+    """A card with a DSP engine, but for `changes` as the contract has it."""
+    return CardWithAnEngine(replace(DSP_ENGINE, **changes))
+
+
+def given(base, size):
+    """How to add an engine that is given that memory, whatever there is."""
+    return lambda platform: platform.add(
+        "engine", sp.DspEngine(memory_base=base, memory_size=size)
+    )
+
+
+class TestTheMemoryAnEngineIsGiven:
+    def test_is_all_that_a_step_may_name(self):
+        # There is more, and the engine leaves it alone.
+        card = a_card(add=given(MEMORY_BASE, MEMORY_SIZE // 2))
+        last = MEMORY_BASE + MEMORY_SIZE // 2 - 4
+
+        def part():
+            yield sp.write32(A.address, SPAM)
+            yield sp.write32(last + 4, EGGS)
+            within = yield from card.carry_out([Step(COPY, [A], At(last))])
+            past = yield from card.carry_out([Step(COPY, [A], At(last + 4))])
+            return within, past, (yield sp.read32(last + 4))
+
+        assert card.play(part()) == (DONE, refused(), EGGS)
+
+    @pytest.mark.parametrize(
+        ("base", "size"),
+        [
+            pytest.param(0x03FF_F000, 0x2000, id="where the engine's own is"),
+            pytest.param(0xFFFF_F000, 0x2000, id="past 4 GiB"),
+            pytest.param(0x4000_0800, 0x1000, id="from inside a page"),
+            pytest.param(0x4000_0000, 0x1800, id="to inside a page"),
+            pytest.param(0x4000_0000, 0, id="none"),
+        ],
+    )
+    def test_is_refused_where_the_core_could_not_reach_it(self, base, size):
+        with pytest.raises(ValueError, match="cannot be given"):
+            a_card(add=given(base, size))
+
+
+class TestFirmware:
+    def test_that_was_linked_for_elsewhere_is_refused(self, tmp_path):
+        from socpuppet import _core
+
+        image = bytearray(Path(_core.dsp_engine_firmware).read_bytes())
+        # Where a 32-bit ELF file says the program starts.
+        image[24:28] = (0x1000).to_bytes(4, "little")
+        elsewhere = tmp_path / "elsewhere.elf"
+        elsewhere.write_bytes(image)
+
+        with pytest.raises(ValueError, match="no firmware for a dsp_engine"):
+            a_card(load=lambda _, engine: engine.load_firmware(elsewhere))
+
+    def test_that_is_not_there_is_refused_by_its_name(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match=r"spam\.elf"):
+            a_card(
+                load=lambda _, engine: engine.load_firmware(
+                    tmp_path / "spam.elf"
+                )
+            )
+
+
+class TestAStep:
+    @pytest.mark.parametrize(
+        ("operand", "result"),
+        [
+            pytest.param(At(A.address + 2), B, id="operand"),
+            pytest.param(A, At(B.address + 2), id="result"),
+        ],
+    )
+    def test_with_a_tensor_that_starts_inside_a_number_is_refused(
+        self, operand, result
+    ):
+        # ⚠️ The core faults at a load of a number that is not at a multiple
+        # of its size, so its firmware refuses one, and says so.
+        card = a_card()
+
+        assert (
+            card.play(card.carry_out([Step(COPY, [operand], result)]))
+            == refused()
+        )
+
+
+class TestAListThatTakesTheCoreAWhile:
+    def test_stops_between_two_steps_when_the_cpu_aborts_it(self):
+        card = a_card()
+
+        def part():
+            yield from card.start(LONG_LIST)
+            yield sp.wait(sp.us(300))
+            yield from card.abort()
+            return (yield from card.until_ended())
+
+        ended = card.play(part())
+
+        assert ended == refused(tensor_engine.FAULT_ABORTED, at=ended.failed_at)
+        assert 0 < ended.failed_at < len(LONG_LIST)
+
+    def test_is_forgotten_by_a_reset_and_the_next_carried_out(self):
+        card = a_card()
+
+        def part():
+            yield from card.start(LONG_LIST)
+            yield sp.wait(sp.us(300))
+            yield from card.reset()
+            after = yield from card.how_it_ended()
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return after, ended, (yield sp.read32(B.address))
+
+        assert card.play(part()) == ((0, 0, 0), DONE, SPAM)

@@ -41,7 +41,7 @@ from socpuppet.components.cpu import (
     RiscvCpu,
     ScriptedBusMaster,
 )
-from socpuppet.components.dsp import DspCore
+from socpuppet.components.dsp import DspCore, DspEngine
 from socpuppet.components.interrupts import Aplic, Imsic, MsiReceiver, Plic
 from socpuppet.components.links import (
     D2dLink,
@@ -112,6 +112,7 @@ __all__ = [
     "Dialect",
     "DmaEngine",
     "DspCore",
+    "DspEngine",
     "FlashController",
     "Gpio",
     "I2cController",

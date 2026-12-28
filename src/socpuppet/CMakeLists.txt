@@ -248,6 +248,22 @@ if(SOCPUPPET_HAS_DSP_CORE)
     PUBLIC SystemC::systemc
     PRIVATE socpuppet_qbox_dsp)
   socpuppet_dev_checks(socpuppet_dsp_core)
+
+  # The engine around it, whose addresses its firmware is built for as well
+  # (cmake/DspFirmware.cmake).
+  add_library(socpuppet_dsp_engine STATIC models/dsp_engine.cpp)
+  target_sources(socpuppet_dsp_engine PUBLIC
+    FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+      models/dsp_engine.h)
+  target_link_libraries(socpuppet_dsp_engine
+    PUBLIC socpuppet_core socpuppet_dsp_core)
+  target_compile_definitions(socpuppet_dsp_engine PRIVATE
+    SOCPUPPET_DSP_ENGINE_PROGRAM=${SOCPUPPET_DSP_ENGINE_PROGRAM}
+    SOCPUPPET_DSP_ENGINE_PROGRAM_SIZE=${SOCPUPPET_DSP_ENGINE_PROGRAM_SIZE}
+    SOCPUPPET_DSP_ENGINE_MAILBOX=${SOCPUPPET_DSP_ENGINE_MAILBOX}
+    SOCPUPPET_DSP_ENGINE_INTERRUPT_CONTROLLER=${SOCPUPPET_DSP_ENGINE_INTERRUPT_CONTROLLER}
+    SOCPUPPET_DSP_ENGINE_FIRST_OF_THE_CARDS=${SOCPUPPET_DSP_ENGINE_FIRST_OF_THE_CARDS})
+  socpuppet_dev_checks(socpuppet_dsp_engine)
 endif()
 
 # The calls to /dev/pciem, for a real host, in a build with pciem only.
@@ -465,7 +481,8 @@ target_link_libraries(socpuppet_models INTERFACE
   socpuppet_iommu socpuppet_machine_timer socpuppet_ns16550 socpuppet_plic
   socpuppet_spi_controller socpuppet_spi_flash socpuppet_watchdog
   $<$<BOOL:${SOCPUPPET_HAS_QBOX}>:socpuppet_qbox_cpu>
-  $<$<BOOL:${SOCPUPPET_HAS_DSP_CORE}>:socpuppet_dsp_core>)
+  $<$<BOOL:${SOCPUPPET_HAS_DSP_CORE}>:socpuppet_dsp_core>
+  $<$<BOOL:${SOCPUPPET_HAS_DSP_CORE}>:socpuppet_dsp_engine>)
 
 # The registry of everything above, by name. Compiled on its own, so that a
 # file that only wants the registry does not compile every model to get it.
@@ -504,7 +521,7 @@ if(SOCPUPPET_HAS_QBOX)
   socpuppet_check_headers(socpuppet_qbox_cpu)
 endif()
 if(SOCPUPPET_HAS_DSP_CORE)
-  socpuppet_check_headers(socpuppet_dsp_core)
+  socpuppet_check_headers(socpuppet_dsp_core socpuppet_dsp_engine)
 endif()
 if(SOCPUPPET_HAS_SILKIT)
   socpuppet_check_headers(socpuppet_silkit_pipe)
@@ -536,6 +553,14 @@ if(SOCPUPPET_HAS_SILKIT)
   target_link_libraries(_core PRIVATE socpuppet_silkit_pipe)
   target_compile_definitions(_core PRIVATE
     SOCPUPPET_SILKIT_REGISTRY_PROGRAM="${SOCPUPPET_SILKIT_DIR}/bin/sil-kit-registry")
+endif()
+# The DSP engine's firmware, in a build with a compiler for it.
+if(SOCPUPPET_HAS_DSP_FIRMWARE)
+  socpuppet_dsp_engine_firmware(dsp_engine_firmware)
+  add_dependencies(_core dsp_engine_firmware)
+  get_target_property(_dsp_engine_image dsp_engine_firmware DSP_IMAGE)
+  target_compile_definitions(_core PRIVATE
+    SOCPUPPET_DSP_ENGINE_FIRMWARE="${_dsp_engine_image}")
 endif()
 if(SKBUILD)
   # Building a wheel: the extension goes inside the installed package.

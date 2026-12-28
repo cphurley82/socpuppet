@@ -26,6 +26,7 @@ from typing import Any
 
 import socpuppet as sp
 from socpuppet import tensor_operations
+from socpuppet.boards.accelerator_card import MEMORY_BASE
 
 #: What an engine may have beside its operations, as its skips call it.
 REMOTE = "reaching another card's memory (REMOTE)"
@@ -98,5 +99,43 @@ STAND_IN = EngineUnderContract(
     operations=frozenset(tensor_operations.OPERATIONS),
 )
 
+
+def _add_a_dsp_engine(platform):
+    """Adds one that is given the whole of the card's memory."""
+    memory = platform.port("memory.socket").placed.component
+    return platform.add(
+        "engine",
+        sp.DspEngine(memory_base=MEMORY_BASE, memory_size=memory.size),
+    )
+
+
+def why_there_is_no_dsp_engine():
+    """What this build lacks for one, and how to get it. None if nothing."""
+    from socpuppet import _core
+
+    if not _core.has_dsp_core:
+        return (
+            "this build has no DSP core. `tools/build_qbox.py --dsp` and "
+            "`cmake --preset qbox` make one that has"
+        )
+    if _core.dsp_engine_firmware is None:
+        return (
+            "this build has no firmware for it. `tools/dsp_toolchain.py` "
+            "fetches the compiler, and `cmake --preset qbox` finds it"
+        )
+    return None
+
+
+#: The one that is a DSP core and firmware (docs/models/dsp-engine.md).
+DSP_ENGINE = EngineUnderContract(
+    name="the DSP engine",
+    add=_add_a_dsp_engine,
+    load=lambda platform, engine: engine.load_firmware(),
+    operations=frozenset({tensor_operations.COPY}),
+    has=frozenset(),
+    patience=sp.ms(50),
+    missing=why_there_is_no_dsp_engine,
+)
+
 #: Every engine the contract's suite runs on.
-ENGINES = [STAND_IN]
+ENGINES = [STAND_IN, DSP_ENGINE]

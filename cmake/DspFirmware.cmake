@@ -6,10 +6,16 @@
 #     SOURCES <file>...
 #     BASE <address>                  where its memory is, on the core's bus
 #     SIZE <bytes>                    and how long it is
-#     INTERRUPT_CONTROLLER <address>) where the core finds its controller
+#     INTERRUPT_CONTROLLER <address>  where the core finds its controller
+#     DEFINITIONS <name>=<value>...)  what else its C is compiled with
 #
 # makes the target <name>, whose property DSP_IMAGE is the program as an ELF
 # file. The start-up code (firmware/dsp/start.S) is linked into every one.
+#
+#   socpuppet_dsp_engine_firmware(<name> [<file>...])
+#
+# makes the DSP engine's (firmware/dsp/engine), with those sources of one's
+# own beside it.
 #
 # SOCPUPPET_HAS_DSP_FIRMWARE says whether it can: the build has the DSP core
 # and the compiler is there.
@@ -40,9 +46,32 @@ set(_socpuppet_dsp_flags
   -O2 -g -ffreestanding -fno-builtin -fno-pic -G0
   -Wall -Wextra -Werror)
 
+# The runtime a C program may call: picolibc, a small open C library with
+# its mathematics, and LLVM's own helpers, for what the core has no one
+# instruction for, such as a division. A program that calls neither has
+# nothing of them in it. ⚠️ The toolchain has the helpers for the core
+# without an operating system as a link to a file it lacks. Linux's are the
+# same code and call nothing of Linux.
+set(_socpuppet_dsp_c_library
+  ${SOCPUPPET_DSP_TOOLCHAIN_DIR}/target/picolibc/hexagon-unknown-none-elf)
+file(GLOB _socpuppet_dsp_helpers
+  ${SOCPUPPET_DSP_TOOLCHAIN_DIR}/lib/clang/*/lib/hexagon-unknown-linux-musl/libclang_rt.builtins.a)
+set(_socpuppet_dsp_libraries
+  ${_socpuppet_dsp_c_library}/lib/v73/G0/libc.a ${_socpuppet_dsp_helpers})
+
+# Where the DSP engine's core finds what is the engine's own, for its
+# firmware and for src/socpuppet/models/dsp_engine.cpp. The card's memory
+# may be anywhere past all of it.
+set(SOCPUPPET_DSP_ENGINE_PROGRAM 0x01000000)
+set(SOCPUPPET_DSP_ENGINE_PROGRAM_SIZE 0x40000)
+set(SOCPUPPET_DSP_ENGINE_MAILBOX 0x02000000)
+set(SOCPUPPET_DSP_ENGINE_INTERRUPT_CONTROLLER 0x03000000)
+set(SOCPUPPET_DSP_ENGINE_FIRST_OF_THE_CARDS 0x04000000)
+
 function(socpuppet_dsp_firmware name)
   cmake_parse_arguments(PARSE_ARGV 1 _dsp ""
-    "BASE;SIZE;INTERRUPT_CONTROLLER" "SOURCES")
+    "BASE;SIZE;INTERRUPT_CONTROLLER" "SOURCES;DEFINITIONS")
+  list(TRANSFORM _dsp_DEFINITIONS PREPEND -D)
   set(_directory ${CMAKE_CURRENT_BINARY_DIR}/${name}.dir)
   set(_objects)
   foreach(_source ${_socpuppet_dsp_startup}/start.S ${_dsp_SOURCES})
@@ -54,7 +83,10 @@ function(socpuppet_dsp_firmware name)
       COMMAND ${CMAKE_COMMAND} -E make_directory ${_directory}
       COMMAND ${_socpuppet_dsp_clang} ${_socpuppet_dsp_flags}
         -I${_socpuppet_dsp_startup}
+        -I${PROJECT_SOURCE_DIR}/python/socpuppet/zephyr_module/include
+        -isystem ${_socpuppet_dsp_c_library}/include
         -DDSP_INTERRUPT_CONTROLLER=${_dsp_INTERRUPT_CONTROLLER}u
+        ${_dsp_DEFINITIONS}
         -MD -MF ${_object}.d -c ${_source} -o ${_object}
       DEPENDS ${_source} ${_socpuppet_dsp_clang}
       DEPFILE ${_object}.d
@@ -70,10 +102,21 @@ function(socpuppet_dsp_firmware name)
     COMMAND ${_socpuppet_dsp_lld} -T ${_socpuppet_dsp_startup}/dsp.ld
       --defsym=dsp_memory_base=${_dsp_BASE}
       --defsym=dsp_memory_size=${_dsp_SIZE}
-      ${_objects} -o ${_image}
+      ${_objects} ${_socpuppet_dsp_libraries} -o ${_image}
     DEPENDS ${_objects} ${_socpuppet_dsp_startup}/dsp.ld
     COMMENT "Linking ${name} for the DSP core"
     VERBATIM)
   add_custom_target(${name} DEPENDS ${_image})
   set_target_properties(${name} PROPERTIES DSP_IMAGE ${_image})
+endfunction()
+
+function(socpuppet_dsp_engine_firmware name)
+  set(_engine ${_socpuppet_dsp_startup}/engine)
+  socpuppet_dsp_firmware(${name}
+    SOURCES ${_engine}/main.c ${_engine}/memory.c ${_engine}/moves.c
+      ${_engine}/step.c ${ARGN}
+    BASE ${SOCPUPPET_DSP_ENGINE_PROGRAM}
+    SIZE ${SOCPUPPET_DSP_ENGINE_PROGRAM_SIZE}
+    INTERRUPT_CONTROLLER ${SOCPUPPET_DSP_ENGINE_INTERRUPT_CONTROLLER}
+    DEFINITIONS DSP_ENGINE_MAILBOX=${SOCPUPPET_DSP_ENGINE_MAILBOX}u)
 endfunction()

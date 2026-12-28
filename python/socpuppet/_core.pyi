@@ -15,6 +15,8 @@ def implementations() -> list[str]: ...
 
 has_qbox: bool
 has_dsp_core: bool
+# None in a build with no compiler for it.
+dsp_engine_firmware: str | None
 has_pciem: bool
 has_silkit: bool
 has_vfio_user: bool
@@ -54,6 +56,8 @@ class Platform:
     def tensor_engine_operations(
         self, path: str, table: dict[int, TensorOperation]
     ) -> None: ...
+    # Only in a build with the DSP core (has_dsp_core).
+    def dsp_engine_load(self, path: str, firmware: str) -> None: ...
     def gpio_level(self, path: str, pin: int) -> bool | None: ...
     def gpio_drive(self, path: str, pin: int, level: bool | None) -> None: ...
     def gpio_on_change(
