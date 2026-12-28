@@ -1,9 +1,9 @@
 """The tensor engines that are held to the engine's contract.
 
 The contract is in docs/models/tensor-engine.md, and the suite in
-test_tensor_engine_contract.py. Every test there runs once for each engine in
-`ENGINES`, so an engine is put under the contract by adding it here, and
-nowhere else:
+test_tensor_engine_contract.py and test_tensor_operations_contract.py. Every
+test there runs once for each engine in `ENGINES`, so an engine is put under
+the contract by adding it here, and nowhere else:
 
     EngineUnderContract(
         name="the DSP engine",

@@ -4,7 +4,7 @@ Whatever carries the steps out, 🎭 the stand-in or a real core with firmware
 of its own, the card's CPU meets the same registers and the same list of
 descriptors (docs/models/tensor-engine.md). A script plays the CPU here
 (card_with_an_engine.py), and every test runs once for each engine in
-tensor_engines.py.
+tensor_engines.py. The arithmetic is in test_tensor_operations_contract.py.
 """
 
 import itertools
