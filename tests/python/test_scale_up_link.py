@@ -379,6 +379,8 @@ class TestTheFabricManagerMendingTheFabric:
         def steps(cards, fabric, switch):
             yield from fabric.bring_up([A, B])
             yield from cards[1].reset()
+            # The card may be ready before its link is trained again.
+            yield sp.wait(SOON)
             said = yield from fabric.mend()
             identity = yield from cards[1].identify()
             return said, (yield from fabric.ready()), identity.accelerator_id
