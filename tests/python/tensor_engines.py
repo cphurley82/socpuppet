@@ -1,0 +1,99 @@
+"""The tensor engines that are held to the engine's contract.
+
+The contract is in docs/models/tensor-engine.md, and the suite in
+test_tensor_engine_contract.py. Every test there runs once for each engine in
+`ENGINES`, so an engine is put under the contract by adding it here, and
+nowhere else:
+
+    EngineUnderContract(
+        name="the DSP engine",
+        add=lambda platform: platform.add("engine", ...),
+        load=lambda platform, engine: platform.load_elf(...),
+        operations=frozenset({tensor_operations.COPY, ...}),
+        has=frozenset({WAIT}),
+        tolerance=1e-5,
+        patience=sp.ms(50),
+        missing=lambda: None if it_was_built else "how to build it",
+    )
+
+What an engine does not have yet, it leaves out of `operations` and `has`, and
+each test that wants it is skipped with a reason that says so.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import socpuppet as sp
+from socpuppet import tensor_operations
+
+#: What an engine may have beside its operations, as its skips call it.
+REMOTE = "reaching another card's memory (REMOTE)"
+ATOMICS = "the atomics (ATOMIC_ADD, COMPARE_AND_SWAP)"
+WAIT = "waiting for a word (WAIT)"
+EVERYTHING = frozenset({REMOTE, ATOMICS, WAIT})
+
+#: Each standard operation's name, by its number.
+OPERATION_NAMES = {
+    getattr(tensor_operations, name): name
+    for name in dir(tensor_operations)
+    if name.isupper()
+    and not name.startswith(("_", "UNARY_", "INTEGER_"))
+    and name not in ("OPERATIONS", "RMS_NORM_EPSILON")
+}
+
+
+@dataclass(frozen=True)
+class EngineUnderContract:
+    """An engine, and what it says of itself to the contract's suite."""
+
+    #: What the tests' names and the skips call it.
+    name: str
+    #: Adds it to a platform that is being described. What it returns has the
+    #: engine's ports: `cpu`, `local`, `remote`, `irq` and `reset`.
+    add: Callable[[sp.Platform], Any]
+    #: The numbers of the standard operations it has.
+    operations: frozenset[int]
+    #: Which of `EVERYTHING` it has.
+    has: frozenset[str] = EVERYTHING
+    #: How far a float it has worked out may be from numpy's, as a share of
+    #: the largest number in the answer. 0 is numpy's answer exactly. What an
+    #: operation only moves or compares is exact on every engine.
+    tolerance: float = 0.0
+    #: How much simulated time any list of the suite's is given to end in.
+    patience: int = sp.ms(1)
+    #: How many bytes a test's process may allocate. Some steps say lengths and
+    #: counts far past what is there, and an engine that believed one would
+    #: otherwise take the machine's memory: here its test fails, and no other.
+    memory_limit: int = 2 << 30
+    #: Gives it what it runs, once the platform is built: its firmware, say.
+    load: Callable[[sp.Platform, Any], None] = lambda platform, engine: None
+    #: Why it cannot be tested here, and what to do about it, or None if it
+    #: can: an engine that is an optional part of the build may not be there.
+    missing: Callable[[], str | None] = lambda: None
+
+    def lacks(self, needed: str | int) -> str | None:
+        """Why a test that needs `needed` is skipped, or None if it runs.
+
+        `needed` is one of `EVERYTHING`, or an operation's number.
+        """
+        if isinstance(needed, int):
+            if needed in self.operations:
+                return None
+            needed = f"the operation {OPERATION_NAMES[needed]} ({needed})"
+        elif needed in self.has:
+            return None
+        return f"{self.name} does not have {needed}"
+
+
+#: 🎭 The stand-in, whose arithmetic is numpy's.
+STAND_IN = EngineUnderContract(
+    name="the stand-in",
+    add=lambda platform: platform.add(
+        "engine", sp.TensorEngine(operations=tensor_operations.OPERATIONS)
+    ),
+    operations=frozenset(tensor_operations.OPERATIONS),
+)
+
+#: Every engine the contract's suite runs on.
+ENGINES = [STAND_IN]

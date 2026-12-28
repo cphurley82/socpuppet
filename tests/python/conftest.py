@@ -95,6 +95,20 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "engine_needs(*what): a test of the tensor engine's contract that "
+        "needs these of the engine: operations, by number, or what else "
+        "tensor_engines.py says an engine may have. For an engine without "
+        "them it is skipped, with what is missing "
+        "(tensor_engine_fixtures.py).",
+    )
+    config.addinivalue_line(
+        "markers",
+        "engine_fails(name, why): a test of the tensor engine's contract "
+        "that the engine called `name` is known to fail, and why. It is an "
+        "expected failure for that engine, and for no other.",
+    )
+    config.addinivalue_line(
+        "markers",
         "long: a test that takes seconds, or most of a minute, on its own: "
         "the boots of OpenSBI, UEFI and Linux; or a stress test, a scene run "
         "again and again (SOCPUPPET_STRESS_RUNS). The long tests are collected "
