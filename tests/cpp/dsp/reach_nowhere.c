@@ -2,7 +2,8 @@
 // letterbox says, and then tells the probe that it carried on. The
 // letterbox also says whether to switch the MMU on first, with nothing
 // mapped but what the program uses. If it faults, it tells the probe the
-// cause, and the address.
+// cause, and the address, and then, if the letterbox says so, goes there
+// again.
 
 #include "dsp.h"
 #include "scene.h"
@@ -61,4 +62,7 @@ void dsp_fault(uint32_t cause, uint32_t at, uint32_t address) {
   (void)at;
   *probe = cause;
   *probe = address;
+  if (((volatile uint32_t*)kSceneLetterbox)[2]) {
+    *(volatile uint32_t*)kSceneNowhere = 2;
+  }
 }

@@ -489,9 +489,13 @@ class WhenADspCoreReachesForAnAddressWhereNothingAnswers
     Load("reach_nowhere");
     LeaveLetter(0, how);
     LeaveLetter(1, mmu_on ? 1 : 0);
+    LeaveLetter(2, again_once_told_ ? 1 : 0);
     RunFor(1000);
     return Probed();
   }
+
+  // Whether the program reaches there again as it is told of its fault.
+  bool again_once_told_ = false;
 };
 
 TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
@@ -511,6 +515,16 @@ TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
        WithTheMmuOnALoadFaultsAndSaysWhere) {
   EXPECT_THAT(AfterReaching(kSceneLoad, true),
               ElementsAre(0x70, kSceneNowhere));
+}
+
+// A fault while the program is told of one would be told for ever. The
+// start-up code tells it of the first alone, and the core goes quiet.
+TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
+       AFaultWhileItIsToldOfOneIsToldToNobody) {
+  again_once_told_ = true;
+
+  EXPECT_THAT(AfterReaching(kSceneStore, true),
+              ElementsAre(0x71, kSceneNowhere));
 }
 
 // QEMU has a cause of its own for an instruction that starts a page.
