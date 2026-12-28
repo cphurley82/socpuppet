@@ -75,7 +75,7 @@ class DspCoreContract : public ::testing::Test {
       AddLineDriver(registry, "drives_" + input, body);
     }
     platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
-    platform_->SetQuantum(sc_core::sc_time(100, sc_core::SC_US));
+    platform_->SetQuantum(quantum_);
     platform_->Add("dsp", "dsp_core",
                    {
                        {"reset_vector", kSceneRam},
@@ -157,6 +157,7 @@ class DspCoreContract : public ::testing::Test {
   // What drives the core's inputs, by their names. An input that is not
   // here is left unconnected.
   std::map<std::string, Drive> lines_;
+  sc_core::sc_time quantum_{100, sc_core::SC_US};
   std::vector<RecordedAccess> probed_;
   std::unique_ptr<socpuppet::Platform> platform_;
 };
@@ -269,6 +270,38 @@ TEST_F(WhenADspCoreSleepsUntilAnInterrupt,
   RunFor(2000);
 
   EXPECT_THAT(Probed(), ElementsAre(5, 1));
+}
+
+// The start-up code looks whether the interrupt has come and then sleeps.
+// One that comes between the two has gone by the time the core sleeps, and
+// must wake it all the same. So a second rise comes after the first's
+// answer at each distance in turn, with the core in step with the clock.
+TEST_F(WhenADspCoreSleepsUntilAnInterrupt,
+       ARiseJustBeforeItFallsAsleepIsNotLost) {
+  constexpr int kDistances = 100;
+  const sc_core::sc_time nanosecond(1, sc_core::SC_NS);
+  quantum_ = nanosecond;
+  lines_["irq0"] = [&](LineDriver& line) {
+    const auto pulse = [&] {
+      line.Set(true);
+      line.WaitFor(nanosecond);
+      line.Set(false);
+    };
+    for (int distance = 0; distance < kDistances; ++distance) {
+      line.WaitFor(Microseconds(2));
+      const std::size_t answers = probed_.size();
+      pulse();
+      while (probed_.size() == answers) line.WaitFor(nanosecond);
+      line.WaitFor(distance * nanosecond);
+      pulse();
+    }
+  };
+  Build();
+  Load("count_interrupts");
+
+  RunFor(1000);
+
+  EXPECT_EQ(probed_.size(), 2 * kDistances);
 }
 
 #endif
