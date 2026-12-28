@@ -493,6 +493,15 @@ class TestTheLongestOperand:
         assert self.ended_with_a_table_of(engine, self.ROWS + 1) == refused()
 
 
+class TestACopy:
+    def test_of_more_than_256_mib_is_refused(self, engine):
+        # No shape says how long it is, as one does of the two around here.
+        card = CardWithAnEngine(engine, memory_size=0x1200_0000)
+        tensor = At(TENSORS, 256 * 1024 * 1024 + 4)
+
+        assert card.play(card.carry_out([copy(tensor, tensor)])) == refused()
+
+
 @pytest.mark.engine_needs(GATHER)
 class TestTheLongestResult:
     """256 MiB: a table's one row, taken again and again."""

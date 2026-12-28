@@ -954,6 +954,15 @@ class TestAStepWhoseResultWouldBeLongerThanAnyTensor:
 
 
 @pytest.mark.platform
+@pytest.mark.engine_needs(ADD)
+class TestAShapeWhoseSizeComesToNothingIn32Bits:
+    def test_is_refused(self, card):
+        answer = card.answer(ADD, [b"", b""], (2**16, 2**16), 0)
+
+        assert answer.ended == refused()
+
+
+@pytest.mark.platform
 class TestAShapeWithNothingInIt:
     """A step the firmware handed on from a program a host made.
 
@@ -1058,14 +1067,22 @@ class TestAShapeWithNothingInIt:
 
 @pytest.mark.platform
 @pytest.mark.engine_needs(REARRANGE)
-class TestALayoutOfASizeThereCannotBe:
+class TestALayoutThereCannotBe:
     @pytest.mark.parametrize(
         ("layout", "result_length"),
         [
-            pytest.param((0, -1, 1), 0, id="below 0"),
+            pytest.param((0, -1, 1), 0, id="a size below 0"),
             pytest.param(
-                (0, 2**31 - 1, 0, 2**31 - 1, 0), 4, id="past all memory"
+                (0, 2**31 - 1, 0, 2**31 - 1, 0), 4, id="sizes past all memory"
             ),
+            # No dimensions are one number, and 6 is the number after them.
+            pytest.param((6,), 4, id="no dimensions, from past the end"),
+            # In 64 bits, so many numbers of 4 bytes come to none.
+            pytest.param(
+                (0, 2**30, 0, 2**30, 0, 16, 0), 0, id="sizes past 64 bits"
+            ),
+            # There is one of it, so nothing steps back.
+            pytest.param((0, 1, -1), 4, id="a stride below 0 of a size of 1"),
         ],
     )
     def test_is_refused(self, card, layout, result_length):
