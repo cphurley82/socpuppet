@@ -14,6 +14,8 @@ import pytest
 
 import socpuppet as sp
 from card_programs import FLOAT, adding, taking, waiting_for_nobody
+from fake_card import AReadyFabric
+from socpuppet import tensor_operations
 from socpuppet.accelerator_host import LOOK_AGAIN, reset_through_its_register
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -100,6 +102,61 @@ class TestWhenAUserWaitsForItsRun:
 
         # And not the runtime's looking again after a while.
         assert play(steps, with_a_clock=True) < LOOK_AGAIN
+
+
+class TestWhenAUserIsHandedWhatIsAnothers:
+    # 🎓 The card would refuse such a handle, but a run's ID, which each
+    # channel counts for itself, may well be one of the user's own.
+    @pytest.mark.parametrize("user", ["another channel's", "the card's"])
+    def test_a_handle_or_a_run_is_refused_before_the_card_is_asked(self, user):
+        def steps(card):
+            owner = yield from card.open_channel()
+            other = yield from card.open_channel()
+            asks = {"another channel's": other, "the card's": card}[user]
+            handle = yield from owner.load(adding(1))
+            job = yield from owner.execute(handle, a_float(0.5), FLOAT)
+            loading = yield from owner.start_load(adding(1))
+            for use in (
+                asks.execute(handle, a_float(0.5), FLOAT),
+                asks.unload(handle),
+                asks.finished(job),
+                asks.wait(job),
+                asks.abort(job),
+                asks.finish_load(loading),
+            ):
+                error = yield from failure_of(use, ValueError)
+                assert "another user" in str(error)
+            # Nor has any of it been done to the owner's.
+            yield from owner.finish_load(loading)
+            return (yield from owner.wait(job))
+
+        assert play(steps) == a_float(1.5)
+
+    def test_a_handle_of_the_cards_own_is_refused_on_a_channel(self):
+        def steps(card):
+            handle = yield from card.load(adding(1))
+            channel = yield from card.open_channel()
+            return (yield from failure_of(channel.unload(handle), ValueError))
+
+        assert "another user" in str(play(steps))
+
+
+class TestWhenAUserLoadsAProgramThatReachesOtherCards:
+    def test_it_is_loaded_once_the_cards_fabric_is_ready(self):
+        program = sp.Program()
+        x = program.input(16)
+        program.step(tensor_operations.RELU, [program.peer(7, 0, 16)], x)
+        program.output(x)
+
+        def steps(card):
+            channel = yield from card.open_channel()
+            yield from failure_of(
+                channel.load(program.image()), sp.FabricNotReady
+            )
+            card.fabric = AReadyFabric()
+            return (yield from channel.load(program.image()))
+
+        assert play(steps) != 0
 
 
 class TestWhenAUserAbortsItsRun:
@@ -209,6 +266,31 @@ class TestWhenAUserClosesItsChannel:
             return (yield from eggs.run(handle, a_float(0.5), FLOAT))
 
         assert play(steps) == a_float(10.5)
+
+
+class TestWhenACardIsAskedToDoStepsWithAChannel:
+    def test_it_gives_what_they_return_and_closes_the_channel(self):
+        def adding_one(channel):
+            handle = yield from channel.load(adding(1))
+            return (yield from channel.run(handle, a_float(0.5), FLOAT))
+
+        def steps(card):
+            output = yield from card.with_channel(adding_one)
+            return output, (yield from enabled_channels(2))
+
+        assert play(steps) == (a_float(1.5), [])
+
+    def test_steps_that_fail_leave_no_channel_open_either(self):
+        def failing(channel):
+            yield from channel.load(b"spam")
+
+        def steps(card):
+            failure = yield from failure_of(
+                card.with_channel(failing), sp.AcceleratorError
+            )
+            return failure.status, (yield from enabled_channels(2))
+
+        assert play(steps) == (accelerator_response.STATUS_BAD_PROGRAM, [])
 
 
 class TestWhenAUserUsesAChannelItHasClosed:

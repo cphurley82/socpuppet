@@ -250,15 +250,20 @@ class Handle(int):
     """A handle the card gave for a program, and the card's life it is of.
 
     Each reset of the card starts another life: `Card` refuses a handle of
-    an earlier one.
+    an earlier one. `channel` is the channel the program was loaded on, or
+    None for the card itself: nobody else can name the program.
     """
 
     life: int
+    channel: CardChannel | None
 
-    def __new__(cls, handle: int, life: int) -> Handle:
-        """The card's `handle`, given in its `life`."""
+    def __new__(
+        cls, handle: int, life: int, channel: CardChannel | None = None
+    ) -> Handle:
+        """The card's `handle`, given in its `life` on `channel`."""
         made = super().__new__(cls, handle)
         made.life = life
+        made.channel = channel
         return made
 
 
@@ -266,24 +271,28 @@ class Loading(NamedTuple):
     """A program the card has been sent to load.
 
     `image` is the buffer its image is in, which is the host's again once
-    the card has answered.
+    the card has answered, and `channel` the channel it was sent on, or None
+    for the card itself.
     """
 
     id: int
     image: HostBuffer
+    channel: CardChannel | None = None
 
 
 class Job(NamedTuple):
     """A run of a program the card has been sent, and its two buffers.
 
     `life` is the card's life it was sent in (see `Handle`): a reset of
-    the card loses it.
+    the card loses it. `channel` is the channel it was sent on, or None for
+    the card itself.
     """
 
     id: int
     input: HostBuffer
     output: HostBuffer
     life: int
+    channel: CardChannel | None = None
 
 
 class CardUser(abc.ABC):
@@ -384,19 +393,20 @@ class CardUser(abc.ABC):
         except BaseException:
             self._driver.free(buffer)
             raise
-        return Loading(id_, buffer)
+        return Loading(id_, buffer, self._channel)
 
     def finish_load(self, loading: Loading) -> Steps[Handle]:
         """Wait for the card to have loaded what `start_load` sent it.
 
         Returns the handle the card knows the program by.
         """
+        self._refuse_anothers(loading)
         try:
             response = yield from self.response_to(loading.id)
         finally:
             self._driver.free(loading.image)
         _check(accelerator_request.OPCODE_LOAD, response)
-        return Handle(response.handle, self._life)
+        return Handle(response.handle, self._life, self._channel)
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""
@@ -433,7 +443,7 @@ class CardUser(abc.ABC):
                 entry=entry,
             )
         )
-        return Job(id_, input_buffer, output, self._life)
+        return Job(id_, input_buffer, output, self._life, self._channel)
 
     def finished(self, job: Job) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
@@ -441,6 +451,7 @@ class CardUser(abc.ABC):
         If it has, `wait` for it gives its output, or raises, at once. A
         job the card was reset in the middle of has finished: it is lost.
         """
+        self._refuse_anothers(job)
         if job.id in self._early:
             return True
         if (yield from self._loss_of(job)) is not None:
@@ -471,6 +482,7 @@ class CardUser(abc.ABC):
         ⚠️ Raises CardWasReset if the card was reset before the run
         answered: it never will.
         """
+        self._refuse_anothers(job)
         try:
             while not (yield from self.finished(job)):
                 yield from self.interrupted()
@@ -494,6 +506,7 @@ class CardUser(abc.ABC):
         it went. 🎓 It is what NCCL's `ncclCommAbort` is for: a run that
         waits for a peer that will never come waits for ever otherwise.
         """
+        self._refuse_anothers(job)
         yield from self._driver.abort(job.id)
 
     def run(
@@ -513,10 +526,32 @@ class CardUser(abc.ABC):
 
         💡 A reset by someone other than this runtime is seen here: the
         card is no longer enabled, and every handle from before is stale.
-        The card is left as it is: `recover` enables it again.
+        The card is left as it is: `recover` enables it again. ⚠️ A handle
+        that another user of the card was given is a ValueError.
         """
+        if isinstance(handle, Handle):
+            self._refuse_anothers(handle)
         yield from self._look_for_a_reset()
         self._refuse_if_stale(handle)
+
+    @property
+    def _channel(self) -> CardChannel | None:
+        """The channel this user has, or None for the card itself."""
+        return None
+
+    def _refuse_anothers(self, given: Handle | Loading | Job) -> None:
+        """Raise ValueError if `given` came of another user of the card.
+
+        💡 A run's ID says too little: each channel counts its own from 1, so
+        another's is most likely one of this user's too.
+        """
+        if given.channel is not self._channel:
+            raise ValueError(
+                "This is of another user of the card. A program belongs to "
+                "the channel it was loaded on, or to the card itself, and so "
+                "do its handle and its runs: use them there, or load the "
+                "program here too."
+            )
 
     @abc.abstractmethod
     def _the_fabric(self) -> Fabric | None:
@@ -647,6 +682,24 @@ class Card(CardUser):
                 "card newer firmware, or load and run on the card itself."
             )
         return CardChannel(self, (yield from self._driver.open_channel()))
+
+    def with_channel[Result](
+        self, use: Callable[[CardChannel], Steps[Result]]
+    ) -> Steps[Result]:
+        """Do the steps `use(channel)` on a channel that is closed after them.
+
+        However they end: what they return is returned, and what they raise is
+        raised, once the channel is closed. 💡 It is what a `with` block would
+        be, if the end of one could wait: a channel is closed in steps.
+        """
+        channel = yield from self.open_channel()
+        try:
+            result = yield from use(channel)
+        except Exception:
+            yield from channel.close()
+            raise
+        yield from channel.close()
+        return result
 
     def assign_id(self, accelerator_id: int) -> Steps[None]:
         """Give the card its accelerator ID on the scale-up link.
@@ -794,6 +847,11 @@ class CardChannel(CardUser):
         """
         self._is_closed = True
         yield from self._driver.close()
+
+    @property
+    def _channel(self) -> CardChannel | None:
+        """The channel this user has: itself."""
+        return self
 
     def _the_fabric(self) -> Fabric | None:
         """The scale-up fabric the card is on, once there is one."""
