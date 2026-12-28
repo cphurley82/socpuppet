@@ -61,6 +61,12 @@
  * `CONTROL_CHANNEL_ONLY`.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH  5U
+/*
+ * The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the
+ * firmware reports each error it has and writes a record of it in the event
+ * ring, and the status `MEMORY_ERROR`.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SIXTH  6U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U

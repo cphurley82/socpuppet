@@ -19,6 +19,7 @@ enum accelerator_identity_interface_e {
     THIRD = 3 { desc = "The second's, and what a fault in the middle of a job needs: a program's step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status `ABORTED`, and an export that starts as zeros."; };
     FOURTH = 4 { desc = "The third's, and a program's entries: the image's third layout with its table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`."; };
     FIFTH = 5 { desc = "The fourth's, and data channels: the firmware answers on each that the card has, a program belongs to the channel it was loaded on, and the status `CONTROL_CHANNEL_ONLY`."; };
+    SIXTH = 6 { desc = "The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the firmware reports each error it has and writes a record of it in the event ring, and the status `MEMORY_ERROR`."; };
 };
 
 addrmap accelerator_identity {

@@ -43,6 +43,8 @@ platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to t
 | `bar0` | The host's register block, 4 KiB. Connect it to a [PCIe endpoint](pcie-endpoint.md). |
 | `irq0` | The host's interrupt line for its first *vector*, the number an interrupt has at the host: 0. A host that polls can leave it unconnected. |
 | `irq1`, `irq2` and so on | One for each [data channel](#channels), for the vector of the same number. A card with no data channels has none of them. |
+| `event_irq` | On a card that [reports its errors](card-errors.md), the line for its last vector: there are records in the event ring, or the card has died. |
+| `bite` | On such a card, the line of its CPU's [watchdog](watchdog.md), which says that the firmware has hung. Left unconnected, it never does. |
 | `cpu` | The register block of the card's own CPU: 256 bytes, and 256 more for each data channel. |
 | `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 | `card_reset` | High for a microsecond when the host resets the card (`RESET.CARD`), for everything on the card that a reset starts again. A card whose host never resets it can leave it unconnected. |
@@ -341,6 +343,12 @@ The host's interrupt is vector 0, the control channel's, with a second cause: a 
 - **Keep `STAGE` enabled after the boot.** A card back at the stage `ROM` that the host did not reset is one whose CPU started again by itself, bitten by its [watchdog](watchdog.md) say, the timer that resets a CPU whose firmware has hung. Its frontend was not reset and still holds the rings of before, so the way out is `RESET.CARD` and another boot.
 
 🎓 **What it stands for**: an accelerator for a datacentre can be made with no flash. A ROM, a loader the host points it to, and a loader that then asks the host for the firmware image by image are how Linux's own documentation describes Qualcomm's Cloud AI 100 starting (its names for the pieces are PBL, SBL and the Sahara protocol). These registers have that shape and none of its details. A card with nothing to rot needs no field engineer with a programmer: the firmware is a file on the host, and updating it is a reset.
+
+### Errors
+
+A card described with `errors=True` reports what goes wrong inside it, and the frontend has three parts in that. It counts the errors its firmware reports, by source and severity. It keeps track of one ring more, the event ring, in which the firmware writes a record of each, with no request before it and an interrupt of its own. And it holds a card that has died to being dead: from a `FATAL` error, or a bite of the watchdog, until the host's reset, it says so in `FATAL`, is ready for nothing, and drops what the firmware writes.
+
+[The card's errors](card-errors.md) has all of it: what an error is, how to make one happen, and what the firmware and the host's driver have to do. On a card without it `STATUS.ERRORS` is clear, its registers are not there, and everything else is as on this page.
 
 ## What it leaves out
 
