@@ -8,7 +8,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from socpuppet.components import Component, IdealNand, PortSpec, Router
+    from socpuppet.components import (
+        Component,
+        IdealNand,
+        MemoryErrorLog,
+        PortSpec,
+        Router,
+    )
     from socpuppet.platform import Platform
 
 
@@ -179,6 +185,36 @@ class PlacedGpio(Placed):
         listener added is told, after those added before it.
         """
         self._platform.native().gpio_on_change(self.path, listener)
+
+
+class PlacedMemoryErrorLog(Placed):
+    """🎭 A memory's error log at its place in a platform.
+
+    🧵 Python is what goes wrong with the memory. The platform must be built
+    first.
+    """
+
+    component: MemoryErrorLog
+
+    def inject(self, address: int, *, corrected: bool) -> None:
+        """Have the memory find an error now, `address` bytes from its start.
+
+        `corrected` says whether it has put it right. Now is the simulated
+        time the platform is at: call this between two runs, or from a
+        script while one goes on. What the memory holds is left as it is.
+        """
+        size = self.component.memory_size
+        if not 0 <= address < size:
+            raise ValueError(
+                f"An error was to be injected {address:#x} bytes from the "
+                f'start of the memory whose errors "{self.path}" logs, and '
+                f"that memory is {size:#x} bytes long. Give an address "
+                "inside it, counted from its own first byte and not from "
+                "where a bus has it."
+            )
+        self._platform.native().memory_error_log_found(
+            self.path, address, corrected
+        )
 
 
 class PlacedUart(PlacedFarEnd):

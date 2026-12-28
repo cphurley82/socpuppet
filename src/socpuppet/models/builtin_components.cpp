@@ -31,6 +31,7 @@
 #include "socpuppet/models/iommu.h"
 #include "socpuppet/models/machine_timer.h"
 #include "socpuppet/models/memory.h"
+#include "socpuppet/models/memory_error_log.h"
 #include "socpuppet/models/msi_receiver.h"
 #include "socpuppet/models/ns16550.h"
 #include "socpuppet/models/nvme_frontend.h"
@@ -315,6 +316,16 @@ Registry BuiltinComponents() {
         // line alone.
         WireSourcePort("irq", module->irq,
                        /*required=*/false),
+    };
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("memory_error_log", [](const char* name, Parameters&) {
+    auto module = std::make_unique<MemoryErrorLog>(name);
+    std::vector<Port> ports{
+        TargetPort("cpu", module->cpu),
+        // Firmware may poll the status and leave the line alone.
+        WireSourcePort("irq", module->irq, /*required=*/false),
+        WireSinkPort("reset", module->reset),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
