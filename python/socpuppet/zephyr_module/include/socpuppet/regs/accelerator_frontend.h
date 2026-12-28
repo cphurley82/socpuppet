@@ -295,18 +295,24 @@
 #define ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY (1U << 0U)
 
 /* What the host has done to the channel. */
-#define ACCELERATOR_FRONTEND_CHANNEL_STATUS          0x004U
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS                0x004U
 /* The host has enabled the channel: its rings are set up, and empty. */
-#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED  (1U << 0U)
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED        (1U << 0U)
 /*
  * The host has rung the channel's doorbell: it wrote the request ring's tail.
  */
-#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL (1U << 2U)
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL       (1U << 2U)
+/*
+ * The host has read responses of the channel's: it wrote the response ring's
+ * head.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_RESPONSES_READ (1U << 3U)
 
 /* Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. */
-#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE          0x008U
-#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED  (1U << 0U)
-#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL (1U << 2U)
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE                0x008U
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED        (1U << 0U)
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL       (1U << 2U)
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ (1U << 3U)
 
 /*
  * Where the channel's request ring is in the host's memory, the low 32 bits.
@@ -338,5 +344,15 @@
 
 /* How many responses of 32 bytes it has room for. */
 #define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_SLOTS 0x028U
+
+/* The host's: the slot of the next response it will read. */
+#define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_HEAD 0x02CU
+
+/*
+ * The slot after the last response the firmware has written into the ring.
+ * Writing it hands the responses before it to the host, and interrupts the
+ * host on the channel's own vector if the ring was empty.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL 0x030U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

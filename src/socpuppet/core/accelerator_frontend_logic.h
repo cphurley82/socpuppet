@@ -24,17 +24,23 @@ namespace socpuppet {
 // behind the card's PCIe function. The other (regs/accelerator_frontend.rdl)
 // is for the card's own CPU.
 //
-// It asks for the host's attention on its one vector when the firmware
-// moves the response ring's tail on from its head: when the ring goes from
-// empty to not empty, and not for every response, as Linux's `qaic` driver
-// expects of Qualcomm's cards. The host's write of the head is the
-// acknowledgement, so a host reads the tail again after writing it: a
-// response written while the head lagged behind raises nothing.
+// A card has one pair of rings, its control channel, and as many more as the
+// board gave it data channels: one for each of several users of the card,
+// with registers of its own on each side.
+//
+// It asks for the host's attention when the firmware moves a response
+// ring's tail on from its head: when the ring goes from empty to not empty,
+// and not for every response, as Linux's `qaic` driver expects of
+// Qualcomm's cards. Each channel has a vector of its own for it, vector n
+// for channel n, and the control channel is channel 0. The host's write of
+// the head is the acknowledgement, so a host reads the tail again after
+// writing it: a response written while the head lagged behind raises
+// nothing.
 //
 // It also carries the boot of a card that has no flash and boots from its
 // host. The boot registers are at the same offsets in both blocks, and
-// what the card does in its boot interrupts the host on the same vector,
-// if the host asked for that. The frontend moves none of a boot's bytes
+// what the card does in its boot interrupts the host on vector 0, if the
+// host asked for that. The frontend moves none of a boot's bytes
 // and judges none of them: the card's ROM and loader do.
 //
 // It also holds the card's straps: what the board says of this card, for
@@ -141,10 +147,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // block, counted from 0. Nothing if the card has none there.
   std::optional<std::size_t> DataChannelAt(std::uint64_t offset) const;
 
-  // InterruptRequests, for the host's one vector.
+  // InterruptRequests, for the host's vectors: vector 0 is the control
+  // channel's and the boot's, and vector n is data channel n's.
   bool Interrupting(std::size_t vector) const override;
-  bool Quieted() const override { return control_.quieted; }
-  void Rearm() override { control_.quieted = false; }
+  bool Quieted() const override;
+  void Rearm() override;
 
   // What a register that both blocks have, one of the boot's, reads as.
   // Nothing if there is none at `offset`.

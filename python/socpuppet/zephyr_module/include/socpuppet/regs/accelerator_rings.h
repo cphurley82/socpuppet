@@ -372,4 +372,19 @@
  */
 #define ACCELERATOR_RINGS_CHANNEL_RESPONSE_SLOTS 0x024U
 
+/*
+ * The host's: the slot of the next response it will read. Writing it gives
+ * the slots before it back to the card, and acknowledges the channel's
+ * interrupt and no other channel's. After writing it, read `RESPONSE_TAIL`
+ * again, as on the control channel.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD 0x028U
+
+/*
+ * The card's: the slot after the last response it has written. When it moves
+ * on from the head, the ring was empty and is not, the card interrupts on the
+ * channel's own vector: vector n for channel n.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL 0x02CU
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

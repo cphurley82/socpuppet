@@ -108,6 +108,8 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `+0x01C` | `CHANNEL.RESPONSE_BASE_LOW` | read, write | Where the channel's response ring is in the host's memory, the low 32 bits. Set it before `ENABLE`. |
 | `+0x020` | `CHANNEL.RESPONSE_BASE_HIGH` | read, write | The high 32 bits of where it is. |
 | `+0x024` | `CHANNEL.RESPONSE_SLOTS` | read, write | How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
+| `+0x028` | `CHANNEL.RESPONSE_HEAD` | read, write | The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the channel's interrupt and no other channel's. After writing it, read `RESPONSE_TAIL` again, as on the control channel. |
+| `+0x02C` | `CHANNEL.RESPONSE_TAIL` | read | The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on the channel's own vector: vector n for channel n. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -163,8 +165,8 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x084` | `CHANNELS` | read | How many data channels the card has beside its control channel, as the board made it. 0 for a card with none. The host reads it as `CHANNELS` of its `STATUS`. |
 | `0x100` | `CHANNEL[15]` | 15 blocks, `0x100` bytes apart | The data channels' registers: channel n's are at n times `0x100`, so the first here is channel 1's. Each register is at the offset the control channel has its own at. A card has the first `CHANNELS` of them, and an access to the others is refused. |
 | `+0x000` | `CHANNEL.CONTROL` | read, write | What the firmware says of the channel. Bit 0 `READY`: The firmware takes requests from the channel. The host sees it as the channel's `READY` while it has the channel enabled. |
-| `+0x004` | `CHANNEL.STATUS` | read, write | What the host has done to the channel. Bit 0 `ENABLED` (write one to clear): The host has enabled the channel: its rings are set up, and empty. Bit 2 `DOORBELL` (write one to clear): The host has rung the channel's doorbell: it wrote the request ring's tail. |
-| `+0x008` | `CHANNEL.INTERRUPT_ENABLE` | read, write | Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 2 `DOORBELL`. |
+| `+0x004` | `CHANNEL.STATUS` | read, write | What the host has done to the channel. Bit 0 `ENABLED` (write one to clear): The host has enabled the channel: its rings are set up, and empty. Bit 2 `DOORBELL` (write one to clear): The host has rung the channel's doorbell: it wrote the request ring's tail. Bit 3 `RESPONSES_READ` (write one to clear): The host has read responses of the channel's: it wrote the response ring's head. |
+| `+0x008` | `CHANNEL.INTERRUPT_ENABLE` | read, write | Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 2 `DOORBELL`. Bit 3 `RESPONSES_READ`. |
 | `+0x00C` | `CHANNEL.REQUEST_BASE_LOW` | read | Where the channel's request ring is in the host's memory, the low 32 bits. |
 | `+0x010` | `CHANNEL.REQUEST_BASE_HIGH` | read | The high 32 bits of where it is. |
 | `+0x014` | `CHANNEL.REQUEST_SLOTS` | read | How many requests of 64 bytes it has room for. |
@@ -173,6 +175,8 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `+0x020` | `CHANNEL.RESPONSE_BASE_LOW` | read | Where the channel's response ring is in the host's memory, the low 32 bits. |
 | `+0x024` | `CHANNEL.RESPONSE_BASE_HIGH` | read | The high 32 bits of where it is. |
 | `+0x028` | `CHANNEL.RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
+| `+0x02C` | `CHANNEL.RESPONSE_HEAD` | read | The host's: the slot of the next response it will read. |
+| `+0x030` | `CHANNEL.RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host on the channel's own vector if the ring was empty. |
 
 <!-- regs:accelerator_frontend end -->
 

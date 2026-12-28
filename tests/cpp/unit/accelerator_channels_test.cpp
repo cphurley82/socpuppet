@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "socpuppet/core/accelerator_frontend_logic.h"
@@ -16,6 +18,9 @@
 namespace socpuppet {
 
 namespace {
+
+using ::testing::ElementsAre;
+using ::testing::IsEmpty;
 
 // Where the data channel `number`'s register is, on each side: `within` is
 // one of the names that start ACCELERATOR_RINGS_CHANNEL_ or
@@ -79,6 +84,32 @@ struct Rig {
 
   void CpuAcknowledges(std::uint32_t channel, std::uint32_t done) {
     CpuWrite(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS), done);
+  }
+
+  // The firmware hands a channel's host the responses before `tail`.
+  void FirmwareResponds(std::uint32_t channel, std::uint32_t tail) {
+    CpuWrite(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL),
+             tail);
+  }
+
+  // The host reads a channel's responses before `head`.
+  void HostHasRead(std::uint32_t channel, std::uint32_t head) {
+    HostWrite(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD),
+              head);
+  }
+  // What the host's interrupt lines do once a fall has had its chance to be
+  // seen.
+  void LinesHaveFallen() { frontend.HostInterrupts().Rearm(); }
+
+  // The vectors the card is interrupting its host on.
+  std::vector<std::size_t> Interrupted() {
+    std::vector<std::size_t> vectors;
+    for (std::size_t vector = 0; vector <= HostsChannelCount(); ++vector) {
+      if (frontend.HostInterrupts().Interrupting(vector)) {
+        vectors.push_back(vector);
+      }
+    }
+    return vectors;
   }
 
   std::uint32_t HostsChannelCount() const {
@@ -203,7 +234,8 @@ TEST(WhenTheCpuEnablesAChannelsInterruptsThatThereAreNone,
 
   EXPECT_EQ(rig.CpuRead(enable),
             ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
-                ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL);
+                ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL |
+                ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ);
 }
 
 TEST(WhenTheHostRingsAChannelsDoorbell,
@@ -248,6 +280,72 @@ TEST(WhenEitherSideReachesForAChannelTheCardHasNot, TheAccessIsRefused) {
       hosts, LittleEndianBytes(std::uint32_t{1})));
   EXPECT_FALSE(
       rig.frontend.WriteCpuRegister(cpus, LittleEndianBytes(std::uint32_t{1})));
+}
+
+TEST(WhenTheFirmwareWritesAResponseIntoAChannelsEmptyRing,
+     TheHostIsInterruptedOnThatChannelsVectorAlone) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostEnables(2);
+
+  rig.FirmwareResponds(2, /*tail=*/1);
+
+  EXPECT_THAT(rig.Interrupted(), ElementsAre(2));
+}
+
+TEST(WhenAChannelsRingIsEmptiedAndAResponseArrivesBeforeItsLineHasFallen,
+     TheHostIsInterruptedOnlyOnceItHas) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.FirmwareResponds(1, /*tail=*/1);
+  rig.HostHasRead(1, /*head=*/1);
+
+  rig.FirmwareResponds(1, /*tail=*/2);
+
+  EXPECT_THAT(rig.Interrupted(), IsEmpty());
+  ASSERT_TRUE(rig.frontend.HostInterrupts().Quieted());
+  rig.LinesHaveFallen();
+  EXPECT_THAT(rig.Interrupted(), ElementsAre(1));
+}
+
+TEST(WhenTheHostReadsAChannelsResponses,
+     ItsInterruptStopsAndTheOtherChannelsStay) {
+  Rig rig = ACardThatIsUp();
+  for (const std::uint32_t channel : {1U, 2U}) {
+    rig.HostEnables(channel);
+    rig.FirmwareResponds(channel, /*tail=*/1);
+  }
+  rig.CpuWrite(ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1);
+
+  rig.HostHasRead(1, /*head=*/1);
+
+  EXPECT_THAT(rig.Interrupted(), ElementsAre(0, 2));
+}
+
+TEST(WhenTheHostReadsAChannelsResponses, TheCpuIsToldAndReadsTheHead) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.CpuAcknowledges(1, ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+  rig.FirmwareResponds(1, /*tail=*/1);
+
+  rig.HostHasRead(1, /*head=*/1);
+
+  EXPECT_EQ(rig.CpuReadsDone(1),
+            ACCELERATOR_FRONTEND_CHANNEL_STATUS_RESPONSES_READ);
+  EXPECT_EQ(
+      rig.CpuRead(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_HEAD)),
+      1U);
+}
+
+TEST(WhenTheFirmwareWritesAChannelsResponseTail, TheHostReadsIt) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+
+  rig.FirmwareResponds(1, /*tail=*/2);
+
+  EXPECT_EQ(
+      rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL)),
+      2U);
 }
 
 }  // namespace socpuppet
