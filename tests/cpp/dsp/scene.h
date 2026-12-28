@@ -18,4 +18,10 @@ static const uint32_t kSceneInterruptController = 0x30000000U;
 // Where nothing answers.
 static const uint32_t kSceneNowhere = 0x40000000U;
 
+// What reach_nowhere.c is told to do, and what it says if it lives.
+static const uint32_t kSceneStore = 1U;
+static const uint32_t kSceneLoad = 2U;
+static const uint32_t kSceneCall = 3U;
+static const uint32_t kSceneCarriedOn = 0xCA221ED0U;
+
 #endif  // TESTS_CPP_DSP_SCENE_H_

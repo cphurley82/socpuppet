@@ -413,6 +413,49 @@ TEST_F(WhenADspCoreIsReset, InTheMiddleOfAHandlerItTakesInterruptsAfterIt) {
   EXPECT_THAT(Probed(), Contains(1).Times(1 + kDistances));
 }
 
+// ⚠️ The bus answers with an error, and QEMU's model of the core drops it.
+// Pinned here, so that the day it does not is noticed.
+class WhenADspCoreReachesForAnAddressWhereNothingAnswers
+    : public DspCoreContract {
+ protected:
+  // What tests/cpp/dsp/reach_nowhere.c told the probe.
+  std::vector<std::uint32_t> AfterReaching(std::uint32_t how, bool mmu_on) {
+    Build();
+    Load("reach_nowhere");
+    LeaveLetter(0, how);
+    LeaveLetter(1, mmu_on ? 1 : 0);
+    RunFor(1000);
+    return Probed();
+  }
+};
+
+TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
+       AStoreIsDroppedAndTheProgramCarriesOn) {
+  EXPECT_THAT(AfterReaching(kSceneStore, false), ElementsAre(kSceneCarriedOn));
+}
+
+// With the MMU on, a page nobody mapped is a fault of the core's own,
+// before the access leaves it. The causes are the architecture's.
+TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
+       WithTheMmuOnAStoreFaultsAndSaysWhere) {
+  EXPECT_THAT(AfterReaching(kSceneStore, true),
+              ElementsAre(0x71, kSceneNowhere));
+}
+
+TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
+       WithTheMmuOnALoadFaultsAndSaysWhere) {
+  EXPECT_THAT(AfterReaching(kSceneLoad, true),
+              ElementsAre(0x70, kSceneNowhere));
+}
+
+// QEMU has a cause of its own for an instruction that starts a page.
+TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
+       WithTheMmuOnACallFaultsAndSaysWhere) {
+  constexpr std::uint32_t kMissingPage = 0x61;
+  EXPECT_THAT(AfterReaching(kSceneCall, true),
+              ElementsAre(kMissingPage, kSceneNowhere));
+}
+
 #endif
 
 }  // namespace
