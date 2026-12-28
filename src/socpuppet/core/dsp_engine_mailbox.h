@@ -1,0 +1,75 @@
+#ifndef SOCPUPPET_CORE_DSP_ENGINE_MAILBOX_H_
+#define SOCPUPPET_CORE_DSP_ENGINE_MAILBOX_H_
+
+#include <cstdint>
+#include <span>
+
+#include "socpuppet/core/command_status.h"
+
+namespace socpuppet {
+
+// How the DSP engine's mailbox wakes the engine's firmware: the interrupt
+// that says there is a list.
+class Doorbell {
+ public:
+  virtual ~Doorbell() = default;
+  virtual void Ring() = 0;
+};
+
+// The memory of the card's that the DSP engine is given: all that its
+// firmware may touch of it.
+struct DspEngineMemory {
+  std::uint32_t address;
+  std::uint32_t length;
+};
+
+// What stands between the card's CPU and the firmware of the DSP engine,
+// with no simulator attached. The CPU's side is the tensor engine's
+// registers (regs/tensor_engine.rdl), as the 🎭 stand-in has them. The
+// firmware's side (regs/dsp_engine_mailbox.rdl) is where it reads which
+// list there is, and says how the list went.
+//
+// The CPU's side fits the CommandLogic concept, so the engine's SystemC
+// shell is a CommandDevice.
+class DspEngineMailbox {
+ public:
+  DspEngineMailbox(const DspEngineMemory& memory, Doorbell& doorbell);
+
+  // The CPU's side. Each returns false if there is no such access.
+  bool ReadRegister(std::uint64_t offset, std::span<std::uint8_t> out) const;
+  bool WriteRegister(std::uint64_t offset, std::span<const std::uint8_t> in);
+  // The firmware carries a list out, so there is never anything to do here.
+  static bool CarryOut() { return false; }
+  // Whether the engine is asking for the CPU's attention.
+  bool Interrupting() const { return status_.Interrupting(); }
+
+  // The firmware's side.
+  bool ReadFirmwareRegister(std::uint64_t offset,
+                            std::span<std::uint8_t> out) const;
+  bool WriteFirmwareRegister(std::uint64_t offset,
+                             std::span<const std::uint8_t> in);
+
+  // Both sides are as at power-on.
+  void Reset();
+
+ private:
+  struct List {
+    std::uint32_t address = 0;
+    std::uint32_t length = 0;
+  };
+
+  DspEngineMemory memory_;
+  Doorbell& doorbell_;
+  CommandStatus status_;
+  // What the CPU's registers say, and what they said at the last RUN.
+  List next_;
+  List list_;
+  bool abort_asked_ = false;
+  std::uint32_t step_ = 0;
+  std::uint32_t failed_at_ = 0;
+  std::uint32_t fault_ = 0;
+};
+
+}  // namespace socpuppet
+
+#endif  // SOCPUPPET_CORE_DSP_ENGINE_MAILBOX_H_
