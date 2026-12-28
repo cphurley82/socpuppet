@@ -274,12 +274,17 @@ class CardWithAnEngine:
             tensor_engine.COMMAND, tensor_engine.COMMAND_ABORT
         )
 
-    def reset(self):
-        """Resets the card, and waits until it is out of its reset."""
+    @staticmethod
+    def ask_for_a_reset():
+        """Has the card's reset rise."""
         yield sp.write32(
             BAR0 + accelerator_rings.RESET,
             accelerator_rings.RESET_CARD,
         )
+
+    def reset(self):
+        """Resets the card, and waits until it is out of its reset."""
+        yield from self.ask_for_a_reset()
         # The frontend holds the reset for a microsecond.
         yield sp.wait(sp.us(2))
 

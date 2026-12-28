@@ -61,7 +61,9 @@ class TensorEngineLogic {
   bool WriteRegister(std::uint64_t offset, std::span<const std::uint8_t> in);
 
   // Runs the list the command register was last told to, if it has not
-  // been run yet. Returns whether there was anything to do.
+  // been run yet, and then one it is told to meanwhile, as it can be once a
+  // reset has stopped the first: a CommandDevice hears no command while it is
+  // in here. Returns whether there was anything to do.
   bool CarryOut();
 
   // Whether the engine is asking for its CPU's attention.
@@ -113,8 +115,8 @@ class TensorEngineLogic {
   std::uint32_t fault_ = 0;
   // Whether the CPU has asked for the list under way to be stopped.
   bool abort_asked_ = false;
-  // Whether the card was reset while a list was under way.
-  bool reset_while_busy_ = false;
+  // Whether the card has been reset since the last list was begun.
+  bool reset_since_begun_ = false;
 };
 
 }  // namespace socpuppet
