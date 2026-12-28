@@ -1,16 +1,16 @@
 """🐧 Files for a QEMU guest's root, as a cpio archive Linux unpacks.
 
 An initramfs is a cpio archive in the "newc" format, and Linux unpacks
-several one after the other as one: so a test adds its own files to the
-guest that tools/build_guest.py built by putting an archive of them after
-that guest's. Its files are the ones in the checkout as the test runs,
-never a copy from when the guest was built.
+several one after the other as one: so whoever boots the guest that
+tools/build_guest.py built adds files of their own by putting an archive of
+them after that guest's. They are the files as they are when the guest
+boots, never a copy from when it was built.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 #: Each entry's header starts with this.
 MAGIC = b"070701"
@@ -35,6 +35,28 @@ def archive(files: Mapping[str, bytes]) -> bytes:
         made += _entry(name, data, FILE, inode=number)
     made += _entry("TRAILER!!!", b"", 0, inode=0)
     return bytes(made)
+
+
+def what_the_init_runs(program: Path) -> dict[str, bytes]:
+    """The files the guest's init (tools/guest/init) runs `program` from.
+
+    By their paths from the root, for `archive`. The init runs `/program`,
+    whose `__main__.py` is the program. Beside it are the programs in the
+    same folder, which it may import from, and this package's pure Python:
+    the simulator's extension stays here.
+    """
+    package = Path(__file__).parent
+    return {
+        "program/__main__.py": program.read_bytes(),
+        **{
+            f"program/{path.name}": path.read_bytes()
+            for path in sorted(program.parent.glob("*.py"))
+        },
+        **{
+            f"program/socpuppet/{path.relative_to(package)}": path.read_bytes()
+            for path in sorted(package.rglob("*.py"))
+        },
+    }
 
 
 def _entry(name: str, data: bytes, mode: int, *, inode: int) -> bytes:

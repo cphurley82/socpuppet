@@ -49,7 +49,6 @@ from grid_talk import (
     what_was_reached,
     what_was_sent,
 )
-from initramfs import archive
 from socpuppet import _core, transformer
 from socpuppet.blade_scenarios import LATE, UNLUCKY
 from socpuppet.boards.accelerator_card import (
@@ -69,6 +68,7 @@ from socpuppet.boards.guest_accelerator import (
     serve_in_a_process,
 )
 from socpuppet.components import ScaleUpSwitch
+from socpuppet.initramfs import archive, what_the_init_runs
 from socpuppet.pump import pump
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS
 
@@ -620,7 +620,7 @@ def run_the_small_guest(
     initramfs = Path(directory) / "initramfs.cpio"
     initramfs.write_bytes(
         (GUEST / "initramfs.cpio").read_bytes()
-        + the_program(program)
+        + archive(what_the_init_runs(program))
         + archive(files or {})
     )
     said, _ = run_the_guest(
@@ -695,30 +695,6 @@ def run_the_guest(
             + "\n".join(said[-300:])
         )
     return said, time.monotonic() - started
-
-
-def the_program(program: Path) -> bytes:
-    """The program for the guest, and the package it uses, as an archive.
-
-    The init runs `/program`, whose `__main__.py` is the program, with the
-    package's pure Python beside it, and the other programs for the guest,
-    which it may import from: the simulator's extension stays here.
-    """
-    return archive(
-        {
-            "program/__main__.py": program.read_bytes(),
-            **{
-                f"program/{path.name}": path.read_bytes()
-                for path in sorted(PROGRAM.parent.glob("*.py"))
-            },
-            **{
-                f"program/socpuppet/{path.relative_to(PACKAGE)}": (
-                    path.read_bytes()
-                )
-                for path in sorted(PACKAGE.rglob("*.py"))
-            },
-        }
-    )
 
 
 @pytest.mark.long
