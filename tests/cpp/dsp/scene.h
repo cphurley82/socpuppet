@@ -24,4 +24,9 @@ static const uint32_t kSceneLoad = 2U;
 static const uint32_t kSceneCall = 3U;
 static const uint32_t kSceneCarriedOn = 0xCA221ED0U;
 
+// What watch_its_registers.c says as it sets to work, and if a register was
+// changed under it.
+static const uint32_t kSceneWorking = 0x30B0U;
+static const uint32_t kSceneChanged = 0xBADU;
+
 #endif  // TESTS_CPP_DSP_SCENE_H_
