@@ -57,7 +57,7 @@ platform.load_elf("spam.elf", via=dsp.socket)
 - **Finds that controller at an address of your choosing**, `interrupt_controller`, 4 KiB long. ⚠️ An access there stays inside the core, so whatever the bus has at those addresses cannot be reached from it.
 - **Resets.** While `reset` is high the core does nothing, and when it goes low the core starts from its reset vector with every interrupt input off, as often as you like. ⚠️ See below for what a reset does not touch.
 - **Repeatable.** QEMU runs as a coroutine on SystemC's own thread and counts for time, 1 ns for each **packet** (🎓 up to four instructions the core runs together, written in braces). Two runs of one program agree to the picosecond.
-- **Shares a platform** with either RISC-V CPU, [DBT-RISE's](dbt-rise-cpu.md) or [QBox's](qbox-cpu.md).
+- **Shares a platform** with either RISC-V CPU, [DBT-RISE's](dbt-rise-cpu.md) or [QBox's](qbox-cpu.md), and with other DSP cores. 💡 Each core is a QEMU of its own, loaded from a copy of QEMU's library, so nothing of one reaches another. QBox prints `Loading separate instance of library` for each after the first.
 
 ## Writing firmware for it
 
