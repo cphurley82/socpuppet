@@ -150,8 +150,14 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     std::uint32_t abort = 0;
   };
 
-  // Which of the data channels has its registers at `offset` of either
-  // block, counted from 0. Nothing if the card has none there.
+  // The pair of rings every card has, and the pairs that this one has beside
+  // it.
+  Channel& Control() { return channels_.front(); }
+  const Channel& Control() const { return channels_.front(); }
+  std::span<Channel> DataChannels() { return std::span(channels_).subspan(1); }
+
+  // Which data channel has its registers at `offset` of either block. Nothing
+  // if the card has none there.
   std::optional<std::size_t> DataChannelAt(std::uint64_t offset) const;
 
   // Which channels are asking for the CPU's attention: bit n for channel n,
@@ -168,17 +174,17 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Nothing if there is none at `offset`.
   std::optional<std::uint32_t> ReadBootRegister(std::uint64_t offset) const;
 
-  // What a register of the card's own, and not of a data channel's, reads as
-  // on each side. Nothing if there is none at `offset`.
+  // Reads and writes of the card's own registers, on each side: any but a
+  // data channel's. Nothing, or false, if there is none at `offset`.
   std::optional<std::uint32_t> ReadCardsHostRegister(
       std::uint64_t offset) const;
+  bool WriteCardsHostRegister(std::uint64_t offset, std::uint32_t value);
   std::optional<std::uint32_t> ReadCardsCpuRegister(std::uint64_t offset) const;
-  // The host writes the register at `offset` of a data channel's own.
-  bool WriteHostRegisterOf(Channel& data_channel, std::uint64_t offset,
-                           std::uint32_t value);
-  // The host enables or disables the card, or one of its data channels.
-  void WriteControl(std::uint32_t value);
-  void WriteControlOf(Channel& data_channel, std::uint32_t value);
+  bool WriteCardsCpuRegister(std::uint64_t offset, std::uint32_t value);
+  // The host asks for the card, or for one of its data channels, to be
+  // enabled or disabled.
+  void SetCardEnabled(bool enable);
+  void SetDataChannelEnabled(Channel& channel, bool enable);
   // The host offers the card's ROM a loader of `length` bytes.
   void OfferLoader(std::uint32_t length);
   // The host answers what the card's loader asked.
@@ -186,10 +192,9 @@ class AcceleratorFrontendLogic : private InterruptRequests {
 
   // What the board says of the card, set when it is made.
   Straps straps_;
-  // The rings every card has, and those of each of its data channels, from
-  // channel 1.
-  Channel control_;
-  std::vector<Channel> data_channels_;
+  // The card's channels, by number: the control channel is channel 0, and
+  // its data channels follow.
+  std::vector<Channel> channels_{Channel()};
   bool reset_asked_ = false;
 
   // How far the card has got in its boot, as its register has it.
