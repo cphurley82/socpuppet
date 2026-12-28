@@ -32,6 +32,7 @@
 #include "tests/cpp/dsp/scene.h"
 #include "tests/cpp/support/line_driver.h"
 #include "tests/cpp/support/recording_target.h"
+#include "tests/cpp/support/riscv_program.h"
 #include "tests/cpp/support/test_components.h"
 
 using ::testing::AllOf;
@@ -40,6 +41,7 @@ using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::ThrowsMessage;
+using ::testing::UnorderedElementsAre;
 
 namespace {
 
@@ -91,6 +93,7 @@ class DspCoreContract : public ::testing::Test {
                    });
     platform_->Add("bus", "router",
                    {
+                       {"inputs", bus_masters_},
                        {"outputs", 2},
                        {"out0.base", kSceneRam},
                        {"out0.size", kSceneRamSize},
@@ -106,8 +109,12 @@ class DspCoreContract : public ::testing::Test {
       platform_->Add("drives_" + input, "drives_" + input);
       platform_->Bind("drives_" + input + ".line", "dsp." + input);
     }
+    AddNeighbours();
     platform_->Elaborate();
   }
+
+  // What else a test wants on the platform.
+  virtual void AddNeighbours() {}
 
   // Puts the program built from tests/cpp/dsp/<name>.c in the RAM.
   void Load(const std::string& name) {
@@ -166,6 +173,7 @@ class DspCoreContract : public ::testing::Test {
   // here is left unconnected.
   std::map<std::string, Drive> lines_;
   sc_core::sc_time quantum_{100, sc_core::SC_US};
+  std::uint64_t bus_masters_ = 1;
   std::vector<RecordedAccess> probed_;
   std::unique_ptr<socpuppet::Platform> platform_;
 };
@@ -531,6 +539,41 @@ TEST_F(WhenADspCoreSpins, TwoRunsAgreeToThePicosecond) {
   EXPECT_EQ(once.size(), 6);
   EXPECT_EQ(times_of_a_run(), once);
 }
+
+// A second CPU on the bus, a RISC-V one, whose program is in the same RAM.
+class WhenADspCoreSharesItsPlatformWith
+    : public DspCoreContract,
+      public ::testing::WithParamInterface<const char*> {
+ protected:
+  // Past the letterbox's words.
+  static constexpr std::uint64_t kProgram = kSceneLetterbox + 0x4000;
+
+  WhenADspCoreSharesItsPlatformWith() { bus_masters_ = 2; }
+  void AddNeighbours() override {
+    platform_->Add("cpu", GetParam(),
+                   {{"xlen", 64}, {"reset_vector", kProgram}});
+    platform_->Bind("cpu.socket", "bus.in1");
+  }
+};
+
+TEST_P(WhenADspCoreSharesItsPlatformWith, EachRunsItsOwnProgram) {
+  Build();
+  Load("answer_a_letter");
+  LeaveLetter(0, 41);
+  const riscv::Program program = riscv::StoreWordThenSleep(kSceneProbe);
+  ASSERT_TRUE(platform_->DebugWrite("cpu.socket", kProgram,
+                                    std::as_bytes(std::span(program))));
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), UnorderedElementsAre(0, 42));
+}
+
+INSTANTIATE_TEST_SUITE_P(EachRiscvCpu, WhenADspCoreSharesItsPlatformWith,
+                         ::testing::Values("dbt_rise_cpu", "qbox_cpu"),
+                         [](const auto& cpu) {
+                           return std::string(cpu.param);
+                         });
 
 #endif
 
