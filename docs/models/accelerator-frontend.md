@@ -41,8 +41,9 @@ platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to t
 | Port | What it is |
 |---|---|
 | `bar0` | The host's register block, 4 KiB. Connect it to a [PCIe endpoint](pcie-endpoint.md). |
-| `irq0` | The host's one interrupt line, for its one *vector*, the number an interrupt has at the host: 0. A host that polls can leave it unconnected. |
-| `cpu` | The register block of the card's own CPU, 256 bytes. |
+| `irq0` | The host's interrupt line for its first *vector*, the number an interrupt has at the host: 0. A host that polls can leave it unconnected. |
+| `irq1`, `irq2` and so on | One for each [data channel](#channels), for the vector of the same number. A card with no data channels has none of them. |
+| `cpu` | The register block of the card's own CPU: 256 bytes, and 256 more for each data channel. |
 | `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 | `card_reset` | High for a microsecond when the host resets the card (`RESET.CARD`), for everything on the card that a reset starts again. A card whose host never resets it can leave it unconnected. |
 
@@ -122,7 +123,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 #### The card's straps
 
-`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none. A fourth, `boots_from_host=True`, is for both: it says the card has no flash, and `BOOT_STAGE` tells the two sides so ([below](#a-boot-from-the-host)).
+`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none. A fourth, `boots_from_host=True`, is for both: it says the card has no flash, and `BOOT_STAGE` tells the two sides so ([below](#a-boot-from-the-host)). A fifth, `channels`, is for both too: how many [data channels](#channels) the card has.
 
 #### The CPU's registers
 
@@ -183,6 +184,71 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 <!-- regs:accelerator_frontend end -->
 
+### Channels
+
+🌱 A **channel** is a pair of rings, one of requests and one of responses, with everything that makes the pair work alone: its heads and tails, its doorbell, its interrupt to the host, a way to stop its runs, and a way to be opened and closed. Every card has one, the pair this page has described so far, and that is its **control channel**, channel 0. A card may have **data channels** beside it, numbered from 1, one for each of several users of the card: programs on the host that share it and need not know of each other.
+
+`sp.AcceleratorFrontend(channels=2)` has two data channels, and `accelerator(host=..., channels=2)` is a board with such a card. With no `channels` a card has its control channel alone, and all of its registers and lines are as they would be if there were no such thing. The most is 15: each channel has 256 bytes of registers on either side, and sixteen of those, the control channel's among them, fill the 4 KiB the frontend has of the card's BAR0.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart LR
+    subgraph hostg["the host"]
+        drv["the card's driver:<br/>IDENTIFY, ASSIGN_ID, a reset"]
+        one["one program:<br/>its rings, its buffers"]
+        two["another program:<br/>its rings, its buffers"]
+    end
+    subgraph card["the card"]
+        subgraph fe["sp.AcceleratorFrontend(channels=2)"]
+            c0["control channel · 0x000"]
+            c1["data channel 1 · 0x100"]
+            c2["data channel 2 · 0x200"]
+        end
+        fw["the card's CPU: its firmware takes<br/>one request from each channel in turn"]
+        fe -. "cpu_irq" .-> fw
+    end
+    drv <-- "doorbell · vector 0" --> c0
+    one <-- "doorbell · vector 1" --> c1
+    two <-- "doorbell · vector 2" --> c2
+```
+
+How to read it: each arrow between the host and the card is one user's own, so that one can come, go, or be stopped with no word to the others. They meet at the firmware, which is one program on one CPU.
+
+**Where the registers are.** Channel n's are at n times `0x100` in either block, each at the offset where the control channel has its own of the same name: a data channel's `REQUEST_TAIL` for the host is at `n * 0x100 + 0x18`, as the control channel's is at `0x18`. So code that is given a base address works any channel. The host reads how many data channels there are in `CHANNELS`, a field of the card's `STATUS` that is 0 on a card with none, and the CPU in its own `CHANNELS`. An access to a channel the card does not have is refused.
+
+**A channel's life**, once the card itself is `READY`:
+
+1. The host puts the channel's rings in its memory, writes where they are and how many slots each has, and sets the channel's `CONTROL.ENABLE`. Both rings start from slot 0, and `ABORT` from 0.
+2. `cpu_irq` rises. The firmware reads `INTERRUPTING`, which has a bit for each channel that has something to say, finds `ENABLED` in that channel's `STATUS`, writes the one back, reads where the rings are, and sets the channel's `CONTROL.READY`. The host sees `READY`.
+3. The host writes requests and moves `REQUEST_TAIL`. The firmware is told by `DOORBELL`, and answers in the channel's own response ring. When that goes from empty to not empty, the host is interrupted on vector n, and its write of the channel's `RESPONSE_HEAD` acknowledges it. The rules are those of the control channel, [above](#to-the-host).
+4. The host clears `CONTROL.ENABLE`. `READY` goes at once, the CPU is told `DISABLED` and nothing else, and what the firmware writes to the channel is dropped. The host reads `RELEASING`.
+5. The firmware stops the channel's runs, unloads its programs, gives their memory back, and then writes the one back to `DISABLED`. `RELEASING` clears.
+6. The host may now use the rings' and buffers' memory for something else, or enable the channel again.
+
+⚠️ Between 4 and 6 the card may still be reading and writing the channel's memory: a copy that was under way goes to its end. A driver that frees a page of it while `RELEASING` is set has handed a stranger's page to the card. Setting `ENABLE` in that time does nothing, and it reads back as 0.
+
+**What the host's driver can count on**, and has to do:
+
+- A channel can be enabled only while the card's own `STATUS.READY` is set. Before that the write does nothing.
+- Disabling one channel leaves the others as they are. Disabling the card disables every channel, and `RESET.CARD` puts every one as it was at power-on.
+- A program belongs to the channel its `LOAD` came by. On any other channel its handle is `BAD_HANDLE`, whoever asks.
+- A request's `ID` is counted on its own channel: two channels may use the same one, and a channel's `ABORT` stops only runs that were sent on it.
+- `IDENTIFY` is answered on any channel. `ASSIGN_ID` is about the whole card and is the control channel's alone: on a data channel it is refused with `CONTROL_CHANNEL_ONLY`.
+- After writing `RESPONSE_HEAD`, read `RESPONSE_TAIL` again, on every channel.
+- Firmware from before there were channels never says `READY` on one. A card whose identity says interface version `FIFTH` or later has firmware that does.
+
+**What the firmware has to do:**
+
+- Hear `DISABLED` of a channel before anything else about it, and write the one back only when nothing of the channel's is left: no run, no program, no copy under way. The control channel's `DISABLED` is the whole card's: let go of every channel, and that one acknowledgement clears `DISABLED` of them all.
+- Look for `DISABLED`, and at the channel's `ABORT`, while a run of that channel goes on. `ABORT` raises no interrupt.
+- Take one request from each enabled channel that has one, in turn, so that a user with one request does not wait for all of another's hundred. A run still goes to its end before the next one starts. 🚧 One tensor engine does one thing at a time.
+- Pass over a `DOORBELL` on a channel that is not enabled: a host may write a tail at any time.
+- Keep for each program which channel it came by, and answer `BAD_HANDLE` to every other.
+
+🎓 **What it stands for**: a card that many processes use at once gives each a queue of its own, so that one user's requests and answers never mix with another's, and one can go away without the rest noticing. Linux's `qaic` driver does it for Qualcomm's Cloud AI 100, NVMe has a pair of queues for each of a host's CPUs, and a network card has them by the hundred. What is left out is what keeps the users apart. On a real host an IOMMU, which checks a device's accesses to memory, can hold each user's queue to that user's memory, if the accesses carry an ID that says whose they are. Here every channel's accesses are simply the card's, and a channel's user is trusted with the addresses it gives. Nor is there a priority or a share of the engine: it is a turn each.
+
+🚧 This is the frontend's side, and what both programs around it are to do. The card's firmware, its 🎭 stand-in and the 🧵 runtime keep to the control channel so far. `tests/python/test_accelerator_channels_contract.py` has 🎭 the least firmware that does more.
+
 ### A boot from the host
 
 The boot registers are for a card that has no flash (memory that keeps its contents with the power off) and so nothing to start from but its ROM, the small program that was fixed when the chip was made. Its host has to hand it everything else, at power-on and again after every reset. Two programs go across, each a [boot image](boot-image.md), which is the program's bytes behind a short header with a CRC, a sum that shows up damage:
@@ -234,7 +300,7 @@ How to read it: time runs down, and the direction changes half way. The host lea
 - **The boot log is text in the host's memory.** A host has no wire to the card's UART, the serial port its ROM talks on, so it says where the text is to go and how much room there is. The ROM and then the loader copy what they say there with the DMA engine, each at the end of what is there, and write `BOOT_LOG_LENGTH`. They do it before they report a result, so a host that reads a refusal already has the sentence that explains it. When there is no more room the log just ends.
 - **A reset puts all of it back.** Every boot register is as at power-on, the log's place and `BOOT_INTERRUPT_ENABLE` among them, so the host writes those again for the next boot.
 
-The host's interrupt is the one it has, vector 0, with a second cause: a bit of `BOOT_STATUS` that `BOOT_INTERRUPT_ENABLE` names. 💡 A boot is over before the first response, so a vector of its own would sit idle for the rest of the card's life; and since nothing is enabled at power-on, a driver that has never heard of boots is never interrupted by one. ⚠️ A host that does enable it has three things to know:
+The host's interrupt is vector 0, the control channel's, with a second cause: a bit of `BOOT_STATUS` that `BOOT_INTERRUPT_ENABLE` names. 💡 A boot is over before the first response, so a vector of its own would sit idle for the rest of the card's life; and since nothing is enabled at power-on, a driver that has never heard of boots is never interrupted by one. ⚠️ A host that does enable it has three things to know:
 
 - **Write the ones back to `BOOT_STATUS` first**, and then read the registers they are about, or the card's next news may be cleared with the last.
 - **Look at both causes.** While a boot bit holds the vector high, a response does not make it rise. Writing `BOOT_STATUS` makes it fall, and rise again if there is a response, so nothing is lost by a host that acknowledges every bit it enables.
@@ -245,8 +311,7 @@ The host's interrupt is the one it has, vector 0, with a second cause: a bit of 
 ## What it leaves out
 
 - **Signatures.** A boot image has a CRC and nothing more, which catches damage and not malice: a card here runs whatever its host hands it. A real card's ROM checks who signed the loader, and the loader who signed the firmware.
-- **More than one vector.** One interrupt for every response, where `qaic` has one per channel. (A card with a [forwarder](scale-up-forwarder.md#each-neighbours-link) has a second vector, and it is the forwarder's, for its links, and not the frontend's.)
-- **Doorbells per channel.** One pair of rings; a real card has several, one for each user of it.
+- **What keeps a card's users apart.** Each [channel](#channels) has its own rings, doorbell and vector, and nothing holds its accesses to its own user's memory, or gives it a share of the engine.
 - **Checking the host, or the card.** The rings' sizes and places are taken as read: a ring of 0 or 1 slots holds nothing, and the firmware leaves it alone. Nor does the frontend check that a boot goes in order: a stage or a result is whatever the card's CPU wrote.
 - **Time.** Nothing takes simulated time but the firmware's own work, so a boot from the host takes only as long as the card's CPU does.
 
@@ -255,6 +320,7 @@ The host's interrupt is the one it has, vector 0, with a second cause: a bit of 
 - `src/socpuppet/core/accelerator_frontend_logic.h` is both register blocks and the interrupt rule, with no simulator in it.
 - `src/socpuppet/models/accelerator_frontend.h` is the SystemC wrapper: the sockets and the lines.
 - `tests/cpp/unit/accelerator_frontend_logic_test.cpp` says what it does, one behaviour each, and `tests/python/test_accelerator_contract.py` holds the whole card to its host interface.
+- `tests/cpp/unit/accelerator_channels_test.cpp` has the data channels' rules, one behaviour each. `tests/python/test_accelerator_channels_contract.py` has two of them at work on a whole card, each test for whichever firmware it is given, with 🎭 `tests/python/channel_host.py` for a channel's user and `tests/python/firmware_with_channels.py` for the firmware: read that one to see what a firmware has to do, in a page.
 - `tests/python/test_accelerator_boot_contract.py` walks whole boots through the boot registers, refusals and a reset among them, with 🎭 the script of `tests/python/flashless_card.py` for the host and the firmware's stand-in for the card. `tests/python/test_accelerator_host_boot.py` has the runtime for the host.
 - `tests/python/test_accelerator_rom.py`, `test_accelerator_loader.py` and `test_accelerator_boots_from_its_host.py` have the real ROM, loader and firmware on the card's own CPU, with 🎭 the same script for the host, and `test_accelerator_host_boots_real_firmware.py` has them with the runtime.
 - `python/socpuppet/zephyr_module/drivers/accelerator/accelerator_frontend.c` is Zephyr's driver for the CPU's side, with its functions in `<socpuppet/drivers/accelerator_frontend.h>`.
