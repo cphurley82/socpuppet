@@ -452,4 +452,73 @@ TEST(WhenTheHostDisablesOneChannel, AnotherGoesOn) {
   EXPECT_THAT(rig.Interrupted(), ElementsAre(2));
 }
 
+TEST(WhenTheHostDisablesTheCard, EveryChannelItHadEnabledIsDisabledWithIt) {
+  Rig rig(3);
+  rig.BringTheCardUp();
+  rig.HostEnables(1);
+  rig.HostEnables(3);
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  EXPECT_EQ(rig.CpuReadsDone(1), ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+  EXPECT_EQ(rig.CpuReadsDone(2), 0U);
+  EXPECT_EQ(rig.CpuReadsDone(3), ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+  EXPECT_EQ(rig.HostReadsControl(1), 0U);
+}
+
+TEST(WhenTheFirmwareHasLetGoOfADisabledCard, ItHasLetGoOfEveryChannelToo) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+  ASSERT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_DISABLED);
+
+  EXPECT_EQ(rig.HostReadsStatus(1), 0U);
+}
+
+TEST(WhenTheFirmwareAcknowledgesWhatElseTheHostDidToTheCard,
+     AChannelItHasNotLetGoOfIsStillReleasing) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostDisables(1);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_DOORBELL);
+
+  EXPECT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+}
+
+TEST(WhenTheHostResetsTheCard, ItsChannelsAreAsTheyWereAtPowerOn) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostDisables(1);
+  rig.HostEnables(2);
+  rig.FirmwareIsReadyFor(2);
+  rig.FirmwareResponds(2, /*tail=*/1);
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+
+  EXPECT_EQ(rig.HostsChannelCount(), 2U);
+  for (const std::uint32_t channel : {1U, 2U}) {
+    EXPECT_EQ(rig.CpuReadsDone(channel), 0U);
+    EXPECT_EQ(rig.HostReadsControl(channel), 0U);
+    EXPECT_EQ(rig.HostReadsStatus(channel), 0U);
+  }
+  EXPECT_THAT(rig.Interrupted(), IsEmpty());
+}
+
+TEST(WhenTheFirmwareAcknowledgesADisablingOfTheCardThatNeverWas,
+     AChannelItHasNotLetGoOfIsStillReleasing) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostDisables(1);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_DISABLED);
+
+  EXPECT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+}
+
 }  // namespace socpuppet

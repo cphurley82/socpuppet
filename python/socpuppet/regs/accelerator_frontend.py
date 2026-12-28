@@ -22,7 +22,8 @@ STATUS = 0x004
 #: The host has enabled the card: its rings are set up, and empty.
 STATUS_ENABLED = 1 << 0
 #: The host has disabled the card, which is a reset. The firmware lets go of
-#: everything it held for the host before it writes the one back.
+#: everything it held for the host, on every channel, before it writes the one
+#: back. Writing it clears `DISABLED` of every data channel too.
 STATUS_DISABLED = 1 << 1
 #: The host has rung the doorbell: it wrote the request ring's tail.
 STATUS_DOORBELL = 1 << 2

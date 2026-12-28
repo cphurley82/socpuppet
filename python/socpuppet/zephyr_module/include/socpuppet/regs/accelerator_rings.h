@@ -19,7 +19,8 @@
 /*
  * The host has set its rings up and wants the card to take requests. Setting
  * it puts both rings' heads and tails at 0; clearing it is a reset, after
- * which the card holds nothing from before.
+ * which the card holds nothing from before, and disables every data channel
+ * with it.
  */
 #define ACCELERATOR_RINGS_CONTROL_ENABLE (1U << 0U)
 

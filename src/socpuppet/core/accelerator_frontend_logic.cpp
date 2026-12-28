@@ -399,6 +399,7 @@ void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
   if (enable) {
     control_.Enable();
   } else {
+    for (Channel& channel : data_channels_) WriteControlOf(channel, 0);
     control_.Disable();
   }
 }
@@ -474,6 +475,15 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
                                                      value);
   }
   switch (offset) {
+    case ACCELERATOR_FRONTEND_STATUS:
+      if ((value & control_.events & ACCELERATOR_FRONTEND_STATUS_DISABLED) !=
+          0) {
+        // Firmware that has let go of the card has let go of its channels.
+        for (Channel& channel : data_channels_) {
+          channel.events &= ~ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED;
+        }
+      }
+      return control_.WriteCpuRegister(offset, value);
     case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
       control_.interrupt_enable = value & kCanInterrupt;
       break;
