@@ -18,6 +18,11 @@ named after the file, and three things come from it:
 A file with no `addrmap` holds what other files include, and nothing
 comes from it.
 
+🎓 SystemRDL calls a few registers together a `regfile`, and a block that
+has the same few for each of several things has an array of them. What is
+generated says where the first is, how far apart they are and how many
+there are, and then each register's offset from the start of its own.
+
 A block's file may define a type of register for other blocks to have as
 well, by including the file. Such a register is then at the same place in
 every block that has it, or the maps are refused: that is what lets one
@@ -40,13 +45,14 @@ import argparse
 import sys
 import textwrap
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import generated
 from systemrdl.compiler import RDLCompiler
 from systemrdl.component import Addrmap
 from systemrdl.messages import RDLCompileError
+from systemrdl.node import RegfileNode, RegNode
 from systemrdl.rdltypes.builtin_enums import OnWriteType
 
 #: Where the C headers go: the one directory that both the simulator's
@@ -129,6 +135,23 @@ class Register:
 
 
 @dataclass(frozen=True)
+class Array:
+    """The same few registers several times over, a `regfile` in a row.
+
+    Each register's offset is from the start of the one it is in.
+    """
+
+    name: str
+    #: Where the first is, how many bytes from one to the next, and how many
+    #: there are.
+    offset: int
+    stride: int
+    count: int
+    what: str | None
+    registers: tuple[Register, ...]
+
+
+@dataclass(frozen=True)
 class Block:
     """A block's register map, as its SystemRDL file gives it."""
 
@@ -141,6 +164,7 @@ class Block:
     #: How many bytes of address space the block takes.
     size: int
     registers: tuple[Register, ...]
+    arrays: tuple[Array, ...]
 
     @property
     def offset_digits(self) -> int:
@@ -252,10 +276,23 @@ def read(file: str) -> Block | None:
             "word for that, so the register maps here have a property of "
             "their own: give the addrmap `block_size = <bytes>;`."
         )
-    for register in top.registers(unroll=False):
+    arrays = [
+        child
+        for child in top.children(unroll=False)
+        if isinstance(child, RegfileNode)
+    ]
+    for array in arrays:
+        if not array.is_array:
+            raise Refused(
+                f"{file}: the regfile {array.inst_name} is there once, and "
+                "would be registers with a longer name. Say how many there "
+                f"are and how far apart, {array.inst_name}[<count>] @ <offset> "
+                "+= <stride>;, or put its registers straight in the addrmap."
+            )
+    for register in (*top.registers(unroll=False), *arrays):
         if register.raw_address_offset + register.total_size > size:
             raise Refused(
-                f"{file}: the register {register.inst_name} ends at "
+                f"{file}: {register.inst_name} ends at "
                 f"{register.raw_address_offset + register.total_size:#x}, "
                 f"outside the block's {size:#x} bytes. Move it, or make "
                 "`block_size` bigger."
@@ -267,41 +304,62 @@ def read(file: str) -> Block | None:
         source=file,
         size=size,
         registers=tuple(
-            Register(
-                name=register.inst_name,
-                offset=register.raw_address_offset,
-                width=register.get_property("regwidth"),
-                count=(register.array_dimensions or [1])[0],
-                what=said(register.get_property("desc")),
-                type=register.orig_type_name,
-                # Every register here is compiled from a file, so where
-                # it is defined is a place in a file, which has a name.
-                defined_in=register.inst.def_src_ref.filename,  # type: ignore[union-attr]
-                fields=tuple(
-                    Field(
-                        name=field.inst_name,
-                        low=field.low,
-                        high=field.high,
-                        what=said(field.get_property("desc")),
-                        readable=field.is_sw_readable,
-                        writable=field.is_sw_writable,
-                        write_one_to_clear=(
-                            field.get_property("onwrite") == OnWriteType.woclr
-                        ),
-                        # A reset could name another field or a signal; the
-                        # maps here give only numbers.
-                        reset=field.get_property("reset") or 0,  # type: ignore[arg-type]
-                        told=tuple(
-                            Told(
-                                member.name, member.value, said(member.rdl_desc)
-                            )
-                            for member in field.get_property("encode") or ()
-                        ),
-                    )
-                    for field in register.fields()
+            compiled(register) for register in top.registers(unroll=False)
+        ),
+        arrays=tuple(compiled_array(array) for array in arrays),
+    )
+
+
+def compiled_array(array: RegfileNode) -> Array:
+    """An array of blocks of registers, as this tool has it."""
+    dimensions, stride = array.array_dimensions, array.array_stride
+    # `read` has refused one that is not an array.
+    assert dimensions is not None
+    assert stride is not None
+    return Array(
+        name=array.inst_name,
+        offset=array.raw_address_offset,
+        stride=stride,
+        count=dimensions[0],
+        what=said(array.get_property("desc")),
+        registers=tuple(
+            compiled(register) for register in array.registers(unroll=False)
+        ),
+    )
+
+
+def compiled(register: RegNode) -> Register:
+    """A register as the compiler has it, as this tool does."""
+    return Register(
+        name=register.inst_name,
+        offset=register.raw_address_offset,
+        width=register.get_property("regwidth"),
+        count=(register.array_dimensions or [1])[0],
+        what=said(register.get_property("desc")),
+        type=register.orig_type_name,
+        # Every register here is compiled from a file, so where it is
+        # defined is a place in a file, which has a name.
+        defined_in=register.inst.def_src_ref.filename,  # type: ignore[union-attr]
+        fields=tuple(
+            Field(
+                name=field.inst_name,
+                low=field.low,
+                high=field.high,
+                what=said(field.get_property("desc")),
+                readable=field.is_sw_readable,
+                writable=field.is_sw_writable,
+                write_one_to_clear=(
+                    field.get_property("onwrite") == OnWriteType.woclr
+                ),
+                # A reset could name another field or a signal; the
+                # maps here give only numbers.
+                reset=field.get_property("reset") or 0,  # type: ignore[arg-type]
+                told=tuple(
+                    Told(member.name, member.value, said(member.rdl_desc))
+                    for member in field.get_property("encode") or ()
                 ),
             )
-            for register in top.registers(unroll=False)
+            for field in register.fields()
         ),
     )
 
@@ -372,32 +430,50 @@ def paragraphs(block: Block) -> Iterator[list[Constant]]:
         )
     ]
     for register in block.registers:
-        constants = [
+        yield of_register(register, digits)
+    for array in block.arrays:
+        yield [
+            Constant(array.name, array.what, hexadecimal(array.offset, digits)),
             Constant(
-                register.name,
-                register.what,
-                hexadecimal(register.offset, digits),
-            )
+                f"{array.name}_STRIDE", None, hexadecimal(array.stride, digits)
+            ),
+            Constant(f"{array.name}_COUNT", None, number(array.count)),
         ]
-        if register.count > 1:
-            constants.append(
-                Constant(
-                    f"{register.name}_SIZE",
-                    None,
-                    hexadecimal(register.size, digits),
-                )
+        for register in array.registers:
+            yield [
+                replace(constant, name=f"{array.name}_{constant.name}")
+                for constant in of_register(register, digits)
+            ]
+
+
+def of_register(register: Register, digits: int) -> list[Constant]:
+    """The constants a register gives: its offset, and then its fields'."""
+    constants = [
+        Constant(
+            register.name,
+            register.what,
+            hexadecimal(register.offset, digits),
+        )
+    ]
+    if register.count > 1:
+        constants.append(
+            Constant(
+                f"{register.name}_SIZE",
+                None,
+                hexadecimal(register.size, digits),
             )
-        if register.reset:
-            constants.append(
-                Constant(
-                    f"{register.name}_AT_RESET",
-                    None,
-                    hexadecimal(register.reset, register.width // 4),
-                )
+        )
+    if register.reset:
+        constants.append(
+            Constant(
+                f"{register.name}_AT_RESET",
+                None,
+                hexadecimal(register.reset, register.width // 4),
             )
-        for field in register.fields:
-            constants += of_field(field, register)
-        yield constants
+        )
+    for field in register.fields:
+        constants += of_field(field, register)
+    return constants
 
 
 def of_field(field: Field, register: Register) -> list[Constant]:
@@ -507,20 +583,41 @@ def python_module(block: Block) -> str:
 
 
 def register_table(block: Block) -> str:
-    """The block's registers as a Markdown table, one row for each."""
-    return generated.markdown_table(
-        ("Offset", "Name", "Access", "What it is"),
-        [
+    """The block's registers as a Markdown table, one row for each.
+
+    An array of blocks of registers has a row, and then each register that
+    is in one of them has its own, with its offset from the block's start.
+    """
+    digits = block.offset_digits
+    rows = [row(register, digits) for register in block.registers]
+    for array in block.arrays:
+        rows.append(
             (
-                f"`0x{register.offset:0{block.offset_digits}X}`",
-                f"`{register.name}`"
-                if register.count == 1
-                else f"`{register.name}[{register.count}]`",
-                ", ".join(access(register.fields)),
-                " ".join(sentences(register)),
+                f"`0x{array.offset:0{digits}X}`",
+                f"`{array.name}[{array.count}]`",
+                f"{array.count} blocks, `0x{array.stride:X}` bytes apart",
+                array.what or "",
             )
-            for register in block.registers
-        ],
+        )
+        rows += [
+            row(register, digits, sign="+", inside=f"{array.name}.")
+            for register in array.registers
+        ]
+    return generated.markdown_table(
+        ("Offset", "Name", "Access", "What it is"), rows
+    )
+
+
+def row(
+    register: Register, digits: int, *, sign: str = "", inside: str = ""
+) -> tuple[str, str, str, str]:
+    """A register's row: `inside` is the array it is in, if it is in one."""
+    count = "" if register.count == 1 else f"[{register.count}]"
+    return (
+        f"`{sign}0x{register.offset:0{digits}X}`",
+        f"`{inside}{register.name}{count}`",
+        ", ".join(access(register.fields)),
+        " ".join(sentences(register)),
     )
 
 
