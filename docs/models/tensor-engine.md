@@ -174,7 +174,7 @@ Beside what is above, it says:
 - **A result may take the place of an operand**: `ADD`'s of either one it is as long as, `RELU`'s of its operand, and `SCATTER`'s of its matrix. 🎓 Programs add to their activations and keep a cache in place. An engine need not allow it of any other step.
 - **A write that means nothing is refused on the bus**: a command there is not, a `RUN` while `BUSY`, a register that is only read. A debugger reads the registers and cannot write them.
 - **`WAIT` compares numbers that are never negative.** How often it looks at its word is the engine's own.
-- **After a reset the engine takes a `RUN`** once the reset is over, whatever it was doing before.
+- **After a reset the engine takes a `RUN`**, whatever it was doing before. One written while the reset is still held is not lost: its list is carried out once the reset is over, if not before.
 - **With no scale-up port, a step for another card is refused** as `OUTSIDE_WINDOW`. An engine that cannot reach other cards yet does the same, and never takes the address for one of its own memory's.
 - **What an operation only moves or compares is exact**, to the last bit. A float it works out is within the engine's **tolerance** of numpy's: a share, which the engine states, of the largest number in the step's answer. The stand-in's is 0. 🎓 Floats added in another order round differently, and a vector unit adds in an order of its own.
 - **`ATTENTION` answers for a head the same whatever heads are beside it**, to the last bit, on every engine: a model whose heads are split across cards rests on it.

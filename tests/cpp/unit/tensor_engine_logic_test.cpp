@@ -278,22 +278,32 @@ struct Rig {
   // Writes the steps as a list of descriptors, tells the engine where it
   // is, and has it carried out.
   void Run(const std::vector<Step>& steps) {
+    Give(steps);
+    engine.CarryOut();
+  }
+
+  // Writes the steps and tells the engine to run them, as the CPU does, and
+  // leaves the engine to begin.
+  void Give(const std::vector<Step>& steps) {
     for (std::size_t index = 0; index < steps.size(); ++index) {
       PutDescriptor(kList + (index * TENSOR_DESCRIPTOR_SIZE), steps[index]);
     }
-    RunWhatIsAt(kList, static_cast<std::uint32_t>(steps.size()));
+    GiveWhatIsAt(kList, static_cast<std::uint32_t>(steps.size()));
   }
 
   // Has the list of `length` descriptors that is at `address` already
   // carried out.
   void RunWhatIsAt(std::uint32_t address, std::uint32_t length) {
-    Write32(TENSOR_ENGINE_LIST_ADDRESS, address);
-    Write32(TENSOR_ENGINE_LIST_LENGTH, length);
-    Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN);
+    GiveWhatIsAt(address, length);
     engine.CarryOut();
   }
 
  private:
+  void GiveWhatIsAt(std::uint32_t address, std::uint32_t length) {
+    Write32(TENSOR_ENGINE_LIST_ADDRESS, address);
+    Write32(TENSOR_ENGINE_LIST_LENGTH, length);
+    Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN);
+  }
   void PutWord(std::uint64_t address, std::uint32_t value) {
     EXPECT_TRUE(memory.Write(address, LittleEndianBytes(value)));
   }
@@ -852,6 +862,49 @@ TEST(WhenTheEngineIsResetWhileAStepWaits, TheListStopsAndTheEngineIsIdle) {
 
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), 0U);
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_NONE);
+}
+
+// The step that waits hears of the reset at its next look, and the CPU may
+// be quicker.
+TEST(WhenTheCpuGivesAListBeforeAWaitHasHeardOfAReset, TheListIsCarriedOut) {
+  Rig rig;
+  rig.Put(kA, {0, 0, 0, 0});
+  rig.Put(kB, {1, 2, 3, 4});
+  rig.time.meanwhile = [&rig] {
+    rig.engine.Reset();
+    rig.Give({Add(kB, kB, kC)});
+  };
+
+  rig.Run({WaitFor(kA, 1, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
+  EXPECT_EQ(rig.At(kC, 4), (std::vector<std::uint8_t>{2, 4, 6, 8}));
+}
+
+TEST(WhenTheEngineIsResetTwiceBeforeAWaitHasHeard, TheWaitStopsAllTheSame) {
+  Rig rig;
+  rig.Put(kD, {7, 7, 7, 7});
+  rig.time.word = kA;
+  rig.time.adds = 1;
+  rig.time.meanwhile = [&rig] {
+    rig.engine.Reset();
+    rig.engine.Reset();
+  };
+
+  rig.Run({WaitFor(kA, 2, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), 0U);
+  EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{7, 7, 7, 7}));
+}
+
+TEST(WhenTheEngineIsResetBeforeItHasBegunAList, ItCarriesOutTheNext) {
+  Rig rig;
+  rig.Give({Add(kA, kB, kC)});
+  rig.engine.Reset();
+
+  rig.Run({Add(kA, kB, kC)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
 }
 
 TEST(WhenAStepFailsOfItself, TheFaultSaysTheStep) {

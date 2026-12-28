@@ -803,6 +803,26 @@ class TestAResetInTheMiddleOfAList:
 
         assert card.play(part()) == (DONE, [EGGS])
 
+    @pytest.mark.parametrize(
+        "after",
+        [
+            pytest.param(sp.ns(500), id="while the reset is held"),
+            pytest.param(sp.ns(1100), id="just after it"),
+        ],
+    )
+    def test_loses_no_list_that_the_cpu_gives_it_soon_after(self, card, after):
+        # The step that waited may not have looked at its word since the
+        # reset rose.
+        def part():
+            yield from a_wait_begins(card)
+            yield from card.ask_for_a_reset()
+            yield sp.wait(after)
+            yield sp.write32(A.address, EGGS)
+            ended = yield from card.carry_out([copy(A, C)])
+            return ended, (yield from look_at(C))
+
+        assert card.play(part()) == (DONE, [EGGS])
+
 
 @pytest.mark.parametrize(
     "step",
