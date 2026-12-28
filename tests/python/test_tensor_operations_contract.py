@@ -560,6 +560,21 @@ class TestRearrange:
             exact=True,
         )
 
+    def test_takes_8_dimensions_and_no_more(self, step, x):
+        # Each dimension but the first two is of one number.
+        layout = [0, 2, 1, 3, 2]
+        eight = integers(*layout, *(1, 0) * 6)
+        nine = integers(*layout, *(1, 0) * 7)
+        numbers = x.reshape(-1)
+
+        step.answers(
+            [x, eight],
+            (8,),
+            np.stack([numbers[0:5:2], numbers[1:6:2]]),
+            exact=True,
+        )
+        step.refuses({"nine": ([x, nine], (9,), 6 * 4)})
+
     def test_of_a_number_outside_its_operand_is_refused(self, step, x):
         stride = 1 << 16
         step.refuses(
