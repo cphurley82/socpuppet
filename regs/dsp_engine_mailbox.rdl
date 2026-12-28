@@ -1,0 +1,58 @@
+// The DSP engine's mailbox, as the engine's own firmware has it:
+// docs/models/dsp-engine.md. The card's CPU has its other side, which is the
+// tensor engine's registers (tensor_engine.rdl).
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+addrmap dsp_engine_mailbox {
+    name = "DSP engine mailbox";
+    desc = "What stands between the tensor engine's registers, which the card's CPU has, and the firmware of the DSP core that carries its lists out.";
+    // Seven registers, and room for one more.
+    block_size = 0x20;
+    default regwidth = 32;
+
+    reg {
+        desc = "What the card's CPU asks. The doorbell, input 0 of the core's interrupt controller, rises as `LIST` is set.";
+        field {
+            sw = r;
+            desc = "There is a list to carry out, which has not ended.";
+        } LIST[0:0] = 0;
+        field {
+            sw = r;
+            desc = "The CPU has asked for that list to be stopped.";
+        } ABORT[1:1] = 0;
+    } ASKED @ 0x00;
+
+    reg {
+        desc = "Where in the card's memory the list starts, as the CPU gave it.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } LIST_ADDRESS @ 0x04;
+
+    reg {
+        desc = "How many descriptors the list has, as the CPU gave it.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } LIST_LENGTH @ 0x08;
+
+    reg {
+        desc = "Which step of the list the firmware is at, counted from 0. If the list ends in a fault, it is what the CPU reads in `FAILED_AT`.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } STEP @ 0x0C;
+
+    reg {
+        desc = "Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. Reads as zero. Refused with no list to end.";
+        field { sw = w; } VALUE[31:0] = 0;
+    } ENDED @ 0x10;
+
+    reg {
+        desc = "Where the memory the engine is given starts, in the card's address map.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } MEMORY_ADDRESS @ 0x14;
+
+    reg {
+        desc = "How many bytes of it there are.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } MEMORY_LENGTH @ 0x18;
+};

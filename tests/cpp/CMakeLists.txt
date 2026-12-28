@@ -9,6 +9,7 @@ add_executable(unit_tests
   unit/command_status_test.cpp
   unit/d2d_link_logic_test.cpp
   unit/dma_engine_logic_test.cpp
+  unit/dsp_engine_mailbox_test.cpp
   unit/elf_image_test.cpp
   unit/flash_controller_logic_test.cpp
   unit/i2c_controller_logic_test.cpp

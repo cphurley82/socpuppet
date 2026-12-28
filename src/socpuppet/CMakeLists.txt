@@ -11,6 +11,7 @@ target_sources(socpuppet_regs INTERFACE
     ${_socpuppet_regs}/socpuppet/regs/boot_image_header.h
     ${_socpuppet_regs}/socpuppet/regs/command_device.h
     ${_socpuppet_regs}/socpuppet/regs/dma_engine.h
+    ${_socpuppet_regs}/socpuppet/regs/dsp_engine_mailbox.h
     ${_socpuppet_regs}/socpuppet/regs/flash_controller.h
     ${_socpuppet_regs}/socpuppet/regs/i2c_controller.h
     ${_socpuppet_regs}/socpuppet/regs/memory_error_log.h
@@ -116,9 +117,11 @@ target_link_libraries(socpuppet_core INTERFACE socpuppet_ssd_devices)
 
 # The accelerator card's own blocks: its frontend, between the host and
 # the card's firmware, and its tensor engine, which carries out a list of
-# steps with the operations it is given.
+# steps with the operations it is given, and the mailbox of the DSP engine,
+# which can take its place.
 add_library(socpuppet_accelerator_devices STATIC
   core/accelerator_frontend_logic.cpp
+  core/dsp_engine_mailbox.cpp
   core/scale_up_forwarder_logic.cpp
   core/scale_up_port_logic.cpp
   core/scale_up_routing.cpp
@@ -127,6 +130,7 @@ add_library(socpuppet_accelerator_devices STATIC
 target_sources(socpuppet_accelerator_devices PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
     core/accelerator_frontend_logic.h
+    core/dsp_engine_mailbox.h
     core/scale_up_forwarder_logic.h
     core/scale_up_link.h
     core/scale_up_port_logic.h
