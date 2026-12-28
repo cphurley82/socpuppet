@@ -115,6 +115,14 @@ class DspCoreContract : public ::testing::Test {
                              std::as_writable_bytes(std::span(&word, 1))));
     return word;
   }
+  // `count` of them, from number `first`.
+  std::vector<std::uint32_t> Letters(std::size_t first, std::size_t count) {
+    std::vector<std::uint32_t> words;
+    for (std::size_t index = first; index < first + count; ++index) {
+      words.push_back(Letter(index));
+    }
+    return words;
+  }
   void LeaveLetter(std::size_t index, std::uint32_t word) {
     EXPECT_TRUE(platform_->DebugWrite("dsp.socket",
                                       kSceneLetterbox + (4 * index),
@@ -152,6 +160,49 @@ TEST_F(WhenADspCoreIsGivenAProgram, ItRunsFromItsResetVectorAndReachesTheBus) {
 
   EXPECT_EQ(Letter(1), 42);
   EXPECT_THAT(Probed(), ElementsAre(42));
+}
+
+class WhenADspCoreAddsVectors : public DspCoreContract {
+ protected:
+  // What tests/cpp/dsp/add_vectors.c reads and writes, in words.
+  static constexpr std::size_t kLanes = 32;
+  static constexpr std::size_t kIntegers = 0;
+  static constexpr std::size_t kFloats = 3 * kLanes;
+};
+
+TEST_F(WhenADspCoreAddsVectors, EachLaneOfIntegersIsTheSumOfItsOwnTwo) {
+  Build();
+  Load("add_vectors");
+  std::vector<std::uint32_t> sums;
+  for (std::uint32_t lane = 0; lane < kLanes; ++lane) {
+    const std::uint32_t left = 0xFFFF'FFF0U + lane;
+    const std::uint32_t right = lane * lane;
+    LeaveLetter(kIntegers + lane, left);
+    LeaveLetter(kIntegers + kLanes + lane, right);
+    sums.push_back(left + right);
+  }
+
+  RunFor(100);
+
+  EXPECT_EQ(Letters(kIntegers + (2 * kLanes), kLanes), sums);
+}
+
+// 0.1 + 0.2 and its like: a sum that is not exact shows how it is rounded.
+TEST_F(WhenADspCoreAddsVectors, EachLaneOfFloatsIsTheSumThisMachineGets) {
+  Build();
+  Load("add_vectors");
+  std::vector<std::uint32_t> sums;
+  for (std::size_t lane = 0; lane < kLanes; ++lane) {
+    const float left = 0.1F * static_cast<float>(lane + 1);
+    const float right = -0.7F / static_cast<float>(lane + 3);
+    LeaveLetter(kFloats + lane, std::bit_cast<std::uint32_t>(left));
+    LeaveLetter(kFloats + kLanes + lane, std::bit_cast<std::uint32_t>(right));
+    sums.push_back(std::bit_cast<std::uint32_t>(left + right));
+  }
+
+  RunFor(100);
+
+  EXPECT_EQ(Letters(kFloats + (2 * kLanes), kLanes), sums);
 }
 
 #endif
