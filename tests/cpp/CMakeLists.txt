@@ -148,8 +148,8 @@ endif()
 # dsp/, in a build with the core and its compiler (cmake/DspFirmware.cmake).
 # Their memory and the controller's address are dsp/scene.h's.
 if(SOCPUPPET_HAS_DSP_FIRMWARE)
-  foreach(_program add_vectors answer_a_letter count_interrupts
-      count_starts reach_nowhere spin_after_interrupts
+  foreach(_program add_vectors answer_a_letter count_in_its_own_memory
+      count_interrupts count_starts reach_nowhere spin_after_interrupts
       wait_for_two_inputs watch_its_registers)
     socpuppet_dsp_firmware(dsp_${_program}
       SOURCES dsp/${_program}.c

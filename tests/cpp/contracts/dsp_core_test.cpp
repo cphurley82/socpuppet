@@ -396,6 +396,23 @@ TEST_F(WhenADspCoreIsReset, OnceItHasRunItStartsFromItsResetVectorAgain) {
   EXPECT_THAT(Probed(), ElementsAre(1, 2));
 }
 
+// The program counts its starts in a variable of its own, which the first
+// start left at 1. C says it is zero as a program starts.
+TEST_F(WhenADspCoreIsReset, ItsProgramsVariablesAreZeroAgain) {
+  lines_["reset"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(300));
+    line.Set(true);
+    line.WaitFor(Microseconds(100));
+    line.Set(false);
+  };
+  Build();
+  Load("count_in_its_own_memory");
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 1));
+}
+
 // The program arms the input the first time it starts, and not the second.
 TEST_F(WhenADspCoreIsReset, AnInterruptArmedBeforeDoesNotComeAfter) {
   lines_["reset"] = [](LineDriver& line) {
