@@ -2050,6 +2050,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: missing feature.
 - **When it lands**: nothing to delete.
 
+### A second instance of QEMU is announced on standard output
+
+- **Where**: `load_library` in `systemc-components/common/src/dynlib_loader.cc`, a `std::cout` and not a report.
+- **What is wrong**: each `QemuInstance` after the first of its target prints `Loading separate instance of library: libqemu-system-hexagon.so`, whatever `log_level` says, among what the program itself prints there.
+- **How to see it**: `kernel_tests --gtest_filter='WhenThereIsAnotherDspCore.*'`, which has two DSP cores.
+- **What we do**: no patch, and [the DSP core's page](models/dsp-core.md#what-it-does) says so.
+- **Upstream fix**: an `SCP_INFO`, as the rest of QBox has.
+- **Kind**: a nuisance.
+- **When it lands**: the sentence on that page goes.
+
 ## pciem
 
 [cakehonolulu/pciem](https://github.com/cakehonolulu/pciem), pinned at `f80bbb71` ("Merge pull request #50 from 00xc/kernel/dma/cleanup", 2026-09-30) in `tools/build_pciem.py`. A Linux kernel module that lets a program be a PCIe device on the machine's own bus; `sp.PciemHost` puts the puppet's SSD there ([models/pciem-host.md](models/pciem-host.md)), as the real-host spike found it could ([history/real-host-spike.md](history/real-host-spike.md)). Not part of the wheel: the module is GPLv2 and is built from source, as QBox is. Its README says the kernel components are GPLv2 and the examples dual MIT/GPLv2.

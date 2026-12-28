@@ -81,6 +81,8 @@ class DspCoreContract : public ::testing::Test {
   void Build() {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
     AddRecordingTarget(registry, "probe", probed_, sc_core::SC_ZERO_TIME);
+    AddRecordingTarget(registry, "others_probe", others_probed_,
+                       sc_core::SC_ZERO_TIME);
     for (const auto& [input, body] : lines_) {
       AddLineDriver(registry, "drives_" + input, body);
     }
@@ -116,18 +118,18 @@ class DspCoreContract : public ::testing::Test {
   // What else a test wants on the platform.
   virtual void AddNeighbours() {}
 
-  // Puts the program built from tests/cpp/dsp/<name>.c in the RAM.
-  void Load(const std::string& name) {
+  // Puts the program built from tests/cpp/dsp/<name>.c in the RAM of the
+  // core whose socket is `via`.
+  void Load(const std::string& name, const std::string& via = "dsp.socket") {
 #ifdef SOCPUPPET_DSP_PROGRAMS
     const socpuppet::ElfImage image = socpuppet::ReadElfImage(
         std::string(SOCPUPPET_DSP_PROGRAMS) + "/dsp_" + name + ".elf");
     for (const auto& segment : image.segments) {
-      ASSERT_TRUE(
-          platform_->DebugWrite("dsp.socket", segment.address,
-                                std::as_bytes(std::span(segment.bytes))));
+      ASSERT_TRUE(platform_->DebugWrite(
+          via, segment.address, std::as_bytes(std::span(segment.bytes))));
     }
 #else
-    FAIL() << "There is no " << name;
+    FAIL() << "There is no " << name << " for " << via;
 #endif
   }
 
@@ -154,9 +156,11 @@ class DspCoreContract : public ::testing::Test {
   }
 
   // The words written to the probe so far, in order.
-  std::vector<std::uint32_t> Probed() const {
+  std::vector<std::uint32_t> Probed() const { return WordsOf(probed_); }
+  static std::vector<std::uint32_t> WordsOf(
+      const std::vector<RecordedAccess>& accesses) {
     std::vector<std::uint32_t> words;
-    for (const RecordedAccess& access : probed_) {
+    for (const RecordedAccess& access : accesses) {
       std::uint32_t word = 0;
       EXPECT_EQ(access.written.size(), sizeof(word));
       std::memcpy(&word, access.written.data(), sizeof(word));
@@ -175,6 +179,7 @@ class DspCoreContract : public ::testing::Test {
   sc_core::sc_time quantum_{100, sc_core::SC_US};
   std::uint64_t bus_masters_ = 1;
   std::vector<RecordedAccess> probed_;
+  std::vector<RecordedAccess> others_probed_;
   std::unique_ptr<socpuppet::Platform> platform_;
 };
 
@@ -632,6 +637,69 @@ TEST_P(WhenADspCoreSharesItsPlatformWith, EachRunsItsOwnProgram) {
   RunFor(1000);
 
   EXPECT_THAT(Probed(), UnorderedElementsAre(0, 42));
+}
+
+// Another DSP core, as a card with several engines has, with a bus, a RAM
+// and a probe of its own. Each core is a QEMU of its own.
+class WhenThereIsAnotherDspCore : public DspCoreContract {
+ protected:
+  void AddNeighbours() override {
+    platform_->Add("other", "dsp_core",
+                   {
+                       {"reset_vector", kSceneRam},
+                       {"interrupt_controller", kSceneInterruptController},
+                   });
+    platform_->Add("others_bus", "router",
+                   {
+                       {"inputs", 1},
+                       {"outputs", 2},
+                       {"out0.base", kSceneRam},
+                       {"out0.size", kSceneRamSize},
+                       {"out1.base", kSceneProbe},
+                       {"out1.size", 0x100},
+                   });
+    platform_->Add("others_ram", "memory", {{"size", kSceneRamSize}});
+    platform_->Add("others_probe", "others_probe");
+    platform_->Bind("other.socket", "others_bus.target");
+    platform_->Bind("others_bus.out0", "others_ram.socket");
+    platform_->Bind("others_bus.out1", "others_probe.socket");
+  }
+};
+
+TEST_F(WhenThereIsAnotherDspCore, EachRunsItsOwnProgram) {
+  lines_["irq0"] = [](LineDriver& line) {
+    for (int rise = 0; rise < 2; ++rise) {
+      line.WaitFor(Microseconds(200));
+      line.Set(true);
+      line.WaitFor(Microseconds(200));
+      line.Set(false);
+    }
+  };
+  Build();
+  Load("count_interrupts");
+  Load("count_starts", "other.socket");
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 2));
+  EXPECT_THAT(WordsOf(others_probed_), ElementsAre(1));
+}
+
+TEST_F(WhenThereIsAnotherDspCore, AResetOfOneLeavesTheOtherAtWork) {
+  lines_["reset"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(300));
+    line.Set(true);
+    line.WaitFor(Microseconds(100));
+    line.Set(false);
+  };
+  Build();
+  Load("count_starts");
+  Load("count_starts", "other.socket");
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 2));
+  EXPECT_THAT(WordsOf(others_probed_), ElementsAre(1));
 }
 
 INSTANTIATE_TEST_SUITE_P(EachRiscvCpu, WhenADspCoreSharesItsPlatformWith,
