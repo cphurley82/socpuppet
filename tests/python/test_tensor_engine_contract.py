@@ -564,11 +564,6 @@ class TestAnAtomicOnAWordOfTheCardsOwn:
 
         assert card.play(card.carry_out([step])) == refused()
 
-    @pytest.mark.engine_fails(
-        "the stand-in",
-        "The stand-in changes the word and then finds that its old "
-        "value has nowhere to go: the one step it refuses that writes.",
-    )
     def test_leaves_the_word_alone_if_its_result_is_where_nothing_answers(
         self, card
     ):
@@ -578,6 +573,23 @@ class TestAnAtomicOnAWordOfTheCardsOwn:
             return (yield from look_at(FLAG))
 
         assert card.play(part()) == [SPAM]
+
+    @pytest.mark.engine_needs(REMOTE)
+    def test_leaves_the_word_alone_if_its_result_is_outside_a_peers_window(
+        self, joined_card
+    ):
+        card = joined_card
+        outside = At(WINDOW_LENGTH, in_peer=True)
+
+        def part():
+            yield sp.write32(FLAG.address, 5)
+            ended = yield from card.carry_out([add_to(FLAG, 3, old=outside)])
+            return ended, (yield from look_at(FLAG))
+
+        assert card.play(part()) == (
+            refused(tensor_engine.FAULT_OUTSIDE_WINDOW),
+            [5],
+        )
 
     def test_loses_no_add_of_another_cards_to_the_same_word(self, joined_card):
         card = joined_card
@@ -927,6 +939,20 @@ class TestAnAtomicOnAWordOfAnotherCards:
             return ended, (yield sp.read32(in_window(ALSO_THEIRS)))
 
         assert card.play(part()) == (DONE, 5)
+
+    def test_leaves_the_word_alone_if_its_result_is_where_nothing_answers(
+        self, joined_card
+    ):
+        card = joined_card
+
+        def part():
+            yield sp.write32(in_window(THEIRS), 5)
+            ended = yield from card.carry_out(
+                [add_to(THEIRS, 3, old=At(NOWHERE))]
+            )
+            return ended, (yield sp.read32(in_window(THEIRS)))
+
+        assert card.play(part()) == (refused(), 5)
 
     def test_is_one_atomic_on_the_link_and_not_a_read_and_a_write(
         self, joined_card
