@@ -324,7 +324,7 @@ def check_pin(fetched: Path, sha256: str) -> None:
             f"{fetched.name}'s SHA-256 is {actual}, not the {sha256} it "
             "was pinned with. Run this again; if it fails the same way, "
             "the file was changed where it is kept, and its pin is "
-            "for whoever looks after the guest to settle."
+            "for whoever looks after socpuppet to settle."
         )
 
 
