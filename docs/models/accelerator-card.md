@@ -737,7 +737,7 @@ What a user can rely on, and what it is told when it cannot:
 
 `card.with_channel(use)` opens a channel, does the steps `use(channel)`, and closes it however they end. 💡 It is there because a Python `with` block cannot be: closing a channel takes steps on the bus, and the end of a `with` block has no way to `yield` them.
 
-[The frontend's page](accelerator-frontend.md#channels) has the registers, and what a driver and a firmware each have to do. 🚧 The 🎭 stand-in for the card's firmware answers on every channel; the Zephyr firmware and the card's Linux driver keep to the control channel so far.
+[The frontend's page](accelerator-frontend.md#channels) has the registers, and what a driver and a firmware each have to do. The Zephyr firmware and the 🎭 stand-in for it answer on every channel. 🚧 The card's Linux driver keeps to the control channel so far.
 
 ## Test it
 
@@ -746,7 +746,7 @@ What a user can rely on, and what it is told when it cannot:
 | The host interface's contract: identify, load, run, unload, abort, reset and every refusal, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | A boot from the host, on 🎭 the stand-in: a good one, every refusal, a card that stops or starts again half way, and a reset | `uv run pytest tests/python/test_accelerator_host_boot.py` | the build |
 | The same with the real ROM, loader and firmware on the card's CPU | `uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py` | the build; the Zephyr firmware and the boot ROMs (`uv run firmware/build.py zephyr rom`) |
-| Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build |
+| Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out
