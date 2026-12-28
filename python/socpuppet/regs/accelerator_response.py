@@ -19,7 +19,9 @@ STATUS = 0x04
 STATUS_OK = 0
 #: The request's opcode is not one the card knows.
 STATUS_UNKNOWN_OPCODE = 1
-#: No program the card holds has the request's handle.
+#: No program the card holds has the request's handle, or the one that has it
+#: was loaded on another channel: a program belongs to the channel its `LOAD`
+#: came by.
 STATUS_BAD_HANDLE = 2
 #: A buffer is not the length the request needs: a `LOAD`'s is its image's
 #: `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its
@@ -56,6 +58,9 @@ STATUS_ABORTED = 12
 #: An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer
 #: entries, or no table of them and so only entry 0.
 STATUS_BAD_ENTRY = 13
+#: The request is about the whole card, as an `ASSIGN_ID` is, and it came by a
+#: data channel. The card takes it on its control channel.
+STATUS_CONTROL_CHANNEL_ONLY = 14
 
 #: A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
 HANDLE = 0x08
