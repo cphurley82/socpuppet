@@ -23,6 +23,10 @@ addrmap accelerator_frontend {
             sw = rw;
             desc = "The firmware takes requests. The host sees it as `READY` while it has the card enabled; disabling the card clears it.";
         } READY[0:0] = 0;
+        field {
+            sw = r;
+            desc = "The card reports its errors, as the board made it: it has the registers that are about errors and events. On a card that does not, an access to one of those is refused.";
+        } ERRORS[8:8] = 0;
     } CONTROL @ 0x00;
 
     reg {
@@ -164,6 +168,17 @@ addrmap accelerator_frontend {
         desc = "Which channels are raising `cpu_irq`, bit n for channel n and bit 0 for the control channel: each has a bit of its `STATUS` set that its `INTERRUPT_ENABLE` enables. It is one read to find whose `STATUS` to look at, and it clears as they are acknowledged there.";
         field { sw = r; } VALUE[15:0] = 0;
     } INTERRUPTING @ 0x88;
+
+    // The card's errors, on a card that reports them.
+    accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
+
+    reg {
+        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. A source or a severity there is not is refused. Reads as zero.";
+        field { sw = w; encode = accelerator_error_source_e; desc = "Where it arose."; } SOURCE[7:0] = 0;
+        field { sw = w; encode = accelerator_error_severity_e; desc = "How bad it is."; } SEVERITY[15:8] = 0;
+    } REPORT @ 0xBC;
+
+    accelerator_errors_rf ERRORS[4] @ 0xC0 += 0x10;
 
     // The data channels. Channel n's registers are n * 0x100 bytes from the
     // start of the block, each at the offset that the same register of the

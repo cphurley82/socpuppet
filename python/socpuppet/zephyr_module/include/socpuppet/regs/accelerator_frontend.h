@@ -16,12 +16,18 @@
 #define ACCELERATOR_FRONTEND_SIZE 0x1000U
 
 /* What the firmware says of itself. */
-#define ACCELERATOR_FRONTEND_CONTROL       0x000U
+#define ACCELERATOR_FRONTEND_CONTROL        0x000U
 /*
  * The firmware takes requests. The host sees it as `READY` while it has the
  * card enabled; disabling the card clears it.
  */
-#define ACCELERATOR_FRONTEND_CONTROL_READY (1U << 0U)
+#define ACCELERATOR_FRONTEND_CONTROL_READY  (1U << 0U)
+/*
+ * The card reports its errors, as the board made it: it has the registers
+ * that are about errors and events. On a card that does not, an access to one
+ * of those is refused.
+ */
+#define ACCELERATOR_FRONTEND_CONTROL_ERRORS (1U << 8U)
 
 /* What the host has done. */
 #define ACCELERATOR_FRONTEND_STATUS                0x004U
@@ -286,6 +292,64 @@
 #define ACCELERATOR_FRONTEND_INTERRUPTING             0x088U
 #define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK  0x0000FFFFU
 #define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_SHIFT 0U
+
+/*
+ * How many errors the card has had since it was powered on or reset, of every
+ * source and severity: the number of the last one, as its record has it. One
+ * read tells a host that polls whether there is anything new.
+ */
+#define ACCELERATOR_FRONTEND_ERROR_SEQUENCE 0x0ACU
+
+/*
+ * Reports an error: the frontend counts it in `ERRORS`, and gives it its
+ * number, `ERROR_SEQUENCE`. A source or a severity there is not is refused.
+ * Reads as zero.
+ */
+#define ACCELERATOR_FRONTEND_REPORT                    0x0BCU
+/* Where it arose. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_MASK        0x000000FFU
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_SHIFT       0U
+/* Nowhere: there is no error. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_NONE        0U
+/* The card's memory. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_MEMORY      1U
+/* The card's scale-up link. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_LINK        2U
+/* The card's tensor engine. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_ENGINE      3U
+/* The firmware itself. */
+#define ACCELERATOR_FRONTEND_REPORT_SOURCE_FIRMWARE    4U
+/* How bad it is. */
+#define ACCELERATOR_FRONTEND_REPORT_SEVERITY_MASK      0x0000FF00U
+#define ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT     8U
+/* The card put it right and went on: nobody lost anything. */
+#define ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED 1U
+/*
+ * The card could not put it right and can go on: what it hit is lost, and
+ * nothing else.
+ */
+#define ACCELERATOR_FRONTEND_REPORT_SEVERITY_CONTAINED 2U
+/* The card cannot go on. Only the host's reset brings it back. */
+#define ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL     3U
+
+/*
+ * How many errors the card has had since it was powered on or reset, counted
+ * by the frontend: a block for each source, `MEMORY` first, then `LINK`,
+ * `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
+ * leaves them as they are.
+ */
+#define ACCELERATOR_FRONTEND_ERRORS        0x0C0U
+#define ACCELERATOR_FRONTEND_ERRORS_STRIDE 0x010U
+#define ACCELERATOR_FRONTEND_ERRORS_COUNT  4U
+
+/* How many the card corrected. */
+#define ACCELERATOR_FRONTEND_ERRORS_CORRECTED 0x000U
+
+/* How many it could not correct, and went on from. */
+#define ACCELERATOR_FRONTEND_ERRORS_CONTAINED 0x004U
+
+/* How many it could not go on from, which is 0 or 1. */
+#define ACCELERATOR_FRONTEND_ERRORS_FATAL 0x008U
 
 /*
  * The data channels' registers: channel n's are at n times `0x100`, so the

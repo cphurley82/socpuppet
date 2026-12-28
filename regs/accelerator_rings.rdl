@@ -2,9 +2,9 @@
 // function's first BAR: docs/models/accelerator-frontend.md. The card's
 // own CPU has the frontend's other side (regs/accelerator_frontend.rdl).
 //
-// The boot registers, 0x40 to 0x80, are on both sides, so their types are
-// here for the other file to include, and tools/regs.py holds the two
-// sides to the same offsets. Each says whose it is to write: the side
+// The boot registers, 0x40 to 0x80, and those of the card's errors, from
+// 0x8C, are on both sides, so their types are here for the other file to
+// include, and tools/regs.py holds the two sides to the same offsets. Each says whose it is to write: the side
 // whose it is not sets the field's `sw` to `r`.
 //
 // tools/regs.py writes the C header, the Python module and the table in
@@ -139,6 +139,43 @@ reg accelerator_boot_log_length_r {
     field { sw = rw; } VALUE[31:0] = 0;
 };
 
+// Where in the card an error arose, and how bad it is.
+enum accelerator_error_source_e {
+    NONE = 0 { desc = "Nowhere: there is no error."; };
+    MEMORY = 1 { desc = "The card's memory."; };
+    LINK = 2 { desc = "The card's scale-up link."; };
+    ENGINE = 3 { desc = "The card's tensor engine."; };
+    FIRMWARE = 4 { desc = "The firmware itself."; };
+};
+
+enum accelerator_error_severity_e {
+    CORRECTED = 1 { desc = "The card put it right and went on: nobody lost anything."; };
+    CONTAINED = 2 { desc = "The card could not put it right and can go on: what it hit is lost, and nothing else."; };
+    FATAL = 3 { desc = "The card cannot go on. Only the host's reset brings it back."; };
+};
+
+reg accelerator_error_sequence_r {
+    desc = "How many errors the card has had since it was powered on or reset, of every source and severity: the number of the last one, as its record has it. One read tells a host that polls whether there is anything new.";
+    field { sw = r; } VALUE[31:0] = 0;
+};
+
+// How many errors of one source there have been, by severity.
+regfile accelerator_errors_rf {
+    desc = "How many errors the card has had since it was powered on or reset, counted by the frontend: a block for each source, `MEMORY` first, then `LINK`, `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card leaves them as they are.";
+    reg {
+        desc = "How many the card corrected.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } CORRECTED @ 0x0;
+    reg {
+        desc = "How many it could not correct, and went on from.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } CONTAINED @ 0x4;
+    reg {
+        desc = "How many it could not go on from, which is 0 or 1.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } FATAL @ 0x8;
+};
+
 addrmap accelerator_rings {
     name = "Accelerator rings";
     desc = "The host's side of the card's frontend: whether the card is on, and where the host's two rings are, with the head and the tail of each.";
@@ -165,6 +202,10 @@ addrmap accelerator_rings {
             sw = r;
             desc = "How many data channels the card has beside its control channel, as the board made it: the same from power-on, whatever `READY` says, and 0 for a card with none.";
         } CHANNELS[11:8] = 0;
+        field {
+            sw = r;
+            desc = "The card reports its errors, as the board made it: it has the registers that are about errors and events. On a card that does not, an access to one of those is refused.";
+        } ERRORS[12:12] = 0;
     } STATUS @ 0x04;
 
     reg {
@@ -285,6 +326,10 @@ addrmap accelerator_rings {
         field { sw = rw; } IMAGE_ASK[2:2] = 0;
         field { sw = rw; } LOG[3:3] = 0;
     } BOOT_INTERRUPT_ENABLE @ 0x88;
+
+    // The card's errors, on a card that reports them.
+    accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
+    accelerator_errors_rf ERRORS[4] @ 0xC0 += 0x10;
 
     // The data channels. Channel n's registers are n * 0x100 bytes from the
     // start of the block, each at the offset that the same register of the

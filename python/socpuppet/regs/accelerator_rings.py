@@ -28,6 +28,10 @@ STATUS_READY = 1 << 0
 #: card with none.
 STATUS_CHANNELS_MASK = 0x00000F00
 STATUS_CHANNELS_SHIFT = 8
+#: The card reports its errors, as the board made it: it has the registers
+#: that are about errors and events. On a card that does not, an access to one
+#: of those is refused.
+STATUS_ERRORS = 1 << 12
 
 #: Where the request ring is in the host's memory, the low 32 bits. Set it
 #: before `ENABLE`.
@@ -245,6 +249,28 @@ BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0
 BOOT_INTERRUPT_ENABLE_LOADER_RESULT = 1 << 1
 BOOT_INTERRUPT_ENABLE_IMAGE_ASK = 1 << 2
 BOOT_INTERRUPT_ENABLE_LOG = 1 << 3
+
+#: How many errors the card has had since it was powered on or reset, of every
+#: source and severity: the number of the last one, as its record has it. One
+#: read tells a host that polls whether there is anything new.
+ERROR_SEQUENCE = 0x0AC
+
+#: How many errors the card has had since it was powered on or reset, counted
+#: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
+#: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
+#: leaves them as they are.
+ERRORS = 0x0C0
+ERRORS_STRIDE = 0x010
+ERRORS_COUNT = 4
+
+#: How many the card corrected.
+ERRORS_CORRECTED = 0x000
+
+#: How many it could not correct, and went on from.
+ERRORS_CONTAINED = 0x004
+
+#: How many it could not go on from, which is 0 or 1.
+ERRORS_FATAL = 0x008
 
 #: The data channels' registers: channel n's are at n times `0x100`, so the
 #: first here is channel 1's. Each register is at the offset the control

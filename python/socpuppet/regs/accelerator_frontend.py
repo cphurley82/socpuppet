@@ -16,6 +16,10 @@ CONTROL = 0x000
 #: The firmware takes requests. The host sees it as `READY` while it has the
 #: card enabled; disabling the card clears it.
 CONTROL_READY = 1 << 0
+#: The card reports its errors, as the board made it: it has the registers
+#: that are about errors and events. On a card that does not, an access to one
+#: of those is refused.
+CONTROL_ERRORS = 1 << 8
 
 #: What the host has done.
 STATUS = 0x004
@@ -236,6 +240,56 @@ CHANNELS = 0x084
 INTERRUPTING = 0x088
 INTERRUPTING_VALUE_MASK = 0x0000FFFF
 INTERRUPTING_VALUE_SHIFT = 0
+
+#: How many errors the card has had since it was powered on or reset, of every
+#: source and severity: the number of the last one, as its record has it. One
+#: read tells a host that polls whether there is anything new.
+ERROR_SEQUENCE = 0x0AC
+
+#: Reports an error: the frontend counts it in `ERRORS`, and gives it its
+#: number, `ERROR_SEQUENCE`. A source or a severity there is not is refused.
+#: Reads as zero.
+REPORT = 0x0BC
+#: Where it arose.
+REPORT_SOURCE_MASK = 0x000000FF
+REPORT_SOURCE_SHIFT = 0
+#: Nowhere: there is no error.
+REPORT_SOURCE_NONE = 0
+#: The card's memory.
+REPORT_SOURCE_MEMORY = 1
+#: The card's scale-up link.
+REPORT_SOURCE_LINK = 2
+#: The card's tensor engine.
+REPORT_SOURCE_ENGINE = 3
+#: The firmware itself.
+REPORT_SOURCE_FIRMWARE = 4
+#: How bad it is.
+REPORT_SEVERITY_MASK = 0x0000FF00
+REPORT_SEVERITY_SHIFT = 8
+#: The card put it right and went on: nobody lost anything.
+REPORT_SEVERITY_CORRECTED = 1
+#: The card could not put it right and can go on: what it hit is lost, and
+#: nothing else.
+REPORT_SEVERITY_CONTAINED = 2
+#: The card cannot go on. Only the host's reset brings it back.
+REPORT_SEVERITY_FATAL = 3
+
+#: How many errors the card has had since it was powered on or reset, counted
+#: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
+#: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
+#: leaves them as they are.
+ERRORS = 0x0C0
+ERRORS_STRIDE = 0x010
+ERRORS_COUNT = 4
+
+#: How many the card corrected.
+ERRORS_CORRECTED = 0x000
+
+#: How many it could not correct, and went on from.
+ERRORS_CONTAINED = 0x004
+
+#: How many it could not go on from, which is 0 or 1.
+ERRORS_FATAL = 0x008
 
 #: The data channels' registers: channel n's are at n times `0x100`, so the
 #: first here is channel 1's. Each register is at the offset the control
