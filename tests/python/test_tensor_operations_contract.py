@@ -66,6 +66,8 @@ MULTIPLIES = [(1, 1, 1), (2, 3, 4), (1, 40, 33), (5, 37, 3), (9, 1, 35)]
 #: So many rows that 4 bytes for each, in 32 bits, comes to 4: what an engine
 #: works out that does not look for the overflow.
 TOO_MANY = (1 << 30) + 1
+#: The most a parameter can say.
+MOST = 2**32 - 1
 
 
 def about(operation):
@@ -869,6 +871,39 @@ class TestCachedAttention:
                 )
             }
         )
+
+
+@pytest.mark.platform
+class TestAStepWhoseResultWouldBeLongerThanAnyTensor:
+    """Its operands are short, and as long as its parameters say.
+
+    It says its result is 4 bytes, which is what the length comes to in 32
+    bits.
+    """
+
+    @pytest.mark.parametrize(
+        ("operation", "lengths", "parameters"),
+        [
+            pytest.param(
+                operation,
+                lengths,
+                parameters,
+                id=name,
+                marks=pytest.mark.engine_needs(operation),
+            )
+            for name, operation, lengths, parameters in [
+                ("MATMUL", MATMUL, (0, 0), (MOST, 0, MOST)),
+                ("LINEAR", LINEAR, (0, 0), (MOST, 0, MOST)),
+                ("BATCH_MATMUL", BATCH_MATMUL, (0, 0), (1, MOST, 0, MOST)),
+            ]
+        ],
+    )
+    def test_is_refused(self, card, operation, lengths, parameters):
+        answer = card.answer(
+            operation, [bytes(length) for length in lengths], parameters, 4
+        )
+
+        assert answer.ended == refused()
 
 
 RAISES = pytest.mark.engine_fails(
