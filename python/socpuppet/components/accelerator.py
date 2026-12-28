@@ -134,13 +134,15 @@ class AcceleratorFrontend(Component):
     ) -> DeviceNode | None:
         # The node is for the card's own firmware, which reaches the CPU's
         # register block. A host finds the other one by scanning its PCIe
-        # bus.
+        # bus. It has the registers of every channel a card could have,
+        # because one firmware image is for a card with any number of them:
+        # how many there are it reads in CHANNELS.
         cpu = reached.get("cpu")
         if cpu is None:
             return None
         return DeviceNode(
             "accelerator-frontend",
-            ((cpu.address, self._cpu_size),),
+            ((cpu.address, accelerator_frontend.SIZE),),
             ('compatible = "socpuppet,accelerator-frontend";',),
         )
 

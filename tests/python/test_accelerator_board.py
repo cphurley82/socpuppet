@@ -24,6 +24,7 @@ from socpuppet.boards.accelerator_card import interrupt_lines
 from socpuppet.boards.boot import ROM_BASE, from_host, from_rom
 from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
 from socpuppet.pcie_host import PcieFunction
+from socpuppet.regs import accelerator_frontend
 from zephyr_module import ZEPHYR_MODULE, clock_rate
 
 ACCELERATOR_BOARD = ZEPHYR_MODULE / "boards/socpuppet/socpuppet_accelerator"
@@ -193,6 +194,12 @@ class TestTheZephyrBoardForTheCard:
             ACCELERATOR_BOARD / "socpuppet_accelerator.dts"
         ).read_text() == printed
 
+    def test_its_frontend_has_the_registers_of_the_most_channels_a_card_has(
+        self,
+    ):
+        # One image runs on a card with any number of them.
+        assert bytes_of_registers("card_frontend") == accelerator_frontend.SIZE
+
     def test_its_clock_rate_is_the_rate_the_cards_timer_counts_at(self):
         timer = accelerator(host=idle_host).card.cpu_kit.timer.component
 
@@ -230,3 +237,11 @@ class TestTheCardsFirmware:
 FIRST_WORDS = re.compile(
     r"socpuppet accelerator firmware: (?P<bytes>\d+) bytes for programs\r?\n"
 )
+
+
+def bytes_of_registers(label):
+    """How many bytes of registers the board's devicetree gives a node."""
+    written = (ACCELERATOR_BOARD / "socpuppet_accelerator.dts").read_text()
+    node = written.partition(f"{label}: ")[2].partition("}")[0]
+    [size] = re.findall(r"reg = <.* (\w+)>;", node)
+    return int(size, 0)

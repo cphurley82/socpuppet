@@ -90,7 +90,7 @@
 
 		card_frontend: accelerator-frontend@10010000 {
 			compatible = "socpuppet,accelerator-frontend";
-			reg = <0x0 0x10010000 0x0 0x100>;
+			reg = <0x0 0x10010000 0x0 0x1000>;
 			interrupts-extended = <&card_plic 1 1>;
 		};
 
