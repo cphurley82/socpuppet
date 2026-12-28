@@ -1,0 +1,299 @@
+"""🧵 Several users of one card, each with a channel of its own.
+
+A program on the card's host asks the runtime for a channel
+(`Card.open_channel`), and loads and runs its programs there beside
+whoever else uses the card (docs/models/accelerator-card.md, "Several users
+of one card"). Here the host is scripted, and 🎭 the stand-in for the card's
+firmware answers. What the card owes a channel's user is the channels'
+contract (test_accelerator_channels_contract.py).
+"""
+
+import struct
+
+import pytest
+
+import socpuppet as sp
+from card_programs import FLOAT, adding, taking, waiting_for_nobody
+from socpuppet.accelerator_host import LOOK_AGAIN
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    card_registers,
+    scripted_firmware,
+)
+from socpuppet.boards.scripted_host import RAM_SIZE
+from socpuppet.regs import accelerator_response, accelerator_rings
+
+pytestmark = pytest.mark.platform
+
+#: Longer than the card takes to start a run it is sent.
+LONG_ENOUGH = sp.ms(1)
+
+
+def play(steps, *, channels=2, memory_size=RAM_SIZE, with_a_clock=False):
+    """Plays `steps(card)`, the host's, to their end, on a board whose card
+    has so many data channels. The runtime has `memory_size` bytes of the
+    host's memory. `with_a_clock`, the steps are given one too, a function that
+    says the simulated time. Returns what the steps return."""
+    returned = []
+
+    def host():
+        card = yield from bring_up_the_card(memory_size=memory_size)
+        clock = [lambda: board.platform.time] if with_a_clock else []
+        returned.append((yield from steps(card, *clock)))
+
+    board = accelerator(
+        host=host, firmware=scripted_firmware().script, channels=channels
+    )
+    board.platform.build()
+    # The runtime gives a card a second to let go of a channel, and no test
+    # has it wait so long more than twice.
+    board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
+    assert returned, "The host's script did not get to its end."
+    return returned[0]
+
+
+class TestWhenTwoUsersOfACardRunDifferentProgramsAtOnce:
+    def test_each_gets_the_output_of_its_own(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            adds_one = yield from spam.load(adding(1))
+            adds_ten = yield from eggs.load(adding(10))
+            # Both are under way before either is waited for, and each is
+            # its channel's second request, so that their IDs are the same.
+            spams = yield from spam.execute(adds_one, a_float(0.5), FLOAT)
+            eggss = yield from eggs.execute(adds_ten, a_float(0.5), FLOAT)
+            return (
+                (yield from eggs.wait(eggss)),
+                (yield from spam.wait(spams)),
+            )
+
+        assert play(steps) == (a_float(10.5), a_float(1.5))
+
+    def test_the_card_itself_can_be_a_third(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            adds_one = yield from spam.load(adding(1))
+            adds_ten = yield from card.load(adding(10))
+            spams = yield from spam.execute(adds_one, a_float(0.5), FLOAT)
+            cards = yield from card.execute(adds_ten, a_float(0.5), FLOAT)
+            return (
+                (yield from card.wait(cards)),
+                (yield from spam.wait(spams)),
+            )
+
+        assert play(steps) == (a_float(10.5), a_float(1.5))
+
+
+class TestWhenAUserWaitsForItsRun:
+    def test_its_channels_interrupt_wakes_it(self):
+        def steps(card, clock):
+            channel = yield from card.open_channel()
+            handle = yield from channel.load(waiting_for_nobody())
+            job = yield from channel.execute(handle, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            yield from channel.abort(job)
+            aborted_at = clock()
+            yield from failure_of(channel.wait(job), sp.AcceleratorError)
+            return clock() - aborted_at
+
+        # And not the runtime's looking again after a while.
+        assert play(steps, with_a_clock=True) < LOOK_AGAIN
+
+
+class TestWhenAUserAbortsItsRun:
+    def test_it_ends_aborted_and_the_others_is_done(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            waits = yield from spam.load(waiting_for_nobody())
+            adds = yield from eggs.load(adding(10))
+            spams = yield from spam.execute(waits, bytes(16), 16)
+            eggss = yield from eggs.execute(adds, a_float(0.5), FLOAT)
+            yield from spam.abort(spams)
+            failure = yield from failure_of(
+                spam.wait(spams), sp.AcceleratorError
+            )
+            return failure.status, (yield from eggs.wait(eggss))
+
+        assert play(steps) == (
+            accelerator_response.STATUS_ABORTED,
+            a_float(10.5),
+        )
+
+
+class TestWhenAUserClosesItsChannel:
+    def test_its_programs_are_gone_and_their_memory_is_free(self):
+        def steps(card):
+            before = yield from card.identify()
+            channel = yield from card.open_channel()
+            yield from channel.load(taking(1024))
+            yield from channel.close()
+            return before, (yield from card.identify())
+
+        before, after = play(steps)
+
+        assert after == before
+
+    def test_in_the_middle_of_its_own_run_the_others_finishes(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            waits = yield from spam.load(waiting_for_nobody())
+            adds = yield from eggs.load(adding(10))
+            yield from spam.execute(waits, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            job = yield from eggs.execute(adds, a_float(0.5), FLOAT)
+            yield from spam.close()
+            return (yield from eggs.wait(job))
+
+        assert play(steps) == a_float(10.5)
+
+    def test_while_the_other_has_runs_under_way_they_finish(self):
+        inputs = [0.5, 1.5, 2.5]
+
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            adds = yield from eggs.load(adding(10))
+            jobs = []
+            for each in inputs:
+                jobs.append(
+                    (yield from eggs.execute(adds, a_float(each), FLOAT))
+                )
+            yield from spam.close()
+            outputs = []
+            for job in jobs:
+                outputs.append((yield from eggs.wait(job)))
+            return outputs
+
+        assert play(steps) == [a_float(10 + each) for each in inputs]
+
+    def test_the_hosts_memory_it_had_is_the_drivers_again(self):
+        # Room for one user's rings and buffers beside the card's own rings,
+        # and not for two.
+        room = 4096
+
+        def steps(card):
+            for _ in range(10):
+                channel = yield from card.open_channel()
+                handle = yield from channel.load(adding(1))
+                # A run that is not waited for keeps its buffers.
+                yield from channel.execute(handle, a_float(0.5), FLOAT)
+                yield from channel.close()
+            return "the end"
+
+        assert play(steps, memory_size=room) == "the end"
+
+    def test_the_next_to_open_one_has_the_lowest_that_is_free(self):
+        def steps(card):
+            yield from card.open_channel()
+            yield from card.open_channel()
+            third = yield from card.open_channel()
+            all_three = yield from enabled_channels(3)
+            yield from third.close()
+            second = yield from enabled_channels(3)
+            yield from card.open_channel()
+            return all_three, second, (yield from enabled_channels(3))
+
+        assert play(steps, channels=3) == ([1, 2, 3], [1, 2], [1, 2, 3])
+
+    def test_closing_it_again_does_nothing_to_whoever_has_it_next(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            yield from spam.close()
+            eggs = yield from card.open_channel()
+            yield from spam.close()
+            handle = yield from eggs.load(adding(10))
+            return (yield from eggs.run(handle, a_float(0.5), FLOAT))
+
+        assert play(steps) == a_float(10.5)
+
+
+class TestWhenAUserUsesAChannelItHasClosed:
+    def test_it_is_told_that_it_closed_it(self):
+        def steps(card):
+            channel = yield from card.open_channel()
+            handle = yield from channel.load(adding(1))
+            job = yield from channel.execute(handle, a_float(0.5), FLOAT)
+            yield from channel.close()
+            errors = []
+            for use in (
+                channel.load(adding(1)),
+                channel.execute(handle, a_float(0.5), FLOAT),
+                channel.wait(job),
+                channel.abort(job),
+            ):
+                errors.append((yield from failure_of(use, ValueError)))
+            return errors
+
+        for error in play(steps):
+            assert "closed" in str(error)
+
+
+class TestWhenTheCardIsSlowToLetGoOfAChannel:
+    # 🎓 It looks at one user at a time: while a run of one goes on, no other's
+    # channel is opened or let go of.
+    def test_opening_and_closing_say_so_and_work_once_the_run_has_ended(self):
+        def steps(card):
+            spam = yield from card.open_channel()
+            waits = yield from card.load(waiting_for_nobody())
+            job = yield from card.execute(waits, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            yield from failure_of(card.open_channel(), TimeoutError)
+            yield from failure_of(spam.close(), TimeoutError)
+            yield from card.abort(job)
+            yield from failure_of(card.wait(job), sp.AcceleratorError)
+            yield from spam.close()
+
+            yield from card.open_channel()
+            yield from card.open_channel()
+            return (yield from enabled_channels(2))
+
+        assert play(steps) == [1, 2]
+
+
+class TestWhenACardHasNoChannelToGive:
+    def test_with_every_one_in_use_it_says_to_close_one(self):
+        def steps(card):
+            yield from card.open_channel()
+            yield from card.open_channel()
+            return (yield from failure_of(card.open_channel(), sp.NoChannel))
+
+        assert "Close one" in str(play(steps))
+
+    def test_made_with_none_it_says_how_to_make_one_with_some(self):
+        def steps(card):
+            return (yield from failure_of(card.open_channel(), sp.NoChannel))
+
+        assert "channels=" in str(play(steps, channels=0))
+
+
+def a_float(number):
+    """`number` as the card takes it: a 32-bit float."""
+    return struct.pack("<f", number)
+
+
+def failure_of(steps, kind):
+    """Steps that carry out `steps` and return the error of `kind` they
+    raise, or fail if they raise none."""
+    try:
+        yield from steps
+    except kind as error:
+        return error
+    raise AssertionError(f"It was done, and should have raised {kind}.")
+
+
+def enabled_channels(count):
+    """Which of the card's `count` data channels its host has enabled."""
+    enabled = []
+    for number in range(1, count + 1):
+        control = yield sp.read32(
+            card_registers(0)
+            + number * accelerator_rings.CHANNEL_STRIDE
+            + accelerator_rings.CHANNEL_CONTROL
+        )
+        if control & accelerator_rings.CHANNEL_CONTROL_ENABLE:
+            enabled.append(number)
+    return enabled

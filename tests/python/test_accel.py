@@ -84,3 +84,12 @@ class TestWhenTheRuntimeWaitsForTheCardsInterrupt:
         list(driver.interrupted(timeout=sp.ms(10)))
 
         assert waits == [0.01]
+
+
+class TestWhenAUserAsksForAChannelThroughTheKernelsDriver:
+    def test_it_is_told_that_there_are_none_yet(self, tmp_path):
+        os.mkfifo(tmp_path / "accel0")
+        driver = accel.AccelCardDriver(tmp_path / "accel0")
+
+        with pytest.raises(sp.NoChannel, match="Linux driver"):
+            list(driver.open_channel())

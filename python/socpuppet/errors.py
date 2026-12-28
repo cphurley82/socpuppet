@@ -43,6 +43,15 @@ class CardWasReset(RuntimeError):
     """
 
 
+class NoChannel(RuntimeError):
+    """A user asked for a channel of a card's, and there is none to give.
+
+    Every data channel the card has may be in use, or it has none, or its
+    firmware or its driver does not know of them: the message says which, and
+    what to do. The user can go without, and use the card itself.
+    """
+
+
 class CardBootError(RuntimeError):
     """A card that boots from its host did not get to its firmware.
 

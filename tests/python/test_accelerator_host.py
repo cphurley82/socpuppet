@@ -4,10 +4,20 @@ The steps are handed to `scripts.play`, which answers each operation
 itself, so a test sees what the runtime asks of the bus.
 """
 
+import pytest
+
 import socpuppet as sp
 from scripts import nothing_on_the_bus, play
 from socpuppet.accelerator_host import LOOK_AGAIN, PcieCardDriver
+from socpuppet.accelerator_messages import (
+    HostBuffer,
+    Identity,
+    Request,
+    Response,
+)
+from socpuppet.regs import accelerator_response
 from socpuppet.regs import accelerator_rings as rings
+from socpuppet.regs.accelerator_identity import INTERFACE_VERSION_FOURTH
 
 #: Where the card's registers, the driver's memory and the host's MSI
 #: receiver are said to be: anywhere will do, as nothing is there.
@@ -96,6 +106,57 @@ class TestWhenTheRuntimeEnablesACardThatBootsItself:
         # and the runtime looks whether its card is enabled before each
         # request.
         assert reached == [sp.read32(REGISTERS + rings.BOOT_STAGE)]
+
+
+class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
+    def test_a_channel_is_refused_and_the_version_it_speaks_is_said(self):
+        card = sp.Card(DriverOfACardThatSpeaks(INTERFACE_VERSION_FOURTH))
+
+        with pytest.raises(sp.NoChannel, match="version 4"):
+            play(card.open_channel(), nothing_on_the_bus)
+
+
+class DriverOfACardThatSpeaks:
+    """🎭 The driver of a card whose identity says it speaks one `version` of
+    the host interface. It answers every request with that, and nobody should
+    get as far as asking it for a channel."""
+
+    boots_from_host = False
+
+    def __init__(self, version):
+        self._identity = Identity(
+            memory_size=0,
+            memory_free=0,
+            programs=0,
+            most_programs=0,
+            serial_number=0,
+            interface_version=version,
+            firmware_name="spam",
+            firmware_version=1,
+        )
+        self._asked = 0
+
+    def enabled(self):
+        yield from ()
+        return True
+
+    def allocate(self, length):
+        return HostBuffer(MEMORY, length)
+
+    def free(self, buffer):
+        pass
+
+    def send(self, request):
+        yield from ()
+        self._asked = Request.from_bytes(request).id
+
+    def receive(self):
+        yield from ()
+        return Response(self._asked, accelerator_response.STATUS_OK).to_bytes()
+
+    def contents(self, buffer):
+        yield from ()
+        return self._identity.to_bytes()
 
 
 class EnablingDriver:

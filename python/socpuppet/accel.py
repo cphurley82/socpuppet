@@ -37,9 +37,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Card, ChannelDriver
 from socpuppet.accelerator_messages import HostBuffer
-from socpuppet.errors import CardBootError, CardBootRefused, CardBootStalled
+from socpuppet.errors import (
+    CardBootError,
+    CardBootRefused,
+    CardBootStalled,
+    NoChannel,
+)
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_response
 from socpuppet.time import s
@@ -278,6 +283,15 @@ class AccelCardDriver:
         mapped.close()
         fcntl.ioctl(
             self._device, DRM_IOCTL_GEM_CLOSE, _GEM_CLOSE.pack(handle, 0)
+        )
+
+    def open_channel(self) -> Steps[ChannelDriver]:
+        """Raise NoChannel: 🚧 the kernel's driver has no channels yet."""
+        yield from ()
+        raise NoChannel(
+            "The card's Linux driver has no channels yet: one program at a "
+            "time has the card. Load and run on the card itself, or reach it "
+            "through VFIO, where the runtime works its registers and has them."
         )
 
     def close(self) -> Steps[None]:

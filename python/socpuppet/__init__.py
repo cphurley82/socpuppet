@@ -2,7 +2,7 @@
 
 from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_firmware import AcceleratorFirmware
-from socpuppet.accelerator_host import Card, Job
+from socpuppet.accelerator_host import Card, CardChannel, Job
 from socpuppet.accelerator_messages import Identity
 from socpuppet.accelerator_program import Program
 from socpuppet.collectives import Communicator
@@ -62,6 +62,7 @@ from socpuppet.errors import (
     CollectiveError,
     ExpectationFailed,
     FabricNotReady,
+    NoChannel,
     NvmeError,
     PcieError,
     SlirpUnavailable,
@@ -129,6 +130,7 @@ __all__ = [
     "CardBootError",
     "CardBootRefused",
     "CardBootStalled",
+    "CardChannel",
     "CardImages",
     "CardWasReset",
     "CardsDidNotBoot",
@@ -158,6 +160,7 @@ __all__ = [
     "MsiHost",
     "MsiReceiver",
     "NeighbourTraffic",
+    "NoChannel",
     "Ns16550",
     "NvmeError",
     "NvmeFrontend",

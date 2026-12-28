@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
@@ -42,6 +42,7 @@ from socpuppet.errors import (
     CardBootError,
     CardWasReset,
     FabricNotReady,
+    NoChannel,
     StaleHandle,
 )
 from socpuppet.ops import Steps, read, read32, wait, write, write32
@@ -117,6 +118,24 @@ class UserDriver(Protocol):
         ...
 
 
+class ChannelDriver(UserDriver, Protocol):
+    """🧵 What `CardChannel` needs of a host: a user's own way to the card.
+
+    `CardDriver.open_channel` gives one. What it sends, aborts and is
+    answered is its own user's alone, and so are its buffers.
+    """
+
+    def close(self) -> Steps[None]:
+        """Give the channel back, once the card has let go of it.
+
+        The card stops the channel's runs and unloads its programs, and only
+        then is the memory of its rings and buffers given back. Raises
+        TimeoutError if the card takes too long, and can be called again.
+        Once it is closed, calling it does nothing, and so does `free`.
+        """
+        ...
+
+
 class CardDriver(UserDriver, Protocol):
     """🧵 What `Card` needs of a host: what differs from one to the next."""
 
@@ -146,6 +165,20 @@ class CardDriver(UserDriver, Protocol):
 
         A card that boots from its host, and that nothing has booted since
         it was powered on or reset, is booted first.
+        """
+        ...
+
+    def open_channel(self) -> Steps[ChannelDriver]:
+        """Give another user of the card a way to it of its own.
+
+        The user is as good as alone there: nothing it is given says which
+        of the card's channels it has, or how it is worked. 🎓 A driver that
+        works the card's registers finds a channel that is free and sets its
+        rings up. One in a host's kernel has done so for whoever opens its
+        device's file, so there this is opening the file again.
+
+        Raises NoChannel if there is none to give, and TimeoutError if the
+        card does not say in time that the channel is ready.
         """
         ...
 
@@ -414,8 +447,7 @@ class CardUser(abc.ABC):
             response = yield from self._driver.poll()
             if response is None:
                 return False
-            taken = Response.from_bytes(response)
-            self._early[taken.id] = taken
+            self._keep(response)
         return True
 
     def interrupted(self) -> Steps[None]:
@@ -494,6 +526,11 @@ class CardUser(abc.ABC):
     def _look_for_a_reset(self) -> Steps[None]:
         """Look for a reset of the card, and forget what it held then."""
 
+    def _keep(self, response: bytes) -> None:
+        """Keep a response that has come until somebody asks for it."""
+        taken = Response.from_bytes(response)
+        self._early[taken.id] = taken
+
     def _refuse_if_stale(self, handle: int) -> None:
         """Raise StaleHandle if `handle` was given before the last reset.
 
@@ -533,6 +570,9 @@ class Card(CardUser):
         #: Whether someone other than this runtime has reset the card since
         #: it was last enabled: `recover` enables it again.
         self._disabled_by_a_reset = False
+        #: Which version of the host interface the card's firmware speaks,
+        #: once it has been asked.
+        self._speaks: int | None = None
 
     @property
     def boot_log(self) -> str:
@@ -565,9 +605,31 @@ class Card(CardUser):
     def response_to(self, id_: int) -> Steps[Response]:
         """The response to the request with ID `id_`, waiting for it."""
         while id_ not in self._early:
-            response = Response.from_bytes((yield from self._driver.receive()))
-            self._early[response.id] = response
+            self._keep((yield from self._driver.receive()))
         return self._early.pop(id_)
+
+    def open_channel(self) -> Steps[CardChannel]:
+        """Give another user of the card a channel of its own.
+
+        The user has the lowest data channel that is free, with rings and
+        buffers of its own in the host's memory, and closes it when it is
+        done (`CardChannel.close`). A channel is ready once the run the card
+        is in the middle of, whosever it is, has ended.
+
+        Raises NoChannel if there is none to give: all are in use, the card
+        was made with none, or its firmware is from before there were any.
+        """
+        if self._speaks is None:
+            self._speaks = (yield from self.identify()).interface_version
+        if self._speaks < accelerator_identity.INTERFACE_VERSION_FIFTH:
+            raise NoChannel(
+                "The card's firmware is from before cards had channels: it "
+                f"speaks version {self._speaks} of the host interface, and "
+                "channels came with version "
+                f"{accelerator_identity.INTERFACE_VERSION_FIFTH}. Give the "
+                "card newer firmware, or load and run on the card itself."
+            )
+        return CardChannel(self, (yield from self._driver.open_channel()))
 
     def assign_id(self, accelerator_id: int) -> Steps[None]:
         """Give the card its accelerator ID on the scale-up link.
@@ -638,8 +700,76 @@ class Card(CardUser):
 
     def _started_again(self) -> None:
         """Forget what the card held before it started again."""
+        # It may have other firmware now.
+        self._speaks = None
         self._early.clear()
         self._life += 1
+
+
+class CardChannel(CardUser):
+    """🧵 A user of a card, with a channel of its own: programs and their runs.
+
+    `Card.open_channel` gives one. The user loads and runs programs with it
+    as with a `Card`, beside the card's other users: what it loads is its
+    own, and its runs are answered to it alone. Whoever opens one closes it.
+    """
+
+    _driver: ChannelDriver
+
+    def __init__(self, card: Card, driver: ChannelDriver) -> None:
+        super().__init__(driver)
+        self._card = card
+        self._is_closed = False
+
+    def send(self, request: Request) -> Steps[int]:
+        """Send `request` with an ID of its own, and return the ID."""
+        yield from self._look_for_a_reset()
+        return (yield from super().send(request))
+
+    def response_to(self, id_: int) -> Steps[Response]:
+        """The response to the request with ID `id_`, waiting for it."""
+        while id_ not in self._early:
+            yield from self._look_for_a_reset()
+            response = yield from self._driver.poll()
+            if response is None:
+                yield from self.interrupted()
+            else:
+                self._keep(response)
+        return self._early.pop(id_)
+
+    def abort(self, job: Job) -> Steps[None]:
+        """Have the card stop `job`, and every run this user sent before it.
+
+        As `Card.abort`. No other user's run is stopped.
+        """
+        yield from self._look_for_a_reset()
+        yield from super().abort(job)
+
+    def close(self) -> Steps[None]:
+        """Give the channel back: the card forgets its programs and its runs.
+
+        ⚠️ The card looks at its channels between one run and the next, so
+        this waits for a run of another user's that is under way. Raises
+        TimeoutError if that takes too long: call it again then, because
+        until the card has let go it may still use this user's memory.
+        """
+        self._is_closed = True
+        self._early.clear()
+        yield from self._driver.close()
+
+    def _the_fabric(self) -> Fabric | None:
+        """The scale-up fabric the card is on, once there is one."""
+        return self._card.fabric
+
+    def _look_for_a_reset(self) -> Steps[None]:
+        """Raise an error if the user has no channel any more."""
+        yield from ()
+        if self._is_closed:
+            raise ValueError(
+                "This channel is closed, and the card has forgotten its "
+                "programs and its runs. Open another with the card's "
+                "open_channel(), and load them again."
+            )
 
 
 _STATUS_NAMES = {
@@ -681,6 +811,9 @@ _SLOTS = 8
 #: milliseconds of simulated time to start, so a second is plenty.
 _A_MOMENT = us(1)
 _READY_TIMEOUT = ms(1000)
+#: The longest it waits between looks at a channel's: a run of another user's
+#: may be in the way, and then it has long to wait.
+_LONGEST_LOOK = us(100)
 
 
 def reset_through_its_register(registers: int) -> Steps[None]:
@@ -781,10 +914,10 @@ class _PcieRings:
         """Have the card stop the runs of request `last` and before."""
         yield from self._set(accelerator_rings.CHANNEL_ABORT, last)
 
-    def _start(self) -> Steps[bool]:
+    def _start(self, *, longest: int = _A_MOMENT) -> Steps[bool]:
         """Say where the rings are, enable them, and wait for the firmware.
 
-        False if it has not said it is ready within `_READY_TIMEOUT`.
+        False if it has not said it is ready in time (`_look_until`).
         """
         for register, value in {
             accelerator_rings.CHANNEL_REQUEST_BASE_LOW: self._requests,
@@ -799,15 +932,28 @@ class _PcieRings:
         }.items():
             yield from self._set(register, value)
         self._request_tail = self._response_head = 0
-        waited = 0
-        while not (
-            (yield from self._get(accelerator_rings.CHANNEL_STATUS))
-            & accelerator_rings.CHANNEL_STATUS_READY
-        ):
+        return (yield from self._look_until(self._is_ready, longest=longest))
+
+    def _is_ready(self) -> Steps[bool]:
+        """Whether the firmware has said it takes requests."""
+        status = yield from self._get(accelerator_rings.CHANNEL_STATUS)
+        return bool(status & accelerator_rings.CHANNEL_STATUS_READY)
+
+    def _look_until(
+        self, is_so: Callable[[], Steps[bool]], *, longest: int
+    ) -> Steps[bool]:
+        """Look again and again until `is_so`. False if it never was.
+
+        That is within `_READY_TIMEOUT`. Each wait between two looks is twice
+        the last, from `_A_MOMENT` up to `longest`.
+        """
+        waited, between = 0, _A_MOMENT
+        while not (yield from is_so()):
             if waited >= _READY_TIMEOUT:
                 return False
-            yield wait(_A_MOMENT)
-            waited += _A_MOMENT
+            yield wait(between)
+            waited += between
+            between = min(2 * between, longest)
         return True
 
     def _get(self, register: int) -> Steps[int]:
@@ -816,6 +962,94 @@ class _PcieRings:
 
     def _set(self, register: int, value: int) -> Steps[None]:
         yield write32(self._registers + register, value & 0xFFFF_FFFF)
+
+
+class _PcieChannelDriver(_PcieRings):
+    """🎭 The scripted host's driver for one of the card's data channels."""
+
+    def __init__(
+        self, *, registers: int, memory: Arena, interrupt: InterruptWait
+    ) -> None:
+        #: Where each piece of the memory it has is, its rings' among them.
+        self._pieces: set[int] = set()
+        #: Whether its user is done with it, and whether the card is too.
+        self._is_closing = False
+        self._is_closed = False
+        super().__init__(
+            registers=registers, memory=memory, interrupt=interrupt
+        )
+
+    def open(self) -> Steps[None]:
+        """Enable the channel, and wait for the card to say it is ready."""
+        if (yield from self._start(longest=_LONGEST_LOOK)):
+            return
+        # Its memory stays until the card has let go of the channel, which
+        # `has_let_go` finds when the next user asks for one.
+        yield from self._disable()
+        raise TimeoutError(
+            "The accelerator card did not say that a channel was ready "
+            f"within {_READY_TIMEOUT // ms(1)} ms. Its firmware opens one "
+            "between one run and the next: abort the run that is under way, "
+            "or wait for it, and ask again."
+        )
+
+    def enabled(self) -> Steps[bool]:
+        """Whether the channel is enabled: a reset of the card disables it."""
+        control = yield from self._get(accelerator_rings.CHANNEL_CONTROL)
+        return bool(control & accelerator_rings.CHANNEL_CONTROL_ENABLE)
+
+    def close(self) -> Steps[None]:
+        """Disable the channel, and take its memory back once that is safe."""
+        if self._is_closed:
+            return
+        yield from self._disable()
+        if not (
+            yield from self._look_until(self.has_let_go, longest=_LONGEST_LOOK)
+        ):
+            raise TimeoutError(
+                "The accelerator card did not let go of a channel within "
+                f"{_READY_TIMEOUT // ms(1)} ms, so the memory of its rings and "
+                "buffers is not free yet. Its firmware lets go between one "
+                "run and the next: abort the run that is under way, or wait "
+                "for it, and close the channel again."
+            )
+
+    def has_let_go(self) -> Steps[bool]:
+        """Whether the card has let go of the channel, if its user has.
+
+        The channel's memory is given back when it is found so.
+        """
+        if self._is_closing and not self._is_closed:
+            status = yield from self._get(accelerator_rings.CHANNEL_STATUS)
+            if not status & accelerator_rings.CHANNEL_STATUS_RELEASING:
+                self.give_back()
+        return self._is_closed
+
+    def give_back(self) -> None:
+        """Give back all the memory the channel has: the card is done with it.
+
+        ⚠️ From here on its registers may be another user's.
+        """
+        self._is_closed = True
+        for at in self._pieces:
+            self._memory.release(at)
+        self._pieces.clear()
+
+    def allocate(self, length: int) -> HostBuffer:
+        """A buffer of `length` bytes of the card's driver's memory."""
+        buffer = super().allocate(length)
+        self._pieces.add(buffer.address)
+        return buffer
+
+    def free(self, buffer: HostBuffer) -> None:
+        """Give `buffer` back, unless it went with the channel."""
+        if buffer.address in self._pieces:
+            self._pieces.remove(buffer.address)
+            super().free(buffer)
+
+    def _disable(self) -> Steps[None]:
+        self._is_closing = True
+        yield from self._set(accelerator_rings.CHANNEL_CONTROL, 0)
 
 
 class PcieCardDriver(_PcieRings):
@@ -845,6 +1079,8 @@ class PcieCardDriver(_PcieRings):
             interrupt=interrupt,
         )
         self._images = images
+        #: Who has, or last had, each data channel, by the channel's number.
+        self._channels: dict[int, _PcieChannelDriver] = {}
         #: Whether the card has no flash, and boots from this host: known
         #: once it has been enabled.
         self.boots_from_host = False
@@ -908,6 +1144,40 @@ class PcieCardDriver(_PcieRings):
             or (yield from self._get(accelerator_rings.BOOT_STAGE))
             == accelerator_rings.BOOT_STAGE_FIRMWARE
         )
+
+    def open_channel(self) -> Steps[ChannelDriver]:
+        """Give another user the lowest data channel that is free."""
+        status = yield from self._get(accelerator_rings.STATUS)
+        count = (
+            status & accelerator_rings.STATUS_CHANNELS_MASK
+        ) >> accelerator_rings.STATUS_CHANNELS_SHIFT
+        if not count:
+            raise NoChannel(
+                "The card was made with no data channels, so it has one user. "
+                "Describe it with some, as accelerator(channels=2) does, or "
+                "load and run on the card itself."
+            )
+        for number in range(1, count + 1):
+            holder = self._channels.get(number)
+            if holder is None or (yield from holder.has_let_go()):
+                break
+        else:
+            raise NoChannel(
+                f"The card's data channels, {count} in all, are each in use. "
+                "Close one, or describe the card with more of them "
+                f"(accelerator(channels={count + 1}))."
+                if count < accelerator_rings.CHANNEL_COUNT
+                else f"The card's data channels are each in use, and {count} "
+                "is as many as a card has. Close one."
+            )
+        channel = self._channels[number] = _PcieChannelDriver(
+            registers=self._registers
+            + number * accelerator_rings.CHANNEL_STRIDE,
+            memory=self._memory,
+            interrupt=self._interrupt,
+        )
+        yield from channel.open()
+        return channel
 
     def close(self) -> Steps[None]:
         """Disable the card."""
