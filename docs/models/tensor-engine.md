@@ -209,12 +209,6 @@ An operand is a row of 32-bit numbers: `f32` is a float, `i32` an integer with a
 
 A shape with nothing in it, a matrix of no rows say, may be carried out or refused. Either way the list ends and the registers say how, however many rows of nothing the parameters say. 🎭 The stand-in carries each out, as numpy would: the answer has nothing in it, or is zeros where a `MATMUL` has nothing between its two matrices. It refuses a `MEAN` of no columns, since there is no mean of no numbers.
 
-### What the stand-in does not do yet
-
-🚧 The suite has these as expected failures, for the stand-in alone:
-
-- An atomic whose result is where nothing answers is refused after its word has changed.
-
 ### Putting another engine under it
 
 An engine is an entry in `ENGINES`, in `tests/python/tensor_engines.py`, and no test is edited:

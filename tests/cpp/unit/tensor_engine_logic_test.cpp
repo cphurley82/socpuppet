@@ -73,16 +73,21 @@ class SomeOperations : public TensorOperations {
   }
 };
 
-// The card's memory, which says where each read of it began.
+// The card's memory, which says where each read of it began, and may have a
+// word that can only be read, as a ROM's can.
 class WatchedMemory : public MemoryAt {
  public:
   using MemoryAt::MemoryAt;
 
   std::vector<std::uint64_t> reads_began_at;
+  std::optional<std::uint64_t> read_only;
 
   bool Read(std::uint64_t address, std::span<std::uint8_t> out) override {
     reads_began_at.push_back(address);
     return MemoryAt::Read(address, out);
+  }
+  bool Write(std::uint64_t address, std::span<const std::uint8_t> in) override {
+    return address != read_only && MemoryAt::Write(address, in);
   }
 };
 
@@ -646,6 +651,30 @@ TEST(WhenAStepIsAnAtomicOnAWordOfTheCardsOwn, ItIsDoneThere) {
 
   EXPECT_EQ(rig.At(kA, 4), (std::vector<std::uint8_t>{42, 0, 0, 0}));
   EXPECT_EQ(rig.At(kD, 4), (std::vector<std::uint8_t>{37, 0, 0, 0}));
+}
+
+TEST(WhenAnAtomicsResultIsWhereNothingAnswers, TheWordIsAsItWas) {
+  Rig rig;
+  rig.Put(kA, {37, 0, 0, 0});
+
+  rig.Run({
+      Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kA, 5,
+             kMemory + MemoryAt::kDefaultSize),
+  });
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.At(kA, 4), (std::vector<std::uint8_t>{37, 0, 0, 0}));
+}
+
+TEST(WhenAnAtomicsResultIsWhereNothingCanBeWritten, TheWordIsAsItWas) {
+  Rig rig;
+  rig.Put(kA, {37, 0, 0, 0});
+  rig.memory.read_only = kD;
+
+  rig.Run({Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kA, 5, kD)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.At(kA, 4), (std::vector<std::uint8_t>{37, 0, 0, 0}));
 }
 
 TEST(WhenAnAtomicStepNamesMoreThanItsWord, TheStepFails) {

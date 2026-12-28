@@ -274,6 +274,17 @@ std::uint32_t TensorEngineLogic::Atomically(
   const std::uint32_t compare =
       WordAt(descriptor, TENSOR_DESCRIPTOR_PARAMETER + kWordBytes);
   if (!OfOneWord(descriptor)) return TENSOR_ENGINE_FAULT_STEP;
+  // The word's old value is only known once the word has changed, so whether
+  // it has anywhere to go is asked first: the place is read, and written with
+  // what was there, since a ROM can be read as well. 💡 Not so in a peer's
+  // window, where a write could undo what another card has just written: what
+  // a window lets be read, it lets be written.
+  std::array<std::uint8_t, kWordBytes> was_there{};
+  std::uint32_t fault = Read(result, was_there);
+  if (fault == TENSOR_ENGINE_FAULT_NONE && !result.peer) {
+    fault = Write(result, was_there);
+  }
+  if (fault != TENSOR_ENGINE_FAULT_NONE) return fault;
   std::uint32_t old = 0;
   if (word.peer) {
     const ScaleUpOutcome outcome = peers_.Atomic(
