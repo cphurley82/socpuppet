@@ -246,6 +246,10 @@ CHANNEL_CONTROL_READY = 1 << 0
 CHANNEL_STATUS = 0x004
 #: The host has enabled the channel: its rings are set up, and empty.
 CHANNEL_STATUS_ENABLED = 1 << 0
+#: The host has disabled the channel, which clears the other bits here. The
+#: firmware lets go of everything it held for the channel before it writes the
+#: one back, and until then the host cannot enable the channel again.
+CHANNEL_STATUS_DISABLED = 1 << 1
 #: The host has rung the channel's doorbell: it wrote the request ring's tail.
 CHANNEL_STATUS_DOORBELL = 1 << 2
 #: The host has read responses of the channel's: it wrote the response ring's
@@ -255,6 +259,7 @@ CHANNEL_STATUS_RESPONSES_READ = 1 << 3
 #: Which bits of the channel's `STATUS` raise `cpu_irq` while they are set.
 CHANNEL_INTERRUPT_ENABLE = 0x008
 CHANNEL_INTERRUPT_ENABLE_ENABLED = 1 << 0
+CHANNEL_INTERRUPT_ENABLE_DISABLED = 1 << 1
 CHANNEL_INTERRUPT_ENABLE_DOORBELL = 1 << 2
 CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ = 1 << 3
 

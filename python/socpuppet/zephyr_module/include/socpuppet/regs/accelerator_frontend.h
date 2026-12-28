@@ -299,6 +299,12 @@
 /* The host has enabled the channel: its rings are set up, and empty. */
 #define ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED        (1U << 0U)
 /*
+ * The host has disabled the channel, which clears the other bits here. The
+ * firmware lets go of everything it held for the channel before it writes the
+ * one back, and until then the host cannot enable the channel again.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED       (1U << 1U)
+/*
  * The host has rung the channel's doorbell: it wrote the request ring's tail.
  */
 #define ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL       (1U << 2U)
@@ -311,6 +317,7 @@
 /* Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. */
 #define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE                0x008U
 #define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED        (1U << 0U)
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DISABLED       (1U << 1U)
 #define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL       (1U << 2U)
 #define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ (1U << 3U)
 

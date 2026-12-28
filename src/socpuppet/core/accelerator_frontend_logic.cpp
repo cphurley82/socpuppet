@@ -39,6 +39,7 @@ void SetHigh(std::uint64_t& into, std::uint32_t value) {
 // which are all of them.
 constexpr std::uint32_t kChannelCanInterrupt =
     ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
+    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DISABLED |
     ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL |
     ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ;
 
@@ -67,8 +68,10 @@ AcceleratorFrontendLogic::Channel::ReadHostRegister(
   switch (offset) {
     case ACCELERATOR_RINGS_CONTROL:
       return enabled ? ACCELERATOR_RINGS_CONTROL_ENABLE : 0U;
-    case ACCELERATOR_RINGS_STATUS:
-      return ready ? ACCELERATOR_RINGS_STATUS_READY : 0U;
+    // A data channel's. The card has a status of its own.
+    case ACCELERATOR_RINGS_CHANNEL_STATUS:
+      return (ready ? ACCELERATOR_RINGS_CHANNEL_STATUS_READY : 0U) |
+             (IsReleasing() ? ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING : 0U);
     case ACCELERATOR_RINGS_REQUEST_BASE_LOW:
       return Low(requests.base);
     case ACCELERATOR_RINGS_REQUEST_BASE_HIGH:
@@ -225,7 +228,11 @@ void AcceleratorFrontendLogic::Channel::Disable() {
 }
 
 bool AcceleratorFrontendLogic::Channel::HeldForTheHost() const {
-  return enabled && (events & ACCELERATOR_FRONTEND_STATUS_DISABLED) == 0;
+  return enabled && !IsReleasing();
+}
+
+bool AcceleratorFrontendLogic::Channel::IsReleasing() const {
+  return (events & ACCELERATOR_FRONTEND_STATUS_DISABLED) != 0;
 }
 
 AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
@@ -399,8 +406,16 @@ void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
 void AcceleratorFrontendLogic::WriteControlOf(Channel& data_channel,
                                               std::uint32_t value) {
   const bool enable = (value & ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE) != 0;
-  if (enable && !control_.ready) return;
-  if (enable) data_channel.Enable();
+  if (enable == data_channel.enabled) return;
+  if (enable && (!control_.ready || data_channel.IsReleasing())) return;
+  if (enable) {
+    data_channel.Enable();
+  } else {
+    // Whatever else the CPU has not seen yet was said of rings whose memory
+    // the host is about to take back.
+    data_channel.events = 0;
+    data_channel.Disable();
+  }
 }
 
 void AcceleratorFrontendLogic::OfferLoader(std::uint32_t length) {

@@ -182,6 +182,10 @@ addrmap accelerator_frontend {
             } ENABLED[0:0] = 0;
             field {
                 sw = rw; onwrite = woclr;
+                desc = "The host has disabled the channel, which clears the other bits here. The firmware lets go of everything it held for the channel before it writes the one back, and until then the host cannot enable the channel again.";
+            } DISABLED[1:1] = 0;
+            field {
+                sw = rw; onwrite = woclr;
                 desc = "The host has rung the channel's doorbell: it wrote the request ring's tail.";
             } DOORBELL[2:2] = 0;
             field {
@@ -193,6 +197,7 @@ addrmap accelerator_frontend {
         reg {
             desc = "Which bits of the channel's `STATUS` raise `cpu_irq` while they are set.";
             field { sw = rw; } ENABLED[0:0] = 0;
+            field { sw = rw; } DISABLED[1:1] = 0;
             field { sw = rw; } DOORBELL[2:2] = 0;
             field { sw = rw; } RESPONSES_READ[3:3] = 0;
         } INTERRUPT_ENABLE @ 0x08;
