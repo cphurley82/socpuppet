@@ -23,6 +23,8 @@ time has steps that yield nothing.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
@@ -49,6 +51,19 @@ from socpuppet.regs import (
     accelerator_rings,
 )
 from socpuppet.time import ms, us
+
+
+@contextlib.contextmanager
+def saying_which_card(number: int) -> Iterator[None]:
+    """Bring up card `number` of several: if it does not boot, it is named.
+
+    The CardBootError that is raised says so (`CardBootError.card`).
+    """
+    try:
+        yield
+    except CardBootError as error:
+        error.card = number
+        raise
 
 
 class CardDriver(Protocol):

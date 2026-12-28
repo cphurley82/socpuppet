@@ -30,7 +30,7 @@ from socpuppet.regs import (
     accelerator_rings,
     scale_up_switch,
 )
-from socpuppet.user_space import UserSpaceHost, open_the_blade
+from socpuppet.user_space import UserSpaceHost, open_the_blade, open_the_grid
 
 if sys.platform != "linux":
     pytest.skip(
@@ -405,6 +405,32 @@ class TestWhenTheBladesFunctionsAreOpened:
             open_the_blade(
                 host, [FakeFunction(THE_SWITCH)], memory_per_card=SHARE
             )
+
+
+def open_two_as_a_blade(host, cards, images):
+    functions = [cards[0], FakeFunction(THE_SWITCH), cards[1]]
+    return open_the_blade(host, functions, memory_per_card=SHARE, images=images)
+
+
+def open_two_as_a_grid(host, cards, images):
+    return open_the_grid(host, cards, memory_per_card=SHARE, images=images)
+
+
+class TestWhenACardRefusesToBootAsSeveralAreOpened:
+    @pytest.mark.parametrize(
+        "open_two", [open_two_as_a_blade, open_two_as_a_grid]
+    )
+    def test_the_error_says_which(self, host, memory, open_two):
+        cards = [
+            AFlashlessCard(memory),
+            AFlashlessCard(memory, refusing=b"spam"),
+        ]
+        images = sp.CardImages(loader=b"spam", firmware=b"eggs")
+
+        with pytest.raises(sp.CardBootRefused, match=r"^Card 1: ") as refusal:
+            open_two(host, cards, images)
+
+        assert refusal.value.card == 1
 
 
 class TestWhenAScriptWritesMemory:

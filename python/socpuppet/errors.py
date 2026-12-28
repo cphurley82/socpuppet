@@ -50,12 +50,22 @@ class CardBootError(RuntimeError):
     message ends with. The runtime has reset the card, so that it reads and
     writes nothing more of the host's memory, and bringing it up again boots
     it from the start.
+
+    `card` is which card it was, by its place among them, if several were
+    being brought up together, and the message then starts with it. It is
+    None for a card brought up alone, and in `CardsDidNotBoot.errors`, which
+    are by the card's place already.
     """
 
     def __init__(self, message: str, *, boot_log: str) -> None:
         said = f"It said:\n{boot_log}" if boot_log else "It said nothing."
         super().__init__(f"{message} {said}")
         self.boot_log = boot_log
+        self.card: int | None = None
+
+    def __str__(self) -> str:
+        which = "" if self.card is None else f"Card {self.card}: "
+        return which + super().__str__()
 
 
 class CardBootRefused(CardBootError):

@@ -47,7 +47,7 @@ from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import ImageSource
-from socpuppet.accelerator_host import Card, PcieCardDriver
+from socpuppet.accelerator_host import Card, PcieCardDriver, saying_which_card
 from socpuppet.boards.accelerator_card import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
@@ -343,6 +343,8 @@ def bring_up_the_cards(
     memory from `memory` is shared out between their drivers, `memory_size`
     bytes in all. Every card that boots from its host is booted with the
     same `images`. The `Card`s come back in the order the scan found them.
+    ⚠️ Raises the CardBootError of the first that does not boot, whose
+    `card` is its place in that order.
 
     💡 A script can have jobs on every card at once. A card's interrupt
     may wake the host while it waits for another's, and is taken then;
@@ -365,22 +367,23 @@ def bring_up_the_cards(
     )
     opened = []
     for number, card in enumerate(cards):
-        opened.append(
-            (
-                yield from _open(
-                    pci,
-                    card,
-                    window=card_registers(number, window=window),
-                    msi=MsiHost(
-                        receiver=MSI_BASE,
-                        first=number * MOST_VECTORS % MsiReceiver.NUMBERS,
-                    ),
-                    memory=memory + number * share,
-                    memory_size=share,
-                    images=images,
+        with saying_which_card(number):
+            opened.append(
+                (
+                    yield from _open(
+                        pci,
+                        card,
+                        window=card_registers(number, window=window),
+                        msi=MsiHost(
+                            receiver=MSI_BASE,
+                            first=number * MOST_VECTORS % MsiReceiver.NUMBERS,
+                        ),
+                        memory=memory + number * share,
+                        memory_size=share,
+                        images=images,
+                    )
                 )
             )
-        )
     return opened
 
 

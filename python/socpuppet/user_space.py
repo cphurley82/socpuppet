@@ -53,7 +53,7 @@ from collections.abc import Callable, Sequence
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_boot import ImageSource
-from socpuppet.accelerator_host import Card, PcieCardDriver
+from socpuppet.accelerator_host import Card, PcieCardDriver, saying_which_card
 from socpuppet.arena import Arena
 from socpuppet.boards.accelerator_card import DEVICE_ID, VENDOR_ID
 from socpuppet.boards.scale_up import SWITCH_DEVICE_ID
@@ -375,7 +375,9 @@ def open_the_blade(
     (`socpuppet.boards.accelerator`). The host takes the switch's interrupt
     as it does the cards', for a fabric manager given `host.interrupt`.
     `images` is what the host boots each card with, for cards with no flash.
-    ⚠️ Raises ValueError unless there is a card and exactly one switch.
+    ⚠️ Raises ValueError unless there is a card and exactly one switch, and
+    the CardBootError of the first card that does not boot, whose `card` is
+    its place among the cards.
     """
     cards = [each for each in functions if _is(each, DEVICE_ID)]
     switches = [each for each in functions if _is(each, SWITCH_DEVICE_ID)]
@@ -390,10 +392,7 @@ def open_the_blade(
     host.take_interrupts_of(switches[0])
     return Blade(
         host,
-        [
-            host.open_card(card, memory_size=memory_per_card, images=images)
-            for card in cards
-        ],
+        _open_each(host, cards, memory_per_card, images),
         host.open_switch(switches[0]),
         [host.registers_of(card) for card in cards],
     )
@@ -424,17 +423,36 @@ def open_the_grid(
     bytes of `host`'s memory, as a grid's scripted head node does
     (`socpuppet.boards.grid`), and `images` what the host boots each with,
     for cards with no flash. ⚠️ Raises LookupError for a card with no
-    forwarder, which is no card of a grid.
+    forwarder, which is no card of a grid, and the CardBootError of the first
+    card that does not boot, whose `card` is its place among them.
     """
-    cards = [
-        host.open_card(function, memory_size=memory_per_card, images=images)
-        for function in functions
-    ]
+    cards = _open_each(host, functions, memory_per_card, images)
     forwarders = [
         host.carry_out(forwarder_of(host.registers_of(function)))
         for function in functions
     ]
     return Grid(host, cards, forwarders)
+
+
+def _open_each(
+    host: UserSpaceHost,
+    functions: Sequence[InterruptingFunction],
+    memory_per_card: int,
+    images: ImageSource | None,
+) -> list[Card]:
+    """Open the card at each of `functions`, in their order.
+
+    Raises the CardBootError of the first that does not boot, naming it.
+    """
+    cards = []
+    for number, function in enumerate(functions):
+        with saying_which_card(number):
+            cards.append(
+                host.open_card(
+                    function, memory_size=memory_per_card, images=images
+                )
+            )
+    return cards
 
 
 def _is(function: IdentifiedFunction, device_id: int) -> bool:

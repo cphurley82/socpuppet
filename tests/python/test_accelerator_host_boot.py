@@ -233,6 +233,24 @@ class TestWhenTheHostBringsUpFourCardsThatBootFromIt:
             np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
 
 
+class TestWhenOneOfFourCardsRefusesToBootAsTheyAreBroughtUp:
+    def test_the_error_says_which(self):
+        # Asked for once for each card, in their order.
+        images = iter(
+            [scripted_images(), scripted_images(), with_a_damaged_firmware()]
+        )
+
+        def steps():
+            with pytest.raises(sp.CardBootRefused) as refusal:
+                yield from bring_up_the_cards(images=lambda: next(images))
+            return refusal.value
+
+        refusal = play(steps(), cards=4)
+
+        assert refusal.card == 2
+        assert str(refusal).startswith("Card 2: ")
+
+
 class TestWhenTheCardRefusesAnImage:
     # The addresses are the card's memory's, where the stand-in has room.
     @pytest.mark.parametrize(

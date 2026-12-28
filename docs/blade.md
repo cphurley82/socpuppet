@@ -524,6 +524,7 @@ That is on 🎭 the stand-in for the cards' firmware. With `card_image="…/acce
 
 - **The other cards are mended first.** The manager leaves the card out and marks the fabric ready, so a program that uses the other three alone can run. `mend` returns a `CardDidNotBoot` for it, whose line starts `saw card 2 not boot, and left it out:`.
 - **Whoever wants all four is told.** `mend_until_whole` raises `sp.CardsDidNotBoot` once the others are mended. Its `errors` has each card's own error by the card's number, with the `boot_log` of what the card said, and its message has both. `events` is what the manager saw and did meanwhile.
+- **A card that refuses at the very start** is no fault to mend: `bring_up_the_cards`, or `connect_to_the_blade`, raises the card's own error, such as `sp.CardBootRefused`. Its `card` is the card's number, and its message starts with it: `Card 2: The accelerator card refused the firmware …`.
 - **Each `mend` tries the card again.** Give the host's driver a function for its images, such as `socpuppet.accelerator_boot.images_in(directory)`, which reads the files at each boot: mend the file, mend the fabric, and the card is back.
 
 🎓 A real server does much the same. A fabric manager can be told to run *degraded*, without an accelerator whose links are down. The accelerator is taken out of service, the cluster's scheduler sends jobs that need the whole server elsewhere, and a person looks at why. 🚧 The blade has no scheduler: a job written for four cards is not split afresh for three, and its host's script ends with the error.
