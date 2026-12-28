@@ -251,5 +251,10 @@ addrmap accelerator_frontend {
             desc = "The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host on the channel's own vector if the ring was empty.";
             field { sw = rw; } VALUE[31:0] = 0;
         } RESPONSE_TAIL @ 0x30;
+
+        reg {
+            desc = "The host's `ABORT` of the channel: the ID of the last of the `EXECUTE`s on it that the host wants stopped. Zero until the host writes it, and again whenever the host enables the channel.";
+            field { sw = r; } ID[31:0] = 0;
+        } ABORT @ 0x3C;
     } CHANNEL[15] @ 0x100 += 0x100;
 };

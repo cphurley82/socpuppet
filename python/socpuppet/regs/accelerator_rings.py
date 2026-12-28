@@ -312,3 +312,10 @@ CHANNEL_RESPONSE_HEAD = 0x028
 #: on from the head, the ring was empty and is not, the card interrupts on the
 #: channel's own vector: vector n for channel n.
 CHANNEL_RESPONSE_TAIL = 0x02C
+
+#: Stops the channel's runs, as the control channel's `ABORT` stops its own:
+#: every `EXECUTE` sent on this channel whose `ID` is this one, or one sent
+#: before it, and that the card has not yet answered. IDs are each channel's
+#: own, so no other channel's run is stopped. Enabling the channel sets it to
+#: zero, which stops nothing.
+CHANNEL_ABORT = 0x034
