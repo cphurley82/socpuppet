@@ -296,7 +296,7 @@ addrmap accelerator_rings {
             desc = "What the host asks of the channel.";
             field {
                 sw = rw;
-                desc = "The host has set the channel's rings up and wants the card to take requests from it. Setting it puts both rings' heads and tails at 0. It is dropped, and reads back as 0, unless the card's own `STATUS.READY` is set.";
+                desc = "The host has set the channel's rings up and wants the card to take requests from it. Setting it puts both rings' heads and tails at 0. It is dropped, and reads back as 0, unless the card's own `STATUS.READY` is set and the channel's `RELEASING` is clear. Clearing it closes the channel: its runs are stopped, its programs are unloaded, and nothing more is answered on it.";
             } ENABLE[0:0] = 0;
         } CONTROL @ 0x00;
 
@@ -306,6 +306,10 @@ addrmap accelerator_rings {
                 sw = r;
                 desc = "The card's firmware has seen the host enable the channel and takes requests from it.";
             } READY[0:0] = 0;
+            field {
+                sw = r;
+                desc = "The host has disabled the channel, and the card's firmware has not let go of what the channel held yet. Until this is clear the card may still read and write the rings and the buffers, so their memory has to stay where it is, and the channel cannot be enabled again.";
+            } RELEASING[1:1] = 0;
         } STATUS @ 0x04;
 
         reg {

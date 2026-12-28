@@ -117,9 +117,12 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     // Whether the channel is asking for the CPU's attention.
     bool CpuInterrupting() const { return (events & interrupt_enable) != 0; }
 
-    // Whether the host has the channel enabled and the firmware has
-    // acknowledged the last time it was disabled, so that what the firmware
-    // says of the rings is said of these ones.
+    // Whether the host has disabled the channel and the firmware has not yet
+    // acknowledged it, which it does once it holds nothing from before.
+    bool IsReleasing() const;
+    // Whether the host has the channel enabled and the firmware has let go
+    // of what it held before, so that what the firmware says of the rings is
+    // said of these ones.
     bool HeldForTheHost() const;
 
     Ring requests;

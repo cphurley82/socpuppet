@@ -256,7 +256,9 @@ CHANNEL_COUNT = 15
 CHANNEL_CONTROL = 0x000
 #: The host has set the channel's rings up and wants the card to take requests
 #: from it. Setting it puts both rings' heads and tails at 0. It is dropped,
-#: and reads back as 0, unless the card's own `STATUS.READY` is set.
+#: and reads back as 0, unless the card's own `STATUS.READY` is set and the
+#: channel's `RELEASING` is clear. Clearing it closes the channel: its runs
+#: are stopped, its programs are unloaded, and nothing more is answered on it.
 CHANNEL_CONTROL_ENABLE = 1 << 0
 
 #: What the card says of the channel.
@@ -264,6 +266,11 @@ CHANNEL_STATUS = 0x004
 #: The card's firmware has seen the host enable the channel and takes requests
 #: from it.
 CHANNEL_STATUS_READY = 1 << 0
+#: The host has disabled the channel, and the card's firmware has not let go
+#: of what the channel held yet. Until this is clear the card may still read
+#: and write the rings and the buffers, so their memory has to stay where it
+#: is, and the channel cannot be enabled again.
+CHANNEL_STATUS_RELEASING = 1 << 1
 
 #: Where the channel's request ring is in the host's memory, the low 32 bits.
 #: Set it before `ENABLE`.

@@ -76,12 +76,27 @@ struct Rig {
     HostWrite(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL),
               ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
   }
+  void HostDisables(std::uint32_t channel) {
+    HostWrite(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL), 0);
+  }
+  // What the host reads of a data channel: what it asked, and what the card
+  // says.
+  std::optional<std::uint32_t> HostReadsControl(std::uint32_t channel) const {
+    return HostRead(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL));
+  }
+  std::optional<std::uint32_t> HostReadsStatus(std::uint32_t channel) const {
+    return HostRead(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_STATUS));
+  }
 
   // What the CPU reads that the host has done to a data channel.
   std::optional<std::uint32_t> CpuReadsDone(std::uint32_t channel) const {
     return CpuRead(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS));
   }
 
+  void FirmwareIsReadyFor(std::uint32_t channel) {
+    CpuWrite(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_CONTROL),
+             ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
+  }
   void CpuAcknowledges(std::uint32_t channel, std::uint32_t done) {
     CpuWrite(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS), done);
   }
@@ -192,8 +207,7 @@ TEST(WhenTheHostEnablesAChannelBeforeTheCardIsReady,
 
   rig.HostEnables(1);
 
-  EXPECT_EQ(rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_CONTROL)),
-            0U);
+  EXPECT_EQ(rig.HostReadsControl(1), 0U);
   EXPECT_EQ(rig.CpuReadsDone(1), 0U);
 }
 
@@ -202,13 +216,10 @@ TEST(WhenTheFirmwareSaysAChannelIsReady, TheHostSeesThatThatOneIs) {
   rig.HostEnables(1);
   rig.HostEnables(2);
 
-  rig.CpuWrite(CpusChannel(2, ACCELERATOR_FRONTEND_CHANNEL_CONTROL),
-               ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
+  rig.FirmwareIsReadyFor(2);
 
-  EXPECT_EQ(rig.HostRead(HostsChannel(2, ACCELERATOR_RINGS_CHANNEL_STATUS)),
-            ACCELERATOR_RINGS_CHANNEL_STATUS_READY);
-  EXPECT_EQ(rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_STATUS)),
-            0U);
+  EXPECT_EQ(rig.HostReadsStatus(2), ACCELERATOR_RINGS_CHANNEL_STATUS_READY);
+  EXPECT_EQ(rig.HostReadsStatus(1), 0U);
 }
 
 TEST(WhenTheCpuHasEnabledAChannelsInterruptsAndTheHostRingsItsDoorbell,
@@ -234,6 +245,7 @@ TEST(WhenTheCpuEnablesAChannelsInterruptsThatThereAreNone,
 
   EXPECT_EQ(rig.CpuRead(enable),
             ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
+                ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DISABLED |
                 ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL |
                 ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ);
 }
@@ -346,6 +358,98 @@ TEST(WhenTheFirmwareWritesAChannelsResponseTail, TheHostReadsIt) {
   EXPECT_EQ(
       rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL)),
       2U);
+}
+
+TEST(WhenTheHostDisablesAChannel, TheCpuIsToldAndTheHostNoLongerSeesReady) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.CpuAcknowledges(1, ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+  rig.FirmwareIsReadyFor(1);
+
+  rig.HostDisables(1);
+
+  EXPECT_EQ(rig.CpuReadsDone(1), ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+  EXPECT_EQ(rig.HostReadsControl(1), 0U);
+  EXPECT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+}
+
+TEST(WhenTheHostDisablesAChannelTheFirmwareHasNotSeenItEnable,
+     TheCpuIsToldOnlyThatItWasDisabled) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 3);
+
+  rig.HostDisables(1);
+
+  EXPECT_EQ(rig.CpuReadsDone(1), ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+}
+
+TEST(WhenTheHostEnablesAChannelTheFirmwareHasNotLetGoOf,
+     ItStaysDisabledUntilTheFirmwareHas) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostDisables(1);
+
+  rig.HostEnables(1);
+  EXPECT_EQ(rig.HostReadsControl(1), 0U);
+
+  rig.CpuAcknowledges(1, ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+  EXPECT_EQ(rig.HostReadsStatus(1), 0U);
+  rig.HostEnables(1);
+  EXPECT_EQ(rig.HostReadsControl(1), ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
+}
+
+TEST(WhenTheHostEnablesAChannelThatIsEnabled, ItsRingsStayAsTheyAre) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 3);
+
+  rig.HostEnables(1);
+
+  EXPECT_EQ(
+      rig.CpuRead(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_TAIL)),
+      3U);
+}
+
+TEST(WhenTheHostDisablesAChannelThatIsNotEnabled, NobodyIsAskedToLetGoOfIt) {
+  Rig rig = ACardThatIsUp();
+
+  rig.HostDisables(1);
+
+  EXPECT_EQ(rig.CpuReadsDone(1), 0U);
+  EXPECT_EQ(rig.HostReadsStatus(1), 0U);
+}
+
+TEST(WhenTheFirmwareAnswersOnAChannelTheHostHasDisabled, NothingComesOfIt) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostDisables(1);
+
+  rig.FirmwareResponds(1, /*tail=*/1);
+  rig.FirmwareIsReadyFor(1);
+
+  EXPECT_THAT(rig.Interrupted(), IsEmpty());
+  EXPECT_EQ(
+      rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL)),
+      0U);
+  EXPECT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+}
+
+TEST(WhenTheHostDisablesOneChannel, AnotherGoesOn) {
+  Rig rig = ACardThatIsUp();
+  for (const std::uint32_t channel : {1U, 2U}) {
+    rig.HostEnables(channel);
+    rig.FirmwareIsReadyFor(channel);
+    rig.FirmwareResponds(channel, /*tail=*/1);
+  }
+
+  rig.HostDisables(1);
+  rig.HostHasRead(2, /*head=*/1);
+  rig.LinesHaveFallen();
+  rig.FirmwareResponds(2, /*tail=*/2);
+
+  EXPECT_EQ(rig.HostReadsStatus(2), ACCELERATOR_RINGS_CHANNEL_STATUS_READY);
+  EXPECT_THAT(rig.Interrupted(), ElementsAre(2));
 }
 
 }  // namespace socpuppet
