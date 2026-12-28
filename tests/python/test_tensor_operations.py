@@ -88,6 +88,40 @@ class TestAResultLongerThanTheLongestTensor:
         assert operation(operands, parameters) is None
 
 
+@pytest.mark.filterwarnings("error")
+class TestAShapeWithNothingInIt:
+    """⚠️ A warning of numpy's is an exception where Python is told so."""
+
+    def test_of_rows_of_no_numbers_has_no_mean(self):
+        assert tensor_operations.mean([floats()], (2, 0, 0, 0)) is None
+
+    @pytest.mark.parametrize(
+        ("operation", "operands", "parameters"),
+        [
+            pytest.param(operation, operands, parameters, id=operation.__name__)
+            for operation, operands, parameters in [
+                (tensor_operations.matmul, 2, (2, 0, 0, 0)),
+                (tensor_operations.add, 2, (2, 0, 0, 0)),
+                (tensor_operations.multiply, 2, (2, 0, 0, 0)),
+                (tensor_operations.rms_norm, 2, (2, 0, 0, 0)),
+                (tensor_operations.softmax, 1, (2, 0, 0, 0)),
+                (tensor_operations.attention, 3, (0, 1, 2, 0)),
+                (tensor_operations.select, 3, (0, 2, 0, 0)),
+                (tensor_operations.scatter, 3, (2, 0, 0, 0)),
+            ]
+        ],
+    )
+    def test_is_answered_with_nothing(self, operation, operands, parameters):
+        nothing = [floats()] * operands
+
+        assert as_floats(operation(nothing, parameters)) == []
+
+    def test_between_two_matrices_multiplies_to_zeros(self):
+        result = tensor_operations.matmul([floats(), floats()], (1, 0, 2, 0))
+
+        assert as_floats(result) == [0, 0]
+
+
 class TestMultiply:
     def test_multiplies_two_matrices_number_by_number(self):
         result = tensor_operations.multiply(

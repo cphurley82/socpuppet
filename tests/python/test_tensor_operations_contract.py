@@ -923,11 +923,6 @@ class TestAStepWhoseResultWouldBeLongerThanAnyTensor:
         assert answer.ended == refused()
 
 
-RAISES = pytest.mark.engine_fails(
-    "the stand-in", "numpy raises for this, which stops the stand-in's run."
-)
-
-
 @pytest.mark.platform
 class TestAShapeWithNothingInIt:
     """A step the firmware handed on from a program a host made.
@@ -946,14 +941,14 @@ class TestAShapeWithNothingInIt:
                 parameters,
                 result_length,
                 id=name,
-                marks=[pytest.mark.engine_needs(operation), *marks],
+                marks=pytest.mark.engine_needs(operation),
             )
-            for name, operation, lengths, parameters, result_length, *marks in [
+            for name, operation, lengths, parameters, result_length in [
                 ("MATMUL of no rows", MATMUL, (0, 24), (0, 2, 3), 0),
                 ("MATMUL of nothing between", MATMUL, (0, 0), (2, 0, 3), 24),
                 ("ADD of no rows", ADD, (0, 0), (0, 2), 0),
-                ("ADD of no columns", ADD, (0, 0), (2, 0), 0, RAISES),
-                ("MULTIPLY of no columns", MULTIPLY, (0, 0), (2, 0), 0, RAISES),
+                ("ADD of no columns", ADD, (0, 0), (2, 0), 0),
+                ("MULTIPLY of no columns", MULTIPLY, (0, 0), (2, 0), 0),
                 ("RELU of nothing", RELU, (0,), (), 0),
                 ("COPY of nothing", COPY, (0,), (), 0),
                 ("GATHER of no indices", GATHER, (8, 0), (1, 2), 0),
@@ -964,21 +959,56 @@ class TestAShapeWithNothingInIt:
                     (0, 0, 0),
                     (0, 1, 2),
                     0,
-                    RAISES,
                 ),
                 ("UNARY of nothing", UNARY, (0,), (UNARY_NEGATE,), 0),
                 ("MEAN of no columns", MEAN, (0,), (2, 0), 8),
                 ("SOFTMAX of no rows", SOFTMAX, (0,), (0, 2), 0),
-                ("SOFTMAX of no columns", SOFTMAX, (0,), (2, 0), 0, RAISES),
-                ("SELECT of no rows", SELECT, (0, 0, 0), (0, 2), 0, RAISES),
-                ("SELECT of no columns", SELECT, (0, 0, 0), (2, 0), 0, RAISES),
+                ("SOFTMAX of no columns", SOFTMAX, (0,), (2, 0), 0),
+                ("SELECT of no rows", SELECT, (0, 0, 0), (0, 2), 0),
+                ("SELECT of no columns", SELECT, (0, 0, 0), (2, 0), 0),
+                ("SCATTER of no columns", SCATTER, (0, 0, 4), (2, 0), 0),
+                # So many of nothing that an engine that went through them,
+                # or made room for them, would not come to the end.
+                ("MATMUL of many empty rows", MATMUL, (0, 0), (MOST, 0, 0), 0),
+                ("LINEAR of many empty rows", LINEAR, (0, 0), (MOST, 0, 0), 0),
                 (
-                    "SCATTER of no columns",
+                    "CONCATENATE of many empty rows",
+                    CONCATENATE,
+                    (0, 0),
+                    (MOST, 0, 0),
+                    0,
+                ),
+                ("GATHER of many empty rows", GATHER, (0, 8), (MOST, 0), 0),
+                ("RMS_NORM of many empty rows", RMS_NORM, (0, 0), (MOST, 0), 0),
+                ("MEAN of many empty rows", MEAN, (0,), (MOST, 0), 8),
+                ("SOFTMAX of many empty rows", SOFTMAX, (0,), (MOST, 0), 0),
+                (
+                    "SCATTER of many empty rows",
                     SCATTER,
                     (0, 0, 4),
-                    (2, 0),
+                    (MOST, 0),
                     0,
-                    RAISES,
+                ),
+                (
+                    "ATTENTION of many empty rows",
+                    ATTENTION,
+                    (0, 0, 0),
+                    (MOST, 1, 0),
+                    0,
+                ),
+                (
+                    "BATCH_MATMUL of no batch of many",
+                    BATCH_MATMUL,
+                    (0, 0),
+                    (0, MOST, MOST, MOST),
+                    0,
+                ),
+                (
+                    "CACHED_ATTENTION of many empty heads",
+                    CACHED_ATTENTION,
+                    (0, 0, 4),
+                    (1, MOST, 0),
+                    0,
                 ),
             ]
         ],
