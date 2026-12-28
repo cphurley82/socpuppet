@@ -396,6 +396,14 @@ class TestAttention:
         step.refuses(malformed(operands, (3, 2, 2), 12))
         step.refuses(too_many_rows([ONE, ONE, ONE], (TOO_MANY, 1, 1)))
 
+    def test_of_more_than_8192_positions_is_refused(self, step):
+        # Each head scores each position for each, and 8192 by 8192 numbers
+        # are the longest tensor. 8192 itself is not tried: its scores are 256
+        # MiB, and minutes of a real core's work.
+        operands = [np.zeros((8193, 1), "<f4")] * 3
+
+        step.refuses({"8193": (operands, (8193, 1, 1), 8193 * 4)})
+
 
 @about(LINEAR)
 class TestLinear:

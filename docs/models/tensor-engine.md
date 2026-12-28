@@ -193,7 +193,7 @@ An operand is a row of 32-bit numbers: `f32` is a float, `i32` an integer with a
 | 4 | `COPY` | none | any number of bytes | the same bytes | exact | |
 | 5 | `GATHER` | `rows, columns` | `rows × columns` any; `picked` i32, any number | `picked × columns` any | exact | an index below 0, or not below `rows` |
 | 6 | `RMS_NORM` | `rows, columns` | `rows × columns` f32; `columns` f32 | `rows × columns` f32 | tolerance | |
-| 7 | `ATTENTION` | `positions, heads, size` | three of `positions × heads × size` f32 | as many as one f32 | tolerance | |
+| 7 | `ATTENTION` | `positions, heads, size` | three of `positions × heads × size` f32 | as many as one f32 | tolerance | more than 8192 positions: a head's scores, `positions × positions` f32, are a tensor too, and no longer than the longest |
 | 8 | `MULTIPLY` | `rows, columns` | as `ADD` | `rows × columns` f32 | tolerance | |
 | 9 | `LINEAR` | `m, k, n` | `m × k` f32; `n × k` f32 | `m × n` f32 | tolerance | |
 | 10 | `BATCH_MATMUL` | `batch, m, k, n` | `batch × m × k` f32; `batch × k × n` f32 | `batch × m × n` f32 | tolerance | |
