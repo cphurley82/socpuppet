@@ -2,8 +2,8 @@
  * What the start-up code (start.S) gives a program for the DSP core, and
  * what it wants of one.
  *
- * A program is bare metal: there is no C library and no operating system,
- * and with the MMU off an address is the bus's.
+ * A program is bare metal: there is no operating system, and with the MMU
+ * off an address is the bus's.
  */
 #ifndef SOCPUPPET_FIRMWARE_DSP_H_
 #define SOCPUPPET_FIRMWARE_DSP_H_
@@ -24,10 +24,16 @@ void dsp_main(void);
  * Called if the program faults, on a stack of its own. `cause` is the
  * architecture's number for what went wrong, `at` the instruction, and
  * `address`, for an access that failed, where it was to. A program that
- * does not define it goes quiet instead. Either way the core then sleeps
+ * does not define it goes quiet instead. Once it returns, the core sleeps
  * until it is reset.
  */
 void dsp_fault(uint32_t cause, uint32_t at, uint32_t address);
+
+/*
+ * Starts the program afresh, from anywhere in it, dsp_fault too: as after a
+ * reset, but for the interrupt inputs, which stay armed or not as they are.
+ */
+_Noreturn void dsp_restart(void);
 
 /*
  * Lets one interrupt come from `input`, 0 to 31. The controller switches an

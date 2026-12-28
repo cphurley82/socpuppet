@@ -1,9 +1,18 @@
-/* What the firmware may touch: the card's memory, and the engine's own. */
+/*
+ * What the firmware may touch: its program, the engine's registers, and
+ * the card's memory that the engine is given.
+ */
 #ifndef SOCPUPPET_FIRMWARE_DSP_ENGINE_MEMORY_H_
 #define SOCPUPPET_FIRMWARE_DSP_ENGINE_MEMORY_H_
 
 #include <stdbool.h>
 #include <stdint.h>
+
+/*
+ * Switches the core's MMU on, with that mapped and nothing else. From here
+ * on, a load, a store or a call to anywhere else is a fault (dsp_fault).
+ */
+void map_what_may_be_touched(void);
 
 /*
  * Whether the `length` bytes at `address` are all in the card's memory that

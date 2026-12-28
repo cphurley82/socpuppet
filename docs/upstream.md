@@ -2060,6 +2060,16 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Kind**: a nuisance.
 - **When it lands**: the sentence on that page goes.
 
+### A Hexagon's translator crashes on a word that is no instruction
+
+- **Where**: `target/hexagon/translate.c`, `decode_and_translate_packet`, and what it hands to the code generator (`tcg/optimize.c`, `init_ts_info`).
+- **What is wrong**: a packet that is not one of the architecture's is to raise an exception (cause 0x15, an invalid packet). For some words it is let through as a pair of instructions, and an operation is generated with no operand where one belongs: QEMU stops with a segmentation fault, and the simulation with it.
+- **How to see it**: run a Hexagon over memory full of the word `0x5a5a1975`, which `llvm-mc --disassemble --triple=hexagon` calls an invalid encoding. The stack is `init_ts_info`, `init_arguments`, `tcg_optimize`, `tcg_gen_code`. Memory full of zeros does no harm.
+- **What we do**: nothing in code. It takes a program that jumps into its data. The [DSP engine](models/dsp-engine.md)'s firmware has the MMU stop a jump to anywhere it may not touch, and not one into the card's memory, which it may.
+- **Upstream fix**: refuse the encodings the architecture leaves out as the packet is decoded, as an unknown opcode is.
+- **Kind**: bug.
+- **When it lands**: `tests/python/test_dsp_engine.py` can have the firmware call into a tensor.
+
 ## pciem
 
 [cakehonolulu/pciem](https://github.com/cakehonolulu/pciem), pinned at `f80bbb71` ("Merge pull request #50 from 00xc/kernel/dma/cleanup", 2026-09-30) in `tools/build_pciem.py`. A Linux kernel module that lets a program be a PCIe device on the machine's own bus; `sp.PciemHost` puts the puppet's SSD there ([models/pciem-host.md](models/pciem-host.md)), as the real-host spike found it could ([history/real-host-spike.md](history/real-host-spike.md)). Not part of the wheel: the module is GPLv2 and is built from source, as QBox is. Its README says the kernel components are GPLv2 and the examples dual MIT/GPLv2.

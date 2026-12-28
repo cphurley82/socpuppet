@@ -29,7 +29,9 @@
 	.section .text.start, "ax"
 	.p2align 12
 	.globl _start
+	.globl dsp_restart
 _start:
+dsp_restart:
 	jump reset
 	.rept 15 + CONTROLLER_INTERRUPT
 	jump faulted

@@ -564,6 +564,13 @@ if(SOCPUPPET_HAS_DSP_FIRMWARE)
   get_target_property(_dsp_engine_image dsp_engine_firmware DSP_IMAGE)
   target_compile_definitions(_core PRIVATE
     SOCPUPPET_DSP_ENGINE_FIRMWARE="${_dsp_engine_image}")
+  # The same with accidents in it, beside it for tests/python/
+  # test_dsp_engine.py to find.
+  if(SOCPUPPET_BUILD_TESTS)
+    socpuppet_dsp_engine_firmware(dsp_engine_with_accidents
+      ${PROJECT_SOURCE_DIR}/tests/cpp/dsp/accidents.c)
+    add_dependencies(_core dsp_engine_with_accidents)
+  endif()
 endif()
 if(SKBUILD)
   # Building a wheel: the extension goes inside the installed package.

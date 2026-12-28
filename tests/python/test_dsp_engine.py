@@ -15,8 +15,10 @@ import pytest
 import socpuppet as sp
 from card_with_an_engine import (
     DONE,
+    ENGINE_BASE,
     MEMORY_BASE,
     MEMORY_SIZE,
+    NOWHERE,
     TENSORS,
     At,
     CardWithAnEngine,
@@ -74,6 +76,27 @@ class TestTheMemoryAnEngineIsGiven:
         assert card.play(part()) == (DONE, refused(), EGGS)
 
     @pytest.mark.parametrize(
+        ("skipped", "size"),
+        [
+            pytest.param(0x1000, 0x1000, id="one page"),
+            pytest.param(0x3000, 0xF_A000, id="pages of every size"),
+        ],
+    )
+    def test_may_be_any_whole_pages(self, skipped, size):
+        base = MEMORY_BASE + skipped
+        card = a_card(add=given(base, size))
+        last = base + size - 4
+
+        def part():
+            yield sp.write32(base + 0x200, SPAM)
+            ended = yield from card.carry_out(
+                [Step(COPY, [At(base + 0x200)], At(last))], at=base
+            )
+            return ended, (yield sp.read32(last))
+
+        assert card.play(part()) == (DONE, SPAM)
+
+    @pytest.mark.parametrize(
         ("base", "size"),
         [
             pytest.param(0x03FF_F000, 0x2000, id="where the engine's own is"),
@@ -108,6 +131,85 @@ class TestFirmware:
                     tmp_path / "spam.elf"
                 )
             )
+
+
+def _load_the_firmware_with_accidents(_, engine):
+    from socpuppet import _core
+
+    engine.load_firmware(
+        Path(_core.dsp_engine_firmware).with_name(
+            "dsp_engine_with_accidents.elf"
+        )
+    )
+
+
+#: The operations that go wrong, as tests/cpp/dsp/accidents.c numbers them.
+STORE, LOAD, CALL = 0x1000, 0x1001, 0x1002
+
+
+class TestFirmwareThatGoesWhereItMayNot:
+    """⚠️ What the MMU is for: a DSP core's bus says nothing of a store that
+    nobody answered, and one to somebody else's registers does its harm."""
+
+    @pytest.fixture
+    def card(self):
+        return a_card(load=_load_the_firmware_with_accidents)
+
+    @staticmethod
+    def around(accident, address):
+        """A list with that accident between two copies."""
+        return [
+            Step(COPY, [A], B),
+            Step(accident, [], C, [address]),
+            Step(COPY, [A], C),
+        ]
+
+    @pytest.mark.parametrize(
+        ("accident", "address"),
+        [
+            pytest.param(STORE, 0, id="a store through no pointer"),
+            pytest.param(STORE, NOWHERE, id="a store past the memory"),
+            pytest.param(
+                STORE,
+                ENGINE_BASE + tensor_engine.LIST_LENGTH,
+                id="a store to the card's own registers",
+            ),
+            pytest.param(LOAD, NOWHERE, id="a load from past the memory"),
+            pytest.param(CALL, NOWHERE, id="a call past the memory"),
+        ],
+    )
+    def test_fails_the_step_and_the_cpu_reads_which(
+        self, card, accident, address
+    ):
+        steps = self.around(accident, address)
+
+        def part():
+            yield sp.write32(A.address, SPAM)
+            yield sp.write32(C.address, EGGS)
+            ended = yield from card.carry_out(steps)
+            length = yield from card.read(tensor_engine.LIST_LENGTH)
+            return (
+                ended,
+                length,
+                (yield sp.read32(B.address)),
+                (yield sp.read32(C.address)),
+            )
+
+        assert card.play(part()) == (
+            refused(at=1),
+            len(steps),
+            SPAM,
+            EGGS,
+        )
+
+    def test_carries_the_next_list_out(self, card):
+        def part():
+            yield from card.carry_out(self.around(STORE, NOWHERE))
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return ended, (yield sp.read32(B.address))
+
+        assert card.play(part()) == (DONE, SPAM)
 
 
 class TestAStep:
