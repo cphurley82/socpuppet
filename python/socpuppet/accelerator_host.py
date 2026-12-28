@@ -23,6 +23,7 @@ time has steps that yield nothing.
 
 from __future__ import annotations
 
+import abc
 import contextlib
 from collections.abc import Iterator
 from typing import NamedTuple, Protocol
@@ -66,32 +67,15 @@ def saying_which_card(number: int) -> Iterator[None]:
         raise
 
 
-class CardDriver(Protocol):
-    """🧵 What `Card` needs of a host: what differs from one to the next."""
+class UserDriver(Protocol):
+    """🧵 What a user of a card needs of a host, whoever the user is.
 
-    @property
-    def boot_log(self) -> str:
-        """What the card's ROM and loader said as it last booted.
-
-        Nothing, for a card that boots itself.
-        """
-        ...
-
-    @property
-    def boots_from_host(self) -> bool:
-        """Whether the card has no flash, and this driver boots it.
-
-        Then nobody else will: after a reset by someone else it waits in
-        its ROM until `enable`.
-        """
-        ...
+    A way to send requests and to take their responses, and memory that the
+    card can reach.
+    """
 
     def send(self, request: bytes) -> Steps[None]:
         """Put a request in the ring, and ring the doorbell."""
-        ...
-
-    def receive(self) -> Steps[bytes]:
-        """Take the next response from the ring, waiting for one."""
         ...
 
     def poll(self) -> Steps[bytes | None]:
@@ -102,14 +86,6 @@ class CardDriver(Protocol):
         """Wait for the card's interrupt, or `timeout`, whichever is first.
 
         Another device's interrupt beside the card's may end it too.
-        """
-        ...
-
-    def enable(self) -> Steps[None]:
-        """Enable the card, and wait for its firmware to say it is ready.
-
-        A card that boots from its host, and that nothing has booted since
-        it was powered on or reset, is booted first.
         """
         ...
 
@@ -136,6 +112,43 @@ class CardDriver(Protocol):
         """Give `buffer` back."""
         ...
 
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop the runs of request `last` and before it."""
+        ...
+
+
+class CardDriver(UserDriver, Protocol):
+    """🧵 What `Card` needs of a host: what differs from one to the next."""
+
+    @property
+    def boot_log(self) -> str:
+        """What the card's ROM and loader said as it last booted.
+
+        Nothing, for a card that boots itself.
+        """
+        ...
+
+    @property
+    def boots_from_host(self) -> bool:
+        """Whether the card has no flash, and this driver boots it.
+
+        Then nobody else will: after a reset by someone else it waits in
+        its ROM until `enable`.
+        """
+        ...
+
+    def receive(self) -> Steps[bytes]:
+        """Take the next response from the ring, waiting for one."""
+        ...
+
+    def enable(self) -> Steps[None]:
+        """Enable the card, and wait for its firmware to say it is ready.
+
+        A card that boots from its host, and that nothing has booted since
+        it was powered on or reset, is booted first.
+        """
+        ...
+
     def close(self) -> Steps[None]:
         """Disable the card, which forgets everything it held."""
         ...
@@ -145,10 +158,6 @@ class CardDriver(Protocol):
 
         A card that boots from its host is booted again on the way.
         """
-        ...
-
-    def abort(self, last: int) -> Steps[None]:
-        """Have the card stop the runs of request `last` and before it."""
         ...
 
 
@@ -241,55 +250,25 @@ class Job(NamedTuple):
     life: int
 
 
-class Card:
-    """🧵 The accelerator card, from its host: programs and their runs.
+class CardUser(abc.ABC):
+    """🧵 What a user of a card asks of it: programs, and their runs.
 
-    `driver` is how this host reaches the card (`CardDriver`). `fabric` is
-    the scale-up fabric the card is on, once a fabric manager has made it:
-    until it is ready, a program that uses the link is refused.
+    `driver` is how this host carries the user's requests to the card and
+    the responses back (`UserDriver`). 💡 A user is a `Card` or a kind of its
+    own, and what differs is what becomes of it when the card is reset.
     """
 
-    def __init__(self, driver: CardDriver) -> None:
+    def __init__(self, driver: UserDriver) -> None:
         self._driver = driver
-        self.fabric: Fabric | None = None
         self._last_id = 0
         #: Responses received before anyone asked for them, by ID.
         self._early: dict[int, Response] = {}
         #: How many times the card has been reset: the handles it gave
         #: before the last are stale.
         self._life = 0
-        #: Whether the card is open: from its bring-up until `close`.
-        self._open = True
-        #: Whether someone other than this runtime has reset the card since
-        #: it was last enabled: `recover` enables it again.
-        self._disabled_by_a_reset = False
-
-    @property
-    def boot_log(self) -> str:
-        """What the card's ROM and its loader said as it last booted.
-
-        A line or so for each image, for a card that boots from its host. A
-        boot that failed has its log in its error (`sp.CardBootError`).
-        Empty for one that boots itself, which its host never hears boot.
-        """
-        return self._driver.boot_log
-
-    @property
-    def boots_from_host(self) -> bool:
-        """Whether it is this runtime that boots the card, which has no flash.
-
-        Then nobody else will: after a reset by someone else the card waits
-        in its ROM until `recover`.
-        """
-        return self._driver.boots_from_host
 
     def send(self, request: Request) -> Steps[int]:
-        """Send `request` with an ID of its own, and return the ID.
-
-        A card reset by someone else since the last request is recovered
-        first (`recover`), so that it can answer.
-        """
-        yield from self.recover()
+        """Send `request` with an ID of its own, and return the ID."""
         # IDs go from 1, and 0 is never one.
         self._last_id = self._last_id % 0xFFFF_FFFF + 1
         yield from self._driver.send(
@@ -297,12 +276,9 @@ class Card:
         )
         return self._last_id
 
+    @abc.abstractmethod
     def response_to(self, id_: int) -> Steps[Response]:
         """The response to the request with ID `id_`, waiting for it."""
-        while id_ not in self._early:
-            response = Response.from_bytes((yield from self._driver.receive()))
-            self._early[response.id] = response
-        return self._early.pop(id_)
 
     def ask(self, request: Request) -> Steps[Response]:
         """Send `request`, and return its response, whatever it says."""
@@ -349,8 +325,9 @@ class Card:
         each card of a group, and the fabric is asked once for them all.
         """
         asked = FabricsAsked() if fabrics_asked is None else fabrics_asked
+        fabric = self._the_fabric()
         if uses_the_link(image) and not (
-            self.fabric is not None and (yield from asked.ready(self.fabric))
+            fabric is not None and (yield from asked.ready(fabric))
         ):
             raise FabricNotReady(
                 "This program reaches other cards across the scale-up link, "
@@ -384,18 +361,6 @@ class Card:
             self._driver.free(loading.image)
         _check(accelerator_request.OPCODE_LOAD, response)
         return Handle(response.handle, self._life)
-
-    def assign_id(self, accelerator_id: int) -> Steps[None]:
-        """Give the card its accelerator ID on the scale-up link.
-
-        The fabric manager does this for every card it finds.
-        """
-        yield from self._ask_expecting_ok(
-            Request(
-                opcode=accelerator_request.OPCODE_ASSIGN_ID,
-                accelerator_id=accelerator_id,
-            )
-        )
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""
@@ -511,11 +476,6 @@ class Card:
         )
         return (yield from self.wait(job))
 
-    def close(self) -> Steps[None]:
-        """Disable the card. It forgets its programs."""
-        self._open = False
-        yield from self._driver.close()
-
     def check(self, handle: int) -> Steps[None]:
         """Raise StaleHandle if `handle` is from before the card's last reset.
 
@@ -525,6 +485,106 @@ class Card:
         """
         yield from self._look_for_a_reset()
         self._refuse_if_stale(handle)
+
+    @abc.abstractmethod
+    def _the_fabric(self) -> Fabric | None:
+        """The scale-up fabric the card is on, once there is one."""
+
+    @abc.abstractmethod
+    def _look_for_a_reset(self) -> Steps[None]:
+        """Look for a reset of the card, and forget what it held then."""
+
+    def _refuse_if_stale(self, handle: int) -> None:
+        """Raise StaleHandle if `handle` was given before the last reset.
+
+        A plain number, not a Handle, is sent as it is: it says nothing of
+        when it was given.
+        """
+        if isinstance(handle, Handle) and handle.life != self._life:
+            raise StaleHandle(
+                f"Handle {int(handle)} was given before the card was last "
+                "reset, and the card has forgotten that program: the same "
+                "number may now be another's. Load the program again, and "
+                "use the handle that load gives."
+            )
+
+    def _ask_expecting_ok(self, request: Request) -> Steps[Response]:
+        """`ask`, and raise AcceleratorError unless the card did as asked."""
+        response = yield from self.ask(request)
+        _check(request.opcode, response)
+        return response
+
+
+class Card(CardUser):
+    """🧵 The accelerator card, from its host: programs and their runs.
+
+    `driver` is how this host reaches the card (`CardDriver`). `fabric` is
+    the scale-up fabric the card is on, once a fabric manager has made it:
+    until it is ready, a program that uses the link is refused.
+    """
+
+    _driver: CardDriver
+
+    def __init__(self, driver: CardDriver) -> None:
+        super().__init__(driver)
+        self.fabric: Fabric | None = None
+        #: Whether the card is open: from its bring-up until `close`.
+        self._open = True
+        #: Whether someone other than this runtime has reset the card since
+        #: it was last enabled: `recover` enables it again.
+        self._disabled_by_a_reset = False
+
+    @property
+    def boot_log(self) -> str:
+        """What the card's ROM and its loader said as it last booted.
+
+        A line or so for each image, for a card that boots from its host. A
+        boot that failed has its log in its error (`sp.CardBootError`).
+        Empty for one that boots itself, which its host never hears boot.
+        """
+        return self._driver.boot_log
+
+    @property
+    def boots_from_host(self) -> bool:
+        """Whether it is this runtime that boots the card, which has no flash.
+
+        Then nobody else will: after a reset by someone else the card waits
+        in its ROM until `recover`.
+        """
+        return self._driver.boots_from_host
+
+    def send(self, request: Request) -> Steps[int]:
+        """Send `request` with an ID of its own, and return the ID.
+
+        A card reset by someone else since the last request is recovered
+        first (`recover`), so that it can answer.
+        """
+        yield from self.recover()
+        return (yield from super().send(request))
+
+    def response_to(self, id_: int) -> Steps[Response]:
+        """The response to the request with ID `id_`, waiting for it."""
+        while id_ not in self._early:
+            response = Response.from_bytes((yield from self._driver.receive()))
+            self._early[response.id] = response
+        return self._early.pop(id_)
+
+    def assign_id(self, accelerator_id: int) -> Steps[None]:
+        """Give the card its accelerator ID on the scale-up link.
+
+        The fabric manager does this for every card it finds.
+        """
+        yield from self._ask_expecting_ok(
+            Request(
+                opcode=accelerator_request.OPCODE_ASSIGN_ID,
+                accelerator_id=accelerator_id,
+            )
+        )
+
+    def close(self) -> Steps[None]:
+        """Disable the card. It forgets its programs."""
+        self._open = False
+        yield from self._driver.close()
 
     def was_reset(self) -> Steps[bool]:
         """Whether someone else has reset the card, and it is not yet back.
@@ -545,6 +605,10 @@ class Card:
         if self._disabled_by_a_reset:
             yield from self._driver.enable()
             self._disabled_by_a_reset = False
+
+    def _the_fabric(self) -> Fabric | None:
+        """The scale-up fabric the card is on, once there is one."""
+        return self.fabric
 
     def _look_for_a_reset(self) -> Steps[None]:
         """Look for a reset by someone else: the card is not enabled.
@@ -576,26 +640,6 @@ class Card:
         """Forget what the card held before it started again."""
         self._early.clear()
         self._life += 1
-
-    def _refuse_if_stale(self, handle: int) -> None:
-        """Raise StaleHandle if `handle` was given before the last reset.
-
-        A plain number, not a Handle, is sent as it is: it says nothing of
-        when it was given.
-        """
-        if isinstance(handle, Handle) and handle.life != self._life:
-            raise StaleHandle(
-                f"Handle {int(handle)} was given before the card was last "
-                "reset, and the card has forgotten that program: the same "
-                "number may now be another's. Load the program again, and "
-                "use the handle that load gives."
-            )
-
-    def _ask_expecting_ok(self, request: Request) -> Steps[Response]:
-        """`ask`, and raise AcceleratorError unless the card did as asked."""
-        response = yield from self.ask(request)
-        _check(request.opcode, response)
-        return response
 
 
 _STATUS_NAMES = {
@@ -649,7 +693,132 @@ def reset_through_its_register(registers: int) -> Steps[None]:
     )
 
 
-class PcieCardDriver:
+class _PcieRings:
+    """🎭 One pair of a card's rings, worked through its registers.
+
+    `registers` is where the pair's registers are: 💡 a channel has each at
+    the offset where the card's own block has the control channel's, so this
+    works either. The rings, and the buffers of whoever uses them, are pieces
+    of `memory`. `interrupt` is steps that wait for the card's interrupt, or
+    with a timeout no longer than that.
+    """
+
+    def __init__(
+        self, *, registers: int, memory: Arena, interrupt: InterruptWait
+    ) -> None:
+        self._registers = registers
+        self._memory = memory
+        self._interrupt = interrupt
+        rings = self.allocate(
+            _SLOTS * (accelerator_request.SIZE + accelerator_response.SIZE)
+        )
+        self._requests = rings.address
+        self._responses = rings.address + _SLOTS * accelerator_request.SIZE
+        self._request_tail = 0
+        self._response_head = 0
+
+    def send(self, request: bytes) -> Steps[None]:
+        """Put a request in the ring, once there is room, and ring."""
+        next_tail = (self._request_tail + 1) % _SLOTS
+        # Full until the card has taken the oldest.
+        while (
+            yield from self._get(accelerator_rings.CHANNEL_REQUEST_HEAD)
+        ) == (next_tail):
+            yield wait(_A_MOMENT)
+        slot = self._requests + self._request_tail * accelerator_request.SIZE
+        yield write(slot, request)
+        self._request_tail = next_tail
+        yield from self._set(accelerator_rings.CHANNEL_REQUEST_TAIL, next_tail)
+
+    def poll(self) -> Steps[bytes | None]:
+        """Take the next response, or None if the card has written none."""
+        if (
+            yield from self._get(accelerator_rings.CHANNEL_RESPONSE_TAIL)
+        ) == self._response_head:
+            return None
+        slot = self._responses + self._response_head * accelerator_response.SIZE
+        response: bytes = yield read(slot, accelerator_response.SIZE)
+        self._response_head = (self._response_head + 1) % _SLOTS
+        # Giving the slot back acknowledges the interrupt. A response the
+        # card wrote while the head lagged behind raises none of its own,
+        # which the next call finds by reading the tail first.
+        yield from self._set(
+            accelerator_rings.CHANNEL_RESPONSE_HEAD, self._response_head
+        )
+        return response
+
+    def allocate(self, length: int) -> HostBuffer:
+        """A buffer of `length` bytes of the driver's memory."""
+        at = self._memory.allocate(length)
+        if at is None:
+            raise MemoryError(
+                f"The host memory given to the card's driver has no room for "
+                f"{length} bytes. Give it more, or free buffers."
+            )
+        return HostBuffer(at, length)
+
+    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
+        """Put `data` in `buffer`."""
+        yield write(buffer.address, data)
+
+    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
+        """What is in `buffer`."""
+        data: bytes = yield read(buffer.address, buffer.length)
+        return data
+
+    def free(self, buffer: HostBuffer) -> None:
+        """Give `buffer` back to the driver's memory."""
+        self._memory.release(buffer.address)
+
+    def interrupted(self, *, timeout: int) -> Steps[None]:
+        """Wait for the card's interrupt, or `timeout`, whichever is first.
+
+        Another device's interrupt beside the card's may end it too.
+        """
+        yield from self._interrupt(timeout=timeout)
+
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop the runs of request `last` and before."""
+        yield from self._set(accelerator_rings.CHANNEL_ABORT, last)
+
+    def _start(self) -> Steps[bool]:
+        """Say where the rings are, enable them, and wait for the firmware.
+
+        False if it has not said it is ready within `_READY_TIMEOUT`.
+        """
+        for register, value in {
+            accelerator_rings.CHANNEL_REQUEST_BASE_LOW: self._requests,
+            accelerator_rings.CHANNEL_REQUEST_BASE_HIGH: self._requests >> 32,
+            accelerator_rings.CHANNEL_REQUEST_SLOTS: _SLOTS,
+            accelerator_rings.CHANNEL_RESPONSE_BASE_LOW: self._responses,
+            accelerator_rings.CHANNEL_RESPONSE_BASE_HIGH: self._responses >> 32,
+            accelerator_rings.CHANNEL_RESPONSE_SLOTS: _SLOTS,
+            accelerator_rings.CHANNEL_CONTROL: (
+                accelerator_rings.CHANNEL_CONTROL_ENABLE
+            ),
+        }.items():
+            yield from self._set(register, value)
+        self._request_tail = self._response_head = 0
+        waited = 0
+        while not (
+            (yield from self._get(accelerator_rings.CHANNEL_STATUS))
+            & accelerator_rings.CHANNEL_STATUS_READY
+        ):
+            if waited >= _READY_TIMEOUT:
+                return False
+            yield wait(_A_MOMENT)
+            waited += _A_MOMENT
+        return True
+
+    def _get(self, register: int) -> Steps[int]:
+        value: int = yield read32(self._registers + register)
+        return value
+
+    def _set(self, register: int, value: int) -> Steps[None]:
+        yield write32(self._registers + register, value & 0xFFFF_FFFF)
+
+
+class PcieCardDriver(_PcieRings):
     """🎭 The scripted host's driver for the card, through its registers.
 
     `registers` is where the host placed the card's BAR0, and `memory` and
@@ -670,14 +839,12 @@ class PcieCardDriver:
         interrupt: InterruptWait,
         images: ImageSource | None = None,
     ) -> None:
-        self._registers = registers
+        super().__init__(
+            registers=registers,
+            memory=Arena(memory, memory_size),
+            interrupt=interrupt,
+        )
         self._images = images
-        self._interrupt = interrupt
-        self._memory = Arena(memory, memory_size)
-        self._requests = self.allocate(_SLOTS * accelerator_request.SIZE)
-        self._responses = self.allocate(_SLOTS * accelerator_response.SIZE)
-        self._request_tail = 0
-        self._response_head = 0
         #: Whether the card has no flash, and boots from this host: known
         #: once it has been enabled.
         self.boots_from_host = False
@@ -713,119 +880,17 @@ class PcieCardDriver:
                 free=self.free,
                 interrupt=self._interrupt,
             ).run()
-        for register, value in {
-            accelerator_rings.REQUEST_BASE_LOW: self._requests.address,
-            accelerator_rings.REQUEST_BASE_HIGH: self._requests.address >> 32,
-            accelerator_rings.REQUEST_SLOTS: _SLOTS,
-            accelerator_rings.RESPONSE_BASE_LOW: self._responses.address,
-            accelerator_rings.RESPONSE_BASE_HIGH: self._responses.address >> 32,
-            accelerator_rings.RESPONSE_SLOTS: _SLOTS,
-            accelerator_rings.CONTROL: accelerator_rings.CONTROL_ENABLE,
-        }.items():
-            yield from self._set(register, value)
-        self._request_tail = self._response_head = 0
-        waited = 0
-        while not (
-            (yield from self._get(accelerator_rings.STATUS))
-            & accelerator_rings.STATUS_READY
-        ):
-            if waited >= _READY_TIMEOUT:
-                raise TimeoutError(
-                    f"The accelerator card did not say it was ready within "
-                    f"{_READY_TIMEOUT // ms(1)} ms. Is its firmware running?"
-                )
-            yield wait(_A_MOMENT)
-            waited += _A_MOMENT
-
-    def send(self, request: bytes) -> Steps[None]:
-        """Put a request in the ring, once there is room, and ring."""
-        next_tail = (self._request_tail + 1) % _SLOTS
-        # Full until the card has taken the oldest.
-        while (yield from self._get(accelerator_rings.REQUEST_HEAD)) == (
-            next_tail
-        ):
-            yield wait(_A_MOMENT)
-        slot = (
-            self._requests.address
-            + self._request_tail * accelerator_request.SIZE
-        )
-        yield write(slot, request)
-        self._request_tail = next_tail
-        yield from self._set(accelerator_rings.REQUEST_TAIL, next_tail)
+        if not (yield from self._start()):
+            raise TimeoutError(
+                f"The accelerator card did not say it was ready within "
+                f"{_READY_TIMEOUT // ms(1)} ms. Is its firmware running?"
+            )
 
     def receive(self) -> Steps[bytes]:
         """Take the next response, waiting for the card's interrupt."""
         while (response := (yield from self.poll())) is None:
             yield from self._interrupt()
         return response
-
-    def poll(self) -> Steps[bytes | None]:
-        """Take the next response, or None if the card has written none."""
-        if (
-            yield from self._get(accelerator_rings.RESPONSE_TAIL)
-        ) == self._response_head:
-            return None
-        slot = (
-            self._responses.address
-            + self._response_head * accelerator_response.SIZE
-        )
-        response: bytes = yield read(slot, accelerator_response.SIZE)
-        self._response_head = (self._response_head + 1) % _SLOTS
-        # Giving the slot back acknowledges the interrupt. A response the
-        # card wrote while the head lagged behind raises none of its own,
-        # which the next call finds by reading the tail first.
-        yield from self._set(
-            accelerator_rings.RESPONSE_HEAD, self._response_head
-        )
-        return response
-
-    def allocate(self, length: int) -> HostBuffer:
-        """A buffer of `length` bytes of the driver's memory."""
-        at = self._memory.allocate(length)
-        if at is None:
-            raise MemoryError(
-                f"The host memory given to the card's driver has no room for "
-                f"{length} bytes. Give it more, or free buffers."
-            )
-        return HostBuffer(at, length)
-
-    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
-        """Put `data` in `buffer`."""
-        yield write(buffer.address, data)
-
-    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
-        """What is in `buffer`."""
-        data: bytes = yield read(buffer.address, buffer.length)
-        return data
-
-    def free(self, buffer: HostBuffer) -> None:
-        """Give `buffer` back to the driver's memory."""
-        self._memory.release(buffer.address)
-
-    def interrupted(self, *, timeout: int) -> Steps[None]:
-        """Wait for the card's interrupt, or `timeout`, whichever is first.
-
-        Another device's interrupt beside the card's may end it too.
-        """
-        yield from self._interrupt(timeout=timeout)
-
-    def _read_the_images(self, images: ImageSource) -> CardImages:
-        """What to boot the card with, read now if `images` is a function.
-
-        Files that cannot be read are a boot that failed, as an image the
-        card refuses is: raises CardBootError.
-        """
-        if not callable(images):
-            return images
-        try:
-            return images()
-        except OSError as error:
-            raise CardBootError(
-                "The host could not read what it boots the accelerator card "
-                f"with: {error}. Put the file there, and bring the card up "
-                "again.",
-                boot_log="",
-            ) from error
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it.
@@ -848,10 +913,6 @@ class PcieCardDriver:
         """Disable the card."""
         yield from self._set(accelerator_rings.CONTROL, 0)
 
-    def abort(self, last: int) -> Steps[None]:
-        """Have the card stop the runs of request `last` and before."""
-        yield from self._set(accelerator_rings.ABORT, last)
-
     def reset(self) -> Steps[None]:
         """Reset the card, and enable it again once it has started."""
         yield from self._set(
@@ -859,9 +920,20 @@ class PcieCardDriver:
         )
         yield from self.enable()
 
-    def _get(self, register: int) -> Steps[int]:
-        value: int = yield read32(self._registers + register)
-        return value
+    def _read_the_images(self, images: ImageSource) -> CardImages:
+        """What to boot the card with, read now if `images` is a function.
 
-    def _set(self, register: int, value: int) -> Steps[None]:
-        yield write32(self._registers + register, value & 0xFFFF_FFFF)
+        Files that cannot be read are a boot that failed, as an image the
+        card refuses is: raises CardBootError.
+        """
+        if not callable(images):
+            return images
+        try:
+            return images()
+        except OSError as error:
+            raise CardBootError(
+                "The host could not read what it boots the accelerator card "
+                f"with: {error}. Put the file there, and bring the card up "
+                "again.",
+                boot_log="",
+            ) from error
