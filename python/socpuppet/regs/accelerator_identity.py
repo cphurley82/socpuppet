@@ -45,6 +45,10 @@ INTERFACE_VERSION_FOURTH = 4
 #: has, a program belongs to the channel it was loaded on, and the status
 #: `CONTROL_CHANNEL_ONLY`.
 INTERFACE_VERSION_FIFTH = 5
+#: The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the
+#: firmware reports each error it has and writes a record of it in the event
+#: ring, and the status `MEMORY_ERROR`.
+INTERFACE_VERSION_SIXTH = 6
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18

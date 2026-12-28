@@ -1,0 +1,60 @@
+"""Accelerator event: the registers.
+
+One record of an error, 32 bytes in a slot of the event ring. The words it
+does not use are zero.
+
+Generated from regs/accelerator_event.rdl by tools/regs.py. Do not edit:
+change the register map and run `uv run python tools/lint.py --fix`.
+"""
+
+#: How many bytes of address space the block takes.
+SIZE = 0x20
+
+#: The error's number, as `ERROR_SEQUENCE` was when it was counted. The first
+#: since power-on or a reset is 1. One that is more than the last record's and
+#: 1 says that the errors between have no record.
+SEQUENCE = 0x00
+
+#: Where in the card it arose.
+SOURCE = 0x04
+#: Nowhere: there is no error.
+SOURCE_NONE = 0
+#: The card's memory.
+SOURCE_MEMORY = 1
+#: The card's scale-up link.
+SOURCE_LINK = 2
+#: The card's tensor engine.
+SOURCE_ENGINE = 3
+#: The firmware itself.
+SOURCE_FIRMWARE = 4
+
+#: How bad it is.
+SEVERITY = 0x08
+#: The card put it right and went on: nobody lost anything.
+SEVERITY_CORRECTED = 1
+#: The card could not put it right and can go on: what it hit is lost, and
+#: nothing else.
+SEVERITY_CONTAINED = 2
+#: The card cannot go on. Only the host's reset brings it back.
+SEVERITY_FATAL = 3
+
+#: Where exactly, in the source's own terms. For `MEMORY`, bytes from the
+#: start of the card's memory. For `LINK`, the switch's port the link was on.
+#: For `ENGINE`, the step that failed, counted from 0. For `FIRMWARE`, a
+#: number of the firmware's own that is not 0.
+WHERE = 0x0C
+#: It is not known where, as for an error the memory's log had no room for.
+WHERE_UNKNOWN = 4294967295
+
+#: Whose work it hit, if it hit anybody's.
+CHANNEL = 0x10
+#: The channel, 0 for the control channel.
+CHANNEL_NUMBER_MASK = 0x0000000F
+CHANNEL_NUMBER_SHIFT = 0
+#: It hit the work of a channel: a run, or a program it had loaded. Clear if
+#: it was nobody's.
+CHANNEL_HIT = 1 << 31
+
+#: The `ID`, on that channel, of the request that failed by it, or 0 if none
+#: was running.
+REQUEST = 0x14

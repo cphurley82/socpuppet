@@ -3,9 +3,10 @@
 The host's runtime (`socpuppet.accelerator_host`) writes requests and reads
 responses, and 🎭 the stand-in for the card's firmware
 (`socpuppet.accelerator_firmware`) reads requests and writes responses.
-Each is written once, here, from the register maps the Zephyr firmware
-is built from too: regs/accelerator_request.rdl,
-regs/accelerator_response.rdl and regs/accelerator_identity.rdl.
+A card that reports its errors writes a record of each as well. Each is
+written once, here, from the register maps the Zephyr firmware is built
+from too: regs/accelerator_request.rdl, regs/accelerator_response.rdl,
+regs/accelerator_identity.rdl and regs/accelerator_event.rdl.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from collections.abc import Mapping
 from typing import NamedTuple
 
 from socpuppet.regs import (
+    accelerator_event,
     accelerator_identity,
     accelerator_request,
     accelerator_response,
@@ -138,6 +140,59 @@ class Response(NamedTuple):
             status=word(data, accelerator_response.STATUS),
             handle=word(data, accelerator_response.HANDLE),
             detail=word(data, accelerator_response.DETAIL),
+        )
+
+
+class Event(NamedTuple):
+    """A record of an error the card had (regs/accelerator_event.rdl)."""
+
+    #: The error's number, counted from 1 since the card was powered on or
+    #: reset. A gap between two records is errors with none.
+    sequence: int
+    #: Where it arose, and how bad it is: `accelerator_event.SOURCE_*` and
+    #: `accelerator_event.SEVERITY_*`.
+    source: int
+    severity: int
+    #: Where exactly, in the source's own terms.
+    where: int = 0
+    #: The channel whose work it hit, or None if it was nobody's, and the ID
+    #: of the request there that failed by it, or 0.
+    channel: int | None = None
+    request: int = 0
+
+    def to_bytes(self) -> bytes:
+        """The record as it goes in a slot of the event ring."""
+        return words(
+            accelerator_event.SIZE,
+            {
+                accelerator_event.SEQUENCE: self.sequence,
+                accelerator_event.SOURCE: self.source,
+                accelerator_event.SEVERITY: self.severity,
+                accelerator_event.WHERE: self.where,
+                accelerator_event.CHANNEL: (
+                    0
+                    if self.channel is None
+                    else self.channel | accelerator_event.CHANNEL_HIT
+                ),
+                accelerator_event.REQUEST: self.request,
+            },
+        )
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Event:
+        """A record from the bytes of its slot."""
+        channel = word(data, accelerator_event.CHANNEL)
+        return cls(
+            sequence=word(data, accelerator_event.SEQUENCE),
+            source=word(data, accelerator_event.SOURCE),
+            severity=word(data, accelerator_event.SEVERITY),
+            where=word(data, accelerator_event.WHERE),
+            channel=(
+                channel & accelerator_event.CHANNEL_NUMBER_MASK
+                if channel & accelerator_event.CHANNEL_HIT
+                else None
+            ),
+            request=word(data, accelerator_event.REQUEST),
         )
 
 

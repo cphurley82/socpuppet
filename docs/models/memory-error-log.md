@@ -72,3 +72,4 @@ card_memory_errors: memory-error-log@10060000 {
 - `src/socpuppet/core/memory_error_log_logic.h` is the registers and the queue, with no simulator in it, and `tests/cpp/unit/memory_error_log_logic_test.cpp` says what they do, one behaviour each.
 - `src/socpuppet/models/memory_error_log.h` is the SystemC wrapper, and `tests/python/test_memory_error_log.py` has a script read the log as a CPU would.
 - 💡 It is ours because no open model to borrow was found. RISC-V has a published interface for error records, RERI, with far more in it than this, and no open model of it turned up; this block does not follow it.
+- An accelerator card described with `errors=True` has one beside its memory: [the card's errors](card-errors.md) says what its firmware makes of what it reads.
