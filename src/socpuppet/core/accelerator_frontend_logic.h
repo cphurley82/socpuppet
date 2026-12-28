@@ -46,7 +46,9 @@ namespace socpuppet {
 //
 // On a card that reports its errors it counts them, by source and severity,
 // as the firmware reports each: the host reads the counts with no help from
-// the firmware (docs/models/card-errors.md).
+// the firmware (docs/models/card-errors.md). An error the card cannot go on
+// from, or its watchdog's bite, ends its life: the frontend then answers for
+// it, and hears nothing more its CPU says, until the host resets the card.
 //
 // It also holds the card's straps: what the board says of this card, for
 // its firmware or its host to read. 🎓 A real card's firmware learns them
@@ -94,6 +96,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
 
   // What the frontend asks of the host on its interrupt vectors.
   InterruptRequests& HostInterrupts() { return *this; }
+
+  // The watchdog of the card's CPU has bitten: its firmware hung. On a card
+  // that reports its errors that is one it cannot go on from.
+  void TheWatchdogBit();
 
   // Whether the host has asked for the card to be reset since this was
   // last asked. The frontend has already reset itself; the rest of the
@@ -208,6 +214,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Counts an error the firmware reports, as REPORT takes it. False if there
   // is no such source or severity.
   bool ReportError(std::uint32_t report);
+  // Counts an error, and ends the card's life if it is a fatal one.
+  void Count(std::uint32_t source, std::uint32_t severity);
+  // Whether the card has had an error it cannot go on from.
+  bool HasDied() const { return fatal_ != ACCELERATOR_RINGS_FATAL_NONE; }
 
   // What the board says of the card, set when it is made.
   Straps straps_;
@@ -248,6 +258,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // from the source numbered 1, and how many in all.
   std::array<Counts, ACCELERATOR_RINGS_ERRORS_COUNT> errors_{};
   std::uint32_t error_sequence_ = 0;
+  // Where the error was that the CPU is about to report, or that the card
+  // died of; and what it died of, as its register has it.
+  std::uint32_t error_where_ = 0;
+  std::uint32_t fatal_ = ACCELERATOR_RINGS_FATAL_NONE;
 };
 
 }  // namespace socpuppet

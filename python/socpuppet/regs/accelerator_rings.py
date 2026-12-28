@@ -255,6 +255,28 @@ BOOT_INTERRUPT_ENABLE_LOG = 1 << 3
 #: read tells a host that polls whether there is anything new.
 ERROR_SEQUENCE = 0x0AC
 
+#: Whether the card has had an error it cannot go on from, and where it arose.
+#: The frontend says so by itself, whatever has become of the firmware: until
+#: the host resets the card, its `READY` and every channel's read 0, nothing
+#: can be enabled, and nothing its CPU writes about a ring or its boot is
+#: heard.
+FATAL = 0x0B0
+#: Nowhere: there is no error.
+FATAL_NONE = 0
+#: The card's memory.
+FATAL_MEMORY = 1
+#: The card's scale-up link.
+FATAL_LINK = 2
+#: The card's tensor engine.
+FATAL_ENGINE = 3
+#: The firmware itself.
+FATAL_FIRMWARE = 4
+
+#: Where the error that `FATAL` is about was: an address in the card's memory
+#: for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the
+#: watchdog bit. Zero while `FATAL` is.
+FATAL_WHERE = 0x0B4
+
 #: How many errors the card has had since it was powered on or reset, counted
 #: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
 #: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card

@@ -159,6 +159,11 @@ reg accelerator_error_sequence_r {
     field { sw = r; } VALUE[31:0] = 0;
 };
 
+reg accelerator_fatal_r {
+    desc = "Whether the card has had an error it cannot go on from, and where it arose. The frontend says so by itself, whatever has become of the firmware: until the host resets the card, its `READY` and every channel's read 0, nothing can be enabled, and nothing its CPU writes about a ring or its boot is heard.";
+    field { sw = r; encode = accelerator_error_source_e; } VALUE[31:0] = 0;
+};
+
 // How many errors of one source there have been, by severity.
 regfile accelerator_errors_rf {
     desc = "How many errors the card has had since it was powered on or reset, counted by the frontend: a block for each source, `MEMORY` first, then `LINK`, `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card leaves them as they are.";
@@ -329,6 +334,13 @@ addrmap accelerator_rings {
 
     // The card's errors, on a card that reports them.
     accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
+    accelerator_fatal_r FATAL @ 0xB0;
+
+    reg {
+        desc = "Where the error that `FATAL` is about was: an address in the card's memory for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the watchdog bit. Zero while `FATAL` is.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } FATAL_WHERE @ 0xB4;
+
     accelerator_errors_rf ERRORS[4] @ 0xC0 += 0x10;
 
     // The data channels. Channel n's registers are n * 0x100 bytes from the

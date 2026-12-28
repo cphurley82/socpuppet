@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <tuple>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -72,6 +73,15 @@ struct Rig {
     HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
     CpuWrite(ACCELERATOR_FRONTEND_STATUS, ACCELERATOR_FRONTEND_STATUS_ENABLED);
     CpuWrite(ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);
+  }
+
+  // The same for its first data channel, on a card that has one.
+  void BringAChannelUp() {
+    HostWrite(ACCELERATOR_RINGS_CHANNEL + ACCELERATOR_RINGS_CHANNEL_CONTROL,
+              ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
+    CpuWrite(
+        ACCELERATOR_FRONTEND_CHANNEL + ACCELERATOR_FRONTEND_CHANNEL_CONTROL,
+        ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
   }
 
   void FirmwareReports(std::uint32_t source, std::uint32_t severity) {
@@ -155,6 +165,157 @@ TEST(WhenTheHostDisablesTheCard, ItsErrorsStayCounted) {
 
   EXPECT_EQ(rig.HostRead(CountOf(kMemory, ACCELERATOR_RINGS_ERRORS_CORRECTED)),
             1U);
+}
+
+TEST(WhenTheFirmwareReportsAnErrorItCanGoOnFrom, NothingIsFatal) {
+  Rig rig;
+  rig.BringTheCardUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+  rig.FirmwareReports(kMemory, kContained);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL),
+            ACCELERATOR_RINGS_FATAL_NONE);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL_WHERE), 0U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_READY | ACCELERATOR_RINGS_STATUS_ERRORS);
+}
+
+TEST(WhenTheFirmwareReportsAnErrorItCannotGoOnFrom,
+     TheHostReadsWhatAndWhereItWasAndThatTheCardIsNotReady) {
+  Rig rig({.channels = 1, .reports_errors = true});
+  rig.BringTheCardUp();
+  rig.BringAChannelUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+  rig.FirmwareReports(kMemory, kFatal);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL),
+            ACCELERATOR_RINGS_FATAL_MEMORY);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL_WHERE), 0x1234U);
+  EXPECT_EQ(rig.HostRead(CountOf(kMemory, ACCELERATOR_RINGS_ERRORS_FATAL)), 1U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            1U << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT |
+                ACCELERATOR_RINGS_STATUS_ERRORS);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_CHANNEL +
+                         ACCELERATOR_RINGS_CHANNEL_STATUS),
+            0U);
+}
+
+TEST(WhenTheCardHasDied, NothingItsCpuSaysIsHeard) {
+  Rig rig({.boots_from_host = true, .channels = 1, .reports_errors = true});
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE);
+  rig.BringTheCardUp();
+  rig.BringAChannelUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+  rig.FirmwareReports(kMemory, kFatal);
+  const Rig as_it_died = rig;
+
+  for (const auto& [offset, value] : {
+           std::pair{ACCELERATOR_FRONTEND_CONTROL, 1U},
+           std::pair{ACCELERATOR_FRONTEND_REQUEST_HEAD, 1U},
+           std::pair{ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1U},
+           std::pair{ACCELERATOR_FRONTEND_BOOT_STAGE,
+                     ACCELERATOR_RINGS_BOOT_STAGE_ROM},
+           std::pair{ACCELERATOR_FRONTEND_IMAGE_ASK, 1U},
+           std::pair{ACCELERATOR_FRONTEND_ERROR_WHERE, 0x5678U},
+           std::pair{ACCELERATOR_FRONTEND_REPORT, Error(kFirmware, kFatal)},
+           std::pair{ACCELERATOR_FRONTEND_CHANNEL +
+                         ACCELERATOR_FRONTEND_CHANNEL_CONTROL,
+                     1U},
+           std::pair{ACCELERATOR_FRONTEND_CHANNEL +
+                         ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL,
+                     1U},
+       }) {
+    rig.CpuWrite(offset, value);
+  }
+
+  for (std::uint64_t offset = 0; offset < 2 * ACCELERATOR_RINGS_CHANNEL;
+       offset += 4) {
+    EXPECT_EQ(rig.HostRead(offset), as_it_died.HostRead(offset))
+        << "at " << offset;
+  }
+}
+
+TEST(WhenTheCardHasDied, ItsCpuIsInterruptedNoMore) {
+  Rig rig;
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL);
+  rig.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 1);
+  ASSERT_TRUE(rig.frontend.CpuInterrupting());
+
+  rig.FirmwareReports(kFirmware, kFatal);
+
+  EXPECT_FALSE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenTheHostEnablesACardThatHasDied, ItStaysDisabled) {
+  Rig rig;
+  rig.FirmwareReports(kFirmware, kFatal);
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_CONTROL), 0U);
+}
+
+TEST(WhenTheCardsWatchdogBites, TheCardHasDiedWithNoWordFromItsFirmware) {
+  Rig rig;
+  rig.BringTheCardUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+
+  rig.frontend.TheWatchdogBit();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL),
+            ACCELERATOR_RINGS_FATAL_FIRMWARE);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL_WHERE), 0U);
+  EXPECT_EQ(rig.HostRead(CountOf(kFirmware, ACCELERATOR_RINGS_ERRORS_FATAL)),
+            1U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_ERRORS);
+}
+
+TEST(WhenTheWatchdogOfACardThatHasDiedBites, WhatItDiedOfStays) {
+  Rig rig;
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+  rig.FirmwareReports(kMemory, kFatal);
+
+  rig.frontend.TheWatchdogBit();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL),
+            ACCELERATOR_RINGS_FATAL_MEMORY);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL_WHERE), 0x1234U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_ERROR_SEQUENCE), 1U);
+}
+
+TEST(WhenTheWatchdogOfACardThatReportsNoErrorsBites, TheCardGoesOnAsBefore) {
+  Rig rig(AcceleratorFrontendLogic::Straps{});
+  rig.BringTheCardUp();
+
+  rig.frontend.TheWatchdogBit();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_READY);
+}
+
+TEST(WhenTheHostResetsACardThatHasDied, ItIsAsAtPowerOnAndTakesRequestsAgain) {
+  Rig rig;
+  const Rig fresh;
+  rig.BringTheCardUp();
+  rig.FirmwareReports(kMemory, kCorrected);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
+  rig.FirmwareReports(kMemory, kFatal);
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+
+  for (std::uint64_t offset = 0; offset < ACCELERATOR_RINGS_CHANNEL;
+       offset += 4) {
+    EXPECT_EQ(rig.HostRead(offset), fresh.HostRead(offset)) << "at " << offset;
+    EXPECT_EQ(rig.CpuRead(offset), fresh.CpuRead(offset)) << "at " << offset;
+  }
+  rig.BringTheCardUp();
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_READY | ACCELERATOR_RINGS_STATUS_ERRORS);
 }
 
 TEST(WhenTheCardWasNotMadeToReportItsErrors,
