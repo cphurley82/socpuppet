@@ -8,11 +8,14 @@ import pytest
 
 import socpuppet as sp
 from devicetree_compiler import dtc_errors, needs_dtc
+from elf_files import elf_file
 from processes import run_socpuppet
+from riscv_program import hangs_with_its_watchdog_on
 from socpuppet.boards import accelerator as boards_accelerator
 from socpuppet.boards.accelerator import (
     ACCELERATOR_CLASS,
     DEVICE_ID,
+    FRONTEND_BASE,
     MEMORY_BASE,
     MEMORY_SIZE,
     VENDOR_ID,
@@ -22,8 +25,11 @@ from socpuppet.boards.accelerator import (
 )
 from socpuppet.boards.accelerator_card import interrupt_lines
 from socpuppet.boards.boot import ROM_BASE, from_host, from_rom
+from socpuppet.boards.cpu_kit import SRAM_BASE, WATCHDOG_BASE
 from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
 from socpuppet.pcie_host import PcieFunction
+from socpuppet.regs import accelerator_frontend
+from wiring import what_drives
 from zephyr_module import ZEPHYR_MODULE, clock_rate
 
 ACCELERATOR_BOARD = ZEPHYR_MODULE / "boards/socpuppet/socpuppet_accelerator"
@@ -121,6 +127,54 @@ class TestACardDescribedWithDataChannels:
 
         assert card.endpoint.component.vectors == 4
         assert interrupt_lines(card)[3].path == card.forwarder.irq0.path
+
+
+class TestACardDescribedAsReportingItsErrors:
+    def test_has_a_vector_for_its_events_after_every_other(self):
+        card = add_accelerator_behind_an_endpoint(
+            sp.Platform(), channels=2, neighbours=1, errors=True
+        )
+
+        assert card.endpoint.component.vectors == 5
+        assert interrupt_lines(card)[4].path == card.frontend.event_irq.path
+
+    def test_has_its_watchdog_tell_its_frontend_when_it_bites(self):
+        board = accelerator(host=idle_host, errors=True)
+
+        assert what_drives(board.platform, board.card.frontend.bite) == [
+            board.card.cpu_kit.wdt.bite.path
+        ]
+
+
+class TestACardWhoseCpuHangsWithItsWatchdogOn:
+    @pytest.mark.platform
+    def test_says_that_its_firmware_failed_with_no_word_from_it(self, tmp_path):
+        board = accelerator(host=idle_host, errors=True)
+        board.platform.build()
+        program = hangs_with_its_watchdog_on(watchdog=WATCHDOG_BASE)
+        board.platform.load_elf(
+            elf_file(
+                tmp_path,
+                xlen=32,
+                entry=SRAM_BASE,
+                segments=[(SRAM_BASE, program)],
+            ),
+            via=board.card.cpu.socket,
+        )
+
+        board.platform.run(sp.ms(1))
+
+        fatal, unrecorded = (
+            board.platform.peek32(
+                FRONTEND_BASE + register, via=board.card.cpu.socket
+            )
+            for register in (
+                accelerator_frontend.FATAL,
+                accelerator_frontend.EVENTS_LOST,
+            )
+        )
+        assert fatal == accelerator_frontend.FATAL_FIRMWARE
+        assert unrecorded == 1
 
 
 class TestACardsMemory:

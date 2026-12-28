@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_MODELS_ACCELERATOR_FRONTEND_H_
 #define SOCPUPPET_MODELS_ACCELERATOR_FRONTEND_H_
 
+#include <cstddef>
 #include <span>
 
 #include <systemc>
@@ -9,6 +10,7 @@
 
 #include "socpuppet/core/accelerator_frontend_logic.h"
 #include "socpuppet/models/interrupt_lines.h"
+#include "socpuppet/models/tie_low.h"
 
 namespace socpuppet {
 
@@ -30,15 +32,22 @@ namespace socpuppet {
 // When the host resets the card, `card_reset` is high for kResetHeld: the
 // card's CPU, tensor engine and scale-up port are reset by it, and the
 // frontend resets itself.
+//
+// On a card that reports its errors, `bite` is the line of the CPU's
+// watchdog: it says that the firmware has hung, which nothing the firmware
+// writes could.
 class AcceleratorFrontend : public sc_core::sc_module {
  public:
   tlm_utils::simple_target_socket<AcceleratorFrontend> bar0{"bar0"};
-  // A line for each of the host's vectors: the control channel's, and then
-  // one for each data channel.
+  // A line for each of the host's vectors that are the frontend's: the
+  // control channel's, then one for each data channel, and then the event
+  // ring's, on a card that reports its errors.
   sc_core::sc_vector<sc_core::sc_out<bool>> irq;
   tlm_utils::simple_target_socket<AcceleratorFrontend> cpu{"cpu"};
   sc_core::sc_out<bool> cpu_irq{"cpu_irq"};
   sc_core::sc_out<bool> card_reset{"card_reset"};
+  // May be left unconnected, and is then low.
+  sc_core::sc_in<bool> bite{"bite"};
 
   // How long the card is held in reset: long enough for every part of it
   // to see the line, and short beside anything the host waits for.
@@ -48,7 +57,8 @@ class AcceleratorFrontend : public sc_core::sc_module {
   AcceleratorFrontend(const sc_core::sc_module_name& name,
                       AcceleratorFrontendLogic::Straps straps)
       : sc_module(name),
-        irq("irq", 1 + std::size_t{straps.channels}),
+        irq("irq",
+            1 + std::size_t{straps.channels} + (straps.reports_errors ? 1 : 0)),
         logic_(straps),
         host_lines_("host_lines", irq, logic_.HostInterrupts()) {
     bar0.register_b_transport(this, &AcceleratorFrontend::HostTransport);
@@ -59,9 +69,16 @@ class AcceleratorFrontend : public sc_core::sc_module {
     sensitive << cpus_line_may_have_changed_;
     dont_initialize();
     SC_THREAD(HoldTheCardInReset);
+    SC_METHOD(Bitten);
+    sensitive << bite.pos();
+    dont_initialize();
   }
 
  private:
+  void before_end_of_elaboration() override {
+    TieLowIfUnconnected(bite, tied_low_);
+  }
+
   static std::span<std::uint8_t> DataOf(tlm::tlm_generic_payload& transaction) {
     return {transaction.get_data_ptr(), transaction.get_data_length()};
   }
@@ -88,6 +105,11 @@ class AcceleratorFrontend : public sc_core::sc_module {
                                        : tlm::TLM_ADDRESS_ERROR_RESPONSE);
     if (transaction.is_write()) SomethingMayHaveChanged();
     if (logic_.TakeResetAsked()) reset_asked_.notify(sc_core::SC_ZERO_TIME);
+  }
+
+  void Bitten() {
+    logic_.TheWatchdogBit();
+    SomethingMayHaveChanged();
   }
 
   void HoldTheCardInReset() {
@@ -139,6 +161,7 @@ class AcceleratorFrontend : public sc_core::sc_module {
   sc_core::sc_event cpus_line_may_have_changed_;
   // Notified when the host has asked for the card to be reset.
   sc_core::sc_event reset_asked_;
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
 };
 
 }  // namespace socpuppet
