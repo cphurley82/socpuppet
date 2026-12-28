@@ -118,7 +118,8 @@
 /*
  * Where the registers of the card's scale-up forwarder are, in bytes from the
  * start of this BAR. Zero for a card that has none: one whose scale-up port
- * is its only link.
+ * is its only link. Its interrupt is on the vector after the last channel's,
+ * 1 + `STATUS.CHANNELS`.
  */
 #define ACCELERATOR_RINGS_FORWARDER 0x038U
 
