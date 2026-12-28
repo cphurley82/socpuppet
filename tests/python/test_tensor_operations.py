@@ -70,6 +70,12 @@ class TestAResultLongerThanTheLongestTensor:
                 (1, 8192, 0, 0),
                 id="GATHER",
             ),
+            pytest.param(
+                tensor_operations.select,
+                [zeros(8193), zeros(1), zeros(1)],
+                (8193, 8192, 0, 0),
+                id="SELECT",
+            ),
         ],
     )
     def test_is_refused(self, operation, operands, parameters):

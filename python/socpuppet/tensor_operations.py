@@ -562,7 +562,7 @@ def select(
     """The standard `SELECT`: the second's number where the first is true.
 
     None, which fails the step, for operands that are not the shapes the
-    parameters say.
+    parameters say, or a result longer than a tensor may be.
     """
     np = _numpy()
     rows, columns = parameters[:2]
@@ -576,12 +576,16 @@ def select(
         for each in (first, second)
     ):
         return None
+    if _too_long(rows, columns):
+        return None
     condition = np.frombuffer(truths, dtype=_INDEX).reshape(rows, -1) != 0
     a = np.frombuffer(first, dtype=_FLOAT)
     b = np.frombuffer(second, dtype=_FLOAT)
     shape = (rows, columns)
     return np.where(  # type: ignore[no-any-return]
-        condition,
+        # A row's truth is every number's of it, though neither of the
+        # others has a number for each.
+        np.broadcast_to(condition, shape),
         a.reshape(shape) if a.size > 1 else a[0],
         b.reshape(shape) if b.size > 1 else b[0],
     ).astype(_FLOAT)

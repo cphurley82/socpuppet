@@ -213,7 +213,6 @@ A shape with nothing in it, a matrix of no rows say, may be carried out or refus
 
 🚧 The suite has these as expected failures, for the stand-in alone:
 
-- `SELECT` with a truth for each row and one number for all in both its other operands is refused, unless `columns` is 1. It should be carried out.
 - An atomic whose result is where nothing answers is refused after its word has changed.
 - Some shapes with nothing in them (an `ADD`, `MULTIPLY`, `SCATTER`, `SELECT` or `SOFTMAX` of no columns, a `SELECT` of no rows, an `ATTENTION` of no positions), and a `REARRANGE` with a size below 0 or more numbers than any memory has, raise in numpy. That stops the simulation, where the firmware should hear of an error.
 
