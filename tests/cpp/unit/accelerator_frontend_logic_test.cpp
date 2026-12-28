@@ -259,6 +259,25 @@ TEST(WhenTheFirmwareSaysItIsReadyBeforeItAcknowledgesADisable,
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
 }
 
+TEST(WhenTheHostEnablesTheCardAgainBeforeTheFirmwareAcknowledgesADisable,
+     ItSeesReadyOnlyOnceTheFirmwareSaysSoAfterThat) {
+  Rig rig;
+  rig.HostSetsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  // Said of the card as it was before the host disabled it.
+  rig.CpuWrite(ACCELERATOR_FRONTEND_CONTROL,
+               ACCELERATOR_FRONTEND_CONTROL_READY);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_DISABLED);
+  rig.FirmwareGetsReady();
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
+            ACCELERATOR_RINGS_STATUS_READY);
+}
+
 TEST(WhenTheHostAsksForRunsToBeStopped, TheCpuReadsWhichAndTheHostToo) {
   Rig rig;
   rig.HostSetsUp();
