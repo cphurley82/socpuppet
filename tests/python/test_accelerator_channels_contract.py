@@ -25,12 +25,14 @@ from socpuppet.boards.accelerator import (
     bring_up_the_card,
     card_registers,
 )
+from socpuppet.boards.accelerator_card import PORT_BASE
 from socpuppet.boards.scripted_host import MSI_BASE, RAM_BASE, RAM_SIZE
 from socpuppet.msi_host import MsiHost
 from socpuppet.regs import (
     accelerator_identity,
     accelerator_request,
     accelerator_response,
+    scale_up_port,
 )
 
 pytestmark = pytest.mark.platform
@@ -54,10 +56,13 @@ def a_card_with_two_channels_runs(request, firmware):
 
     `card` is the runtime's, and `one` and `other` its data channels 1 and 2,
     enabled, each a `ChannelHost`. Returns what the steps return, and the
-    platform, which has recorded all that the card sent the host.
+    platform, which has recorded all that the card sent the host. The steps may
+    ask `lets_other_cards_in()`: whether the card's scale-up port has its
+    window on a program's memory open. With a `quantum`, no CPU runs further
+    ahead of the host than that (`Platform.quantum`).
     """
 
-    def run(steps):
+    def run(steps, *, quantum=None):
         returned = []
         programs = programs_of(request.param, firmware)
         images = programs.images()
@@ -84,6 +89,14 @@ def a_card_with_two_channels_runs(request, firmware):
             boot=programs.boot,
             channels=2,
             trace=True,
+        )
+        if quantum is not None:
+            board.platform.quantum = quantum
+        run.lets_other_cards_in = lambda: bool(
+            board.platform.peek32(
+                PORT_BASE + scale_up_port.WINDOW_CONTROL,
+                via=board.card.cpu.socket,
+            )
         )
         board.platform.build()
         programs.load(board.platform, board.card)
@@ -455,6 +468,25 @@ class TestWhenAChannelWithProgramsIsDisabled:
 
         assert statuses == (NO_ROOM, OK)
 
+    def test_no_other_card_reaches_what_one_exported_once_it_is_let_go(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+
+        def steps(card, one, other):
+            yield from one.load(exporting().image(), id_=1)
+            before = run.lets_other_cards_in()
+            yield from one.start_to_disable()
+            while (yield from one.is_releasing()):
+                yield sp.wait(sp.ns(10))
+            return before, run.lets_other_cards_in()
+
+        # The card's CPU keeps in step with the host, or it would have done
+        # what comes after its word by the time the host heard it.
+        lets_them_in, _ = run(steps, quantum=sp.ns(10))
+
+        assert lets_them_in == (True, False)
+
     def test_the_other_channels_programs_stay(
         self, a_card_with_two_channels_runs
     ):
@@ -489,6 +521,20 @@ class TestWhenAChannelIsDisabledInTheMiddleOfARunOfItsOwn:
 
         assert answered == [21]
 
+    def test_nothing_is_put_in_its_response_ring_for_the_run(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            ring = sp.read(one.responses.start, len(one.responses))
+            before = yield ring
+            yield from one.disable()
+            return before, (yield ring)
+
+        (before, after), _ = a_card_with_two_channels_runs(steps)
+
+        assert after == before
+
 
 class TestWhenAChannelAbortsRuns:
     def test_the_others_run_goes_on_until_its_own_channel_aborts_it(
@@ -506,6 +552,23 @@ class TestWhenAChannelAbortsRuns:
 
         assert meanwhile == []
         assert status == ABORTED
+
+    def test_one_it_has_not_started_yet_is_never_run(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            waits = yield from one.load(waiting_for_nobody(), id_=1)
+            adds = yield from one.load(adding(1), id_=2)
+            yield from one.start(waits.handle, bytes(16), id_=3)
+            yield from one.start(adds.handle, a_float(0.5), id_=4)
+            yield sp.wait(LONG_ENOUGH)
+            yield from one.abort(4)
+            yield from one.until_it_has(2)
+            return (yield from one.take_responses())
+
+        responses, _ = a_card_with_two_channels_runs(steps)
+
+        assert [each.status for each in responses] == [ABORTED, ABORTED]
 
     def test_the_others_run_of_an_earlier_id_is_done_as_asked(
         self, a_card_with_two_channels_runs

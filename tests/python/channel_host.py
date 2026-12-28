@@ -160,12 +160,16 @@ class ChannelHost:
     def disable(self):
         """Disable the channel, and wait for the card to let go of it."""
         yield from self.start_to_disable()
-        while (yield from self._get("STATUS")) & RELEASING:
+        while (yield from self.is_releasing()):
             yield sp.wait(sp.us(1))
 
     def start_to_disable(self):
         """Disable the channel, and wait for nobody."""
         yield from self._set("CONTROL", 0)
+
+    def is_releasing(self):
+        """Whether the card has yet to let go of the channel."""
+        return bool((yield from self._get("STATUS")) & RELEASING)
 
     def scribble(self, byte):
         """Use the channel's memory for something else: all of it `byte`."""
