@@ -56,8 +56,9 @@ DEVICE_ID = 0xACC0
 ACCELERATOR_CLASS = 0x12_00_00
 #: The most interrupt vectors a card with no data channels has
 #: (`interrupt_lines`): the scripted host keeps so many of its interrupt
-#: numbers for each card. ⚠️ A card with data channels has more, and shares
-#: the next cards' numbers.
+#: numbers for each card. ⚠️ A card with data channels has more, and so has
+#: one that has a forwarder and reports its errors: it shares the next cards'
+#: numbers.
 MOST_VECTORS = 2
 
 #: Where the host finds a forwarder's registers in the card's BAR0, on a
@@ -117,6 +118,8 @@ class AcceleratorCard(NamedTuple):
     forwarder: Placed | None = None
     #: How many data channels it has beside its control channel.
     channels: int = 0
+    #: Whether it reports its errors to its host.
+    errors: bool = False
 
 
 def scripted_firmware() -> AcceleratorFirmware:
@@ -241,6 +244,7 @@ def add_accelerator_function(
     serial_number: int = 0,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -276,6 +280,11 @@ def add_accelerator_function(
     channel, up to `AcceleratorFrontend.MOST_CHANNELS`: a pair of rings each,
     for as many users. Its firmware answers on every one, the real one and
     🎭 the stand-in alike.
+
+    With `errors`, the card reports its errors to its host
+    (docs/models/card-errors.md): it has an event ring, with an interrupt
+    vector of its own, and its frontend hears its watchdog bite. 🚧 Neither
+    the stand-in for its firmware nor the real one reports any yet.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(
@@ -308,6 +317,7 @@ def add_accelerator_function(
             forwarder_offset=FORWARDER_OFFSET if neighbours else 0,
             boots_from_host=boot is from_host,
             channels=channels,
+            errors=errors,
         ),
     )
     dma = place.add("dma", DmaEngine())
@@ -349,6 +359,8 @@ def add_accelerator_function(
     )
     if cpu_kit is not None:
         platform.connect(frontend.card_reset, cpu_kit.plic.reset)
+        if errors:
+            platform.connect(cpu_kit.wdt.bite, frontend.bite)
     platform.connect(frontend.card_reset, engine.reset)
     platform.connect(frontend.card_reset, port.reset)
     # What the CPU sees: the four devices' registers, and the memory.
@@ -394,6 +406,7 @@ def add_accelerator_function(
         boot_flash=boot_flash,
         forwarder=forwarder,
         channels=channels,
+        errors=errors,
     )
 
 
@@ -402,7 +415,8 @@ def interrupt_lines(card: AcceleratorCard) -> list[Port]:
 
     Vector 0's says there are responses on the control channel, and vector
     n's that there are on data channel n. A card with a forwarder has one
-    more after those, whose line says a link to a neighbour has changed.
+    more after those, whose line says a link to a neighbour has changed. A
+    card that reports its errors has one for its events, the last.
     """
     lines = [
         getattr(card.frontend, f"irq{channel}")
@@ -410,6 +424,8 @@ def interrupt_lines(card: AcceleratorCard) -> list[Port]:
     ]
     if card.forwarder is not None:
         lines.append(card.forwarder.irq0)
+    if card.errors:
+        lines.append(card.frontend.event_irq)
     return lines
 
 
@@ -439,6 +455,7 @@ def add_accelerator_behind_an_endpoint(
     serial_number: int = 0,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
 
@@ -458,6 +475,7 @@ def add_accelerator_behind_an_endpoint(
         serial_number=serial_number,
         neighbours=neighbours,
         channels=channels,
+        errors=errors,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -487,6 +505,7 @@ def add_accelerator(
     device: int = 0,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
@@ -508,6 +527,7 @@ def add_accelerator(
         serial_number=device,
         neighbours=neighbours,
         channels=channels,
+        errors=errors,
     )
     assert card.endpoint is not None
     connect_the_link(platform, root_complex, card.endpoint, device=device)

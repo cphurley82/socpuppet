@@ -12,6 +12,7 @@ from socpuppet.boards import cpu_kit
 ZERO = 0
 T0 = 5
 T1 = 6
+T2 = 7
 #: The first two arguments of a call, which is how one stage of a boot
 #: hands the next its hart's number and its devicetree.
 A0 = 10
@@ -43,6 +44,11 @@ def lui(rd, upper20):
 def li(rd, value):
     """rd = value, which is 0 to 2047."""
     return (value << 20) | (ZERO << 15) | (rd << 7) | 0x13
+
+
+def addi(rd, rs1, value):
+    """rd = rs1 + value, which is 0 to 2047."""
+    return (value << 20) | (rs1 << 15) | (rd << 7) | 0x13
 
 
 def sb(rs2, rs1):
@@ -108,6 +114,33 @@ def says(text, *, uart, then=WFI):
     for byte in text.encode("ascii"):
         program += [li(T1, byte), sb(T1, T0)]
     program += [then, BACK_ONE]
+    return machine_code(program)
+
+
+def hangs_with_its_watchdog_on(*, watchdog):
+    """A program for a 32-bit CPU that switches its watchdog on, and hangs.
+
+    `watchdog` is where the watchdog's registers are, a whole number of
+    4 KiB pages. It bites ten ticks later, about 300 µs, since nobody feeds
+    it (docs/models/watchdog.md has the registers).
+    """
+    assert watchdog % 0x1000 == 0
+    key, compare, configuration = 0x1C, 0x20, 0x00
+    unlock = store(T1, T0, key, xlen=32)
+    program = [
+        lui(T0, watchdog >> 12),
+        lui(T1, 0x51F),
+        addi(T1, T1, 0x15E),
+        unlock,
+        li(T2, 10),
+        store(T2, T0, compare, xlen=32),
+        unlock,
+        # Count, and reset the CPU when the count runs out.
+        lui(T2, 1),
+        addi(T2, T2, 0x100),
+        store(T2, T0, configuration, xlen=32),
+        SPIN,
+    ]
     return machine_code(program)
 
 

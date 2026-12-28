@@ -64,6 +64,14 @@ class AcceleratorFrontend(Component):
     register block, and `cpu_irq` is high while the frontend has something
     to tell the CPU that the CPU asked to be told.
 
+    With `errors`, the card reports its errors
+    (docs/models/card-errors.md): the frontend counts each that the firmware
+    reports, and keeps track of one ring more, of events, which the firmware
+    writes a record of each in. `event_irq` is the line for the last of the
+    card's vectors, which says there are records, or that the card has had
+    an error it cannot go on from. `bite` is the line of its CPU's watchdog,
+    which says so when the firmware cannot.
+
     When the host resets the card, `card_reset` is high for a microsecond:
     it goes to everything on the card that a reset starts again, and the
     frontend resets itself.
@@ -86,6 +94,7 @@ class AcceleratorFrontend(Component):
     forwarder_offset: int = 0
     boots_from_host: bool = False
     channels: int = 0
+    errors: bool = False
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
     #: The most data channels its registers have room for.
@@ -114,6 +123,13 @@ class AcceleratorFrontend(Component):
             ),
             # A card whose host never resets it may leave this alone.
             wire_out("card_reset", required=False),
+            # A host may poll the event ring too, and a card may have no
+            # watchdog.
+            *(
+                (wire_out("event_irq", required=False), wire_in("bite"))
+                if self.errors
+                else ()
+            ),
         )
 
     @property
