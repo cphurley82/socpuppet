@@ -660,6 +660,8 @@ class FabricManager:
             if (
                 number in self._ports
                 or number in self._unheard
+                # Its link may be up all the same, with only its ROM there.
+                or number in self._did_not_boot
                 or serial not in port_of
             ):
                 continue

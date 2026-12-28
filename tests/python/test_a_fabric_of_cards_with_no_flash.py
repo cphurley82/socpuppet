@@ -40,7 +40,11 @@ from socpuppet.boards.grid import (
     pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import WINDOWS_FOR_EVERY_BUS
-from socpuppet.fabric_manager import CardBooted
+from socpuppet.fabric_manager import (
+    CardBooted,
+    CardDidNotBoot,
+    FabricMarked,
+)
 
 pytestmark = pytest.mark.platform
 
@@ -159,6 +163,41 @@ class TestABladeWhoseHostCannotReadItsImagesAfterACardsReset:
         assert list(failure.errors) == [UNLUCKY]
         assert str(tmp_path) in str(failure)
         assert unreached == []
+
+
+class TestABladeWhoseHostCannotReadItsImagesAfterACpuStartsAgainByItself:
+    # Nothing resets the card, so its link stays up, with only its ROM there.
+    def test_the_card_is_left_out_and_the_others_go_on(self, tmp_path):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            blade.images = images_in(tmp_path)
+            yield from blade.bite(UNLUCKY)
+            said = yield from blade.fabric.mend()
+            return said, (
+                yield from do_not_reach(
+                    without(UNLUCKY, blade.cards), without(UNLUCKY, IDS)
+                )
+            )
+
+        said, unreached = on_a_blade(steps)
+
+        assert [
+            each.card for each in said if isinstance(each, CardDidNotBoot)
+        ] == [UNLUCKY]
+        assert said[-1] == FabricMarked(ready=True)
+        assert unreached == []
+
+    def test_it_is_brought_in_once_they_are_there(self, tmp_path):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            blade.images = images_in(tmp_path)
+            yield from blade.bite(UNLUCKY)
+            yield from blade.fabric.mend()
+            scripted_images().write_to(tmp_path)
+            yield from blade.fabric.mend_until_whole()
+            return (yield from do_not_reach(blade.cards))
+
+        assert on_a_blade(steps) == []
 
 
 class TestAGridWithAChipWhoseCpuStartsAgainByItself:
