@@ -158,6 +158,83 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 <!-- regs:tensor_descriptor end -->
 
+## The contract
+
+Any engine behind these registers must do what this section says, whatever carries the steps out: 🎭 the stand-in, or a real core with firmware of its own. The card's firmware, the lowering that writes a model's program and the cards across the link count on it. The suite holds each engine to it, a test for each promise:
+
+- `tests/python/test_tensor_engine_contract.py`: the registers, the list, each refusal, the atomics, `WAIT`, `ABORT`, a reset, and another card's memory.
+- `tests/python/test_tensor_operations_contract.py`: each standard operation, held to numpy's answer.
+
+Beside what is above, it says:
+
+- **A step is done or it is refused.** Of a refused step nothing is written, not even the part of its result that has a place. The steps before it are done, the ones after it are not, and the engine takes the next `RUN`.
+- **Shapes are worked out without overflow.** Parameters are 32 bits each, so `rows × columns × 4` can be more than 32 bits hold, and a step whose lengths only match what is left is refused.
+- **An operand may be anywhere that is a multiple of 4**, and of nothing more: a tensor can be a part of another. A list starts at a multiple of 16.
+- **A result may take the place of an operand**: `ADD`'s of either one it is as long as, `RELU`'s of its operand, and `SCATTER`'s of its matrix. 🎓 Programs add to their activations and keep a cache in place. An engine need not allow it of any other step.
+- **A write that means nothing is refused on the bus**: a command there is not, a `RUN` while `BUSY`, a register that is only read. A debugger reads the registers and cannot write them.
+- **`WAIT` compares numbers that are never negative.** How often it looks at its word is the engine's own.
+- **After a reset the engine takes a `RUN`** once the reset is over, whatever it was doing before.
+- **With no scale-up port, a step for another card is refused** as `OUTSIDE_WINDOW`. An engine that cannot reach other cards yet does the same, and never takes the address for one of its own memory's.
+- **What an operation only moves or compares is exact**, to the last bit. A float it works out is within the engine's **tolerance** of numpy's: a share, which the engine states, of the largest number in the step's answer. The stand-in's is 0. 🎓 Floats added in another order round differently, and a vector unit adds in an order of its own.
+- **`ATTENTION` answers for a head the same whatever heads are beside it**, to the last bit, on every engine: a model whose heads are split across cards rests on it.
+
+How long a list takes is no part of it.
+
+### Each operation's shapes
+
+An operand is a row of 32-bit numbers: `f32` is a float, `i32` an integer with a sign, `any` 32 bits that the operation never looks into. The table says how many of them each operand has, and the result. A step is refused if it has another number of operands, if one of them is another length, if `RESULT_LENGTH` is not the result's, or for what the last column says. [What each one works out](#what-socpuppettensor_operations-has) is above.
+
+| Number | Name | Parameters | Operands | Result | Answer | Refused too |
+|---|---|---|---|---|---|---|
+| 1 | `MATMUL` | `m, k, n` | `m × k` f32; `k × n` f32 | `m × n` f32 | tolerance | |
+| 2 | `ADD` | `rows, columns` | `rows × columns` f32; as many, or `columns`, f32 | `rows × columns` f32 | tolerance | |
+| 3 | `RELU` | none | any number of f32 | as many f32 | tolerance | |
+| 4 | `COPY` | none | any number of bytes | the same bytes | exact | |
+| 5 | `GATHER` | `rows, columns` | `rows × columns` any; `picked` i32, any number | `picked × columns` any | exact | an index below 0, or not below `rows` |
+| 6 | `RMS_NORM` | `rows, columns` | `rows × columns` f32; `columns` f32 | `rows × columns` f32 | tolerance | |
+| 7 | `ATTENTION` | `positions, heads, size` | three of `positions × heads × size` f32 | as many as one f32 | tolerance | |
+| 8 | `MULTIPLY` | `rows, columns` | as `ADD` | `rows × columns` f32 | tolerance | |
+| 9 | `LINEAR` | `m, k, n` | `m × k` f32; `n × k` f32 | `m × n` f32 | tolerance | |
+| 10 | `BATCH_MATMUL` | `batch, m, k, n` | `batch × m × k` f32; `batch × k × n` f32 | `batch × m × n` f32 | tolerance | |
+| 11 | `UNARY` | `function` | any number of f32 | as many f32 | tolerance | a function not 1 to 3 |
+| 12 | `MEAN` | `rows, columns` | `rows × columns` f32 | `rows` f32 | tolerance | |
+| 13 | `SOFTMAX` | `rows, columns` | `rows × columns` f32 | `rows × columns` f32 | tolerance | |
+| 14 | `REARRANGE` | `dimensions` | any number of any; `1 + 2 × dimensions` i32 | the sizes multiplied, any | exact | a start or a stride below 0, a size below 1, a number past the operand's end |
+| 15 | `CONCATENATE` | `rows, first, second` | `rows × first` any; `rows × second` any | `rows × (first + second)` any | exact | |
+| 16 | `INTEGER` | `count, kind` | `count` i32; `count`, or 1, i32 | `count` i32, which wrap at 32 bits | exact | a kind not 1 to 7 |
+| 17 | `SELECT` | `rows, columns` | `rows × columns`, or `rows`, i32; then two of `rows × columns`, or 1, any | `rows × columns` any | exact | |
+| 18 | `SCATTER` | `rows, columns` | `rows × columns` any; `put × columns` any; `put` i32, any number | `rows × columns` any | exact | an index below 0, or not below `rows` |
+| 19 | `CACHED_ATTENTION` | `positions, heads, size` | `heads × size` f32; `positions × 2 × heads × size` f32; 1 i32 | `heads × size` f32 | tolerance | a position below 0, or not below `positions` |
+
+A shape with nothing in it, a matrix of no rows say, may be carried out or refused. Either way the list ends and the registers say how.
+
+### What the stand-in does not do yet
+
+🚧 The suite has these as expected failures, for the stand-in alone:
+
+- `SELECT` with a truth for each row and one number for all in both its other operands is refused, unless `columns` is 1. It should be carried out.
+- An atomic whose result is where nothing answers is refused after its word has changed.
+- Some shapes with nothing in them (an `ADD`, `MULTIPLY`, `SCATTER`, `SELECT` or `SOFTMAX` of no columns, a `SELECT` of no rows, an `ATTENTION` of no positions), and a `REARRANGE` with a size below 0 or more numbers than any memory has, raise in numpy. That stops the simulation, where the firmware should hear of an error.
+
+### Putting another engine under it
+
+An engine is an entry in `ENGINES`, in `tests/python/tensor_engines.py`, and no test is edited:
+
+```python
+EngineUnderContract(
+    name="the DSP engine",
+    add=add_the_engine,        # adds it to a platform; what it returns has its ports
+    load=load_its_firmware,    # once the platform is built
+    operations=frozenset({COPY, ADD, MATMUL}),
+    has=frozenset({WAIT}),     # of REMOTE, ATOMICS and WAIT
+    tolerance=1e-5,
+    patience=sp.ms(50),        # how much simulated time a list may take
+    missing=why_it_is_not_here,  # for an engine this build may not have
+)
+```
+
+What the engine does not have yet it leaves out of `operations` and `has`, and each test that wants it is skipped with a reason that names it. What is the stand-in's alone, its table of Python operations and the operands it lends them, is in `tests/python/test_tensor_engine_stand_in.py` and `tests/python/test_tensor_operations.py`.
+
 ## What it leaves out
 
 - **Time.** A list is carried out in no simulated time at all, however big its tensors, but for the time a `WAIT` waits. 🚧 A timing model comes later.
