@@ -71,6 +71,19 @@ class SomeOperations : public TensorOperations {
   }
 };
 
+// The card's memory, which says where each read of it began.
+class WatchedMemory : public MemoryAt {
+ public:
+  using MemoryAt::MemoryAt;
+
+  std::vector<std::uint64_t> reads_began_at;
+
+  bool Read(std::uint64_t address, std::span<std::uint8_t> out) override {
+    reads_began_at.push_back(address);
+    return MemoryAt::Read(address, out);
+  }
+};
+
 // The other cards on the scale-up link, in the place of the card's port:
 // each peer's window, by its accelerator ID, which refuses as it is told.
 class SomePeers : public PeerMemory {
@@ -206,7 +219,7 @@ struct Rig {
   explicit Rig(std::size_t memory_size = MemoryAt::kDefaultSize)
       : memory(kMemory, memory_size) {}
 
-  MemoryAt memory;
+  WatchedMemory memory;
   SomePeers peers;
   SomeOperations operations;
   SomeTimePassing time{memory};
@@ -398,6 +411,22 @@ TEST(WhenAStepSaysItHasMoreThanThreeOperands, TheStepFails) {
   rig.Run({four});
 
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
+
+// 💡 An engine that believed the count would read whatever the words after
+// the third operand's say, and make room for as many operands as it is told.
+TEST(WhenAStepSaysItHasMoreThanThreeOperands, NothingIsReadButItsDescriptor) {
+  Rig rig;
+  Step four;
+  four.operation = kEcho;
+  four.operands = {kA, kB, kC};
+  four.operands_said = 4;
+  four.result = kD;
+  four.length = 16;
+
+  rig.Run({four});
+
+  EXPECT_THAT(rig.memory.reads_began_at, ElementsAre(kList));
 }
 
 // The card's memory is 64 KiB long.
