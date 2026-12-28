@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_CORE_ACCELERATOR_FRONTEND_LOGIC_H_
 #define SOCPUPPET_CORE_ACCELERATOR_FRONTEND_LOGIC_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -43,6 +44,10 @@ namespace socpuppet {
 // host asked for that. The frontend moves none of a boot's bytes
 // and judges none of them: the card's ROM and loader do.
 //
+// On a card that reports its errors it counts them, by source and severity,
+// as the firmware reports each: the host reads the counts with no help from
+// the firmware (docs/models/card-errors.md).
+//
 // It also holds the card's straps: what the board says of this card, for
 // its firmware or its host to read. 🎓 A real card's firmware learns them
 // from fuses and pins set when the card is made.
@@ -65,6 +70,9 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     bool boots_from_host = false;
     // How many data channels the card has, beside its control channel.
     std::uint32_t channels = 0;
+    // Whether the card reports its errors: it counts them, and tells its
+    // host of them.
+    bool reports_errors = false;
   };
 
   AcceleratorFrontendLogic() = default;
@@ -190,6 +198,17 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // The host answers what the card's loader asked.
   void AnswerLoader(std::uint32_t answer);
 
+  // How many errors of one source there have been, by severity: the register
+  // of the severity numbered n is n - 1 words from the first.
+  using Counts = std::array<std::uint32_t, 3>;
+
+  // What a register about the card's errors that both blocks have reads as.
+  // Nothing if there is none at `offset`, as on a card that reports none.
+  std::optional<std::uint32_t> ReadErrorRegister(std::uint64_t offset) const;
+  // Counts an error the firmware reports, as REPORT takes it. False if there
+  // is no such source or severity.
+  bool ReportError(std::uint32_t report);
+
   // What the board says of the card, set when it is made.
   Straps straps_;
   // The card's channels, by number: the control channel is channel 0, and
@@ -224,6 +243,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   std::uint64_t boot_log_address_ = 0;
   std::uint32_t boot_log_size_ = 0;
   std::uint32_t boot_log_length_ = 0;
+
+  // The card's errors since power-on or a reset: how many of each source,
+  // from the source numbered 1, and how many in all.
+  std::array<Counts, ACCELERATOR_RINGS_ERRORS_COUNT> errors_{};
+  std::uint32_t error_sequence_ = 0;
 };
 
 }  // namespace socpuppet

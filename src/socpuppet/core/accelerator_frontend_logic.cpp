@@ -70,6 +70,25 @@ constexpr std::uint32_t kCanInterruptTheHost =
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK |
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG;
 
+// A register that both blocks have is at the same offset in each.
+static_assert(ACCELERATOR_FRONTEND_ERROR_SEQUENCE ==
+              ACCELERATOR_RINGS_ERROR_SEQUENCE);
+static_assert(ACCELERATOR_FRONTEND_ERRORS == ACCELERATOR_RINGS_ERRORS);
+static_assert(ACCELERATOR_FRONTEND_ERRORS_STRIDE ==
+              ACCELERATOR_RINGS_ERRORS_STRIDE);
+
+// The counts of a source's errors are in the order the severities are
+// numbered in, a word each.
+constexpr std::uint64_t CountWithin(std::uint32_t severity) {
+  return (severity - 1) * kRegisterBytes;
+}
+static_assert(CountWithin(ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED) ==
+              ACCELERATOR_RINGS_ERRORS_CORRECTED);
+static_assert(CountWithin(ACCELERATOR_FRONTEND_REPORT_SEVERITY_CONTAINED) ==
+              ACCELERATOR_RINGS_ERRORS_CONTAINED);
+static_assert(CountWithin(ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL) ==
+              ACCELERATOR_RINGS_ERRORS_FATAL);
+
 }  // namespace
 
 std::optional<std::uint32_t>
@@ -301,6 +320,23 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
   }
 }
 
+std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadErrorRegister(
+    std::uint64_t offset) const {
+  if (!straps_.reports_errors) return std::nullopt;
+  if (offset == ACCELERATOR_RINGS_ERROR_SEQUENCE) return error_sequence_;
+  if (offset < ACCELERATOR_RINGS_ERRORS) return std::nullopt;
+  const std::uint64_t source =
+      (offset - ACCELERATOR_RINGS_ERRORS) / ACCELERATOR_RINGS_ERRORS_STRIDE;
+  const std::uint64_t within =
+      (offset - ACCELERATOR_RINGS_ERRORS) % ACCELERATOR_RINGS_ERRORS_STRIDE;
+  const std::uint64_t severity = within / kRegisterBytes;
+  if (source >= errors_.size() || severity >= Counts{}.size() ||
+      within % kRegisterBytes != 0) {
+    return std::nullopt;
+  }
+  return errors_[source][severity];
+}
+
 bool AcceleratorFrontendLogic::ReadHostRegister(
     std::uint64_t offset, std::span<std::uint8_t> out) const {
   if (out.size() != kRegisterBytes) return false;
@@ -318,7 +354,8 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
   switch (offset) {
     case ACCELERATOR_RINGS_STATUS:
       return (Control().ready ? ACCELERATOR_RINGS_STATUS_READY : 0U) |
-             straps_.channels << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT;
+             straps_.channels << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT |
+             (straps_.reports_errors ? ACCELERATOR_RINGS_STATUS_ERRORS : 0U);
     case ACCELERATOR_RINGS_FORWARDER:
       return straps_.forwarder_offset;
     case ACCELERATOR_RINGS_BOOT_STATUS:
@@ -326,8 +363,9 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
     case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
       return boot_interrupt_enable_;
     default:
-      const auto boot = ReadBootRegister(offset);
-      return boot ? boot : Control().ReadHostRegister(offset);
+      if (const auto boot = ReadBootRegister(offset)) return boot;
+      if (const auto error = ReadErrorRegister(offset)) return error;
+      return Control().ReadHostRegister(offset);
   }
 }
 
@@ -464,6 +502,10 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
     std::uint64_t offset) const {
   switch (offset) {
+    case ACCELERATOR_FRONTEND_CONTROL:
+      return (Control().ready ? ACCELERATOR_FRONTEND_CONTROL_READY : 0U) |
+             (straps_.reports_errors ? ACCELERATOR_FRONTEND_CONTROL_ERRORS
+                                     : 0U);
     case ACCELERATOR_FRONTEND_SERIAL_NUMBER:
       return straps_.serial_number;
     case ACCELERATOR_FRONTEND_MEMORY_SIZE:
@@ -473,8 +515,9 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
     case ACCELERATOR_FRONTEND_INTERRUPTING:
       return ChannelsInterruptingTheCpu();
     default:
-      const auto boot = ReadBootRegister(offset);
-      return boot ? boot : Control().ReadCpuRegister(offset);
+      if (const auto boot = ReadBootRegister(offset)) return boot;
+      if (const auto error = ReadErrorRegister(offset)) return error;
+      return Control().ReadCpuRegister(offset);
   }
 }
 
@@ -503,6 +546,8 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
     case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
       Control().interrupt_enable = value & kCanInterrupt;
       break;
+    case ACCELERATOR_FRONTEND_REPORT:
+      return ReportError(value);
     case ACCELERATOR_FRONTEND_BOOT_STAGE:
       // The same firmware may run on a card that boots itself, whose host
       // was never told of stages. It writes no other boot register: those
@@ -540,6 +585,22 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
     default:
       return Control().WriteCpuRegister(offset, value);
   }
+  return true;
+}
+
+bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
+  const std::uint32_t source =
+      (report & ACCELERATOR_FRONTEND_REPORT_SOURCE_MASK) >>
+      ACCELERATOR_FRONTEND_REPORT_SOURCE_SHIFT;
+  const std::uint32_t severity =
+      (report & ACCELERATOR_FRONTEND_REPORT_SEVERITY_MASK) >>
+      ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT;
+  if (!straps_.reports_errors || source < 1 || source > errors_.size() ||
+      severity < 1 || severity > Counts{}.size()) {
+    return false;
+  }
+  ++errors_[source - 1][severity - 1];
+  ++error_sequence_;
   return true;
 }
 

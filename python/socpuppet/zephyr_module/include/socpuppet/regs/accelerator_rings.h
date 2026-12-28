@@ -38,6 +38,12 @@
  */
 #define ACCELERATOR_RINGS_STATUS_CHANNELS_MASK  0x00000F00U
 #define ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT 8U
+/*
+ * The card reports its errors, as the board made it: it has the registers
+ * that are about errors and events. On a card that does not, an access to one
+ * of those is refused.
+ */
+#define ACCELERATOR_RINGS_STATUS_ERRORS         (1U << 12U)
 
 /*
  * Where the request ring is in the host's memory, the low 32 bits. Set it
@@ -307,6 +313,32 @@
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOADER_RESULT (1U << 1U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK     (1U << 2U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG           (1U << 3U)
+
+/*
+ * How many errors the card has had since it was powered on or reset, of every
+ * source and severity: the number of the last one, as its record has it. One
+ * read tells a host that polls whether there is anything new.
+ */
+#define ACCELERATOR_RINGS_ERROR_SEQUENCE 0x0ACU
+
+/*
+ * How many errors the card has had since it was powered on or reset, counted
+ * by the frontend: a block for each source, `MEMORY` first, then `LINK`,
+ * `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
+ * leaves them as they are.
+ */
+#define ACCELERATOR_RINGS_ERRORS        0x0C0U
+#define ACCELERATOR_RINGS_ERRORS_STRIDE 0x010U
+#define ACCELERATOR_RINGS_ERRORS_COUNT  4U
+
+/* How many the card corrected. */
+#define ACCELERATOR_RINGS_ERRORS_CORRECTED 0x000U
+
+/* How many it could not correct, and went on from. */
+#define ACCELERATOR_RINGS_ERRORS_CONTAINED 0x004U
+
+/* How many it could not go on from, which is 0 or 1. */
+#define ACCELERATOR_RINGS_ERRORS_FATAL 0x008U
 
 /*
  * The data channels' registers: channel n's are at n times `0x100`, so the

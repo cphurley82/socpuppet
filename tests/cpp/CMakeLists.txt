@@ -3,6 +3,7 @@ include(GoogleTest)
 # Tests of plain C++ logic. No kernel, so they can share one process.
 add_executable(unit_tests
   unit/accelerator_channels_test.cpp
+  unit/accelerator_errors_test.cpp
   unit/accelerator_frontend_logic_test.cpp
   unit/block_store_test.cpp
   unit/command_status_test.cpp
