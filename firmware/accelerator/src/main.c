@@ -77,11 +77,14 @@ static bool take(uint32_t slot, struct request *request)
  */
 static bool post(const struct response *response)
 {
-	uint32_t tail = accelerator_frontend_response_tail(card_frontend);
+	uint32_t tail = accelerator_frontend_response_tail(card_frontend,
+							   ACCELERATOR_FRONTEND_CONTROL_CHANNEL);
 	uint32_t next = (tail + 1) % responses.slots;
 
-	while (next == accelerator_frontend_response_head(card_frontend)) {
-		if (accelerator_frontend_disabled(card_frontend)) {
+	while (next == accelerator_frontend_response_head(card_frontend,
+							  ACCELERATOR_FRONTEND_CONTROL_CHANNEL)) {
+		if (accelerator_frontend_disabled(card_frontend,
+						  ACCELERATOR_FRONTEND_CONTROL_CHANNEL)) {
 			return false;
 		}
 		k_sleep(A_MOMENT);
@@ -96,7 +99,8 @@ static bool post(const struct response *response)
 	(void)dma_engine_copy_to_host(card_dma,
 				      responses.base + (uint64_t)tail * ACCELERATOR_RESPONSE_SIZE,
 				      (const void *)at, ACCELERATOR_RESPONSE_SIZE);
-	accelerator_frontend_set_response_tail(card_frontend, next);
+	accelerator_frontend_set_response_tail(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
+					       next);
 	return true;
 }
 
@@ -106,17 +110,21 @@ static void the_host_rang_the_doorbell(void)
 	 * Acknowledged first, so that the host's next ring, while these are
 	 * being answered, is heard.
 	 */
-	accelerator_frontend_acknowledge(card_frontend, ACCELERATOR_FRONTEND_STATUS_DOORBELL);
+	accelerator_frontend_acknowledge(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
+					 ACCELERATOR_FRONTEND_STATUS_DOORBELL);
 	/* A ring of no slots, or of one, can hold no requests. */
 	if (requests.slots < 2 || responses.slots < 2) {
 		return;
 	}
-	uint32_t head = accelerator_frontend_request_head(card_frontend);
+	uint32_t head = accelerator_frontend_request_head(card_frontend,
+							  ACCELERATOR_FRONTEND_CONTROL_CHANNEL);
 
-	while (head != accelerator_frontend_request_tail(card_frontend)) {
+	while (head != accelerator_frontend_request_tail(card_frontend,
+							 ACCELERATOR_FRONTEND_CONTROL_CHANNEL)) {
 		/* If the host disables the card meanwhile, the next time
 		 * round sees to that. */
-		if (accelerator_frontend_disabled(card_frontend)) {
+		if (accelerator_frontend_disabled(card_frontend,
+						  ACCELERATOR_FRONTEND_CONTROL_CHANNEL)) {
 			return;
 		}
 		struct request request;
@@ -133,7 +141,8 @@ static void the_host_rang_the_doorbell(void)
 			}
 		}
 		head = (head + 1) % requests.slots;
-		accelerator_frontend_set_request_head(card_frontend, head);
+		accelerator_frontend_set_request_head(card_frontend,
+						      ACCELERATOR_FRONTEND_CONTROL_CHANNEL, head);
 	}
 }
 
@@ -159,13 +168,18 @@ int main(void)
 			requests = (struct accelerator_ring){0};
 			responses = (struct accelerator_ring){0};
 			accelerator_frontend_acknowledge(card_frontend,
+							 ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
 							 ACCELERATOR_FRONTEND_STATUS_DISABLED);
 		}
 		if ((happened & ACCELERATOR_FRONTEND_STATUS_ENABLED) != 0) {
 			accelerator_frontend_acknowledge(card_frontend,
+							 ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
 							 ACCELERATOR_FRONTEND_STATUS_ENABLED);
-			accelerator_frontend_get_rings(card_frontend, &requests, &responses);
-			accelerator_frontend_say_ready(card_frontend);
+			accelerator_frontend_get_rings(card_frontend,
+						       ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
+						       &requests, &responses);
+			accelerator_frontend_say_ready(card_frontend,
+						       ACCELERATOR_FRONTEND_CONTROL_CHANNEL);
 		}
 		if ((happened & ACCELERATOR_FRONTEND_STATUS_DOORBELL) != 0) {
 			the_host_rang_the_doorbell();

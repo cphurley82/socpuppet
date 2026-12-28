@@ -512,8 +512,10 @@ static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, ui
 		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 			continue;
 		}
-		if (accelerator_frontend_disabled(card_frontend) ||
-		    accelerator_frontend_aborts(card_frontend, id)) {
+		if (accelerator_frontend_disabled(card_frontend,
+						  ACCELERATOR_FRONTEND_CONTROL_CHANNEL) ||
+		    accelerator_frontend_aborts(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
+						id)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 		} else if (scale_up_port_went_down(card_port)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
@@ -537,7 +539,8 @@ static struct response execute(const struct request *request)
 {
 	struct response response = {.id = request->id};
 
-	if (accelerator_frontend_aborts(card_frontend, request->id)) {
+	if (accelerator_frontend_aborts(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
+					request->id)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 		return response;
 	}

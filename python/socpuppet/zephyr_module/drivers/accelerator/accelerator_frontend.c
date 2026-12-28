@@ -52,6 +52,18 @@ static void set(const struct device *dev, uint32_t offset, uint32_t value)
 	sys_write32(value, config->base + offset);
 }
 
+/* A register of one channel's. Each channel has its own at the same
+ * offsets, and the control channel's are the first, among the card's. */
+static uint32_t get_of(const struct device *dev, uint32_t channel, uint32_t offset)
+{
+	return get(dev, channel * ACCELERATOR_FRONTEND_CHANNEL_STRIDE + offset);
+}
+
+static void set_of(const struct device *dev, uint32_t channel, uint32_t offset, uint32_t value)
+{
+	set(dev, channel * ACCELERATOR_FRONTEND_CHANNEL_STRIDE + offset, value);
+}
+
 void accelerator_frontend_say_running(const struct device *dev)
 {
 	set(dev, ACCELERATOR_FRONTEND_BOOT_STAGE, ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE);
@@ -85,25 +97,31 @@ static void accelerator_frontend_isr(const struct device *dev)
 	k_sem_give(&data->something_happened);
 }
 
-void accelerator_frontend_acknowledge(const struct device *dev, uint32_t happened)
+void accelerator_frontend_acknowledge(const struct device *dev, uint32_t channel, uint32_t happened)
 {
-	set(dev, ACCELERATOR_FRONTEND_STATUS, happened);
+	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS, happened);
 }
 
-bool accelerator_frontend_disabled(const struct device *dev)
+bool accelerator_frontend_disabled(const struct device *dev, uint32_t channel)
 {
-	return (get(dev, ACCELERATOR_FRONTEND_STATUS) & ACCELERATOR_FRONTEND_STATUS_DISABLED) != 0;
+	return (get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS) &
+		ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED) != 0;
 }
 
-void accelerator_frontend_get_rings(const struct device *dev, struct accelerator_ring *requests,
+void accelerator_frontend_get_rings(const struct device *dev, uint32_t channel,
+				    struct accelerator_ring *requests,
 				    struct accelerator_ring *responses)
 {
-	requests->base = (uint64_t)get(dev, ACCELERATOR_FRONTEND_REQUEST_BASE_HIGH) << 32 |
-			 get(dev, ACCELERATOR_FRONTEND_REQUEST_BASE_LOW);
-	requests->slots = get(dev, ACCELERATOR_FRONTEND_REQUEST_SLOTS);
-	responses->base = (uint64_t)get(dev, ACCELERATOR_FRONTEND_RESPONSE_BASE_HIGH) << 32 |
-			  get(dev, ACCELERATOR_FRONTEND_RESPONSE_BASE_LOW);
-	responses->slots = get(dev, ACCELERATOR_FRONTEND_RESPONSE_SLOTS);
+	requests->base =
+		(uint64_t)get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_HIGH)
+			<< 32 |
+		get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_LOW);
+	requests->slots = get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_SLOTS);
+	responses->base =
+		(uint64_t)get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_HIGH)
+			<< 32 |
+		get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_LOW);
+	responses->slots = get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_SLOTS);
 }
 
 uint32_t accelerator_frontend_serial_number(const struct device *dev)
@@ -116,48 +134,51 @@ uint32_t accelerator_frontend_memory_size(const struct device *dev)
 	return get(dev, ACCELERATOR_FRONTEND_MEMORY_SIZE);
 }
 
-bool accelerator_frontend_aborts(const struct device *dev, uint32_t id)
+bool accelerator_frontend_aborts(const struct device *dev, uint32_t channel, uint32_t id)
 {
-	uint32_t last = get(dev, ACCELERATOR_FRONTEND_ABORT);
+	uint32_t last = get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_ABORT);
 
 	/* IDs go round from 0xFFFFFFFF to 1, so before is within half of all
 	 * IDs before it. A last of 0 is none. */
 	return last != 0 && last - id < 0x80000000U;
 }
 
-void accelerator_frontend_say_ready(const struct device *dev)
+void accelerator_frontend_say_ready(const struct device *dev, uint32_t channel)
 {
-	set(dev, ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);
+	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_CONTROL,
+	       ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
 }
 
-uint32_t accelerator_frontend_request_head(const struct device *dev)
+uint32_t accelerator_frontend_request_head(const struct device *dev, uint32_t channel)
 {
-	return get(dev, ACCELERATOR_FRONTEND_REQUEST_HEAD);
+	return get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD);
 }
 
-uint32_t accelerator_frontend_request_tail(const struct device *dev)
+uint32_t accelerator_frontend_request_tail(const struct device *dev, uint32_t channel)
 {
-	return get(dev, ACCELERATOR_FRONTEND_REQUEST_TAIL);
+	return get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_TAIL);
 }
 
-void accelerator_frontend_set_request_head(const struct device *dev, uint32_t head)
+void accelerator_frontend_set_request_head(const struct device *dev, uint32_t channel,
+					   uint32_t head)
 {
-	set(dev, ACCELERATOR_FRONTEND_REQUEST_HEAD, head);
+	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD, head);
 }
 
-uint32_t accelerator_frontend_response_head(const struct device *dev)
+uint32_t accelerator_frontend_response_head(const struct device *dev, uint32_t channel)
 {
-	return get(dev, ACCELERATOR_FRONTEND_RESPONSE_HEAD);
+	return get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_HEAD);
 }
 
-uint32_t accelerator_frontend_response_tail(const struct device *dev)
+uint32_t accelerator_frontend_response_tail(const struct device *dev, uint32_t channel)
 {
-	return get(dev, ACCELERATOR_FRONTEND_RESPONSE_TAIL);
+	return get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL);
 }
 
-void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t tail)
+void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t channel,
+					    uint32_t tail)
 {
-	set(dev, ACCELERATOR_FRONTEND_RESPONSE_TAIL, tail);
+	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL, tail);
 }
 
 static int accelerator_frontend_init(const struct device *dev)
