@@ -9,16 +9,16 @@ change the register map and run `uv run python tools/lint.py --fix`.
 """
 
 #: How many bytes of address space the block takes.
-SIZE = 0x100
+SIZE = 0x1000
 
 #: What the firmware says of itself.
-CONTROL = 0x00
+CONTROL = 0x000
 #: The firmware takes requests. The host sees it as `READY` while it has the
 #: card enabled; disabling the card clears it.
 CONTROL_READY = 1 << 0
 
 #: What the host has done.
-STATUS = 0x04
+STATUS = 0x004
 #: The host has enabled the card: its rings are set up, and empty.
 STATUS_ENABLED = 1 << 0
 #: The host has disabled the card, which is a reset. The firmware lets go of
@@ -35,7 +35,7 @@ STATUS_LOADER_OFFERED = 1 << 4
 STATUS_IMAGE_ANSWERED = 1 << 5
 
 #: Which bits of `STATUS` raise `cpu_irq` while they are set.
-INTERRUPT_ENABLE = 0x08
+INTERRUPT_ENABLE = 0x008
 INTERRUPT_ENABLE_ENABLED = 1 << 0
 INTERRUPT_ENABLE_DISABLED = 1 << 1
 INTERRUPT_ENABLE_DOORBELL = 1 << 2
@@ -44,53 +44,53 @@ INTERRUPT_ENABLE_LOADER_OFFERED = 1 << 4
 INTERRUPT_ENABLE_IMAGE_ANSWERED = 1 << 5
 
 #: Where the host's request ring is, the low 32 bits.
-REQUEST_BASE_LOW = 0x0C
+REQUEST_BASE_LOW = 0x00C
 
 #: The high 32 bits of where it is.
-REQUEST_BASE_HIGH = 0x10
+REQUEST_BASE_HIGH = 0x010
 
 #: How many requests of 64 bytes it has room for.
-REQUEST_SLOTS = 0x14
+REQUEST_SLOTS = 0x014
 
 #: The slot of the next request the firmware will take. It writes the slot
 #: after a request once it has dealt with it, which the host sees.
-REQUEST_HEAD = 0x18
+REQUEST_HEAD = 0x018
 
 #: The host's: the slot after the last request it has put in the ring.
-REQUEST_TAIL = 0x1C
+REQUEST_TAIL = 0x01C
 
 #: Where the host's response ring is, the low 32 bits.
-RESPONSE_BASE_LOW = 0x20
+RESPONSE_BASE_LOW = 0x020
 
 #: The high 32 bits of where it is.
-RESPONSE_BASE_HIGH = 0x24
+RESPONSE_BASE_HIGH = 0x024
 
 #: How many responses of 32 bytes it has room for.
-RESPONSE_SLOTS = 0x28
+RESPONSE_SLOTS = 0x028
 
 #: The host's: the slot of the next response it will read.
-RESPONSE_HEAD = 0x2C
+RESPONSE_HEAD = 0x02C
 
 #: The slot after the last response the firmware has written into the ring.
 #: Writing it hands the responses before it to the host, and interrupts the
 #: host if the ring was empty.
-RESPONSE_TAIL = 0x30
+RESPONSE_TAIL = 0x030
 
 #: The card's serial number, which no other card on the host shares. The host
 #: reads it in the card's identity.
-SERIAL_NUMBER = 0x34
+SERIAL_NUMBER = 0x034
 
 #: How many bytes of memory the card has, from where its devicetree says its
 #: memory starts.
-MEMORY_SIZE = 0x38
+MEMORY_SIZE = 0x038
 
 #: The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants
 #: stopped. Zero until the host writes it, and again whenever the host enables
 #: the card.
-ABORT = 0x3C
+ABORT = 0x03C
 
 #: The card's: how far it has got in its boot.
-BOOT_STAGE = 0x40
+BOOT_STAGE = 0x040
 #: The card boots by itself, from its own flash, and asks the host for
 #: nothing. It is so from power-on, and stays so.
 BOOT_STAGE_BOOTS_ITSELF = 0
@@ -106,20 +106,20 @@ BOOT_STAGE_FIRMWARE = 4
 
 #: The host's: where in its memory the loader it offers is, a boot image, the
 #: low 32 bits.
-LOADER_ADDRESS_LOW = 0x44
+LOADER_ADDRESS_LOW = 0x044
 
 #: The host's: the high 32 bits of where it is.
-LOADER_ADDRESS_HIGH = 0x48
+LOADER_ADDRESS_HIGH = 0x048
 
 #: The host's: how many bytes the loader is, its header among them. Writing it
 #: is the offer, so the address goes first. It clears `LOADER_RESULT`, and is
 #: dropped unless `BOOT_STAGE` is `ROM`.
-LOADER_LENGTH = 0x4C
+LOADER_LENGTH = 0x04C
 
 #: The card's: what its ROM made of the loader. Until it is written the
 #: loader's bytes have to stay where they are. After a refusal the ROM waits
 #: for another offer.
-LOADER_RESULT = 0x50
+LOADER_RESULT = 0x050
 #: The card has not said.
 LOADER_RESULT_NONE = 0
 #: The card has the image, and it is whole.
@@ -142,7 +142,7 @@ LOADER_RESULT_MISSING = 8
 #: The card's: what its loader asks of the host. Writing it asks, so the
 #: registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a
 #: time: the card waits for the answer, which puts this back to `NOTHING`.
-IMAGE_ASK = 0x54
+IMAGE_ASK = 0x054
 #: Nothing, or the host has answered.
 IMAGE_ASK_NOTHING = 0
 #: Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`?
@@ -153,18 +153,18 @@ IMAGE_ASK_END = 2
 IMAGE_ASK_DONE = 3
 
 #: The card's: which image it asks about, by number.
-IMAGE_NUMBER = 0x58
+IMAGE_NUMBER = 0x058
 #: The card's firmware. The only one yet.
 IMAGE_NUMBER_FIRMWARE = 1
 
 #: The card's: the first byte a `READ` is for, counted from the image's start.
-IMAGE_OFFSET = 0x5C
+IMAGE_OFFSET = 0x05C
 
 #: The card's: how many bytes a `READ` is for.
-IMAGE_LENGTH = 0x60
+IMAGE_LENGTH = 0x060
 
 #: The card's: what became of the image an `END` is about.
-IMAGE_RESULT = 0x64
+IMAGE_RESULT = 0x064
 #: The card has not said.
 IMAGE_RESULT_NONE = 0
 #: The card has the image, and it is whole.
@@ -186,15 +186,15 @@ IMAGE_RESULT_MISSING = 8
 
 #: The host's: where in its memory the bytes a `READ` asked for are, the low
 #: 32 bits.
-IMAGE_ADDRESS_LOW = 0x68
+IMAGE_ADDRESS_LOW = 0x068
 
 #: The host's: the high 32 bits of where they are.
-IMAGE_ADDRESS_HIGH = 0x6C
+IMAGE_ADDRESS_HIGH = 0x06C
 
 #: The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
 #: goes first. It is dropped if the card has asked nothing, and so is `NONE`,
 #: which answers nothing.
-IMAGE_ANSWER = 0x70
+IMAGE_ANSWER = 0x070
 #: The host has not answered.
 IMAGE_ANSWER_NONE = 0
 #: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay
@@ -209,21 +209,72 @@ IMAGE_ANSWER_NOT_IN_IMAGE = 3
 #: The host's: where in its memory the card is to write its boot log, the text
 #: its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`,
 #: before offering a loader.
-BOOT_LOG_ADDRESS_LOW = 0x74
+BOOT_LOG_ADDRESS_LOW = 0x074
 
 #: The host's: the high 32 bits of where it is.
-BOOT_LOG_ADDRESS_HIGH = 0x78
+BOOT_LOG_ADDRESS_HIGH = 0x078
 
 #: The host's: how many bytes of text there is room for there. Text past them
 #: is not written. Zero for a host that wants none.
-BOOT_LOG_SIZE = 0x7C
+BOOT_LOG_SIZE = 0x07C
 
 #: The card's: how many bytes of text it has written there, from the start.
 #: Its ROM and then its loader each add to the end, and write this once the
 #: bytes are there.
-BOOT_LOG_LENGTH = 0x80
+BOOT_LOG_LENGTH = 0x080
 
 #: How many data channels the card has beside its control channel, as the
 #: board made it. 0 for a card with none. The host reads it as `CHANNELS` of
 #: its `STATUS`.
-CHANNELS = 0x84
+CHANNELS = 0x084
+
+#: The data channels' registers: channel n's are at n times `0x100`, so the
+#: first here is channel 1's. Each register is at the offset the control
+#: channel has its own at. A card has the first `CHANNELS` of them, and an
+#: access to the others is refused.
+CHANNEL = 0x100
+CHANNEL_STRIDE = 0x100
+CHANNEL_COUNT = 15
+
+#: What the firmware says of the channel.
+CHANNEL_CONTROL = 0x000
+#: The firmware takes requests from the channel. The host sees it as the
+#: channel's `READY` while it has the channel enabled.
+CHANNEL_CONTROL_READY = 1 << 0
+
+#: What the host has done to the channel.
+CHANNEL_STATUS = 0x004
+#: The host has enabled the channel: its rings are set up, and empty.
+CHANNEL_STATUS_ENABLED = 1 << 0
+#: The host has rung the channel's doorbell: it wrote the request ring's tail.
+CHANNEL_STATUS_DOORBELL = 1 << 2
+
+#: Which bits of the channel's `STATUS` raise `cpu_irq` while they are set.
+CHANNEL_INTERRUPT_ENABLE = 0x008
+CHANNEL_INTERRUPT_ENABLE_ENABLED = 1 << 0
+CHANNEL_INTERRUPT_ENABLE_DOORBELL = 1 << 2
+
+#: Where the channel's request ring is in the host's memory, the low 32 bits.
+CHANNEL_REQUEST_BASE_LOW = 0x00C
+
+#: The high 32 bits of where it is.
+CHANNEL_REQUEST_BASE_HIGH = 0x010
+
+#: How many requests of 64 bytes it has room for.
+CHANNEL_REQUEST_SLOTS = 0x014
+
+#: The slot of the next request the firmware will take. It writes the slot
+#: after a request once it has dealt with it, which the host sees.
+CHANNEL_REQUEST_HEAD = 0x018
+
+#: The host's: the slot after the last request it has put in the ring.
+CHANNEL_REQUEST_TAIL = 0x01C
+
+#: Where the channel's response ring is in the host's memory, the low 32 bits.
+CHANNEL_RESPONSE_BASE_LOW = 0x020
+
+#: The high 32 bits of where it is.
+CHANNEL_RESPONSE_BASE_HIGH = 0x024
+
+#: How many responses of 32 bytes it has room for.
+CHANNEL_RESPONSE_SLOTS = 0x028

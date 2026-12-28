@@ -80,8 +80,8 @@ class AcceleratorFrontend(Component):
     boots_from_host: bool = False
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
-    #: The CPU's register block, as big as its register map says.
-    CPU_SIZE: ClassVar[int] = accelerator_frontend.SIZE
+    #: The CPU's register block, for a card with no data channels.
+    CPU_SIZE: ClassVar[int] = accelerator_frontend.CHANNEL_STRIDE
 
     port_specs = (
         target("bar0"),

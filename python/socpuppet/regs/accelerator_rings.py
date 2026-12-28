@@ -243,3 +243,53 @@ BOOT_INTERRUPT_ENABLE_STAGE = 1 << 0
 BOOT_INTERRUPT_ENABLE_LOADER_RESULT = 1 << 1
 BOOT_INTERRUPT_ENABLE_IMAGE_ASK = 1 << 2
 BOOT_INTERRUPT_ENABLE_LOG = 1 << 3
+
+#: The data channels' registers: channel n's are at n times `0x100`, so the
+#: first here is channel 1's. Each register is at the offset the control
+#: channel has its own at. A card has the first `STATUS.CHANNELS` of them, and
+#: an access to the others is refused.
+CHANNEL = 0x100
+CHANNEL_STRIDE = 0x100
+CHANNEL_COUNT = 15
+
+#: What the host asks of the channel.
+CHANNEL_CONTROL = 0x000
+#: The host has set the channel's rings up and wants the card to take requests
+#: from it. Setting it puts both rings' heads and tails at 0. It is dropped,
+#: and reads back as 0, unless the card's own `STATUS.READY` is set.
+CHANNEL_CONTROL_ENABLE = 1 << 0
+
+#: What the card says of the channel.
+CHANNEL_STATUS = 0x004
+#: The card's firmware has seen the host enable the channel and takes requests
+#: from it.
+CHANNEL_STATUS_READY = 1 << 0
+
+#: Where the channel's request ring is in the host's memory, the low 32 bits.
+#: Set it before `ENABLE`.
+CHANNEL_REQUEST_BASE_LOW = 0x008
+
+#: The high 32 bits of where it is.
+CHANNEL_REQUEST_BASE_HIGH = 0x00C
+
+#: How many requests of 64 bytes the ring has room for, one of them always
+#: empty. Set it before `ENABLE`.
+CHANNEL_REQUEST_SLOTS = 0x010
+
+#: The card's: the slot of the next request it will take.
+CHANNEL_REQUEST_HEAD = 0x014
+
+#: The host's: the slot after the last request it has put in the ring. Writing
+#: it is the channel's doorbell.
+CHANNEL_REQUEST_TAIL = 0x018
+
+#: Where the channel's response ring is in the host's memory, the low 32 bits.
+#: Set it before `ENABLE`.
+CHANNEL_RESPONSE_BASE_LOW = 0x01C
+
+#: The high 32 bits of where it is.
+CHANNEL_RESPONSE_BASE_HIGH = 0x020
+
+#: How many responses of 32 bytes the ring has room for, one of them always
+#: empty. Set it before `ENABLE`.
+CHANNEL_RESPONSE_SLOTS = 0x024

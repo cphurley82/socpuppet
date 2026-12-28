@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -15,6 +16,22 @@
 namespace socpuppet {
 
 namespace {
+
+// Where the data channel `number`'s register is, on each side: `within` is
+// one of the names that start ACCELERATOR_RINGS_CHANNEL_ or
+// ACCELERATOR_FRONTEND_CHANNEL_.
+constexpr std::uint64_t HostsChannel(std::uint32_t number,
+                                     std::uint32_t within) {
+  return ACCELERATOR_RINGS_CHANNEL +
+         (std::uint64_t{number - 1} * ACCELERATOR_RINGS_CHANNEL_STRIDE) +
+         within;
+}
+constexpr std::uint64_t CpusChannel(std::uint32_t number,
+                                    std::uint32_t within) {
+  return ACCELERATOR_FRONTEND_CHANNEL +
+         (std::uint64_t{number - 1} * ACCELERATOR_FRONTEND_CHANNEL_STRIDE) +
+         within;
+}
 
 // A frontend with data channels, and both its sides: the host's registers
 // and its CPU's.
@@ -34,12 +51,49 @@ struct Rig {
     return LoadLittleEndian<std::uint32_t>(bytes);
   }
 
+  // Writes, which are taken whether or not they do anything.
+  void HostWrite(std::uint64_t offset, std::uint32_t value) {
+    EXPECT_TRUE(frontend.WriteHostRegister(offset, LittleEndianBytes(value)));
+  }
+  void CpuWrite(std::uint64_t offset, std::uint32_t value) {
+    EXPECT_TRUE(frontend.WriteCpuRegister(offset, LittleEndianBytes(value)));
+  }
+
+  // What a host does to enable the card, and its firmware to be ready.
+  void BringTheCardUp() {
+    HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+    CpuWrite(ACCELERATOR_FRONTEND_STATUS, ACCELERATOR_FRONTEND_STATUS_ENABLED);
+    CpuWrite(ACCELERATOR_FRONTEND_CONTROL, ACCELERATOR_FRONTEND_CONTROL_READY);
+  }
+
+  // What a host does to enable a data channel.
+  void HostEnables(std::uint32_t channel) {
+    HostWrite(HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL),
+              ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
+  }
+
+  // What the CPU reads that the host has done to a data channel.
+  std::optional<std::uint32_t> CpuReadsDone(std::uint32_t channel) const {
+    return CpuRead(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS));
+  }
+
+  void CpuAcknowledges(std::uint32_t channel, std::uint32_t done) {
+    CpuWrite(CpusChannel(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS), done);
+  }
+
   std::uint32_t HostsChannelCount() const {
     return (HostRead(ACCELERATOR_RINGS_STATUS).value_or(0) &
             ACCELERATOR_RINGS_STATUS_CHANNELS_MASK) >>
            ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT;
   }
 };
+
+// A card with two data channels, enabled, and its firmware ready.
+Rig ACardThatIsUp() {
+  Rig rig(2);
+  rig.BringTheCardUp();
+  return rig;
+}
 
 }  // namespace
 
@@ -48,6 +102,152 @@ TEST(WhenTheCardWasMadeWithDataChannels, BothSidesReadHowManyItHas) {
 
   EXPECT_EQ(rig.HostsChannelCount(), 3U);
   EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CHANNELS), 3U);
+}
+
+TEST(WhenTheHostHasSetUpTheRingsOfTwoChannels,
+     TheCpuReadsWhereEachChannelsAreAndHowBig) {
+  Rig rig = ACardThatIsUp();
+
+  for (const std::uint32_t channel : {1U, 2U}) {
+    const std::uint32_t at = channel << 16U;
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_REQUEST_BASE_LOW),
+        at + 1);
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_REQUEST_BASE_HIGH),
+        at + 2);
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_REQUEST_SLOTS), at + 3);
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_LOW),
+        at + 4);
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_HIGH),
+        at + 5);
+    rig.HostWrite(
+        HostsChannel(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_SLOTS),
+        at + 6);
+  }
+
+  for (const std::uint32_t channel : {1U, 2U}) {
+    const std::uint32_t at = channel << 16U;
+    for (const auto& [within, written] : {
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_LOW, at + 1},
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_HIGH, at + 2},
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_REQUEST_SLOTS, at + 3},
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_LOW, at + 4},
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_HIGH, at + 5},
+             std::pair{ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_SLOTS, at + 6},
+         }) {
+      EXPECT_EQ(rig.CpuRead(CpusChannel(channel, within)), written)
+          << "channel " << channel << " at " << within;
+    }
+  }
+}
+
+TEST(WhenTheHostEnablesAChannel, TheCpuIsToldThatThatOneWasEnabled) {
+  Rig rig = ACardThatIsUp();
+
+  rig.HostEnables(2);
+
+  EXPECT_EQ(rig.CpuReadsDone(2), ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+  EXPECT_EQ(rig.CpuReadsDone(1), 0U);
+}
+
+TEST(WhenTheHostEnablesAChannelBeforeTheCardIsReady,
+     TheChannelIsNotEnabledAndTheCpuIsNotTold) {
+  Rig rig(2);
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, ACCELERATOR_RINGS_CONTROL_ENABLE);
+
+  rig.HostEnables(1);
+
+  EXPECT_EQ(rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_CONTROL)),
+            0U);
+  EXPECT_EQ(rig.CpuReadsDone(1), 0U);
+}
+
+TEST(WhenTheFirmwareSaysAChannelIsReady, TheHostSeesThatThatOneIs) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostEnables(2);
+
+  rig.CpuWrite(CpusChannel(2, ACCELERATOR_FRONTEND_CHANNEL_CONTROL),
+               ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
+
+  EXPECT_EQ(rig.HostRead(HostsChannel(2, ACCELERATOR_RINGS_CHANNEL_STATUS)),
+            ACCELERATOR_RINGS_CHANNEL_STATUS_READY);
+  EXPECT_EQ(rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_STATUS)),
+            0U);
+}
+
+TEST(WhenTheCpuHasEnabledAChannelsInterruptsAndTheHostRingsItsDoorbell,
+     TheFrontendAsksForTheCpusAttention) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(2);
+  rig.CpuWrite(CpusChannel(2, ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE),
+               ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL);
+  ASSERT_FALSE(rig.frontend.CpuInterrupting());
+
+  rig.HostWrite(HostsChannel(2, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 3);
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenTheCpuEnablesAChannelsInterruptsThatThereAreNone,
+     ItReadsBackOnlyTheOnesThereAre) {
+  Rig rig = ACardThatIsUp();
+  const std::uint64_t enable =
+      CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE);
+
+  rig.CpuWrite(enable, 0xFFFF'FFFF);
+
+  EXPECT_EQ(rig.CpuRead(enable),
+            ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
+                ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL);
+}
+
+TEST(WhenTheHostRingsAChannelsDoorbell,
+     TheCpuIsToldOnThatChannelAloneAndReadsTheTail) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostEnables(2);
+  for (const std::uint32_t channel : {1U, 2U}) {
+    rig.CpuAcknowledges(channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+  }
+
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 3);
+
+  EXPECT_EQ(rig.CpuReadsDone(1), ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL);
+  EXPECT_EQ(rig.CpuReadsDone(2), 0U);
+  EXPECT_EQ(
+      rig.CpuRead(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_TAIL)),
+      3U);
+}
+
+TEST(WhenTheFirmwareHasTakenAChannelsRequests, TheHostReadsTheHeadItWrote) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+
+  rig.CpuWrite(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD), 3);
+
+  EXPECT_EQ(
+      rig.HostRead(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_REQUEST_HEAD)),
+      3U);
+}
+
+TEST(WhenEitherSideReachesForAChannelTheCardHasNot, TheAccessIsRefused) {
+  Rig rig = ACardThatIsUp();
+  const std::uint64_t hosts =
+      HostsChannel(3, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL);
+  const std::uint64_t cpus =
+      CpusChannel(3, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD);
+
+  EXPECT_EQ(rig.HostRead(hosts), std::nullopt);
+  EXPECT_EQ(rig.CpuRead(cpus), std::nullopt);
+  EXPECT_FALSE(rig.frontend.WriteHostRegister(
+      hosts, LittleEndianBytes(std::uint32_t{1})));
+  EXPECT_FALSE(
+      rig.frontend.WriteCpuRegister(cpus, LittleEndianBytes(std::uint32_t{1})));
 }
 
 }  // namespace socpuppet

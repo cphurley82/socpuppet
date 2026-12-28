@@ -1,5 +1,7 @@
 #include "socpuppet/core/accelerator_frontend_logic.h"
 
+#include <algorithm>
+
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/regs/accelerator_frontend.h"
 #include "socpuppet/regs/accelerator_rings.h"
@@ -12,6 +14,13 @@ namespace {
 // mean, are the register maps' names for them, which the firmware, the
 // host's runtime and the docs go by as well.
 constexpr std::size_t kRegisterBytes = 4;
+
+// How many bytes of either block each channel has. The control channel has
+// the first of them, and each register is at the same offset in every one.
+constexpr std::uint64_t kChannelBytes = ACCELERATOR_RINGS_CHANNEL_STRIDE;
+static_assert(ACCELERATOR_RINGS_CHANNEL == kChannelBytes);
+static_assert(ACCELERATOR_FRONTEND_CHANNEL == kChannelBytes);
+static_assert(ACCELERATOR_FRONTEND_CHANNEL_STRIDE == kChannelBytes);
 
 std::uint32_t Low(std::uint64_t value) {
   return static_cast<std::uint32_t>(value);
@@ -26,8 +35,13 @@ void SetHigh(std::uint64_t& into, std::uint32_t value) {
   into = (into & 0xFFFF'FFFF) | (std::uint64_t{value} << 32U);
 }
 
-// The bits of the status register that may interrupt the CPU, which are
-// all of them.
+// The bits of a data channel's status register that may interrupt the CPU,
+// which are all of them.
+constexpr std::uint32_t kChannelCanInterrupt =
+    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
+    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL;
+
+// The bits of the card's own that may, which are all of them too.
 constexpr std::uint32_t kCanInterrupt =
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_ENABLED |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED |
@@ -52,6 +66,8 @@ AcceleratorFrontendLogic::Channel::ReadHostRegister(
   switch (offset) {
     case ACCELERATOR_RINGS_CONTROL:
       return enabled ? ACCELERATOR_RINGS_CONTROL_ENABLE : 0U;
+    case ACCELERATOR_RINGS_STATUS:
+      return ready ? ACCELERATOR_RINGS_STATUS_READY : 0U;
     case ACCELERATOR_RINGS_REQUEST_BASE_LOW:
       return Low(requests.base);
     case ACCELERATOR_RINGS_REQUEST_BASE_HIGH:
@@ -169,6 +185,9 @@ bool AcceleratorFrontendLogic::Channel::WriteCpuRegister(std::uint64_t offset,
     case ACCELERATOR_FRONTEND_STATUS:
       events &= ~value;
       break;
+    case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
+      interrupt_enable = value & kChannelCanInterrupt;
+      break;
     // The rings are the host's only while it has the card enabled, and
     // the firmware's word about them counts only once it has let go of
     // the rings it had before. A write that comes too soon is taken and
@@ -209,10 +228,17 @@ bool AcceleratorFrontendLogic::Channel::HeldForTheHost() const {
 }
 
 AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
-    : straps_(straps) {
+    : straps_(straps), data_channels_(straps.channels) {
   if (straps.boots_from_host) {
     boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_STARTING;
   }
+}
+
+std::optional<std::size_t> AcceleratorFrontendLogic::DataChannelAt(
+    std::uint64_t offset) const {
+  const std::uint64_t number = offset / kChannelBytes;
+  if (number == 0 || number > data_channels_.size()) return std::nullopt;
+  return number - 1;
 }
 
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
@@ -276,8 +302,12 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
       value = boot_interrupt_enable_;
       break;
     default:
+      const auto channel = DataChannelAt(offset);
       const auto boot = ReadBootRegister(offset);
-      const auto other = boot ? boot : control_.ReadHostRegister(offset);
+      const auto other = channel ? data_channels_[*channel].ReadHostRegister(
+                                       offset % kChannelBytes)
+                         : boot  ? boot
+                                 : control_.ReadHostRegister(offset);
       if (!other) return false;
       value = *other;
   }
@@ -337,9 +367,23 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
       boot_log_size_ = value;
       break;
     default:
+      if (const auto channel = DataChannelAt(offset)) {
+        return WriteHostRegisterOf(data_channels_[*channel],
+                                   offset % kChannelBytes, value);
+      }
       return control_.WriteHostRegister(offset, value);
   }
   return true;
+}
+
+bool AcceleratorFrontendLogic::WriteHostRegisterOf(Channel& data_channel,
+                                                   std::uint64_t offset,
+                                                   std::uint32_t value) {
+  if (offset == ACCELERATOR_RINGS_CHANNEL_CONTROL) {
+    WriteControlOf(data_channel, value);
+    return true;
+  }
+  return data_channel.WriteHostRegister(offset, value);
 }
 
 void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
@@ -350,6 +394,13 @@ void AcceleratorFrontendLogic::WriteControl(std::uint32_t value) {
   } else {
     control_.Disable();
   }
+}
+
+void AcceleratorFrontendLogic::WriteControlOf(Channel& data_channel,
+                                              std::uint32_t value) {
+  const bool enable = (value & ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE) != 0;
+  if (enable && !control_.ready) return;
+  if (enable) data_channel.Enable();
 }
 
 void AcceleratorFrontendLogic::OfferLoader(std::uint32_t length) {
@@ -387,8 +438,13 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
       value = straps_.channels;
       break;
     default:
+      const auto channel = DataChannelAt(offset);
       const auto boot = ReadBootRegister(offset);
-      const auto other = boot ? boot : control_.ReadCpuRegister(offset);
+      const auto other =
+          channel
+              ? data_channels_[*channel].ReadCpuRegister(offset % kChannelBytes)
+          : boot ? boot
+                 : control_.ReadCpuRegister(offset);
       if (!other) return false;
       value = *other;
   }
@@ -439,9 +495,18 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOG;
       break;
     default:
+      if (const auto channel = DataChannelAt(offset)) {
+        return data_channels_[*channel].WriteCpuRegister(offset % kChannelBytes,
+                                                         value);
+      }
       return control_.WriteCpuRegister(offset, value);
   }
   return true;
+}
+
+bool AcceleratorFrontendLogic::CpuInterrupting() const {
+  return control_.CpuInterrupting() ||
+         std::ranges::any_of(data_channels_, &Channel::CpuInterrupting);
 }
 
 bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
