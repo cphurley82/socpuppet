@@ -28,6 +28,7 @@ before this one, its ROM and its loader: the script plays those first
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from typing import NamedTuple
 
 from socpuppet import command_device
@@ -153,12 +154,16 @@ class _Ring(NamedTuple):
     slots: int = 0
 
 
-class _Channel(NamedTuple):
+@dataclasses.dataclass
+class _Channel:
     """A channel the host has enabled: its number, and its two rings."""
 
     number: int
     requests: _Ring
     responses: _Ring
+    #: The response to the request at the head of its ring, if the host has
+    #: left no room for it yet.
+    unposted: Response | None = None
 
 
 class _Disabled(Exception):
@@ -287,8 +292,15 @@ class AcceleratorFirmware:
                 # round sees to that.
                 with contextlib.suppress(_Disabled):
                     answered |= yield from self._answer_one_from(channel)
-            if not answered:
-                yield wait_irq()
+            if answered:
+                continue
+            # The frontend is not asked to say that the host has made room in
+            # a full response ring, so one that was full is looked at again.
+            is_full = any(
+                channel.unposted is not None
+                for channel in self._channels.values()
+            )
+            yield wait_irq(timeout=_A_MOMENT if is_full else None)
 
     def _hear(self, number: int) -> Steps[None]:
         """Do what the host has done to channel `number` asks for."""
@@ -357,7 +369,12 @@ class AcceleratorFirmware:
         )
 
     def _answer_one_from(self, channel: _Channel) -> Steps[bool]:
-        """Answer the next request of `channel`. Whether there was one."""
+        """Answer the next request of `channel`. Whether it did.
+
+        ⚠️ A host may leave its responses unread until their ring is full. The
+        next one is kept until there is room, and the other channels are
+        answered meanwhile.
+        """
         # A ring of no slots, or of one, can hold no requests.
         if channel.requests.slots < 2 or channel.responses.slots < 2:
             return False
@@ -372,12 +389,17 @@ class AcceleratorFirmware:
         ):
             return False
         yield from self._still_enabled(channel)
-        request = yield from self._take(channel, head)
+        if channel.unposted is None:
+            request = yield from self._take(channel, head)
+            if request is not None:
+                channel.unposted = yield from self._answer(channel, request)
+                yield from self._still_enabled(channel)
         # A request the card could not read is nobody's: there is no
         # ID to answer it with, so it is passed over.
-        if request is not None:
-            response = yield from self._answer(channel, request)
-            yield from self._post(channel, response)
+        if channel.unposted is not None:
+            if not (yield from self._post(channel, channel.unposted)):
+                return False
+            channel.unposted = None
         yield from self._set(
             accelerator_frontend.CHANNEL_REQUEST_HEAD,
             (head + 1) % channel.requests.slots,
@@ -806,20 +828,19 @@ class AcceleratorFirmware:
 
     # ---- The rings.
 
-    def _post(self, channel: _Channel, response: Response) -> Steps[None]:
-        """Put a response in the ring of `channel`, once there is room."""
+    def _post(self, channel: _Channel, response: Response) -> Steps[bool]:
+        """Put a response in the ring of `channel`. False if it is full."""
         slots = channel.responses.slots
         tail = yield from self._get(
             accelerator_frontend.CHANNEL_RESPONSE_TAIL, channel=channel.number
         )
-        while (tail + 1) % slots == (
+        if (tail + 1) % slots == (
             yield from self._get(
                 accelerator_frontend.CHANNEL_RESPONSE_HEAD,
                 channel=channel.number,
             )
         ):
-            yield from self._still_enabled(channel)
-            yield wait(_A_MOMENT)
+            return False
         at = self._own + _RESPONSE_AT
         yield write(at, response.to_bytes())
         yield from self._copy(
@@ -835,6 +856,7 @@ class AcceleratorFirmware:
             (tail + 1) % slots,
             channel=channel.number,
         )
+        return True
 
     def _ring(
         self, number: int, low: int, high: int, slots: int

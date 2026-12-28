@@ -242,6 +242,7 @@ How to read it: each arrow between the host and the card is one user's own, so t
 - Hear `DISABLED` of a channel before anything else about it, and write the one back only when nothing of the channel's is left: no run, no program, no copy under way. The control channel's `DISABLED` is the whole card's: let go of every channel, and that one acknowledgement clears `DISABLED` of them all.
 - Look for `DISABLED`, and at the channel's `ABORT`, while a run of that channel goes on. `ABORT` raises no interrupt.
 - Take one request from each enabled channel that has one, in turn, so that a user with one request does not wait for all of another's hundred. A run still goes to its end before the next one starts. 🚧 One tensor engine does one thing at a time.
+- Let no channel's full response ring hold up another. A host may leave its responses unread for as long as it likes, so a response with no room is kept, and the other channels are answered meanwhile.
 - Pass over a `DOORBELL` on a channel that is not enabled: a host may write a tail at any time.
 - Keep for each program which channel it came by, and answer `BAD_HANDLE` to every other.
 

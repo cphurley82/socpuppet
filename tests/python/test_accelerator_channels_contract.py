@@ -16,7 +16,7 @@ import pytest
 
 import socpuppet as sp
 from card_programs import FLOAT, adding, exporting, taking, waiting_for_nobody
-from channel_host import MEMORY_SIZE, ChannelHost, enable_the_card
+from channel_host import MEMORY_SIZE, SLOTS, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Identity, Request
 from socpuppet.boards.accelerator import (
     accelerator,
@@ -298,6 +298,52 @@ class TestWhenOneOfTwoChannelsIsDisabled:
         answered, _ = a_card_with_two_channels_runs(steps)
 
         assert answered == [13]
+
+
+class TestWhenAChannelsHostLeavesItsResponsesUnread:
+    def test_the_other_is_answered_and_then_all_of_its_own_are(
+        self, a_card_with_two_channels_runs
+    ):
+        # One more than its response ring has room for.
+        sent = list(range(1, SLOTS + 1))
+
+        def steps(card, one, other):
+            yield from one.send(*(identify(one, n) for n in sent[:-1]))
+            yield sp.wait(LONG_ENOUGH)
+            yield from one.send(identify(one, sent[-1]))
+            yield sp.wait(LONG_ENOUGH)
+            others = yield from other.ask(identify(other, 21))
+            return others.id, (yield from ids_answered(one, len(sent)))
+
+        answered, _ = a_card_with_two_channels_runs(steps)
+
+        assert answered == (21, sent)
+
+    def test_the_request_whose_response_had_no_room_is_done_once(
+        self, a_card_with_two_channels_runs
+    ):
+        # Their responses fill the ring, and then a program is to be loaded.
+        sent = list(range(1, SLOTS))
+        image = adding(1)
+
+        def steps(card, one, other):
+            yield from one.send(*(identify(one, n) for n in sent))
+            yield sp.wait(LONG_ENOUGH)
+            yield sp.write(one.buffer.address, image)
+            yield from one.send(
+                Request(
+                    opcode=accelerator_request.OPCODE_LOAD,
+                    id=SLOTS,
+                    from_host=one.buffer._replace(length=len(image)),
+                )
+            )
+            yield sp.wait(LONG_ENOUGH)
+            yield from ids_answered(one, SLOTS)
+            return (yield from identity_by_way_of(other)).programs
+
+        programs, _ = a_card_with_two_channels_runs(steps)
+
+        assert programs == 1
 
 
 class TestWhenTwoChannelsEachLoadAndRunAProgram:
