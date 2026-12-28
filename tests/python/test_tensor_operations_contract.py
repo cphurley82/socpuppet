@@ -993,7 +993,6 @@ class TestALayoutOfASizeThereCannotBe:
             ),
         ],
     )
-    @RAISES
     def test_is_refused(self, card, layout, result_length):
         answer = card.answer(
             REARRANGE,

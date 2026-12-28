@@ -71,6 +71,12 @@ class TestAResultLongerThanTheLongestTensor:
                 id="GATHER",
             ),
             pytest.param(
+                tensor_operations.rearrange,
+                [zeros(1), np.array([0, 8193, 0, 8192, 0], "<i4").tobytes()],
+                (2, 0, 0, 0),
+                id="REARRANGE",
+            ),
+            pytest.param(
                 tensor_operations.select,
                 [zeros(8193), zeros(1), zeros(1)],
                 (8193, 8192, 0, 0),

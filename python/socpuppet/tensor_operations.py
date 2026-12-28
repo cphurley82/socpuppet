@@ -477,7 +477,8 @@ def rearrange(
     """The standard `REARRANGE`: the operand's numbers, as its layout says.
 
     None, which fails the step, for a layout of other than parameter 0's
-    dimensions, a stride below 0, or a number past the operand's end.
+    dimensions, a size below 1, a stride below 0, a number past the
+    operand's end, or a result longer than a tensor may be.
     """
     np = _numpy()
     dimensions = parameters[0]
@@ -497,7 +498,8 @@ def rearrange(
         start < 0
         or min(strides, default=0) < 0
         or last >= len(source)
-        or 0 in sizes
+        or min(sizes, default=1) < 1
+        or _too_long(*sizes)
     ):
         return None
     return np.lib.stride_tricks.as_strided(  # type: ignore[no-any-return]
