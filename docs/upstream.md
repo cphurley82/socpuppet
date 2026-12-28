@@ -1741,10 +1741,20 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Where**: `parse_dsp_arch` in `qemu-components/common/include/libqemu-cxx/target/hexagon.h`, whose table is v66, v68, v69, v73, v79, v81, v85, v89 and v91, beside the CPUs of `target/hexagon` in the libqemu it is built with.
 - **What is wrong**: that libqemu has v71 and v75, which QBox refuses, and has no v85, v89 or v91, which QBox lets through. The first stops with `Unrecognized Architecture Revision: v75`, the second with QEMU's `unknown type 'v85-hexagon-cpu'`, and neither says what may be asked for.
 - **How to see it**: `spikes/hexagon-engine`'s `hexagon_engine_bench --revision v75`, and `--revision v85`.
-- **What we do**: no patch. The spike runs as v73.
+- **What we do**: no patch. The `dsp_core` is a v73, as the spike's was, and its firmware is built for one (`cmake/DspFirmware.cmake`).
 - **Upstream fix**: add v71 and v75 to the table, and have the error list the revisions that the libqemu it is linked with has.
 - **Kind**: missing feature.
 - **When it lands**: nothing to delete.
+
+### A reset of the Hexagon CPU leaves its global registers and its TLB as they were
+
+- **Where**: the `reset` socket of `qemu_cpu_hexagon` in `qemu-components/cpu_hexagon/include/hexagon.h`, beside `hexagon_globalreg` and `hexagon_tlb`, which have none.
+- **What is wrong**: the socket resets QEMU's CPU, which is one hardware thread: its program counter and its own registers. The core's global registers (`evb`, `syscfg` with the MMU's switch in it, the interrupts being handled) and its TLB are devices of their own in QEMU, and only a reset of the whole instance reaches them. So a core reset in the middle of an interrupt's handler never takes that interrupt again, and one reset with its MMU on starts with it on.
+- **How to see it**: take the `ciad` out of `reset` in `firmware/dsp/start.S`, and run the `dsp_core` contract's `InTheMiddleOfAHandlerItTakesInterruptsAfterIt`.
+- **What we do**: no patch. The start-up code sets the registers it relies on each time it starts. The interrupt controller has a reset socket, which the adapter drives with the CPU's.
+- **Upstream fix**: a reset socket on `hexagon_globalreg` and on `hexagon_tlb`, as `hexagon_l2vic` has.
+- **Kind**: missing feature.
+- **When it lands**: drive them from the adapter's `SetReset`.
 
 ### A header called `semaphore.h` hides the C library's in C++20
 
@@ -2035,7 +2045,7 @@ Read in `sifive/gpio.cpp` and not acted on, since neither Zephyr's driver nor Li
 - **Where**: `hexagon_tcg_ops` in `target/hexagon/cpu.c`, which sets no `do_transaction_failed`. Upstream QEMU's has none either, at 11.1.0 and in its development version of 2026-12-27.
 - **What is wrong**: an access that the bus answers with an error raises no exception, so a store to an address where nothing is mapped is dropped and the program goes on. The RISC-V target has the hook, and raises an access fault.
 - **How to see it**: `spikes/hexagon-engine`'s bench with a result that runs past the end of the card's memory: `hexagon_engine_bench --operation 0x5004 --m 525 --k 1 --n 32000 --a A --b B`, with any two files of 128,000 bytes or more. The router warns of each byte, and the job ends as done.
-- **What we do**: no patch, and no workaround in the spike. Firmware that has to notice must check its addresses first; mapping only the memory it may touch, with the MMU on, should do it too and was not tried.
+- **What we do**: no patch. The `dsp_core`'s contract pins it (`AStoreIsDroppedAndTheProgramCarriesOn` in `tests/cpp/contracts/dsp_core_test.cpp`). Firmware that has to notice switches the MMU on with only the memory it may touch mapped: an access to anywhere else is then a TLB miss, an exception with the address, before it reaches the bus (`tests/cpp/dsp/reach_nowhere.c`). ⚠️ A mapped page that nothing answers at is still dropped.
 - **Upstream fix**: a `do_transaction_failed` that raises the bus error the architecture's manual gives for the access.
 - **Kind**: missing feature.
 - **When it lands**: nothing to delete.
