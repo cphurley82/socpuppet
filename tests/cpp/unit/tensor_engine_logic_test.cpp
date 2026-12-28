@@ -21,7 +21,9 @@
 
 namespace socpuppet {
 
+using ::testing::Contains;
 using ::testing::ElementsAre;
+using ::testing::Not;
 
 namespace {
 
@@ -216,8 +218,9 @@ Step Absent(std::uint32_t a, std::uint32_t result) {
 
 // An engine with the card's memory behind it, as the card's CPU sees it.
 struct Rig {
-  explicit Rig(std::size_t memory_size = MemoryAt::kDefaultSize)
-      : memory(kMemory, memory_size) {}
+  explicit Rig(std::size_t memory_size = MemoryAt::kDefaultSize,
+               std::uint64_t memory_base = kMemory)
+      : memory(memory_base, memory_size) {}
 
   WatchedMemory memory;
   SomePeers peers;
@@ -245,23 +248,7 @@ struct Rig {
     return bytes;
   }
 
-  // Writes the steps as a list of descriptors, tells the engine where it
-  // is, and has it carried out.
-  void Run(const std::vector<Step>& steps) {
-    for (std::size_t index = 0; index < steps.size(); ++index) {
-      PutDescriptor(kList + (index * TENSOR_DESCRIPTOR_SIZE), steps[index]);
-    }
-    Write32(TENSOR_ENGINE_LIST_ADDRESS, kList);
-    Write32(TENSOR_ENGINE_LIST_LENGTH,
-            static_cast<std::uint32_t>(steps.size()));
-    Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN);
-    engine.CarryOut();
-  }
-
- private:
-  void PutWord(std::uint64_t address, std::uint32_t value) {
-    EXPECT_TRUE(memory.Write(address, LittleEndianBytes(value)));
-  }
+  // Writes `step` as a descriptor at `at`.
   void PutDescriptor(std::uint64_t at, const Step& step) {
     PutWord(at + TENSOR_DESCRIPTOR_OPERATION, step.operation);
     PutWord(at + TENSOR_DESCRIPTOR_OPERANDS,
@@ -281,6 +268,29 @@ struct Rig {
               step.parameters[index]);
     }
     PutWord(at + TENSOR_DESCRIPTOR_REMOTE, step.remote);
+  }
+
+  // Writes the steps as a list of descriptors, tells the engine where it
+  // is, and has it carried out.
+  void Run(const std::vector<Step>& steps) {
+    for (std::size_t index = 0; index < steps.size(); ++index) {
+      PutDescriptor(kList + (index * TENSOR_DESCRIPTOR_SIZE), steps[index]);
+    }
+    RunWhatIsAt(kList, static_cast<std::uint32_t>(steps.size()));
+  }
+
+  // Has the list of `length` descriptors that is at `address` already
+  // carried out.
+  void RunWhatIsAt(std::uint32_t address, std::uint32_t length) {
+    Write32(TENSOR_ENGINE_LIST_ADDRESS, address);
+    Write32(TENSOR_ENGINE_LIST_LENGTH, length);
+    Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN);
+    engine.CarryOut();
+  }
+
+ private:
+  void PutWord(std::uint64_t address, std::uint32_t value) {
+    EXPECT_TRUE(memory.Write(address, LittleEndianBytes(value)));
   }
 };
 
@@ -477,6 +487,25 @@ TEST(WhenATensorEngineIsGivenAnEmptyList, ItsStatusSaysError) {
   rig.Run({});
 
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+}
+
+// Addresses are 32 bits, and the last descriptor the map has room for is
+// the list's first.
+TEST(WhenAListGoesOnPastTheEndOfTheAddressMap,
+     TheEngineDoesNotGoOnAtTheMapsStart) {
+  constexpr std::uint32_t kLast = 0U - TENSOR_DESCRIPTOR_SIZE;
+  constexpr std::uint32_t kLast64KiB = 0U - 0x1'0000U;
+  Rig rig{0x1'0000, kLast64KiB};
+  Step echo;
+  echo.operation = kEcho;
+  echo.result = kLast64KiB;
+  echo.length = 16;
+  rig.PutDescriptor(kLast, echo);
+
+  rig.RunWhatIsAt(kLast, 2);
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAILED_AT), 1U);
+  EXPECT_THAT(rig.memory.reads_began_at, Not(Contains(0U)));
 }
 
 TEST(WhenATensorEngineIsGivenACommandItHasNot, TheWriteIsRefused) {
