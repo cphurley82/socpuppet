@@ -8,6 +8,7 @@ given, the firmware it is loaded with, and a list that takes the core time
 """
 
 import math
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,22 +19,26 @@ import socpuppet as sp
 from card_with_an_engine import (
     DONE,
     ENGINE_BASE,
+    LIST,
     MEMORY_BASE,
     MEMORY_SIZE,
     NOWHERE,
+    RESET_HELD,
     TENSORS,
     At,
     CardWithAnEngine,
     Step,
     refused,
 )
-from socpuppet.regs import tensor_engine
+from socpuppet.regs import dsp_engine_mailbox, tensor_engine
 from socpuppet.tensor_operations import (
     CACHED_ATTENTION,
     COPY,
+    GATHER,
     LINEAR,
     MATMUL,
     MEAN,
+    RELU,
     RMS_NORM,
     RMS_NORM_EPSILON,
     SOFTMAX,
@@ -71,6 +76,31 @@ def given(base, size):
     )
 
 
+def with_more_memory(base, size, add):
+    """How to `add` an engine to a card with that memory as well."""
+
+    def add_both(platform):
+        more = platform.add("more", sp.Memory(size=size))
+        platform.port("bus.target").placed.map(more.socket, base=base)
+        return add(platform)
+
+    return add_both
+
+
+def the_engines(name):
+    """An address of the engine's own, as the build has it."""
+    cmake = Path(__file__).parents[2] / "cmake" / "DspFirmware.cmake"
+    found = re.search(
+        rf"set\(SOCPUPPET_DSP_ENGINE_{name} (0x\w+)\)", cmake.read_text()
+    )
+    assert found, f"{cmake} does not say where the engine's {name} is."
+    return int(found[1], 16)
+
+
+#: Where the card's memory may start: past all that is the engine's own.
+FIRST_OF_THE_CARDS = 0x0400_0000
+
+
 class TestTheMemoryAnEngineIsGiven:
     def test_is_all_that_a_step_may_name(self):
         # There is more, and the engine leaves it alone.
@@ -85,6 +115,72 @@ class TestTheMemoryAnEngineIsGiven:
             return within, past, (yield sp.read32(last + 4))
 
         assert card.play(part()) == (DONE, refused(), EGGS)
+
+    def test_does_not_let_a_tensor_begin_before_it(self):
+        # Of the table, the row that is picked is the engine's to read, and
+        # the row before it is not.
+        base = MEMORY_BASE + MEMORY_SIZE // 2
+        card = a_card(add=given(base, MEMORY_SIZE // 2))
+        table, pick, row = At(base - 0x100, 0x200), base + 0x200, base + 0x300
+
+        def part():
+            yield sp.write32(pick, 1)
+            return (
+                yield from card.carry_out(
+                    [
+                        Step(
+                            GATHER,
+                            [table, At(pick)],
+                            At(row, 0x100),
+                            [2, 0x40],
+                        )
+                    ],
+                    at=base + 0x1000,
+                )
+            )
+
+        assert card.play(part()) == refused()
+
+    @pytest.mark.parametrize(
+        ("length", "ended", "written"),
+        [
+            pytest.param(0x100, DONE, SPAM, id="to its end"),
+            # Not a word of it, up to the end either.
+            pytest.param(0x200, refused(), 0, id="past its end"),
+        ],
+    )
+    def test_may_end_at_4_gib(self, length, ended, written):
+        base, size = 0xFFFF_0000, 0x1_0000
+        card = a_card(add=with_more_memory(base, size, given(base, size)))
+        last = base + size - 0x100
+        operand = At(base + 0x1000, length)
+
+        def part():
+            yield sp.write32(operand.address, SPAM)
+            how = yield from card.carry_out(
+                [Step(COPY, [operand], At(last, length))], at=base
+            )
+            return how, (yield sp.read32(last))
+
+        assert card.play(part()) == (ended, written)
+
+    def test_may_be_the_rest_of_one_that_begins_at_the_engines_own(self):
+        # ⚠️ A memory hands out a pointer to all of its bytes, and the core
+        # is to have its own program and mailbox at some of the addresses.
+        first = FIRST_OF_THE_CARDS
+        card = a_card(add=with_more_memory(0, 2 * first, given(first, first)))
+        operand, result = At(first + 0x1000), At(first + 0x2000)
+        lists = first + 0x4000
+
+        def part():
+            yield sp.write32(operand.address, SPAM)
+            for _ in range(3):
+                ended = yield from card.carry_out(
+                    [Step(COPY, [operand], result)], at=lists
+                )
+            return ended, (yield sp.read32(result.address))
+
+        assert card.play(part()) == (DONE, SPAM)
 
     @pytest.mark.parametrize(
         ("skipped", "size"),
@@ -124,16 +220,34 @@ class TestTheMemoryAnEngineIsGiven:
 
 class TestFirmware:
     def test_that_was_linked_for_elsewhere_is_refused(self, tmp_path):
-        from socpuppet import _core
-
-        image = bytearray(Path(_core.dsp_engine_firmware).read_bytes())
-        # Where a 32-bit ELF file says the program starts.
-        image[24:28] = (0x1000).to_bytes(4, "little")
-        elsewhere = tmp_path / "elsewhere.elf"
-        elsewhere.write_bytes(image)
+        elsewhere = firmware_that_starts_at(0x1000, tmp_path)
 
         with pytest.raises(ValueError, match="no firmware for a dsp_engine"):
             a_card(load=lambda _, engine: engine.load_firmware(elsewhere))
+
+    def test_that_is_too_long_is_refused(self, tmp_path):
+        end = the_engines("PROGRAM") + the_engines("PROGRAM_SIZE")
+        too_long = firmware_whose_first_part_is_at(end - 16, tmp_path)
+
+        with pytest.raises(ValueError, match="no firmware for a dsp_engine"):
+            a_card(load=lambda _, engine: engine.load_firmware(too_long))
+
+    def test_that_is_loaded_late_finds_the_list_that_was_waiting(self):
+        card = a_card(load=lambda _, engine: None)
+
+        def without_it():
+            yield sp.write32(A.address, SPAM)
+            yield from card.start([Step(COPY, [A], B)])
+            yield from card.a_while()
+            return (yield from card.read(tensor_engine.STATUS))
+
+        def with_it():
+            ended = yield from card.until_ended()
+            return ended, (yield sp.read32(B.address))
+
+        assert card.play(without_it()) == tensor_engine.STATUS_BUSY
+        card.placed_engine.load_firmware()
+        assert card.play(with_it()) == (DONE, SPAM)
 
     def test_that_is_not_there_is_refused_by_its_name(self, tmp_path):
         with pytest.raises(FileNotFoundError, match=r"spam\.elf"):
@@ -142,6 +256,32 @@ class TestFirmware:
                     tmp_path / "spam.elf"
                 )
             )
+
+
+def firmware_that_starts_at(address, directory):
+    """The engine's firmware, but for where its ELF file says it starts."""
+    return _patched_firmware(lambda image: 24, address, directory)
+
+
+def firmware_whose_first_part_is_at(address, directory):
+    """The same, but for where its first segment is to go: what the first of
+    the file's program headers says."""
+    return _patched_firmware(
+        lambda image: int.from_bytes(image[28:32], "little") + 12,
+        address,
+        directory,
+    )
+
+
+def _patched_firmware(where, word, directory):
+    from socpuppet import _core
+
+    image = bytearray(Path(_core.dsp_engine_firmware).read_bytes())
+    at = where(image)
+    image[at : at + 4] = word.to_bytes(4, "little")
+    patched = directory / "patched.elf"
+    patched.write_bytes(image)
+    return patched
 
 
 def _load_the_firmware_with_accidents(_, engine):
@@ -174,6 +314,20 @@ class TestFirmwareThatGoesWhereItMayNot:
             Step(accident, [], C, [address]),
             Step(COPY, [A], C),
         ]
+
+    def test_does_as_it_is_told_where_it_may(self, card):
+        # So that a refusal below is of the address, and not of the step.
+        def part():
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out(
+                [
+                    Step(LOAD, [], C, [A.address]),
+                    Step(STORE, [], C, [A.address]),
+                ]
+            )
+            return ended, (yield sp.read32(A.address))
+
+        assert card.play(part()) == (DONE, 0)
 
     @pytest.mark.parametrize(
         ("accident", "address"),
@@ -213,6 +367,23 @@ class TestFirmwareThatGoesWhereItMayNot:
             EGGS,
         )
 
+    def test_reaches_nothing_of_the_cards_past_its_mailbox(self):
+        # The page the mailbox is in is mapped, and the mailbox does not
+        # fill it.
+        past_the_mailbox = the_engines("MAILBOX") + dsp_engine_mailbox.SIZE
+        card = CardWithAnEngine(
+            replace(DSP_ENGINE, load=_load_the_firmware_with_accidents),
+            traced=True,
+        )
+
+        # The core is not told that nothing took it, so the step is done.
+        ended = card.play(card.carry_out(self.around(STORE, past_the_mailbox)))
+
+        assert ended == DONE
+        reached = {record.address for record in card.platform.trace}
+        assert A.address in reached
+        assert past_the_mailbox not in reached
+
     def test_carries_the_next_list_out(self, card):
         def part():
             yield from card.carry_out(self.around(STORE, NOWHERE))
@@ -241,6 +412,43 @@ class TestAStep:
         assert (
             card.play(card.carry_out([Step(COPY, [operand], result)]))
             == refused()
+        )
+
+    def test_of_relu_leaves_a_nan_a_nan_whatever_its_sign(self):
+        # 🎓 A NaN is what a sum gone wrong leaves behind, with a sign that
+        # means nothing. The vector unit's comparison goes by the sign.
+        card = a_card()
+
+        found = card.answer(
+            RELU, [np.array([np.nan, -np.nan, -1, 2], "<f4").tobytes()], (), 16
+        )
+
+        np.testing.assert_equal(
+            np.frombuffer(found.result, "<f4"), [np.nan, np.nan, 0, 2]
+        )
+
+    def test_may_have_its_result_go_where_the_list_is(self):
+        # A row of it covers the descriptor, and a row is still to come.
+        card = a_card()
+        ones = np.ones((2, 16), "<f4").tobytes()
+        x, scale = At(TENSORS, len(ones)), At(TENSORS + 0x1000, 16 * 4)
+        result = At(LIST, len(ones))
+
+        def part():
+            yield sp.write(x.address, ones)
+            yield sp.write(scale.address, ones[: scale.length])
+            ended = yield from card.carry_out(
+                [Step(RMS_NORM, [x, scale], result, [2, 16])]
+            )
+            return ended, (yield sp.read(result.address, result.length))
+
+        ended, found = card.play(part())
+
+        assert ended == DONE
+        np.testing.assert_allclose(
+            np.frombuffer(found, "<f4"),
+            1 / (1 + RMS_NORM_EPSILON) ** 0.5,
+            rtol=DSP_ENGINE.tolerance,
         )
 
 
@@ -317,13 +525,20 @@ class TestALongSum:
         )
 
 
+def partway_through_a_long_list(card):
+    """Starts the list, and waits until the core is some way into it."""
+    yield from card.start(LONG_LIST)
+    yield sp.wait(sp.us(300))
+    status = yield from card.read(tensor_engine.STATUS)
+    assert status == tensor_engine.STATUS_BUSY, "The list was too short."
+
+
 class TestAListThatTakesTheCoreAWhile:
     def test_stops_between_two_steps_when_the_cpu_aborts_it(self):
         card = a_card()
 
         def part():
-            yield from card.start(LONG_LIST)
-            yield sp.wait(sp.us(300))
+            yield from partway_through_a_long_list(card)
             yield from card.abort()
             return (yield from card.until_ended())
 
@@ -336,8 +551,7 @@ class TestAListThatTakesTheCoreAWhile:
         card = a_card()
 
         def part():
-            yield from card.start(LONG_LIST)
-            yield sp.wait(sp.us(300))
+            yield from partway_through_a_long_list(card)
             yield from card.reset()
             after = yield from card.how_it_ended()
             yield sp.write32(A.address, SPAM)
@@ -345,3 +559,23 @@ class TestAListThatTakesTheCoreAWhile:
             return after, ended, (yield sp.read32(B.address))
 
         assert card.play(part()) == ((0, 0, 0), DONE, SPAM)
+
+    @pytest.mark.parametrize(
+        "after",
+        [
+            pytest.param(RESET_HELD // 2, id="while the reset is held"),
+            pytest.param(RESET_HELD + sp.ns(100), id="just after it"),
+        ],
+    )
+    def test_loses_no_list_that_is_given_soon_after_a_reset(self, after):
+        card = a_card()
+
+        def part():
+            yield from partway_through_a_long_list(card)
+            yield from card.ask_for_a_reset()
+            yield sp.wait(after)
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([Step(COPY, [A], B)])
+            return ended, (yield sp.read32(B.address))
+
+        assert card.play(part()) == (DONE, SPAM)

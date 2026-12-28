@@ -56,6 +56,9 @@ MINE, PEER, NOBODY = 0x0A, 0x2B, 0x3F
 WINDOW = OTHER_MEMORY + 0x4000
 WINDOW_LENGTH = 0x1000
 
+#: How long the frontend holds the card's reset (accelerator_frontend.h).
+RESET_HELD = sp.us(1)
+
 #: What memory holds before a test puts anything there.
 UNTOUCHED = 0xA5
 
@@ -155,7 +158,7 @@ class CardWithAnEngine:
         memory = platform.add("memory", sp.Memory(size=memory_size))
         # 💡 What resets a card is its frontend, as its host asks.
         frontend = platform.add("frontend", sp.AcceleratorFrontend())
-        placed = engine.add(platform)
+        self.placed_engine = placed = engine.add(platform)
         platform.connect(self._cpu.socket, bus.target)
         bus.map(memory.socket, base=MEMORY_BASE)
         bus.map(placed.cpu, base=ENGINE_BASE)
@@ -285,8 +288,7 @@ class CardWithAnEngine:
     def reset(self):
         """Resets the card, and waits until it is out of its reset."""
         yield from self.ask_for_a_reset()
-        # The frontend holds the reset for a microsecond.
-        yield sp.wait(sp.us(2))
+        yield sp.wait(2 * RESET_HELD)
 
     def a_while(self):
         """Lets pass as long as any list of the suite's is given to end."""
