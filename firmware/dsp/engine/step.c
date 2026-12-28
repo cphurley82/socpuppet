@@ -50,6 +50,18 @@ static bool perform(const struct step *step)
 	switch (step->operation) {
 	case COPY:
 		return copy_tensor(step);
+	case GATHER:
+		return gather(step);
+	case REARRANGE:
+		return rearrange(step);
+	case CONCATENATE:
+		return concatenate(step);
+	case INTEGER:
+		return integers(step);
+	case SELECT:
+		return select_numbers(step);
+	case SCATTER:
+		return scatter(step);
 	default:
 		return other_operation(step);
 	}
