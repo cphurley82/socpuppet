@@ -18,9 +18,10 @@ namespace socpuppet {
 //
 // To the host it is a function with no PCIe around it: `bar0` is the
 // register block a PCIe endpoint puts behind its first base address
-// register, and `irq` has the one line for its interrupt vector. It has
-// no way into the host's memory of its own: the card's firmware reads the
-// requests and writes the responses there, with the card's DMA engine.
+// register, and `irq` has the lines for its interrupt vectors, one for
+// each of its channels. It has no way into the host's memory of its own: the
+// card's firmware reads the requests and writes the responses there, with the
+// card's DMA engine.
 //
 // To the card's own CPU it is a device on its bus: `cpu` is a second
 // register block, and `cpu_irq` is high while the frontend has something
@@ -32,8 +33,9 @@ namespace socpuppet {
 class AcceleratorFrontend : public sc_core::sc_module {
  public:
   tlm_utils::simple_target_socket<AcceleratorFrontend> bar0{"bar0"};
-  // The line for the host's one vector.
-  sc_core::sc_vector<sc_core::sc_out<bool>> irq{"irq", 1};
+  // A line for each of the host's vectors: the control channel's, and then
+  // one for each data channel.
+  sc_core::sc_vector<sc_core::sc_out<bool>> irq;
   tlm_utils::simple_target_socket<AcceleratorFrontend> cpu{"cpu"};
   sc_core::sc_out<bool> cpu_irq{"cpu_irq"};
   sc_core::sc_out<bool> card_reset{"card_reset"};
@@ -46,6 +48,7 @@ class AcceleratorFrontend : public sc_core::sc_module {
   AcceleratorFrontend(const sc_core::sc_module_name& name,
                       AcceleratorFrontendLogic::Straps straps)
       : sc_module(name),
+        irq("irq", 1 + std::size_t{straps.channels}),
         logic_(straps),
         host_lines_("host_lines", irq, logic_.HostInterrupts()) {
     bar0.register_b_transport(this, &AcceleratorFrontend::HostTransport);
