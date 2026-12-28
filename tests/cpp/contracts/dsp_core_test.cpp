@@ -4,6 +4,12 @@
 // QEMU's and so is only in a build with a QBox that has it; without it, or
 // without the compiler, the tests are skipped and say which is missing.
 
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -454,6 +460,76 @@ TEST_F(WhenADspCoreReachesForAnAddressWhereNothingAnswers,
   constexpr std::uint32_t kMissingPage = 0x61;
   EXPECT_THAT(AfterReaching(kSceneCall, true),
               ElementsAre(kMissingPage, kSceneNowhere));
+}
+
+class WhenADspCoreSpins : public DspCoreContract {
+ protected:
+  // When each write of tests/cpp/dsp/spin_after_interrupts.c reached the
+  // probe, two for each of three interrupts, in picoseconds.
+  std::vector<std::uint64_t> Times() {
+    lines_["irq0"] = [](LineDriver& line) {
+      for (int rise = 0; rise < 3; ++rise) {
+        line.WaitFor(Microseconds(170));
+        line.Set(true);
+        line.WaitFor(Microseconds(170));
+        line.Set(false);
+      }
+    };
+    Build();
+    Load("spin_after_interrupts");
+    RunFor(2000);
+    std::vector<std::uint64_t> times;
+    times.reserve(probed_.size());
+    for (const RecordedAccess& access : probed_) {
+      times.push_back(access.Time().value());
+    }
+    return times;
+  }
+};
+
+TEST_F(WhenADspCoreSpins, EachPacketOfInstructionsTakesANanosecond) {
+  const std::vector<std::uint64_t> times = Times();
+
+  ASSERT_EQ(times.size(), 6);
+  const std::uint64_t thousand_packets = 1'000'000;
+  const std::uint64_t first = times[1] - times[0];
+  const std::uint64_t second = times[3] - times[2];
+  const std::uint64_t third = times[5] - times[4];
+  EXPECT_EQ(second - first, thousand_packets);
+  EXPECT_EQ(third - second, thousand_packets);
+}
+
+// A process has one simulation in it, so each run is in a process of its
+// own. The test's own has started none, so a fork of it starts afresh.
+TEST_F(WhenADspCoreSpins, TwoRunsAgreeToThePicosecond) {
+  const auto times_of_a_run = [&] {
+    std::array<int, 2> ends{};
+    EXPECT_EQ(::pipe(ends.data()), 0);
+    const pid_t run = ::fork();
+    if (run == 0) {
+      const std::vector<std::uint64_t> times = Times();
+      const auto bytes = std::as_bytes(std::span(times));
+      const bool sent = ::write(ends[1], bytes.data(), bytes.size()) ==
+                        static_cast<ssize_t>(bytes.size());
+      ::_exit(sent ? 0 : 1);
+    }
+    ::close(ends[1]);
+    std::vector<std::uint64_t> times(100);
+    const ssize_t got =
+        ::read(ends[0], times.data(), times.size() * sizeof(times[0]));
+    ::close(ends[0]);
+    int status = 0;
+    ::waitpid(run, &status, 0);
+    EXPECT_EQ(status, 0);
+    times.resize(static_cast<std::size_t>(std::max<ssize_t>(got, 0)) /
+                 sizeof(times[0]));
+    return times;
+  };
+
+  const std::vector<std::uint64_t> once = times_of_a_run();
+
+  EXPECT_EQ(once.size(), 6);
+  EXPECT_EQ(times_of_a_run(), once);
 }
 
 #endif
