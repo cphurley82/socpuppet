@@ -8,7 +8,7 @@ The part of socpuppet's [accelerator card](accelerator-card.md) that the host ta
 
 It is shaped like the message interface of Qualcomm's Cloud AI 100 as Linux's `qaic` driver uses it, and like NVMe's queues, from their public descriptions: the doorbell is a write of the tail, and the host is interrupted when there are responses, not for each one. It claims to be neither, and a host for one would not work with it.
 
-The frontend does less than an [NVMe frontend](nvme-frontend.md): it never touches the host's memory. The firmware reads each request and writes each response itself, with the card's [DMA engine](dma-engine.md), and tells the frontend when it has. That keeps the decisions, and the bytes, in one place.
+The frontend does less than an [NVMe frontend](nvme-frontend.md): it never touches the host's memory. The firmware reads each request and writes each response itself, with the card's [DMA engine](dma-engine.md), the part that copies between the host's memory and the card's (DMA is direct memory access), and tells the frontend when it has. That keeps the decisions, and the bytes, in one place.
 
 ```mermaid
 sequenceDiagram
@@ -41,7 +41,7 @@ platform.connect(frontend.cpu_irq, plic.source1)            # its interrupt to t
 | Port | What it is |
 |---|---|
 | `bar0` | The host's register block, 4 KiB. Connect it to a [PCIe endpoint](pcie-endpoint.md). |
-| `irq0` | The host's one interrupt line, for its one vector. A host that polls can leave it unconnected. |
+| `irq0` | The host's one interrupt line, for its one *vector*, the number an interrupt has at the host: 0. A host that polls can leave it unconnected. |
 | `cpu` | The register block of the card's own CPU, 256 bytes. |
 | `cpu_irq` | High while a bit of the CPU's `STATUS` that its `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
 | `card_reset` | High for a microsecond when the host resets the card (`RESET.CARD`), for everything on the card that a reset starts again. A card whose host never resets it can leave it unconnected. |
@@ -207,7 +207,7 @@ The host's interrupt is the one it has, vector 0, with a second cause: a bit of 
 
 - **Write the ones back to `BOOT_STATUS` first**, and then read the registers they are about, or the card's next news may be cleared with the last.
 - **Look at both causes.** While a boot bit holds the vector high, a response does not make it rise. Writing `BOOT_STATUS` makes it fall, and rise again if there is a response, so nothing is lost by a host that acknowledges every bit it enables.
-- **Keep `STAGE` enabled after the boot.** A card back at the stage `ROM` that the host did not reset is one whose CPU started again by itself, bitten by its [watchdog](watchdog.md) say. Its frontend was not reset and still holds the rings of before, so the way out is `RESET.CARD` and another boot.
+- **Keep `STAGE` enabled after the boot.** A card back at the stage `ROM` that the host did not reset is one whose CPU started again by itself, bitten by its [watchdog](watchdog.md) say, the timer that resets a CPU whose firmware has hung. Its frontend was not reset and still holds the rings of before, so the way out is `RESET.CARD` and another boot.
 
 🎓 **What it stands for**: an accelerator for a datacentre can be made with no flash. A ROM, a loader the host points it to, and a loader that then asks the host for the firmware image by image are how Linux's own documentation describes Qualcomm's Cloud AI 100 starting (its names for the pieces are PBL, SBL and the Sahara protocol). These registers have that shape and none of its details. A card with nothing to rot needs no field engineer with a programmer: the firmware is a file on the host, and updating it is a reset.
 

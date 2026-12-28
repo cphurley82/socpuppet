@@ -137,7 +137,7 @@ A card can be reset by something other than its driver: a crash, or a write to i
 
 ### A card that boots from its host
 
-A card can be made with no flash, and then it has only the program in its ROM at power-on: its host hands it the rest, a **loader** and then its **firmware**. [The frontend's page](accelerator-frontend.md#a-boot-from-the-host) has the registers the two sides do that by. This driver is that host.
+A card can be made with no flash, the memory that keeps its contents with the power off, and then it has only the program in its ROM at power-on. Its host hands it the rest: a **loader**, a small program whose one job is to fetch bigger ones, and then its **firmware**, which the loader asks for. How far the card has got is its **stage** (`STARTING`, `ROM`, `LOADER`, `FIRMWARE`), and what its ROM and its loader say on the way is its **boot log**. [The frontend's page](accelerator-frontend.md#a-boot-from-the-host) has the registers the two sides do that by. This driver is that host.
 
 ```mermaid
 sequenceDiagram
@@ -161,11 +161,18 @@ sequenceDiagram
 
 How to read it: time runs down the page. The solid arrows are the driver's register writes and file reads, and the dotted ones the card's news, each an interrupt. The bytes themselves the card fetches by DMA.
 
-**The files.** Each is a boot image, as `socpuppet boot-image` makes one of an ELF file. They are read again at every boot, so installing new firmware is copying a file and resetting the card:
+**The files.** Each is a [boot image](boot-image.md), a program's bytes behind a short header with a CRC, a sum that shows up damage. They are read again at every boot, so installing new firmware is copying a file and resetting the card:
 
 ```text
 /lib/firmware/socpuppet/accelerator_loader.img
 /lib/firmware/socpuppet/accelerator_firmware.img
+```
+
+`socpuppet boot-image` makes one of an ELF file, the format a linker writes. In a checkout, with the firmware built (`uv run firmware/build.py rom zephyr`), these are the two:
+
+```sh
+PYTHONPATH=python uv run python -m socpuppet boot-image build/firmware/loader_accelerator.elf -o accelerator_loader.img
+PYTHONPATH=python uv run python -m socpuppet boot-image build/firmware/accelerator_socpuppet_accelerator.elf -o accelerator_firmware.img
 ```
 
 🎓 `/lib/firmware` is where Linux's firmware loader looks for every driver's files (`request_firmware`), and `modinfo socpuppet_accel.ko` lists these two, which is how a distribution knows what to put in the archive a machine boots from. To keep them somewhere else, write the folder's path to `/sys/module/firmware_class/parameters/path`, as the simulated RISC-V host does.
@@ -175,7 +182,7 @@ How to read it: time runs down the page. The solid arrows are the driver's regis
 - **as it takes the card**, unless the firmware runs already, as after the driver was unbound and bound again;
 - **at `DRM_IOCTL_SOCPUPPET_RESET`**;
 - **at `DRM_IOCTL_SOCPUPPET_ENABLE`, if the card was reset [behind its back](#a-card-reset-behind-its-back)**, which nothing told the driver of;
-- **when the card's CPU starts again by itself**, bitten by its watchdog say. That does interrupt, since the driver leaves the interrupt for the stage on. The boot starts at once, with a reset, so the card is no longer enabled and the run that was waiting is lost (`sp.CardWasReset`), and the next job finds the card booted.
+- **when the card's CPU starts again by itself**, bitten by its [watchdog](watchdog.md) say, the timer that resets a CPU whose firmware has hung. That does interrupt, since the driver leaves the interrupt for the stage on. The boot starts at once, with a reset, so the card is no longer enabled and the run that was waiting is lost (`sp.CardWasReset`), and the next job finds the card booted.
 
 A kernel thread does it, one for each card, so four cards boot side by side and nothing else waits. `/dev/accel/accelN` is there from the start: a program that enables the card meanwhile sleeps until the boot is over. A card that boots itself is never waited for, and is driven as it always was.
 

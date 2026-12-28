@@ -435,7 +435,7 @@ A card can be made with no flash, the memory that keeps its contents with the po
 - **The loader**, a small program whose one job is to fetch bigger ones. The ROM takes it from the host.
 - **The firmware**, which the loader then asks the host for.
 
-Each crosses as a [boot image](boot-image.md): the program's bytes behind a short header with a CRC, a sum that shows up damage. What passes between the two sides, register by register, is on [the frontend's page](accelerator-frontend.md#a-boot-from-the-host). This section is what a host's program sees of it, which is one more argument:
+Each crosses as a [boot image](boot-image.md): the program's bytes behind a short header with a CRC, a sum that shows up damage. How far the card has got is its **stage**: `STARTING` until its ROM has spoken, and then `ROM`, `LOADER` and `FIRMWARE`. 🧪 [The card boot lab](../labs/card-boot.md) is a session with such a card, booted well and badly. What passes between the two sides, register by register, is on [the frontend's page](accelerator-frontend.md#a-boot-from-the-host). This section is what a host's program sees of it, which is one more argument:
 
 ```python
 import socpuppet as sp
@@ -460,7 +460,7 @@ board.platform.run_until(lambda: logs, timeout=sp.ms(100))
 print(logs[0], end="")
 ```
 
-It prints what the card said as it booted:
+It prints the card's **boot log**, what its ROM and its loader said as it booted:
 
 ```text
 rom: stand-in loader: 25 bytes to 0x40001000, jumping to 0x40001000
@@ -513,15 +513,15 @@ What the runtime does, whichever plays the card:
 | The error | What happened | What it carries |
 |---|---|---|
 | `sp.CardBootRefused` | The ROM refused the loader, or the loader the firmware. | `image`, which is `"loader"` or `"firmware"`, and `reason`, one of the results [the frontend's page](accelerator-frontend.md#the-hosts-registers) lists under `IMAGE_RESULT` |
-| `sp.CardBootStalled` | The card said nothing for 5 s of simulated time. | `stage`, the one it stopped at. A program that came to an instruction the CPU has not got says so in the last line of the log |
+| `sp.CardBootStalled` | The card said nothing for 5 s of simulated time. | `stage`, the one it stopped at. If the card's CPU came to an instruction it could not carry out, the last line of the log says so: `stopped by a trap` ([the line](../../firmware/accelerator_boot/README.md#what-they-say)) |
 | `sp.CardBootError` itself | The card was back at its ROM in the middle of its boot: somebody else reset it, or its CPU started again. | |
 
-For a firmware image with a damaged byte, the message ends:
+For the stand-in's firmware with one bit wrong, the message ends:
 
 ```text
 It said:
 rom: stand-in loader: 25 bytes to 0x40001000, jumping to 0x40001000
-loader: spam: bad CRC: its header says 0x2c0e6100, and its bytes come to 0x5b095196
+loader: stand-in firmware: bad CRC: its header says 0x4092591b, and its bytes come to 0x3795698d
 ```
 
 💡 The runtime does not try again by itself, because a card that fails once with an image will most likely fail with it again, for ever. It resets the card before it takes its memory back, so that the card is not still copying into memory that is somebody else's by then. Mend the image and bring the card up again.
