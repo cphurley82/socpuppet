@@ -354,6 +354,8 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 	if (sp_read(card, ACCELERATOR_RINGS_CONTROL) &
 	    ACCELERATOR_RINGS_CONTROL_ENABLE)
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;
+	if (card->boot.from_host)
+		args->flags |= DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST;
 	drm_dev_exit(idx);
 	return 0;
 }

@@ -50,6 +50,7 @@ from test_qemu_guest import (
     STOPS_AND_RESETS,
     booted,
     drivers_jobs,
+    how_they_boot,
     pytestmark,
 )
 
@@ -185,15 +186,26 @@ def a_card_booted_said(flashless_cards, the_files) -> list[str]:
     )
 
 
+@pytest.fixture(scope="class")
+def four_cards_said(flashless_cards, the_files) -> list[str]:
+    """What the guest's program said of four cards its driver booted."""
+    return booted(
+        flashless_cards(CARDS), program=BY_THEIR_DRIVER, files=the_files
+    )
+
+
 @pytest.mark.long
-@pytest.mark.platform
+@pytest.mark.platform(scope="class")
 class TestWhenTheGuestHasFourCardsThatBootFromTheirHost:
+    def test_the_driver_says_that_each_does(self, four_cards_said):
+        said = four_cards_said
+
+        assert how_they_boot(said) == ["from its host"] * CARDS, "\n".join(said)
+
     def test_a_program_runs_a_job_on_each_by_their_driver(
-        self, flashless_cards, the_files
+        self, four_cards_said
     ):
-        said = booted(
-            flashless_cards(CARDS), program=BY_THEIR_DRIVER, files=the_files
-        )
+        said = four_cards_said
 
         assert [
             (job["device"], job["verdict"]) for job in drivers_jobs(said)
@@ -253,7 +265,7 @@ class TestWhenTheCardsDriverHasBootedACardFromItsFiles:
         self, a_card_booted_said
     ):
         assert what_was_said(a_card_booted_said, "an older program") == [
-            "flags 1, in 8 bytes"
+            "enabled, in 8 bytes"
         ], "\n".join(a_card_booted_said)
 
     def test_it_interrupts_for_its_stage_alone_from_then_on(

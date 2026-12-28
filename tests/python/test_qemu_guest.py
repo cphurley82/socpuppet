@@ -84,8 +84,9 @@ JOB = re.compile(
 #: The program the guest runs, and the package it drives the cards with.
 PROGRAM = REPO / "tools" / "guest" / "drive_the_cards.py"
 #: The program that drives the cards through their driver, and what it says
-#: of each card's job: the card's device, whether its answer was right, and
-#: how many times its interrupt came.
+#: of each card: the card's device, whether its job's answer was right, and
+#: how many times its interrupt came (`DRIVERS_JOB`); and how it boots, by
+#: itself or from its host (`BOOTS`).
 BY_THEIR_DRIVER = (
     REPO / "tools" / "guest" / "drive_the_cards_by_their_driver.py"
 )
@@ -136,6 +137,7 @@ DRIVERS_JOB = re.compile(
     r"guest: job on (?P<device>accel\d+) by its driver: "
     r"(?P<verdict>.+); interrupts (?P<interrupts>\d+)"
 )
+BOOTS = re.compile(r"guest: accel\d+ boots (?P<how>.+)")
 PACKAGE = REPO / "python" / "socpuppet"
 QEMU = "qemu-system-x86_64"
 #: The card's driver, a kernel module the guest's init loads: its name, its
@@ -813,6 +815,13 @@ class TestWhenAProgramInTheGuestDrivesFourCardsByTheirDriver:
         assert len(interrupts) == CARDS, "\n".join(said)
         assert all(interrupts), "\n".join(said)
 
+    def test_the_driver_says_that_each_boots_itself(
+        self, guest_driving_by_the_driver_said
+    ):
+        said = guest_driving_by_the_driver_said
+
+        assert how_they_boot(said) == ["itself"] * CARDS, "\n".join(said)
+
 
 @pytest.mark.long
 @pytest.mark.platform(scope="class")
@@ -1270,6 +1279,15 @@ def drivers_jobs(said: list[str]) -> list[re.Match[str]]:
     """What the guest's program said of each card's job by its driver."""
     return [
         job for line in said if (job := DRIVERS_JOB.fullmatch(line)) is not None
+    ]
+
+
+def how_they_boot(said: list[str]) -> list[str]:
+    """How the guest's program said each card boots, by its driver."""
+    return [
+        found["how"]
+        for line in said
+        if (found := BOOTS.fullmatch(line)) is not None
     ]
 
 

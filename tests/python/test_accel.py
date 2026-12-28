@@ -2,9 +2,9 @@
 
 The driver's user API is a C header, drivers/accel/socpuppet's
 uapi/drm/socpuppet_accel.h, and socpuppet.accel says the same ioctls again
-in Python, since Python cannot include a header. So a program compiled
-here from the header prints each ioctl's number, and the test holds the
-Python's to it. It runs where a C compiler and Linux's DRM headers
+in Python, and what the flags of a card's state mean, since Python cannot
+include a header. So a program compiled here from the header prints each
+number, and the test holds the Python's to it. It runs where a C compiler and Linux's DRM headers
 (/usr/include/drm, from the C library's development package) are.
 """
 
@@ -20,8 +20,9 @@ from socpuppet import accel
 
 REPO = Path(__file__).resolve().parents[2]
 UAPI = REPO / "drivers" / "accel" / "socpuppet" / "uapi"
-#: The ioctls, by their names in the header and in socpuppet.accel.
-IOCTLS = [
+#: The ioctls, and the flags of a card's state, by their names in the header
+#: and in socpuppet.accel.
+NUMBERS = [
     "DRM_IOCTL_GEM_CLOSE",
     "DRM_IOCTL_SOCPUPPET_CREATE_BO",
     "DRM_IOCTL_SOCPUPPET_ENABLE",
@@ -30,6 +31,8 @@ IOCTLS = [
     "DRM_IOCTL_SOCPUPPET_RECEIVE",
     "DRM_IOCTL_SOCPUPPET_ABORT",
     "DRM_IOCTL_SOCPUPPET_RESET",
+    "DRM_SOCPUPPET_STATE_ENABLED",
+    "DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST",
 ]
 
 pytestmark = pytest.mark.skipif(
@@ -38,20 +41,20 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_its_ioctls_are_the_ones_the_drivers_header_says(tmp_path):
+def test_its_ioctls_and_flags_are_the_ones_the_drivers_header_says(tmp_path):
     if not UAPI.is_dir():
         pytest.skip(f"There is no {UAPI} here: it is not in the package.")
-    source = tmp_path / "ioctls.c"
+    source = tmp_path / "numbers.c"
     source.write_text(
         "#include <stdio.h>\n"
         "#include <drm/socpuppet_accel.h>\n"
         "int main(void) {\n"
         + "".join(
-            f'  printf("%lu\\n", (unsigned long){name});\n' for name in IOCTLS
+            f'  printf("%lu\\n", (unsigned long){name});\n' for name in NUMBERS
         )
         + "  return 0;\n}\n"
     )
-    program = tmp_path / "ioctls"
+    program = tmp_path / "numbers"
     subprocess.run(
         ["cc", f"-I{UAPI}", "-o", str(program), str(source)], check=True
     )
@@ -61,7 +64,7 @@ def test_its_ioctls_are_the_ones_the_drivers_header_says(tmp_path):
     ).stdout.split()
 
     assert [int(number) for number in said] == [
-        getattr(accel, name) for name in IOCTLS
+        getattr(accel, name) for name in NUMBERS
     ]
 
 

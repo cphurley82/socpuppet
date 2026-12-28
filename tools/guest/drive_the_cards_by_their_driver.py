@@ -5,11 +5,13 @@ the card's driver (drivers/accel/socpuppet), which has bound each card and
 given it a compute accelerator's device, /dev/accel/accelN. For each, it
 opens the card through its driver (socpuppet.accel) and, with the
 runtime's Card, its steps carried out by socpuppet.user_space's
-UserSpaceHost as they are through VFIO, loads a program into the card,
-runs a job, and says on the console whether the card's answer is the
-right one, and how many times the card's interrupt came. Given devices'
-names (`accel0`), it drives those alone:
+UserSpaceHost as they are through VFIO, says on the console how
+the card boots, by itself, or from its host for a card with no flash. Then
+it loads a program into the card, runs a job, and says whether the card's
+answer is the right one, and how many times the card's interrupt came.
+Given devices' names (`accel0`), it drives those alone:
 
+    guest: accel0 boots itself
     guest: job on accel0 by its driver: right; interrupts 2
 
 The job is drive_the_cards.py's, a matrix multiply with an answer worked
@@ -112,11 +114,16 @@ def interrupts(device: str) -> int:
     return 0
 
 
-def job_on(device: str) -> bytes:
-    """Run the job on the card whose device is `device`: its answer."""
+def drive(device: str) -> bytes:
+    """Say how a card boots, and run the job on it: its answer.
+
+    The card is the one whose device is `device`.
+    """
     host = UserSpaceHost()
     card = open_card(DEVICES / device)
     try:
+        boots = "from its host" if card.boots_from_host else "itself"
+        print(f"guest: {device} boots {boots}", flush=True)
         handle = host.carry_out(card.load(matrices().image()))
         return host.carry_out(card.run(handle, X, len(Y)))
     finally:
@@ -126,7 +133,7 @@ def job_on(device: str) -> bytes:
 def main() -> None:
     """Run the job on every card, and say how each went."""
     for device in devices():
-        answer = job_on(device)
+        answer = drive(device)
         verdict = (
             "right"
             if answer == Y

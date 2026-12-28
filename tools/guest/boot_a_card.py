@@ -19,7 +19,7 @@ And what the card is left with, whose memory the driver has taken back:
 Then it has the driver reset the card, which boots it again:
 
     guest: boot: reset: the next job right
-    guest: boot: an older program: flags 1, in 8 bytes
+    guest: boot: an older program: enabled, in 8 bytes
 
 Then it takes the driver away from the card and gives it back, which finds
 the firmware running, says nothing of a boot, and boots nothing; and once
@@ -61,6 +61,7 @@ from stop_and_reset_a_card import DEVICE, HOST, the_next_job
 from socpuppet.accel import (
     DRM_IOCTL_SOCPUPPET_ENABLE,
     DRM_IOCTL_SOCPUPPET_STATE,
+    DRM_SOCPUPPET_STATE_ENABLED,
     AccelCardDriver,
     open_card,
 )
@@ -181,8 +182,8 @@ def the_kernels_errno() -> str:
 def an_older_programs_state() -> str:
     """What the driver says of an enabled card to a program of before.
 
-    It was built when no card booted from its host, and its struct ends
-    after two words.
+    It was built when no card booted from its host: its struct ends after
+    two words, and it looks for the one flag it knows.
     """
     size_at = 16  # where the size of what is passed is in an ioctl's number
     asked = DRM_IOCTL_SOCPUPPET_STATE & ~(0x3FFF << size_at) | 8 << size_at
@@ -193,7 +194,8 @@ def an_older_programs_state() -> str:
         fcntl.ioctl(device, asked, state)
     finally:
         os.close(device)
-    return f"flags {state[0]}, in {len(state)} bytes"
+    enabled = state[0] & DRM_SOCPUPPET_STATE_ENABLED
+    return f"{'enabled' if enabled else 'not enabled'}, in {len(state)} bytes"
 
 
 def with_no(file: Path, when: str) -> None:

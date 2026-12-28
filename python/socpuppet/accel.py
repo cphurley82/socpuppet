@@ -60,8 +60,6 @@ _RECEIVE = struct.Struct("=QII")
 _ABORT = struct.Struct("=II")
 #: DRM's struct drm_gem_close: a handle, and padding.
 _GEM_CLOSE = struct.Struct("=II")
-#: The card is enabled (DRM_SOCPUPPET_STATE_ENABLED).
-_ENABLED = 0x1
 #: The images a card boots from, by their numbers (DRM_SOCPUPPET_BOOT_*).
 _IMAGES = ("loader", "firmware")
 
@@ -83,6 +81,11 @@ DRM_IOCTL_SOCPUPPET_RECEIVE = _ioc(
 )
 DRM_IOCTL_SOCPUPPET_ABORT = _ioc(_WRITE, _DRM_COMMAND_BASE + 0x05, _ABORT.size)
 DRM_IOCTL_SOCPUPPET_RESET = _ioc(0, _DRM_COMMAND_BASE + 0x06, 0)
+
+#: The flags in what DRM_IOCTL_SOCPUPPET_STATE returns: that the card is
+#: enabled, and that it has no flash, and the driver boots it.
+DRM_SOCPUPPET_STATE_ENABLED = 0x1
+DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST = 0x2
 
 #: Where Linux says which device each device file is, by its number.
 _CHARACTER_DEVICES = Path("/sys/dev/char")
@@ -123,16 +126,21 @@ class AccelCardDriver:
     this machine's, so there are no images to give it here.
     """
 
-    #: 🚧 The kernel's driver does not yet say whether its card has no flash
-    #: and boots from its host. So a fabric's manager takes every card to
-    #: start by itself, and boots none that was reset.
-    boots_from_host = False
-
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
         #: Each buffer's BO, by the address the program names it by: its
         #: handle, and its mapping.
         self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
+
+    @property
+    def boots_from_host(self) -> bool:
+        """Whether the card has no flash, and the kernel's driver boots it.
+
+        The kernel is not told when someone else resets the card, so such a
+        card waits in its ROM until `enable` has the driver boot it again.
+        """
+        flags, *_ = self._state()
+        return bool(flags & DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST)
 
     @property
     def boot_log(self) -> str:
@@ -169,7 +177,7 @@ class AccelCardDriver:
         """Whether the card is enabled: a reset of the card disables it."""
         yield from ()
         flags, *_ = self._state()
-        return bool(flags & _ENABLED)
+        return bool(flags & DRM_SOCPUPPET_STATE_ENABLED)
 
     def last_boot(self) -> CardBootEnd:
         """How the card last booted, for one that boots from its host."""

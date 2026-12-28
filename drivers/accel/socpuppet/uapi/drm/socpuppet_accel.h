@@ -54,6 +54,10 @@ struct drm_socpuppet_create_bo {
 
 /* The card is enabled: a reset of the card disables it. */
 #define DRM_SOCPUPPET_STATE_ENABLED	0x1
+/* The card has no flash, and boots from its host: this driver boots it. It
+ * is so for as long as the driver has the card, whatever the card is doing.
+ */
+#define DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST	0x2
 
 /* The images a card with no flash boots from: a loader, which its ROM takes,
  * and what the loader asks for, by the card's own numbers.
