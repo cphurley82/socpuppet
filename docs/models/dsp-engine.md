@@ -1,14 +1,123 @@
 # DSP engine
 
-🚧 This page is being written. The engine has every standard operation. It is the accelerator card's engine as a real one is made: a [DSP core](dsp-core.md) that runs firmware of its own, behind the registers of the 🎭 [tensor engine](tensor-engine.md), the simplified model that otherwise has the part.
+`sp.DspEngine(memory_base=..., memory_size=...)` · C++ `socpuppet::DspEngine` · registry name `dsp_engine` · only in a build with the [DSP core](dsp-core.md), on Linux for x86-64
 
-`sp.DspEngine(memory_base=..., memory_size=...)` describes one, and says which of the card's memory it may touch. It has the tensor engine's ports, and once the platform is built `load_firmware()` gives it its program, `firmware/dsp/engine`. It is in a build with the DSP core and its compiler ([DSP core](dsp-core.md) has how to make one).
+## What it stands for
+
+The engine of an AI accelerator card, made as a real one is: a processor that runs firmware of its own. 🎓 An **engine** is the part of the card that does the arithmetic. The card's main CPU writes a list of steps into the card's memory ("multiply these two matrices, put the answer there"), tells the engine where the list is, and gets on with something else until the engine interrupts it.
+
+socpuppet has two engines for that part. The 🎭 [tensor engine](tensor-engine.md) is the stand-in: a simplified model that hands each step to Python and is done at once. This one has a [DSP core](dsp-core.md) inside (🎓 a DSP, a digital signal processor, is a processor made for arithmetic on long rows of numbers), and what carries the steps out is a program in C, `firmware/dsp/engine`. The card's CPU cannot tell which it has by its registers: they are the same, and both engines are held to [one contract](tensor-engine.md#the-contract).
+
+Choose the stand-in to run a model. Choose this one to see what a real core brings with it: firmware to load, arithmetic that rounds in an order of its own, steps that take time, and a program that can crash.
+
+🚧 No [accelerator card](accelerator-card.md) is made with it yet.
+
+## What is inside
+
+```mermaid
+flowchart LR
+    cpu["the card's CPU"]
+    mem["the card's memory:<br/>the list, and its tensors"]
+    subgraph engine["dsp_engine"]
+        mailbox["the mailbox<br/>the CPU's registers on one side,<br/>the firmware's on the other"]
+        core["a DSP core<br/>with its vector unit"]
+        program["the program's memory<br/>256 KiB: firmware and stack"]
+        mailbox -->|"doorbell"| core
+        core -->|"reads which list,<br/>writes how it ended"| mailbox
+        core --- program
+    end
+    cpu -->|"cpu"| mailbox
+    mailbox -->|"irq"| cpu
+    core -->|"local"| mem
+```
+
+How to read it: the CPU only ever talks to the mailbox, and only the core touches the tensors.
+
+| Port | What it is |
+|---|---|
+| `cpu` | The card's CPU's registers, [the tensor engine's](tensor-engine.md#the-registers) to the bit. |
+| `local` | The core's way into the card's memory. |
+| `remote` | 🚧 The way to other cards' memory, which nothing uses yet. Leave it unconnected. |
+| `irq` | High while there is something to tell the CPU, if the CPU asked to be told. Firmware that polls can leave it unconnected. |
+| `reset` | The card's reset. As it rises the registers are as at power-on and the core stops. As it falls the firmware starts afresh. Left unconnected, it never rises. |
+
+The core finds the engine's own things at low addresses, and everything else goes out through `local`:
+
+| The core's address | What is there |
+|---|---|
+| `0x0100_0000` | The program's memory, 256 KiB. The core starts at its first byte. |
+| `0x0200_0000` | The firmware's side of the mailbox. |
+| `0x0300_0000` | The core's own interrupt controller. The doorbell is its input 0. |
+| `0x0400_0000` and up | The card, at the card's own addresses. |
+
+💡 **An address means the same to the core as to the card's CPU.** A step says where its tensors are in the CPU's addresses, so the core sees the card at those, and the firmware uses an address as it stands. The other way, a window that is moved about, would have the firmware work out a new address for each tensor, and get it wrong some day. The price is that the card's memory may not start below `0x0400_0000`, nor go on past 4 GiB, since the core's addresses are 32 bits.
+
+## Using one
+
+```python
+engine = card.add(
+    "engine", sp.DspEngine(memory_base=0x4000_0000, memory_size=ram.component.size)
+)
+bus.map(engine.cpu, base=0x1003_0000)
+card.connect(engine.local, bus.add_input())
+...
+card.build()
+engine.load_firmware()
+```
+
+- **`memory_base` and `memory_size`** say what the engine may touch of the card's addresses, in whole pages of 4 KiB. A step with a tensor anywhere else is refused. ⚠️ Say no more than there is: the core is not told of a store that nothing answered, so a tensor in memory that is not there is lost without a word.
+- **`load_firmware()`** puts the build's own firmware in the engine. It takes a path as well, for an image of your own. An engine with none has its core held in reset, and stays `BUSY` with the first list it is given.
+
+## What the firmware does
+
+It is some 1,400 lines of C in `firmware/dsp/engine`, and `main.c` is the place to start reading. From a reset:
+
+1. **It switches the MMU on**, with four things mapped: its own memory, the mailbox, the interrupt controller, and the card's memory it is given (`memory.c`). The next section says why.
+2. **It sleeps** until the doorbell rings. 🎓 A sleeping core costs a real chip next to no power, and the simulation next to no time.
+3. **It takes the list**: where it is, and how many steps it has, from the mailbox.
+4. **For each step** it writes the step's number in the mailbox, stops if the CPU has asked it to (`ABORT`), and copies the descriptor out of the card's memory.
+5. **It looks at everything the step says before it writes anything** (`step.c`, and then the operation's own function): how many operands, that each tensor is in the memory it is given and starts at a multiple of 4, that each length is what the shape says, and that each index is of a row there is. A step that fails is refused, with nothing written.
+6. **It carries the step out**, 32 floats at a time where it can.
+7. **It writes how the list ended** in the mailbox. That is the moment `STATUS` changes and the CPU is interrupted. Then it sleeps again.
+
+Shapes are worked out in 64 bits and stop growing past the longest tensor there may be, 256 MiB, so that `rows × columns × 4` cannot come round to a small number again.
+
+### When the firmware goes wrong
+
+⚠️ A DSP core is not told of a store that nobody answered ([DSP core](dsp-core.md#what-it-leaves-out)), and a stray store to one of the card's registers would do as it was told. So the firmware ties its own hands. 🎓 An **MMU** (memory management unit) stands between a core and its bus and lets through only the addresses it has been told of, a page at a time. A load, a store or a call to anywhere else is a **fault**: the core drops what it was doing and jumps to a handler.
+
+The handler writes in the mailbox that the step failed and starts the firmware again from the top. What the card's CPU then reads is `STATUS` = `ERROR`, the step in `FAILED_AT`, and `STEP` in `FAULT`. The steps before it are done, the ones after it are not, and the engine takes the next `RUN`. ⚠️ A step that crashed may have written part of its result, which one that was refused never has. 🚧 The CPU cannot tell a crash from a step that was refused: the engine's registers have no fault of their own for it.
+
+What the MMU does not catch:
+
+- **A store that is wrong but lands in the memory the engine is given.** It spoils a tensor, as it would on a real card.
+- **A call into the card's memory.** A page can be marked as one that no code is run from, but the core, as QEMU has it, does not ask that of a program that is in charge of the core, as this one is. Some words found there [crash the simulator](../upstream.md#a-hexagons-translator-crashes-on-a-word-that-is-no-instruction).
+
+## Which operations it has
+
+All 19 of [the standard operations](tensor-engine.md#each-operations-shapes). 🚧 It has none of what the stand-in does without its table: no `ATOMIC_ADD`, no `COMPARE_AND_SWAP`, no `WAIT`, and no tensor in another card's memory. A step that asks for one is refused, a tensor on another card as `OUTSIDE_WINDOW` and the rest as `STEP`.
+
+| File | Operations | How |
+|---|---|---|
+| `moves.c` | `COPY`, `GATHER`, `SCATTER`, `CONCATENATE`, `REARRANGE`, `SELECT` | A row at a time, 128 bytes to an instruction. The last two go number by number. |
+| `integers.c` | `INTEGER` | Number by number. |
+| `matrices.c` | `MATMUL`, `LINEAR`, `BATCH_MATMUL` | 32 floats at a time. |
+| `elementwise.c` | `ADD`, `MULTIPLY`, `RELU`, `MEAN`, `RMS_NORM`, `UNARY` | 32 floats at a time, but for `UNARY`, which goes one by one. |
+| `attention.c` | `SOFTMAX`, `ATTENTION`, `CACHED_ATTENTION` | 32 floats at a time, but for *e* to the power of each score. |
+
+An operation of your own goes in `other_operation`: link a source that has a function of that name with the engine's, as `socpuppet_dsp_engine_firmware(<name> <file>)` does in `cmake/DspFirmware.cmake`, and give the image to `load_firmware`.
+
+### How close its answers are
+
+What an operation only moves, compares or works out in whole numbers is exact. A float it works out is within a **tolerance** of numpy's: 1e-5 of the largest number in the step's answer.
+
+🎓 The two differ because a sum of floats is rounded at each number added, so the order matters, and a vector unit keeps 32 sums side by side. On matrices of random numbers up to 512 on a side no answer was seen to be off by as much as 1e-6, and 1e-5 leaves room for longer sums. A sum is made in two levels, 128 numbers and then the next 128 beside them, since a sum of some thousand numbers alike that is made one by one drifts past 1e-5 on its own.
 
 ## The mailbox
 
 What stands between the card's CPU and the engine's firmware. 🎓 A **mailbox** is how two processors that share no program hand each other work: registers that one writes and the other reads, and a **doorbell**, an interrupt that says there is something to read.
 
-On the CPU's side are [the tensor engine's registers](tensor-engine.md#the-registers), the same for either engine. On the firmware's side:
+On the CPU's side are [the tensor engine's registers](tensor-engine.md#the-registers). On the firmware's side:
 
 <!-- regs:dsp_engine_mailbox start -->
 
@@ -24,4 +133,34 @@ On the CPU's side are [the tensor engine's registers](tensor-engine.md#the-regis
 
 <!-- regs:dsp_engine_mailbox end -->
 
-Its logic, with no simulator in it, is `src/socpuppet/core/dsp_engine_mailbox.h`, and what it does, one behaviour each, `tests/cpp/unit/dsp_engine_mailbox_test.cpp`.
+💡 The step is kept in the mailbox and not in the firmware's own variables, so that a program that crashes has already said where it was.
+
+## Building and testing it
+
+The core, its compiler and the `qbox` tree are the DSP core's ([Getting it](dsp-core.md#getting-it)). With them, the firmware is built with the rest, and `_core.dsp_engine_firmware` is where it is.
+
+```sh
+uv run cmake --build --preset qbox
+uv run pytest tests/python/test_dsp_engine.py             # what is this engine's alone
+uv run pytest tests/python/test_tensor_*_contract.py      # the contract, on both engines
+uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which every build has
+```
+
+- `tests/python/tensor_engines.py` has the engine's entry in the contract's suite: what it has, its tolerance, and its **patience**, how much simulated time a list may take. That is 50 ms. The longest result there may be, of 256 MiB, takes between 5 and 10, and nearly every other step of the suite's well under one.
+- `tests/cpp/dsp/accidents.c` is linked with the firmware into a second image, which stores, loads and calls where it may not.
+- ⚠️ In a build without the core or its compiler these tests are skipped, and say which is missing.
+
+## What it leaves out
+
+- **Memory of its own for tensors.** A real engine copies the part of a tensor it is working on into fast memory beside the core, with a DMA engine. Here the core works on the card's memory where it is, and that memory costs it no time.
+- **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.6 ms, and attention over 256 positions, in 8 heads of 32 numbers, 36 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
+- **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
+- **The atomics, `WAIT` and other cards**, above. 🚧
+- **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
+
+## Under the hood
+
+- `src/socpuppet/core/dsp_engine_mailbox.h` is the mailbox, with no simulator in it, and `tests/cpp/unit/dsp_engine_mailbox_test.cpp` says what it does, one behaviour each.
+- `src/socpuppet/models/dsp_engine.h` is the SystemC wrapper, a [command device](command-device.md) with a [DSP core](dsp-core.md) and a [memory](memory.md) inside.
+- `cmake/DspFirmware.cmake` has the engine's addresses, once, for the wrapper and the firmware.
+- 💡 Borrowed: *e* to a power and the square root are [picolibc](https://github.com/picolibc/picolibc)'s, a small open C library that comes with the compiler. The rest of the firmware is socpuppet's.

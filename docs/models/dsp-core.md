@@ -24,7 +24,7 @@ flowchart LR
     core -->|"socket: every other address"| bus["the platform's bus"]
 ```
 
-🚧 It is a core and not yet an engine: nothing on the [accelerator card](accelerator-card.md) uses it. The card's engine is the 🎭 [tensor engine](tensor-engine.md), a simplified model with no processor in it.
+The [DSP engine](dsp-engine.md) is this core with a mailbox in front and firmware of socpuppet's in it, behind the registers of the [accelerator card](accelerator-card.md)'s engine. 🚧 No card is made with one yet: the card's engine is the 🎭 [tensor engine](tensor-engine.md), a simplified model with no processor in it.
 
 ## Getting it
 
@@ -61,7 +61,7 @@ platform.load_elf("spam.elf", via=dsp.socket)
 
 ## Writing firmware for it
 
-A program is C with no library and no operating system under it. `firmware/dsp` has what each one starts with: `start.S`, `dsp.ld`, which lays it out in one memory, and `dsp.h`, which says what there is to call.
+A program is C with no operating system under it. `firmware/dsp` has what each one starts with: `start.S`, `dsp.ld`, which lays it out in one memory, and `dsp.h`, which says what there is to call.
 
 ```c
 #include "dsp.h"
@@ -85,7 +85,7 @@ socpuppet_dsp_firmware(spam
   INTERRUPT_CONTROLLER 0x30000000)     # what the DspCore was given
 ```
 
-The programs of the core's tests, in `tests/cpp/dsp`, are the shortest examples.
+The programs of the core's tests, in `tests/cpp/dsp`, are the shortest examples, and the [DSP engine](dsp-engine.md#what-the-firmware-does)'s firmware the longest. `DEFINITIONS <name>=<value>...` gives the C more to be compiled with. A program may call picolibc, a small C library, for its mathematics: `#include <math.h>`, and what it calls is linked in.
 
 Two of the core's registers have to be set first, and `start.S` sets both. `evb` says where the event table is: until it is set, the first interrupt goes to address 0 and not to the program. `syscfg` has the switch for all of the core's interrupts, and the bit for vectors of 128 bytes. 💡 QEMU's model of this revision has no other length and runs without that bit, so nothing here would tell you that it was missing.
 
@@ -93,7 +93,7 @@ Two of the core's registers have to be set first, and `start.S` sets both. `evb`
 
 ## What it leaves out
 
-- **A bus error.** ⚠️ A store to an address where nothing answers is dropped, and the program carries on: QEMU's model does not tell the core ([upstream.md](../upstream.md#a-hexagon-is-not-told-that-a-bus-access-failed)). 💡 The MMU does catch it. Firmware that switches the MMU on, with only the pages it uses mapped, takes a fault on a store, a load or a call to anywhere else, with the address in hand (`tests/cpp/dsp/reach_nowhere.c`). The start-up code leaves the MMU off.
+- **A bus error.** ⚠️ A store to an address where nothing answers is dropped, and the program carries on: QEMU's model does not tell the core ([upstream.md](../upstream.md#a-hexagon-is-not-told-that-a-bus-access-failed)). 💡 The MMU does catch it. Firmware that switches the MMU on, with only the pages it uses mapped, takes a fault on a store, a load or a call to anywhere else, with the address in hand (`tests/cpp/dsp/reach_nowhere.c`, and the DSP engine's firmware, `firmware/dsp/engine/memory.c`). ⚠️ What each page is said to allow is not asked of a program in charge of the core, as every one here is: a page is there or it is not. The start-up code leaves the MMU off.
 - **A reset of everything.** QBox's reset of the CPU puts back the hardware thread's registers and not the core's global ones (`evb`, `syscfg`, the record of interrupts being handled) nor the TLB. `start.S` sets the registers it relies on every time it starts. A program that fills the TLB clears it first.
 - **More than one hardware thread.** The architecture has several to a core. 🚧
 - **The matrix unit**, which in QEMU is a separate program that is not open, and **the core's own DMA**.
