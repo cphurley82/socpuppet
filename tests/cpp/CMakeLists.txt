@@ -16,6 +16,7 @@ add_executable(unit_tests
   unit/iommu_walker_test.cpp
   unit/link_channel_test.cpp
   unit/little_endian_test.cpp
+  unit/memory_error_log_logic_test.cpp
   unit/memory_store_test.cpp
   unit/nand_array_test.cpp
   unit/nvme_controller_test.cpp

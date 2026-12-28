@@ -37,6 +37,7 @@
 #include "socpuppet/models/gpio.h"
 #include "socpuppet/models/i2c_controller.h"
 #include "socpuppet/models/ideal_nand.h"
+#include "socpuppet/models/memory_error_log.h"
 #include "socpuppet/models/pciem_host.h"
 #include "socpuppet/models/process_bridge_end.h"
 #include "socpuppet/models/run_free.h"
@@ -362,6 +363,14 @@ PYBIND11_MODULE(_core, m) {
               py::object listener) {
              self.platform.ModuleAt<socpuppet::Gpio>(path).OnChange(
                  self.Listener(std::move(listener)));
+           })
+      // The memory whose error log is at `path` has an error now, `address`
+      // bytes from its start, which it has corrected or not.
+      .def("memory_error_log_found",
+           [](NativePlatform& self, const std::string& path,
+              std::uint32_t address, bool corrected) {
+             self.platform.ModuleAt<socpuppet::MemoryErrorLog>(path).Found(
+                 address, corrected);
            })
       // What the serial transport at `path` (a UART, a virtio console) has
       // transmitted after its first `since` bytes, and nothing if it has

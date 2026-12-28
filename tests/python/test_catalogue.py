@@ -74,6 +74,7 @@ EXAMPLES = [
     sp.Iommu(),
     sp.MachineTimer(),
     sp.Memory(size=0x100),
+    sp.MemoryErrorLog(memory_size=0x100),
     sp.MsiReceiver(),
     sp.Ns16550(),
     sp.NvmeFrontend(vectors=3),

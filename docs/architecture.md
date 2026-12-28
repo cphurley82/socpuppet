@@ -384,6 +384,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - 🎭 [Behavioral NVMe](models/behavioral-nvme.md)
 - 🎭 [Ideal NAND](models/ideal-nand.md)
 - 🎭 [IO-die manager](models/io-manager.md)
+- 🎭 [Memory error log](models/memory-error-log.md), where a memory's error detection says what it has found
 - 🎭 [MSI receiver](models/msi-receiver.md), one register that takes an interrupt sent as a write (an MSI, message-signalled interrupt)
 - 🎭 [NVMe host driver](models/nvme-host.md)
 - 🎭 [PCIe host](models/pcie-host.md)

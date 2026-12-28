@@ -50,7 +50,7 @@ from socpuppet.components.links import (
     PassThroughLink,
     PassThroughLinkEndpoint,
 )
-from socpuppet.components.memory import Memory, Rom, Router
+from socpuppet.components.memory import Memory, MemoryErrorLog, Rom, Router
 from socpuppet.components.pcie import (
     Iommu,
     PcieEndpoint,
@@ -121,6 +121,7 @@ __all__ = [
     "LinkModel",
     "MachineTimer",
     "Memory",
+    "MemoryErrorLog",
     "MsiReceiver",
     "Ns16550",
     "NvmeFrontend",
