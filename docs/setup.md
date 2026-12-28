@@ -201,6 +201,25 @@ SOCPUPPET_REQUIRE_FIRMWARE=1 tools/devcontainer.py uv run ctest --preset qbox
 
 💡 What these build is socpuppet and QBox for Linux, run in a container on the Mac. The tool builds the image the first time and keeps QBox's two trees on Docker volumes named for the image's Ubuntu (`socpuppet-qbox-ubuntu-26.04` and `socpuppet-qbox-dev-ubuntu-26.04`), because a compiler reading the Mac's files through Docker is ten times slower. In the container the volumes sit where `build/qbox` and `build/qbox-dev` are, in front of whatever the Mac has there, so a native build and this one do not disturb each other. `docker volume rm socpuppet-qbox-ubuntu-26.04 socpuppet-qbox-dev-ubuntu-26.04` is how to start this one again. The Linux extension it builds sits in `python/socpuppet/` beside the Mac's, under a name of its own, so neither build disturbs the other. [development.md](development.md#qbox-the-second-hart) says more.
 
+### The DSP core (optional)
+
+🎓 An AI accelerator card does its arithmetic in engines, and an engine is often a **DSP**: a small processor made for long rows of numbers, with firmware of its own. QEMU has a model of one, and QBox can be built with it beside the RISC-V CPU. It is the `dsp_core` ([models/dsp-core.md](models/dsp-core.md)). 🐧 It is for Linux on x86-64 alone, since its compiler is, and it is separate from everything else: without it nothing is missing but the DSP and its tests.
+
+It needs QBox's packages from step 1, and `curl`, `tar` and `zstd` to fetch and unpack the compiler:
+
+```sh
+sudo apt-get install -y curl tar zstd
+uv run tools/build_qbox.py --dsp      # QBox, its RISC-V CPU and the DSP, into build/qbox/install
+uv run tools/dsp_toolchain.py         # the DSP's compiler, 499 MB, into build/dsp-toolchain
+uv run cmake --preset qbox            # says "QBox has the DSP core"
+uv run cmake --build --preset qbox
+uv run ctest --preset qbox -R Dsp     # the core's tests, in seconds
+```
+
+💡 On four cores of a 24-core Linux machine the first took 8½ minutes, about 3 of them downloads, and 3.2 GB. It goes where the QBox without the DSP goes. To add the DSP to a QBox built already, run `uv run python tools/cleanup.py repair` first, which puts QBox's checkout back as it came, for the patches to go in again. From then on `tools/build_qbox.py` keeps the DSP, asked or not.
+
+🩺 `uv run tools/doctor.py dsp` says which of these is missing. A build with the core and no compiler has the `dsp_core` and skips its tests, and says so. A compiler kept elsewhere is named with `-DSOCPUPPET_DSP_TOOLCHAIN_DIR=`.
+
 ## 6. pciem (optional)
 
 🐧 [pciem](https://github.com/cakehonolulu/pciem) is a Linux kernel module that lets a program be a PCIe device on this machine's own bus. With it, this machine's Linux is the host of the puppet's SSD, the simulated drive: its own `nvme` driver binds the drive, `lsblk` lists it, and `mkfs.ext4` and `mount` use it, while the drive runs in the simulation ([models/pciem-host.md](models/pciem-host.md)). It is Linux's alone, for a kernel of 6.6 or later.

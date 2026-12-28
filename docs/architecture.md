@@ -351,6 +351,7 @@ Each has a page saying what real hardware it stands for and what it leaves out. 
 - [CPU (QBox)](models/qbox-cpu.md), QEMU's, in a build with QBox, which wraps QEMU's CPUs as SystemC models
 - [Die-to-die link](models/d2d-link.md)
 - [DMA engine](models/dma-engine.md)
+- [DSP core](models/dsp-core.md), QEMU's too, in a build whose QBox has it: a processor with a vector unit, the kind an accelerator card's engines are made of
 - 🔌 [Ethernet cable](models/ethernet-cable.md), a network card plugged into this machine's network through libslirp, which is no model but a far end
 - [Flash controller](models/flash-controller.md)
 - [GPIO](models/gpio.md)
