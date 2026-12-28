@@ -27,6 +27,7 @@ enum accelerator_response_status_e {
     ABORTED = 12 { desc = "An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had started."; };
     BAD_ENTRY = 13 { desc = "An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer entries, or no table of them and so only entry 0."; };
     CONTROL_CHANNEL_ONLY = 14 { desc = "The request is about the whole card, as an `ASSIGN_ID` is, and it came by a data channel. The card takes it on its control channel."; };
+    MEMORY_ERROR = 15 { desc = "The card's memory had an error it could not correct in the memory of the program an `EXECUTE` names, before the run or during it. No run of that program will do better: `UNLOAD` it, and `LOAD` it again."; };
 };
 
 addrmap accelerator_response {

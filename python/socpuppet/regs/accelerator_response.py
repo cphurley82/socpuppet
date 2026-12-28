@@ -61,6 +61,10 @@ STATUS_BAD_ENTRY = 13
 #: The request is about the whole card, as an `ASSIGN_ID` is, and it came by a
 #: data channel. The card takes it on its control channel.
 STATUS_CONTROL_CHANNEL_ONLY = 14
+#: The card's memory had an error it could not correct in the memory of the
+#: program an `EXECUTE` names, before the run or during it. No run of that
+#: program will do better: `UNLOAD` it, and `LOAD` it again.
+STATUS_MEMORY_ERROR = 15
 
 #: A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
 HANDLE = 0x08

@@ -87,6 +87,12 @@
  * data channel. The card takes it on its control channel.
  */
 #define ACCELERATOR_RESPONSE_STATUS_CONTROL_CHANNEL_ONLY 14U
+/*
+ * The card's memory had an error it could not correct in the memory of the
+ * program an `EXECUTE` names, before the run or during it. No run of that
+ * program will do better: `UNLOAD` it, and `LOAD` it again.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR         15U
 
 /*
  * A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
