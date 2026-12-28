@@ -48,6 +48,10 @@ namespace socpuppet {
 // from fuses and pins set when the card is made.
 class AcceleratorFrontendLogic : private InterruptRequests {
  public:
+  // The most data channels the register blocks have room for.
+  static constexpr std::uint32_t kMostChannels =
+      ACCELERATOR_RINGS_CHANNEL_COUNT;
+
   // What the board says of the card.
   struct Straps {
     // No other card on the host has it.
@@ -80,7 +84,7 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Whether the frontend is asking for its own CPU's attention.
   bool CpuInterrupting() const { return ChannelsInterruptingTheCpu() != 0; }
 
-  // What the frontend asks of the host on its interrupt vector.
+  // What the frontend asks of the host on its interrupt vectors.
   InterruptRequests& HostInterrupts() { return *this; }
 
   // Whether the host has asked for the card to be reset since this was

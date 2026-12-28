@@ -10,6 +10,7 @@ from socpuppet.components.base import (
     Component,
     DeviceNode,
     Dialect,
+    PortSpec,
     initiator,
     not_a_parameter,
     target,
@@ -51,9 +52,15 @@ class AcceleratorFrontend(Component):
     firmware when the host rings the doorbell, and interrupts the host
     when its response ring goes from empty to not.
 
+    That pair of rings is the card's control channel, which every card has.
+    With `channels`, up to 15, it has so many data channels beside it: each
+    a pair of rings with registers of its own on both sides, for one of
+    several users of the card.
+
     To the host it is a function with no PCIe around it: `bar0` is its
-    register block, and `irq0` is the line for its one interrupt vector.
-    To the card's own CPU it is a device on its bus: `cpu` is a second
+    register block, and `irq0` is the line for its first interrupt vector,
+    the control channel's. Data channel n has a vector of its own, on
+    `irq<n>`. To the card's own CPU it is a device on its bus: `cpu` is a second
     register block, and `cpu_irq` is high while the frontend has something
     to tell the CPU that the CPU asked to be told.
 
@@ -78,25 +85,48 @@ class AcceleratorFrontend(Component):
     memory_size: int = 0
     forwarder_offset: int = 0
     boots_from_host: bool = False
+    channels: int = 0
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
-    #: The CPU's register block, for a card with no data channels.
-    CPU_SIZE: ClassVar[int] = accelerator_frontend.CHANNEL_STRIDE
+    #: The most data channels its registers have room for.
+    MOST_CHANNELS: ClassVar[int] = accelerator_rings.CHANNEL_COUNT
 
-    port_specs = (
-        target("bar0"),
-        target("cpu"),
-        # Firmware may poll the status register and leave the line alone.
-        wire_out("cpu_irq", required=False),
-        # A host may poll its response ring instead.
-        wire_out("irq0", required=False),
-        # A card whose host never resets it may leave this alone.
-        wire_out("card_reset", required=False),
-    )
+    def __post_init__(self) -> None:
+        if not 0 <= self.channels <= self.MOST_CHANNELS:
+            raise ValueError(
+                f"An accelerator card's frontend with {self.channels} data "
+                "channels was asked for, and its registers have room for 0 "
+                f"to {self.MOST_CHANNELS}."
+            )
+
+    @property
+    def port_specs(self) -> tuple[PortSpec, ...]:
+        """Its registers, its lines, and an `irq<n>` for each vector."""
+        return (
+            target("bar0"),
+            target("cpu"),
+            # Firmware may poll the status register and leave the line alone.
+            wire_out("cpu_irq", required=False),
+            # A host may poll a response ring instead.
+            *(
+                wire_out(f"irq{vector}", required=False)
+                for vector in range(1 + self.channels)
+            ),
+            # A card whose host never resets it may leave this alone.
+            wire_out("card_reset", required=False),
+        )
+
+    @property
+    def _cpu_size(self) -> int:
+        """The bytes of the CPU's register block that this card has.
+
+        The control channel has as many as each data channel.
+        """
+        return (1 + self.channels) * accelerator_frontend.CHANNEL_STRIDE
 
     @override
     def size_at(self, port: str) -> int | None:
-        return {"bar0": self.BAR0_SIZE, "cpu": self.CPU_SIZE}.get(port)
+        return {"bar0": self.BAR0_SIZE, "cpu": self._cpu_size}.get(port)
 
     @override
     def device_node(
@@ -110,7 +140,7 @@ class AcceleratorFrontend(Component):
             return None
         return DeviceNode(
             "accelerator-frontend",
-            ((cpu.address, self.CPU_SIZE),),
+            ((cpu.address, self._cpu_size),),
             ('compatible = "socpuppet,accelerator-frontend";',),
         )
 

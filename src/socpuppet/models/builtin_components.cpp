@@ -478,17 +478,24 @@ Registry BuiltinComponents() {
             .forwarder_offset = static_cast<std::uint32_t>(
                 parameters.Optional("forwarder_offset", 0, kFitsIn32Bits)),
             .boots_from_host = parameters.Optional("boots_from_host", 0) != 0,
+            .channels = static_cast<std::uint32_t>(parameters.Optional(
+                "channels", 0,
+                {.most = AcceleratorFrontendLogic::kMostChannels})),
         });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),
         TargetPort("cpu", module->cpu),
         // Firmware may poll the status and leave the line alone.
         WireSourcePort("cpu_irq", module->cpu_irq, /*required=*/false),
-        // A host may poll the response ring instead.
-        WireSourcePort("irq0", module->irq[0], /*required=*/false),
         // A card whose host never resets it may leave this alone.
         WireSourcePort("card_reset", module->card_reset, /*required=*/false),
     };
+    // A host may poll a response ring instead.
+    AddNumberedPorts(ports, "irq", 0, module->irq,
+                     [](std::string port, sc_core::sc_out<bool>& line) {
+                       return WireSourcePort(std::move(port), line,
+                                             /*required=*/false);
+                     });
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   registry.Add("nvme_frontend", [](const char* name, Parameters& parameters) {

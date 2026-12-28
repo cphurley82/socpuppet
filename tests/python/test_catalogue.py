@@ -58,7 +58,7 @@ def router_with_two_inputs():
 # it needs. Where a count decides how many ports there are, it is not
 # the default, so that the ports are seen to follow it.
 EXAMPLES = [
-    sp.AcceleratorFrontend(),
+    sp.AcceleratorFrontend(channels=2),
     sp.Aplic(),
     sp.BehavioralNvme(blocks=64, vectors=3),
     D2dLinkEndpoint(),
@@ -267,6 +267,23 @@ class TestAScaleUpForwarderOfMoreNeighboursThanItsRegistersHoldOrNone:
     ):
         with pytest.raises(ValueError, match=r"room for 1 to 31"):
             sp.ScaleUpForwarder(neighbours=neighbours)
+
+
+class TestAnAcceleratorFrontendOfMoreChannelsThanItsRegistersHold:
+    @pytest.mark.parametrize("channels", [-1, 16])
+    def test_is_refused_and_the_error_says_how_many_it_can_have(self, channels):
+        with pytest.raises(ValueError, match=r"room for 0 to 15"):
+            sp.AcceleratorFrontend(channels=channels)
+
+
+class TestAnAcceleratorFrontendsRegistersForItsCpu:
+    @pytest.mark.parametrize(
+        ("channels", "size"), [(0, 0x100), (2, 0x300), (15, 0x1000)]
+    )
+    def test_are_only_as_many_as_its_channels_have(self, channels, size):
+        frontend = sp.AcceleratorFrontend(channels=channels)
+
+        assert frontend.size_at("cpu") == size
 
 
 class TestASpiFlashOfASizeTheChipCannotBe:
