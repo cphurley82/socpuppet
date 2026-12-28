@@ -102,6 +102,8 @@ class EnablingDriver:
     """🎭 A card's driver that keeps only whether its card is enabled, and
     counts the times it is asked to enable it."""
 
+    boots_from_host = False
+
     def __init__(self):
         self.enabled_now = True
         self.enables = 0

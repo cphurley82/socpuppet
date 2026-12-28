@@ -62,6 +62,15 @@ class CardDriver(Protocol):
         """
         ...
 
+    @property
+    def boots_from_host(self) -> bool:
+        """Whether the card has no flash, and this driver boots it.
+
+        Then nobody else will: after a reset by someone else it waits in
+        its ROM until `enable`.
+        """
+        ...
+
     def send(self, request: bytes) -> Steps[None]:
         """Put a request in the ring, and ring the doorbell."""
         ...
@@ -255,10 +264,9 @@ class Card:
         """Whether it is this runtime that boots the card, which has no flash.
 
         Then nobody else will: after a reset by someone else the card waits
-        in its ROM until `recover`. A driver that does not say is taken to
-        have a card that starts by itself.
+        in its ROM until `recover`.
         """
-        return getattr(self._driver, "boots_from_host", False)
+        return self._driver.boots_from_host
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.

@@ -123,6 +123,11 @@ class AccelCardDriver:
     this machine's, so there are no images to give it here.
     """
 
+    #: 🚧 The kernel's driver does not yet say whether its card has no flash
+    #: and boots from its host. So a fabric's manager takes every card to
+    #: start by itself, and boots none that was reset.
+    boots_from_host = False
+
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
         #: Each buffer's BO, by the address the program names it by: its
