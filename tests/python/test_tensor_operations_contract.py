@@ -717,11 +717,6 @@ class TestSelect:
             exact=True,
         )
 
-    @pytest.mark.engine_fails(
-        "the stand-in",
-        "The stand-in's answer is one number for each row, and not one "
-        "for each column of it, so the step is refused.",
-    )
     def test_with_a_truth_for_each_row_takes_one_number_or_another(self, step):
         one, other = any_words(1), any_words(1)
 
@@ -895,6 +890,13 @@ class TestAStepWhoseResultWouldBeLongerThanAnyTensor:
                 ("MATMUL", MATMUL, (0, 0), (MOST, 0, MOST)),
                 ("LINEAR", LINEAR, (0, 0), (MOST, 0, MOST)),
                 ("BATCH_MATMUL", BATCH_MATMUL, (0, 0), (1, MOST, 0, MOST)),
+                # A truth for each row, and one number or another for all.
+                (
+                    "SELECT",
+                    SELECT,
+                    (4 * (2**15 + 1), 4, 4),
+                    (2**15 + 1, 2**32 - 2**15 + 1),
+                ),
             ]
         ],
     )
