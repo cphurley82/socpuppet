@@ -363,4 +363,11 @@
  */
 #define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL 0x030U
 
+/*
+ * The host's `ABORT` of the channel: the ID of the last of the `EXECUTE`s on
+ * it that the host wants stopped. Zero until the host writes it, and again
+ * whenever the host enables the channel.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_ABORT 0x03CU
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

@@ -296,3 +296,8 @@ CHANNEL_RESPONSE_HEAD = 0x02C
 #: Writing it hands the responses before it to the host, and interrupts the
 #: host on the channel's own vector if the ring was empty.
 CHANNEL_RESPONSE_TAIL = 0x030
+
+#: The host's `ABORT` of the channel: the ID of the last of the `EXECUTE`s on
+#: it that the host wants stopped. Zero until the host writes it, and again
+#: whenever the host enables the channel.
+CHANNEL_ABORT = 0x03C

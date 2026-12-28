@@ -361,6 +361,11 @@ addrmap accelerator_rings {
             desc = "The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on the channel's own vector: vector n for channel n.";
             field { sw = r; } VALUE[31:0] = 0;
         } RESPONSE_TAIL @ 0x2C;
+
+        reg {
+            desc = "Stops the channel's runs, as the control channel's `ABORT` stops its own: every `EXECUTE` sent on this channel whose `ID` is this one, or one sent before it, and that the card has not yet answered. IDs are each channel's own, so no other channel's run is stopped. Enabling the channel sets it to zero, which stops nothing.";
+            field { sw = rw; } ID[31:0] = 0;
+        } ABORT @ 0x34;
     } CHANNEL[15] @ 0x100 += 0x100;
 };
 

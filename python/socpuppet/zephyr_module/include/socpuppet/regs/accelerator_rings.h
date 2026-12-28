@@ -397,4 +397,13 @@
  */
 #define ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL 0x02CU
 
+/*
+ * Stops the channel's runs, as the control channel's `ABORT` stops its own:
+ * every `EXECUTE` sent on this channel whose `ID` is this one, or one sent
+ * before it, and that the card has not yet answered. IDs are each channel's
+ * own, so no other channel's run is stopped. Enabling the channel sets it to
+ * zero, which stops nothing.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_ABORT 0x034U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */

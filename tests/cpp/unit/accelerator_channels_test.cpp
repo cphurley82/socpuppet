@@ -521,4 +521,42 @@ TEST(WhenTheFirmwareAcknowledgesADisablingOfTheCardThatNeverWas,
   EXPECT_EQ(rig.HostReadsStatus(1), ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
 }
 
+TEST(WhenTheHostWritesAChannelsAbort, TheCpuReadsItOnThatChannelAlone) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostEnables(2);
+
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_ABORT), 7);
+
+  EXPECT_EQ(rig.CpuRead(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_ABORT)),
+            7U);
+  EXPECT_EQ(rig.CpuRead(CpusChannel(2, ACCELERATOR_FRONTEND_CHANNEL_ABORT)),
+            0U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_ABORT), 0U);
+}
+
+TEST(WhenTheHostEnablesAChannelAgain, ItStartsWithEmptyRingsAndNoAbort) {
+  Rig rig = ACardThatIsUp();
+  rig.HostEnables(1);
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 3);
+  rig.CpuWrite(CpusChannel(1, ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD), 2);
+  rig.FirmwareResponds(1, /*tail=*/2);
+  rig.HostHasRead(1, /*head=*/1);
+  rig.HostWrite(HostsChannel(1, ACCELERATOR_RINGS_CHANNEL_ABORT), 7);
+  rig.HostDisables(1);
+  rig.CpuAcknowledges(1, ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+
+  rig.HostEnables(1);
+
+  for (const std::uint32_t within : {
+           ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD,
+           ACCELERATOR_FRONTEND_CHANNEL_REQUEST_TAIL,
+           ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_HEAD,
+           ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL,
+           ACCELERATOR_FRONTEND_CHANNEL_ABORT,
+       }) {
+    EXPECT_EQ(rig.CpuRead(CpusChannel(1, within)), 0U) << "at " << within;
+  }
+}
+
 }  // namespace socpuppet

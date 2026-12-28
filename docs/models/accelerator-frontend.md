@@ -110,6 +110,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `+0x024` | `CHANNEL.RESPONSE_SLOTS` | read, write | How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
 | `+0x028` | `CHANNEL.RESPONSE_HEAD` | read, write | The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the channel's interrupt and no other channel's. After writing it, read `RESPONSE_TAIL` again, as on the control channel. |
 | `+0x02C` | `CHANNEL.RESPONSE_TAIL` | read | The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on the channel's own vector: vector n for channel n. |
+| `+0x034` | `CHANNEL.ABORT` | read, write | Stops the channel's runs, as the control channel's `ABORT` stops its own: every `EXECUTE` sent on this channel whose `ID` is this one, or one sent before it, and that the card has not yet answered. IDs are each channel's own, so no other channel's run is stopped. Enabling the channel sets it to zero, which stops nothing. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -177,6 +178,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `+0x028` | `CHANNEL.RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
 | `+0x02C` | `CHANNEL.RESPONSE_HEAD` | read | The host's: the slot of the next response it will read. |
 | `+0x030` | `CHANNEL.RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host on the channel's own vector if the ring was empty. |
+| `+0x03C` | `CHANNEL.ABORT` | read | The host's `ABORT` of the channel: the ID of the last of the `EXECUTE`s on it that the host wants stopped. Zero until the host writes it, and again whenever the host enables the channel. |
 
 <!-- regs:accelerator_frontend end -->
 
