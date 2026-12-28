@@ -151,7 +151,7 @@ addrmap accelerator_rings {
         desc = "What the host asks of the card.";
         field {
             sw = rw;
-            desc = "The host has set its rings up and wants the card to take requests. Setting it puts both rings' heads and tails at 0; clearing it is a reset, after which the card holds nothing from before.";
+            desc = "The host has set its rings up and wants the card to take requests. Setting it puts both rings' heads and tails at 0; clearing it is a reset, after which the card holds nothing from before, and disables every data channel with it.";
         } ENABLE[0:0] = 0;
     } CONTROL @ 0x00;
 

@@ -33,7 +33,7 @@ addrmap accelerator_frontend {
         } ENABLED[0:0] = 0;
         field {
             sw = rw; onwrite = woclr;
-            desc = "The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host before it writes the one back.";
+            desc = "The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host, on every channel, before it writes the one back. Writing it clears `DISABLED` of every data channel too.";
         } DISABLED[1:1] = 0;
         field {
             sw = rw; onwrite = woclr;

@@ -14,7 +14,8 @@ SIZE = 0x1000
 CONTROL = 0x000
 #: The host has set its rings up and wants the card to take requests. Setting
 #: it puts both rings' heads and tails at 0; clearing it is a reset, after
-#: which the card holds nothing from before.
+#: which the card holds nothing from before, and disables every data channel
+#: with it.
 CONTROL_ENABLE = 1 << 0
 
 #: What the card says of itself.

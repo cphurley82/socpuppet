@@ -29,7 +29,8 @@
 #define ACCELERATOR_FRONTEND_STATUS_ENABLED        (1U << 0U)
 /*
  * The host has disabled the card, which is a reset. The firmware lets go of
- * everything it held for the host before it writes the one back.
+ * everything it held for the host, on every channel, before it writes the one
+ * back. Writing it clears `DISABLED` of every data channel too.
  */
 #define ACCELERATOR_FRONTEND_STATUS_DISABLED       (1U << 1U)
 /* The host has rung the doorbell: it wrote the request ring's tail. */
