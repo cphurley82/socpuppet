@@ -690,6 +690,17 @@ class TestInteger:
         step.answers([a, b], (4, INTEGER_AND), integers(1, 0, 0, 0), exact=True)
         step.answers([a, b], (4, INTEGER_OR), integers(1, 1, 1, 0), exact=True)
 
+    def test_takes_any_number_but_0_for_true_and_answers_1_for_it(self, step):
+        # Bit by bit, 1 and 2 have nothing in common, and 2 or 4 is 6.
+        a, b = integers(1, 2, -1, 0, 0), integers(2, 4, 0, -8, 0)
+
+        step.answers(
+            [a, b], (5, INTEGER_AND), integers(1, 1, 0, 0, 0), exact=True
+        )
+        step.answers(
+            [a, b], (5, INTEGER_OR), integers(1, 1, 1, 1, 0), exact=True
+        )
+
     def test_of_a_kind_there_is_not_is_refused(self, step):
         operands = [integers(1, 2), integers(3, 4)]
 
@@ -789,6 +800,17 @@ class TestScatter:
             step.answers(
                 [matrix, put, at], (rows, columns), expected, exact=True
             )
+
+    def test_of_two_rows_for_one_index_keeps_the_last(self, step):
+        # More of them than a vector unit takes at once.
+        matrix, put = any_words(2, 3), any_words(40, 3)
+
+        step.answers(
+            [matrix, put, integers(*[1] * 40)],
+            (2, 3),
+            np.vstack([matrix[:1], put[-1:]]),
+            exact=True,
+        )
 
     def test_of_no_rows_is_the_matrix_as_it_was(self, step):
         matrix = any_words(2, 3)

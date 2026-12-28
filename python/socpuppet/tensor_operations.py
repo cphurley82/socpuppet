@@ -122,11 +122,11 @@ CONCATENATE = 15
 #: `INTEGER`: each of the first operand's 32-bit integers with the
 #: second's, number by number, or with its one number, by the kind
 #: parameter 1 names, from parameters (count, kind): `INTEGER_ADD`,
-#: `INTEGER_SUBTRACT`, `INTEGER_MULTIPLY`, and, of truths (1 for true, 0 for
-#: false), `INTEGER_AND` and `INTEGER_OR`, and the truths `INTEGER_AT_LEAST`
-#: (the first is no less than the second) and `INTEGER_BELOW`. 🎓 What a
-#: model works out of its tokens before it looks them up: which rows of a
-#: table split across cards are this card's.
+#: `INTEGER_SUBTRACT`, `INTEGER_MULTIPLY`, and, of truths (1 for true, or
+#: any number but 0; 0 for false), `INTEGER_AND` and `INTEGER_OR`, and the
+#: truths `INTEGER_AT_LEAST` (the first is no less than the second) and
+#: `INTEGER_BELOW`. 🎓 What a model works out of its tokens before it looks
+#: them up: which rows of a table split across cards are this card's.
 INTEGER = 16
 INTEGER_ADD = 1
 INTEGER_SUBTRACT = 2
@@ -147,8 +147,9 @@ SELECT = 17
 #: `SCATTER`: a rows by columns matrix with the rows of the second operand
 #: put in place of its own at the indices of the third, 32-bit integers,
 #: one for each row put, from parameters (rows, columns): what `GATHER`
-#: takes out, put in. 🎓 How a card keeps a position's keys and values in
-#: its key-value cache: a row of them at the position's index.
+#: takes out, put in. Of two rows with the same index the later one stays.
+#: 🎓 How a card keeps a position's keys and values in its key-value cache: a
+#: row of them at the position's index.
 SCATTER = 18
 
 #: `CACHED_ATTENTION`: one position's causal attention, from a key-value
