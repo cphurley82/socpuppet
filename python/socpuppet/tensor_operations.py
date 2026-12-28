@@ -108,10 +108,10 @@ SOFTMAX = 13
 #: `REARRANGE`: the first operand's numbers, picked out and laid out
 #: afresh, row by row: the second operand, 32-bit integers, says where to
 #: start, then each dimension's size and stride (how many numbers apart
-#: its neighbours are), of as many dimensions as parameter 0 says. 🎓 One
-#: operation for a transpose (strides swapped), a slice (a start, and
-#: fewer of each), and a broadcast (a stride of 0 repeats), as numpy's
-#: `as_strided` views an array.
+#: its neighbours are), of as many dimensions as parameter 0 says, 8 at
+#: most. 🎓 One operation for a transpose (strides swapped), a slice (a
+#: start, and fewer of each), and a broadcast (a stride of 0 repeats), as
+#: numpy's `as_strided` views an array.
 REARRANGE = 14
 
 #: `CONCATENATE`: each row of the first operand, `first` numbers, then
@@ -177,6 +177,8 @@ _INDEX_BYTES = 4
 #: that says its operand or its result is longer (`kLargestTensor`, in
 #: src/socpuppet/core/tensor_engine_logic.h, which this is to be the same as).
 _LONGEST_TENSOR = 256 * 1024 * 1024
+#: The most dimensions a `REARRANGE` has.
+_MOST_DIMENSIONS = 8
 
 
 def _too_long(*shape: int) -> bool:
@@ -477,13 +479,14 @@ def rearrange(
     """The standard `REARRANGE`: the operand's numbers, as its layout says.
 
     None, which fails the step, for a layout of other than parameter 0's
-    dimensions, a size below 1, a stride below 0, a number past the
-    operand's end, or a result longer than a tensor may be.
+    dimensions or of more than 8, a size below 1, a stride below 0, a number
+    past the operand's end, or a result longer than a tensor may be.
     """
     np = _numpy()
     dimensions = parameters[0]
     if (
         len(operands) != 2
+        or dimensions > _MOST_DIMENSIONS
         or len(operands[0]) % _FLOAT_BYTES
         or len(operands[1]) != (1 + 2 * dimensions) * np.dtype(_INDEX).itemsize
     ):
