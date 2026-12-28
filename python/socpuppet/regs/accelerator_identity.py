@@ -41,6 +41,10 @@ INTERFACE_VERSION_THIRD = 3
 #: The third's, and a program's entries: the image's third layout with its
 #: table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`.
 INTERFACE_VERSION_FOURTH = 4
+#: The fourth's, and data channels: the firmware answers on each that the card
+#: has, a program belongs to the channel it was loaded on, and the status
+#: `CONTROL_CHANNEL_ONLY`.
+INTERFACE_VERSION_FIFTH = 5
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18

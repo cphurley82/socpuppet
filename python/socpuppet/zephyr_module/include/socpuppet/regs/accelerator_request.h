@@ -37,13 +37,19 @@
 /*
  * Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
  * by on the scale-up link from now on: the host's fabric manager sends it.
+ * The control channel's alone.
  */
 #define ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID 5U
 
-/* The host's own number for the request, which the response to it has too. */
+/*
+ * The host's own number for the request, which the response to it has too.
+ * Each channel has its own count.
+ */
 #define ACCELERATOR_REQUEST_ID 0x04U
 
-/* Which program: the handle the card answered a `LOAD` with. */
+/*
+ * Which program: the handle the card answered a `LOAD` with, on this channel.
+ */
 #define ACCELERATOR_REQUEST_HANDLE 0x08U
 
 /* An `ASSIGN_ID`'s accelerator ID, ten bits. */

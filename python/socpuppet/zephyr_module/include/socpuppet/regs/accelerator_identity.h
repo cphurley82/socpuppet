@@ -55,6 +55,12 @@
  * table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH 4U
+/*
+ * The fourth's, and data channels: the firmware answers on each that the card
+ * has, a program belongs to the channel it was loaded on, and the status
+ * `CONTROL_CHANNEL_ONLY`.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH  5U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U

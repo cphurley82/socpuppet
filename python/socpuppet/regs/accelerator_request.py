@@ -26,12 +26,14 @@ OPCODE_UNLOAD = 3
 OPCODE_EXECUTE = 4
 #: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
 #: by on the scale-up link from now on: the host's fabric manager sends it.
+#: The control channel's alone.
 OPCODE_ASSIGN_ID = 5
 
 #: The host's own number for the request, which the response to it has too.
+#: Each channel has its own count.
 ID = 0x04
 
-#: Which program: the handle the card answered a `LOAD` with.
+#: Which program: the handle the card answered a `LOAD` with, on this channel.
 HANDLE = 0x08
 
 #: An `ASSIGN_ID`'s accelerator ID, ten bits.
