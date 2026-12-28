@@ -41,7 +41,8 @@ constexpr std::uint64_t CpusChannel(std::uint32_t number,
 // A frontend with data channels, and both its sides: the host's registers
 // and its CPU's.
 struct Rig {
-  explicit Rig(std::uint32_t channels) : frontend({.channels = channels}) {}
+  explicit Rig(AcceleratorFrontendLogic::Straps straps) : frontend(straps) {}
+  explicit Rig(std::uint32_t channels) : Rig({.channels = channels}) {}
 
   AcceleratorFrontendLogic frontend;
 
@@ -594,6 +595,18 @@ TEST(WhenTheHostHasRungTheDoorbellsOfSomeChannels,
   rig.HostWrite(HostsChannel(3, ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL), 1);
 
   EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_INTERRUPTING), 0b1001U);
+}
+
+TEST(WhenACardWithChannelsHasNewsOfItsBoot,
+     TheHostIsInterruptedOnTheControlChannelsVectorAlone) {
+  Rig rig({.boots_from_host = true, .channels = 2});
+  rig.HostWrite(ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE,
+                ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_BOOT_STAGE,
+               ACCELERATOR_RINGS_BOOT_STAGE_ROM);
+
+  EXPECT_THAT(rig.Interrupted(), ElementsAre(0));
 }
 
 }  // namespace socpuppet
