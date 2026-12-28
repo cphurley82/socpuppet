@@ -33,6 +33,9 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 # The root of the files the pciem area looks at, /proc, /sys and /dev:
 # this machine's, unless the tests give it another (--root).
 ROOT = Path("/")
+# Where what the repository has built is looked for: here, unless the tests
+# give another (--repository).
+BUILT_IN = REPOSITORY
 
 # How a package is installed on Ubuntu and on a Mac.
 APT = "sudo apt-get install -y"
@@ -275,6 +278,7 @@ def load(path: str) -> ModuleType:
 
 # The scripts whose lists of what they need are the ones checked here.
 BUILD_QBOX = load("tools/build_qbox.py")
+DSP_TOOLCHAIN = load("tools/dsp_toolchain.py")
 BUILD_SILKIT = load("tools/build_silkit.py")
 FIRMWARE_BUILD = load("firmware/build.py")
 PCIEM_GUEST = load("tools/pciem_guest.py")
@@ -595,6 +599,70 @@ VFIO_USER = (
 )
 
 
+def not_the_dsps_machine() -> str | None:
+    """What is wrong with this machine for the DSP core, if anything."""
+    machine = DSP_TOOLCHAIN.this_machine()
+    if machine == DSP_TOOLCHAIN.MACHINE:
+        return None
+    return (
+        f"this machine is {machine}, and the DSP's compiler is built for "
+        f"{DSP_TOOLCHAIN.MACHINE} alone"
+    )
+
+
+def on_the_dsps_machine(
+    problem: Callable[[], str | None],
+) -> Callable[[], str | None]:
+    """A need of the DSP core's: `problem`, on a machine that can have it.
+
+    Any other has one need of its own, which says so.
+    """
+
+    def there_only() -> str | None:
+        return None if not_the_dsps_machine() else problem()
+
+    return there_only
+
+
+def no_dsp_in_qbox() -> str | None:
+    """What is wrong with the QBox built here for the DSP, if anything."""
+    if BUILD_QBOX.has_dsp(BUILT_IN / BUILD_QBOX.ROOT):
+        return None
+    return f"there is no QBox with the DSP core in {BUILD_QBOX.ROOT}"
+
+
+def no_dsp_compiler() -> str | None:
+    """What is wrong with the DSP's compiler, if anything."""
+    if DSP_TOOLCHAIN.fetched(BUILT_IN / DSP_TOOLCHAIN.ROOT):
+        return None
+    return f"the DSP's compiler is not in {DSP_TOOLCHAIN.ROOT}"
+
+
+# The DSP core: a QBox built with it, whose packages are the qbox area's,
+# and the compiler of its firmware.
+DSP = (
+    Need(
+        DSP_TOOLCHAIN.MACHINE,
+        not_the_dsps_machine,
+        Fix("nothing here: the DSP core is a Linux x86-64 machine's"),
+    ),
+    *(
+        Need(name, on_the_dsps_machine(installed(name)), Fix(apt, APT))
+        for name, apt in DSP_TOOLCHAIN.PROGRAMS
+    ),
+    Need(
+        "QBox's DSP",
+        on_the_dsps_machine(no_dsp_in_qbox),
+        Fix("uv run tools/build_qbox.py --dsp"),
+    ),
+    Need(
+        "the DSP's compiler",
+        on_the_dsps_machine(no_dsp_compiler),
+        Fix("uv run tools/dsp_toolchain.py"),
+    ),
+)
+
+
 #: Where socpuppet.slirp.places() looks for libslirp after where this
 #: machine says it is: Homebrew's is not where an Apple silicon Mac looks
 #: for libraries. A copy, since the doctor cannot import the package before
@@ -643,6 +711,12 @@ AREAS = (
             *(library(*each) for each in BUILD_QBOX.LIBRARIES),
         ),
         # QBox's CPU is a second hart, which few need.
+        optional=True,
+    ),
+    Area(
+        "dsp",
+        "the DSP core, and the compiler of its firmware",
+        DSP,
         optional=True,
     ),
     # SIL Kit is the process bridge's second pipe, which will join
@@ -764,8 +838,9 @@ def main() -> int:
     An area that is not optional and has a problem fails the check.
     """
     args = parse(sys.argv[1:])
-    global ROOT
+    global ROOT, BUILT_IN
     ROOT = args.root
+    BUILT_IN = args.repository
     areas = [
         area for area in AREAS if not args.areas or area.name in args.areas
     ]
@@ -801,6 +876,10 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     # For the tests: the root of a machine of their own making.
     parser.add_argument(
         "--root", type=Path, default=ROOT, help=argparse.SUPPRESS
+    )
+    # And of what a repository of their own has built.
+    parser.add_argument(
+        "--repository", type=Path, default=BUILT_IN, help=argparse.SUPPRESS
     )
     return parser.parse_args(arguments)
 

@@ -69,6 +69,14 @@ PROGRAMS = (
     *(name for name, _ in DOCTOR_MODULE.BUILD_VFIO_USER.PROGRAMS),
     *(name for name, _ in DOCTOR_MODULE.BUILD_GUEST.PROGRAMS),
     DOCTOR_MODULE.QEMU_SYSTEM[0],
+    *(name for name, _ in DOCTOR_MODULE.DSP_TOOLCHAIN.PROGRAMS),
+)
+
+# Whether this is a machine the DSP core is for: its compiler is built for
+# no other.
+HAS_THE_DSP = (
+    DOCTOR_MODULE.DSP_TOOLCHAIN.this_machine()
+    == DOCTOR_MODULE.DSP_TOOLCHAIN.MACHINE
 )
 
 # The package of python.org's CPython that cibuildwheel looks for on a Mac,
@@ -95,7 +103,10 @@ def doctor(tmp_path):
     are a Linux's running RELEASE with pciem loaded, KVM, and the kernel
     and its headers, unless a test changes them with run.runs_kernel,
     run.unload_pciem, run.lock_pciems_device, run.is_not_linux,
-    run.hides_the_kernel, run.locks_kvm or run.lacks_kernel_headers.
+    run.hides_the_kernel, run.locks_kvm or run.lacks_kernel_headers. What
+    the repository has built is a QBox with the DSP core and the core's
+    compiler, unless run.has_a_qbox_without_the_dsp or
+    run.lacks_the_dsps_compiler take one away.
     """
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
@@ -118,10 +129,21 @@ def doctor(tmp_path):
     headers = machine / f"lib/modules/{RELEASE}/build"
     headers.mkdir(parents=True)
     (headers / "Makefile").write_text("")
+    repository = tmp_path / "repository"
+    dsp = repository / QBOX.ROOT / "install" / QBOX.DSP_LIBRARY
+    dsp.parent.mkdir(parents=True)
+    dsp.write_text("")
+    toolchain = DOCTOR_MODULE.DSP_TOOLCHAIN
+    stamp = repository / toolchain.ROOT / toolchain.STAMP
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(toolchain.SHA256)
 
     def run(*args, **env):
         return subprocess.run(
-            [sys.executable, str(DOCTOR), "--root", str(machine), *args],
+            [
+                *(sys.executable, str(DOCTOR), "--root", str(machine)),
+                *("--repository", str(repository), *args),
+            ],
             env={
                 **os.environ,
                 "PATH": str(bin_directory),
@@ -166,6 +188,8 @@ def doctor(tmp_path):
     def lacks_kernel_headers():
         shutil.rmtree(machine / f"lib/modules/{RELEASE}/build")
 
+    run.has_a_qbox_without_the_dsp = dsp.unlink
+    run.lacks_the_dsps_compiler = stamp.unlink
     run.without = without
     run.hides_the_kernel = hides_the_kernel
     run.locks_kvm = locks_kvm
@@ -182,7 +206,10 @@ def test_on_a_machine_with_everything_every_area_is_well(doctor):
     result = doctor()
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert marks(result.stdout) == {area.title: "✅" for area in AREAS}
+    assert marks(result.stdout) == {
+        area.title: "⚠️" if area.name == "dsp" and not HAS_THE_DSP else "✅"
+        for area in AREAS
+    }
 
 
 # What each required area looks for, the commands that install it on Ubuntu
@@ -546,6 +573,56 @@ def test_a_missing_qbox_package_warns_without_failing_and_names_them_all(
         if line.strip().startswith(installer)
     )
     assert set(install.removeprefix(installer).split()) == wanted
+
+
+DSP = "the DSP core, and the compiler of its firmware"
+
+
+@pytest.mark.skipif(not HAS_THE_DSP, reason="the DSP is Linux x86-64's")
+class TestADspCoreThatIsNotAllThere:
+    def test_with_a_qbox_without_it_warns_and_says_how_to_build_one_with_it(
+        self, doctor
+    ):
+        doctor.has_a_qbox_without_the_dsp()
+
+        result = doctor("dsp")
+
+        assert result.returncode == 0, result.stdout
+        assert problems(result.stdout)[DSP] == (
+            "there is no QBox with the DSP core in build/qbox"
+        )
+        assert "uv run tools/build_qbox.py --dsp" in result.stdout
+
+    def test_without_its_compiler_warns_and_says_how_to_fetch_it(self, doctor):
+        doctor.lacks_the_dsps_compiler()
+
+        result = doctor("dsp")
+
+        assert result.returncode == 0, result.stdout
+        assert problems(result.stdout)[DSP] == (
+            "the DSP's compiler is not in build/dsp-toolchain"
+        )
+        assert "uv run tools/dsp_toolchain.py" in result.stdout
+
+    def test_without_what_unpacks_its_compiler_names_the_package(self, doctor):
+        doctor.without("zstd")
+
+        result = doctor("dsp")
+
+        assert problems(result.stdout)[DSP] == "zstd is not installed"
+        assert f"{APT} zstd" in result.stdout
+
+
+@pytest.mark.skipif(HAS_THE_DSP, reason="this machine can have the DSP")
+def test_on_a_machine_the_dsp_is_not_for_its_area_says_so_and_nothing_else(
+    doctor,
+):
+    doctor.has_a_qbox_without_the_dsp()
+
+    result = doctor("dsp")
+
+    assert result.returncode == 0, result.stdout
+    assert problems(result.stdout)[DSP].startswith("this machine is ")
 
 
 VFIO_USER = "a QEMU guest as the cards' host, through vfio-user"
