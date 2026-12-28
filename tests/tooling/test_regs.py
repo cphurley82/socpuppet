@@ -558,6 +558,102 @@ def test_when_a_register_is_outside_its_blocks_size_it_is_refused_and_the_error_
     assert "HAM" in result.stdout
 
 
+#: A row of three blocks of registers, for a map to have after `HAM`.
+THREE_PANS = """\
+        regfile {
+            desc = "One pan of three.";
+            reg {
+                desc = "How hot it is.";
+                field { sw = rw; } VALUE[31:0] = 0;
+            } HEAT @ 0x0;
+            reg {
+                desc = "What is in it.";
+                field { sw = r; desc = "An egg."; } EGG[0:0] = 0;
+            } HOLDS @ 0x8;
+        } PAN[3] @ 0x10 += 0x10;
+"""
+
+
+def a_map_with_three_pans():
+    """`a_map_of_one_register`, and then `THREE_PANS`, from 0x10 to 0x40."""
+    return (
+        a_map_of_one_register()
+        .replace("block_size = 0x10", "block_size = 0x40")
+        .replace("} HAM @ 0x0;", "} HAM @ 0x0;\n" + THREE_PANS)
+    )
+
+
+def test_an_array_of_blocks_of_registers_gives_where_the_first_is_how_far_apart_and_how_many_and_each_register_from_its_blocks_start(
+    repo,
+):
+    (repo / "regs/spam.rdl").write_text(a_map_with_three_pans())
+
+    regs(repo, "write")
+
+    assert (
+        textwrap.dedent(
+            """\
+        /* One pan of three. */
+        #define SPAM_PAN        0x10U
+        #define SPAM_PAN_STRIDE 0x10U
+        #define SPAM_PAN_COUNT  3U
+
+        /* How hot it is. */
+        #define SPAM_PAN_HEAT 0x00U
+
+        /* What is in it. */
+        #define SPAM_PAN_HOLDS     0x08U
+        /* An egg. */
+        #define SPAM_PAN_HOLDS_EGG (1U << 0U)
+        """
+        )
+        in (repo / HEADER).read_text()
+    )
+
+
+def test_an_array_of_blocks_of_registers_has_a_row_and_then_one_for_each_register_from_its_blocks_start(
+    repo,
+):
+    (repo / "regs/spam.rdl").write_text(a_map_with_three_pans())
+
+    regs(repo, "write")
+
+    page = (repo / PAGE).read_text()
+    assert (
+        "| `0x10` | `PAN[3]` | 3 blocks, `0x10` bytes apart "
+        "| One pan of three. |\n"
+        "| `+0x00` | `PAN.HEAT` | read, write | How hot it is. |\n"
+        "| `+0x08` | `PAN.HOLDS` | read | What is in it. "
+        "Bit 0 `EGG`: An egg. |\n"
+    ) in page
+
+
+def test_when_the_last_of_an_array_of_blocks_is_outside_the_blocks_size_it_is_refused_and_the_error_names_it(
+    repo,
+):
+    (repo / "regs/spam.rdl").write_text(
+        a_map_with_three_pans().replace("PAN[3]", "PAN[4]")
+    )
+
+    result = regs(repo, "write")
+
+    assert result.returncode != 0
+    assert "PAN" in result.stdout
+
+
+def test_a_block_of_registers_that_is_there_only_once_is_refused_and_the_error_says_what_to_do(
+    repo,
+):
+    (repo / "regs/spam.rdl").write_text(
+        a_map_with_three_pans().replace("PAN[3] @ 0x10 += 0x10", "PAN @ 0x10")
+    )
+
+    result = regs(repo, "write")
+
+    assert result.returncode != 0
+    assert "regs/spam.rdl: the regfile PAN" in result.stdout
+
+
 def a_map_of_one_register(desc="Ham."):
     """A register map for the block `spam`: 16 bytes, and `HAM` at 0."""
     return textwrap.dedent(
