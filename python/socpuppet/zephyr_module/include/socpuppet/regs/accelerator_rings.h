@@ -314,6 +314,69 @@
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK     (1U << 2U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG           (1U << 3U)
 
+/* What the host asks of the event ring. */
+#define ACCELERATOR_RINGS_EVENT_CONTROL        0x08CU
+/*
+ * The host has set the event ring up and wants the card to write a record in
+ * it of each error. Setting it puts the ring's head and tail at 0. It is
+ * dropped, and reads back as 0, unless the card's own `STATUS.READY` is set
+ * and `EVENT_STATUS.RELEASING` is clear. Disabling the card clears it.
+ */
+#define ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE (1U << 0U)
+
+/* What the card says of the event ring. */
+#define ACCELERATOR_RINGS_EVENT_STATUS           0x090U
+/*
+ * The card's firmware has seen the host enable the ring and writes records in
+ * it.
+ */
+#define ACCELERATOR_RINGS_EVENT_STATUS_READY     (1U << 0U)
+/*
+ * The host has disabled the ring, and the firmware has not let go of it yet.
+ * Until this is clear the card may still write to the ring, so its memory has
+ * to stay where it is, and the ring cannot be enabled again.
+ */
+#define ACCELERATOR_RINGS_EVENT_STATUS_RELEASING (1U << 1U)
+
+/*
+ * The host's: where in its memory the event ring is, the low 32 bits. Set it
+ * before `EVENT_CONTROL.ENABLE`.
+ */
+#define ACCELERATOR_RINGS_EVENT_BASE_LOW 0x094U
+
+/* The host's: the high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_EVENT_BASE_HIGH 0x098U
+
+/*
+ * The host's: how many records of 32 bytes the ring has room for, one of them
+ * always empty. Set it before `EVENT_CONTROL.ENABLE`.
+ */
+#define ACCELERATOR_RINGS_EVENT_SLOTS 0x09CU
+
+/*
+ * The host's: the slot of the next record it will read. Writing it gives the
+ * slots before it back to the card, and acknowledges the interrupt. After
+ * writing it, read `EVENT_TAIL` and `FATAL` again: what the card said while
+ * the head lagged behind raises no interrupt of its own.
+ */
+#define ACCELERATOR_RINGS_EVENT_HEAD 0x0A0U
+
+/*
+ * The card's: the slot after the last record it has written. When it moves on
+ * from the head, the ring was empty and is not, the card interrupts on
+ * `EVENT_VECTOR`. It moves once more on a card that has died, for the record
+ * of what it died of.
+ */
+#define ACCELERATOR_RINGS_EVENT_TAIL 0x0A4U
+
+/*
+ * How many errors since the card was powered on or reset have no record,
+ * because the ring was full or was not enabled. They are counted in `ERRORS`
+ * as any other is, and their numbers are missing from the records' sequence.
+ * A watchdog's bite is one of them.
+ */
+#define ACCELERATOR_RINGS_EVENTS_LOST 0x0A8U
+
 /*
  * How many errors the card has had since it was powered on or reset, of every
  * source and severity: the number of the last one, as its record has it. One
@@ -346,6 +409,14 @@
  * watchdog bit. Zero while `FATAL` is.
  */
 #define ACCELERATOR_RINGS_FATAL_WHERE 0x0B4U
+
+/*
+ * Which vector the card interrupts on for its events: the ring is no longer
+ * empty, or `FATAL` is no longer `NONE`. It is the card's last, after its
+ * channels' and its forwarder's, if it has one. A fatal error interrupts
+ * whether or not the ring is enabled.
+ */
+#define ACCELERATOR_RINGS_EVENT_VECTOR 0x0B8U
 
 /*
  * How many errors the card has had since it was powered on or reset, counted

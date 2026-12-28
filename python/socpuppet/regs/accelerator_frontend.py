@@ -240,6 +240,55 @@ CHANNELS = 0x084
 INTERRUPTING = 0x088
 INTERRUPTING_VALUE_MASK = 0x0000FFFF
 INTERRUPTING_VALUE_SHIFT = 0
+#: The event ring is: look at `EVENT_STATUS`.
+INTERRUPTING_EVENTS = 1 << 16
+
+#: What the firmware says of the event ring.
+EVENT_CONTROL = 0x08C
+#: The firmware writes a record of each error in the ring. The host sees it as
+#: `EVENT_STATUS.READY` while it has the ring enabled.
+EVENT_CONTROL_READY = 1 << 0
+
+#: What the host has done to the event ring. The bits are where a channel's
+#: `STATUS` has its own.
+EVENT_STATUS = 0x090
+#: The host has enabled the ring: it is set up, and empty.
+EVENT_STATUS_ENABLED = 1 << 0
+#: The host has disabled the ring, which clears the other bits here. The
+#: firmware lets go of it before it writes the one back. Writing the one back
+#: to the card's own `DISABLED` clears this one too.
+EVENT_STATUS_DISABLED = 1 << 1
+#: The host has read records: it wrote `EVENT_HEAD`.
+EVENT_STATUS_EVENTS_READ = 1 << 3
+
+#: The host's: where in its memory the event ring is, the low 32 bits. Set it
+#: before `EVENT_CONTROL.ENABLE`.
+EVENT_BASE_LOW = 0x094
+
+#: The host's: the high 32 bits of where it is.
+EVENT_BASE_HIGH = 0x098
+
+#: The host's: how many records of 32 bytes the ring has room for, one of them
+#: always empty. Set it before `EVENT_CONTROL.ENABLE`.
+EVENT_SLOTS = 0x09C
+
+#: The host's: the slot of the next record it will read. Writing it gives the
+#: slots before it back to the card, and acknowledges the interrupt. After
+#: writing it, read `EVENT_TAIL` and `FATAL` again: what the card said while
+#: the head lagged behind raises no interrupt of its own.
+EVENT_HEAD = 0x0A0
+
+#: The card's: the slot after the last record it has written. When it moves on
+#: from the head, the ring was empty and is not, the card interrupts on
+#: `EVENT_VECTOR`. It moves once more on a card that has died, for the record
+#: of what it died of.
+EVENT_TAIL = 0x0A4
+
+#: How many errors since the card was powered on or reset have no record, as
+#: the host reads it. What is written is added to it, so the firmware writes 1
+#: for an error that the ring has no room for, or that comes while there is no
+#: ring.
+EVENTS_LOST = 0x0A8
 
 #: How many errors the card has had since it was powered on or reset, of every
 #: source and severity: the number of the last one, as its record has it. One
@@ -267,10 +316,18 @@ FATAL_FIRMWARE = 4
 #: `FATAL_WHERE`, if that one is `FATAL`, and after that it stays as it is.
 ERROR_WHERE = 0x0B4
 
+#: Which bits of `EVENT_STATUS` raise `cpu_irq` while they are set.
+EVENT_INTERRUPT_ENABLE = 0x0B8
+EVENT_INTERRUPT_ENABLE_ENABLED = 1 << 0
+EVENT_INTERRUPT_ENABLE_DISABLED = 1 << 1
+EVENT_INTERRUPT_ENABLE_EVENTS_READ = 1 << 3
+
 #: Reports an error: the frontend counts it in `ERRORS`, and gives it its
 #: number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
-#: that `FATAL` says, and nothing is counted after it. A source or a severity
-#: there is not is refused. Reads as zero.
+#: that `FATAL` says, and nothing is counted after it: of what the firmware
+#: writes then, only the record of this error is heard, which is one write of
+#: `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is
+#: refused. Reads as zero.
 REPORT = 0x0BC
 #: Where it arose.
 REPORT_SOURCE_MASK = 0x000000FF

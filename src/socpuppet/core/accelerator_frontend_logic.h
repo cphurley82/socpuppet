@@ -44,11 +44,13 @@ namespace socpuppet {
 // host asked for that. The frontend moves none of a boot's bytes
 // and judges none of them: the card's ROM and loader do.
 //
-// On a card that reports its errors it counts them, by source and severity,
-// as the firmware reports each: the host reads the counts with no help from
-// the firmware (docs/models/card-errors.md). An error the card cannot go on
-// from, or its watchdog's bite, ends its life: the frontend then answers for
-// it, and hears nothing more its CPU says, until the host resets the card.
+// On a card that reports its errors there is one ring more, the event ring,
+// with a record of each error, written by the firmware as responses are, and
+// an interrupt line of its own. The frontend counts them, by source and
+// severity, as the firmware reports each: the host reads the counts with no
+// help from the firmware (docs/models/card-errors.md). An error the card cannot
+// go on from, or its watchdog's bite, ends its life: the frontend then answers
+// for it, and hears nothing more its CPU says, until the host resets the card.
 //
 // It also holds the card's straps: what the board says of this card, for
 // its firmware or its host to read. 🎓 A real card's firmware learns them
@@ -168,18 +170,36 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // it.
   Channel& Control() { return channels_.front(); }
   const Channel& Control() const { return channels_.front(); }
-  std::span<Channel> DataChannels() { return std::span(channels_).subspan(1); }
+  // Every channel that goes when the card is disabled: the data channels, and
+  // the event ring.
+  std::span<Channel> OtherChannels() { return std::span(channels_).subspan(1); }
+
+  // The event ring's number among the channels, which is its interrupt line's
+  // among the frontend's: after the last data channel's. Only on a card that
+  // reports its errors.
+  std::size_t EventRingNumber() const {
+    return 1 + std::size_t{straps_.channels};
+  }
+  Channel& EventRing() { return channels_[EventRingNumber()]; }
+  const Channel& EventRing() const { return channels_[EventRingNumber()]; }
+  // Which of a channel's registers the event ring's at `offset` is, on each
+  // side: it is a channel with no requests, and its registers are not where a
+  // channel's are. Nothing if there is none at `offset`.
+  std::optional<std::uint64_t> HostsEventRegister(std::uint64_t offset) const;
+  std::optional<std::uint64_t> CpusEventRegister(std::uint64_t offset) const;
 
   // Which data channel has its registers at `offset` of either block. Nothing
   // if the card has none there.
   std::optional<std::size_t> DataChannelAt(std::uint64_t offset) const;
 
-  // Which channels are asking for the CPU's attention: bit n for channel n,
-  // and bit 0 for the control channel.
+  // Which channels are asking for the CPU's attention, as INTERRUPTING has
+  // them: bit n for channel n, bit 0 for the control channel, and a bit for
+  // the event ring.
   std::uint32_t ChannelsInterruptingTheCpu() const;
 
-  // InterruptRequests, for the host's vectors: vector 0 is the control
-  // channel's and the boot's, and vector n is data channel n's.
+  // InterruptRequests, for the host's lines: line 0 is the control channel's
+  // and the boot's, line n is data channel n's, and the event ring's is
+  // after those.
   bool Interrupting(std::size_t vector) const override;
   bool Quieted() const override;
   void Rearm() override;
@@ -195,10 +215,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   bool WriteCardsHostRegister(std::uint64_t offset, std::uint32_t value);
   std::optional<std::uint32_t> ReadCardsCpuRegister(std::uint64_t offset) const;
   bool WriteCardsCpuRegister(std::uint64_t offset, std::uint32_t value);
-  // The host asks for the card, or for one of its data channels, to be
+  // The host asks for the card, or for one of its other channels, to be
   // enabled or disabled.
   void SetCardEnabled(bool enable);
-  void SetDataChannelEnabled(Channel& channel, bool enable);
+  void SetChannelEnabled(Channel& channel, bool enable);
   // The host offers the card's ROM a loader of `length` bytes.
   void OfferLoader(std::uint32_t length);
   // The host answers what the card's loader asked.
@@ -222,7 +242,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // What the board says of the card, set when it is made.
   Straps straps_;
   // The card's channels, by number: the control channel is channel 0, and
-  // its data channels follow.
+  // its data channels follow. The event ring is after them, on a card that
+  // reports its errors: a channel whose responses are its records.
   std::vector<Channel> channels_{Channel()};
   bool reset_asked_ = false;
 
@@ -262,6 +283,15 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // died of; and what it died of, as its register has it.
   std::uint32_t error_where_ = 0;
   std::uint32_t fatal_ = ACCELERATOR_RINGS_FATAL_NONE;
+  // Whether the card has died since the host last wrote the event ring's
+  // head.
+  bool died_unseen_ = false;
+  // Whether the firmware has declared an error that the card cannot go on
+  // from, and has not yet said that it wrote a record of it, or could not.
+  bool last_record_due_ = false;
+  // How many errors have no record: the firmware says of each, but for a
+  // bite of its watchdog.
+  std::uint32_t events_lost_ = 0;
 };
 
 }  // namespace socpuppet
