@@ -179,6 +179,11 @@ _INDEX_BYTES = 4
 _LONGEST_TENSOR = 256 * 1024 * 1024
 #: The most dimensions a `REARRANGE` has.
 _MOST_DIMENSIONS = 8
+#: The answer of a shape with nothing in it: a matrix of no rows, or of rows
+#: with no numbers. An operation gives it without asking numpy, which raises
+#: for the largest of no numbers, and makes room for an answer from each empty
+#: row, of which a step can say there are billions.
+_NOTHING = b""
 
 
 def _too_long(*shape: int) -> bool:
@@ -227,6 +232,8 @@ def add(
     matrix, row = rows * columns * _FLOAT_BYTES, columns * _FLOAT_BYTES
     if lengths not in ([matrix, matrix], [matrix, row]):
         return None
+    if rows * columns == 0:
+        return _NOTHING
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(-1, columns)
     return a + b  # type: ignore[no-any-return]
@@ -300,6 +307,8 @@ def rms_norm(
         columns * _FLOAT_BYTES,
     ]:
         return None
+    if rows * columns == 0:
+        return _NOTHING
     x = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     scale = np.frombuffer(operands[1], dtype=_FLOAT)
     mean_square = np.mean(x * x, axis=1, keepdims=True)
@@ -329,6 +338,8 @@ def attention(
         positions * width * _FLOAT_BYTES
     ] * 3:
         return None
+    if positions * width == 0:
+        return _NOTHING
     queries, keys, values = (
         np.frombuffer(operand, dtype=_FLOAT).reshape(positions, width)
         for operand in operands
@@ -359,6 +370,8 @@ def multiply(
     matrix, row = rows * columns * _FLOAT_BYTES, columns * _FLOAT_BYTES
     if lengths not in ([matrix, matrix], [matrix, row]):
         return None
+    if rows * columns == 0:
+        return _NOTHING
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(-1, columns)
     return a * b  # type: ignore[no-any-return]
@@ -403,6 +416,8 @@ def batch_matmul(
         return None
     if _too_long(batch, m, n):
         return None
+    if batch * m * n == 0:
+        return _NOTHING
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(batch, m, k)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(batch, k, n)
     return a @ b  # type: ignore[no-any-return]
@@ -441,11 +456,11 @@ def mean(
     """The standard `MEAN`: each row's mean.
 
     None, which fails the step, for anything but one operand of the shape
-    the parameters say.
+    the parameters say, or for rows of no numbers, which have no mean.
     """
     np = _numpy()
     rows, columns = parameters[:2]
-    if [len(operand) for operand in operands] != [
+    if columns == 0 or [len(operand) for operand in operands] != [
         rows * columns * _FLOAT_BYTES
     ]:
         return None
@@ -468,6 +483,8 @@ def softmax(
         rows * columns * _FLOAT_BYTES
     ]:
         return None
+    if rows * columns == 0:
+        return _NOTHING
     x = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     weights = np.exp(x - x.max(axis=1, keepdims=True))
     return weights / weights.sum(axis=1, keepdims=True)  # type: ignore[no-any-return]
@@ -583,6 +600,8 @@ def select(
         return None
     if _too_long(rows, columns):
         return None
+    if rows * columns == 0:
+        return _NOTHING
     condition = np.frombuffer(truths, dtype=_INDEX).reshape(rows, -1) != 0
     a = np.frombuffer(first, dtype=_FLOAT)
     b = np.frombuffer(second, dtype=_FLOAT)
@@ -617,6 +636,8 @@ def scatter(
         return None
     if np.any((at < 0) | (at >= rows)):
         return None
+    if rows * columns == 0:
+        return _NOTHING
     matrix = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     put = matrix.copy()
     put[at] = np.frombuffer(operands[1], dtype=_FLOAT).reshape(-1, columns)
@@ -649,6 +670,8 @@ def cached_attention(
     (position,) = np.frombuffer(operands[2], dtype=_INDEX)
     if not 0 <= position < positions:
         return None
+    if width == 0:
+        return _NOTHING
     queries = np.frombuffer(operands[0], dtype=_FLOAT)
     cache = np.frombuffer(operands[1], dtype=_FLOAT).reshape(
         positions, 2 * width
