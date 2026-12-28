@@ -17,10 +17,14 @@ from socpuppet.boards.accelerator import (
     DEVICE_ID,
     FRONTEND_BASE,
     MEMORY_BASE,
+    MEMORY_ERRORS_BASE,
+    MEMORY_ERRORS_SOURCE,
     MEMORY_SIZE,
     VENDOR_ID,
     accelerator,
     add_accelerator_behind_an_endpoint,
+    bring_up_the_card,
+    card_registers,
     scripted_firmware,
 )
 from socpuppet.boards.accelerator_card import interrupt_lines
@@ -28,7 +32,11 @@ from socpuppet.boards.boot import ROM_BASE, from_host, from_rom
 from socpuppet.boards.cpu_kit import SRAM_BASE, WATCHDOG_BASE
 from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
 from socpuppet.pcie_host import PcieFunction
-from socpuppet.regs import accelerator_frontend
+from socpuppet.regs import (
+    accelerator_frontend,
+    accelerator_rings,
+    memory_error_log,
+)
 from wiring import what_drives
 from zephyr_module import ZEPHYR_MODULE, clock_rate
 
@@ -144,6 +152,55 @@ class TestACardDescribedAsReportingItsErrors:
         assert what_drives(board.platform, board.card.frontend.bite) == [
             board.card.cpu_kit.wdt.bite.path
         ]
+
+    def test_has_a_log_of_its_memorys_errors_on_its_cpus_bus_and_interrupts(
+        self,
+    ):
+        board = accelerator(host=idle_host, errors=True, memory_size=1 << 20)
+        errors = board.card.memory_errors
+        [mapped] = [
+            each
+            for each in board.platform.address_map(via=board.card.cpu.socket)
+            if each.component == errors.path
+        ]
+
+        assert mapped.address == MEMORY_ERRORS_BASE
+        assert errors.component.memory_size == 1 << 20
+        assert what_drives(
+            board.platform,
+            getattr(board.card.cpu_kit.plic, f"source{MEMORY_ERRORS_SOURCE}"),
+        ) == [errors.irq.path]
+
+    @pytest.mark.platform
+    def test_forgets_its_memorys_errors_when_its_host_resets_it(self):
+        registers = card_registers(0)
+        statuses = []
+
+        def status():
+            return board.platform.peek32(
+                MEMORY_ERRORS_BASE + memory_error_log.STATUS,
+                via=board.card.cpu.socket,
+            )
+
+        def host():
+            yield from bring_up_the_card()
+            board.card.memory_errors.inject(0x1000, corrected=True)
+            statuses.append(status())
+            yield sp.write32(
+                registers + accelerator_rings.RESET,
+                accelerator_rings.RESET_CARD,
+            )
+            # The reset lasts a microsecond.
+            yield sp.wait(sp.us(2))
+            statuses.append(status())
+
+        board = accelerator(
+            host=host, errors=True, firmware=scripted_firmware().script
+        )
+        board.platform.build()
+        board.platform.run_until(lambda: len(statuses) == 2, timeout=sp.ms(10))
+
+        assert statuses == [memory_error_log.STATUS_PENDING, 0]
 
 
 class TestACardWhoseCpuHangsWithItsWatchdogOn:

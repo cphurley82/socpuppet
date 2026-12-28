@@ -33,6 +33,7 @@ from socpuppet.components import (
     AcceleratorFrontend,
     DmaEngine,
     Memory,
+    MemoryErrorLog,
     PcieEndpoint,
     Router,
     ScaleUpForwarder,
@@ -42,7 +43,7 @@ from socpuppet.components import (
     TensorEngine,
     TensorOperation,
 )
-from socpuppet.placed import Placed, PlacedRouter, Port
+from socpuppet.placed import Placed, PlacedMemoryErrorLog, PlacedRouter, Port
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
 
@@ -71,12 +72,16 @@ FRONTEND_SOURCE = 1
 DMA_SOURCE = 2
 ENGINE_SOURCE = 3
 PORT_SOURCE = 4
+#: 5 is free, and so is where its registers would be, 0x1005_0000.
+MEMORY_ERRORS_SOURCE = 6
 #: The registers of the frontend, the DMA engine, the tensor engine and the
 #: scale-up port.
 FRONTEND_BASE = 0x1001_0000
 DMA_BASE = 0x1002_0000
 ENGINE_BASE = 0x1003_0000
 PORT_BASE = 0x1004_0000
+#: The log of its memory's errors, on a card that reports its errors.
+MEMORY_ERRORS_BASE = 0x1006_0000
 #: The card's memory, for its programs, their weights and their tensors:
 #: 16 MiB unless the board says otherwise, and up to the top of the CPU's
 #: 32-bit address map.
@@ -120,6 +125,9 @@ class AcceleratorCard(NamedTuple):
     channels: int = 0
     #: Whether it reports its errors to its host.
     errors: bool = False
+    #: 🎭 The log of its memory's errors, on a card that reports them: 🧵
+    #: `memory_errors.inject(address, corrected=...)` is how it has one.
+    memory_errors: PlacedMemoryErrorLog | None = None
 
 
 def scripted_firmware() -> AcceleratorFirmware:
@@ -283,7 +291,9 @@ def add_accelerator_function(
 
     With `errors`, the card reports its errors to its host
     (docs/models/card-errors.md): it has an event ring, with an interrupt
-    vector of its own, and its frontend hears its watchdog bite. 🚧 Neither
+    vector of its own, its frontend hears its watchdog bite, and beside its
+    memory is 🎭 a log of that memory's errors, which 🧵 Python injects:
+    `card.memory_errors.inject(0x1000, corrected=True)`. 🚧 Neither
     the stand-in for its firmware nor the real one reports any yet.
     """
     if not 0 < memory_size <= MOST_MEMORY:
@@ -324,21 +334,29 @@ def add_accelerator_function(
     engine = place.add("engine", TensorEngine(operations=operations))
     memory = place.add("memory", Memory(size=memory_size))
     port = place.add("port", ScaleUpPort())
+    memory_errors = (
+        place.add("memory_errors", MemoryErrorLog(memory_size=memory_size))
+        if errors
+        else None
+    )
     cpu_kit = None
     boot_flash = None
     if firmware is None:
         if boot is not from_host:
             boot_flash = add_boot_flash(place, bus)
+        sources = {
+            FRONTEND_SOURCE: frontend.cpu_irq,
+            DMA_SOURCE: dma.irq,
+            ENGINE_SOURCE: engine.irq,
+            PORT_SOURCE: port.irq,
+        }
+        if memory_errors is not None:
+            sources[MEMORY_ERRORS_SOURCE] = memory_errors.irq
         cpu, cpu_kit = add_cpu_kit(
             platform,
             place,
             bus,
-            sources={
-                FRONTEND_SOURCE: frontend.cpu_irq,
-                DMA_SOURCE: dma.irq,
-                ENGINE_SOURCE: engine.irq,
-                PORT_SOURCE: port.irq,
-            },
+            sources=sources,
             gdb_port=gdb_port,
             # A card that boots from its host has a ROM like any other. The
             # program in it is what is different.
@@ -363,6 +381,9 @@ def add_accelerator_function(
             platform.connect(cpu_kit.wdt.bite, frontend.bite)
     platform.connect(frontend.card_reset, engine.reset)
     platform.connect(frontend.card_reset, port.reset)
+    if memory_errors is not None:
+        platform.connect(frontend.card_reset, memory_errors.reset)
+        bus.map(memory_errors.cpu, base=MEMORY_ERRORS_BASE)
     # What the CPU sees: the four devices' registers, and the memory.
     platform.connect(cpu.socket, bus.target)
     bus.map(frontend.cpu, base=FRONTEND_BASE)
@@ -407,6 +428,7 @@ def add_accelerator_function(
         forwarder=forwarder,
         channels=channels,
         errors=errors,
+        memory_errors=memory_errors,
     )
 
 
