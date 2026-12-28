@@ -97,6 +97,30 @@ def test_qbox_is_configured_for_riscv64_as_cpp20_without_virgl_and_installed_und
     assert str(tmp_path / "qbox" / "install") in result.stdout
 
 
+def test_with_dsp_qemu_is_built_for_the_dsp_core_beside_the_riscv_cpu(
+    build_qbox,
+):
+    result, lines = build_qbox("--dsp")
+
+    assert result.returncode == 0, result.stdout
+    (configure,) = calls(lines, "cmake", "-S")
+    assert "-DLIBQEMU_TARGETS=riscv64;hexagon" in configure.split()
+
+
+def test_a_run_without_dsp_keeps_the_dsp_core_of_a_qbox_built_with_it(
+    build_qbox, tmp_path
+):
+    installed = tmp_path / "qbox/install/lib/libqemu-system-hexagon.so"
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+
+    result, lines = build_qbox()
+
+    assert result.returncode == 0, result.stdout
+    (configure,) = calls(lines, "cmake", "-S")
+    assert "-DLIBQEMU_TARGETS=riscv64;hexagon" in configure.split()
+
+
 def test_each_qemu_patch_is_applied_once_to_the_qemu_that_qbox_fetched(
     build_qbox, tmp_path
 ):

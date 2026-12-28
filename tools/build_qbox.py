@@ -4,12 +4,17 @@
 Usage:
   uv run tools/build_qbox.py                   # into build/qbox/install
   uv run tools/build_qbox.py --root DIR --jobs N
+  uv run tools/build_qbox.py --dsp             # with the dsp_core's CPU too
 
 It installs QBox where `cmake --preset qbox` looks for it. QEMU is
 GPL-2.0, so it is never part of the wheel: whoever wants the second hart
 builds it here, from source. It takes about five minutes on 24 threads the
 first time, and its tree is about 3 GB. `uv run` puts uv's CMake and Ninja
 on the path. docs/setup.md lists the packages it needs.
+
+With --dsp, QEMU is built with a second CPU beside its RISC-V one: a DSP
+(digital signal processor) of the Hexagon architecture, socpuppet's
+dsp_core.
 
 QBox is pinned, and every change made to it, or to the QEMU it fetches, is
 a patch in cmake/patches/ with an entry in docs/upstream.md. A second run
@@ -22,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import IO, NamedTuple
 
@@ -38,6 +44,13 @@ QBOX_COMMIT = "4d63017c88a147839d49028d0c60666d691460cc"  # 2026-09-24
 #: The file of QBox's install that CMake finds it by (cmake/Dependencies.cmake),
 #: under the install's prefix: so an install that has it is built.
 PACKAGE = Path("lib/cmake/qbox-2.0/qboxConfig.cmake")
+#: QEMU's names for the CPUs it is built with: the qbox_cpu's, and with
+#: --dsp the dsp_core's.
+RISCV_TARGET = "riscv64"
+DSP_TARGET = "hexagon"
+#: QEMU with the DSP, under the install's prefix: an install that has it was
+#: built with --dsp. CMake looks for the same file (cmake/Dependencies.cmake).
+DSP_LIBRARY = Path("lib/libqemu-system-hexagon.so")
 #: How many times QBox is configured before an empty CPM.cmake is taken for
 #: a network that is down: GitHub sometimes answers a download with nothing
 #: when it answers everything else.
@@ -97,13 +110,18 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     add_build_options(parser)
+    parser.add_argument(
+        "--dsp",
+        action="store_true",
+        help="build QEMU's DSP too, for the dsp_core (docs/setup.md)",
+    )
     args = parser.parse_args()
     # Each line is shown as it is printed, before the output of what runs
     # next, in a log as at a terminal.
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     root = args.root.resolve()
     try:
-        build(root, args.jobs)
+        build(root, args.jobs, dsp=args.dsp)
     except Failed as failure:
         print(f"build_qbox.py: {failure}", file=sys.stderr)
         return 1
@@ -147,8 +165,20 @@ def built(root: Path) -> bool:
     return (install_of(root) / PACKAGE).is_file()
 
 
-def build(root: Path, jobs: int) -> None:
-    """Fetch QBox at its pin, patch it and QEMU, build and install them."""
+def has_dsp(root: Path) -> bool:
+    """Whether the QBox installed, with `root` as its root, has the DSP."""
+    return (install_of(root) / DSP_LIBRARY).is_file()
+
+
+def build(root: Path, jobs: int, *, dsp: bool = False) -> None:
+    """Fetch QBox at its pin, patch it and QEMU, build and install them.
+
+    With `dsp`, QEMU's DSP is built beside its RISC-V CPU. An install that
+    has the DSP keeps it without being asked again: configured for the
+    RISC-V CPU alone, the DSP's library would stay behind there, as the
+    last build left it.
+    """
+    dsp = dsp or has_dsp(root)
     check_what_it_needs()
     root.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -168,7 +198,8 @@ def build(root: Path, jobs: int) -> None:
 
     tree = root / TREE
     install = install_of(root)
-    configure(source, tree, install)
+    targets = [RISCV_TARGET, *([DSP_TARGET] if dsp else [])]
+    configure(source, tree, install, targets)
     # QEMU is fetched while QBox is configured, and built after. Its
     # patches go in between.
     apply_patches(root, QEMU)
@@ -180,14 +211,16 @@ def build(root: Path, jobs: int) -> None:
     print(f"✅ QBox is installed in {install}, in {took} s.")
 
 
-def configure(source: Path, tree: Path, install: Path) -> None:
+def configure(
+    source: Path, tree: Path, install: Path, targets: Sequence[str]
+) -> None:
     """Configure QBox, trying again while CPM.cmake could not be fetched.
 
     After `CONFIGURE_TRIES` of those, say to check the network.
     """
     for attempt in range(1, CONFIGURE_TRIES + 1):
         try:
-            configure_once(source, tree, install)
+            configure_once(source, tree, install, targets)
             return
         except Failed as failure:
             if not left_cpm_empty(tree):
@@ -215,15 +248,18 @@ def left_cpm_empty(tree: Path) -> bool:
     return cpm.exists() and cpm.stat().st_size == 0
 
 
-def configure_once(source: Path, tree: Path, install: Path) -> None:
+def configure_once(
+    source: Path, tree: Path, install: Path, targets: Sequence[str]
+) -> None:
     """Configure QBox, which fetches QEMU and CPM.
 
-    RISC-V's 64-bit QEMU only. C++20, because SystemC only links with code
-    built to the same standard as itself, and socpuppet is C++20. No virgl
-    and no virCL: QEMU's bundled virclrenderer does not compile against
-    glibc 2.42's C11 threads, and nothing here draws. And none of QBox's
-    own tests, which socpuppet does not run, and which on a Mac look for
-    LLVM's tools only where Homebrew keeps them on Apple silicon.
+    QEMU for `targets` only, its names for the CPUs it can be. C++20,
+    because SystemC only links with code built to the same standard as
+    itself, and socpuppet is C++20. No virgl and no virCL: QEMU's bundled
+    virclrenderer does not compile against glibc 2.42's C11 threads, and
+    nothing here draws. And none of QBox's own tests, which socpuppet does
+    not run, and which on a Mac look for LLVM's tools only where Homebrew
+    keeps them on Apple silicon.
     """
     command(
         *("cmake", "-S", str(source), "-B", str(tree), "-G", "Ninja"),
@@ -231,7 +267,7 @@ def configure_once(source: Path, tree: Path, install: Path) -> None:
         f"-DCMAKE_INSTALL_PREFIX={install}",
         "-DCPM_DOWNLOAD_ALL=ON",
         "-DBUILD_TESTING=OFF",
-        "-DLIBQEMU_TARGETS=riscv64",
+        f"-DLIBQEMU_TARGETS={';'.join(targets)}",
         "-DCMAKE_CXX_STANDARD=20",
         "-DGS_ENABLE_VIRGLRENDERER=OFF",
         "-DGS_ENABLE_VIRCLRENDERER=OFF",
