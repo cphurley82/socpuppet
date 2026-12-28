@@ -48,10 +48,32 @@ __attribute__((weak)) bool other_operation(const struct step *step)
 static bool perform(const struct step *step)
 {
 	switch (step->operation) {
+	case MATMUL:
+		return matmul(step);
+	case ADD:
+		return add_matrices(step);
+	case RELU:
+		return relu(step);
 	case COPY:
 		return copy_tensor(step);
 	case GATHER:
 		return gather(step);
+	case RMS_NORM:
+		return rms_norm(step);
+	case ATTENTION:
+		return attention(step);
+	case MULTIPLY:
+		return multiply_numbers(step);
+	case LINEAR:
+		return linear(step);
+	case BATCH_MATMUL:
+		return batch_matmul(step);
+	case UNARY:
+		return unary(step);
+	case MEAN:
+		return mean(step);
+	case SOFTMAX:
+		return softmax(step);
 	case REARRANGE:
 		return rearrange(step);
 	case CONCATENATE:
@@ -62,6 +84,8 @@ static bool perform(const struct step *step)
 		return select_numbers(step);
 	case SCATTER:
 		return scatter(step);
+	case CACHED_ATTENTION:
+		return cached_attention(step);
 	default:
 		return other_operation(step);
 	}

@@ -7,9 +7,11 @@ given, the firmware it is loaded with, and a list that takes the core time
 (docs/models/dsp-engine.md).
 """
 
+import math
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import socpuppet as sp
@@ -26,7 +28,16 @@ from card_with_an_engine import (
     refused,
 )
 from socpuppet.regs import tensor_engine
-from socpuppet.tensor_operations import COPY
+from socpuppet.tensor_operations import (
+    CACHED_ATTENTION,
+    COPY,
+    LINEAR,
+    MATMUL,
+    MEAN,
+    RMS_NORM,
+    RMS_NORM_EPSILON,
+    SOFTMAX,
+)
 from tensor_engines import DSP_ENGINE, why_there_is_no_dsp_engine
 
 pytestmark = pytest.mark.platform
@@ -230,6 +241,79 @@ class TestAStep:
         assert (
             card.play(card.carry_out([Step(COPY, [operand], result)]))
             == refused()
+        )
+
+
+class TestALongSum:
+    """🎓 Each time a float is added to a sum, the sum is rounded. Of many
+    numbers alike each rounding goes the same way, and a sum that is added
+    to one number at a time drifts off."""
+
+    @pytest.mark.parametrize(
+        ("operation", "operands", "parameters", "answer"),
+        [
+            pytest.param(
+                MEAN, [[0.3] * 200_000], (1, 200_000), [0.3], id="MEAN"
+            ),
+            pytest.param(
+                MATMUL,
+                [[0.1] * 16_384, [1.0] * 16_384],
+                (1, 16_384, 1),
+                [1638.4],
+                id="MATMUL",
+            ),
+            pytest.param(
+                LINEAR,
+                [[0.3] * 60_000, [1.0] * 60_000],
+                (1, 60_000, 1),
+                [18_000],
+                id="LINEAR",
+            ),
+            pytest.param(
+                RMS_NORM,
+                [[0.3] * 60_000, [1.0] * 60_000],
+                (1, 60_000),
+                [0.3 / (0.3**2 + RMS_NORM_EPSILON) ** 0.5] * 60_000,
+                id="RMS_NORM",
+            ),
+            pytest.param(
+                SOFTMAX,
+                [[math.log(0.3)] * 32_000 + [0.0]],
+                (1, 32_001),
+                [0.3 / 9601] * 32_000 + [1 / 9601],
+                id="SOFTMAX",
+            ),
+            pytest.param(
+                CACHED_ATTENTION,
+                [[0.3], [0.1] * 2 * 8192, np.array([8191], "<i4")],
+                (8192, 1, 1),
+                [0.1],
+                id="CACHED_ATTENTION",
+            ),
+        ],
+    )
+    def test_is_within_the_engines_tolerance(
+        self, operation, operands, parameters, answer
+    ):
+        card = a_card()
+
+        found = card.answer(
+            operation,
+            [
+                each.tobytes()
+                if isinstance(each, np.ndarray)
+                else np.array(each, "<f4").tobytes()
+                for each in operands
+            ],
+            parameters,
+            4 * len(answer),
+        )
+
+        assert found.ended == DONE
+        np.testing.assert_allclose(
+            np.frombuffer(found.result, "<f4"),
+            answer,
+            rtol=DSP_ENGINE.tolerance,
         )
 
 
