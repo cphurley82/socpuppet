@@ -160,6 +160,10 @@ addrmap accelerator_rings {
             sw = r;
             desc = "The card's firmware has seen the host enable it and takes requests. Clear while the host has not enabled it.";
         } READY[0:0] = 0;
+        field {
+            sw = r;
+            desc = "How many data channels the card has beside its control channel, as the board made it: the same from power-on, whatever `READY` says, and 0 for a card with none.";
+        } CHANNELS[11:8] = 0;
     } STATUS @ 0x04;
 
     reg {

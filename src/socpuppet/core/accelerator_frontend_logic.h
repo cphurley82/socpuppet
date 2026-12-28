@@ -52,6 +52,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     std::uint32_t forwarder_offset = 0;
     // Whether the card has no flash to boot from, and its host boots it.
     bool boots_from_host = false;
+    // How many data channels the card has, beside its control channel.
+    std::uint32_t channels = 0;
   };
 
   AcceleratorFrontendLogic() = default;
