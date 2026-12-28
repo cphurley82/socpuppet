@@ -246,9 +246,31 @@ INTERRUPTING_VALUE_SHIFT = 0
 #: read tells a host that polls whether there is anything new.
 ERROR_SEQUENCE = 0x0AC
 
+#: Whether the card has had an error it cannot go on from, and where it arose.
+#: The frontend says so by itself, whatever has become of the firmware: until
+#: the host resets the card, its `READY` and every channel's read 0, nothing
+#: can be enabled, and nothing its CPU writes about a ring or its boot is
+#: heard.
+FATAL = 0x0B0
+#: Nowhere: there is no error.
+FATAL_NONE = 0
+#: The card's memory.
+FATAL_MEMORY = 1
+#: The card's scale-up link.
+FATAL_LINK = 2
+#: The card's tensor engine.
+FATAL_ENGINE = 3
+#: The firmware itself.
+FATAL_FIRMWARE = 4
+
+#: Where the error that `REPORT` is about to report was. The host reads it, as
+#: `FATAL_WHERE`, if that one is `FATAL`, and after that it stays as it is.
+ERROR_WHERE = 0x0B4
+
 #: Reports an error: the frontend counts it in `ERRORS`, and gives it its
-#: number, `ERROR_SEQUENCE`. A source or a severity there is not is refused.
-#: Reads as zero.
+#: number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
+#: that `FATAL` says, and nothing is counted after it. A source or a severity
+#: there is not is refused. Reads as zero.
 REPORT = 0x0BC
 #: Where it arose.
 REPORT_SOURCE_MASK = 0x000000FF

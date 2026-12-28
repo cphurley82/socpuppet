@@ -73,6 +73,7 @@ constexpr std::uint32_t kCanInterruptTheHost =
 // A register that both blocks have is at the same offset in each.
 static_assert(ACCELERATOR_FRONTEND_ERROR_SEQUENCE ==
               ACCELERATOR_RINGS_ERROR_SEQUENCE);
+static_assert(ACCELERATOR_FRONTEND_FATAL == ACCELERATOR_RINGS_FATAL);
 static_assert(ACCELERATOR_FRONTEND_ERRORS == ACCELERATOR_RINGS_ERRORS);
 static_assert(ACCELERATOR_FRONTEND_ERRORS_STRIDE ==
               ACCELERATOR_RINGS_ERRORS_STRIDE);
@@ -324,6 +325,7 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadErrorRegister(
     std::uint64_t offset) const {
   if (!straps_.reports_errors) return std::nullopt;
   if (offset == ACCELERATOR_RINGS_ERROR_SEQUENCE) return error_sequence_;
+  if (offset == ACCELERATOR_RINGS_FATAL) return fatal_;
   if (offset < ACCELERATOR_RINGS_ERRORS) return std::nullopt;
   const std::uint64_t source =
       (offset - ACCELERATOR_RINGS_ERRORS) / ACCELERATOR_RINGS_ERRORS_STRIDE;
@@ -365,6 +367,11 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
     default:
       if (const auto boot = ReadBootRegister(offset)) return boot;
       if (const auto error = ReadErrorRegister(offset)) return error;
+      // The CPU may write where an error was before it reports that one,
+      // and the host is told only of one the card died of.
+      if (straps_.reports_errors && offset == ACCELERATOR_RINGS_FATAL_WHERE) {
+        return HasDied() ? error_where_ : 0U;
+      }
       return Control().ReadHostRegister(offset);
   }
 }
@@ -441,7 +448,7 @@ bool AcceleratorFrontendLogic::WriteCardsHostRegister(std::uint64_t offset,
 }
 
 void AcceleratorFrontendLogic::SetCardEnabled(bool enable) {
-  if (enable == Control().enabled) return;
+  if (enable == Control().enabled || (enable && HasDied())) return;
   if (enable) {
     Control().Enable();
   } else {
@@ -517,6 +524,13 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
     default:
       if (const auto boot = ReadBootRegister(offset)) return boot;
       if (const auto error = ReadErrorRegister(offset)) return error;
+      if (straps_.reports_errors &&
+          offset == ACCELERATOR_FRONTEND_ERROR_WHERE) {
+        return error_where_;
+      }
+      if (straps_.reports_errors && offset == ACCELERATOR_FRONTEND_REPORT) {
+        return 0U;
+      }
       return Control().ReadCpuRegister(offset);
   }
 }
@@ -524,6 +538,12 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
 bool AcceleratorFrontendLogic::WriteCpuRegister(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
   if (in.size() != kRegisterBytes) return false;
+  // What the CPU of a card that has died says is of no use to anybody, and
+  // may be wrong. It is taken and dropped, if there is such a register.
+  if (HasDied()) {
+    std::array<std::uint8_t, kRegisterBytes> unused{};
+    return ReadCpuRegister(offset, unused);
+  }
   const auto value = LoadLittleEndian<std::uint32_t>(in);
   const auto channel = DataChannelAt(offset);
   return channel ? channels_[*channel].WriteCpuRegister(offset % kChannelBytes,
@@ -545,6 +565,10 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
       return Control().WriteCpuRegister(offset, value);
     case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
       Control().interrupt_enable = value & kCanInterrupt;
+      break;
+    case ACCELERATOR_FRONTEND_ERROR_WHERE:
+      if (!straps_.reports_errors) return false;
+      error_where_ = value;
       break;
     case ACCELERATOR_FRONTEND_REPORT:
       return ReportError(value);
@@ -588,6 +612,13 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
   return true;
 }
 
+void AcceleratorFrontendLogic::TheWatchdogBit() {
+  if (!straps_.reports_errors || HasDied()) return;
+  error_where_ = 0;
+  Count(ACCELERATOR_FRONTEND_REPORT_SOURCE_FIRMWARE,
+        ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL);
+}
+
 bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
   const std::uint32_t source =
       (report & ACCELERATOR_FRONTEND_REPORT_SOURCE_MASK) >>
@@ -599,12 +630,21 @@ bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
       severity < 1 || severity > Counts{}.size()) {
     return false;
   }
-  ++errors_[source - 1][severity - 1];
-  ++error_sequence_;
+  Count(source, severity);
   return true;
 }
 
+void AcceleratorFrontendLogic::Count(std::uint32_t source,
+                                     std::uint32_t severity) {
+  ++errors_[source - 1][severity - 1];
+  ++error_sequence_;
+  if (severity != ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL) return;
+  fatal_ = source;
+  for (Channel& channel : channels_) channel.ready = false;
+}
+
 std::uint32_t AcceleratorFrontendLogic::ChannelsInterruptingTheCpu() const {
+  if (HasDied()) return 0;
   std::uint32_t interrupting = 0;
   for (std::size_t channel = 0; channel < channels_.size(); ++channel) {
     if (channels_[channel].CpuInterrupting()) interrupting |= 1U << channel;

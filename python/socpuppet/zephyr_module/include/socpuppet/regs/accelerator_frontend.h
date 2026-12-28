@@ -301,9 +301,35 @@
 #define ACCELERATOR_FRONTEND_ERROR_SEQUENCE 0x0ACU
 
 /*
+ * Whether the card has had an error it cannot go on from, and where it arose.
+ * The frontend says so by itself, whatever has become of the firmware: until
+ * the host resets the card, its `READY` and every channel's read 0, nothing
+ * can be enabled, and nothing its CPU writes about a ring or its boot is
+ * heard.
+ */
+#define ACCELERATOR_FRONTEND_FATAL          0x0B0U
+/* Nowhere: there is no error. */
+#define ACCELERATOR_FRONTEND_FATAL_NONE     0U
+/* The card's memory. */
+#define ACCELERATOR_FRONTEND_FATAL_MEMORY   1U
+/* The card's scale-up link. */
+#define ACCELERATOR_FRONTEND_FATAL_LINK     2U
+/* The card's tensor engine. */
+#define ACCELERATOR_FRONTEND_FATAL_ENGINE   3U
+/* The firmware itself. */
+#define ACCELERATOR_FRONTEND_FATAL_FIRMWARE 4U
+
+/*
+ * Where the error that `REPORT` is about to report was. The host reads it, as
+ * `FATAL_WHERE`, if that one is `FATAL`, and after that it stays as it is.
+ */
+#define ACCELERATOR_FRONTEND_ERROR_WHERE 0x0B4U
+
+/*
  * Reports an error: the frontend counts it in `ERRORS`, and gives it its
- * number, `ERROR_SEQUENCE`. A source or a severity there is not is refused.
- * Reads as zero.
+ * number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
+ * that `FATAL` says, and nothing is counted after it. A source or a severity
+ * there is not is refused. Reads as zero.
  */
 #define ACCELERATOR_FRONTEND_REPORT                    0x0BCU
 /* Where it arose. */
