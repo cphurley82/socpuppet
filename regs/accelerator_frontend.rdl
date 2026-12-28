@@ -160,6 +160,11 @@ addrmap accelerator_frontend {
         field { sw = r; } VALUE[31:0] = 0;
     } CHANNELS @ 0x84;
 
+    reg {
+        desc = "Which channels are raising `cpu_irq`, bit n for channel n and bit 0 for the control channel: each has a bit of its `STATUS` set that its `INTERRUPT_ENABLE` enables. It is one read to find whose `STATUS` to look at, and it clears as they are acknowledged there.";
+        field { sw = r; } VALUE[15:0] = 0;
+    } INTERRUPTING @ 0x88;
+
     // The data channels. Channel n's registers are n * 0x100 bytes from the
     // start of the block, each at the offset that the same register of the
     // control channel has, so that one piece of the firmware serves them all.
@@ -254,7 +259,7 @@ addrmap accelerator_frontend {
 
         reg {
             desc = "The host's `ABORT` of the channel: the ID of the last of the `EXECUTE`s on it that the host wants stopped. Zero until the host writes it, and again whenever the host enables the channel.";
-            field { sw = r; } ID[31:0] = 0;
+            field { sw = r; } VALUE[31:0] = 0;
         } ABORT @ 0x3C;
     } CHANNEL[15] @ 0x100 += 0x100;
 };
