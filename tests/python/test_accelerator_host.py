@@ -17,7 +17,10 @@ from socpuppet.accelerator_messages import (
 )
 from socpuppet.regs import accelerator_response
 from socpuppet.regs import accelerator_rings as rings
-from socpuppet.regs.accelerator_identity import INTERFACE_VERSION_FOURTH
+from socpuppet.regs.accelerator_identity import (
+    INTERFACE_VERSION_FIFTH,
+    INTERFACE_VERSION_FOURTH,
+)
 
 #: Where the card's registers, the driver's memory and the host's MSI
 #: receiver are said to be: anywhere will do, as nothing is there.
@@ -115,15 +118,32 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
         with pytest.raises(sp.NoChannel, match="version 4"):
             play(card.open_channel(), nothing_on_the_bus)
 
+    def test_reset_into_newer_firmware_it_gives_one(self):
+        driver = DriverOfACardThatSpeaks(INTERFACE_VERSION_FOURTH)
+        card = sp.Card(driver)
+
+        def steps():
+            with pytest.raises(sp.NoChannel):
+                yield from card.open_channel()
+            driver.speaks(INTERFACE_VERSION_FIFTH)
+            yield from card.reset()
+            return (yield from card.open_channel())
+
+        assert isinstance(play(steps(), nothing_on_the_bus), sp.CardChannel)
+
 
 class DriverOfACardThatSpeaks:
     """🎭 The driver of a card whose identity says it speaks one `version` of
-    the host interface. It answers every request with that, and nobody should
-    get as far as asking it for a channel."""
+    the host interface, until it is told that it speaks another. It answers
+    every request with that, and has a channel for whoever asks."""
 
     boots_from_host = False
 
     def __init__(self, version):
+        self._asked = 0
+        self.speaks(version)
+
+    def speaks(self, version):
         self._identity = Identity(
             memory_size=0,
             memory_free=0,
@@ -134,7 +154,13 @@ class DriverOfACardThatSpeaks:
             firmware_name="spam",
             firmware_version=1,
         )
-        self._asked = 0
+
+    def reset(self):
+        yield from ()
+
+    def open_channel(self):
+        yield from ()
+        return self
 
     def enabled(self):
         yield from ()

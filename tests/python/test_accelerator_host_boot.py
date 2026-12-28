@@ -44,8 +44,9 @@ pytestmark = pytest.mark.platform
 LESS_THAN_A_LOG = 2048
 
 
-def play(steps, *, card=None, cards=1, boot=from_host):
-    """Plays `steps`, the host's, to their end, on a board with `cards` cards.
+def play(steps, *, card=None, cards=1, boot=from_host, channels=0):
+    """Plays `steps`, the host's, to their end, on a board with `cards` cards
+    of so many data `channels`.
 
     A card's CPU plays `card`, or the stand-in for its firmware. Returns
     what the steps return.
@@ -60,6 +61,7 @@ def play(steps, *, card=None, cards=1, boot=from_host):
         cards=cards,
         firmware=[card or scripted_firmware().script for _ in range(cards)],
         boot=boot,
+        channels=channels,
     )
     board.platform.build()
     # The scripts take next to no simulated time, but for the few seconds
@@ -440,6 +442,34 @@ class TestWhenTheCardsCpuHasStartedAgainByItself:
                 yield from card.wait(job)
 
         play(steps(), card=cpu.script)
+
+    def test_a_channels_user_is_told_that_it_went_with_the_card(self):
+        cpu = ACpuWithAWatchdog()
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            channel = yield from card.open_channel()
+            yield from cpu.bitten()
+            with pytest.raises(sp.ChannelLost):
+                yield from channel.load(a_small_mlp().program.image())
+
+        play(steps(), card=cpu.script, channels=1)
+
+    def test_recovered_its_channel_is_there_for_another_user(self):
+        cpu = ACpuWithAWatchdog()
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        def steps():
+            card = yield from bring_up_the_card(images=scripted_images())
+            yield from card.open_channel()
+            yield from cpu.bitten()
+            channel = yield from card.open_channel()
+            return (yield from the_answer_of(channel, mlp, x))
+
+        output = play(steps(), card=cpu.script, channels=1)
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
 
 
 class TestWhenTheRegisterMapHasNoNameForANumber:

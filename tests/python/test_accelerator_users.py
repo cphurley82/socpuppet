@@ -14,7 +14,7 @@ import pytest
 
 import socpuppet as sp
 from card_programs import FLOAT, adding, taking, waiting_for_nobody
-from socpuppet.accelerator_host import LOOK_AGAIN
+from socpuppet.accelerator_host import LOOK_AGAIN, reset_through_its_register
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
@@ -254,6 +254,163 @@ class TestWhenTheCardIsSlowToLetGoOfAChannel:
         assert play(steps) == [1, 2]
 
 
+#: What ends a card's every channel, whoever does it: steps, given the card.
+ENDS = {
+    "its runtime resets it": lambda card: card.reset(),
+    "somebody else resets it": lambda card: reset_through_its_register(
+        card_registers(0)
+    ),
+    "its runtime closes it": lambda card: card.close(),
+}
+
+
+class TestWhenACardGoesFromUnderTwoUsers:
+    @pytest.mark.parametrize("end", ENDS)
+    def test_each_run_that_was_under_way_is_lost_and_its_wait_says_so(
+        self, end
+    ):
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            waits = yield from spam.load(waiting_for_nobody())
+            adds = yield from eggs.load(adding(10))
+            jobs = {
+                spam: (yield from spam.execute(waits, bytes(16), 16)),
+                eggs: (yield from eggs.execute(adds, a_float(0.5), FLOAT)),
+            }
+            yield sp.wait(LONG_ENOUGH)
+            yield from ENDS[end](card)
+            errors = []
+            for channel, job in jobs.items():
+                assert (yield from channel.finished(job))
+                errors.append(
+                    (yield from failure_of(channel.wait(job), sp.ChannelLost))
+                )
+            return errors
+
+        done = "closed" if end == "its runtime closes it" else "reset"
+        for error in play(steps):
+            assert f"The card was {done}" in str(error)
+
+    @pytest.mark.parametrize("end", [*ENDS, "its user closes its channel"])
+    def test_an_output_not_fetched_before_it_is_lost_with_its_buffer(self, end):
+        def steps(card):
+            channel = yield from card.open_channel()
+            handle = yield from channel.load(adding(1))
+            job = yield from channel.execute(handle, a_float(0.5), FLOAT)
+            while not (yield from channel.finished(job)):
+                yield from channel.interrupted()
+            if end in ENDS:
+                yield from ENDS[end](card)
+                yield from failure_of(channel.wait(job), sp.ChannelLost)
+            else:
+                yield from channel.close()
+                yield from failure_of(channel.wait(job), ValueError)
+            return "the end"
+
+        assert play(steps) == "the end"
+
+    @pytest.mark.parametrize("end", ENDS)
+    def test_nothing_more_can_be_asked_on_a_channel(self, end):
+        def steps(card):
+            channel = yield from card.open_channel()
+            handle = yield from channel.load(adding(1))
+            yield from ENDS[end](card)
+            for use in (
+                channel.load(adding(1)),
+                channel.unload(handle),
+                channel.execute(handle, a_float(0.5), FLOAT),
+                channel.identify(),
+            ):
+                yield from failure_of(use, sp.ChannelLost)
+            return "the end"
+
+        assert play(steps) == "the end"
+
+    def test_a_load_that_was_under_way_is_lost_too(self):
+        def steps(card):
+            channel = yield from card.open_channel()
+            loading = yield from channel.start_load(adding(1))
+            yield from reset_through_its_register(card_registers(0))
+            return (
+                yield from failure_of(
+                    channel.finish_load(loading), sp.ChannelLost
+                )
+            )
+
+        assert play(steps)
+
+    @pytest.mark.parametrize(
+        "end", ["its runtime resets it", "somebody else resets it"]
+    )
+    def test_the_card_has_every_channel_to_give_again(self, end):
+        def steps(card):
+            yield from card.open_channel()
+            yield from card.open_channel()
+            yield from ENDS[end](card)
+            spam = yield from card.open_channel()
+            yield from card.open_channel()
+            handle = yield from spam.load(adding(1))
+            return (yield from spam.run(handle, a_float(0.5), FLOAT))
+
+        assert play(steps) == a_float(1.5)
+
+    def test_what_a_user_from_before_does_reaches_no_user_after(self):
+        def steps(card):
+            before = yield from card.open_channel()
+            handle = yield from before.load(waiting_for_nobody())
+            old = yield from before.execute(handle, bytes(16), 16)
+            yield from card.reset()
+            after = yield from card.open_channel()
+            handle = yield from after.load(waiting_for_nobody())
+            new = yield from after.execute(handle, bytes(16), 16)
+            yield from failure_of(before.abort(old), sp.ChannelLost)
+            yield from failure_of(before.wait(old), sp.ChannelLost)
+            yield from before.close()
+            yield sp.wait(LONG_ENOUGH)
+            is_finished = yield from after.finished(new)
+            yield from after.abort(new)
+            failure = yield from failure_of(
+                after.wait(new), sp.AcceleratorError
+            )
+            return is_finished, failure.status
+
+        assert play(steps) == (False, accelerator_response.STATUS_ABORTED)
+
+    def test_their_memory_on_the_host_is_the_drivers_again(self):
+        # As in the test of a user that closes: room for one user at a time.
+        room = 4096
+
+        def steps(card):
+            for _ in range(10):
+                channel = yield from card.open_channel()
+                handle = yield from channel.load(adding(1))
+                yield from channel.execute(handle, a_float(0.5), FLOAT)
+                yield from card.reset()
+            return "the end"
+
+        assert play(steps, memory_size=room) == "the end"
+
+    def test_a_card_that_is_closed_has_let_go_of_them_before_it_returns(self):
+        def steps(card):
+            channel = yield from card.open_channel()
+            handle = yield from channel.load(waiting_for_nobody())
+            yield from channel.execute(handle, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            yield from card.close()
+            return (
+                yield sp.read32(
+                    card_registers(0)
+                    + accelerator_rings.CHANNEL
+                    + accelerator_rings.CHANNEL_STATUS
+                )
+            )
+
+        status = play(steps)
+
+        assert not status & accelerator_rings.CHANNEL_STATUS_RELEASING
+
+
 class TestWhenACardHasNoChannelToGive:
     def test_with_every_one_in_use_it_says_to_close_one(self):
         def steps(card):
@@ -267,7 +424,14 @@ class TestWhenACardHasNoChannelToGive:
         def steps(card):
             return (yield from failure_of(card.open_channel(), sp.NoChannel))
 
-        assert "channels=" in str(play(steps, channels=0))
+        assert "made with no data channels" in str(play(steps, channels=0))
+
+    def test_closed_it_says_to_bring_it_up_again(self):
+        def steps(card):
+            yield from card.close()
+            return (yield from failure_of(card.open_channel(), sp.NoChannel))
+
+        assert "Bring it up" in str(play(steps))
 
 
 def a_float(number):

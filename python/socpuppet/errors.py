@@ -43,6 +43,16 @@ class CardWasReset(RuntimeError):
     """
 
 
+class ChannelLost(CardWasReset):
+    """A user's channel went with its card, which was reset or closed.
+
+    🎓 Either way the card has forgotten every program and every request, on
+    every channel. A user's channel does not come back with the card: open
+    another, once the card is up, and load its programs there again. It is a
+    CardWasReset, so what catches a lost run of a card's catches a user's.
+    """
+
+
 class NoChannel(RuntimeError):
     """A user asked for a channel of a card's, and there is none to give.
 
