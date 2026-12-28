@@ -228,7 +228,7 @@ addrmap accelerator_rings {
         field { sw = rw; } ID[31:0] = 0;
     } ABORT @ 0x34;
     reg {
-        desc = "Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link.";
+        desc = "Where the registers of the card's scale-up forwarder are, in bytes from the start of this BAR. Zero for a card that has none: one whose scale-up port is its only link. Its interrupt is on the vector after the last channel's, 1 + `STATUS.CHANNELS`.";
         field { sw = r; } VALUE[31:0] = 0;
     } FORWARDER @ 0x38;
 
