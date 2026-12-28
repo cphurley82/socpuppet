@@ -150,6 +150,11 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // Nothing if there is none at `offset`.
   std::optional<std::uint32_t> ReadBootRegister(std::uint64_t offset) const;
 
+  // What a register of the card's own, and not of a data channel's, reads as
+  // on each side. Nothing if there is none at `offset`.
+  std::optional<std::uint32_t> ReadCardsHostRegister(
+      std::uint64_t offset) const;
+  std::optional<std::uint32_t> ReadCardsCpuRegister(std::uint64_t offset) const;
   // The host writes the register at `offset` of a data channel's own.
   bool WriteHostRegisterOf(Channel& data_channel, std::uint64_t offset,
                            std::uint32_t value);
