@@ -14,11 +14,11 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest fifteen times with the blade's four cards, and then sixteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the fifteen:
+The test boots the guest sixteen times with the blade's four cards, and then sixteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's sixteen:
 
 - **Three serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, and with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`).
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
-- **Ten have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores.
+- **Eleven have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores, and one with [cards that have no flash](#cards-with-no-flash).
 
 What the second prints:
 
@@ -101,7 +101,7 @@ From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the d
 
 ## When a card or a link fails
 
-Ten of the boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
+Eleven of the boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
 
 ```text
 fault: card 2 is reset, in the middle of the second request
@@ -127,7 +127,13 @@ across the link card0 1162 writes of 5059880 bytes, card1 1162 writes of 5059880
 
 The counters are of both requests. With two tokens to a run a request is 10 runs of 54 writes, three of the prompt and seven after: 540 writes a card for the first, and 622 for the second, which is 11 runs, the one before the fault and the request's ten from position 0, and 28 writes of the run that was cut short. 💡 A link that goes down between two runs and is mended before the next cuts nothing short: then nothing is loaded or run again, and the second request is 540 writes too.
 
-Two of the ten reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
+Two of the eleven reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
+
+### Cards with no flash
+
+One more of the eleven has cards with no flash, on their real programs: the ROM's, the loader and Zephyr. [Their driver boots them](models/card-linux-driver.md#a-card-that-boots-from-its-host), as Linux starts and again after the reset, which comes in the middle of the second request. The worker that has card 2 enables it, as it does any card that was reset, and the driver boots the card before it answers. So the plugin has nothing to do for such cards, and vLLM knows nothing of it. The operator's lines are the ones above, and the second answer has the CPU's tokens. On a 24-core Intel desktop with KVM that boot of the guest takes about 28 seconds, from QEMU's start to its power-off.
+
+💡 The guest's root disk is read-only, so the two images are on the share that has the program, and Linux is told to look there on its command line: `firmware_class.path=/program/firmware`.
 
 ## On a grid of sixteen
 

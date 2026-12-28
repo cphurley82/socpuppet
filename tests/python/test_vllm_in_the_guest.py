@@ -29,7 +29,9 @@ between them, and every rank having run again the tokens its card held
 when the fault came in the middle: among the prompt's runs, which are
 then of two tokens each. And with the cards and the switch each
 in a process of its own, on several cores, it must answer the same, and
-come through a card's reset.
+come through a card's reset. And with cards that have no flash, whose
+driver boots them from two files on the program's share, a card's reset in
+the middle of a request has the driver boot it again.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
@@ -71,9 +73,10 @@ from typing import NamedTuple
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
+from socpuppet.accelerator_boot import CardImages
 from socpuppet.blade_scenarios import UNLUCKY
-from socpuppet.boards.accelerator_card import scripted_firmware
-from socpuppet.boards.boot import from_rom
+from socpuppet.boards.accelerator_card import real_images, scripted_firmware
+from socpuppet.boards.boot import from_host, from_rom
 from socpuppet.boards.cpu_kit import load_firmware
 from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
@@ -84,6 +87,7 @@ from socpuppet.boards.guest_accelerator import (
 )
 from test_qemu_guest import BOUND, DRIVER_BUILT, run_the_guest
 from test_qemu_guest import what_is_missing as what_the_guest_is_missing
+from test_qemu_guest_boots_cards import built_with_no_flash
 from vllm_serving import (
     IN_SEVERAL_RUNS,
     PROMPT,
@@ -128,6 +132,9 @@ SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of (?P<bytes>\d+) bytes")
 #: What Linux is told as it boots: its console, to stop at a panic, and
 #: its root, read-only.
 LINUX_ARGUMENTS = "console=ttyS0 panic=-1 quiet root=/dev/vda ro"
+#: The folder of the program's share that has what the driver of a card with
+#: no flash boots it with.
+FIRMWARE_FOLDER = "firmware"
 
 
 class Guest(NamedTuple):
@@ -416,6 +423,22 @@ def served_with_a_fault_mid_request(
         cards_running(cards_run, firmware),
         model,
         f"{fault} {UNLUCKY} --mid-request",
+    )
+
+
+@pytest.fixture(scope="class")
+def served_with_no_flash_and_a_card_reset(firmware, model) -> Served:
+    """What the guest said, its cards with no flash, booted by their driver
+    from the real programs, and one of them reset in the middle of its
+    second request."""
+    board = guest_accelerator(
+        cards=CARDS, boot=from_host, scale_up=True, memory_size=CARD_MEMORY
+    )
+    return served(
+        built_with_no_flash(board, firmware),
+        model,
+        f"--reset-card {UNLUCKY} --mid-request",
+        images=real_images(firmware),
     )
 
 
@@ -843,6 +866,27 @@ class TestWhenAFaultComesInTheMiddleOfARequestToVllmInTheGuest:
         )
 
 
+@pytest.mark.platform(scope="class")
+class TestWhenACardWithNoFlashIsResetInTheMiddleOfARequest:
+    def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
+        self, served_with_no_flash_and_a_card_reset, record_property
+    ):
+        run = served_with_no_flash_and_a_card_reset
+
+        record_property("report", mending_report("Zephyr, no flash", run))
+        # 💡 The card has nothing but its ROM after a reset, so an answer
+        # with its part in it says that the driver booted it again.
+        assert_both_were_answered(run)
+        assert_it_was_mended(run)
+
+    def test_every_rank_runs_again_as_many_runs_as_cross_the_link_again(
+        self, served_with_no_flash_and_a_card_reset
+    ):
+        assert_the_ranks_ran_again_what_the_blade_sent_again(
+            served_with_no_flash_and_a_card_reset
+        )
+
+
 def assert_every_rank_ran_tokens_again(run: Served) -> None:
     """Every rank ran again, for the second request, the tokens its card
     had the keys and values of when a card was reset: as many on each,
@@ -1088,11 +1132,12 @@ def served(
     arguments: str = "",
     *,
     guest: Guest = BLADE,
+    images: CardImages | None = None,
 ) -> Served:
     """The vLLM guest's run, booted with `board`'s cards.
 
     `arguments` are the program's, after those every run gives it, and
-    `model` and `guest` are `run_the_vllm_guest`'s.
+    `model`, `guest` and `images` are `run_the_vllm_guest`'s.
     """
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         return run_the_vllm_guest(
@@ -1102,6 +1147,7 @@ def served(
             model,
             arguments,
             guest=guest,
+            images=images,
         )
 
 
@@ -1166,16 +1212,27 @@ def run_the_vllm_guest(
     arguments: str = "",
     *,
     guest: Guest = BLADE,
+    images: CardImages | None = None,
 ) -> Served:
     """The vLLM guest's run, `guest`'s program laid out in `directory`.
 
     `board` and `sockets` are `run_the_guest`'s, and `arguments` as
     `served` has them. The guest is given `model` on a share, unless it is
-    None. 🐧 After `--` on the kernel's command line are the arguments of
+    None. `images` are what cards with no flash are booted with: their
+    driver's two files, on the program's share, where Linux is told to
+    look, since the root is read-only. 🐧 After `--` on the kernel's command line are the arguments of
     the program the guest's init runs.
     """
     program = Path(directory) / PROGRAM_TAG
     lay_out_the_program(program, guest.program)
+    linux_arguments = LINUX_ARGUMENTS
+    if images:
+        drivers_files = program / FIRMWARE_FOLDER / "socpuppet"
+        drivers_files.mkdir(parents=True)
+        images.write_to(drivers_files)
+        linux_arguments += (
+            f" firmware_class.path=/{PROGRAM_TAG}/{FIRMWARE_FOLDER}"
+        )
     said, wall = run_the_guest(
         board,
         sockets,
@@ -1186,7 +1243,7 @@ def run_the_vllm_guest(
             *(shared(model, MODEL_TAG) if model else ()),
             *(
                 "-append",
-                f"{LINUX_ARGUMENTS} cma={guest.cma_mib}M -- "
+                f"{linux_arguments} cma={guest.cma_mib}M -- "
                 f"{guest.arguments} {arguments}",
             ),
         ],
