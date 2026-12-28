@@ -15,7 +15,7 @@ import struct
 import pytest
 
 import socpuppet as sp
-from card_programs import FLOAT, adding, exporting, taking
+from card_programs import FLOAT, adding, exporting, taking, waiting_for_nobody
 from channel_host import MEMORY_SIZE, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Identity, Request
 from socpuppet.boards.accelerator import (
@@ -37,9 +37,13 @@ pytestmark = pytest.mark.platform
 OK = accelerator_response.STATUS_OK
 NO_ROOM = accelerator_response.STATUS_NO_ROOM
 BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
+ABORTED = accelerator_response.STATUS_ABORTED
 #: The runtime has the first half of the host's memory, for the control
 #: channel, and the data channels the second.
 RUNTIMES_MEMORY = RAM_SIZE // 2
+#: Longer than any firmware takes to start a run it is sent, or to end one
+#: that it is to stop.
+LONG_ENOUGH = sp.ms(1)
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
 
 
@@ -106,6 +110,14 @@ def unloading(handle, *, id_):
 def a_float(number):
     """`number` as the card takes it: a 32-bit float."""
     return struct.pack("<f", number)
+
+
+def start_a_run_that_never_ends(channel, *, id_):
+    """Load a program that waits for nobody on `channel`, and start a run of
+    it, request `id_`. When these steps end the card is in the middle of it."""
+    loaded = yield from channel.load(waiting_for_nobody(), id_=1)
+    yield from channel.start(loaded.handle, bytes(16), id_=id_)
+    yield sp.wait(LONG_ENOUGH)
 
 
 def interrupts_until(*vectors):
@@ -410,6 +422,75 @@ class TestWhenAChannelWithProgramsIsDisabled:
         outputs, _ = a_card_with_two_channels_runs(steps)
 
         assert outputs == (a_float(100.5), a_float(10.5))
+
+
+class TestWhenAChannelIsDisabledInTheMiddleOfARunOfItsOwn:
+    def test_the_run_ends_and_the_other_channel_is_answered(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            yield from other.send(identify(other, 21))
+            yield from one.disable()
+            return (yield from ids_answered(other, 1))
+
+        answered, _ = a_card_with_two_channels_runs(steps)
+
+        assert answered == [21]
+
+
+class TestWhenAChannelAbortsRuns:
+    def test_the_others_run_goes_on_until_its_own_channel_aborts_it(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            yield from other.abort(9)
+            yield sp.wait(LONG_ENOUGH)
+            meanwhile = yield from one.take_responses()
+            yield from one.abort(2)
+            return meanwhile, (yield from one.next_response()).status
+
+        (meanwhile, status), _ = a_card_with_two_channels_runs(steps)
+
+        assert meanwhile == []
+        assert status == ABORTED
+
+    def test_the_others_run_of_an_earlier_id_is_done_as_asked(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            loaded = yield from one.load(adding(1), id_=1)
+            yield from other.abort(9)
+            yield from one.start(loaded.handle, a_float(0.5), id_=2)
+            return (yield from one.next_response())
+
+        response, _ = a_card_with_two_channels_runs(steps)
+
+        assert response.status == OK
+
+
+class TestWhenTheWholeCardIsDisabledInTheMiddleOfARun:
+    @pytest.mark.parametrize("runner", ["a data channel's", "its own"])
+    def test_it_can_be_enabled_and_used_again(
+        self, a_card_with_two_channels_runs, runner
+    ):
+        def steps(card, one, other):
+            if runner == "its own":
+                handle = yield from card.load(waiting_for_nobody())
+                yield from card.execute(handle, bytes(16), 16)
+                yield sp.wait(LONG_ENOUGH)
+            else:
+                yield from start_a_run_that_never_ends(one, id_=2)
+            yield from card.close()
+            yield from enable_the_card(card_registers(0))
+            yield from other.enable()
+            yield from other.send(identify(other, 21))
+            return (yield from ids_answered(other, 1))
+
+        answered, _ = a_card_with_two_channels_runs(steps)
+
+        assert answered == [21]
 
 
 class TestWhenTheWholeCardIsDisabledAndEnabledAgain:
