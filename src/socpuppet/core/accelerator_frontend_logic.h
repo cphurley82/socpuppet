@@ -69,7 +69,9 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   bool WriteCpuRegister(std::uint64_t offset, std::span<const std::uint8_t> in);
 
   // Whether the frontend is asking for its own CPU's attention.
-  bool CpuInterrupting() const { return (events_ & interrupt_enable_) != 0; }
+  bool CpuInterrupting() const {
+    return (control_.events & control_.interrupt_enable) != 0;
+  }
 
   // What the frontend asks of the host on its interrupt vector.
   InterruptRequests& HostInterrupts() { return *this; }
@@ -89,10 +91,52 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     std::uint32_t tail = 0;
   };
 
+  // A pair of rings, one of requests and one of responses, and what each
+  // side has said of it.
+  struct Channel {
+    // Reads and writes of the registers a channel has on each side: where
+    // its rings are, their heads and tails, and what the host has done.
+    // Nothing, or false, if there is none at `offset`.
+    std::optional<std::uint32_t> ReadHostRegister(std::uint64_t offset) const;
+    bool WriteHostRegister(std::uint64_t offset, std::uint32_t value);
+    std::optional<std::uint32_t> ReadCpuRegister(std::uint64_t offset) const;
+    bool WriteCpuRegister(std::uint64_t offset, std::uint32_t value);
+
+    // The host enables the channel, with both its rings empty, or disables
+    // it. The CPU is told of either.
+    void Enable();
+    void Disable();
+
+    // Whether the host has the channel enabled and the firmware has
+    // acknowledged the last time it was disabled, so that what the firmware
+    // says of the rings is said of these ones.
+    bool HeldForTheHost() const;
+
+    Ring requests;
+    Ring responses;
+    // Whether the host has it enabled.
+    bool enabled = false;
+    // Whether the firmware has said it takes requests from it.
+    bool ready = false;
+    // What the host has done that the CPU has not yet acknowledged, as the
+    // CPU's status register's bits.
+    std::uint32_t events = 0;
+    // Which of those interrupt the CPU.
+    std::uint32_t interrupt_enable = 0;
+    // Whether the response ring has gone from empty to not since the host
+    // last moved its head.
+    bool asking = false;
+    // Whether an acknowledgement of the host's has quieted the vector, which
+    // may not rise again until the host has had the chance to see it fall.
+    bool quieted = false;
+    // The ID of the last of the runs the host wants stopped.
+    std::uint32_t abort = 0;
+  };
+
   // InterruptRequests, for the host's one vector.
   bool Interrupting(std::size_t vector) const override;
-  bool Quieted() const override { return quieted_; }
-  void Rearm() override { quieted_ = false; }
+  bool Quieted() const override { return control_.quieted; }
+  void Rearm() override { control_.quieted = false; }
 
   // What a register that both blocks have, one of the boot's, reads as.
   // Nothing if there is none at `offset`.
@@ -103,33 +147,12 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   void OfferLoader(std::uint32_t length);
   // The host answers what the card's loader asked.
   void AnswerLoader(std::uint32_t answer);
-  // Whether the host has the card enabled and the firmware has
-  // acknowledged the last time it was disabled, so that what the firmware
-  // says of the rings is said of these ones.
-  bool HeldForTheHost() const;
 
   // What the board says of the card, set when it is made.
   Straps straps_;
-  // Whether the host has the card enabled.
-  bool enabled_ = false;
-  // Whether the firmware has said it takes requests.
-  bool ready_ = false;
-  // What the host has done that the CPU has not yet acknowledged, as the
-  // CPU's status register's bits.
-  std::uint32_t events_ = 0;
-  // Which of those interrupt the CPU.
-  std::uint32_t interrupt_enable_ = 0;
-  Ring requests_;
-  Ring responses_;
-  // Whether the response ring has gone from empty to not since the host
-  // last moved its head.
-  bool asking_ = false;
-  // Whether an acknowledgement of the host's has quieted the vector, which
-  // may not rise again until the host has had the chance to see it fall.
-  bool quieted_ = false;
+  // The card's rings.
+  Channel control_;
   bool reset_asked_ = false;
-  // The ID of the last of the runs the host wants stopped.
-  std::uint32_t abort_ = 0;
 
   // How far the card has got in its boot, as its register has it.
   std::uint32_t boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF;
