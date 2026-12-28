@@ -131,7 +131,17 @@ DSP_ENGINE = EngineUnderContract(
     name="the DSP engine",
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
-    operations=frozenset({tensor_operations.COPY}),
+    operations=frozenset(
+        {
+            tensor_operations.COPY,
+            tensor_operations.GATHER,
+            tensor_operations.REARRANGE,
+            tensor_operations.CONCATENATE,
+            tensor_operations.INTEGER,
+            tensor_operations.SELECT,
+            tensor_operations.SCATTER,
+        }
+    ),
     has=frozenset(),
     patience=sp.ms(50),
     missing=why_there_is_no_dsp_engine,
