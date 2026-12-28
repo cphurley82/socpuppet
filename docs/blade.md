@@ -509,7 +509,7 @@ What the host said goes into the test report, so a reader sees the mending line 
 
 ### Cards that boot from the host
 
-A card can be made with no flash, the memory that keeps its firmware with the power off. Its host then hands it its programs, at the start and after every reset ([how a card boots so](models/accelerator-card.md#a-boot-from-the-host)). Ask for a blade of them with `boots_from_host=True`:
+A card can be made with no flash, the memory that keeps its firmware with the power off. Its host then hands it its programs, at the start and after every reset ([how a card boots so](models/accelerator-card.md#a-boot-from-the-host), and 🧪 [a lab with one such card](labs/card-boot.md)). Ask for a blade of them with `boots_from_host=True`:
 
 ```python
 run = sp.run_on_cores(

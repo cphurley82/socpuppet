@@ -159,6 +159,7 @@ Now each card boots Zephyr, its firmware trains the link and answers the host's 
 
 ## Where next
 
+- 🧪 [A card boots from its host](card-boot.md) is step 7's boot with one card and time to look: its boot log, and the boot broken on purpose, one way after another.
 - [Scale-up, from the start](../scale-up.md#what-you-can-test) has the whole list of what can be tested, with the command for each and what it needs.
 - [The scale-up link](../models/scale-up-link.md) is the mechanism, with every step of `bring_up` and `mend` drawn.
 - [The blade](../blade.md#-from-this-machines-python) drives the same cards from a plain Python program outside the simulation, and [PyTorch](../torch-backend.md) and [vLLM](../vllm-plugin.md) run real models on them.

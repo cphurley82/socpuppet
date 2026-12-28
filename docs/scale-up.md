@@ -201,6 +201,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 |---|---|---|
 | 1 | 🧪 [The blade's lab](labs/blade.md) | The whole thing running, with something to look at in each step |
 | 2 | [Accelerator card](models/accelerator-card.md) | What a card is, how the host talks to it, a run from request to response, and what a reset forgets |
+| | 🧪 [The card boot lab](labs/card-boot.md), if your cards have no flash and boot from their host | One card handed its loader and its firmware, and then the boot broken on purpose: what each failure looks like |
 | 3 | [Scale-up link](models/scale-up-link.md) | The mechanism: bring-up, an access end to end, the refusals, and `mend` |
 | 4 | [Scale-up port](models/scale-up-port.md), then [scale-up switch](models/scale-up-switch.md) | The two ends, register by register |
 | | [Scale-up forwarder](models/scale-up-forwarder.md), if your chips are joined with no switch | Three cards in an L, and an access that crosses the one between |
