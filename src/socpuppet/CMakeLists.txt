@@ -13,6 +13,7 @@ target_sources(socpuppet_regs INTERFACE
     ${_socpuppet_regs}/socpuppet/regs/dma_engine.h
     ${_socpuppet_regs}/socpuppet/regs/flash_controller.h
     ${_socpuppet_regs}/socpuppet/regs/i2c_controller.h
+    ${_socpuppet_regs}/socpuppet/regs/memory_error_log.h
     ${_socpuppet_regs}/socpuppet/regs/nvme_frontend.h
     ${_socpuppet_regs}/socpuppet/regs/rtc.h
     ${_socpuppet_regs}/socpuppet/regs/system_controller.h
@@ -37,6 +38,7 @@ target_sources(socpuppet_core INTERFACE
     core/interrupt_file.h
     core/interrupt_requests.h
     core/link_channel.h
+    core/memory_error_log_logic.h
     core/memory_port.h
     core/memory_store.h
     core/nand_array.h
@@ -420,6 +422,7 @@ target_sources(socpuppet_models INTERFACE
     models/imsic.h
     models/interrupt_lines.h
     models/memory.h
+    models/memory_error_log.h
     models/msi_receiver.h
     models/nand_link.h
     models/nvme_frontend.h

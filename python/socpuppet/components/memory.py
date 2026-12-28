@@ -11,9 +11,13 @@ from socpuppet.components.base import (
     Dialect,
     PortSpec,
     initiator,
+    not_a_parameter,
     target,
+    wire_in,
+    wire_out,
 )
-from socpuppet.placed import PlacedRouter
+from socpuppet.placed import PlacedMemoryErrorLog, PlacedRouter
+from socpuppet.regs import memory_error_log
 
 if TYPE_CHECKING:
     from socpuppet.address_map import Reached
@@ -47,6 +51,51 @@ class Memory(Component):
             ('device_type = "memory";',),
             on_bus=False,
             chosen=("zephyr,sram",),
+        )
+
+
+class MemoryErrorLog(Component):
+    """🎭 What a memory's error detection has found, for a CPU to read.
+
+    🎓 A memory that matters keeps a few bits more beside each word, from
+    which one bad bit can be found and put right, and two can be found and
+    not put right. What it finds, it writes down for the CPU's software.
+
+    This is the log and not the detection: once the platform is built, 🧵
+    Python says what goes wrong and when, with `inject`
+    (`PlacedMemoryErrorLog`), and what the memory holds is left as it is.
+
+    `cpu` is its register block, and `irq` is high while it has something to
+    tell the CPU that the CPU asked to be told. As `reset` rises, it forgets
+    everything. `memory_size` is how many bytes the memory it speaks for has:
+    an error can be nowhere else.
+    """
+
+    implementation = "memory_error_log"
+    port_specs = (
+        target("cpu"),
+        # Firmware may poll the status register and leave the line alone.
+        wire_out("irq", required=False),
+        wire_in("reset"),
+    )
+    #: What its register map says it takes.
+    mapped_size = memory_error_log.SIZE
+
+    #: How big the memory is: as big as an address can say, unless told.
+    memory_size: int = not_a_parameter(default=1 << 32)
+
+    @override
+    def place(self, platform: Platform, path: str) -> PlacedMemoryErrorLog:
+        return PlacedMemoryErrorLog(platform, path, self)
+
+    @override
+    def device_node(
+        self, reached: Mapping[str, Reached], *, dialect: Dialect
+    ) -> DeviceNode:
+        return DeviceNode(
+            "memory-error-log",
+            ((reached["cpu"].address, self.mapped_size),),
+            ('compatible = "socpuppet,memory-error-log";',),
         )
 
 
