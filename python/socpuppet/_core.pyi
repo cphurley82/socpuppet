@@ -14,6 +14,7 @@ from socpuppet.spi import SpiDevice
 def implementations() -> list[str]: ...
 
 has_qbox: bool
+has_dsp_core: bool
 has_pciem: bool
 has_silkit: bool
 has_vfio_user: bool

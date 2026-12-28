@@ -3,7 +3,7 @@
 Each class here describes one implementation in the C++ registry: its name
 there, its parameters and its ports. Describing a platform uses only these
 classes, so it works without loading the simulator. They live in a module
-for each area (`base` has `Component` itself, and `cpu`, `memory`,
+for each area (`base` has `Component` itself, and `cpu`, `dsp`, `memory`,
 `storage`, `accelerator`, `scale_up`, `interrupts`, `peripherals`,
 `virtio`, `links` and `pcie` the rest), and every one is a name of this package.
 
@@ -41,6 +41,7 @@ from socpuppet.components.cpu import (
     RiscvCpu,
     ScriptedBusMaster,
 )
+from socpuppet.components.dsp import DspCore
 from socpuppet.components.interrupts import Aplic, Imsic, MsiReceiver, Plic
 from socpuppet.components.links import (
     D2dLink,
@@ -110,6 +111,7 @@ __all__ = [
     "DeviceNode",
     "Dialect",
     "DmaEngine",
+    "DspCore",
     "FlashController",
     "Gpio",
     "I2cController",

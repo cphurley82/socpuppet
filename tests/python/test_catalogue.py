@@ -64,6 +64,7 @@ EXAMPLES = [
     D2dLinkEndpoint(),
     sp.DbtRiseCpu(xlen=64, reset_vector=0x8000_0000),
     sp.DmaEngine(),
+    sp.DspCore(reset_vector=0x1000_0000, interrupt_controller=0x3000_0000),
     sp.FlashController(),
     sp.Gpio(),
     sp.I2cController(),
@@ -155,15 +156,18 @@ class TestAComponentsParameters:
 def skip_unless_it_can_be_made_here(example):
     """Skip the test of a component this build or this machine cannot make.
 
-    A qbox_cpu is made only by a build with QBox, and a vfio_user_host by a
-    build with libvfio-user. A pciem_host is never
-    made here: making one puts a device on this machine's own bus, which
-    its NVMe driver would bind (tests/python/test_pciem_contract.py).
+    A qbox_cpu is made only by a build with QBox, a dsp_core by one whose
+    QBox has the DSP, and a vfio_user_host by a build with libvfio-user. A
+    pciem_host is never made here: making one puts a device on this
+    machine's own bus, which its NVMe driver would bind
+    (tests/python/test_pciem_contract.py).
     """
     from socpuppet import _core
 
     if example.implementation == "qbox_cpu" and not _core.has_qbox:
         pytest.skip("this build has no QBox, and refuses a qbox_cpu")
+    if example.implementation == "dsp_core" and not _core.has_dsp_core:
+        pytest.skip("this build has no DSP core, and refuses a dsp_core")
     if example.implementation == "vfio_user_host" and not _core.has_vfio_user:
         pytest.skip(
             "this build has no libvfio-user, and refuses a vfio_user_host"

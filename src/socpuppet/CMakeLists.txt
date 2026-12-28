@@ -234,6 +234,18 @@ if(SOCPUPPET_HAS_QBOX)
   socpuppet_dev_checks(socpuppet_qbox_cpu)
 endif()
 
+# The DSP core, QBox's too, in a build whose QBox has it.
+if(SOCPUPPET_HAS_DSP_CORE)
+  add_library(socpuppet_dsp_core STATIC models/dsp_core.cpp)
+  target_sources(socpuppet_dsp_core PUBLIC
+    FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
+      models/dsp_core.h)
+  target_link_libraries(socpuppet_dsp_core
+    PUBLIC SystemC::systemc
+    PRIVATE socpuppet_qbox_dsp)
+  socpuppet_dev_checks(socpuppet_dsp_core)
+endif()
+
 # The calls to /dev/pciem, for a real host, in a build with pciem only.
 # pciem's header is GPL-2.0-only and needs C++23 for its <stdatomic.h>, and
 # SystemC refuses to link with code built to another standard than its own,
@@ -448,7 +460,8 @@ target_link_libraries(socpuppet_models INTERFACE
   socpuppet_platform socpuppet_aplic socpuppet_dbt_rise_cpu socpuppet_gpio
   socpuppet_iommu socpuppet_machine_timer socpuppet_ns16550 socpuppet_plic
   socpuppet_spi_controller socpuppet_spi_flash socpuppet_watchdog
-  $<$<BOOL:${SOCPUPPET_HAS_QBOX}>:socpuppet_qbox_cpu>)
+  $<$<BOOL:${SOCPUPPET_HAS_QBOX}>:socpuppet_qbox_cpu>
+  $<$<BOOL:${SOCPUPPET_HAS_DSP_CORE}>:socpuppet_dsp_core>)
 
 # The registry of everything above, by name. Compiled on its own, so that a
 # file that only wants the registry does not compile every model to get it.
@@ -460,10 +473,11 @@ target_link_libraries(socpuppet_builtin_components
   PUBLIC socpuppet_platform
   PRIVATE socpuppet_models)
 socpuppet_dev_checks(socpuppet_builtin_components)
-# Whether the build has QBox's CPU, pciem, SIL Kit and libvfio-user
+# Whether the build has QBox's CPU, its DSP core, pciem, SIL Kit and libvfio-user
 # (cmake/Dependencies.cmake), for the registry, the tests and Python to ask.
 target_compile_definitions(socpuppet_builtin_components PUBLIC
   SOCPUPPET_HAS_QBOX=$<BOOL:${SOCPUPPET_HAS_QBOX}>
+  SOCPUPPET_HAS_DSP_CORE=$<BOOL:${SOCPUPPET_HAS_DSP_CORE}>
   SOCPUPPET_HAS_PCIEM=$<BOOL:${SOCPUPPET_HAS_PCIEM}>
   SOCPUPPET_HAS_SILKIT=$<BOOL:${SOCPUPPET_HAS_SILKIT}>
   SOCPUPPET_HAS_VFIO_USER=$<BOOL:${SOCPUPPET_HAS_VFIO_USER}>)
@@ -484,6 +498,9 @@ socpuppet_check_headers(
   socpuppet_watchdog)
 if(SOCPUPPET_HAS_QBOX)
   socpuppet_check_headers(socpuppet_qbox_cpu)
+endif()
+if(SOCPUPPET_HAS_DSP_CORE)
+  socpuppet_check_headers(socpuppet_dsp_core)
 endif()
 if(SOCPUPPET_HAS_SILKIT)
   socpuppet_check_headers(socpuppet_silkit_pipe)
