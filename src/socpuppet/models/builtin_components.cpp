@@ -263,6 +263,7 @@ Registry BuiltinComponents() {
                 parameters.Required("interrupt_controller", kFitsIn32Bits)),
         });
     std::vector<Port> ports{InitiatorPort("socket", module->socket)};
+    AddNumberedPorts(ports, "irq", 0, module->irq, WireSinkPort);
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
 #else

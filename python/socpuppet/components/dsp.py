@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import override
 
-from socpuppet.components.base import Component, initiator
+from socpuppet.components.base import Component, initiator, wire_in
 
 
 class DspCore(Component):
@@ -28,11 +28,18 @@ class DspCore(Component):
     where firmware/dsp's start-up code has its table of events.
     `interrupt_controller` is the address the core finds its own interrupt
     controller's registers at, 4 KiB of them. They are inside the core, so
-    nothing on the bus can be reached there.
+    nothing on the bus can be reached there. Its inputs are `irq0` to
+    `irq7`: a rise of one is an interrupt, kept until firmware arms the
+    input.
     """
 
     implementation = "dsp_core"
-    port_specs = (initiator("socket"),)
+    #: How many of the interrupt controller's inputs there are to connect.
+    INTERRUPTS = 8
+    port_specs = (
+        initiator("socket"),
+        *(wire_in(f"irq{number}") for number in range(INTERRUPTS)),
+    )
     is_bus_master = True
 
     reset_vector: int
