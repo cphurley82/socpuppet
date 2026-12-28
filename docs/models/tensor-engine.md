@@ -214,7 +214,7 @@ A shape with nothing in it, a matrix of no rows say, may be carried out or refus
 🚧 The suite has these as expected failures, for the stand-in alone:
 
 - An atomic whose result is where nothing answers is refused after its word has changed.
-- Some shapes with nothing in them (an `ADD`, `MULTIPLY`, `SCATTER`, `SELECT` or `SOFTMAX` of no columns, a `SELECT` of no rows, an `ATTENTION` of no positions), and a `REARRANGE` with a size below 0 or more numbers than any memory has, raise in numpy. That stops the simulation, where the firmware should hear of an error.
+- Some shapes with nothing in them (an `ADD`, `MULTIPLY`, `SCATTER`, `SELECT` or `SOFTMAX` of no columns, a `SELECT` of no rows, an `ATTENTION` of no positions) raise in numpy. That stops the simulation, where the firmware should hear of an error.
 
 ### Putting another engine under it
 
