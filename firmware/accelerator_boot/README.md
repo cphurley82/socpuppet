@@ -19,7 +19,7 @@ Before anything else, each switches off every interrupt its CPU could be woken b
 
 1. **Says it is there**: `BOOT_STAGE = ROM`, in the registers of [the card's frontend](../../docs/models/accelerator-frontend.md#a-boot-from-the-host), which is what the host sees of the card.
 2. **Sleeps until the host offers a loader.** The CPU stops at a `wfi` instruction, "wait for interrupt", and the frontend's interrupt wakes it.
-3. **Reads the header.** A loader is a [boot image](../../docs/models/boot-image.md): 72 bytes that say what the program is and where it goes, and then the program. The card's DMA engine copies from the host's memory.
+3. **Reads the header.** A loader is a [boot image](../../docs/models/boot-image.md): 72 bytes that say what the program is and where it goes, and then the program. The card's DMA engine, the part of it that reads and writes its host's memory (DMA is direct memory access), copies them in.
 4. **Copies the rest to where the header says**, if that is in the card's SRAM (the small memory beside its CPU), and checks its CRC, the sum that shows up damage.
 5. **Tells the host the result** in `LOADER_RESULT`, and jumps to the loader. A loader it cannot start it refuses, and goes back to step 2.
 
@@ -48,7 +48,7 @@ Once the firmware runs, all of it is the firmware's. A program that would not fi
 
 ## What they say
 
-Each line starts with the program's name, `rom:` or `loader:`, and goes to two places: the card's console, which is a UART nobody outside the card can see, and the **boot log**, which is text in the host's memory, at a place the host picked. It is there before the result is, so a host that reads a refusal already has the sentence that explains it.
+Each line starts with the program's name, `rom:` or `loader:`, and goes to two places: the card's console, which is a UART, a serial port, that nobody outside the card can see, and the **boot log**, which is text in the host's memory, at a place the host picked. It is there before the result is, so a host that reads a refusal already has the sentence that explains it.
 
 | The line | The result the host reads |
 |---|---|
@@ -70,7 +70,7 @@ The loader has the same sentences for the firmware.
 
 ```sh
 uv run firmware/build.py rom
-socpuppet boot-image build/firmware/loader_accelerator.elf -o loader.img
+PYTHONPATH=python uv run python -m socpuppet boot-image build/firmware/loader_accelerator.elf -o loader.img
 ```
 
 | File | What is in it |
