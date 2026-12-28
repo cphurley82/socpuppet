@@ -172,5 +172,5 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 - `src/socpuppet/core/tensor_engine_logic.h` is the registers and the list, with no simulator in it, and `src/socpuppet/core/tensor_operations.h` the interface its operations are reached through.
 - `src/socpuppet/models/tensor_engine.h` is the SystemC wrapper, a [command device](command-device.md) like the DMA engine.
 - `src/socpuppet/bindings/python_tensor_operations.h` is the table of Python callables, each called through the executor that runs Python for the simulation.
-- `tests/cpp/unit/tensor_engine_logic_test.cpp` and `tests/python/test_tensor_engine.py` say what it does, one behaviour each.
+- `tests/cpp/unit/tensor_engine_logic_test.cpp` says what the logic does, one behaviour each, and `tests/python/test_tensor_engine_stand_in.py` what is the Python table's.
 - `python/socpuppet/zephyr_module/drivers/accelerator/tensor_engine.c` is Zephyr's driver, with its one function in `<socpuppet/drivers/tensor_engine.h>`.

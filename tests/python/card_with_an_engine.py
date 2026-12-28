@@ -141,10 +141,12 @@ class CardWithAnEngine:
         engine: EngineUnderContract,
         *,
         joined: bool = False,
+        traced: bool = False,
         memory_size: int = MEMORY_SIZE,
     ) -> None:
         """With `joined`, the card has a scale-up port, and there is another
-        card across the link, once `join` has been played."""
+        card across the link, once `join` has been played. With `traced`, what
+        the engine does to the card's memory is recorded."""
         self.engine = engine
         self.platform = platform = sp.Platform()
         self._parts: list[Any] = []
@@ -159,7 +161,7 @@ class CardWithAnEngine:
         bus.map(placed.cpu, base=ENGINE_BASE)
         bus.map(frontend.cpu, base=FRONTEND_BASE)
         bus.map(frontend.bar0, base=BAR0)
-        platform.connect(placed.local, bus.add_input())
+        platform.connect(placed.local, bus.add_input(), trace=traced)
         platform.connect(placed.irq, self._cpu.irq)
         platform.connect(frontend.card_reset, placed.reset)
         if joined:

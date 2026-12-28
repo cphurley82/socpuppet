@@ -1,18 +1,38 @@
-"""🧵 The tensor engine's standard operations, called as the engine calls them.
+"""🧵 The stand-in's arithmetic: its Python functions, called directly.
 
-Each is a Python function of its operands, as bytes, and the step's
-parameters, which answers with its result or None
-(`socpuppet.tensor_operations`). test_tensor_engine.py runs some through
-the simulated engine; these call them directly, which is all the engine
-does with them.
+What is here is 🎭 the stand-in's alone. Each standard operation is a function
+of its operands, as bytes, and the step's parameters, which answers with its
+result or None to refuse the step (`socpuppet.tensor_operations`): the stand-in
+engine calls it, and so does a card made of numpy (numpy_card.py), with no
+simulator. What any engine's answers are is the contract, in
+test_tensor_operations_contract.py.
 """
 
 import struct
+import sys
 
 import numpy as np
 import pytest
 
+import socpuppet as sp
 from socpuppet import tensor_operations
+
+
+class TestWhereNumpyIsNotInstalled:
+    @pytest.fixture(autouse=True)
+    def _numpy_is_not_installed(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "numpy", None)
+
+    def test_an_engine_with_these_operations_is_described_all_the_same(self):
+        engine = sp.TensorEngine(operations=tensor_operations.OPERATIONS)
+
+        assert engine.operations == tensor_operations.OPERATIONS
+
+    def test_an_operation_says_how_to_install_it(self):
+        with pytest.raises(
+            ModuleNotFoundError, match=r'pip install "socpuppet\[numpy\]"'
+        ):
+            tensor_operations.relu([floats(1)], (0, 0, 0, 0))
 
 
 class TestMultiply:
