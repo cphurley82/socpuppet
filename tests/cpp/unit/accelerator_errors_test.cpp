@@ -2,6 +2,7 @@
 // told to the host, and the end of a card that cannot go on.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <tuple>
@@ -84,10 +85,47 @@ struct Rig {
         ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
   }
 
+  // What a host does to enable the event ring, and its firmware to be ready
+  // to write in it.
+  void BringTheEventRingUp() {
+    HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+              ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+    CpuWrite(ACCELERATOR_FRONTEND_EVENT_STATUS,
+             ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED);
+    CpuWrite(ACCELERATOR_FRONTEND_EVENT_CONTROL,
+             ACCELERATOR_FRONTEND_EVENT_CONTROL_READY);
+  }
+  // The firmware hands the host the records before `tail`.
+  void FirmwareRecords(std::uint32_t tail) {
+    CpuWrite(ACCELERATOR_FRONTEND_EVENT_TAIL, tail);
+  }
+  void HostHasReadRecords(std::uint32_t head) {
+    HostWrite(ACCELERATOR_RINGS_EVENT_HEAD, head);
+  }
+  // What the host's interrupt lines do once a fall has had its chance to be
+  // seen.
+  void LinesHaveFallen() { frontend.HostInterrupts().Rearm(); }
+  bool Interrupted(std::size_t line) {
+    return frontend.HostInterrupts().Interrupting(line);
+  }
+
   void FirmwareReports(std::uint32_t source, std::uint32_t severity) {
     CpuWrite(ACCELERATOR_FRONTEND_REPORT, Error(source, severity));
   }
 };
+
+// The line of the event ring on a card with no data channels, and what else
+// a test looks at on such a card.
+constexpr std::size_t kEventLine = 1;
+constexpr std::size_t kControlLine = 0;
+
+// A card that is up, with its event ring.
+Rig ACardThatIsUp() {
+  Rig rig;
+  rig.BringTheCardUp();
+  rig.BringTheEventRingUp();
+  return rig;
+}
 
 }  // namespace
 
@@ -208,22 +246,30 @@ TEST(WhenTheCardHasDied, NothingItsCpuSaysIsHeard) {
                ACCELERATOR_RINGS_BOOT_STAGE_FIRMWARE);
   rig.BringTheCardUp();
   rig.BringAChannelUp();
+  rig.BringTheEventRingUp();
   rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
   rig.FirmwareReports(kMemory, kFatal);
+  rig.FirmwareRecords(/*tail=*/1);
   const Rig as_it_died = rig;
 
   for (const auto& [offset, value] : {
-           std::pair{ACCELERATOR_FRONTEND_CONTROL, 1U},
+           std::pair{ACCELERATOR_FRONTEND_CONTROL,
+                     ACCELERATOR_FRONTEND_CONTROL_READY},
            std::pair{ACCELERATOR_FRONTEND_REQUEST_HEAD, 1U},
            std::pair{ACCELERATOR_FRONTEND_RESPONSE_TAIL, 1U},
            std::pair{ACCELERATOR_FRONTEND_BOOT_STAGE,
                      ACCELERATOR_RINGS_BOOT_STAGE_ROM},
-           std::pair{ACCELERATOR_FRONTEND_IMAGE_ASK, 1U},
+           std::pair{ACCELERATOR_FRONTEND_IMAGE_ASK,
+                     ACCELERATOR_FRONTEND_IMAGE_ASK_READ},
+           std::pair{ACCELERATOR_FRONTEND_EVENT_CONTROL,
+                     ACCELERATOR_FRONTEND_EVENT_CONTROL_READY},
+           std::pair{ACCELERATOR_FRONTEND_EVENT_TAIL, 2U},
+           std::pair{ACCELERATOR_FRONTEND_EVENTS_LOST, 1U},
            std::pair{ACCELERATOR_FRONTEND_ERROR_WHERE, 0x5678U},
            std::pair{ACCELERATOR_FRONTEND_REPORT, Error(kFirmware, kFatal)},
            std::pair{ACCELERATOR_FRONTEND_CHANNEL +
                          ACCELERATOR_FRONTEND_CHANNEL_CONTROL,
-                     1U},
+                     ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY},
            std::pair{ACCELERATOR_FRONTEND_CHANNEL +
                          ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL,
                      1U},
@@ -302,7 +348,14 @@ TEST(WhenTheHostResetsACardThatHasDied, ItIsAsAtPowerOnAndTakesRequestsAgain) {
   Rig rig;
   const Rig fresh;
   rig.BringTheCardUp();
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_BASE_LOW, 0x1000);
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_SLOTS, 8);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED);
+  rig.BringTheEventRingUp();
   rig.FirmwareReports(kMemory, kCorrected);
+  rig.FirmwareRecords(/*tail=*/1);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
   rig.CpuWrite(ACCELERATOR_FRONTEND_ERROR_WHERE, 0x1234);
   rig.FirmwareReports(kMemory, kFatal);
 
@@ -313,9 +366,269 @@ TEST(WhenTheHostResetsACardThatHasDied, ItIsAsAtPowerOnAndTakesRequestsAgain) {
     EXPECT_EQ(rig.HostRead(offset), fresh.HostRead(offset)) << "at " << offset;
     EXPECT_EQ(rig.CpuRead(offset), fresh.CpuRead(offset)) << "at " << offset;
   }
+  EXPECT_FALSE(rig.Interrupted(kEventLine));
   rig.BringTheCardUp();
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS),
             ACCELERATOR_RINGS_STATUS_READY | ACCELERATOR_RINGS_STATUS_ERRORS);
+}
+
+TEST(WhenTheHostHasSetUpItsEventRing, TheCpuReadsWhereItIsAndHowBig) {
+  Rig rig;
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_BASE_LOW, 0x1000);
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_BASE_HIGH, 0x2);
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_SLOTS, 8);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_BASE_LOW), 0x1000U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_BASE_HIGH), 0x2U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_SLOTS), 8U);
+}
+
+TEST(WhenTheHostEnablesTheEventRing,
+     TheCpuIsToldAndTheHostSeesReadyOnceItSaysSo) {
+  Rig rig;
+  rig.BringTheCardUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_STATUS),
+            ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS), 0U);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_CONTROL,
+               ACCELERATOR_FRONTEND_EVENT_CONTROL_READY);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS),
+            ACCELERATOR_RINGS_EVENT_STATUS_READY);
+}
+
+TEST(WhenTheHostEnablesTheEventRingBeforeTheCardIsReady, ItIsNotEnabled) {
+  Rig rig;
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_CONTROL), 0U);
+}
+
+TEST(WhenTheCpuHasAskedToBeToldOfTheEventRing, ItIsInterruptedAndToldByWhat) {
+  Rig rig;
+  rig.BringTheCardUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED);
+  ASSERT_FALSE(rig.frontend.CpuInterrupting());
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_INTERRUPTING),
+            ACCELERATOR_FRONTEND_INTERRUPTING_EVENTS);
+}
+
+TEST(WhenTheCpuEnablesEventInterruptsThatThereAreNone,
+     ItReadsBackOnlyTheOnesThereAre) {
+  Rig rig;
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE, 0xFFFF'FFFF);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE),
+            ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED |
+                ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_DISABLED |
+                ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_EVENTS_READ);
+}
+
+TEST(WhenTheFirmwareWritesARecordIntoTheEmptyRing,
+     TheHostIsInterruptedOnTheEventsLineAloneAndReadsTheTail) {
+  Rig rig = ACardThatIsUp();
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 1U);
+  EXPECT_TRUE(rig.Interrupted(kEventLine));
+  EXPECT_FALSE(rig.Interrupted(kControlLine));
+}
+
+TEST(WhenTheHostReadsARecord, TheInterruptStops) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareRecords(/*tail=*/1);
+
+  rig.HostHasReadRecords(/*head=*/1);
+  rig.LinesHaveFallen();
+
+  EXPECT_FALSE(rig.Interrupted(kEventLine));
+}
+
+TEST(WhenTheHostReadsARecord, TheCpuIsToldAndReadsTheHead) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareRecords(/*tail=*/1);
+
+  rig.HostHasReadRecords(/*head=*/1);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_HEAD), 1U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_STATUS),
+            ACCELERATOR_FRONTEND_EVENT_STATUS_EVENTS_READ);
+}
+
+TEST(WhenTheFirmwareSaysThatRecordsAreLost, TheHostReadsHowManyInAll) {
+  Rig rig = ACardThatIsUp();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 2);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENTS_LOST), 3U);
+}
+
+TEST(WhenTheHostDisablesTheEventRing,
+     TheCpuIsToldAndItIsReleasingUntilTheFirmwareHasLetGo) {
+  Rig rig = ACardThatIsUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS),
+            ACCELERATOR_RINGS_EVENT_STATUS_RELEASING);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_STATUS),
+            ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_STATUS,
+               ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS), 0U);
+}
+
+TEST(WhenTheFirmwareWritesARecordAfterTheHostDisabledTheEventRing,
+     TheHostIsNotTold) {
+  Rig rig = ACardThatIsUp();
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_FALSE(rig.Interrupted(kEventLine));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 0U);
+}
+
+TEST(WhenTheHostEnablesTheEventRingAgain, ItStartsEmpty) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareRecords(/*tail=*/1);
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_STATUS,
+               ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED);
+
+  rig.BringTheEventRingUp();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 0U);
+}
+
+TEST(WhenTheHostDisablesTheCard, ItsEventRingGoesWithItAndIsLetGoOfWithIt) {
+  Rig rig = ACardThatIsUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_CONTROL), 0U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS),
+            ACCELERATOR_RINGS_EVENT_STATUS_RELEASING);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_DISABLED);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS), 0U);
+}
+
+TEST(WhenTheCardDies, TheHostIsInterruptedThoughItHasNoEventRing) {
+  Rig rig;
+
+  rig.frontend.TheWatchdogBit();
+
+  EXPECT_TRUE(rig.Interrupted(kEventLine));
+}
+
+TEST(WhenTheHostHasSeenThatTheCardDied, TheInterruptStops) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareReports(kMemory, kFatal);
+  ASSERT_TRUE(rig.Interrupted(kEventLine));
+
+  rig.HostHasReadRecords(/*head=*/0);
+  rig.LinesHaveFallen();
+
+  EXPECT_FALSE(rig.Interrupted(kEventLine));
+}
+
+TEST(WhenTheCardDiesBeforeTheEventsLineHasFallen,
+     TheHostIsInterruptedOnceItHas) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareRecords(/*tail=*/1);
+  rig.HostHasReadRecords(/*head=*/1);
+
+  rig.FirmwareReports(kMemory, kFatal);
+
+  EXPECT_FALSE(rig.Interrupted(kEventLine));
+  ASSERT_TRUE(rig.frontend.HostInterrupts().Quieted());
+  rig.LinesHaveFallen();
+  EXPECT_TRUE(rig.Interrupted(kEventLine));
+}
+
+TEST(WhenTheFirmwareHasSaidTheCardDied, ItCanStillRecordWhatItDiedOf) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareReports(kMemory, kFatal);
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 1U);
+}
+
+TEST(WhenTheFirmwareHasSaidTheCardDied, ItCanStillSayOnceThatThereIsNoRecord) {
+  Rig rig = ACardThatIsUp();
+  rig.FirmwareReports(kMemory, kFatal);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENTS_LOST), 1U);
+}
+
+TEST(WhenFirmwareStartsAgainAfterItsWatchdogBit, NoRecordOfItsIsHeard) {
+  Rig rig = ACardThatIsUp();
+  rig.frontend.TheWatchdogBit();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENTS_LOST), 1U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 0U);
+}
+
+TEST(WhenTheCardsWatchdogBites, TheErrorIsOneWithNoRecord) {
+  Rig rig = ACardThatIsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 3);
+
+  rig.frontend.TheWatchdogBit();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENTS_LOST), 4U);
+}
+
+TEST(WhenACardHasChannelsAndAForwarder, ItsEventsVectorIsAfterAllOfTheirs) {
+  const Rig alone;
+  const Rig with_both(
+      {.forwarder_offset = 0x1000, .channels = 2, .reports_errors = true});
+
+  EXPECT_EQ(alone.HostRead(ACCELERATOR_RINGS_EVENT_VECTOR), 1U);
+  EXPECT_EQ(with_both.HostRead(ACCELERATOR_RINGS_EVENT_VECTOR), 4U);
+}
+
+TEST(WhenACardHasAnEventRingAndChannels, NeitherIsTakenForTheOther) {
+  Rig rig({.channels = 1, .reports_errors = true});
+  rig.BringTheCardUp();
+  rig.BringAChannelUp();
+  rig.BringTheEventRingUp();
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_FALSE(rig.Interrupted(1));
+  EXPECT_TRUE(rig.Interrupted(2));
+}
+
+TEST(WhenACardHasAnEventRingAndOneChannel, ItHasNoRegistersOfASecond) {
+  const Rig rig({.channels = 1, .reports_errors = true});
+
+  EXPECT_EQ(rig.HostRead(std::uint64_t{2} * ACCELERATOR_RINGS_CHANNEL),
+            std::nullopt);
+  EXPECT_EQ(rig.CpuRead(std::uint64_t{2} * ACCELERATOR_FRONTEND_CHANNEL),
+            std::nullopt);
 }
 
 TEST(WhenTheCardWasNotMadeToReportItsErrors,
@@ -326,15 +639,15 @@ TEST(WhenTheCardWasNotMadeToReportItsErrors,
   EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL), 0U);
   // Everything between the last of the registers every card has and the
   // first data channel.
-  for (std::uint64_t offset = 0x8C; offset < ACCELERATOR_RINGS_CHANNEL;
-       offset += 4) {
+  for (std::uint64_t offset = ACCELERATOR_RINGS_EVENT_CONTROL;
+       offset < ACCELERATOR_RINGS_CHANNEL; offset += 4) {
     EXPECT_EQ(rig.HostRead(offset), std::nullopt) << "at " << offset;
     EXPECT_EQ(rig.CpuRead(offset), std::nullopt) << "at " << offset;
     EXPECT_FALSE(rig.frontend.WriteHostRegister(
-        offset, LittleEndianBytes(std::uint32_t{0x101})))
+        offset, LittleEndianBytes(Error(kMemory, kCorrected))))
         << "at " << offset;
     EXPECT_FALSE(rig.frontend.WriteCpuRegister(
-        offset, LittleEndianBytes(std::uint32_t{0x101})))
+        offset, LittleEndianBytes(Error(kMemory, kCorrected))))
         << "at " << offset;
   }
 }

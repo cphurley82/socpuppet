@@ -167,9 +167,48 @@ addrmap accelerator_frontend {
     reg {
         desc = "Which channels are raising `cpu_irq`, bit n for channel n and bit 0 for the control channel: each has a bit of its `STATUS` set that its `INTERRUPT_ENABLE` enables. It is one read to find whose `STATUS` to look at, and it clears as they are acknowledged there.";
         field { sw = r; } VALUE[15:0] = 0;
+        field { sw = r; desc = "The event ring is: look at `EVENT_STATUS`."; } EVENTS[16:16] = 0;
     } INTERRUPTING @ 0x88;
 
     // The card's errors, on a card that reports them.
+    reg {
+        desc = "What the firmware says of the event ring.";
+        field {
+            sw = rw;
+            desc = "The firmware writes a record of each error in the ring. The host sees it as `EVENT_STATUS.READY` while it has the ring enabled.";
+        } READY[0:0] = 0;
+    } EVENT_CONTROL @ 0x8C;
+
+    reg {
+        desc = "What the host has done to the event ring. The bits are where a channel's `STATUS` has its own.";
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The host has enabled the ring: it is set up, and empty.";
+        } ENABLED[0:0] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The host has disabled the ring, which clears the other bits here. The firmware lets go of it before it writes the one back. Writing the one back to the card's own `DISABLED` clears this one too.";
+        } DISABLED[1:1] = 0;
+        field {
+            sw = rw; onwrite = woclr;
+            desc = "The host has read records: it wrote `EVENT_HEAD`.";
+        } EVENTS_READ[3:3] = 0;
+    } EVENT_STATUS @ 0x90;
+
+    accelerator_event_base_low_r EVENT_BASE_LOW @ 0x94;
+    EVENT_BASE_LOW.VALUE->sw = r;
+    accelerator_event_base_high_r EVENT_BASE_HIGH @ 0x98;
+    EVENT_BASE_HIGH.VALUE->sw = r;
+    accelerator_event_slots_r EVENT_SLOTS @ 0x9C;
+    EVENT_SLOTS.VALUE->sw = r;
+    accelerator_event_head_r EVENT_HEAD @ 0xA0;
+    EVENT_HEAD.VALUE->sw = r;
+    accelerator_event_tail_r EVENT_TAIL @ 0xA4;
+
+    reg {
+        desc = "How many errors since the card was powered on or reset have no record, as the host reads it. What is written is added to it, so the firmware writes 1 for an error that the ring has no room for, or that comes while there is no ring.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } EVENTS_LOST @ 0xA8;
     accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
 
     accelerator_fatal_r FATAL @ 0xB0;
@@ -180,7 +219,14 @@ addrmap accelerator_frontend {
     } ERROR_WHERE @ 0xB4;
 
     reg {
-        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state that `FATAL` says, and nothing is counted after it. A source or a severity there is not is refused. Reads as zero.";
+        desc = "Which bits of `EVENT_STATUS` raise `cpu_irq` while they are set.";
+        field { sw = rw; } ENABLED[0:0] = 0;
+        field { sw = rw; } DISABLED[1:1] = 0;
+        field { sw = rw; } EVENTS_READ[3:3] = 0;
+    } EVENT_INTERRUPT_ENABLE @ 0xB8;
+
+    reg {
+        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state that `FATAL` says, and nothing is counted after it: of what the firmware writes then, only the record of this error is heard, which is one write of `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is refused. Reads as zero.";
         field { sw = w; encode = accelerator_error_source_e; desc = "Where it arose."; } SOURCE[7:0] = 0;
         field { sw = w; encode = accelerator_error_severity_e; desc = "How bad it is."; } SEVERITY[15:8] = 0;
     } REPORT @ 0xBC;

@@ -154,6 +154,32 @@ enum accelerator_error_severity_e {
     FATAL = 3 { desc = "The card cannot go on. Only the host's reset brings it back."; };
 };
 
+// The event ring, which the card writes and the host reads.
+reg accelerator_event_base_low_r {
+    desc = "The host's: where in its memory the event ring is, the low 32 bits. Set it before `EVENT_CONTROL.ENABLE`.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_event_base_high_r {
+    desc = "The host's: the high 32 bits of where it is.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_event_slots_r {
+    desc = "The host's: how many records of 32 bytes the ring has room for, one of them always empty. Set it before `EVENT_CONTROL.ENABLE`.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_event_head_r {
+    desc = "The host's: the slot of the next record it will read. Writing it gives the slots before it back to the card, and acknowledges the interrupt. After writing it, read `EVENT_TAIL` and `FATAL` again: what the card said while the head lagged behind raises no interrupt of its own.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
+reg accelerator_event_tail_r {
+    desc = "The card's: the slot after the last record it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on `EVENT_VECTOR`. It moves once more on a card that has died, for the record of what it died of.";
+    field { sw = rw; } VALUE[31:0] = 0;
+};
+
 reg accelerator_error_sequence_r {
     desc = "How many errors the card has had since it was powered on or reset, of every source and severity: the number of the last one, as its record has it. One read tells a host that polls whether there is anything new.";
     field { sw = r; } VALUE[31:0] = 0;
@@ -333,6 +359,37 @@ addrmap accelerator_rings {
     } BOOT_INTERRUPT_ENABLE @ 0x88;
 
     // The card's errors, on a card that reports them.
+    reg {
+        desc = "What the host asks of the event ring.";
+        field {
+            sw = rw;
+            desc = "The host has set the event ring up and wants the card to write a record in it of each error. Setting it puts the ring's head and tail at 0. It is dropped, and reads back as 0, unless the card's own `STATUS.READY` is set and `EVENT_STATUS.RELEASING` is clear. Disabling the card clears it.";
+        } ENABLE[0:0] = 0;
+    } EVENT_CONTROL @ 0x8C;
+
+    reg {
+        desc = "What the card says of the event ring.";
+        field {
+            sw = r;
+            desc = "The card's firmware has seen the host enable the ring and writes records in it.";
+        } READY[0:0] = 0;
+        field {
+            sw = r;
+            desc = "The host has disabled the ring, and the firmware has not let go of it yet. Until this is clear the card may still write to the ring, so its memory has to stay where it is, and the ring cannot be enabled again.";
+        } RELEASING[1:1] = 0;
+    } EVENT_STATUS @ 0x90;
+
+    accelerator_event_base_low_r EVENT_BASE_LOW @ 0x94;
+    accelerator_event_base_high_r EVENT_BASE_HIGH @ 0x98;
+    accelerator_event_slots_r EVENT_SLOTS @ 0x9C;
+    accelerator_event_head_r EVENT_HEAD @ 0xA0;
+    accelerator_event_tail_r EVENT_TAIL @ 0xA4;
+    EVENT_TAIL.VALUE->sw = r;
+
+    reg {
+        desc = "How many errors since the card was powered on or reset have no record, because the ring was full or was not enabled. They are counted in `ERRORS` as any other is, and their numbers are missing from the records' sequence. A watchdog's bite is one of them.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } EVENTS_LOST @ 0xA8;
     accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
     accelerator_fatal_r FATAL @ 0xB0;
 
@@ -340,6 +397,11 @@ addrmap accelerator_rings {
         desc = "Where the error that `FATAL` is about was: an address in the card's memory for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the watchdog bit. Zero while `FATAL` is.";
         field { sw = r; } VALUE[31:0] = 0;
     } FATAL_WHERE @ 0xB4;
+
+    reg {
+        desc = "Which vector the card interrupts on for its events: the ring is no longer empty, or `FATAL` is no longer `NONE`. It is the card's last, after its channels' and its forwarder's, if it has one. A fatal error interrupts whether or not the ring is enabled.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } EVENT_VECTOR @ 0xB8;
 
     accelerator_errors_rf ERRORS[4] @ 0xC0 += 0x10;
 
