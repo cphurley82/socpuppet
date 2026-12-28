@@ -18,10 +18,11 @@ from card_with_a_cpu import (
     damaged,
     leave_it,
     play,
+    sleeps,
 )
 from flashless_card import LOG_AT, NOWHERE, HostThatBootsTheCard, Offer
-from riscv_program import T0, T1, li, lui, machine_code, says, store
-from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, UART_BASE
+from riscv_program import T0, T1, ZERO, li, lui, machine_code, says, store
+from socpuppet.boards.cpu_kit import SRAM_BASE, SRAM_SIZE, TIMER_BASE, UART_BASE
 from socpuppet.regs import (
     accelerator_rings,
     boot_image_header,
@@ -112,6 +113,33 @@ class TestWhenALoaderOverwritesTheRomsMemoryAndThenTraps:
             "\nrom: stopped by a trap: mcause 0x2, "
             f"mepc {SRAM_BASE + 12:#x}, mtval 0x0\n"
         )
+
+
+#: Sets the CPU's timer to interrupt at time 0, which is past, enables that
+#: interrupt, and traps on four bytes of zeros. The two registers of the
+#: timer are the halves of `mtimecmp`, the time it interrupts at.
+ENABLE_A_PENDING_INTERRUPT_AND_TRAP = machine_code(
+    [
+        lui(T0, (TIMER_BASE + 0x4000) >> 12),
+        store(ZERO, T0, 0, xlen=32),
+        store(ZERO, T0, 4, xlen=32),
+        li(T1, 1 << 7),
+        0x30431073,  # csrw mie, t1
+        0,
+    ]
+)
+
+
+class TestWhenALoaderEnablesAnInterruptThatIsPendingAndThenTraps:
+    def test_the_cpu_sleeps_once_the_rom_has_said_so(self, firmware):
+        host = a_host(Offer(an_image(ENABLE_A_PENDING_INTERRUPT_AND_TRAP)))
+
+        played = play(
+            until_a_loader_is_accepted(host), firmware, timeout=LONG_ENOUGH
+        )
+
+        assert sleeps(played.platform)
+        assert "rom: stopped by a trap" in played.console
 
 
 class TestWhenTheHostIsLongInOfferingALoader:

@@ -56,6 +56,17 @@ def leave_it(_):
 NOWHERE_IS_AT = f"{NOWHERE >> 32:#x}_{NOWHERE & 0xFFFF_FFFF:08x}"
 
 
+def sleeps(platform):
+    """Whether the card's CPU sleeps, and through its timer's interrupt too.
+
+    A step goes to the next moment anything is due. For a CPU that runs that
+    is a quantum away, for ever, so the steps are counted. For one asleep it
+    is when its firmware last set the timer for, which may be minutes away, and
+    after that nothing is due at all.
+    """
+    return not all(platform.step() for _ in range(100))
+
+
 class Played(NamedTuple):
     """What came of a host's steps, and the card they were played opposite."""
 

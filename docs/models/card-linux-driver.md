@@ -182,7 +182,7 @@ A kernel thread does it, one for each card, so four cards boot side by side and 
 **What the kernel's log says.** The card's own lines, as the card's:
 
 ```text
-socpuppet_accel 0000:00:01.0: the card says: rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000
+socpuppet_accel 0000:00:01.0: the card says: rom: loader_accelerator: 2145 bytes to 0x2003d000, jumping to 0x2003d000
 socpuppet_accel 0000:00:01.0: the card says: loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
 ```
 

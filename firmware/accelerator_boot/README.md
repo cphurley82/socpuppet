@@ -9,6 +9,12 @@ An accelerator card can be made with no flash, the memory that keeps its content
 
 🎓 Why two, when one could fetch the firmware? Because a ROM is made with the chip and can never be corrected, so it does as little as it can. All that is likely to change goes in the loader, which is a file on the host.
 
+## What both do first
+
+Before anything else, each switches off every interrupt its CPU could be woken by, in the CPU's `mie` register ("machine interrupt enable"), and later enables the one it wants, the frontend's.
+
+🎓 Why, when the CPU has just been reset? Because `mie` survives a reset: RISC-V's specification lists the few registers a reset sets, and this is not one of them. A card that is reset while its firmware runs starts its ROM with the firmware's timer interrupt still enabled, and once that timer is due, a CPU told to sleep would wake at once, again and again. A boot program takes nothing for granted about what the program before it left.
+
 ## What the ROM does
 
 1. **Says it is there**: `BOOT_STAGE = ROM`, in the registers of [the card's frontend](../../docs/models/accelerator-frontend.md#a-boot-from-the-host), which is what the host sees of the card.
@@ -46,7 +52,7 @@ Each line starts with the program's name, `rom:` or `loader:`, and goes to two p
 
 | The line | The result the host reads |
 |---|---|
-| `rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000` | ✅ `ACCEPTED`. All is well. |
+| `rom: loader_accelerator: 2145 bytes to 0x2003d000, jumping to 0x2003d000` | ✅ `ACCEPTED`. All is well. |
 | `rom: what the host has is not an image` | ❌ `NOT_AN_IMAGE`: it does not start with the four bytes `SOCP`. |
 | `rom: spam is a 64-bit image, and this is a 32-bit CPU` | ❌ `WRONG_WIDTH` |
 | `rom: spam: no room for 176 bytes at 0x0` | ❌ `TOO_BIG`: it would go past the end of its place in SRAM, or is not for the SRAM at all. |

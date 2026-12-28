@@ -494,7 +494,7 @@ print(logs[0], end="")
 It prints the same two lines, about other programs (an image's name has room for 32 characters):
 
 ```text
-rom: loader_accelerator: 2137 bytes to 0x2003d000, jumping to 0x2003d000
+rom: loader_accelerator: 2145 bytes to 0x2003d000, jumping to 0x2003d000
 loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
 ```
 

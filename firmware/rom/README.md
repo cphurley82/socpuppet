@@ -4,7 +4,7 @@ What a socpuppet CPU runs first when its board is described with `boot=from_rom`
 
 🎓 A boot ROM is the program a chip is made with. It cannot be changed, so it does as little as it can: find the next program, check it, and start it. That next program is usually a bigger bootloader, and this kind of ROM is called a zero-stage bootloader for it.
 
-What this one does, in order:
+What this one does, in order, once it has switched off every interrupt its CPU could be woken by (🎓 a reset does not: the `mie` register, which enables them, keeps what the program before the reset put there):
 
 1. **Asks where the image is.** The CPU's [system controller](../../docs/models/system-controller.md) has the address in its `BOOT_ADDRESS` register, which is somewhere in the board's [flash](../../docs/models/spi-flash.md).
 2. **Reads the header there.** A [boot image](../../docs/models/boot-image.md) starts with 72 bytes that say what the program is called, which kind of CPU it is for, where it goes in memory, where it starts, and what to hand it.

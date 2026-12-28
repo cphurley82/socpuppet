@@ -14,6 +14,12 @@
 _start:
 	la	t0, trapped
 	csrw	mtvec, t0
+	/*
+	 * No interrupt is enabled until this program enables it. A reset
+	 * leaves `mie`, where they are, as the program before it had it, and
+	 * one that is enabled and pending ends every wfi at once.
+	 */
+	csrw	mie, zero
 	li	sp, STACK_TOP
 	call	boot_main
 	/* boot_main returns when there is no image to jump to. */
@@ -43,7 +49,12 @@ trapped:
 	/* boot_trapped returns when it has said so. */
 	j	halt
 
+	/*
+	 * The program that trapped may have enabled interrupts, and what
+	 * wakes this one would find nothing to do.
+	 */
 	.balign	4
 halt:
+	csrw	mie, zero
 	wfi
 	j	halt

@@ -9,7 +9,7 @@ import pytest
 
 import socpuppet as sp
 from accelerator_mlp import a_small_mlp
-from card_with_a_cpu import LOADER, leave_it, play
+from card_with_a_cpu import LOADER, leave_it, play, sleeps
 from flashless_card import (
     FIRMWARE,
     RAM_BASE,
@@ -115,3 +115,44 @@ class TestACardWithNoFlash:
         ).returned
 
         assert (before.programs, after.programs) == (1, 0)
+
+
+@pytest.fixture
+def a_host_with_no_loader():
+    return HostThatBootsTheCard(offers=[], images={})
+
+
+class TestACardResetWhileItsFirmwareRuns:
+    # Zephyr leaves its timer set and the timer's interrupt enabled, and a
+    # reset of the CPU changes neither.
+    def test_sleeps_in_its_rom_until_it_is_offered_a_loader(
+        self, a_host, a_host_with_no_loader, firmware
+    ):
+        first, second = a_host(), a_host_with_no_loader
+
+        def steps():
+            yield from first.boot()
+            yield from the_card()
+            yield from first.reset_the_card()
+            yield from second.make_ready()
+            while ROM_STAGE not in second.stages:
+                yield from second.see_to(leave_it)
+
+        played = play(steps(), firmware, timeout=LONG_ENOUGH)
+
+        assert sleeps(played.platform)
+
+    def test_sleeps_in_its_loader_until_it_is_answered(self, a_host, firmware):
+        first, second = a_host(), a_host()
+
+        def steps():
+            yield from first.boot()
+            yield from the_card()
+            yield from first.reset_the_card()
+            yield from second.make_ready()
+            while not second.asks:
+                yield from second.see_to(leave_it)
+
+        played = play(steps(), firmware, timeout=LONG_ENOUGH)
+
+        assert sleeps(played.platform)
