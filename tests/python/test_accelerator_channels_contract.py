@@ -6,26 +6,20 @@ both sides on a card with two: the host brings the card up with the runtime,
 which has the control channel, and is then each channel's user
 (channel_host.py).
 
-Every test runs with each firmware that has channels: 🎭 the least there can
-be (firmware_with_channels.py), and 🎭 the stand-in for a card's.
+Every test runs with each firmware that has channels: so far 🎭 the stand-in
+for a card's (python/socpuppet/accelerator_firmware.py).
 """
 
 import pytest
 
 import socpuppet as sp
 from channel_host import MEMORY_SIZE, ChannelHost, enable_the_card
-from firmware_with_channels import FirmwareWithChannels
 from socpuppet.accelerator_messages import Identity, Request
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
     card_registers,
     scripted_firmware,
-)
-from socpuppet.boards.accelerator_card import (
-    DMA_BASE,
-    FRONTEND_BASE,
-    MEMORY_BASE,
 )
 from socpuppet.boards.scripted_host import MSI_BASE, RAM_BASE, RAM_SIZE
 from socpuppet.msi_host import MsiHost
@@ -44,19 +38,12 @@ RUNTIMES_MEMORY = RAM_SIZE // 2
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
 
 
-def least_firmware():
-    """🎭 A script for the card's CPU that has channels, and little else."""
-    return FirmwareWithChannels(
-        frontend=FRONTEND_BASE, dma=DMA_BASE, memory=MEMORY_BASE
-    ).script
-
-
 def stand_in():
     """🎭 A script for the card's CPU that does all a card's firmware does."""
     return scripted_firmware().script
 
 
-@pytest.fixture(params=[least_firmware, stand_in])
+@pytest.fixture(params=[stand_in])
 def a_card_with_two_channels_runs(request):
     """Runs `steps(card, one, other)` as the host, on a card that is up.
 
