@@ -46,16 +46,18 @@ from socpuppet.placed import Placed, PlacedRouter, Port
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
 
-# ---- What the host sees: who made the card, what it is, and its one
-# interrupt vector.
+# ---- What the host sees: who made the card, what it is, and how
+# many interrupt vectors it has.
 #: socpuppet's vendor ID, which the SSD has too, and this card's own.
 VENDOR_ID = 0x5350
 DEVICE_ID = 0xACC0
 #: A processing accelerator: class 0x12, subclass 0x00, no programming
 #: interface. It is the class Qualcomm's Cloud AI 100 says it is.
 ACCELERATOR_CLASS = 0x12_00_00
-#: The most interrupt vectors a card has (`interrupt_lines`): the scripted
-#: host keeps so many of its interrupt numbers for each card.
+#: The most interrupt vectors a card with no data channels has
+#: (`interrupt_lines`): the scripted host keeps so many of its interrupt
+#: numbers for each card. ⚠️ A card with data channels has more, and shares
+#: the next cards' numbers.
 MOST_VECTORS = 2
 
 #: Where the host finds a forwarder's registers in the card's BAR0, on a
@@ -113,6 +115,8 @@ class AcceleratorCard(NamedTuple):
     #: Its forwarder, whose ports 1 and up a board joins to its neighbours'
     #: (`socpuppet.boards.scale_up`). None for a card with no neighbours.
     forwarder: Placed | None = None
+    #: How many data channels it has beside its control channel.
+    channels: int = 0
 
 
 def scripted_firmware() -> AcceleratorFirmware:
@@ -236,6 +240,7 @@ def add_accelerator_function(
     memory_size: int = MEMORY_SIZE,
     serial_number: int = 0,
     neighbours: int = 0,
+    channels: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -266,6 +271,11 @@ def add_accelerator_function(
     With `neighbours`, the card has a `ScaleUpForwarder` with a link to
     each of so many neighbours, between its scale-up port and them. Its
     registers are at `FORWARDER_OFFSET` of BAR0, and the frontend's say so.
+
+    With `channels`, the card has so many data channels beside its control
+    channel, up to `AcceleratorFrontend.MOST_CHANNELS`: a pair of rings each,
+    for as many users. 🚧 Neither the stand-in for its firmware nor the real
+    one answers on them yet.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(
@@ -297,6 +307,7 @@ def add_accelerator_function(
             memory_size=memory_size,
             forwarder_offset=FORWARDER_OFFSET if neighbours else 0,
             boots_from_host=boot is from_host,
+            channels=channels,
         ),
     )
     dma = place.add("dma", DmaEngine())
@@ -382,16 +393,21 @@ def add_accelerator_function(
         cpu_kit=cpu_kit,
         boot_flash=boot_flash,
         forwarder=forwarder,
+        channels=channels,
     )
 
 
 def interrupt_lines(card: AcceleratorCard) -> list[Port]:
     """The lines a card's PCIe function interrupts its host for, by vector.
 
-    Vector 0's says there are responses. A card with a forwarder has a
-    vector 1, whose line says a link to a neighbour has changed.
+    Vector 0's says there are responses on the control channel, and vector
+    n's that there are on data channel n. A card with a forwarder has one
+    more after those, whose line says a link to a neighbour has changed.
     """
-    lines = [card.frontend.irq0]
+    lines = [
+        getattr(card.frontend, f"irq{channel}")
+        for channel in range(1 + card.channels)
+    ]
     if card.forwarder is not None:
         lines.append(card.forwarder.irq0)
     return lines
@@ -422,6 +438,7 @@ def add_accelerator_behind_an_endpoint(
     memory_size: int = MEMORY_SIZE,
     serial_number: int = 0,
     neighbours: int = 0,
+    channels: int = 0,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
 
@@ -440,6 +457,7 @@ def add_accelerator_behind_an_endpoint(
         memory_size=memory_size,
         serial_number=serial_number,
         neighbours=neighbours,
+        channels=channels,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -468,6 +486,7 @@ def add_accelerator(
     memory_size: int = MEMORY_SIZE,
     device: int = 0,
     neighbours: int = 0,
+    channels: int = 0,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
@@ -488,6 +507,7 @@ def add_accelerator(
         memory_size=memory_size,
         serial_number=device,
         neighbours=neighbours,
+        channels=channels,
     )
     assert card.endpoint is not None
     connect_the_link(platform, root_complex, card.endpoint, device=device)
