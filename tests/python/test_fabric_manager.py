@@ -295,6 +295,35 @@ class TestWhenACardThatBootsFromItsHostIsResetWhileItsPortIsHeldDown:
         assert Routed(id=B, port=PORT) in let_up
 
 
+class TestWhenACardThatWaitsInItsRomCannotBeBooted:
+    def test_a_mend_does_not_wait_for_its_link_to_go_down(self):
+        blade = Blade(boots_from_host=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].start_again()
+        blade.cards[CARD].is_refusing = True
+        before = blade.now
+
+        blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        assert blade.now - before < A_LITTLE
+
+
+class TestWhenAProgramHasBootedACardThatDidNotBootBefore:
+    def test_the_fabric_is_not_whole_until_the_cards_link_is_up(self):
+        blade = Blade(boots_from_host=True)
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down(PORT)
+        blade.cards[CARD].is_refusing = True
+        blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        blade.cards[CARD].is_booted_by_another()
+        blade.at(blade.now + sp.ms(1), lambda: blade.switch.link_comes_up(PORT))
+        said = blade.play(blade.fabric.mend_until_whole())
+
+        assert Routed(id=B, port=PORT) in said
+
+
 def reads_until_a_link_goes_down(blade, *, after):
     """Has a link go down `after` so long. Returns the list that will have
     the switch's registers that were read between now and then."""
@@ -337,7 +366,8 @@ class FakeCard:
     `given_at` is the clock's time when it was given its ID, since it was
     last reset. Once it `is_anothers`, another program has it open, and it
     answers the manager nothing. If it `boots_from_host`, a reset leaves it
-    waiting for its host to boot it, which trains its link again.
+    waiting for its host to boot it, which trains its link again, unless
+    it `is_refusing`.
     """
 
     def __init__(
@@ -349,6 +379,7 @@ class FakeCard:
         self.fabric = None
         self.is_anothers = False
         self.boots_from_host = boots_from_host
+        self.is_refusing = False
         self._waits_to_be_booted = False
         self._blade = blade
 
@@ -369,6 +400,16 @@ class FakeCard:
         self.accelerator_id = self.given_at = None
         self._waits_to_be_booted = self.boots_from_host
 
+    def start_again(self) -> None:
+        """Its CPU starts again by itself, and waits in its ROM. Its link
+        stays up, and it keeps its ID."""
+        self._waits_to_be_booted = True
+
+    def is_booted_by_another(self) -> None:
+        """A program that uses the card has booted it. Its link is down
+        yet."""
+        self._waits_to_be_booted = False
+
     def was_reset(self):
         yield from ()
         self._refuse_if_anothers()
@@ -377,6 +418,8 @@ class FakeCard:
     def recover(self):
         yield from ()
         self._refuse_if_anothers()
+        if self.is_refusing:
+            raise sp.CardBootError("The host has no images.", boot_log="")
         self._waits_to_be_booted = False
         self._blade.switch.link_comes_up(self._blade.cards.index(self))
 

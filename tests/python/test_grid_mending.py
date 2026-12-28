@@ -1123,6 +1123,44 @@ class TestWithACardThatRefusesToBootAfterItsReset:
         assert list(failure.value.errors) == [4]
         assert failure.value.errors[4].boot_log == "loader: bad CRC"
 
+    def test_the_others_do_not_wait_for_its_links(self, booted_by_its_host):
+        grid = booted_by_its_host
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+        before = grid.now
+
+        grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert grid.now - before < A_LITTLE
+
+    def test_the_fabric_is_ready_with_another_that_was_reset_and_booted(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+        grid.reset(0)
+
+        said = grid.play(grid.fabric.mend(timeout=A_LITTLE))
+
+        assert CardBooted(0) in said
+        assert CardCutOff(4) not in said
+        assert said[-1] == FabricMarked(ready=True)
+
+    def test_booted_since_by_a_program_it_is_waited_for_until_its_links_are_up(
+        self, booted_by_its_host
+    ):
+        grid = booted_by_its_host
+        grid.cards[4].is_refusing = True
+        grid.reset(4)
+        grid.play(grid.fabric.mend())
+
+        grid.cards[4].is_booted_by_another()
+        grid.at(grid.now + sp.ms(1), lambda: grid.start(4))
+        grid.play(grid.fabric.mend_until_whole())
+
+        assert not grid.unreached()
+
     def test_once_its_image_is_mended_the_next_mend_brings_it_in(
         self, booted_by_its_host
     ):
@@ -1188,6 +1226,15 @@ class TestWithACardWhoseCpuStartsAgainByItself:
         )
         assert grid.ways() == before
         assert grid.play(grid.fabric.ready())
+
+    def test_one_mend_brings_it_back(self, booted_by_its_host):
+        grid = booted_by_its_host
+        before = grid.ways()
+        grid.bite(4)
+
+        grid.play(grid.fabric.mend())
+
+        assert grid.ways() == before
 
 
 def brought_up(rows, columns, *, interrupts=False):

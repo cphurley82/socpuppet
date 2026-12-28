@@ -712,13 +712,8 @@ class GridFabricManager:
             if number not in self._in and not self._is_held_out(number)
         }
         tried = yield from boot_those_that_wait(out)
-        # A card that did not boot before and does not wait now was booted
-        # by a program that uses it.
-        came_back = {each.card for each in tried} | (
-            self._did_not_boot.keys() & out.keys()
-        )
         self._did_not_boot = refusals(tried)
-        self._missing = (self._missing | came_back) - self._did_not_boot.keys()
+        self._missing -= self._did_not_boot.keys()
         return tried
 
     def _take_stock(

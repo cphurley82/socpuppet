@@ -232,6 +232,11 @@ class FakeCard:
         """Its CPU starts again by itself, and waits in its ROM."""
         self._waits_to_be_booted = True
 
+    def is_booted_by_another(self) -> None:
+        """A program that uses the card has booted it. Its links are down
+        yet, until the grid is told it has started."""
+        self._waits_to_be_booted = False
+
     def was_reset(self):
         yield from ()
         return self._waits_to_be_booted
