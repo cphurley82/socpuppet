@@ -322,6 +322,32 @@
 #define ACCELERATOR_RINGS_ERROR_SEQUENCE 0x0ACU
 
 /*
+ * Whether the card has had an error it cannot go on from, and where it arose.
+ * The frontend says so by itself, whatever has become of the firmware: until
+ * the host resets the card, its `READY` and every channel's read 0, nothing
+ * can be enabled, and nothing its CPU writes about a ring or its boot is
+ * heard.
+ */
+#define ACCELERATOR_RINGS_FATAL          0x0B0U
+/* Nowhere: there is no error. */
+#define ACCELERATOR_RINGS_FATAL_NONE     0U
+/* The card's memory. */
+#define ACCELERATOR_RINGS_FATAL_MEMORY   1U
+/* The card's scale-up link. */
+#define ACCELERATOR_RINGS_FATAL_LINK     2U
+/* The card's tensor engine. */
+#define ACCELERATOR_RINGS_FATAL_ENGINE   3U
+/* The firmware itself. */
+#define ACCELERATOR_RINGS_FATAL_FIRMWARE 4U
+
+/*
+ * Where the error that `FATAL` is about was: an address in the card's memory
+ * for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the
+ * watchdog bit. Zero while `FATAL` is.
+ */
+#define ACCELERATOR_RINGS_FATAL_WHERE 0x0B4U
+
+/*
  * How many errors the card has had since it was powered on or reset, counted
  * by the frontend: a block for each source, `MEMORY` first, then `LINK`,
  * `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card

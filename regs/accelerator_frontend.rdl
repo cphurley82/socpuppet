@@ -172,8 +172,15 @@ addrmap accelerator_frontend {
     // The card's errors, on a card that reports them.
     accelerator_error_sequence_r ERROR_SEQUENCE @ 0xAC;
 
+    accelerator_fatal_r FATAL @ 0xB0;
+
     reg {
-        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. A source or a severity there is not is refused. Reads as zero.";
+        desc = "Where the error that `REPORT` is about to report was. The host reads it, as `FATAL_WHERE`, if that one is `FATAL`, and after that it stays as it is.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ERROR_WHERE @ 0xB4;
+
+    reg {
+        desc = "Reports an error: the frontend counts it in `ERRORS`, and gives it its number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state that `FATAL` says, and nothing is counted after it. A source or a severity there is not is refused. Reads as zero.";
         field { sw = w; encode = accelerator_error_source_e; desc = "Where it arose."; } SOURCE[7:0] = 0;
         field { sw = w; encode = accelerator_error_severity_e; desc = "How bad it is."; } SEVERITY[15:8] = 0;
     } REPORT @ 0xBC;
