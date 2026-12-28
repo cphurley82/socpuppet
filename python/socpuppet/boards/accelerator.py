@@ -174,6 +174,7 @@ def accelerator(
     trace: bool = False,
     scale_up: bool = False,
     channels: int = 0,
+    errors: bool = False,
 ) -> AcceleratorBoard:
     """Describe the cards and a 🎭 scripted host in front of them.
 
@@ -190,9 +191,9 @@ def accelerator(
     for each card, since each keeps what it knows of its own card. `boot`
     is what the CPUs start in, `from_host` for cards with no flash, which
     the host boots, `memory_size` how much memory each card has, and
-    `channels` how many data channels (see `add_accelerator_function`). With
-    `trace`, everything the cards send up to the host is recorded in
-    `platform.trace`.
+    `channels` how many data channels, and with `errors` they report their
+    errors (see `add_accelerator_function`). With `trace`, everything the
+    cards send up to the host is recorded in `platform.trace`.
 
     With `scale_up`, the cards' scale-up ports meet at 🎭 a switch, card n
     on its port n, and the host manages the switch through a PCIe function
@@ -259,6 +260,7 @@ def accelerator(
             memory_size=memory_size,
             device=device,
             channels=channels,
+            errors=errors,
         )
         for device, script in enumerate(scripts)
     )

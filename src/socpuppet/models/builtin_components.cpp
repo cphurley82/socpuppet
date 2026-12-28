@@ -498,6 +498,7 @@ Registry BuiltinComponents() {
   });
   registry.Add("accelerator_frontend", [](const char* name,
                                           Parameters& parameters) {
+    const bool reports_errors = parameters.Optional("errors", 0) != 0;
     auto module = std::make_unique<AcceleratorFrontend>(
         name,
         AcceleratorFrontendLogic::Straps{
@@ -511,6 +512,7 @@ Registry BuiltinComponents() {
             .channels = static_cast<std::uint32_t>(parameters.Optional(
                 "channels", 0,
                 {.most = AcceleratorFrontendLogic::kMostChannels})),
+            .reports_errors = reports_errors,
         });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),
@@ -526,6 +528,12 @@ Registry BuiltinComponents() {
                        return WireSourcePort(std::move(port), line,
                                              /*required=*/false);
                      });
+    if (reports_errors) {
+      // The last line is no channel's: it is for the card's events.
+      ports.back().name = "event_irq";
+      // A card may have no watchdog.
+      ports.push_back(WireSinkPort("bite", module->bite));
+    }
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   registry.Add("nvme_frontend", [](const char* name, Parameters& parameters) {

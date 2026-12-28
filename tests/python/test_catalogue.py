@@ -59,6 +59,7 @@ def router_with_two_inputs():
 # the default, so that the ports are seen to follow it.
 EXAMPLES = [
     sp.AcceleratorFrontend(channels=2),
+    sp.AcceleratorFrontend(channels=2, errors=True),
     sp.Aplic(),
     sp.BehavioralNvme(blocks=64, vectors=3),
     D2dLinkEndpoint(),
