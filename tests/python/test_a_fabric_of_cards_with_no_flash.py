@@ -43,6 +43,7 @@ from socpuppet.boards.scripted_host import WINDOWS_FOR_EVERY_BUS
 from socpuppet.fabric_manager import (
     CardBooted,
     CardDidNotBoot,
+    CardTakenOut,
     FabricMarked,
 )
 
@@ -98,6 +99,20 @@ class TestABladeWithACardThatRefusesToBootAfterItsReset:
         assert "bad CRC" in refusal.boot_log
         assert f"card {UNLUCKY}" in str(failure)
         assert refusal.boot_log in str(failure)
+
+    def test_the_host_is_told_what_the_mend_saw_and_did(self):
+        def steps(blade):
+            yield from blade.fabric.bring_up(IDS)
+            blade.images = with_a_damaged_firmware()
+            yield from blade.reset(UNLUCKY)
+            with pytest.raises(CardsDidNotBoot) as failure:
+                yield from blade.fabric.mend_until_whole()
+            return failure.value.events
+
+        events = on_a_blade(steps)
+
+        assert CardTakenOut(UNLUCKY) in events
+        assert events[-1] == FabricMarked(ready=True)
 
     def test_the_others_go_on_without_it(self):
         def steps(blade):

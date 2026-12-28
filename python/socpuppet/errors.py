@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 
 class ExpectationFailed(AssertionError):
@@ -90,10 +90,13 @@ class CardsDidNotBoot(RuntimeError):
 
     `errors` has the CardBootError of each, by the card's place among the
     fabric manager's cards, and with it the card's `boot_log`. The other
-    cards are in the fabric, which is ready for them.
+    cards are in the fabric, which is ready for them. `events` is what the
+    manager saw and did meanwhile, as its `mend` returns it.
     """
 
-    def __init__(self, errors: Mapping[int, CardBootError]) -> None:
+    def __init__(
+        self, errors: Mapping[int, CardBootError], *, events: Sequence[object]
+    ) -> None:
         super().__init__(
             "The fabric is ready again, without the cards that did not boot. "
             + " ".join(
@@ -101,6 +104,7 @@ class CardsDidNotBoot(RuntimeError):
             )
         )
         self.errors = dict(errors)
+        self.events = tuple(events)
 
 
 class CollectiveError(RuntimeError):

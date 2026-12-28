@@ -445,7 +445,7 @@ def mend_until_none_is_missing[Event](
         events.extend((yield from mend()))
         if not missing():
             if did_not_boot():
-                raise CardsDidNotBoot(did_not_boot())
+                raise CardsDidNotBoot(did_not_boot(), events=events)
             return events
         yield from watch()
     raise TimeoutError(
