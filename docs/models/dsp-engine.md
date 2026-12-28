@@ -1,6 +1,6 @@
 # DSP engine
 
-🚧 Being built: it has the operations so far that move numbers or are exact (`COPY`, `GATHER`, `REARRANGE`, `CONCATENATE`, `INTEGER`, `SELECT` and `SCATTER`), and none on floats. It is the accelerator card's engine as a real one is made: a [DSP core](dsp-core.md) that runs firmware of its own, behind the registers of the 🎭 [tensor engine](tensor-engine.md), the simplified model that otherwise has the part.
+🚧 This page is being written. The engine has every standard operation. It is the accelerator card's engine as a real one is made: a [DSP core](dsp-core.md) that runs firmware of its own, behind the registers of the 🎭 [tensor engine](tensor-engine.md), the simplified model that otherwise has the part.
 
 `sp.DspEngine(memory_base=..., memory_size=...)` describes one, and says which of the card's memory it may touch. It has the tensor engine's ports, and once the platform is built `load_firmware()` gives it its program, `firmware/dsp/engine`. It is in a build with the DSP core and its compiler ([DSP core](dsp-core.md) has how to make one).
 

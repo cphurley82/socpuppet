@@ -131,18 +131,11 @@ DSP_ENGINE = EngineUnderContract(
     name="the DSP engine",
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
-    operations=frozenset(
-        {
-            tensor_operations.COPY,
-            tensor_operations.GATHER,
-            tensor_operations.REARRANGE,
-            tensor_operations.CONCATENATE,
-            tensor_operations.INTEGER,
-            tensor_operations.SELECT,
-            tensor_operations.SCATTER,
-        }
-    ),
+    operations=frozenset(tensor_operations.OPERATIONS),
     has=frozenset(),
+    # The most any answer has been seen to be off is under a tenth of it.
+    tolerance=1e-5,
+    # The longest result, of 256 MiB, takes the core between 5 and 10.
     patience=sp.ms(50),
     missing=why_there_is_no_dsp_engine,
 )
