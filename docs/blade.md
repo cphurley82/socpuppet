@@ -572,7 +572,21 @@ How to read it: the solid arrows are the software doing its work, and the dotted
 
 💡 The fabric manager learns that a link changed as on the other hosts: it [waits for the switch's interrupt](models/scale-up-link.md#waiting-for-a-change-fabricwatch). Here the interrupt is the kernel's to take, since sysfs gives a program the switch's registers and not that, so the switch has a driver of its own, which [takes it and wakes the manager](models/card-linux-driver.md#-the-switch-its-interrupt-is-the-kernels-its-registers-a-programs).
 
-`tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
+**Cards with no flash** are booted by [their driver](models/card-linux-driver.md#a-card-that-boots-from-its-host), from two files in the guest's `/lib/firmware`, and everything [said of them above](#cards-that-boot-from-the-host) holds. The driver is not told of a reset, so the fabric manager asks it to boot the card, by enabling it. `tools/guest/lose_a_cards_firmware.py` has a card reset, and then another reset with the firmware's file damaged. The manager's line for the first, and then the kernel's and the program's for the second:
+
+```text
+guest: blade: did boot card 2 again, from its host
+...
+socpuppet_accel 0000:00:03.0: cannot boot the card: it refused its firmware, socpuppet/accelerator_firmware.img: BAD_CRC
+guest: no flash: card 2 left out: CardBootRefused: firmware BAD_CRC
+guest: no flash: card 2's last words: loader: accelerator_socpuppet_accelerato: bad CRC: its header says 0xcb335cc4, and its bytes come to 0xbc346c52
+guest: no flash: without it: 0 of 6 pairs do not reach
+guest: no flash: with its file mended: 0 of 12 pairs do not reach
+```
+
+A *pair* is one card and another whose memory it writes and reads: the three cards left have 6, and all four have 12. In Python the board is `guest_accelerator(cards=4, scale_up=True, boot=from_host)`, with `from_host` from `socpuppet.boards.boot`.
+
+`tests/python/test_qemu_guest.py` boots a guest for each scenario, with the cards on 🎭 the stand-in and on Zephyr, and every one ends with numpy's tokens, and `tests/python/test_qemu_guest_boots_cards.py` one for the cards with no flash. ⚠️ Linux lets a program map the registers of a card that a driver has only if the kernel was built without `CONFIG_IO_STRICT_DEVMEM`, as the guest's is.
 
 vLLM comes through a link down and a card's reset, each between two requests and in the middle of one, in the guest and from this machine's Python ([how](vllm-plugin.md#when-a-card-or-a-link-fails)).
 

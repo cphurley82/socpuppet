@@ -490,6 +490,18 @@ guest: grid: tokens em?kkkkk
 
 💡 The chips' clocks run free of Linux's, so a chip that is reset may be back before the manager looks. Then there is nothing to go round: it is given its ID and its table at once. In `chip reset` the manager keeps the chip out by holding its links down, so that the others are seen to do without it.
 
+**Chips with no flash** are `guest_grid(rows=2, columns=2, boot=from_host)`, with `from_host` from `socpuppet.boards.boot`, and the driver boots them from [its two files](models/card-linux-driver.md#a-card-that-boots-from-its-host). A reset chip is gone round until the manager has had it booted:
+
+```text
+guest: grid: did write card 0's table: no way to card 1, to card 3 through card 2
+...
+guest: grid: did boot card 1 again, from its host
+...
+guest: grid: did write card 0's table: to card 1 straight, to card 3 through card 1
+```
+
+One whose firmware's file is damaged stays out, and the other three still reach each other, [as on the blade](blade.md#-with-linux-as-the-host).
+
 **Why 16.** Each chip takes a slot of the guest's one PCI bus. The bus has 32, the machine QEMU plays (`q35`) takes two, and a guest wants some for its disks and shares, so `guest_grid` stops at 16. 💡 With nothing else in the guest, 30 were tried and worked (5 by 6), and QEMU refused the 31st: no slot. 🚧 More would need PCI bridges in the guest's machine, as the head node in the simulation has PCIe switches.
 
 ## Run it
@@ -663,7 +675,7 @@ How to read it: the desktop has 24 cores, and its other machine is 2 ms away as 
 - **Both splits at once.** 🎓 A deployment with more accelerators than heads splits a model layer by layer along each row, say, and as a pipeline down the columns. A program has one communicator, for one group, so this is not built.
 - **All-reduces for big tensors.** Each chip sends whole parts, which suits the 4 KiB ones here. For big ones real libraries send pieces around a ring, along each row and then each column.
 - **A job on fewer chips.** A chip that is away is waited for, and one that will not boot is an error. A model split afresh for the chips that are left would go on without it.
-- **A chip on Zephyr that is reset under Linux.** `guest_grid` cannot give its chips a boot ROM yet, so under Linux the scenarios are on 🎭 the stand-in; in the simulation they are on both. Under vLLM a Zephyr chip is reset in the guest too, its chips served from a process of the simulation's, which gives each its ROM ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)).
+- **A chip on Zephyr that is reset under Linux and boots from its own flash.** `guest_grid` has no flash to give its chips, so under Linux the scenarios are on 🎭 the stand-in, and one, `chip reset between jobs`, on Zephyr's chips [with no flash](#chips-that-boot-from-the-head-node) too; in the simulation they are on both. Under vLLM a Zephyr chip is reset in the guest too, its chips served from a process of the simulation's, which gives each its ROM ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)).
 - **A chip that is not there at all.** A late chip is one whose links are late: the head node asks every chip its serial number, so each has to answer over PCIe.
 - **A chip that is reset again while it answers the manager.** The manager then waits for an answer that will not come, whatever its `timeout`, as the blade's does.
 - 🚧 **Tending the grid under vLLM from this machine's Python.** 🐧 On Linux in the QEMU guest the plugin's operator tends a grid's fabric while vLLM serves, and vLLM comes through a link down and a chip's reset ([how](vllm-plugin.md#on-a-grid)). With vLLM's workers in this machine's Python nobody can tend it: each forwarder is in its chip, and a chip's socket takes one client, the chip's worker ([what the grid leaves out](vllm-plugin.md#what-the-grid-leaves-out)). Linux on the simulated RISC-V host has not brought a grid up either.

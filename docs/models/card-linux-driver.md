@@ -95,6 +95,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `bring_up_the_grid.py` | Brings up [a grid](../grid.md#-with-linux-as-the-head-node), and every card reaches every other |
 | `ask_if_the_grid_is_ready.py` | Reads each card's forwarder's `READY` as a program that has no card open, which `bring_up_the_grid.py` runs before and after |
 | `mend_the_grid.py` | Has [a grid go wrong](../grid.md#-with-linux-as-the-head-node), and mends it |
+| `lose_a_cards_firmware.py` | Has a blade or a grid of cards with no flash lose one to a reset and get it back, and then [lose one whose firmware's file is damaged](../blade.md#-with-linux-as-the-host) |
 | `watch_the_fabric.py` | Watches a fabric's links by interrupt, and says how many registers the manager read to do it |
 | `listen_to_the_links.py` | Has two listeners woken by one link, and the switch taken from its driver and given back |
 | `load_a_big_program.py` | Loads a program of 32 MiB, bigger than the kernel hands out in one piece without help ([what it leaves out](#what-it-leaves-out)) |
@@ -186,7 +187,7 @@ PYTHONPATH=python uv run python -m socpuppet boot-image build/firmware/accelerat
 
 A kernel thread does it, one for each card, so four cards boot side by side and nothing else waits. `/dev/accel/accelN` is there from the start: a program that enables the card meanwhile sleeps until the boot is over. A card that boots itself is never waited for, and is driven as it always was.
 
-**What a program is told.** `DRM_IOCTL_SOCPUPPET_STATE` has a flag for a card the driver boots, `DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`, and `card.boots_from_host` in Python reads it. The flag says what kind of card it is, not what the card is doing, so it never changes while the driver has the card. 💡 A fabric's manager needs exactly that. A card that boots itself comes back from a reset by itself, so the manager waits for its link. This one stays in its ROM until a program enables it, so the manager does that first: `card.recover()` enables the card, and the driver boots it.
+**What a program is told.** `DRM_IOCTL_SOCPUPPET_STATE` has a flag for a card the driver boots, `DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`, and `card.boots_from_host` in Python reads it. The flag says what kind of card it is, not what the card is doing, so it never changes while the driver has the card. 💡 A fabric's manager needs exactly that. A card that boots itself comes back from a reset by itself, so the manager waits for its link. This one stays in its ROM until a program enables it, so the manager does that first: `card.recover()` enables the card, and the driver boots it. [The blade](../blade.md#-with-linux-as-the-host) and [the grid](../grid.md#-with-linux-as-the-head-node) show it.
 
 **What the kernel's log says.** The card's own lines, as the card's:
 

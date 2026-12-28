@@ -12,6 +12,9 @@ They run where test_qemu_guest.py's do, and need the firmware too.
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
+from functools import partial
+from typing import NamedTuple
 
 import pytest
 
@@ -30,12 +33,16 @@ from riscv_program import (
     machine_code,
     store,
 )
-from socpuppet import boot_image
+from socpuppet import blade_scenarios, boot_image, grid_scenarios
 from socpuppet.accelerator_boot import name_of
 from socpuppet.boards.accelerator_card import FRONTEND_BASE
 from socpuppet.boards.boot import ROM_BASE, from_host
 from socpuppet.boards.cpu_kit import SRAM_BASE, SYSCON_BASE
-from socpuppet.boards.guest_accelerator import guest_accelerator
+from socpuppet.boards.guest_accelerator import (
+    GuestAcceleratorBoard,
+    guest_accelerator,
+    guest_grid,
+)
 from socpuppet.regs import (
     accelerator_frontend,
     accelerator_rings,
@@ -46,12 +53,15 @@ from test_qemu_guest import (
     BY_THEIR_DRIVER,
     CARDS,
     IMAGE,
+    KERNEL_ARGUMENTS,
     REPO,
     STOPS_AND_RESETS,
     booted,
     drivers_jobs,
+    has_numpy,
     how_they_boot,
     pytestmark,
+    python_host_s_answer,
 )
 
 __all__ = ["pytestmark"]
@@ -121,6 +131,13 @@ OUTLIVES_A_RESTART = REPO / "tools" / "guest" / "outlive_a_restart.py"
 OF_A_RESTART = "guest: restart: "
 RESTARTS = 0x9EED_0001
 
+#: The program that has a fabric lose a card and get it back, and then lose
+#: one whose firmware's file is damaged; what it says before each line of
+#: that, and the card it is, on either fabric.
+LOSES_A_CARDS_FIRMWARE = REPO / "tools" / "guest" / "lose_a_cards_firmware.py"
+OF_A_LOSS = "guest: no flash: "
+LOST = 2
+
 
 @pytest.fixture(scope="module")
 def the_files(firmware) -> dict[str, bytes]:
@@ -136,13 +153,61 @@ def flashless_cards(firmware):
     """A maker of boards of so many cards, each with its ROM's program."""
 
     def make(cards):
-        board = guest_accelerator(cards=cards, boot=from_host)
-        board.platform.build()
-        for card in board.cards:
-            board.platform.load_elf(firmware(ROM), via=card.cpu.socket)
-        return board
+        return built_with_no_flash(
+            guest_accelerator(cards=cards, boot=from_host), firmware
+        )
 
     return make
+
+
+def built_with_no_flash(board, firmware):
+    """`board`, built, with its program in the ROM of each of its cards."""
+    board.platform.build()
+    for card in board.cards:
+        board.platform.load_elf(firmware(ROM), via=card.cpu.socket)
+    return board
+
+
+class AFabric(NamedTuple):
+    """A fabric of four cards with no flash, and what the guest is told."""
+
+    board: Callable[[], GuestAcceleratorBoard]
+    #: What Linux is booted with, which says what the fabric is and which
+    #: scenario is played on it: a card is reset between two jobs.
+    kernel_arguments: str
+    #: The card the scenario resets.
+    unlucky: int
+
+
+FABRICS = {
+    "the blade": AFabric(
+        partial(guest_accelerator, cards=CARDS, scale_up=True, boot=from_host),
+        'SCENARIO="card reset"',
+        blade_scenarios.UNLUCKY,
+    ),
+    "a grid of 2 by 2": AFabric(
+        partial(guest_grid, rows=2, columns=2, boot=from_host),
+        'GRID_COLUMNS=2 SCENARIO="chip reset between jobs"',
+        grid_scenarios.UNLUCKY,
+    ),
+}
+
+
+@pytest.fixture(scope="class", params=FABRICS)
+def fabric(request) -> AFabric:
+    """The blade, with its switch, and then a grid."""
+    return FABRICS[request.param]
+
+
+@pytest.fixture(scope="class")
+def a_fabric_said(fabric, firmware, the_files) -> list[str]:
+    """What the guest's program said of a fabric that lost a card twice."""
+    return booted(
+        built_with_no_flash(fabric.board(), firmware),
+        program=LOSES_A_CARDS_FIRMWARE,
+        kernel_arguments=f"{KERNEL_ARGUMENTS} {fabric.kernel_arguments}",
+        files=the_files,
+    )
 
 
 def restart_the_cpu_when_asked():
@@ -373,6 +438,65 @@ class TestWhenACardThatBootsFromItsHostIsResetBehindItsDriversBack:
 
 @pytest.mark.long
 @pytest.mark.platform(scope="class")
+@pytest.mark.skipif(
+    not has_numpy(),
+    reason="🐧 the guest has no numpy: uv run tools/build_guest.py",
+)
+class TestWhenAFabricOfCardsThatBootFromTheirHostLosesACard:
+    def test_the_manager_has_one_that_was_reset_booted_again(
+        self, a_fabric_said, fabric
+    ):
+        said = a_fabric_said
+
+        assert any(
+            line.endswith(
+                f": did boot card {fabric.unlucky} again, from its host"
+            )
+            for line in said
+        ), "\n".join(said)
+
+    def test_the_cards_answer_the_prompt_before_the_reset_and_after(
+        self, a_fabric_said
+    ):
+        said = a_fabric_said
+
+        assert [
+            line.partition(": tokens ")[2] for line in said if "tokens" in line
+        ] == [python_host_s_answer()] * 2, "\n".join(said)
+
+    def test_one_reset_with_its_firmwares_file_damaged_is_named_with_why(
+        self, a_fabric_said
+    ):
+        assert what_was_lost(a_fabric_said, f"card {LOST} left out") == [
+            "CardBootRefused: firmware BAD_CRC"
+        ], "\n".join(a_fabric_said)
+
+    def test_what_the_one_with_a_damaged_file_said_last_is_told(
+        self, a_fabric_said
+    ):
+        said = what_was_lost(a_fabric_said, f"card {LOST}'s last words")
+
+        assert [
+            "bad CRC: its header says" in last_words for last_words in said
+        ] == [True], "\n".join(a_fabric_said)
+
+    def test_the_others_reach_each_other_without_the_one_left_out(
+        self, a_fabric_said
+    ):
+        assert what_was_lost(a_fabric_said, "without it") == [
+            "0 of 6 pairs do not reach"
+        ], "\n".join(a_fabric_said)
+
+    def test_once_the_file_is_mended_every_card_reaches_every_other(
+        self, a_fabric_said
+    ):
+        assert what_was_lost(a_fabric_said, "with its file mended") == [
+            "0 of 12 pairs do not reach"
+        ], "\n".join(a_fabric_said)
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
 class TestWhenTheCpuOfACardThatBootsFromItsHostStartsAgainUnasked:
     def test_the_driver_boots_it_again_and_its_run_is_lost(
         self, a_card_restarted_said
@@ -440,6 +564,12 @@ def a_loader(program):
 def what_was_said(said, when, *, of=""):
     """What the guest's program said `when`, of what starts with `of`."""
     start = f"{OF_A_BOOT}{when}: {of}"
+    return [line.removeprefix(start) for line in said if line.startswith(start)]
+
+
+def what_was_lost(said, what):
+    """What the guest's program said of `what`, of a card it had lost."""
+    start = f"{OF_A_LOSS}{what}: "
     return [line.removeprefix(start) for line in said if line.startswith(start)]
 
 

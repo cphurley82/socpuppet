@@ -52,7 +52,8 @@ import errno
 import fcntl
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from drive_the_cards_by_their_driver import function_of
@@ -206,12 +207,21 @@ def with_no(file: Path, when: str) -> None:
     file.write_bytes(kept)
 
 
-def with_a_damaged(file: Path, when: str) -> None:
-    """Turn over a bit of `file`, say how the boot fails, and mend it."""
+@contextmanager
+def damaged(file: Path) -> Iterator[None]:
+    """Turn over the last bit of `file`, and mend it after."""
     kept = file.read_bytes()
     file.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
-    say_how_it_fails(when)
-    file.write_bytes(kept)
+    try:
+        yield
+    finally:
+        file.write_bytes(kept)
+
+
+def with_a_damaged(file: Path, when: str) -> None:
+    """Damage `file`, say how the card's boot fails, and mend it."""
+    with damaged(file):
+        say_how_it_fails(when)
 
 
 def say_how_it_fails(when: str) -> None:
