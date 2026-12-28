@@ -496,8 +496,10 @@ static uint32_t status_of_fault(uint32_t fault)
  * status to answer with, and then `failed_at` says at which step it ended.
  *
  * A step that waits waits as long as its peers take, so the firmware has
- * no patience of its own: it stops the engine only if the host asks, or
- * the card's link goes down meanwhile.
+ * no patience of its own: it stops the engine only if the host asks, by
+ * aborting the run or by disabling the card, or if the card's link goes
+ * down meanwhile. A card that was disabled has its run aborted, and nobody
+ * reads the answer.
  */
 static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, uint32_t *failed_at)
 {
@@ -510,7 +512,8 @@ static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, ui
 		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 			continue;
 		}
-		if (accelerator_frontend_aborts(card_frontend, id)) {
+		if (accelerator_frontend_disabled(card_frontend) ||
+		    accelerator_frontend_aborts(card_frontend, id)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 		} else if (scale_up_port_went_down(card_port)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;

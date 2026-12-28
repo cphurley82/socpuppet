@@ -721,6 +721,25 @@ class TestWhenTheHostClosesTheCardAndOpensItAgain:
 
         assert identity.programs == 1
 
+    def test_a_run_that_would_never_end_does_not_stop_it_answering_again(
+        self, what_the_host_gets
+    ):
+        image = a_small_mlp().program.image()
+
+        def steps(card):
+            handle = yield from card.load(waiting_for_nobody())
+            yield from card.execute(handle, bytes(16), 16)
+            # Longer than any firmware takes to start a run.
+            yield sp.wait(sp.ms(1))
+            yield from card.close()
+            card = yield from bring_up_the_card()
+            yield from card.load(image)
+            return (yield from card.identify())
+
+        identity = what_the_host_gets(steps)
+
+        assert identity.programs == 1
+
 
 @pytest.mark.platform
 class TestWhenTheHostAbortsARun:
