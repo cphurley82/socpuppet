@@ -286,39 +286,42 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
 bool AcceleratorFrontendLogic::ReadHostRegister(
     std::uint64_t offset, std::span<std::uint8_t> out) const {
   if (out.size() != kRegisterBytes) return false;
-  std::uint32_t value = 0;
+  const auto channel = DataChannelAt(offset);
+  const auto value =
+      channel
+          ? data_channels_[*channel].ReadHostRegister(offset % kChannelBytes)
+          : ReadCardsHostRegister(offset);
+  if (!value) return false;
+  StoreLittleEndian(*value, out);
+  return true;
+}
+
+std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
+    std::uint64_t offset) const {
   switch (offset) {
     case ACCELERATOR_RINGS_STATUS:
-      value = (control_.ready ? ACCELERATOR_RINGS_STATUS_READY : 0U) |
-              straps_.channels << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT;
-      break;
+      return (control_.ready ? ACCELERATOR_RINGS_STATUS_READY : 0U) |
+             straps_.channels << ACCELERATOR_RINGS_STATUS_CHANNELS_SHIFT;
     case ACCELERATOR_RINGS_FORWARDER:
-      value = straps_.forwarder_offset;
-      break;
+      return straps_.forwarder_offset;
     case ACCELERATOR_RINGS_BOOT_STATUS:
-      value = boot_events_;
-      break;
+      return boot_events_;
     case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
-      value = boot_interrupt_enable_;
-      break;
+      return boot_interrupt_enable_;
     default:
-      const auto channel = DataChannelAt(offset);
       const auto boot = ReadBootRegister(offset);
-      const auto other = channel ? data_channels_[*channel].ReadHostRegister(
-                                       offset % kChannelBytes)
-                         : boot  ? boot
-                                 : control_.ReadHostRegister(offset);
-      if (!other) return false;
-      value = *other;
+      return boot ? boot : control_.ReadHostRegister(offset);
   }
-  StoreLittleEndian(value, out);
-  return true;
 }
 
 bool AcceleratorFrontendLogic::WriteHostRegister(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
   if (in.size() != kRegisterBytes) return false;
   const auto value = LoadLittleEndian<std::uint32_t>(in);
+  if (const auto channel = DataChannelAt(offset)) {
+    return WriteHostRegisterOf(data_channels_[*channel], offset % kChannelBytes,
+                               value);
+  }
   switch (offset) {
     case ACCELERATOR_RINGS_CONTROL:
       WriteControl(value);
@@ -367,10 +370,6 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
       boot_log_size_ = value;
       break;
     default:
-      if (const auto channel = DataChannelAt(offset)) {
-        return WriteHostRegisterOf(data_channels_[*channel],
-                                   offset % kChannelBytes, value);
-      }
       return control_.WriteHostRegister(offset, value);
   }
   return true;
@@ -426,36 +425,38 @@ void AcceleratorFrontendLogic::AnswerLoader(std::uint32_t answer) {
 bool AcceleratorFrontendLogic::ReadCpuRegister(
     std::uint64_t offset, std::span<std::uint8_t> out) const {
   if (out.size() != kRegisterBytes) return false;
-  std::uint32_t value = 0;
+  const auto channel = DataChannelAt(offset);
+  const auto value =
+      channel ? data_channels_[*channel].ReadCpuRegister(offset % kChannelBytes)
+              : ReadCardsCpuRegister(offset);
+  if (!value) return false;
+  StoreLittleEndian(*value, out);
+  return true;
+}
+
+std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
+    std::uint64_t offset) const {
   switch (offset) {
     case ACCELERATOR_FRONTEND_SERIAL_NUMBER:
-      value = straps_.serial_number;
-      break;
+      return straps_.serial_number;
     case ACCELERATOR_FRONTEND_MEMORY_SIZE:
-      value = straps_.memory_size;
-      break;
+      return straps_.memory_size;
     case ACCELERATOR_FRONTEND_CHANNELS:
-      value = straps_.channels;
-      break;
+      return straps_.channels;
     default:
-      const auto channel = DataChannelAt(offset);
       const auto boot = ReadBootRegister(offset);
-      const auto other =
-          channel
-              ? data_channels_[*channel].ReadCpuRegister(offset % kChannelBytes)
-          : boot ? boot
-                 : control_.ReadCpuRegister(offset);
-      if (!other) return false;
-      value = *other;
+      return boot ? boot : control_.ReadCpuRegister(offset);
   }
-  StoreLittleEndian(value, out);
-  return true;
 }
 
 bool AcceleratorFrontendLogic::WriteCpuRegister(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
   if (in.size() != kRegisterBytes) return false;
   const auto value = LoadLittleEndian<std::uint32_t>(in);
+  if (const auto channel = DataChannelAt(offset)) {
+    return data_channels_[*channel].WriteCpuRegister(offset % kChannelBytes,
+                                                     value);
+  }
   switch (offset) {
     case ACCELERATOR_FRONTEND_INTERRUPT_ENABLE:
       control_.interrupt_enable = value & kCanInterrupt;
@@ -495,10 +496,6 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOG;
       break;
     default:
-      if (const auto channel = DataChannelAt(offset)) {
-        return data_channels_[*channel].WriteCpuRegister(offset % kChannelBytes,
-                                                         value);
-      }
       return control_.WriteCpuRegister(offset, value);
   }
   return true;
