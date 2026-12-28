@@ -6,6 +6,8 @@
 
 🎭 The tensor engine of socpuppet's [accelerator card](accelerator-card.md): a stand-in for an NPU (🎓 a neural processing unit, the block a chip hands its tensor arithmetic to), as the [NPU spike](../history/npu-spike.md) chose. It is the "behavioral NPU" there: the card's CPU writes a list of steps into the card's memory, each a descriptor that names an operation, its operands and where its result goes, and the engine carries them out one after the other and says how it went.
 
+The [DSP engine](dsp-engine.md) is the same part played by a processor with firmware of its own, behind the same registers.
+
 🧵 The engine does no arithmetic of its own. It knows a tensor only as so many bytes at an address, and each operation is a Python callable, looked up by its number in a table that Python gives it. `socpuppet.tensor_operations` has numpy's standard ones, and a table of one's own is a dict away: the same matrix multiply in torch, a convolution, or a deliberately wrong answer, to watch what the firmware makes of it.
 
 ```mermaid
@@ -215,7 +217,7 @@ An engine is an entry in `ENGINES`, in `tests/python/tensor_engines.py`, and no 
 
 ```python
 EngineUnderContract(
-    name="the DSP engine",
+    name="the spam engine",
     add=add_the_engine,        # adds it to a platform; what it returns has its ports
     load=load_its_firmware,    # once the platform is built
     operations=frozenset({COPY, ADD, MATMUL}),
@@ -226,7 +228,7 @@ EngineUnderContract(
 )
 ```
 
-What the engine does not have yet it leaves out of `operations` and `has`, and each test that wants it is skipped with a reason that names it. What is the stand-in's alone, its table of Python operations and the operands it lends them, is in `tests/python/test_tensor_engine_stand_in.py` and `tests/python/test_tensor_operations.py`.
+The [DSP engine](dsp-engine.md)'s is there to copy from. What the engine does not have yet it leaves out of `operations` and `has`, and each test that wants it is skipped with a reason that names it. What is the stand-in's alone, its table of Python operations and the operands it lends them, is in `tests/python/test_tensor_engine_stand_in.py` and `tests/python/test_tensor_operations.py`.
 
 ## What it leaves out
 

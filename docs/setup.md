@@ -203,7 +203,7 @@ SOCPUPPET_REQUIRE_FIRMWARE=1 tools/devcontainer.py uv run ctest --preset qbox
 
 ### The DSP core (optional)
 
-🎓 An AI accelerator card does its arithmetic in engines, and an engine is often a **DSP**: a small processor made for long rows of numbers, with firmware of its own. QEMU has a model of one, and QBox can be built with it beside the RISC-V CPU. It is the `dsp_core` ([models/dsp-core.md](models/dsp-core.md)). 🐧 It is for Linux on x86-64 alone, since its compiler is, and it is separate from everything else: without it nothing is missing but the DSP and its tests.
+🎓 An AI accelerator card does its arithmetic in engines, and an engine is often a **DSP**: a small processor made for long rows of numbers, with firmware of its own. QEMU has a model of one, and QBox can be built with it beside the RISC-V CPU. It is the `dsp_core` ([models/dsp-core.md](models/dsp-core.md)), and the `dsp_engine` is that core with firmware of socpuppet's in it ([models/dsp-engine.md](models/dsp-engine.md)). 🐧 It is for Linux on x86-64 alone, since its compiler is, and it is separate from everything else: without it nothing is missing but the DSP and its tests.
 
 It needs QBox's packages from step 1, and `curl`, `tar` and `zstd` to fetch and unpack the compiler:
 
@@ -214,11 +214,12 @@ uv run tools/dsp_toolchain.py         # the DSP's compiler, 499 MB, into build/d
 uv run cmake --preset qbox            # says "QBox has the DSP core"
 uv run cmake --build --preset qbox
 uv run ctest --preset qbox -R Dsp     # the core's tests, in seconds
+uv run pytest tests/python/test_dsp_engine.py   # and the engine's
 ```
 
 💡 On four cores of a 24-core Linux machine the first took 8½ minutes, about 3 of them downloads, and 3.2 GB. It goes where the QBox without the DSP goes. To add the DSP to a QBox built already, run `uv run python tools/cleanup.py repair` first, which puts QBox's checkout back as it came, for the patches to go in again. From then on `tools/build_qbox.py` keeps the DSP, asked or not.
 
-🩺 `uv run tools/doctor.py dsp` says which of these is missing. A build with the core and no compiler has the `dsp_core` and skips its tests, and says so. A compiler kept elsewhere is named with `-DSOCPUPPET_DSP_TOOLCHAIN_DIR=`.
+🩺 `uv run tools/doctor.py dsp` says which of these is missing. A build with the core and no compiler has the `dsp_core` and the `dsp_engine`, with no firmware for either, and skips their tests, and says so. A compiler kept elsewhere is named with `-DSOCPUPPET_DSP_TOOLCHAIN_DIR=`.
 
 ## 6. pciem (optional)
 
