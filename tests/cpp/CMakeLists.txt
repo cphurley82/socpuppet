@@ -150,7 +150,7 @@ endif()
 if(SOCPUPPET_HAS_DSP_FIRMWARE)
   foreach(_program add_vectors answer_a_letter count_interrupts
       count_starts reach_nowhere spin_after_interrupts
-      wait_for_two_inputs)
+      wait_for_two_inputs watch_its_registers)
     socpuppet_dsp_firmware(dsp_${_program}
       SOURCES dsp/${_program}.c
       BASE 0x10000000 SIZE 0x8000

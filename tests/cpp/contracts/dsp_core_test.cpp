@@ -320,6 +320,40 @@ TEST_F(WhenADspCoreSleepsUntilAnInterrupt,
   EXPECT_EQ(probed_.size(), 2 * kDistances);
 }
 
+class WhenADspCoreIsInterruptedAtWork : public DspCoreContract {};
+
+// The program sets to work with something in each register the start-up
+// code's handler uses. An interrupt comes at each distance in turn after
+// that, so that one comes between any two of its instructions.
+TEST_F(WhenADspCoreIsInterruptedAtWork, ItsRegistersAreAsItLeftThem) {
+  constexpr std::uint32_t kDistances = 100;
+  const sc_core::sc_time nanosecond(1, sc_core::SC_NS);
+  quantum_ = nanosecond;
+  lines_["irq0"] = [&](LineDriver& line) {
+    for (std::uint32_t distance = 0; distance < kDistances; ++distance) {
+      // Two writes to an interrupt: it sets to work, and then the count.
+      while (probed_.size() <= std::size_t{2} * distance) {
+        line.WaitFor(nanosecond);
+      }
+      line.WaitFor(distance * nanosecond);
+      line.Set(true);
+      line.WaitFor(nanosecond);
+      line.Set(false);
+    }
+  };
+  Build();
+  Load("watch_its_registers");
+  std::vector<std::uint32_t> expected;
+  for (std::uint32_t count = 1; count <= kDistances; ++count) {
+    expected.insert(expected.end(), {kSceneWorking, count});
+  }
+  expected.push_back(kSceneWorking);
+
+  RunFor(1000);
+
+  EXPECT_EQ(Probed(), expected);
+}
+
 class WhenADspCoreIsReset : public DspCoreContract {};
 
 TEST_F(WhenADspCoreIsReset, HeldThereItRunsNothing) {
