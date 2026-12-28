@@ -19,6 +19,7 @@ option(SOCPUPPET_BUILD_SPIKES "Build the exploratory code under spikes/, which i
 
 include(cmake/Dependencies.cmake)
 include(cmake/DevChecks.cmake)
+include(cmake/DspFirmware.cmake)
 
 # The presets share one build directory, so the tree holds whichever kind of
 # build was configured last. Say so when it is not the everyday one.

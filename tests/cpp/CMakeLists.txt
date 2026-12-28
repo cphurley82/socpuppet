@@ -71,6 +71,7 @@ add_executable(kernel_tests
   kernel_test_main.cpp
   contracts/aplic_test.cpp
   contracts/bus_master_test.cpp
+  contracts/dsp_core_test.cpp
   contracts/gpio_test.cpp
   contracts/interrupt_controller_test.cpp
   contracts/iommu_test.cpp
@@ -142,6 +143,20 @@ target_compile_definitions(kernel_tests PRIVATE
 if(SOCPUPPET_HAS_SILKIT)
   target_link_libraries(kernel_tests PRIVATE
     socpuppet_silkit_pipe SilKit::SilKit)
+endif()
+# The programs the DSP core's contract runs on it, one from each source in
+# dsp/, in a build with the core and its compiler (cmake/DspFirmware.cmake).
+# Their memory and the controller's address are dsp/scene.h's.
+if(SOCPUPPET_HAS_DSP_FIRMWARE)
+  foreach(_program answer_a_letter)
+    socpuppet_dsp_firmware(dsp_${_program}
+      SOURCES dsp/${_program}.c
+      BASE 0x10000000 SIZE 0x8000
+      INTERRUPT_CONTROLLER 0x30000000)
+    add_dependencies(kernel_tests dsp_${_program})
+  endforeach()
+  target_compile_definitions(kernel_tests PRIVATE
+    SOCPUPPET_DSP_PROGRAMS="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 gtest_discover_tests(kernel_tests
   PROPERTIES ${SOCPUPPET_CPP_TEST_PROPERTIES})

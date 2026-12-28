@@ -147,7 +147,7 @@ jobs:
             build/firmware/*_socpuppet_*.elf
             build/firmware/*_socpuppet_*.bin
             build/firmware/*_socpuppet_*.opcodes.txt
-          key: firmware-zephyr-${{ hashFiles('firmware/**', '!firmware/twister*', '!firmware/**/testcase.yaml', 'python/socpuppet/zephyr_module/**', 'cmake/patches/zephyr-*.patch') }}
+          key: firmware-zephyr-${{ hashFiles('firmware/**', '!firmware/twister*', '!firmware/**/testcase.yaml', '!firmware/dsp/**', 'python/socpuppet/zephyr_module/**', 'cmake/patches/zephyr-*.patch') }}
       - if: steps.images.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup
         with:

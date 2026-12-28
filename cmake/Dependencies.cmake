@@ -220,6 +220,31 @@ if(SOCPUPPET_HAS_QBOX)
   target_link_libraries(socpuppet_qbox INTERFACE ${_qbox_fmt} qbox::qbox)
 endif()
 
+# --- QBox's DSP -------------------------------------------------------------
+# A QBox built with `tools/build_qbox.py --dsp` has a second CPU, for the
+# dsp_core: QEMU for it is a library of its own, which says whether it is
+# there (DSP_LIBRARY in that script).
+set(SOCPUPPET_HAS_DSP_CORE FALSE)
+if(SOCPUPPET_HAS_QBOX AND
+    EXISTS ${SOCPUPPET_QBOX_DIR}/lib/libqemu-system-hexagon.so)
+  set(SOCPUPPET_HAS_DSP_CORE TRUE)
+  message(STATUS "socpuppet: QBox has the DSP core")
+  # What a file that includes the DSP's headers is compiled and linked with:
+  # the core and the blocks beside it, each a plug-in with its headers.
+  add_library(socpuppet_qbox_dsp INTERFACE)
+  target_link_libraries(socpuppet_qbox_dsp INTERFACE socpuppet_qbox)
+  foreach(_component cpu_hexagon hexagon_globalreg hexagon_tlb
+      irq-ctrl/hexagon_l2vic timer/qemu_hexagon_qtimer)
+    target_include_directories(socpuppet_qbox_dsp SYSTEM INTERFACE
+      ${SOCPUPPET_QBOX_DIR}/qemu-components/${_component}/include)
+  endforeach()
+  foreach(_plugin qemu_cpu_hexagon hexagon_globalreg hexagon_tlb
+      hexagon_l2vic)
+    target_link_libraries(socpuppet_qbox_dsp INTERFACE
+      ${SOCPUPPET_QBOX_DIR}/lib/${_plugin}.so)
+  endforeach()
+endif()
+
 # SCC probes for SystemC by compiling against an installed copy. Ours is
 # built in this same tree, so tell SCC it is already found.
 set(SystemC_FOUND TRUE)

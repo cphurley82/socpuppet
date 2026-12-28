@@ -20,6 +20,9 @@
 #include "socpuppet/models/d2d_link.h"
 #include "socpuppet/models/dbt_rise_cpu.h"
 #include "socpuppet/models/dma_engine.h"
+#if SOCPUPPET_HAS_DSP_CORE
+#include "socpuppet/models/dsp_core.h"
+#endif
 #include "socpuppet/models/flash_controller.h"
 #include "socpuppet/models/gpio.h"
 #include "socpuppet/models/i2c_controller.h"
@@ -246,6 +249,29 @@ Registry BuiltinComponents() {
         "This build of socpuppet has no qbox_cpu. Build QBox with "
         "tools/build_qbox.py, then socpuppet with `cmake --preset qbox`, "
         "which sets SOCPUPPET_QBOX_DIR to where the tool installs it.");
+  });
+#endif
+  // QBox's too, in a QBox built with it, and the name is here either way.
+#if SOCPUPPET_HAS_DSP_CORE
+  registry.Add("dsp_core", [](const char* name, Parameters& parameters) {
+    auto module = std::make_unique<DspCore>(
+        name,
+        DspCoreConfig{
+            .reset_vector = static_cast<std::uint32_t>(
+                parameters.Required("reset_vector", kFitsIn32Bits)),
+            .interrupt_controller = static_cast<std::uint32_t>(
+                parameters.Required("interrupt_controller", kFitsIn32Bits)),
+        });
+    std::vector<Port> ports{InitiatorPort("socket", module->socket)};
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+#else
+  registry.Add("dsp_core", [](const char*, Parameters&) -> Instance {
+    throw std::invalid_argument(
+        "This build of socpuppet has no dsp_core. Build QBox with "
+        "`tools/build_qbox.py --dsp`, then socpuppet with `cmake --preset "
+        "qbox`, which sets SOCPUPPET_QBOX_DIR to where the tool installs "
+        "it (docs/models/dsp-core.md).");
   });
 #endif
   // pciem is GPL-2.0-only, so a real host is built only by whoever asks

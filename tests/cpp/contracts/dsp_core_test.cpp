@@ -1,0 +1,159 @@
+// What socpuppet relies on of the DSP core: the dsp_core's contract. Each
+// test runs a small program on it, from tests/cpp/dsp/, which the build
+// compiles for the core with tools/dsp_toolchain.py's compiler. The core is
+// QEMU's and so is only in a build with a QBox that has it; without it, or
+// without the compiler, the tests are skipped and say which is missing.
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <systemc>
+
+#include "socpuppet/core/elf_image.h"
+#include "socpuppet/models/builtin_components.h"
+#include "socpuppet/platform/platform.h"
+#include "tests/cpp/dsp/scene.h"
+#include "tests/cpp/support/recording_target.h"
+#include "tests/cpp/support/test_components.h"
+
+using ::testing::AllOf;
+using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+using ::testing::ThrowsMessage;
+
+namespace {
+
+#if !SOCPUPPET_HAS_DSP_CORE
+
+TEST(WhenTheBuildHasNoDspCore, OneIsRefusedAndTheErrorSaysHowToBuildIt) {
+  socpuppet::Platform platform{socpuppet::BuiltinComponents()};
+
+  EXPECT_THAT(
+      [&] {
+        platform.Add("dsp", "dsp_core",
+                     {{"reset_vector", 0}, {"interrupt_controller", 0}});
+      },
+      ThrowsMessage<std::invalid_argument>(
+          AllOf(HasSubstr("tools/build_qbox.py --dsp"),
+                HasSubstr("cmake --preset qbox"))));
+}
+
+#endif
+
+#if SOCPUPPET_HAS_QBOX
+
+// The core at "dsp", with a RAM and a probe behind a router.
+class DspCoreContract : public ::testing::Test {
+ protected:
+  void SetUp() override {
+#if !SOCPUPPET_HAS_DSP_CORE
+    GTEST_SKIP() << "This build's QBox has no DSP core: "
+                    "`tools/build_qbox.py --dsp` builds one with it.";
+#elif !defined(SOCPUPPET_DSP_PROGRAMS)
+    GTEST_SKIP() << "This build has no compiler for the DSP core, whose "
+                    "programs these tests run: tools/dsp_toolchain.py "
+                    "fetches it. Then configure again.";
+#endif
+  }
+
+  void Build() {
+    socpuppet::Registry registry = socpuppet::BuiltinComponents();
+    AddRecordingTarget(registry, "probe", probed_, sc_core::SC_ZERO_TIME);
+    platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
+    platform_->SetQuantum(sc_core::sc_time(100, sc_core::SC_US));
+    platform_->Add("dsp", "dsp_core",
+                   {
+                       {"reset_vector", kSceneRam},
+                       {"interrupt_controller", kSceneInterruptController},
+                   });
+    platform_->Add("bus", "router",
+                   {
+                       {"outputs", 2},
+                       {"out0.base", kSceneRam},
+                       {"out0.size", kSceneRamSize},
+                       {"out1.base", kSceneProbe},
+                       {"out1.size", 0x100},
+                   });
+    platform_->Add("ram", "memory", {{"size", kSceneRamSize}});
+    platform_->Add("probe", "probe");
+    platform_->Bind("dsp.socket", "bus.target");
+    platform_->Bind("bus.out0", "ram.socket");
+    platform_->Bind("bus.out1", "probe.socket");
+    platform_->Elaborate();
+  }
+
+  // Puts the program built from tests/cpp/dsp/<name>.c in the RAM.
+  void Load(const std::string& name) {
+#ifdef SOCPUPPET_DSP_PROGRAMS
+    const socpuppet::ElfImage image = socpuppet::ReadElfImage(
+        std::string(SOCPUPPET_DSP_PROGRAMS) + "/dsp_" + name + ".elf");
+    for (const auto& segment : image.segments) {
+      ASSERT_TRUE(
+          platform_->DebugWrite("dsp.socket", segment.address,
+                                std::as_bytes(std::span(segment.bytes))));
+    }
+#else
+    FAIL() << "There is no " << name;
+#endif
+  }
+
+  // The letterbox's word number `index`, and what the test leaves there.
+  std::uint32_t Letter(std::size_t index) {
+    std::uint32_t word = 0;
+    EXPECT_TRUE(
+        platform_->DebugRead("dsp.socket", kSceneLetterbox + (4 * index),
+                             std::as_writable_bytes(std::span(&word, 1))));
+    return word;
+  }
+  void LeaveLetter(std::size_t index, std::uint32_t word) {
+    EXPECT_TRUE(platform_->DebugWrite("dsp.socket",
+                                      kSceneLetterbox + (4 * index),
+                                      std::as_bytes(std::span(&word, 1))));
+  }
+
+  // The words written to the probe so far, in order.
+  std::vector<std::uint32_t> Probed() const {
+    std::vector<std::uint32_t> words;
+    for (const RecordedAccess& access : probed_) {
+      std::uint32_t word = 0;
+      EXPECT_EQ(access.written.size(), sizeof(word));
+      std::memcpy(&word, access.written.data(), sizeof(word));
+      words.push_back(word);
+    }
+    return words;
+  }
+
+  void RunFor(double microseconds) {
+    platform_->Run(sc_core::sc_time(microseconds, sc_core::SC_US));
+  }
+
+  std::vector<RecordedAccess> probed_;
+  std::unique_ptr<socpuppet::Platform> platform_;
+};
+
+class WhenADspCoreIsGivenAProgram : public DspCoreContract {};
+
+TEST_F(WhenADspCoreIsGivenAProgram, ItRunsFromItsResetVectorAndReachesTheBus) {
+  Build();
+  Load("answer_a_letter");
+  LeaveLetter(0, 41);
+
+  RunFor(100);
+
+  EXPECT_EQ(Letter(1), 42);
+  EXPECT_THAT(Probed(), ElementsAre(42));
+}
+
+#endif
+
+}  // namespace

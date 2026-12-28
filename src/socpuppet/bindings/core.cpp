@@ -238,6 +238,9 @@ PYBIND11_MODULE(_core, m) {
   // Whether this build has QBox's CPU. Every build has the name
   // "qbox_cpu", and one without QBox refuses it.
   m.attr("has_qbox") = SOCPUPPET_HAS_QBOX != 0;
+  // Whether its QBox has the DSP core. Every build has the name "dsp_core",
+  // and one without it refuses it.
+  m.attr("has_dsp_core") = SOCPUPPET_HAS_DSP_CORE != 0;
   // Whether this build has pciem, for a real host. Every build has the
   // name "pciem_host", and one without pciem refuses it.
   m.attr("has_pciem") = SOCPUPPET_HAS_PCIEM != 0;
