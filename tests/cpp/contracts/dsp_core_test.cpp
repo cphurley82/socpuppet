@@ -29,8 +29,10 @@
 #include "tests/cpp/support/test_components.h"
 
 using ::testing::AllOf;
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
+using ::testing::IsEmpty;
 using ::testing::ThrowsMessage;
 
 namespace {
@@ -302,6 +304,113 @@ TEST_F(WhenADspCoreSleepsUntilAnInterrupt,
   RunFor(1000);
 
   EXPECT_EQ(probed_.size(), 2 * kDistances);
+}
+
+class WhenADspCoreIsReset : public DspCoreContract {};
+
+TEST_F(WhenADspCoreIsReset, HeldThereItRunsNothing) {
+  lines_["reset"] = [](LineDriver& line) { line.Set(true); };
+  Build();
+  Load("count_starts");
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), IsEmpty());
+}
+
+TEST_F(WhenADspCoreIsReset, ItStartsWhenItIsLetGo) {
+  lines_["reset"] = [](LineDriver& line) {
+    line.Set(true);
+    line.WaitFor(Microseconds(500));
+    line.Set(false);
+  };
+  Build();
+  Load("count_starts");
+
+  RunFor(1000);
+
+  ASSERT_THAT(Probed(), ElementsAre(1));
+  EXPECT_GE(probed_[0].Time(), Microseconds(500));
+}
+
+TEST_F(WhenADspCoreIsReset, OnceItHasRunItStartsFromItsResetVectorAgain) {
+  lines_["reset"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(300));
+    line.Set(true);
+    line.WaitFor(Microseconds(100));
+    line.Set(false);
+  };
+  Build();
+  Load("count_starts");
+
+  RunFor(1000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 2));
+}
+
+// The program arms the input the first time it starts, and not the second.
+TEST_F(WhenADspCoreIsReset, AnInterruptArmedBeforeDoesNotComeAfter) {
+  lines_["reset"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(300));
+    line.Set(true);
+    line.WaitFor(Microseconds(100));
+    line.Set(false);
+  };
+  lines_["irq0"] = [](LineDriver& line) {
+    line.WaitFor(Microseconds(700));
+    line.Set(true);
+  };
+  Build();
+  Load("count_starts");
+
+  RunFor(2000);
+
+  EXPECT_THAT(Probed(), ElementsAre(1, 2));
+}
+
+// Resets the core at each distance in turn after an interrupt: before its
+// handler, in it and after it. The program counts from 1 each time it
+// starts, so there is a 1 for the first start and for each reset.
+TEST_F(WhenADspCoreIsReset, InTheMiddleOfAHandlerItTakesInterruptsAfterIt) {
+  constexpr int kDistances = 100;
+  const sc_core::sc_time nanosecond(1, sc_core::SC_NS);
+  quantum_ = nanosecond;
+  sc_core::sc_event interrupted;
+  sc_core::sc_event reset_done;
+  lines_["irq0"] = [&](LineDriver& line) {
+    const auto pulse = [&] {
+      line.WaitFor(Microseconds(2));
+      line.Set(true);
+      sc_core::wait(line.line.value_changed_event());
+      interrupted.notify();
+      line.WaitFor(nanosecond);
+      line.Set(false);
+    };
+    pulse();
+    for (int distance = 0; distance < kDistances; ++distance) {
+      pulse();
+      sc_core::wait(reset_done);
+      pulse();
+    }
+  };
+  lines_["reset"] = [&](LineDriver& line) {
+    sc_core::wait(interrupted);
+    for (int distance = 0; distance < kDistances; ++distance) {
+      sc_core::wait(interrupted);
+      line.WaitFor(distance * nanosecond);
+      line.Set(true);
+      line.WaitFor(Microseconds(1));
+      line.Set(false);
+      reset_done.notify();
+      sc_core::wait(interrupted);
+    }
+  };
+  Build();
+  Load("count_interrupts");
+
+  RunFor(2000);
+
+  EXPECT_THAT(Probed(), Contains(1).Times(1 + kDistances));
 }
 
 #endif

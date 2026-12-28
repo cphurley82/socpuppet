@@ -30,7 +30,9 @@ class DspCore(Component):
     controller's registers at, 4 KiB of them. They are inside the core, so
     nothing on the bus can be reached there. Its inputs are `irq0` to
     `irq7`: a rise of one is an interrupt, kept until firmware arms the
-    input.
+    input. While `reset` is high the core does nothing, and when it goes
+    low the core starts from its reset vector. Unconnected, either stays
+    low.
     """
 
     implementation = "dsp_core"
@@ -38,6 +40,7 @@ class DspCore(Component):
     INTERRUPTS = 8
     port_specs = (
         initiator("socket"),
+        wire_in("reset"),
         *(wire_in(f"irq{number}") for number in range(INTERRUPTS)),
     )
     is_bus_master = True
