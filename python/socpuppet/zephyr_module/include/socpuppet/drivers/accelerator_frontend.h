@@ -32,8 +32,11 @@
  *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED) {
  *		accelerator_frontend_acknowledge(dev, channel,
  *			ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+ *		... if accelerator_frontend_disabled(dev, channel) by now, do
+ *		as above first: the host may have enabled it again since,
+ *		which has just been acknowledged too ...
  *		accelerator_frontend_get_rings(dev, channel, &requests, &responses);
- *		accelerator_frontend_say_ready(dev, channel);
+ *		is_ready = accelerator_frontend_say_ready(dev, channel);
  *	}
  *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL) {
  *		accelerator_frontend_acknowledge(dev, channel,
@@ -135,9 +138,12 @@ uint32_t accelerator_frontend_memory_size(const struct device *dev);
  */
 bool accelerator_frontend_aborts(const struct device *dev, uint32_t channel, uint32_t id);
 
-/* Says that the firmware takes requests from the channel. The host waits for
- * this. */
-void accelerator_frontend_say_ready(const struct device *dev, uint32_t channel);
+/*
+ * Says that the firmware takes requests from the channel, which the host
+ * waits for. Returns false if the host does not have it enabled, or has
+ * disabled it since: then it is not said, and the rings are not the card's.
+ */
+bool accelerator_frontend_say_ready(const struct device *dev, uint32_t channel);
 
 /* The request ring's head, which the firmware moves on as it takes each
  * request, and its tail, which the host moves on as it puts one in. */

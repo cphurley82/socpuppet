@@ -343,7 +343,13 @@ class AcceleratorFirmware:
         yield from self._acknowledge(
             number, accelerator_frontend.CHANNEL_STATUS_ENABLED
         )
-        self._channels[number] = _Channel(
+        # The host may have disabled the card and enabled it again just before
+        # that write, which then acknowledged both enablings. No second ENABLED
+        # will come, so the disabling is seen to now: the next time round it
+        # would let go of the card, and nothing would take it as enabled again.
+        if (yield from self._is_disabled(number)):
+            yield from self._the_host_disabled(number)
+        channel = _Channel(
             number,
             requests=(
                 yield from self._ring(
@@ -367,6 +373,13 @@ class AcceleratorFirmware:
             accelerator_frontend.CHANNEL_CONTROL_READY,
             channel=number,
         )
+        # The frontend takes that only of a channel that is enabled. The rings
+        # of one that was disabled since are the host's.
+        control = yield from self._get(
+            accelerator_frontend.CHANNEL_CONTROL, channel=number
+        )
+        if control & accelerator_frontend.CHANNEL_CONTROL_READY:
+            self._channels[number] = channel
 
     def _answer_one_from(self, channel: _Channel) -> Steps[bool]:
         """Answer the next request of `channel`. Whether it did.
@@ -804,7 +817,7 @@ class AcceleratorFirmware:
         It is a status, the one to answer the request with. 💡 A channel that
         was disabled has its run aborted, and nobody reads the answer.
         """
-        if (yield from self._is_disabled(channel)):
+        if (yield from self._is_disabled(channel.number)):
             return accelerator_response.STATUS_ABORTED
         if (yield from self._host_stops(channel, id_)):
             return accelerator_response.STATUS_ABORTED
@@ -870,13 +883,13 @@ class AcceleratorFirmware:
 
     def _still_enabled(self, channel: _Channel) -> Steps[None]:
         """Raise _Disabled if the host has disabled `channel` since."""
-        if (yield from self._is_disabled(channel)):
+        if (yield from self._is_disabled(channel.number)):
             raise _Disabled
 
-    def _is_disabled(self, channel: _Channel) -> Steps[bool]:
-        """Whether the host has disabled `channel`, and is not yet answered."""
+    def _is_disabled(self, number: int) -> Steps[bool]:
+        """Whether the host has disabled channel `number`, unacknowledged."""
         status = yield from self._get(
-            accelerator_frontend.CHANNEL_STATUS, channel=channel.number
+            accelerator_frontend.CHANNEL_STATUS, channel=number
         )
         return bool(status & accelerator_frontend.CHANNEL_STATUS_DISABLED)
 

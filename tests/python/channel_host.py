@@ -42,7 +42,9 @@ def enable_the_card(registers):
 class ChannelHost:
     """🎭 What one user of the card at `registers` has: channel `number`.
 
-    `memory` is where its `MEMORY_SIZE` bytes of the host's memory are.
+    `memory` is where its `MEMORY_SIZE` bytes of the host's memory are. The
+    card's control channel is number 0, and its `disable` waits for nothing:
+    the card does not say when it has let go of that one.
     """
 
     def __init__(self, number, *, registers, memory):
@@ -53,6 +55,12 @@ class ChannelHost:
 
     def enable(self):
         """Set the rings up, enable the channel, and wait for the card."""
+        yield from self.start_to_enable()
+        while not (yield from self.is_ready()):
+            yield sp.wait(sp.us(1))
+
+    def start_to_enable(self):
+        """Set the rings up and enable the channel, and wait for nobody."""
         for register, value in {
             "REQUEST_BASE_LOW": self._memory & 0xFFFF_FFFF,
             "REQUEST_BASE_HIGH": self._memory >> 32,
@@ -63,8 +71,10 @@ class ChannelHost:
             "CONTROL": accelerator_rings.CHANNEL_CONTROL_ENABLE,
         }.items():
             yield from self._set(register, value)
-        while not (yield from self._get("STATUS")) & READY:
-            yield sp.wait(sp.us(1))
+
+    def is_ready(self):
+        """Whether the card takes requests from the channel."""
+        return bool((yield from self._get("STATUS")) & READY)
 
     def send(self, *requests):
         """Put `requests` in the ring, and ring the doorbell once."""
@@ -149,9 +159,13 @@ class ChannelHost:
 
     def disable(self):
         """Disable the channel, and wait for the card to let go of it."""
-        yield from self._set("CONTROL", 0)
+        yield from self.start_to_disable()
         while (yield from self._get("STATUS")) & RELEASING:
             yield sp.wait(sp.us(1))
+
+    def start_to_disable(self):
+        """Disable the channel, and wait for nobody."""
+        yield from self._set("CONTROL", 0)
 
     def scribble(self, byte):
         """Use the channel's memory for something else: all of it `byte`."""

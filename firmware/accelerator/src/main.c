@@ -48,8 +48,10 @@ const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port
 
 /* What the firmware keeps of a channel. */
 struct channel {
-	/* Whether the host has enabled it. The rest is only for one that is. */
-	bool is_enabled;
+	/* Whether the frontend took the firmware's word that it is ready, as
+	 * it does while the host has it enabled: only then are its rings the
+	 * card's to use. The rest is only for one that is. */
+	bool is_ready;
 	struct accelerator_ring requests;
 	struct accelerator_ring responses;
 	/* Whether the request at the head of its ring has been done and its
@@ -128,7 +130,7 @@ static bool answer_one_from(uint32_t number)
 	struct channel *channel = &channels[number];
 
 	/* A ring of no slots, or of one, can hold no requests. */
-	if (!channel->is_enabled || channel->requests.slots < 2 || channel->responses.slots < 2) {
+	if (!channel->is_ready || channel->requests.slots < 2 || channel->responses.slots < 2) {
 		return false;
 	}
 	uint32_t head = accelerator_frontend_request_head(card_frontend, number);
@@ -191,12 +193,22 @@ static void the_host_disabled(uint32_t number)
 
 static void the_host_enabled(uint32_t number)
 {
+	struct channel *channel = &channels[number];
+
 	accelerator_frontend_acknowledge(card_frontend, number,
 					 ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
-	channels[number] = (struct channel){.is_enabled = true};
-	accelerator_frontend_get_rings(card_frontend, number, &channels[number].requests,
-				       &channels[number].responses);
-	accelerator_frontend_say_ready(card_frontend, number);
+	/*
+	 * The host may have disabled the card and enabled it again just before
+	 * that write, which then acknowledged both enablings. No second ENABLED
+	 * will come, so the disabling is seen to now: the next time round it
+	 * would let go of the card, and nothing would take it as enabled again.
+	 */
+	if (accelerator_frontend_disabled(card_frontend, number)) {
+		the_host_disabled(number);
+	}
+	accelerator_frontend_get_rings(card_frontend, number, &channel->requests,
+				       &channel->responses);
+	channel->is_ready = accelerator_frontend_say_ready(card_frontend, number);
 }
 
 /* Does what the host has done to channel `number` asks for. */

@@ -163,10 +163,13 @@ bool accelerator_frontend_aborts(const struct device *dev, uint32_t channel, uin
 	return last != 0 && last - id < 0x80000000U;
 }
 
-void accelerator_frontend_say_ready(const struct device *dev, uint32_t channel)
+bool accelerator_frontend_say_ready(const struct device *dev, uint32_t channel)
 {
 	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_CONTROL,
 	       ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY);
+	/* The frontend takes it only of a channel that is enabled. */
+	return (get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_CONTROL) &
+		ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY) != 0;
 }
 
 uint32_t accelerator_frontend_request_head(const struct device *dev, uint32_t channel)
