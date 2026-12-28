@@ -73,7 +73,7 @@ The host and the card talk through two **rings** in the host's memory. A ring is
 - A **program** is what the card runs: a list of steps (multiply, add, copy…) and the weights they use. The host loads it once, with a `LOAD` request, and is given a **handle**, a number to name it by afterwards.
 - A **run** is one go through a program's steps, on one input: an `EXECUTE` request.
 - The **doorbell** is a register the host writes to say "there is something new in the request ring".
-- An **interrupt** is how one part tells another "look now" without being asked. The card's is MSI-X, PCIe's kind: a message to the host. A card has one *vector*, one message it can send, which says there are responses; a card of [the grid](../grid.md) has a second, which says a link to a neighbour has changed ([the forwarder](scale-up-forwarder.md#each-neighbours-link)).
+- An **interrupt** is how one part tells another "look now" without being asked. The card's is MSI-X, PCIe's kind: a message to the host. A card has one *vector*, one message it can send, which says there are responses; a card made with [data channels](accelerator-frontend.md#channels) has one more for each, and a card of [the grid](../grid.md) has one after those, which says a link to a neighbour has changed ([the forwarder](scale-up-forwarder.md#each-neighbours-link)).
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 190}}}%%
@@ -645,6 +645,10 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 <!-- regs:accelerator_entry end -->
 
+### Several users of one card
+
+A card can have more than one pair of rings, so that several programs on its host share it with none of them in another's way: `accelerator(host=..., channels=2)` has two **data channels** beside the control channel, which is the pair of rings on this page. Each has a doorbell, an interrupt and an `ABORT` of its own, and a program belongs to the channel it was loaded on. [The frontend's page](accelerator-frontend.md#channels) has a channel's life, and what a driver and a firmware each have to do. 🚧 The registers are there, and the card's firmware and the runtime do not use them yet.
+
 ## Test it
 
 | To see | Run | It needs |
@@ -657,7 +661,7 @@ Every request carries an `ID`, which its response echoes, and every response a `
 ## What it leaves out
 
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
-- **More than one host.** One pair of rings, one user. A real card has channels, one per process using it, each with its own rings.
+- **More than one user of its programs.** 🚧 The card can have [a channel for each](#several-users-of-one-card), and its firmware answers on the control channel alone so far.
 - **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when the host has no [IOMMU](iommu.md), the part of a host that confines a device's DMA to the memory it was given. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, or made from a PyTorch model's graph by [the backend for `torch.compile`](../torch-backend.md), and either way its steps are the tensor engine's own.
