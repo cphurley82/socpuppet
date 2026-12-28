@@ -26,6 +26,7 @@ built, without it.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Buffer, Sequence
 from types import MappingProxyType, ModuleType
 
@@ -172,6 +173,20 @@ _FLOAT_BYTES = 4
 #: A 32-bit integer, little-endian: an index.
 _INDEX = "<i4"
 _INDEX_BYTES = 4
+#: How many bytes the longest tensor is, 256 MiB: the engine refuses a step
+#: that says its operand or its result is longer (`kLargestTensor`, in
+#: src/socpuppet/core/tensor_engine_logic.h, which this is to be the same as).
+_LONGEST_TENSOR = 256 * 1024 * 1024
+
+
+def _too_long(*shape: int) -> bool:
+    """Whether a tensor of this shape is longer than the longest there is.
+
+    💡 A few operands, each short, can say a result of more numbers than
+    any memory has: an m by 1 matrix times a 1 by n one. numpy would raise,
+    or take all the memory there is, so an operation asks this first.
+    """
+    return math.prod(shape) * _FLOAT_BYTES > _LONGEST_TENSOR
 
 
 def matmul(
@@ -180,7 +195,7 @@ def matmul(
     """The standard `MATMUL`: the first operand times the second.
 
     None, which fails the step, for operands that are not the shapes the
-    parameters say.
+    parameters say, or a result longer than a tensor may be.
     """
     np = _numpy()
     m, k, n = parameters[:3]
@@ -188,6 +203,8 @@ def matmul(
         m * k * _FLOAT_BYTES,
         k * n * _FLOAT_BYTES,
     ]:
+        return None
+    if _too_long(m, n):
         return None
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(m, k)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(k, n)
@@ -245,7 +262,8 @@ def gather(
     """The standard `GATHER`: the table's rows that the indices name.
 
     None, which fails the step, for a table that is not the shape the
-    parameters say, or an index that is not one of its rows.
+    parameters say, an index that is not one of its rows, or a result longer
+    than a tensor may be.
     """
     np = _numpy()
     rows, columns = parameters[:2]
@@ -258,6 +276,8 @@ def gather(
         return None
     table = np.frombuffer(operands[0], dtype=_FLOAT).reshape(rows, columns)
     picked = np.frombuffer(operands[1], dtype=_INDEX)
+    if _too_long(picked.size, columns):
+        return None
     if np.any((picked < 0) | (picked >= rows)):
         return None
     return table[picked]  # type: ignore[no-any-return]
@@ -348,7 +368,7 @@ def linear(
     """The standard `LINEAR`: the first operand times the second's transpose.
 
     None, which fails the step, for operands that are not the shapes the
-    parameters say.
+    parameters say, or a result longer than a tensor may be.
     """
     np = _numpy()
     m, k, n = parameters[:3]
@@ -356,6 +376,8 @@ def linear(
         m * k * _FLOAT_BYTES,
         n * k * _FLOAT_BYTES,
     ]:
+        return None
+    if _too_long(m, n):
         return None
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(m, k)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(n, k)
@@ -368,7 +390,7 @@ def batch_matmul(
     """The standard `BATCH_MATMUL`: each matrix of a batch times its pair.
 
     None, which fails the step, for operands that are not the shapes the
-    parameters say.
+    parameters say, or a result longer than a tensor may be.
     """
     np = _numpy()
     batch, m, k, n = parameters[:4]
@@ -376,6 +398,8 @@ def batch_matmul(
         batch * m * k * _FLOAT_BYTES,
         batch * k * n * _FLOAT_BYTES,
     ]:
+        return None
+    if _too_long(batch, m, n):
         return None
     a = np.frombuffer(operands[0], dtype=_FLOAT).reshape(batch, m, k)
     b = np.frombuffer(operands[1], dtype=_FLOAT).reshape(batch, k, n)

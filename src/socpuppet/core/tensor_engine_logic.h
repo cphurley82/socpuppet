@@ -48,7 +48,9 @@ class TensorEngineLogic {
   // Nothing in a descriptor says the firmware is being reasonable, and the
   // engine copies an operand whole before the operation sees it, unless
   // the card's memory shows its bytes where they lie (MemoryPort::View). A
-  // result is made whole before it is written.
+  // result is made whole before it is written. The standard operations are
+  // held to the same (_LONGEST_TENSOR, in
+  // python/socpuppet/tensor_operations.py).
   static constexpr std::uint32_t kLargestTensor = 256U * 1024U * 1024U;
   TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
                     TensorOperations& operations, Pause& pause);

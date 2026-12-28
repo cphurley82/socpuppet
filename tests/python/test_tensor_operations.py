@@ -35,6 +35,47 @@ class TestWhereNumpyIsNotInstalled:
             tensor_operations.relu([floats(1)], (0, 0, 0, 0))
 
 
+def zeros(count):
+    """An operand of so many zeros, which are floats and indices alike."""
+    return memoryview(bytes(4 * count))
+
+
+class TestAResultLongerThanTheLongestTensor:
+    """256 MiB is 8192 by 8192 numbers, and each of these is a row more."""
+
+    @pytest.mark.parametrize(
+        ("operation", "operands", "parameters"),
+        [
+            pytest.param(
+                tensor_operations.matmul,
+                [zeros(8193), zeros(8192)],
+                (8193, 1, 8192, 0),
+                id="MATMUL",
+            ),
+            pytest.param(
+                tensor_operations.linear,
+                [zeros(8193), zeros(8192)],
+                (8193, 1, 8192, 0),
+                id="LINEAR",
+            ),
+            pytest.param(
+                tensor_operations.batch_matmul,
+                [zeros(3 * 2731), zeros(3 * 8192)],
+                (3, 2731, 1, 8192),
+                id="BATCH_MATMUL",
+            ),
+            pytest.param(
+                tensor_operations.gather,
+                [zeros(8192), zeros(8193)],
+                (1, 8192, 0, 0),
+                id="GATHER",
+            ),
+        ],
+    )
+    def test_is_refused(self, operation, operands, parameters):
+        assert operation(operands, parameters) is None
+
+
 class TestMultiply:
     def test_multiplies_two_matrices_number_by_number(self):
         result = tensor_operations.multiply(
