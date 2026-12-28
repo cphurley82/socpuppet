@@ -70,13 +70,23 @@ constexpr std::uint32_t kCanInterruptTheHost =
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK |
     ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG;
 
-// A register that both blocks have is at the same offset in each.
-static_assert(ACCELERATOR_FRONTEND_ERROR_SEQUENCE ==
-              ACCELERATOR_RINGS_ERROR_SEQUENCE);
-static_assert(ACCELERATOR_FRONTEND_FATAL == ACCELERATOR_RINGS_FATAL);
+// The counts are at the same offsets in both blocks.
 static_assert(ACCELERATOR_FRONTEND_ERRORS == ACCELERATOR_RINGS_ERRORS);
 static_assert(ACCELERATOR_FRONTEND_ERRORS_STRIDE ==
               ACCELERATOR_RINGS_ERRORS_STRIDE);
+
+// The bits of the event ring's status register that may interrupt the CPU,
+// which are all of them, and are where a channel's are.
+constexpr std::uint32_t kEventCanInterrupt =
+    ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED |
+    ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_DISABLED |
+    ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_EVENTS_READ;
+static_assert(ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED ==
+              ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+static_assert(ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED ==
+              ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+static_assert(ACCELERATOR_FRONTEND_EVENT_STATUS_EVENTS_READ ==
+              ACCELERATOR_FRONTEND_CHANNEL_STATUS_RESPONSES_READ);
 
 // The counts of a source's errors are in the order the severities are
 // numbered in, a word each.
@@ -266,7 +276,9 @@ bool AcceleratorFrontendLogic::Channel::IsReleasing() const {
 }
 
 AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
-    : straps_(straps), channels_(1 + std::size_t{straps.channels}) {
+    : straps_(straps),
+      channels_(1 + std::size_t{straps.channels} +
+                (straps.reports_errors ? 1 : 0)) {
   if (straps.boots_from_host) {
     boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_STARTING;
   }
@@ -275,8 +287,56 @@ AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
 std::optional<std::size_t> AcceleratorFrontendLogic::DataChannelAt(
     std::uint64_t offset) const {
   const std::uint64_t number = offset / kChannelBytes;
-  if (number == 0 || number >= channels_.size()) return std::nullopt;
+  if (number == 0 || number > straps_.channels) return std::nullopt;
   return number;
+}
+
+std::optional<std::uint64_t> AcceleratorFrontendLogic::HostsEventRegister(
+    std::uint64_t offset) const {
+  if (!straps_.reports_errors) return std::nullopt;
+  switch (offset) {
+    case ACCELERATOR_RINGS_EVENT_CONTROL:
+      return ACCELERATOR_RINGS_CHANNEL_CONTROL;
+    case ACCELERATOR_RINGS_EVENT_STATUS:
+      return ACCELERATOR_RINGS_CHANNEL_STATUS;
+    case ACCELERATOR_RINGS_EVENT_BASE_LOW:
+      return ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_LOW;
+    case ACCELERATOR_RINGS_EVENT_BASE_HIGH:
+      return ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_HIGH;
+    case ACCELERATOR_RINGS_EVENT_SLOTS:
+      return ACCELERATOR_RINGS_CHANNEL_RESPONSE_SLOTS;
+    case ACCELERATOR_RINGS_EVENT_HEAD:
+      return ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD;
+    case ACCELERATOR_RINGS_EVENT_TAIL:
+      return ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL;
+    default:
+      return std::nullopt;
+  }
+}
+
+std::optional<std::uint64_t> AcceleratorFrontendLogic::CpusEventRegister(
+    std::uint64_t offset) const {
+  if (!straps_.reports_errors) return std::nullopt;
+  switch (offset) {
+    case ACCELERATOR_FRONTEND_EVENT_CONTROL:
+      return ACCELERATOR_FRONTEND_CHANNEL_CONTROL;
+    case ACCELERATOR_FRONTEND_EVENT_STATUS:
+      return ACCELERATOR_FRONTEND_CHANNEL_STATUS;
+    case ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE:
+      return ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE;
+    case ACCELERATOR_FRONTEND_EVENT_BASE_LOW:
+      return ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_LOW;
+    case ACCELERATOR_FRONTEND_EVENT_BASE_HIGH:
+      return ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_HIGH;
+    case ACCELERATOR_FRONTEND_EVENT_SLOTS:
+      return ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_SLOTS;
+    case ACCELERATOR_FRONTEND_EVENT_HEAD:
+      return ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_HEAD;
+    case ACCELERATOR_FRONTEND_EVENT_TAIL:
+      return ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL;
+    default:
+      return std::nullopt;
+  }
 }
 
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
@@ -326,6 +386,7 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadErrorRegister(
   if (!straps_.reports_errors) return std::nullopt;
   if (offset == ACCELERATOR_RINGS_ERROR_SEQUENCE) return error_sequence_;
   if (offset == ACCELERATOR_RINGS_FATAL) return fatal_;
+  if (offset == ACCELERATOR_RINGS_EVENTS_LOST) return events_lost_;
   if (offset < ACCELERATOR_RINGS_ERRORS) return std::nullopt;
   const std::uint64_t source =
       (offset - ACCELERATOR_RINGS_ERRORS) / ACCELERATOR_RINGS_ERRORS_STRIDE;
@@ -372,6 +433,15 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
       if (straps_.reports_errors && offset == ACCELERATOR_RINGS_FATAL_WHERE) {
         return HasDied() ? error_where_ : 0U;
       }
+      // 💡 A board lists the card's vectors in this order too
+      // (`interrupt_lines`, python/socpuppet/boards/accelerator_card.py).
+      if (straps_.reports_errors && offset == ACCELERATOR_RINGS_EVENT_VECTOR) {
+        return static_cast<std::uint32_t>(EventRingNumber()) +
+               (straps_.forwarder_offset != 0 ? 1U : 0U);
+      }
+      if (const auto within = HostsEventRegister(offset)) {
+        return EventRing().ReadHostRegister(*within);
+      }
       return Control().ReadHostRegister(offset);
   }
 }
@@ -385,8 +455,8 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
   Channel& channel = channels_[*number];
   const std::uint64_t within = offset % kChannelBytes;
   if (within == ACCELERATOR_RINGS_CHANNEL_CONTROL) {
-    SetDataChannelEnabled(
-        channel, (value & ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE) != 0);
+    SetChannelEnabled(channel,
+                      (value & ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE) != 0);
     return true;
   }
   return channel.WriteHostRegister(within, value);
@@ -442,6 +512,16 @@ bool AcceleratorFrontendLogic::WriteCardsHostRegister(std::uint64_t offset,
       boot_log_size_ = value;
       break;
     default:
+      if (const auto within = HostsEventRegister(offset)) {
+        if (offset == ACCELERATOR_RINGS_EVENT_CONTROL) {
+          SetChannelEnabled(
+              EventRing(),
+              (value & ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE) != 0);
+          return true;
+        }
+        if (offset == ACCELERATOR_RINGS_EVENT_HEAD) died_unseen_ = false;
+        return EventRing().WriteHostRegister(*within, value);
+      }
       return Control().WriteHostRegister(offset, value);
   }
   return true;
@@ -452,15 +532,15 @@ void AcceleratorFrontendLogic::SetCardEnabled(bool enable) {
   if (enable) {
     Control().Enable();
   } else {
-    for (Channel& channel : DataChannels()) {
-      SetDataChannelEnabled(channel, false);
+    for (Channel& channel : OtherChannels()) {
+      SetChannelEnabled(channel, false);
     }
     Control().Disable();
   }
 }
 
-void AcceleratorFrontendLogic::SetDataChannelEnabled(Channel& channel,
-                                                     bool enable) {
+void AcceleratorFrontendLogic::SetChannelEnabled(Channel& channel,
+                                                 bool enable) {
   if (enable == channel.enabled) return;
   if (enable && (!Control().ready || channel.IsReleasing())) return;
   if (enable) {
@@ -531,6 +611,9 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
       if (straps_.reports_errors && offset == ACCELERATOR_FRONTEND_REPORT) {
         return 0U;
       }
+      if (const auto within = CpusEventRegister(offset)) {
+        return EventRing().ReadCpuRegister(*within);
+      }
       return Control().ReadCpuRegister(offset);
   }
 }
@@ -539,10 +622,17 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
     std::uint64_t offset, std::span<const std::uint8_t> in) {
   if (in.size() != kRegisterBytes) return false;
   // What the CPU of a card that has died says is of no use to anybody, and
-  // may be wrong. It is taken and dropped, if there is such a register.
+  // may be wrong. It is taken and dropped, if there is such a register: all
+  // but the one record, or the loss of it, of what it said the card died of.
   if (HasDied()) {
-    std::array<std::uint8_t, kRegisterBytes> unused{};
-    return ReadCpuRegister(offset, unused);
+    const bool is_the_last_record =
+        last_record_due_ && (offset == ACCELERATOR_FRONTEND_EVENT_TAIL ||
+                             offset == ACCELERATOR_FRONTEND_EVENTS_LOST);
+    if (!is_the_last_record) {
+      std::array<std::uint8_t, kRegisterBytes> unused{};
+      return ReadCpuRegister(offset, unused);
+    }
+    last_record_due_ = false;
   }
   const auto value = LoadLittleEndian<std::uint32_t>(in);
   const auto channel = DataChannelAt(offset);
@@ -558,7 +648,7 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
       if ((value & Control().events & ACCELERATOR_FRONTEND_STATUS_DISABLED) !=
           0) {
         // Firmware that has let go of the card has let go of its channels.
-        for (Channel& channel : DataChannels()) {
+        for (Channel& channel : OtherChannels()) {
           channel.events &= ~ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED;
         }
       }
@@ -572,6 +662,10 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
       break;
     case ACCELERATOR_FRONTEND_REPORT:
       return ReportError(value);
+    case ACCELERATOR_FRONTEND_EVENTS_LOST:
+      if (!straps_.reports_errors) return false;
+      events_lost_ += value;
+      break;
     case ACCELERATOR_FRONTEND_BOOT_STAGE:
       // The same firmware may run on a card that boots itself, whose host
       // was never told of stages. It writes no other boot register: those
@@ -607,6 +701,12 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOG;
       break;
     default:
+      if (const auto within = CpusEventRegister(offset)) {
+        return EventRing().WriteCpuRegister(
+            *within, offset == ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE
+                         ? value & kEventCanInterrupt
+                         : value);
+      }
       return Control().WriteCpuRegister(offset, value);
   }
   return true;
@@ -615,6 +715,8 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
 void AcceleratorFrontendLogic::TheWatchdogBit() {
   if (!straps_.reports_errors || HasDied()) return;
   error_where_ = 0;
+  // Nobody is left to write a record of it.
+  ++events_lost_;
   Count(ACCELERATOR_FRONTEND_REPORT_SOURCE_FIRMWARE,
         ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL);
 }
@@ -631,6 +733,7 @@ bool AcceleratorFrontendLogic::ReportError(std::uint32_t report) {
     return false;
   }
   Count(source, severity);
+  last_record_due_ = HasDied();
   return true;
 }
 
@@ -640,6 +743,7 @@ void AcceleratorFrontendLogic::Count(std::uint32_t source,
   ++error_sequence_;
   if (severity != ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL) return;
   fatal_ = source;
+  died_unseen_ = true;
   for (Channel& channel : channels_) channel.ready = false;
 }
 
@@ -647,7 +751,10 @@ std::uint32_t AcceleratorFrontendLogic::ChannelsInterruptingTheCpu() const {
   if (HasDied()) return 0;
   std::uint32_t interrupting = 0;
   for (std::size_t channel = 0; channel < channels_.size(); ++channel) {
-    if (channels_[channel].CpuInterrupting()) interrupting |= 1U << channel;
+    if (!channels_[channel].CpuInterrupting()) continue;
+    interrupting |= channel <= straps_.channels
+                        ? 1U << channel
+                        : ACCELERATOR_FRONTEND_INTERRUPTING_EVENTS;
   }
   return interrupting;
 }
@@ -657,7 +764,8 @@ bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
   // The boot's news is on the control channel's vector.
   const bool booting =
       vector == 0 && (boot_events_ & boot_interrupt_enable_) != 0;
-  return (channel.asking || booting) && !channel.quieted;
+  const bool dying = died_unseen_ && vector == EventRingNumber();
+  return (channel.asking || booting || dying) && !channel.quieted;
 }
 
 bool AcceleratorFrontendLogic::Quieted() const {

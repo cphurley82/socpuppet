@@ -292,6 +292,71 @@
 #define ACCELERATOR_FRONTEND_INTERRUPTING             0x088U
 #define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK  0x0000FFFFU
 #define ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_SHIFT 0U
+/* The event ring is: look at `EVENT_STATUS`. */
+#define ACCELERATOR_FRONTEND_INTERRUPTING_EVENTS      (1U << 16U)
+
+/* What the firmware says of the event ring. */
+#define ACCELERATOR_FRONTEND_EVENT_CONTROL       0x08CU
+/*
+ * The firmware writes a record of each error in the ring. The host sees it as
+ * `EVENT_STATUS.READY` while it has the ring enabled.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_CONTROL_READY (1U << 0U)
+
+/*
+ * What the host has done to the event ring. The bits are where a channel's
+ * `STATUS` has its own.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_STATUS             0x090U
+/* The host has enabled the ring: it is set up, and empty. */
+#define ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED     (1U << 0U)
+/*
+ * The host has disabled the ring, which clears the other bits here. The
+ * firmware lets go of it before it writes the one back. Writing the one back
+ * to the card's own `DISABLED` clears this one too.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED    (1U << 1U)
+/* The host has read records: it wrote `EVENT_HEAD`. */
+#define ACCELERATOR_FRONTEND_EVENT_STATUS_EVENTS_READ (1U << 3U)
+
+/*
+ * The host's: where in its memory the event ring is, the low 32 bits. Set it
+ * before `EVENT_CONTROL.ENABLE`.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_BASE_LOW 0x094U
+
+/* The host's: the high 32 bits of where it is. */
+#define ACCELERATOR_FRONTEND_EVENT_BASE_HIGH 0x098U
+
+/*
+ * The host's: how many records of 32 bytes the ring has room for, one of them
+ * always empty. Set it before `EVENT_CONTROL.ENABLE`.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_SLOTS 0x09CU
+
+/*
+ * The host's: the slot of the next record it will read. Writing it gives the
+ * slots before it back to the card, and acknowledges the interrupt. After
+ * writing it, read `EVENT_TAIL` and `FATAL` again: what the card said while
+ * the head lagged behind raises no interrupt of its own.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_HEAD 0x0A0U
+
+/*
+ * The card's: the slot after the last record it has written. When it moves on
+ * from the head, the ring was empty and is not, the card interrupts on
+ * `EVENT_VECTOR`. It moves once more on a card that has died, for the record
+ * of what it died of.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_TAIL 0x0A4U
+
+/*
+ * How many errors since the card was powered on or reset have no record, as
+ * the host reads it. What is written is added to it, so the firmware writes 1
+ * for an error that the ring has no room for, or that comes while there is no
+ * ring.
+ */
+#define ACCELERATOR_FRONTEND_EVENTS_LOST 0x0A8U
 
 /*
  * How many errors the card has had since it was powered on or reset, of every
@@ -325,11 +390,19 @@
  */
 #define ACCELERATOR_FRONTEND_ERROR_WHERE 0x0B4U
 
+/* Which bits of `EVENT_STATUS` raise `cpu_irq` while they are set. */
+#define ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE             0x0B8U
+#define ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED     (1U << 0U)
+#define ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_DISABLED    (1U << 1U)
+#define ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_EVENTS_READ (1U << 3U)
+
 /*
  * Reports an error: the frontend counts it in `ERRORS`, and gives it its
  * number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
- * that `FATAL` says, and nothing is counted after it. A source or a severity
- * there is not is refused. Reads as zero.
+ * that `FATAL` says, and nothing is counted after it: of what the firmware
+ * writes then, only the record of this error is heard, which is one write of
+ * `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is
+ * refused. Reads as zero.
  */
 #define ACCELERATOR_FRONTEND_REPORT                    0x0BCU
 /* Where it arose. */
