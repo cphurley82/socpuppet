@@ -40,6 +40,12 @@ class DspCore : public sc_core::sc_module {
   // input. Left unconnected, one is tied low.
   static constexpr std::size_t kInterrupts = 8;
   sc_core::sc_vector<sc_core::sc_in<bool>> irq{"irq", kInterrupts};
+  // While high, the core does nothing. When it goes low, the core starts
+  // from its reset vector, and its interrupt controller with every input
+  // off. ⚠️ QEMU keeps the core's global registers and its TLB as they
+  // were: firmware sets those it relies on (firmware/dsp/start.S). Left
+  // unconnected, it is tied low.
+  sc_core::sc_in<bool> reset{"reset"};
 
   DspCore(const sc_core::sc_module_name& name, const DspCoreConfig& config);
   ~DspCore() override;
@@ -58,6 +64,8 @@ class DspCore : public sc_core::sc_module {
   void invalidate_direct_mem_ptr(sc_dt::uint64 start, sc_dt::uint64 end);
 
   void OnInterrupts();
+  // A thread, because QBox's CPU waits while it finishes a reset.
+  [[noreturn]] void OnReset();
 
   // What an input left unconnected is bound to.
   sc_core::sc_signal<bool> tied_low_{"tied_low"};

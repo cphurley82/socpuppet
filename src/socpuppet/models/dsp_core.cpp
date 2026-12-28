@@ -87,6 +87,12 @@ struct DspCore::Core {
     }
   }
 
+  // The interrupt controller has a reset of its own in QBox, and in the
+  // hardware shares the core's.
+  void SetReset(bool high) {
+    core_.reset->write(high);
+    controller_.reset->write(high);
+  }
   void SetInterrupt(std::size_t input, bool high) {
     controller_.irq_in[input]->write(high);
   }
@@ -149,6 +155,7 @@ DspCore::DspCore(const sc_core::sc_module_name& name,
     : sc_module(name), core_(MakeCore(*this, config)) {
   socket.register_invalidate_direct_mem_ptr(
       this, &DspCore::invalidate_direct_mem_ptr);
+  SC_THREAD(OnReset);
   SC_METHOD(OnInterrupts);
   for (const auto& input : irq) sensitive << input;
   dont_initialize();
@@ -164,6 +171,20 @@ std::unique_ptr<DspCore::Core> DspCore::MakeCore(DspCore& dsp,
 
 void DspCore::before_end_of_elaboration() {
   TieLowIfUnconnected(irq, tied_low_);
+  TieLowIfUnconnected(reset, tied_low_);
+}
+
+// QBox waits inside a write to its reset, and the line may move meanwhile.
+// So it is read again until what was passed on is what it says.
+void DspCore::OnReset() {
+  for (;;) {
+    wait(reset.value_changed_event());
+    bool passed_on = false;
+    do {
+      passed_on = reset.read();
+      core_->SetReset(passed_on);
+    } while (reset.read() != passed_on);
+  }
 }
 
 void DspCore::OnInterrupts() {
