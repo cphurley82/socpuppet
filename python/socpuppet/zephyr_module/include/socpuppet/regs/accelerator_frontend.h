@@ -13,10 +13,10 @@
 #define SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_
 
 /* How many bytes of address space the block takes. */
-#define ACCELERATOR_FRONTEND_SIZE 0x100U
+#define ACCELERATOR_FRONTEND_SIZE 0x1000U
 
 /* What the firmware says of itself. */
-#define ACCELERATOR_FRONTEND_CONTROL       0x00U
+#define ACCELERATOR_FRONTEND_CONTROL       0x000U
 /*
  * The firmware takes requests. The host sees it as `READY` while it has the
  * card enabled; disabling the card clears it.
@@ -24,7 +24,7 @@
 #define ACCELERATOR_FRONTEND_CONTROL_READY (1U << 0U)
 
 /* What the host has done. */
-#define ACCELERATOR_FRONTEND_STATUS                0x04U
+#define ACCELERATOR_FRONTEND_STATUS                0x004U
 /* The host has enabled the card: its rings are set up, and empty. */
 #define ACCELERATOR_FRONTEND_STATUS_ENABLED        (1U << 0U)
 /*
@@ -45,7 +45,7 @@
 #define ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED (1U << 5U)
 
 /* Which bits of `STATUS` raise `cpu_irq` while they are set. */
-#define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE                0x08U
+#define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE                0x008U
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_ENABLED        (1U << 0U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DISABLED       (1U << 1U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL       (1U << 2U)
@@ -54,63 +54,63 @@
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED (1U << 5U)
 
 /* Where the host's request ring is, the low 32 bits. */
-#define ACCELERATOR_FRONTEND_REQUEST_BASE_LOW 0x0CU
+#define ACCELERATOR_FRONTEND_REQUEST_BASE_LOW 0x00CU
 
 /* The high 32 bits of where it is. */
-#define ACCELERATOR_FRONTEND_REQUEST_BASE_HIGH 0x10U
+#define ACCELERATOR_FRONTEND_REQUEST_BASE_HIGH 0x010U
 
 /* How many requests of 64 bytes it has room for. */
-#define ACCELERATOR_FRONTEND_REQUEST_SLOTS 0x14U
+#define ACCELERATOR_FRONTEND_REQUEST_SLOTS 0x014U
 
 /*
  * The slot of the next request the firmware will take. It writes the slot
  * after a request once it has dealt with it, which the host sees.
  */
-#define ACCELERATOR_FRONTEND_REQUEST_HEAD 0x18U
+#define ACCELERATOR_FRONTEND_REQUEST_HEAD 0x018U
 
 /* The host's: the slot after the last request it has put in the ring. */
-#define ACCELERATOR_FRONTEND_REQUEST_TAIL 0x1CU
+#define ACCELERATOR_FRONTEND_REQUEST_TAIL 0x01CU
 
 /* Where the host's response ring is, the low 32 bits. */
-#define ACCELERATOR_FRONTEND_RESPONSE_BASE_LOW 0x20U
+#define ACCELERATOR_FRONTEND_RESPONSE_BASE_LOW 0x020U
 
 /* The high 32 bits of where it is. */
-#define ACCELERATOR_FRONTEND_RESPONSE_BASE_HIGH 0x24U
+#define ACCELERATOR_FRONTEND_RESPONSE_BASE_HIGH 0x024U
 
 /* How many responses of 32 bytes it has room for. */
-#define ACCELERATOR_FRONTEND_RESPONSE_SLOTS 0x28U
+#define ACCELERATOR_FRONTEND_RESPONSE_SLOTS 0x028U
 
 /* The host's: the slot of the next response it will read. */
-#define ACCELERATOR_FRONTEND_RESPONSE_HEAD 0x2CU
+#define ACCELERATOR_FRONTEND_RESPONSE_HEAD 0x02CU
 
 /*
  * The slot after the last response the firmware has written into the ring.
  * Writing it hands the responses before it to the host, and interrupts the
  * host if the ring was empty.
  */
-#define ACCELERATOR_FRONTEND_RESPONSE_TAIL 0x30U
+#define ACCELERATOR_FRONTEND_RESPONSE_TAIL 0x030U
 
 /*
  * The card's serial number, which no other card on the host shares. The host
  * reads it in the card's identity.
  */
-#define ACCELERATOR_FRONTEND_SERIAL_NUMBER 0x34U
+#define ACCELERATOR_FRONTEND_SERIAL_NUMBER 0x034U
 
 /*
  * How many bytes of memory the card has, from where its devicetree says its
  * memory starts.
  */
-#define ACCELERATOR_FRONTEND_MEMORY_SIZE 0x38U
+#define ACCELERATOR_FRONTEND_MEMORY_SIZE 0x038U
 
 /*
  * The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants
  * stopped. Zero until the host writes it, and again whenever the host enables
  * the card.
  */
-#define ACCELERATOR_FRONTEND_ABORT 0x3CU
+#define ACCELERATOR_FRONTEND_ABORT 0x03CU
 
 /* The card's: how far it has got in its boot. */
-#define ACCELERATOR_FRONTEND_BOOT_STAGE              0x40U
+#define ACCELERATOR_FRONTEND_BOOT_STAGE              0x040U
 /*
  * The card boots by itself, from its own flash, and asks the host for
  * nothing. It is so from power-on, and stays so.
@@ -132,24 +132,24 @@
  * The host's: where in its memory the loader it offers is, a boot image, the
  * low 32 bits.
  */
-#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW 0x44U
+#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW 0x044U
 
 /* The host's: the high 32 bits of where it is. */
-#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_HIGH 0x48U
+#define ACCELERATOR_FRONTEND_LOADER_ADDRESS_HIGH 0x048U
 
 /*
  * The host's: how many bytes the loader is, its header among them. Writing it
  * is the offer, so the address goes first. It clears `LOADER_RESULT`, and is
  * dropped unless `BOOT_STAGE` is `ROM`.
  */
-#define ACCELERATOR_FRONTEND_LOADER_LENGTH 0x4CU
+#define ACCELERATOR_FRONTEND_LOADER_LENGTH 0x04CU
 
 /*
  * The card's: what its ROM made of the loader. Until it is written the
  * loader's bytes have to stay where they are. After a refusal the ROM waits
  * for another offer.
  */
-#define ACCELERATOR_FRONTEND_LOADER_RESULT              0x50U
+#define ACCELERATOR_FRONTEND_LOADER_RESULT              0x050U
 /* The card has not said. */
 #define ACCELERATOR_FRONTEND_LOADER_RESULT_NONE         0U
 /* The card has the image, and it is whole. */
@@ -174,7 +174,7 @@
  * registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a
  * time: the card waits for the answer, which puts this back to `NOTHING`.
  */
-#define ACCELERATOR_FRONTEND_IMAGE_ASK         0x54U
+#define ACCELERATOR_FRONTEND_IMAGE_ASK         0x054U
 /* Nothing, or the host has answered. */
 #define ACCELERATOR_FRONTEND_IMAGE_ASK_NOTHING 0U
 /* Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`? */
@@ -185,20 +185,20 @@
 #define ACCELERATOR_FRONTEND_IMAGE_ASK_DONE    3U
 
 /* The card's: which image it asks about, by number. */
-#define ACCELERATOR_FRONTEND_IMAGE_NUMBER          0x58U
+#define ACCELERATOR_FRONTEND_IMAGE_NUMBER          0x058U
 /* The card's firmware. The only one yet. */
 #define ACCELERATOR_FRONTEND_IMAGE_NUMBER_FIRMWARE 1U
 
 /*
  * The card's: the first byte a `READ` is for, counted from the image's start.
  */
-#define ACCELERATOR_FRONTEND_IMAGE_OFFSET 0x5CU
+#define ACCELERATOR_FRONTEND_IMAGE_OFFSET 0x05CU
 
 /* The card's: how many bytes a `READ` is for. */
-#define ACCELERATOR_FRONTEND_IMAGE_LENGTH 0x60U
+#define ACCELERATOR_FRONTEND_IMAGE_LENGTH 0x060U
 
 /* The card's: what became of the image an `END` is about. */
-#define ACCELERATOR_FRONTEND_IMAGE_RESULT              0x64U
+#define ACCELERATOR_FRONTEND_IMAGE_RESULT              0x064U
 /* The card has not said. */
 #define ACCELERATOR_FRONTEND_IMAGE_RESULT_NONE         0U
 /* The card has the image, and it is whole. */
@@ -222,17 +222,17 @@
  * The host's: where in its memory the bytes a `READ` asked for are, the low
  * 32 bits.
  */
-#define ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW 0x68U
+#define ACCELERATOR_FRONTEND_IMAGE_ADDRESS_LOW 0x068U
 
 /* The host's: the high 32 bits of where they are. */
-#define ACCELERATOR_FRONTEND_IMAGE_ADDRESS_HIGH 0x6CU
+#define ACCELERATOR_FRONTEND_IMAGE_ADDRESS_HIGH 0x06CU
 
 /*
  * The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address
  * goes first. It is dropped if the card has asked nothing, and so is `NONE`,
  * which answers nothing.
  */
-#define ACCELERATOR_FRONTEND_IMAGE_ANSWER               0x70U
+#define ACCELERATOR_FRONTEND_IMAGE_ANSWER               0x070U
 /* The host has not answered. */
 #define ACCELERATOR_FRONTEND_IMAGE_ANSWER_NONE          0U
 /*
@@ -251,29 +251,92 @@
  * its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`,
  * before offering a loader.
  */
-#define ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_LOW 0x74U
+#define ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_LOW 0x074U
 
 /* The host's: the high 32 bits of where it is. */
-#define ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_HIGH 0x78U
+#define ACCELERATOR_FRONTEND_BOOT_LOG_ADDRESS_HIGH 0x078U
 
 /*
  * The host's: how many bytes of text there is room for there. Text past them
  * is not written. Zero for a host that wants none.
  */
-#define ACCELERATOR_FRONTEND_BOOT_LOG_SIZE 0x7CU
+#define ACCELERATOR_FRONTEND_BOOT_LOG_SIZE 0x07CU
 
 /*
  * The card's: how many bytes of text it has written there, from the start.
  * Its ROM and then its loader each add to the end, and write this once the
  * bytes are there.
  */
-#define ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH 0x80U
+#define ACCELERATOR_FRONTEND_BOOT_LOG_LENGTH 0x080U
 
 /*
  * How many data channels the card has beside its control channel, as the
  * board made it. 0 for a card with none. The host reads it as `CHANNELS` of
  * its `STATUS`.
  */
-#define ACCELERATOR_FRONTEND_CHANNELS 0x84U
+#define ACCELERATOR_FRONTEND_CHANNELS 0x084U
+
+/*
+ * The data channels' registers: channel n's are at n times `0x100`, so the
+ * first here is channel 1's. Each register is at the offset the control
+ * channel has its own at. A card has the first `CHANNELS` of them, and an
+ * access to the others is refused.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL        0x100U
+#define ACCELERATOR_FRONTEND_CHANNEL_STRIDE 0x100U
+#define ACCELERATOR_FRONTEND_CHANNEL_COUNT  15U
+
+/* What the firmware says of the channel. */
+#define ACCELERATOR_FRONTEND_CHANNEL_CONTROL       0x000U
+/*
+ * The firmware takes requests from the channel. The host sees it as the
+ * channel's `READY` while it has the channel enabled.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_CONTROL_READY (1U << 0U)
+
+/* What the host has done to the channel. */
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS          0x004U
+/* The host has enabled the channel: its rings are set up, and empty. */
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED  (1U << 0U)
+/*
+ * The host has rung the channel's doorbell: it wrote the request ring's tail.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL (1U << 2U)
+
+/* Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. */
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE          0x008U
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED  (1U << 0U)
+#define ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL (1U << 2U)
+
+/*
+ * Where the channel's request ring is in the host's memory, the low 32 bits.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_LOW 0x00CU
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_FRONTEND_CHANNEL_REQUEST_BASE_HIGH 0x010U
+
+/* How many requests of 64 bytes it has room for. */
+#define ACCELERATOR_FRONTEND_CHANNEL_REQUEST_SLOTS 0x014U
+
+/*
+ * The slot of the next request the firmware will take. It writes the slot
+ * after a request once it has dealt with it, which the host sees.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_REQUEST_HEAD 0x018U
+
+/* The host's: the slot after the last request it has put in the ring. */
+#define ACCELERATOR_FRONTEND_CHANNEL_REQUEST_TAIL 0x01CU
+
+/*
+ * Where the channel's response ring is in the host's memory, the low 32 bits.
+ */
+#define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_LOW 0x020U
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_BASE_HIGH 0x024U
+
+/* How many responses of 32 bytes it has room for. */
+#define ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_SLOTS 0x028U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_FRONTEND_H_ */

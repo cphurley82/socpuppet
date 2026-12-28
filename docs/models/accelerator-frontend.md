@@ -97,6 +97,17 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x080` | `BOOT_LOG_LENGTH` | read | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
 | `0x084` | `BOOT_STATUS` | read, write | What the card has done in its boot that the host has not acknowledged yet. Write the ones back first, and then read what they are about: the card goes on meanwhile. Bit 0 `STAGE` (write one to clear): The card has got to another stage: read `BOOT_STAGE`. Bit 1 `LOADER_RESULT` (write one to clear): Its ROM has accepted or refused the loader: read `LOADER_RESULT`. Bit 2 `IMAGE_ASK` (write one to clear): Its loader has asked for something: read `IMAGE_ASK`. Bit 3 `LOG` (write one to clear): It has written more of its boot log: read `BOOT_LOG_LENGTH`. |
 | `0x088` | `BOOT_INTERRUPT_ENABLE` | read, write | Which bits of `BOOT_STATUS` interrupt the host, on vector 0, while they are set. None at power-on, or after a reset of the card. Bit 0 `STAGE`. Bit 1 `LOADER_RESULT`. Bit 2 `IMAGE_ASK`. Bit 3 `LOG`. |
+| `0x100` | `CHANNEL[15]` | 15 blocks, `0x100` bytes apart | The data channels' registers: channel n's are at n times `0x100`, so the first here is channel 1's. Each register is at the offset the control channel has its own at. A card has the first `STATUS.CHANNELS` of them, and an access to the others is refused. |
+| `+0x000` | `CHANNEL.CONTROL` | read, write | What the host asks of the channel. Bit 0 `ENABLE`: The host has set the channel's rings up and wants the card to take requests from it. Setting it puts both rings' heads and tails at 0. It is dropped, and reads back as 0, unless the card's own `STATUS.READY` is set. |
+| `+0x004` | `CHANNEL.STATUS` | read | What the card says of the channel. Bit 0 `READY`: The card's firmware has seen the host enable the channel and takes requests from it. |
+| `+0x008` | `CHANNEL.REQUEST_BASE_LOW` | read, write | Where the channel's request ring is in the host's memory, the low 32 bits. Set it before `ENABLE`. |
+| `+0x00C` | `CHANNEL.REQUEST_BASE_HIGH` | read, write | The high 32 bits of where it is. |
+| `+0x010` | `CHANNEL.REQUEST_SLOTS` | read, write | How many requests of 64 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
+| `+0x014` | `CHANNEL.REQUEST_HEAD` | read | The card's: the slot of the next request it will take. |
+| `+0x018` | `CHANNEL.REQUEST_TAIL` | read, write | The host's: the slot after the last request it has put in the ring. Writing it is the channel's doorbell. |
+| `+0x01C` | `CHANNEL.RESPONSE_BASE_LOW` | read, write | Where the channel's response ring is in the host's memory, the low 32 bits. Set it before `ENABLE`. |
+| `+0x020` | `CHANNEL.RESPONSE_BASE_HIGH` | read, write | The high 32 bits of where it is. |
+| `+0x024` | `CHANNEL.RESPONSE_SLOTS` | read, write | How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`. |
 
 <!-- regs:accelerator_rings end -->
 
@@ -116,40 +127,52 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `CONTROL` | read, write | What the firmware says of itself. Bit 0 `READY`: The firmware takes requests. The host sees it as `READY` while it has the card enabled; disabling the card clears it. |
-| `0x04` | `STATUS` | read, write | What the host has done. Bit 0 `ENABLED` (write one to clear): The host has enabled the card: its rings are set up, and empty. Bit 1 `DISABLED` (write one to clear): The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host before it writes the one back. Bit 2 `DOORBELL` (write one to clear): The host has rung the doorbell: it wrote the request ring's tail. Bit 3 `RESPONSES_READ` (write one to clear): The host has read responses: it wrote the response ring's head, which gives slots back to a ring that may have been full. Bit 4 `LOADER_OFFERED` (write one to clear): The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`. Bit 5 `IMAGE_ANSWERED` (write one to clear): The host has answered the card's loader: read `IMAGE_ANSWER`. |
-| `0x08` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 1 `DISABLED`. Bit 2 `DOORBELL`. Bit 3 `RESPONSES_READ`. Bit 4 `LOADER_OFFERED`. Bit 5 `IMAGE_ANSWERED`. |
-| `0x0C` | `REQUEST_BASE_LOW` | read | Where the host's request ring is, the low 32 bits. |
-| `0x10` | `REQUEST_BASE_HIGH` | read | The high 32 bits of where it is. |
-| `0x14` | `REQUEST_SLOTS` | read | How many requests of 64 bytes it has room for. |
-| `0x18` | `REQUEST_HEAD` | read, write | The slot of the next request the firmware will take. It writes the slot after a request once it has dealt with it, which the host sees. |
-| `0x1C` | `REQUEST_TAIL` | read | The host's: the slot after the last request it has put in the ring. |
-| `0x20` | `RESPONSE_BASE_LOW` | read | Where the host's response ring is, the low 32 bits. |
-| `0x24` | `RESPONSE_BASE_HIGH` | read | The high 32 bits of where it is. |
-| `0x28` | `RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
-| `0x2C` | `RESPONSE_HEAD` | read | The host's: the slot of the next response it will read. |
-| `0x30` | `RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty. |
-| `0x34` | `SERIAL_NUMBER` | read | The card's serial number, which no other card on the host shares. The host reads it in the card's identity. |
-| `0x38` | `MEMORY_SIZE` | read | How many bytes of memory the card has, from where its devicetree says its memory starts. |
-| `0x3C` | `ABORT` | read | The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants stopped. Zero until the host writes it, and again whenever the host enables the card. |
-| `0x40` | `BOOT_STAGE` | read, write | The card's: how far it has got in its boot. 0 `BOOTS_ITSELF`: The card boots by itself, from its own flash, and asks the host for nothing. It is so from power-on, and stays so. 1 `STARTING`: The card boots from its host, and has just been powered on or reset: its ROM has not spoken yet. 2 `ROM`: Its ROM runs, and waits for the host to offer it a loader. 3 `LOADER`: Its loader runs. 4 `FIRMWARE`: Its firmware runs: the host can set its rings up and enable the card. |
-| `0x44` | `LOADER_ADDRESS_LOW` | read | The host's: where in its memory the loader it offers is, a boot image, the low 32 bits. |
-| `0x48` | `LOADER_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
-| `0x4C` | `LOADER_LENGTH` | read | The host's: how many bytes the loader is, its header among them. Writing it is the offer, so the address goes first. It clears `LOADER_RESULT`, and is dropped unless `BOOT_STAGE` is `ROM`. |
-| `0x50` | `LOADER_RESULT` | read, write | The card's: what its ROM made of the loader. Until it is written the loader's bytes have to stay where they are. After a refusal the ROM waits for another offer. 0 `NONE`: The card has not said. 1 `ACCEPTED`: The card has the image, and it is whole. 2 `NOT_AN_IMAGE`: What is there does not start as a boot image does. 3 `WRONG_WIDTH`: It is for a CPU whose registers are of another width. 4 `BAD_CRC`: Its bytes do not come to the CRC in its header. 5 `TOO_BIG`: The card has no room for it where it is to go. 6 `CUT_SHORT`: Its header says it has more bytes than the host has of it. 7 `HOST_MEMORY`: The host's memory could not be read where the host said it was. 8 `MISSING`: The host said it has no such image. |
-| `0x54` | `IMAGE_ASK` | read, write | The card's: what its loader asks of the host. Writing it asks, so the registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a time: the card waits for the answer, which puts this back to `NOTHING`. 0 `NOTHING`: Nothing, or the host has answered. 1 `READ`: Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`? 2 `END`: Nothing more of this image: `IMAGE_RESULT` says what became of it. 3 `DONE`: No more images: the host can let go of them all. |
-| `0x58` | `IMAGE_NUMBER` | read, write | The card's: which image it asks about, by number. 1 `FIRMWARE`: The card's firmware. The only one yet. |
-| `0x5C` | `IMAGE_OFFSET` | read, write | The card's: the first byte a `READ` is for, counted from the image's start. |
-| `0x60` | `IMAGE_LENGTH` | read, write | The card's: how many bytes a `READ` is for. |
-| `0x64` | `IMAGE_RESULT` | read, write | The card's: what became of the image an `END` is about. 0 `NONE`: The card has not said. 1 `ACCEPTED`: The card has the image, and it is whole. 2 `NOT_AN_IMAGE`: What is there does not start as a boot image does. 3 `WRONG_WIDTH`: It is for a CPU whose registers are of another width. 4 `BAD_CRC`: Its bytes do not come to the CRC in its header. 5 `TOO_BIG`: The card has no room for it where it is to go. 6 `CUT_SHORT`: Its header says it has more bytes than the host has of it. 7 `HOST_MEMORY`: The host's memory could not be read where the host said it was. 8 `MISSING`: The host said it has no such image. |
-| `0x68` | `IMAGE_ADDRESS_LOW` | read | The host's: where in its memory the bytes a `READ` asked for are, the low 32 bits. |
-| `0x6C` | `IMAGE_ADDRESS_HIGH` | read | The host's: the high 32 bits of where they are. |
-| `0x70` | `IMAGE_ANSWER` | read | The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing, and so is `NONE`, which answers nothing. 0 `NONE`: The host has not answered. 1 `OK`: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay there until the card asks something else. For the others, the host has seen it. 2 `NO_SUCH_IMAGE`: The host has no image of that number. 3 `NOT_IN_IMAGE`: It has the image, and the image does not have all of those bytes. |
-| `0x74` | `BOOT_LOG_ADDRESS_LOW` | read | The host's: where in its memory the card is to write its boot log, the text its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`, before offering a loader. |
-| `0x78` | `BOOT_LOG_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
-| `0x7C` | `BOOT_LOG_SIZE` | read | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
-| `0x80` | `BOOT_LOG_LENGTH` | read, write | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
-| `0x84` | `CHANNELS` | read | How many data channels the card has beside its control channel, as the board made it. 0 for a card with none. The host reads it as `CHANNELS` of its `STATUS`. |
+| `0x000` | `CONTROL` | read, write | What the firmware says of itself. Bit 0 `READY`: The firmware takes requests. The host sees it as `READY` while it has the card enabled; disabling the card clears it. |
+| `0x004` | `STATUS` | read, write | What the host has done. Bit 0 `ENABLED` (write one to clear): The host has enabled the card: its rings are set up, and empty. Bit 1 `DISABLED` (write one to clear): The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host before it writes the one back. Bit 2 `DOORBELL` (write one to clear): The host has rung the doorbell: it wrote the request ring's tail. Bit 3 `RESPONSES_READ` (write one to clear): The host has read responses: it wrote the response ring's head, which gives slots back to a ring that may have been full. Bit 4 `LOADER_OFFERED` (write one to clear): The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`. Bit 5 `IMAGE_ANSWERED` (write one to clear): The host has answered the card's loader: read `IMAGE_ANSWER`. |
+| `0x008` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 1 `DISABLED`. Bit 2 `DOORBELL`. Bit 3 `RESPONSES_READ`. Bit 4 `LOADER_OFFERED`. Bit 5 `IMAGE_ANSWERED`. |
+| `0x00C` | `REQUEST_BASE_LOW` | read | Where the host's request ring is, the low 32 bits. |
+| `0x010` | `REQUEST_BASE_HIGH` | read | The high 32 bits of where it is. |
+| `0x014` | `REQUEST_SLOTS` | read | How many requests of 64 bytes it has room for. |
+| `0x018` | `REQUEST_HEAD` | read, write | The slot of the next request the firmware will take. It writes the slot after a request once it has dealt with it, which the host sees. |
+| `0x01C` | `REQUEST_TAIL` | read | The host's: the slot after the last request it has put in the ring. |
+| `0x020` | `RESPONSE_BASE_LOW` | read | Where the host's response ring is, the low 32 bits. |
+| `0x024` | `RESPONSE_BASE_HIGH` | read | The high 32 bits of where it is. |
+| `0x028` | `RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
+| `0x02C` | `RESPONSE_HEAD` | read | The host's: the slot of the next response it will read. |
+| `0x030` | `RESPONSE_TAIL` | read, write | The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host if the ring was empty. |
+| `0x034` | `SERIAL_NUMBER` | read | The card's serial number, which no other card on the host shares. The host reads it in the card's identity. |
+| `0x038` | `MEMORY_SIZE` | read | How many bytes of memory the card has, from where its devicetree says its memory starts. |
+| `0x03C` | `ABORT` | read | The host's `ABORT`: the ID of the last of the `EXECUTE`s the host wants stopped. Zero until the host writes it, and again whenever the host enables the card. |
+| `0x040` | `BOOT_STAGE` | read, write | The card's: how far it has got in its boot. 0 `BOOTS_ITSELF`: The card boots by itself, from its own flash, and asks the host for nothing. It is so from power-on, and stays so. 1 `STARTING`: The card boots from its host, and has just been powered on or reset: its ROM has not spoken yet. 2 `ROM`: Its ROM runs, and waits for the host to offer it a loader. 3 `LOADER`: Its loader runs. 4 `FIRMWARE`: Its firmware runs: the host can set its rings up and enable the card. |
+| `0x044` | `LOADER_ADDRESS_LOW` | read | The host's: where in its memory the loader it offers is, a boot image, the low 32 bits. |
+| `0x048` | `LOADER_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
+| `0x04C` | `LOADER_LENGTH` | read | The host's: how many bytes the loader is, its header among them. Writing it is the offer, so the address goes first. It clears `LOADER_RESULT`, and is dropped unless `BOOT_STAGE` is `ROM`. |
+| `0x050` | `LOADER_RESULT` | read, write | The card's: what its ROM made of the loader. Until it is written the loader's bytes have to stay where they are. After a refusal the ROM waits for another offer. 0 `NONE`: The card has not said. 1 `ACCEPTED`: The card has the image, and it is whole. 2 `NOT_AN_IMAGE`: What is there does not start as a boot image does. 3 `WRONG_WIDTH`: It is for a CPU whose registers are of another width. 4 `BAD_CRC`: Its bytes do not come to the CRC in its header. 5 `TOO_BIG`: The card has no room for it where it is to go. 6 `CUT_SHORT`: Its header says it has more bytes than the host has of it. 7 `HOST_MEMORY`: The host's memory could not be read where the host said it was. 8 `MISSING`: The host said it has no such image. |
+| `0x054` | `IMAGE_ASK` | read, write | The card's: what its loader asks of the host. Writing it asks, so the registers it is about go first, and clears `IMAGE_ANSWER`. One thing at a time: the card waits for the answer, which puts this back to `NOTHING`. 0 `NOTHING`: Nothing, or the host has answered. 1 `READ`: Where are `IMAGE_LENGTH` bytes of the image, from `IMAGE_OFFSET`? 2 `END`: Nothing more of this image: `IMAGE_RESULT` says what became of it. 3 `DONE`: No more images: the host can let go of them all. |
+| `0x058` | `IMAGE_NUMBER` | read, write | The card's: which image it asks about, by number. 1 `FIRMWARE`: The card's firmware. The only one yet. |
+| `0x05C` | `IMAGE_OFFSET` | read, write | The card's: the first byte a `READ` is for, counted from the image's start. |
+| `0x060` | `IMAGE_LENGTH` | read, write | The card's: how many bytes a `READ` is for. |
+| `0x064` | `IMAGE_RESULT` | read, write | The card's: what became of the image an `END` is about. 0 `NONE`: The card has not said. 1 `ACCEPTED`: The card has the image, and it is whole. 2 `NOT_AN_IMAGE`: What is there does not start as a boot image does. 3 `WRONG_WIDTH`: It is for a CPU whose registers are of another width. 4 `BAD_CRC`: Its bytes do not come to the CRC in its header. 5 `TOO_BIG`: The card has no room for it where it is to go. 6 `CUT_SHORT`: Its header says it has more bytes than the host has of it. 7 `HOST_MEMORY`: The host's memory could not be read where the host said it was. 8 `MISSING`: The host said it has no such image. |
+| `0x068` | `IMAGE_ADDRESS_LOW` | read | The host's: where in its memory the bytes a `READ` asked for are, the low 32 bits. |
+| `0x06C` | `IMAGE_ADDRESS_HIGH` | read | The host's: the high 32 bits of where they are. |
+| `0x070` | `IMAGE_ANSWER` | read | The host's: its answer to `IMAGE_ASK`. Writing it answers, so the address goes first. It is dropped if the card has asked nothing, and so is `NONE`, which answers nothing. 0 `NONE`: The host has not answered. 1 `OK`: For a `READ`, the bytes are at `IMAGE_ADDRESS_LOW` and `HIGH`, and stay there until the card asks something else. For the others, the host has seen it. 2 `NO_SUCH_IMAGE`: The host has no image of that number. 3 `NOT_IN_IMAGE`: It has the image, and the image does not have all of those bytes. |
+| `0x074` | `BOOT_LOG_ADDRESS_LOW` | read | The host's: where in its memory the card is to write its boot log, the text its ROM and its loader say, the low 32 bits. Set it, and `BOOT_LOG_SIZE`, before offering a loader. |
+| `0x078` | `BOOT_LOG_ADDRESS_HIGH` | read | The host's: the high 32 bits of where it is. |
+| `0x07C` | `BOOT_LOG_SIZE` | read | The host's: how many bytes of text there is room for there. Text past them is not written. Zero for a host that wants none. |
+| `0x080` | `BOOT_LOG_LENGTH` | read, write | The card's: how many bytes of text it has written there, from the start. Its ROM and then its loader each add to the end, and write this once the bytes are there. |
+| `0x084` | `CHANNELS` | read | How many data channels the card has beside its control channel, as the board made it. 0 for a card with none. The host reads it as `CHANNELS` of its `STATUS`. |
+| `0x100` | `CHANNEL[15]` | 15 blocks, `0x100` bytes apart | The data channels' registers: channel n's are at n times `0x100`, so the first here is channel 1's. Each register is at the offset the control channel has its own at. A card has the first `CHANNELS` of them, and an access to the others is refused. |
+| `+0x000` | `CHANNEL.CONTROL` | read, write | What the firmware says of the channel. Bit 0 `READY`: The firmware takes requests from the channel. The host sees it as the channel's `READY` while it has the channel enabled. |
+| `+0x004` | `CHANNEL.STATUS` | read, write | What the host has done to the channel. Bit 0 `ENABLED` (write one to clear): The host has enabled the channel: its rings are set up, and empty. Bit 2 `DOORBELL` (write one to clear): The host has rung the channel's doorbell: it wrote the request ring's tail. |
+| `+0x008` | `CHANNEL.INTERRUPT_ENABLE` | read, write | Which bits of the channel's `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 2 `DOORBELL`. |
+| `+0x00C` | `CHANNEL.REQUEST_BASE_LOW` | read | Where the channel's request ring is in the host's memory, the low 32 bits. |
+| `+0x010` | `CHANNEL.REQUEST_BASE_HIGH` | read | The high 32 bits of where it is. |
+| `+0x014` | `CHANNEL.REQUEST_SLOTS` | read | How many requests of 64 bytes it has room for. |
+| `+0x018` | `CHANNEL.REQUEST_HEAD` | read, write | The slot of the next request the firmware will take. It writes the slot after a request once it has dealt with it, which the host sees. |
+| `+0x01C` | `CHANNEL.REQUEST_TAIL` | read | The host's: the slot after the last request it has put in the ring. |
+| `+0x020` | `CHANNEL.RESPONSE_BASE_LOW` | read | Where the channel's response ring is in the host's memory, the low 32 bits. |
+| `+0x024` | `CHANNEL.RESPONSE_BASE_HIGH` | read | The high 32 bits of where it is. |
+| `+0x028` | `CHANNEL.RESPONSE_SLOTS` | read | How many responses of 32 bytes it has room for. |
 
 <!-- regs:accelerator_frontend end -->
 

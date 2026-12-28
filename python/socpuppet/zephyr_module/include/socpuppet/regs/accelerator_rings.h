@@ -306,4 +306,70 @@
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_IMAGE_ASK     (1U << 2U)
 #define ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_LOG           (1U << 3U)
 
+/*
+ * The data channels' registers: channel n's are at n times `0x100`, so the
+ * first here is channel 1's. Each register is at the offset the control
+ * channel has its own at. A card has the first `STATUS.CHANNELS` of them, and
+ * an access to the others is refused.
+ */
+#define ACCELERATOR_RINGS_CHANNEL        0x100U
+#define ACCELERATOR_RINGS_CHANNEL_STRIDE 0x100U
+#define ACCELERATOR_RINGS_CHANNEL_COUNT  15U
+
+/* What the host asks of the channel. */
+#define ACCELERATOR_RINGS_CHANNEL_CONTROL        0x000U
+/*
+ * The host has set the channel's rings up and wants the card to take requests
+ * from it. Setting it puts both rings' heads and tails at 0. It is dropped,
+ * and reads back as 0, unless the card's own `STATUS.READY` is set.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE (1U << 0U)
+
+/* What the card says of the channel. */
+#define ACCELERATOR_RINGS_CHANNEL_STATUS       0x004U
+/*
+ * The card's firmware has seen the host enable the channel and takes requests
+ * from it.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_STATUS_READY (1U << 0U)
+
+/*
+ * Where the channel's request ring is in the host's memory, the low 32 bits.
+ * Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_REQUEST_BASE_LOW 0x008U
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_CHANNEL_REQUEST_BASE_HIGH 0x00CU
+
+/*
+ * How many requests of 64 bytes the ring has room for, one of them always
+ * empty. Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_REQUEST_SLOTS 0x010U
+
+/* The card's: the slot of the next request it will take. */
+#define ACCELERATOR_RINGS_CHANNEL_REQUEST_HEAD 0x014U
+
+/*
+ * The host's: the slot after the last request it has put in the ring. Writing
+ * it is the channel's doorbell.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_REQUEST_TAIL 0x018U
+
+/*
+ * Where the channel's response ring is in the host's memory, the low 32 bits.
+ * Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_LOW 0x01CU
+
+/* The high 32 bits of where it is. */
+#define ACCELERATOR_RINGS_CHANNEL_RESPONSE_BASE_HIGH 0x020U
+
+/*
+ * How many responses of 32 bytes the ring has room for, one of them always
+ * empty. Set it before `ENABLE`.
+ */
+#define ACCELERATOR_RINGS_CHANNEL_RESPONSE_SLOTS 0x024U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RINGS_H_ */
