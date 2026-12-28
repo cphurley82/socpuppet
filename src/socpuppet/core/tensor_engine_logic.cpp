@@ -171,7 +171,10 @@ bool TensorEngineLogic::Run(const Job& job) {
     return false;
   }
   for (std::uint32_t step = 0; step < job.list_length; ++step) {
-    fault_ = Step(job.list_address + (step * TENSOR_DESCRIPTOR_SIZE));
+    // In 64 bits: past the end of the 32-bit map is nowhere, and not its
+    // start.
+    fault_ =
+        Step(job.list_address + (std::uint64_t{step} * TENSOR_DESCRIPTOR_SIZE));
     if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
       failed_at_ = step;
       return false;
@@ -194,7 +197,7 @@ std::uint32_t TensorEngineLogic::Write(const Place& place,
                                           : TENSOR_ENGINE_FAULT_STEP;
 }
 
-std::uint32_t TensorEngineLogic::Step(std::uint32_t descriptor) {
+std::uint32_t TensorEngineLogic::Step(std::uint64_t descriptor) {
   std::array<std::uint8_t, TENSOR_DESCRIPTOR_SIZE> words{};
   if (!memory_.Read(descriptor, words)) return TENSOR_ENGINE_FAULT_STEP;
   const std::uint32_t operands = WordAt(words, TENSOR_DESCRIPTOR_OPERANDS);

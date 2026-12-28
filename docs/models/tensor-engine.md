@@ -169,6 +169,7 @@ Beside what is above, it says:
 
 - **A step is done or it is refused.** Of a refused step nothing is written, not even the part of its result that has a place. The steps before it are done, the ones after it are not, and the engine takes the next `RUN`.
 - **Shapes are worked out without overflow.** Parameters are 32 bits each, so `rows × columns × 4` can be more than 32 bits hold, and a step whose lengths only match what is left is refused.
+- **Nor does an address wrap.** A list or a tensor that goes on past the end of the 32-bit address map is refused there, and does not go on at its start.
 - **An operand may be anywhere that is a multiple of 4**, and of nothing more: a tensor can be a part of another. A list starts at a multiple of 16.
 - **A result may take the place of an operand**: `ADD`'s of either one it is as long as, `RELU`'s of its operand, and `SCATTER`'s of its matrix. 🎓 Programs add to their activations and keep a cache in place. An engine need not allow it of any other step.
 - **A write that means nothing is refused on the bus**: a command there is not, a `RUN` while `BUSY`, a register that is only read. A debugger reads the registers and cannot write them.
