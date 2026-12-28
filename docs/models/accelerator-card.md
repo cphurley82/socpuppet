@@ -170,6 +170,7 @@ The answer is the same, and the host's code does not change: the two firmwares a
 - `card.execute` starts a run and returns a `Job`, and `card.wait(job)` waits for it, so several can be in flight at once. `card.run` is the two together, and `program.output_length` says how long the output is. Both take `entry=`, for [a program of several entries](#a-program-of-several-entries).
 - `card.start_load` sends a program and `card.finish_load` waits for the card to have loaded it, the same way: `card.load` is the two together, and a host with several cards sends each its program before it waits for any ([`load_together`](../blade.md#the-collectives)).
 - A response that is not OK raises `sp.AcceleratorError`, which carries the status and the detail.
+- `card.open_channel()` gives another user of the card a channel of its own, on a card made with some ([several users of one card](#several-users-of-one-card)).
 - `card.identify()` gives the card's `sp.Identity`: how much memory it has and has free, how many programs it holds, its serial number, which version of this interface it speaks, and which firmware it runs (`"socpuppet zephyr"`, or `"socpuppet script"` for the stand-in).
 
 ### A program
@@ -647,7 +648,96 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 ### Several users of one card
 
-A card can have more than one pair of rings, so that several programs on its host share it with none of them in another's way: `accelerator(host=..., channels=2)` has two **data channels** beside the control channel, which is the pair of rings on this page. Each has a doorbell, an interrupt and an `ABORT` of its own, and a program belongs to the channel it was loaded on. [The frontend's page](accelerator-frontend.md#channels) has a channel's life, and what a driver and a firmware each have to do. 🚧 The registers are there, and the card's firmware and the runtime do not use them yet.
+🌱 One card is often shared: two programs on its host, neither knowing of the other, each with a model of its own to run. On the pair of rings this page has described so far they would have to agree on everything, down to which numbers their requests have. So a card can have more pairs. Each pair, with its own doorbell, interrupt and `ABORT`, is a **channel**: the pair every card has is the **control channel**, and `accelerator(host=..., channels=2)` has two **data channels** beside it, one for each of two users.
+
+In the 🧵 runtime `card.open_channel()` gives a user the lowest data channel that is free, as an `sp.CardChannel`. It loads, runs, aborts and unloads as a `Card` does, and `close()` gives the channel back:
+
+```python
+import struct
+
+import numpy as np
+import socpuppet as sp
+from socpuppet import tensor_operations as ops
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    scripted_firmware,
+)
+
+def adding(number):
+    """A program that adds `number` to a float."""
+    program = sp.Program()
+    x = program.input(4)
+    more = program.constant(np.array([number], dtype="<f4"))
+    y = program.scratch(4)
+    program.step(ops.ADD, [x, more], y, parameters=(1, 1))
+    program.output(y)
+    return program.image()
+
+answers = []
+
+def host():
+    card = yield from bring_up_the_card()
+    spam = yield from card.open_channel()
+    eggs = yield from card.open_channel()
+    adds_one = yield from spam.load(adding(1))
+    adds_ten = yield from eggs.load(adding(10))
+    # Both runs are under way before either is waited for.
+    half = struct.pack("<f", 0.5)
+    spams = yield from spam.execute(adds_one, half, 4)
+    eggss = yield from eggs.execute(adds_ten, half, 4)
+    answers.append((yield from eggs.wait(eggss)))
+    yield from eggs.close()
+    answers.append((yield from spam.wait(spams)))
+    yield from spam.close()
+    yield from card.close()
+    answers.append("the end")
+
+board = accelerator(host=host, firmware=scripted_firmware().script, channels=2)
+board.platform.build()
+board.platform.run_until(lambda: "the end" in answers, timeout=sp.ms(100))
+print(*(struct.unpack("<f", answer)[0] for answer in answers[:2]))
+```
+
+It prints `10.5 1.5`: each user has its own answer, whichever is asked for first.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 190}}}%%
+sequenceDiagram
+    participant spam as 🧵 spam's CardChannel
+    participant eggs as 🧵 eggs's CardChannel
+    participant fe as the frontend
+    participant fw as the card's firmware
+    spam->>fe: channel 1: EXECUTE, and its doorbell
+    fe-)fw: cpu_irq
+    eggs->>fe: channel 2: EXECUTE, and its doorbell
+    fw->>fw: spam's run, to its end
+    fw->>fe: channel 1's RESPONSE_TAIL
+    fe-)spam: vector 1
+    fw->>fw: eggs's run, to its end
+    fw->>fe: channel 2's RESPONSE_TAIL
+    fe-)eggs: vector 2
+    eggs->>fe: close(): channel 2 is disabled
+    fw->>fw: stop eggs's runs, unload its programs
+    fw->>fe: DISABLED is dealt with
+    eggs->>fe: is RELEASING clear?
+    eggs->>eggs: give back the memory of its rings and buffers
+    Note over spam: goes on as if nothing had happened
+```
+
+How to read it: time runs down the page. The card has one tensor engine, so the runs are one after the other, taking a request from each channel in turn; what is at once is the asking. At the bottom one user leaves, and only once the card has let go of its channel is its memory anybody else's.
+
+What a user can rely on, and what it is told when it cannot:
+
+- **What it was given is its own.** A program belongs to the channel it was loaded on, and the card refuses its handle on any other. The runtime refuses it sooner: another user's handle or `Job` is a `ValueError`, with nothing sent. 💡 Each channel counts its requests from 1, so another's run would most likely pass for one of your own.
+- **With no channel to give**, `open_channel()` raises `sp.NoChannel`, which says why and what to do: all are in use, the card was made with none, its firmware is from before there were any, or it is reached through the Linux driver, which has none yet.
+- **After `close()`** the card has forgotten the user's programs and stopped its runs, and using the channel is a `ValueError`.
+- **When the card is reset or closed**, every channel goes with it. A user's next use of its own, or its wait for a run, raises `sp.ChannelLost`, which is a kind of `sp.CardWasReset`. An output it had not fetched yet is lost too, with the buffer it was in. Open another once the card is up again, and load the programs again.
+- ⚠️ **The card opens and closes a channel between one run and the next**, except that closing stops that user's own run. So both wait for another user's run, for up to a second of simulated time, and then raise `TimeoutError`. The first `open_channel()` after a card starts also asks the card which version it speaks, and waits for that as long as the run takes. A `close()` that did so can be called again, and until one has returned the memory stays the channel's.
+
+`card.with_channel(use)` opens a channel, does the steps `use(channel)`, and closes it however they end. 💡 It is there because a Python `with` block cannot be: closing a channel takes steps on the bus, and the end of a `with` block has no way to `yield` them.
+
+[The frontend's page](accelerator-frontend.md#channels) has the registers, and what a driver and a firmware each have to do. 🚧 The 🎭 stand-in for the card's firmware answers on every channel; the Zephyr firmware and the card's Linux driver keep to the control channel so far.
 
 ## Test it
 
@@ -656,12 +746,13 @@ A card can have more than one pair of rings, so that several programs on its hos
 | The host interface's contract: identify, load, run, unload, abort, reset and every refusal, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | A boot from the host, on 🎭 the stand-in: a good one, every refusal, a card that stops or starts again half way, and a reset | `uv run pytest tests/python/test_accelerator_host_boot.py` | the build |
 | The same with the real ROM, loader and firmware on the card's CPU | `uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py` | the build; the Zephyr firmware and the boot ROMs (`uv run firmware/build.py zephyr rom`) |
-| Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the same |
+| Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build |
+| Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out
 
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
-- **More than one user of its programs.** 🚧 The card can have [a channel for each](#several-users-of-one-card), and its firmware answers on the control channel alone so far.
+- **Fair shares, and walls, between its users.** [Several users](#several-users-of-one-card) take turns a request at a time, so one with long runs has more of the engine, and nobody has a priority. The card's memory is one pool that any of them can fill, and its window on the scale-up link is one, so one user's program that exports memory leaves no room for another's. 🚧 With the Zephyr firmware the card has one user still.
 - **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when the host has no [IOMMU](iommu.md), the part of a host that confines a device's DMA to the memory it was given. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, or made from a PyTorch model's graph by [the backend for `torch.compile`](../torch-backend.md), and either way its steps are the tensor engine's own.
@@ -671,6 +762,6 @@ A card can have more than one pair of rings, so that several programs on its hos
 
 - `python/socpuppet/boards/accelerator_card.py` describes the card: its devices, where each is on its CPU's bus, and the PCIe function the host sees. `python/socpuppet/boards/accelerator.py` puts cards beneath 🎭 a scripted host and brings them up, and `python/socpuppet/boards/host.py` puts them in the host board's slots.
 - `firmware/accelerator/` is the Zephyr firmware, and `python/socpuppet/accelerator_firmware.py` 🎭 its stand-in.
-- `python/socpuppet/accelerator_host.py` is the 🧵 runtime, `accelerator_boot.py` the host's side of a boot, `accelerator_rom.py` 🎭 the stand-in for the card's ROM and loader, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
+- `python/socpuppet/accelerator_host.py` is the 🧵 runtime. Its `CardUser` is what a `Card` and a `CardChannel` have in common, and `CardDriver` what it asks of a driver: `open_channel` there gives another user a way to the card and says nothing of registers, so a kernel's driver can do it by having its device's file opened again. Beside it are `accelerator_boot.py` the host's side of a boot, `accelerator_rom.py` 🎭 the stand-in for the card's ROM and loader, `accelerator_messages.py` the messages and `accelerator_program.py` the programs.
 - `regs/accelerator_request.rdl`, `accelerator_response.rdl`, `accelerator_identity.rdl`, `accelerator_program.rdl` and `accelerator_entry.rdl` say the formats once. The tables here, the firmware's C headers and the runtime's Python modules are made from them.
 - `tests/python/test_accelerator_contract.py` is the host interface's contract, and both firmwares are held to it, on a card that boots itself and on one its host boots: the same requests, the same answers. `tests/python/test_accelerator_cards.py` holds four cards on one host to it, on both firmwares, `tests/python/test_scale_up_link.py` two cards on a scale-up link, `tests/python/test_scale_up_forwarder.py` three joined with no switch, `tests/python/test_linux_accelerator_cards.py` has Linux find four on the host board, and `tests/python/test_linux_card_driver.py` has its driver bind them ([card-linux-driver.md](card-linux-driver.md)). `tests/python/test_accelerator_board.py` holds the Zephyr board to the card's description.
