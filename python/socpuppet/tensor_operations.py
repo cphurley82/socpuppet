@@ -326,7 +326,9 @@ def attention(
     of the head's size; a position's scores for the positions after it
     are left out, and the rest made weights that add up to one (a
     softmax), which mix the head's values. None, which fails the step, for
-    operands that are not the shapes the parameters say.
+    operands that are not the shapes the parameters say, or for so many
+    positions that a head's scores, one for each pair, are longer than a
+    tensor may be: more than 8192.
 
     💡 Each head is worked out on its own, so a head's answer is the same
     to the last bit whichever heads are worked out beside it.
@@ -340,6 +342,8 @@ def attention(
         return None
     if positions * width == 0:
         return _NOTHING
+    if _too_long(positions, positions):
+        return None
     queries, keys, values = (
         np.frombuffer(operand, dtype=_FLOAT).reshape(positions, width)
         for operand in operands
