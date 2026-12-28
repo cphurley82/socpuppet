@@ -39,7 +39,8 @@ void SetHigh(std::uint64_t& into, std::uint32_t value) {
 // which are all of them.
 constexpr std::uint32_t kChannelCanInterrupt =
     ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_ENABLED |
-    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL;
+    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_DOORBELL |
+    ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ;
 
 // The bits of the card's own that may, which are all of them too.
 constexpr std::uint32_t kCanInterrupt =
@@ -507,8 +508,22 @@ bool AcceleratorFrontendLogic::CpuInterrupting() const {
 }
 
 bool AcceleratorFrontendLogic::Interrupting(std::size_t vector) const {
+  if (vector > 0) {
+    const Channel& channel = data_channels_[vector - 1];
+    return channel.asking && !channel.quieted;
+  }
   const bool booting = (boot_events_ & boot_interrupt_enable_) != 0;
-  return vector == 0 && (control_.asking || booting) && !control_.quieted;
+  return (control_.asking || booting) && !control_.quieted;
+}
+
+bool AcceleratorFrontendLogic::Quieted() const {
+  return control_.quieted ||
+         std::ranges::any_of(data_channels_, &Channel::quieted);
+}
+
+void AcceleratorFrontendLogic::Rearm() {
+  control_.quieted = false;
+  for (Channel& channel : data_channels_) channel.quieted = false;
 }
 
 }  // namespace socpuppet

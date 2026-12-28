@@ -248,11 +248,15 @@ CHANNEL_STATUS = 0x004
 CHANNEL_STATUS_ENABLED = 1 << 0
 #: The host has rung the channel's doorbell: it wrote the request ring's tail.
 CHANNEL_STATUS_DOORBELL = 1 << 2
+#: The host has read responses of the channel's: it wrote the response ring's
+#: head.
+CHANNEL_STATUS_RESPONSES_READ = 1 << 3
 
 #: Which bits of the channel's `STATUS` raise `cpu_irq` while they are set.
 CHANNEL_INTERRUPT_ENABLE = 0x008
 CHANNEL_INTERRUPT_ENABLE_ENABLED = 1 << 0
 CHANNEL_INTERRUPT_ENABLE_DOORBELL = 1 << 2
+CHANNEL_INTERRUPT_ENABLE_RESPONSES_READ = 1 << 3
 
 #: Where the channel's request ring is in the host's memory, the low 32 bits.
 CHANNEL_REQUEST_BASE_LOW = 0x00C
@@ -278,3 +282,11 @@ CHANNEL_RESPONSE_BASE_HIGH = 0x024
 
 #: How many responses of 32 bytes it has room for.
 CHANNEL_RESPONSE_SLOTS = 0x028
+
+#: The host's: the slot of the next response it will read.
+CHANNEL_RESPONSE_HEAD = 0x02C
+
+#: The slot after the last response the firmware has written into the ring.
+#: Writing it hands the responses before it to the host, and interrupts the
+#: host on the channel's own vector if the ring was empty.
+CHANNEL_RESPONSE_TAIL = 0x030

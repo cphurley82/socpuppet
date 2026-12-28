@@ -347,6 +347,16 @@ addrmap accelerator_rings {
             desc = "How many responses of 32 bytes the ring has room for, one of them always empty. Set it before `ENABLE`.";
             field { sw = rw; } VALUE[31:0] = 0;
         } RESPONSE_SLOTS @ 0x24;
+
+        reg {
+            desc = "The host's: the slot of the next response it will read. Writing it gives the slots before it back to the card, and acknowledges the channel's interrupt and no other channel's. After writing it, read `RESPONSE_TAIL` again, as on the control channel.";
+            field { sw = rw; } VALUE[31:0] = 0;
+        } RESPONSE_HEAD @ 0x28;
+
+        reg {
+            desc = "The card's: the slot after the last response it has written. When it moves on from the head, the ring was empty and is not, the card interrupts on the channel's own vector: vector n for channel n.";
+            field { sw = r; } VALUE[31:0] = 0;
+        } RESPONSE_TAIL @ 0x2C;
     } CHANNEL[15] @ 0x100 += 0x100;
 };
 

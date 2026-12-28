@@ -184,12 +184,17 @@ addrmap accelerator_frontend {
                 sw = rw; onwrite = woclr;
                 desc = "The host has rung the channel's doorbell: it wrote the request ring's tail.";
             } DOORBELL[2:2] = 0;
+            field {
+                sw = rw; onwrite = woclr;
+                desc = "The host has read responses of the channel's: it wrote the response ring's head.";
+            } RESPONSES_READ[3:3] = 0;
         } STATUS @ 0x04;
 
         reg {
             desc = "Which bits of the channel's `STATUS` raise `cpu_irq` while they are set.";
             field { sw = rw; } ENABLED[0:0] = 0;
             field { sw = rw; } DOORBELL[2:2] = 0;
+            field { sw = rw; } RESPONSES_READ[3:3] = 0;
         } INTERRUPT_ENABLE @ 0x08;
 
         reg {
@@ -231,5 +236,15 @@ addrmap accelerator_frontend {
             desc = "How many responses of 32 bytes it has room for.";
             field { sw = r; } VALUE[31:0] = 0;
         } RESPONSE_SLOTS @ 0x28;
+
+        reg {
+            desc = "The host's: the slot of the next response it will read.";
+            field { sw = r; } VALUE[31:0] = 0;
+        } RESPONSE_HEAD @ 0x2C;
+
+        reg {
+            desc = "The slot after the last response the firmware has written into the ring. Writing it hands the responses before it to the host, and interrupts the host on the channel's own vector if the ring was empty.";
+            field { sw = rw; } VALUE[31:0] = 0;
+        } RESPONSE_TAIL @ 0x30;
     } CHANNEL[15] @ 0x100 += 0x100;
 };

@@ -293,3 +293,14 @@ CHANNEL_RESPONSE_BASE_HIGH = 0x020
 #: How many responses of 32 bytes the ring has room for, one of them always
 #: empty. Set it before `ENABLE`.
 CHANNEL_RESPONSE_SLOTS = 0x024
+
+#: The host's: the slot of the next response it will read. Writing it gives
+#: the slots before it back to the card, and acknowledges the channel's
+#: interrupt and no other channel's. After writing it, read `RESPONSE_TAIL`
+#: again, as on the control channel.
+CHANNEL_RESPONSE_HEAD = 0x028
+
+#: The card's: the slot after the last response it has written. When it moves
+#: on from the head, the ring was empty and is not, the card interrupts on the
+#: channel's own vector: vector n for channel n.
+CHANNEL_RESPONSE_TAIL = 0x02C
