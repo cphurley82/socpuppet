@@ -156,3 +156,16 @@ foreach(example linux_hello linux_on_the_drive linux_cable)
                        PROPERTIES SKIP_RETURN_CODE 77
                                   LABELS "${label_${example}}")
 endforeach()
+
+# 🐧 The last step of a card's boot's lab (docs/labs/card-boot.md): a QEMU
+# guest whose driver boots the card. It is a second or two, but few builds
+# have what it needs (libvfio-user, QEMU 10.1 and the guest), and without
+# one of them it counts as skipped. So it runs where the guest's own tests
+# do, in the dev test preset.
+add_test(NAME example_card_boot_linux
+  COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
+          ${SOCPUPPET_TEST_PYTHON} examples/card_boot_linux.py
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+set_tests_properties(example_card_boot_linux
+                     PROPERTIES SKIP_RETURN_CODE 77
+                                LABELS nightly)

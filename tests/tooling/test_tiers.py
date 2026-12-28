@@ -210,7 +210,11 @@ def test_quick_without_boots_runs_all_quick_does_but_the_boots(dev_tree):
 def test_dev_runs_what_quick_does_and_every_other_long_test(dev_tree):
     quick, dev = selected_by("quick"), selected_by("dev")
 
-    assert dev.keys() - quick.keys() == {"pytest_long", "example_linux_cable"}
+    assert dev.keys() - quick.keys() == {
+        "pytest_long",
+        "example_linux_cable",
+        "example_card_boot_linux",
+    }
     # Between them the three run every Python test, and none twice.
     runs = [collected_by(dev[name][0]) for name in PYTEST_ENTRIES]
     assert sum(len(each) for each in runs) == len(set().union(*runs))

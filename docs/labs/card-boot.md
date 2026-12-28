@@ -167,7 +167,53 @@ uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py -q
 
 On a real machine the host's part is played by the card's driver, in the Linux kernel, and the two images are files in `/lib/firmware`. The driver puts the card's lines in the kernel's log, keeps the boot log in a file for root to read, and names a file that is missing. [The driver's page](../models/card-linux-driver.md#a-card-that-boots-from-its-host) shows each of those, and [what each failure looks like](../models/card-linux-driver.md#when-a-boot-fails).
 
-🚧 There is no command to paste for it yet. It is done in a QEMU guest, a virtual machine with a Linux of its own ([setup, step 8](../setup.md#8-vfio-user-optional)), by the tests in `tests/python/test_qemu_guest_boots_cards.py`, and the program they run in the guest, `tools/guest/boot_a_card.py`, is a page of Python to read.
+Here that Linux is in a QEMU **guest**: QEMU, an open emulator, plays a whole second computer, and the simulated card sits in one of its slots. It needs an x86-64 Linux machine, and what [setup, step 8](../setup.md#8-vfio-user-optional) builds. Then, with step 6's three programs built or fetched:
+
+```sh
+PYTHONPATH=python uv run python examples/card_boot_linux.py
+```
+
+It takes about 2 seconds on a 24-core Intel desktop, of which the guest is one. ⚠️ Without KVM, the part of Linux that lets a guest run on the machine's own CPU, it is about 9 seconds. After a few lines of the guest's own as it starts, there is a session as you would type it, `#` at the shell and `>>>` in Python. `program` is a program for the card, a matrix multiply, `x` is one of the two matrices, and a `host` carries out what is asked of the card:
+
+```text
+>>> host = UserSpaceHost()
+>>> card = open_card("/dev/accel/accel0")
+>>> handle = host.carry_out(card.load(program.image()))
+>>> struct.unpack("<4f", host.carry_out(card.run(handle, x, 16)))
+(11.0, 14.0, 8.0, 10.0)
+# dmesg | grep socpuppet_accel
+[    0.465018] socpuppet_accel: loading out-of-tree module taints kernel.
+[    0.466958] [drm] Initialized socpuppet_accel 0.0.0 for 0000:00:01.0 on minor 0
+[    0.468892] socpuppet_accel 0000:00:01.0: the card says: rom: loader_accelerator: 2145 bytes to 0x2003d000, jumping to 0x2003d000
+[    0.480509] socpuppet_accel 0000:00:01.0: the card says: loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
+# cat /sys/kernel/debug/accel/0000:00:01.0/boot_log
+rom: loader_accelerator: 2145 bytes to 0x2003d000, jumping to 0x2003d000
+loader: accelerator_socpuppet_accelerato: 20700 bytes to 0x20000000, jumping to 0x20000000
+# dmesg -c > /dev/null
+# mv /lib/firmware/socpuppet/accelerator_firmware.img /accelerator_firmware.img
+>>> host.carry_out(card.reset())
+[    0.812202] socpuppet_accel 0000:00:01.0: cannot boot the card: its firmware, socpuppet/accelerator_firmware.img, could not be read from /lib/firmware: -ENOENT
+CardBootError: The accelerator card has no firmware to boot with: its file is missing from /lib/firmware/socpuppet. Put it there, and open the card again. The kernel's log says more: dmesg. It said nothing.
+# dmesg | grep socpuppet_accel
+[    0.812202] socpuppet_accel 0000:00:01.0: cannot boot the card: its firmware, socpuppet/accelerator_firmware.img, could not be read from /lib/firmware: -ENOENT
+# mv /accelerator_firmware.img /lib/firmware/socpuppet/accelerator_firmware.img
+>>> host.carry_out(card.reset())
+>>> handle = host.carry_out(card.load(program.image()))
+>>> struct.unpack("<4f", host.carry_out(card.run(handle, x, 16)))
+(11.0, 14.0, 8.0, 10.0)
+```
+
+| Look at | What you are looking at |
+|---|---|
+| `card = open_card("/dev/accel/accel0")`, and `(11.0, 14.0, 8.0, 10.0)` | The program in the guest has only opened a device file, and the card answers. It handed no image over: the driver boots the card, as Linux starts |
+| `the card says: rom: …`, then `loader: …` | The two lines of step 6, in the kernel's log, `dmesg`. The driver puts its own name and the card's PCI address before each: `0000:00:01.0` is the first card |
+| `cat /sys/kernel/debug/…/boot_log` | The same two lines with nothing before them, as the card said them. The folder is debugfs, where Linux's drivers let root look inside them |
+| `mv …`, and then `host.carry_out(card.reset())` | The firmware's file is put out of the way, and the card reset. The driver reads its files again at every boot, so now there is one it cannot find |
+| `cannot boot the card: its firmware, …: -ENOENT` | The kernel names the file. `ENOENT` is Linux's "no such file". It is there twice: the kernel says an error on the console as it happens, and `dmesg` has it afterwards |
+| `CardBootError: … its file is missing` | What the program is told, by the same `sp.CardBootError` as ever. The errors of steps 3 and 4 are kinds of it. Python would print a traceback before it, which is left out here |
+| The last answer | The file is back, and another reset boots the card, which has forgotten its program and is given it again. Updating a card's firmware is the same two moves: put a new file there, and reset |
+
+🧵 What runs in the guest is `tools/guest/look_at_a_boot.py`, a page of Python. Something to try there: have the file cut short in place of missing, by changing the line that moves it away to `shell(f"mv {FIRMWARE} {AWAY} && head -c 1000 {AWAY} > {FIRMWARE}")`. Guess which program refuses it, and why, before you look.
 
 ## Where next
 

@@ -88,6 +88,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `drive_the_cards_by_their_driver.py` | Runs a job on each of four cards |
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
 | `boot_a_card.py` | Says how [a card with no flash](#a-card-that-boots-from-its-host) booted, and how it fails with a file missing or damaged |
+| `look_at_a_boot.py` | Shows a boot at the console, as [the lab](../labs/card-boot.md#8-with-linux-as-the-host-) has it |
 | `outlive_a_restart.py` | Has a card's CPU start again unasked, with a run waiting |
 | `bring_up_the_blade.py` | Brings the fabric up, and has four cards add up a tensor across it |
 | `answer_the_prompt.py` | Has the four cards answer [the blade's prompt](../blade.md#the-model), split both ways and on one card alone |
