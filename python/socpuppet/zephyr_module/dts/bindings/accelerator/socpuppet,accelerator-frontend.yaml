@@ -1,11 +1,15 @@
 description: |
   The frontend of socpuppet's accelerator card, as the card's own CPU sees
-  it: the hardware that keeps the heads and tails of the host's two rings,
-  one of requests and one of responses, which are in the host's memory.
+  it: the hardware that keeps the heads and tails of the host's rings, which
+  are in the host's memory: one of requests and one of responses for each of
+  the card's channels.
+
+  `reg` is the whole register block, with room for every channel a card may
+  have. How many it has is in the block's CHANNELS register.
 
   `interrupts-extended` names the PLIC source of its line, which is high
   while it has something to tell the CPU that the CPU asked to be told:
-  the host has enabled or disabled the card, rung the doorbell, or read
+  the host has enabled or disabled a channel, rung its doorbell, or read its
   responses.
 
 compatible: "socpuppet,accelerator-frontend"

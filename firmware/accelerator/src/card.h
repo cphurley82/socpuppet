@@ -87,10 +87,11 @@ static inline void put_word(uintptr_t at, uint32_t offset, uint32_t value)
 /* programs.c: the requests, and the programs the card holds. */
 /* Sets the programs' memory up on a card of `memory_size` bytes. */
 void programs_start(uint32_t memory_size);
-/* What the card does with `request`. */
-struct response programs_answer(const struct request *request);
-/* The host has disabled the card: every program is gone. */
-void programs_forget(void);
+/* What the card does with `request`, which came by channel `channel`. */
+struct response programs_answer(uint32_t channel, const struct request *request);
+/* The host has disabled channel `channel`: every program loaded on it is
+ * gone, and their memory is free. */
+void programs_forget(uint32_t channel);
 /* How many bytes of memory there are for programs. */
 uint32_t programs_memory_size(void);
 

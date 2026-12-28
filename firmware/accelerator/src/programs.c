@@ -21,6 +21,9 @@
  * scale-up port has one window, so one program at a time may export, and
  * its unload closes the window. A step's tensor in another card's memory
  * is left as it is: what that card exports is that card's to know.
+ *
+ * A program belongs to the channel its LOAD came by. On any other channel
+ * there is no such program, and it goes when its own channel does.
  */
 
 #include <errno.h>
@@ -74,6 +77,8 @@ struct entry {
 struct program {
 	/* The handle the host knows it by: 0 for a slot with no program. */
 	uint32_t handle;
+	/* The channel its LOAD came by: nobody else's to name. */
+	uint32_t channel;
 	/* Where its image is, and how much memory it has from there: the
 	 * header's MEMORY, and that rounded up to the next program's start. */
 	uintptr_t at;
@@ -108,12 +113,23 @@ uint32_t programs_memory_size(void)
 	return arena_size;
 }
 
-void programs_forget(void)
+/* Unloads `program`: its memory is free, and its slot. */
+static void forget(struct program *program)
 {
-	memset(programs, 0, sizeof(programs));
-	if (exporter != 0) {
+	if (program->handle == exporter) {
+		/* Its memory is no longer its: no other card may reach it. */
 		scale_up_port_close_window(card_port);
 		exporter = 0;
+	}
+	program->handle = 0;
+}
+
+void programs_forget(uint32_t channel)
+{
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		if (programs[i].handle != 0 && programs[i].channel == channel) {
+			forget(&programs[i]);
+		}
 	}
 }
 
@@ -139,14 +155,16 @@ static uint32_t memory_free(void)
 	return free;
 }
 
-static struct program *find(uint32_t handle)
+/* The program `handle` names on channel `channel`, or NULL if none does: one
+ * loaded on another channel is no program on this one. */
+static struct program *find(uint32_t channel, uint32_t handle)
 {
 	/* 0 is the handle of a slot with no program, never a program's. */
 	if (handle == 0) {
 		return NULL;
 	}
 	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
-		if (programs[i].handle == handle) {
+		if (programs[i].handle == handle && programs[i].channel == channel) {
 			return &programs[i];
 		}
 	}
@@ -225,7 +243,7 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
@@ -329,7 +347,7 @@ static void keep_the_entries(struct program *program, uintptr_t table)
 	}
 }
 
-static struct response load(const struct request *request)
+static struct response load(uint32_t channel, const struct request *request)
 {
 	struct response response = {.id = request->id};
 	const struct host_buffer *image = &request->from_host;
@@ -363,6 +381,7 @@ static struct response load(const struct request *request)
 	static struct program program;
 
 	memset(&program, 0, sizeof(program));
+	program.channel = channel;
 	program.memory = word_at(header, ACCELERATOR_PROGRAM_MEMORY);
 	program.steps_offset = word_at(header, ACCELERATOR_PROGRAM_STEPS_OFFSET);
 	program.steps = word_at(header, ACCELERATOR_PROGRAM_STEPS);
@@ -459,19 +478,14 @@ static struct response load(const struct request *request)
 	return response;
 }
 
-static uint32_t unload(uint32_t handle)
+static uint32_t unload(uint32_t channel, uint32_t handle)
 {
-	struct program *program = find(handle);
+	struct program *program = find(channel, handle);
 
 	if (program == NULL) {
 		return ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 	}
-	if (handle == exporter) {
-		/* Its memory is no longer its: no other card may reach it. */
-		scale_up_port_close_window(card_port);
-		exporter = 0;
-	}
-	program->handle = 0;
+	forget(program);
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
@@ -492,16 +506,18 @@ static uint32_t status_of_fault(uint32_t fault)
 
 /*
  * Has the engine carry out the `steps` descriptors at `list` for request
- * `id`, and waits for it. Returns 0 if every step was carried out, or the
- * status to answer with, and then `failed_at` says at which step it ended.
+ * `id` of channel `channel`, and waits for it. Returns 0 if every step was
+ * carried out, or the status to answer with, and then `failed_at` says at
+ * which step it ended.
  *
  * A step that waits waits as long as its peers take, so the firmware has
  * no patience of its own: it stops the engine only if the host asks, by
- * aborting the run or by disabling the card, or if the card's link goes
- * down meanwhile. A card that was disabled has its run aborted, and nobody
- * reads the answer.
+ * aborting the channel's runs or by disabling the channel, or if the card's
+ * link goes down meanwhile. A channel that was disabled has its run aborted,
+ * and nobody reads the answer.
  */
-static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, uint32_t *failed_at)
+static uint32_t run_the_engine(uint32_t channel, uint32_t id, const void *list, uint32_t steps,
+			       uint32_t *failed_at)
 {
 	uint32_t stopped_for = ACCELERATOR_RESPONSE_STATUS_OK;
 	int finished;
@@ -512,10 +528,8 @@ static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, ui
 		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 			continue;
 		}
-		if (accelerator_frontend_disabled(card_frontend,
-						  ACCELERATOR_FRONTEND_CONTROL_CHANNEL) ||
-		    accelerator_frontend_aborts(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
-						id)) {
+		if (accelerator_frontend_disabled(card_frontend, channel) ||
+		    accelerator_frontend_aborts(card_frontend, channel, id)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 		} else if (scale_up_port_went_down(card_port)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
@@ -535,16 +549,15 @@ static uint32_t run_the_engine(uint32_t id, const void *list, uint32_t steps, ui
 	return status_of_fault(fault);
 }
 
-static struct response execute(const struct request *request)
+static struct response execute(uint32_t channel, const struct request *request)
 {
 	struct response response = {.id = request->id};
 
-	if (accelerator_frontend_aborts(card_frontend, ACCELERATOR_FRONTEND_CONTROL_CHANNEL,
-					request->id)) {
+	if (accelerator_frontend_aborts(card_frontend, channel, request->id)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 		return response;
 	}
-	const struct program *program = find(request->handle);
+	const struct program *program = find(channel, request->handle);
 
 	if (program == NULL) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
@@ -570,7 +583,8 @@ static struct response execute(const struct request *request)
 	uint32_t failed_at = 0;
 	uintptr_t steps = program->at + program->steps_offset +
 			  (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE;
-	uint32_t ran = run_the_engine(request->id, (const void *)steps, entry->steps, &failed_at);
+	uint32_t ran =
+		run_the_engine(channel, request->id, (const void *)steps, entry->steps, &failed_at);
 
 	if (ran != ACCELERATOR_RESPONSE_STATUS_OK) {
 		response.status = ran;
@@ -587,24 +601,33 @@ static struct response execute(const struct request *request)
 	return response;
 }
 
-struct response programs_answer(const struct request *request)
+static uint32_t assign_id(uint32_t channel, uint32_t accelerator_id)
+{
+	if (channel != ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
+		/* The ID is the whole card's, and not one user's to change. */
+		return ACCELERATOR_RESPONSE_STATUS_CONTROL_CHANNEL_ONLY;
+	}
+	if (scale_up_port_assign_id(card_port, accelerator_id) != 0) {
+		return ACCELERATOR_RESPONSE_STATUS_BAD_ID;
+	}
+	return ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+struct response programs_answer(uint32_t channel, const struct request *request)
 {
 	switch (request->opcode) {
 	case ACCELERATOR_REQUEST_OPCODE_IDENTIFY:
 		return (struct response){.id = request->id, .status = identify(&request->to_host)};
 	case ACCELERATOR_REQUEST_OPCODE_LOAD:
-		return load(request);
+		return load(channel, request);
 	case ACCELERATOR_REQUEST_OPCODE_UNLOAD:
-		return (struct response){.id = request->id, .status = unload(request->handle)};
+		return (struct response){.id = request->id,
+					 .status = unload(channel, request->handle)};
 	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
-		return execute(request);
+		return execute(channel, request);
 	case ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID:
-		return (struct response){
-			.id = request->id,
-			.status = scale_up_port_assign_id(card_port, request->accelerator_id) == 0
-					  ? ACCELERATOR_RESPONSE_STATUS_OK
-					  : ACCELERATOR_RESPONSE_STATUS_BAD_ID,
-		};
+		return (struct response){.id = request->id,
+					 .status = assign_id(channel, request->accelerator_id)};
 	default:
 		return (struct response){.id = request->id,
 					 .status = ACCELERATOR_RESPONSE_STATUS_UNKNOWN_OPCODE};

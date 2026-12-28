@@ -10,28 +10,38 @@
  * the firmware when the host rings the doorbell, and interrupts the host
  * when its response ring goes from empty to not.
  *
+ * A pair of rings is a channel. Every card has one, its control channel, and
+ * a card may have data channels beside it, one for each of several users.
+ *
  * What a firmware does with it, once and then for ever:
- * (`channel` is ACCELERATOR_FRONTEND_CONTROL_CHANNEL, which it waits for)
  *
  *	accelerator_frontend_say_running(dev);
  *
- *	uint32_t happened = accelerator_frontend_wait(dev);
+ *	uint32_t channels = accelerator_frontend_wait(dev, K_FOREVER);
  *
- *	if (happened & ACCELERATOR_FRONTEND_STATUS_DISABLED) {
- *		... forget everything from before ...
+ * and for each channel whose bit is set in `channels`:
+ *
+ *	uint32_t happened = accelerator_frontend_happened(dev, channel);
+ *
+ *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED) {
+ *		... forget everything of the channel's from before, or of
+ *		every channel's if it is the control channel ...
  *		accelerator_frontend_acknowledge(dev, channel,
- * ACCELERATOR_FRONTEND_STATUS_DISABLED);
+ *			ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
  *	}
- *	if (happened & ACCELERATOR_FRONTEND_STATUS_ENABLED) {
- *		accelerator_frontend_acknowledge(dev, channel, ACCELERATOR_FRONTEND_STATUS_ENABLED);
+ *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED) {
+ *		accelerator_frontend_acknowledge(dev, channel,
+ *			ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
  *		accelerator_frontend_get_rings(dev, channel, &requests, &responses);
  *		accelerator_frontend_say_ready(dev, channel);
  *	}
- *	if (happened & ACCELERATOR_FRONTEND_STATUS_DOORBELL) {
+ *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL) {
  *		accelerator_frontend_acknowledge(dev, channel,
- * ACCELERATOR_FRONTEND_STATUS_DOORBELL);
- *		... take each request from the head to the tail, and answer it ...
+ *			ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL);
  *	}
+ *
+ * and then it takes a request from each channel that has one, from its head
+ * to its tail, in turn, and answers it, until none has any.
  *
  * See docs/models/accelerator-frontend.md in socpuppet.
  */
@@ -43,21 +53,23 @@
 #include <stdint.h>
 
 #include <zephyr/device.h>
+#include <zephyr/kernel.h>
 
 /*
  * The frontend's registers, generated from its register map. The bits of
- * the status register are what accelerator_frontend_wait() reports, under
- * the register map's own names for them.
+ * a channel's status register are what accelerator_frontend_happened()
+ * reports, under the register map's own names for them.
  */
 #include <socpuppet/regs/accelerator_frontend.h>
 
 /*
- * A card has a pair of rings for each of its channels. The control channel,
- * which every card has, is number 0, and a card may have data channels
- * beside it, from 1 up. What is about a pair of rings takes the number of
- * the channel whose rings they are.
+ * The control channel's number. The data channels are numbered from 1 up.
+ * What is about a pair of rings takes the number of the channel whose rings
+ * they are.
  */
 #define ACCELERATOR_FRONTEND_CONTROL_CHANNEL 0U
+/* The most channels a card has, the control channel among them. */
+#define ACCELERATOR_FRONTEND_MOST_CHANNELS   (1U + ACCELERATOR_FRONTEND_CHANNEL_COUNT)
 
 /* One of the host's rings: where it is in the host's memory, and how many
  * slots it has. */
@@ -72,12 +84,26 @@ struct accelerator_ring {
  */
 void accelerator_frontend_say_running(const struct device *dev);
 
+/* How many data channels the card has beside its control channel. */
+uint32_t accelerator_frontend_channels(const struct device *dev);
+
 /*
- * Sleeps until the host has enabled or disabled the card, or rung the
- * doorbell, and returns which, as ACCELERATOR_FRONTEND_STATUS_* bits. It
- * returns at once if one already has.
+ * Sleeps until the host has enabled or disabled a channel, or rung its
+ * doorbell, and returns which channels, bit n for channel n. It returns at
+ * once if the host already has. It returns 0 if nothing has happened in
+ * `timeout`.
+ *
+ * Waiting again says that the firmware has seen to the channels it was told
+ * of: any that still has something to say is told of again.
  */
-uint32_t accelerator_frontend_wait(const struct device *dev);
+uint32_t accelerator_frontend_wait(const struct device *dev, k_timeout_t timeout);
+
+/*
+ * What the host has done to the channel that the firmware has not
+ * acknowledged: enabled or disabled it, or rung its doorbell, as
+ * ACCELERATOR_FRONTEND_CHANNEL_STATUS_* bits.
+ */
+uint32_t accelerator_frontend_happened(const struct device *dev, uint32_t channel);
 
 /*
  * Says that the firmware has seen to what it was told of a channel.

@@ -3,8 +3,9 @@
 A program on the card's host asks the runtime for a channel
 (`Card.open_channel`), and loads and runs its programs there beside
 whoever else uses the card (docs/models/accelerator-card.md, "Several users
-of one card"). Here the host is scripted, and 🎭 the stand-in for the card's
-firmware answers. What the card owes a channel's user is the channels'
+of one card"). Here the host is scripted, and the card is of each kind there
+is (card_kinds.py): 🎭 the stand-in for its firmware answers, or the Zephyr
+application does. What the card owes a channel's user is the channels'
 contract (test_accelerator_channels_contract.py).
 """
 
@@ -13,6 +14,7 @@ import struct
 import pytest
 
 import socpuppet as sp
+from card_kinds import CARD_KINDS, programs_of
 from card_programs import FLOAT, adding, taking, waiting_for_nobody
 from fake_card import AReadyFabric
 from socpuppet import tensor_operations
@@ -21,7 +23,6 @@ from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
     card_registers,
-    scripted_firmware,
 )
 from socpuppet.boards.scripted_host import RAM_SIZE
 from socpuppet.regs import accelerator_response, accelerator_rings
@@ -30,33 +31,51 @@ pytestmark = pytest.mark.platform
 
 #: Longer than the card takes to start a run it is sent.
 LONG_ENOUGH = sp.ms(1)
+#: Enough of the host's memory to boot a card and for a user or two, and not
+#: for the rings and buffers of `MANY_USERS`.
+ROOM = 12 * 1024
+MANY_USERS = 16
 
 
-def play(steps, *, channels=2, memory_size=RAM_SIZE, with_a_clock=False):
+@pytest.fixture(params=CARD_KINDS)
+def play(request, firmware):
     """Plays `steps(card)`, the host's, to their end, on a board whose card
     has so many data channels. The runtime has `memory_size` bytes of the
     host's memory. `with_a_clock`, the steps are given one too, a function that
     says the simulated time. Returns what the steps return."""
-    returned = []
+    # Some of the steps reset the card.
+    programs = programs_of(request.param, firmware, from_rom=True)
+    images = programs.images()
 
-    def host():
-        card = yield from bring_up_the_card(memory_size=memory_size)
-        clock = [lambda: board.platform.time] if with_a_clock else []
-        returned.append((yield from steps(card, *clock)))
+    def run(steps, *, channels=2, memory_size=RAM_SIZE, with_a_clock=False):
+        returned = []
 
-    board = accelerator(
-        host=host, firmware=scripted_firmware().script, channels=channels
-    )
-    board.platform.build()
-    # The runtime gives a card a second to let go of a channel, and no test
-    # has it wait so long more than twice.
-    board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
-    assert returned, "The host's script did not get to its end."
-    return returned[0]
+        def host():
+            card = yield from bring_up_the_card(
+                images=images, memory_size=memory_size
+            )
+            clock = [lambda: board.platform.time] if with_a_clock else []
+            returned.append((yield from steps(card, *clock)))
+
+        board = accelerator(
+            host=host,
+            firmware=programs.script,
+            boot=programs.boot,
+            channels=channels,
+        )
+        board.platform.build()
+        programs.load(board.platform, board.card)
+        # The runtime gives a card a second to let go of a channel, and no
+        # test has it wait so long more than twice.
+        board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
+        assert returned, "The host's script did not get to its end."
+        return returned[0]
+
+    return run
 
 
 class TestWhenTwoUsersOfACardRunDifferentProgramsAtOnce:
-    def test_each_gets_the_output_of_its_own(self):
+    def test_each_gets_the_output_of_its_own(self, play):
         def steps(card):
             spam = yield from card.open_channel()
             eggs = yield from card.open_channel()
@@ -73,7 +92,7 @@ class TestWhenTwoUsersOfACardRunDifferentProgramsAtOnce:
 
         assert play(steps) == (a_float(10.5), a_float(1.5))
 
-    def test_the_card_itself_can_be_a_third(self):
+    def test_the_card_itself_can_be_a_third(self, play):
         def steps(card):
             spam = yield from card.open_channel()
             adds_one = yield from spam.load(adding(1))
@@ -89,7 +108,7 @@ class TestWhenTwoUsersOfACardRunDifferentProgramsAtOnce:
 
 
 class TestWhenAUserWaitsForItsRun:
-    def test_its_channels_interrupt_wakes_it(self):
+    def test_its_channels_interrupt_wakes_it(self, play):
         def steps(card, clock):
             channel = yield from card.open_channel()
             handle = yield from channel.load(waiting_for_nobody())
@@ -108,7 +127,9 @@ class TestWhenAUserIsHandedWhatIsAnothers:
     # 🎓 The card would refuse such a handle, but a run's ID, which each
     # channel counts for itself, may well be one of the user's own.
     @pytest.mark.parametrize("user", ["another channel's", "the card's"])
-    def test_a_handle_or_a_run_is_refused_before_the_card_is_asked(self, user):
+    def test_a_handle_or_a_run_is_refused_before_the_card_is_asked(
+        self, play, user
+    ):
         def steps(card):
             owner = yield from card.open_channel()
             other = yield from card.open_channel()
@@ -132,7 +153,7 @@ class TestWhenAUserIsHandedWhatIsAnothers:
 
         assert play(steps) == a_float(1.5)
 
-    def test_a_handle_of_the_cards_own_is_refused_on_a_channel(self):
+    def test_a_handle_of_the_cards_own_is_refused_on_a_channel(self, play):
         def steps(card):
             handle = yield from card.load(adding(1))
             channel = yield from card.open_channel()
@@ -142,7 +163,7 @@ class TestWhenAUserIsHandedWhatIsAnothers:
 
 
 class TestWhenAUserLoadsAProgramThatReachesOtherCards:
-    def test_it_is_loaded_once_the_cards_fabric_is_ready(self):
+    def test_it_is_loaded_once_the_cards_fabric_is_ready(self, play):
         program = sp.Program()
         x = program.input(16)
         program.step(tensor_operations.RELU, [program.peer(7, 0, 16)], x)
@@ -160,7 +181,7 @@ class TestWhenAUserLoadsAProgramThatReachesOtherCards:
 
 
 class TestWhenAUserAbortsItsRun:
-    def test_it_ends_aborted_and_the_others_is_done(self):
+    def test_it_ends_aborted_and_the_others_is_done(self, play):
         def steps(card):
             spam = yield from card.open_channel()
             eggs = yield from card.open_channel()
@@ -181,7 +202,7 @@ class TestWhenAUserAbortsItsRun:
 
 
 class TestWhenAUserClosesItsChannel:
-    def test_its_programs_are_gone_and_their_memory_is_free(self):
+    def test_its_programs_are_gone_and_their_memory_is_free(self, play):
         def steps(card):
             before = yield from card.identify()
             channel = yield from card.open_channel()
@@ -193,7 +214,7 @@ class TestWhenAUserClosesItsChannel:
 
         assert after == before
 
-    def test_in_the_middle_of_its_own_run_the_others_finishes(self):
+    def test_in_the_middle_of_its_own_run_the_others_finishes(self, play):
         def steps(card):
             spam = yield from card.open_channel()
             eggs = yield from card.open_channel()
@@ -207,7 +228,7 @@ class TestWhenAUserClosesItsChannel:
 
         assert play(steps) == a_float(10.5)
 
-    def test_while_the_other_has_runs_under_way_they_finish(self):
+    def test_while_the_other_has_runs_under_way_they_finish(self, play):
         inputs = [0.5, 1.5, 2.5]
 
         def steps(card):
@@ -227,13 +248,9 @@ class TestWhenAUserClosesItsChannel:
 
         assert play(steps) == [a_float(10 + each) for each in inputs]
 
-    def test_the_hosts_memory_it_had_is_the_drivers_again(self):
-        # Room for one user's rings and buffers beside the card's own rings,
-        # and not for two.
-        room = 4096
-
+    def test_the_hosts_memory_it_had_is_the_drivers_again(self, play):
         def steps(card):
-            for _ in range(10):
+            for _ in range(MANY_USERS):
                 channel = yield from card.open_channel()
                 handle = yield from channel.load(adding(1))
                 # A run that is not waited for keeps its buffers.
@@ -241,9 +258,9 @@ class TestWhenAUserClosesItsChannel:
                 yield from channel.close()
             return "the end"
 
-        assert play(steps, memory_size=room) == "the end"
+        assert play(steps, memory_size=ROOM) == "the end"
 
-    def test_the_next_to_open_one_has_the_lowest_that_is_free(self):
+    def test_the_next_to_open_one_has_the_lowest_that_is_free(self, play):
         def steps(card):
             yield from card.open_channel()
             yield from card.open_channel()
@@ -256,7 +273,7 @@ class TestWhenAUserClosesItsChannel:
 
         assert play(steps, channels=3) == ([1, 2, 3], [1, 2], [1, 2, 3])
 
-    def test_closing_it_again_does_nothing_to_whoever_has_it_next(self):
+    def test_closing_it_again_does_nothing_to_whoever_has_it_next(self, play):
         def steps(card):
             spam = yield from card.open_channel()
             yield from spam.close()
@@ -269,7 +286,7 @@ class TestWhenAUserClosesItsChannel:
 
 
 class TestWhenACardIsAskedToDoStepsWithAChannel:
-    def test_it_gives_what_they_return_and_closes_the_channel(self):
+    def test_it_gives_what_they_return_and_closes_the_channel(self, play):
         def adding_one(channel):
             handle = yield from channel.load(adding(1))
             return (yield from channel.run(handle, a_float(0.5), FLOAT))
@@ -280,7 +297,7 @@ class TestWhenACardIsAskedToDoStepsWithAChannel:
 
         assert play(steps) == (a_float(1.5), [])
 
-    def test_steps_that_fail_leave_no_channel_open_either(self):
+    def test_steps_that_fail_leave_no_channel_open_either(self, play):
         def failing(channel):
             yield from channel.load(b"spam")
 
@@ -294,7 +311,7 @@ class TestWhenACardIsAskedToDoStepsWithAChannel:
 
 
 class TestWhenAUserUsesAChannelItHasClosed:
-    def test_it_is_told_that_it_closed_it(self):
+    def test_it_is_told_that_it_closed_it(self, play):
         def steps(card):
             channel = yield from card.open_channel()
             handle = yield from channel.load(adding(1))
@@ -317,7 +334,9 @@ class TestWhenAUserUsesAChannelItHasClosed:
 class TestWhenTheCardIsSlowToLetGoOfAChannel:
     # 🎓 It looks at one user at a time: while a run of one goes on, no other's
     # channel is opened or let go of.
-    def test_opening_and_closing_say_so_and_work_once_the_run_has_ended(self):
+    def test_opening_and_closing_say_so_and_work_once_the_run_has_ended(
+        self, play
+    ):
         def steps(card):
             spam = yield from card.open_channel()
             waits = yield from card.load(waiting_for_nobody())
@@ -349,7 +368,7 @@ ENDS = {
 class TestWhenACardGoesFromUnderTwoUsers:
     @pytest.mark.parametrize("end", ENDS)
     def test_each_run_that_was_under_way_is_lost_and_its_wait_says_so(
-        self, end
+        self, play, end
     ):
         def steps(card):
             spam = yield from card.open_channel()
@@ -375,7 +394,9 @@ class TestWhenACardGoesFromUnderTwoUsers:
             assert f"The card was {done}" in str(error)
 
     @pytest.mark.parametrize("end", [*ENDS, "its user closes its channel"])
-    def test_an_output_not_fetched_before_it_is_lost_with_its_buffer(self, end):
+    def test_an_output_not_fetched_before_it_is_lost_with_its_buffer(
+        self, play, end
+    ):
         def steps(card):
             channel = yield from card.open_channel()
             handle = yield from channel.load(adding(1))
@@ -393,7 +414,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
         assert play(steps) == "the end"
 
     @pytest.mark.parametrize("end", ENDS)
-    def test_nothing_more_can_be_asked_on_a_channel(self, end):
+    def test_nothing_more_can_be_asked_on_a_channel(self, play, end):
         def steps(card):
             channel = yield from card.open_channel()
             handle = yield from channel.load(adding(1))
@@ -409,7 +430,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
 
         assert play(steps) == "the end"
 
-    def test_a_load_that_was_under_way_is_lost_too(self):
+    def test_a_load_that_was_under_way_is_lost_too(self, play):
         def steps(card):
             channel = yield from card.open_channel()
             loading = yield from channel.start_load(adding(1))
@@ -425,7 +446,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
     @pytest.mark.parametrize(
         "end", ["its runtime resets it", "somebody else resets it"]
     )
-    def test_the_card_has_every_channel_to_give_again(self, end):
+    def test_the_card_has_every_channel_to_give_again(self, play, end):
         def steps(card):
             yield from card.open_channel()
             yield from card.open_channel()
@@ -437,7 +458,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
 
         assert play(steps) == a_float(1.5)
 
-    def test_what_a_user_from_before_does_reaches_no_user_after(self):
+    def test_what_a_user_from_before_does_reaches_no_user_after(self, play):
         def steps(card):
             before = yield from card.open_channel()
             handle = yield from before.load(waiting_for_nobody())
@@ -459,21 +480,20 @@ class TestWhenACardGoesFromUnderTwoUsers:
 
         assert play(steps) == (False, accelerator_response.STATUS_ABORTED)
 
-    def test_their_memory_on_the_host_is_the_drivers_again(self):
-        # As in the test of a user that closes: room for one user at a time.
-        room = 4096
-
+    def test_their_memory_on_the_host_is_the_drivers_again(self, play):
         def steps(card):
-            for _ in range(10):
+            for _ in range(MANY_USERS):
                 channel = yield from card.open_channel()
                 handle = yield from channel.load(adding(1))
                 yield from channel.execute(handle, a_float(0.5), FLOAT)
                 yield from card.reset()
             return "the end"
 
-        assert play(steps, memory_size=room) == "the end"
+        assert play(steps, memory_size=ROOM) == "the end"
 
-    def test_a_card_that_is_closed_has_let_go_of_them_before_it_returns(self):
+    def test_a_card_that_is_closed_has_let_go_of_them_before_it_returns(
+        self, play
+    ):
         def steps(card):
             channel = yield from card.open_channel()
             handle = yield from channel.load(waiting_for_nobody())
@@ -494,7 +514,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
 
 
 class TestWhenACardHasNoChannelToGive:
-    def test_with_every_one_in_use_it_says_to_close_one(self):
+    def test_with_every_one_in_use_it_says_to_close_one(self, play):
         def steps(card):
             yield from card.open_channel()
             yield from card.open_channel()
@@ -502,13 +522,13 @@ class TestWhenACardHasNoChannelToGive:
 
         assert "Close one" in str(play(steps))
 
-    def test_made_with_none_it_says_how_to_make_one_with_some(self):
+    def test_made_with_none_it_says_how_to_make_one_with_some(self, play):
         def steps(card):
             return (yield from failure_of(card.open_channel(), sp.NoChannel))
 
         assert "made with no data channels" in str(play(steps, channels=0))
 
-    def test_closed_it_says_to_bring_it_up_again(self):
+    def test_closed_it_says_to_bring_it_up_again(self, play):
         def steps(card):
             yield from card.close()
             return (yield from failure_of(card.open_channel(), sp.NoChannel))

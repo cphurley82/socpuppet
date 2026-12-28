@@ -132,10 +132,9 @@ FIRMWARE_NAMES = {
     ZEPHYR_FROM_HOST: "socpuppet zephyr",
 }
 #: Which version of the host interface each firmware speaks, by its name.
-#: 🚧 The fifth has data channels, and Zephyr's does not answer on them yet.
 INTERFACE_VERSIONS = {
     "socpuppet script": accelerator_identity.INTERFACE_VERSION_FIFTH,
-    "socpuppet zephyr": accelerator_identity.INTERFACE_VERSION_FOURTH,
+    "socpuppet zephyr": accelerator_identity.INTERFACE_VERSION_FIFTH,
 }
 #: Which step of waiting_for_nobody() waits.
 WAITING_STEP = 0

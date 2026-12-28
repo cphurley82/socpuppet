@@ -7,10 +7,10 @@
  * <socpuppet/drivers/accelerator_frontend.h>.
  *
  * The frontend's interrupt is a level, as the SSD's NVMe frontend's is: its
- * line is high for as long as a status bit the firmware asked about is
- * set. So the handler tells the frontend not to interrupt for now and
- * wakes the firmware's thread, and the thread asks to be interrupted again
- * when it has nothing left to see to.
+ * one line is high for as long as a status bit the firmware asked about is
+ * set, of any channel. So the handler tells the frontend not to interrupt
+ * for those channels for now, and notes them for the firmware's thread,
+ * which asks to be interrupted for them again when it has seen to them.
  */
 
 #define DT_DRV_COMPAT socpuppet_accelerator_frontend
@@ -20,13 +20,18 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/sys_io.h>
+#include <zephyr/sys/util.h>
 
 #include <socpuppet/drivers/accelerator_frontend.h>
 
-/* What the firmware waits for. */
+/* What the firmware waits for, of each channel. */
 #define ANYTHING                                                                                   \
-	(ACCELERATOR_FRONTEND_STATUS_ENABLED | ACCELERATOR_FRONTEND_STATUS_DISABLED |              \
-	 ACCELERATOR_FRONTEND_STATUS_DOORBELL)
+	(ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED |                                             \
+	 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED |                                            \
+	 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL)
+
+/* A bit for each channel a card may have, as INTERRUPTING has them. */
+#define EVERY_CHANNEL ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK
 
 struct accelerator_frontend_config {
 	mm_reg_t base;
@@ -34,8 +39,9 @@ struct accelerator_frontend_config {
 };
 
 struct accelerator_frontend_data {
-	/* Given by the interrupt handler when something has happened. */
-	struct k_sem something_happened;
+	/* The channels the interrupt handler has heard, a bit for each, and
+	 * that do not interrupt until the firmware next waits. */
+	struct k_event heard;
 };
 
 static uint32_t get(const struct device *dev, uint32_t offset)
@@ -69,32 +75,46 @@ void accelerator_frontend_say_running(const struct device *dev)
 	set(dev, ACCELERATOR_FRONTEND_BOOT_STAGE, ACCELERATOR_FRONTEND_BOOT_STAGE_FIRMWARE);
 }
 
-uint32_t accelerator_frontend_wait(const struct device *dev)
+uint32_t accelerator_frontend_channels(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_CHANNELS);
+}
+
+/* Has each of `channels`, a bit for each, interrupt for `what` of its status
+ * and nothing else. */
+static void interrupt_for(const struct device *dev, uint32_t channels, uint32_t what)
+{
+	for (; channels != 0; channels &= channels - 1) {
+		set_of(dev, find_lsb_set(channels) - 1,
+		       ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE, what);
+	}
+}
+
+uint32_t accelerator_frontend_wait(const struct device *dev, k_timeout_t timeout)
 {
 	struct accelerator_frontend_data *data = dev->data;
 
-	for (;;) {
-		uint32_t happened = get(dev, ACCELERATOR_FRONTEND_STATUS) & ANYTHING;
-
-		if (happened != 0) {
-			return happened;
-		}
-		/*
-		 * Nothing yet. If something happens between the look above
-		 * and this write, the line is high as soon as it is written,
-		 * and the handler runs before the thread can sleep.
-		 */
-		set(dev, ACCELERATOR_FRONTEND_INTERRUPT_ENABLE, ANYTHING);
-		k_sem_take(&data->something_happened, K_FOREVER);
-	}
+	/*
+	 * The firmware has seen to the channels it was told of last. If one
+	 * has something to say even so, or by now, the line is high as soon
+	 * as this is written, and the handler notes the channel again.
+	 */
+	interrupt_for(dev, k_event_clear(&data->heard, EVERY_CHANNEL), ANYTHING);
+	return k_event_wait(&data->heard, EVERY_CHANNEL, false, timeout);
 }
 
 static void accelerator_frontend_isr(const struct device *dev)
 {
 	struct accelerator_frontend_data *data = dev->data;
+	uint32_t interrupting = get(dev, ACCELERATOR_FRONTEND_INTERRUPTING);
 
-	set(dev, ACCELERATOR_FRONTEND_INTERRUPT_ENABLE, 0);
-	k_sem_give(&data->something_happened);
+	interrupt_for(dev, interrupting, 0);
+	k_event_post(&data->heard, interrupting);
+}
+
+uint32_t accelerator_frontend_happened(const struct device *dev, uint32_t channel)
+{
+	return get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS) & ANYTHING;
 }
 
 void accelerator_frontend_acknowledge(const struct device *dev, uint32_t channel, uint32_t happened)
@@ -104,7 +124,7 @@ void accelerator_frontend_acknowledge(const struct device *dev, uint32_t channel
 
 bool accelerator_frontend_disabled(const struct device *dev, uint32_t channel)
 {
-	return (get_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_STATUS) &
+	return (accelerator_frontend_happened(dev, channel) &
 		ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED) != 0;
 }
 
@@ -186,12 +206,11 @@ static int accelerator_frontend_init(const struct device *dev)
 	const struct accelerator_frontend_config *config = dev->config;
 	struct accelerator_frontend_data *data = dev->data;
 
-	k_sem_init(&data->something_happened, 0, 1);
-	/*
-	 * The frontend interrupts for nothing until it is told to, which is
-	 * when the firmware first waits: see accelerator_frontend_wait().
-	 */
+	k_event_init(&data->heard);
 	config->connect_interrupt();
+	/* The frontend interrupts for nothing until it is told to. What the
+	 * host has done by the time the firmware waits is noted for it. */
+	interrupt_for(dev, BIT_MASK(1 + accelerator_frontend_channels(dev)), ANYTHING);
 
 	return 0;
 }

@@ -49,10 +49,12 @@ config SOCPUPPET_ACCELERATOR_FRONTEND
 	bool "socpuppet accelerator card frontend"
 	default y
 	depends on DT_HAS_SOCPUPPET_ACCELERATOR_FRONTEND_ENABLED
+	select EVENTS
 	help
 	  The frontend of socpuppet's accelerator card, which keeps the heads
-	  and tails of the host's request and response rings. The driver's
-	  functions are in <socpuppet/drivers/accelerator_frontend.h>.
+	  and tails of the host's request and response rings, a pair for each
+	  of the card's channels. The driver's functions are in
+	  <socpuppet/drivers/accelerator_frontend.h>.
 
 config SOCPUPPET_TENSOR_ENGINE
 	bool "socpuppet accelerator card tensor engine"

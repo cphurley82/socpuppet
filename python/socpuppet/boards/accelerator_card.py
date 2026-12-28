@@ -274,8 +274,8 @@ def add_accelerator_function(
 
     With `channels`, the card has so many data channels beside its control
     channel, up to `AcceleratorFrontend.MOST_CHANNELS`: a pair of rings each,
-    for as many users. 🚧 The stand-in for its firmware answers on them, and
-    the real one does not yet.
+    for as many users. Its firmware answers on every one, the real one and
+    🎭 the stand-in alike.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(

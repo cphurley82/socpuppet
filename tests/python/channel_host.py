@@ -127,6 +127,12 @@ class ChannelHost:
         [response] = responses
         return response
 
+    def until_it_has(self, count):
+        """Wait until `count` responses are in the ring, and leave them."""
+        head = yield from self._get("RESPONSE_HEAD")
+        while ((yield from self._get("RESPONSE_TAIL")) - head) % SLOTS < count:
+            yield sp.wait(sp.us(1))
+
     def take_responses(self):
         """The responses that are waiting, which it takes. It may be none."""
         head = yield from self._get("RESPONSE_HEAD")

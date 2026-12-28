@@ -6,8 +6,9 @@ both sides on a card with two: the host brings the card up with the runtime,
 which has the control channel, and is then each channel's user
 (channel_host.py).
 
-Every test runs with each firmware that has channels: so far 🎭 the stand-in
-for a card's (python/socpuppet/accelerator_firmware.py).
+Every test runs with each kind of card (card_kinds.py): with 🎭 the stand-in
+for a card's firmware (python/socpuppet/accelerator_firmware.py) and with the
+real thing, the Zephyr application in firmware/accelerator.
 """
 
 import struct
@@ -15,6 +16,7 @@ import struct
 import pytest
 
 import socpuppet as sp
+from card_kinds import CARD_KINDS, programs_of
 from card_programs import FLOAT, adding, exporting, taking, waiting_for_nobody
 from channel_host import MEMORY_SIZE, SLOTS, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Identity, Request
@@ -22,7 +24,6 @@ from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
     card_registers,
-    scripted_firmware,
 )
 from socpuppet.boards.scripted_host import MSI_BASE, RAM_BASE, RAM_SIZE
 from socpuppet.msi_host import MsiHost
@@ -41,19 +42,14 @@ ABORTED = accelerator_response.STATUS_ABORTED
 #: The runtime has the first half of the host's memory, for the control
 #: channel, and the data channels the second.
 RUNTIMES_MEMORY = RAM_SIZE // 2
-#: Longer than any firmware takes to start a run it is sent, or to end one
-#: that it is to stop.
+#: Longer than any firmware takes to do a request it is sent, to start a run,
+#: or to end one that it is to stop.
 LONG_ENOUGH = sp.ms(1)
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
 
 
-def stand_in():
-    """🎭 A script for the card's CPU that does all a card's firmware does."""
-    return scripted_firmware().script
-
-
-@pytest.fixture(params=[stand_in])
-def a_card_with_two_channels_runs(request):
+@pytest.fixture(params=CARD_KINDS)
+def a_card_with_two_channels_runs(request, firmware):
     """Runs `steps(card, one, other)` as the host, on a card that is up.
 
     `card` is the runtime's, and `one` and `other` its data channels 1 and 2,
@@ -63,9 +59,13 @@ def a_card_with_two_channels_runs(request):
 
     def run(steps):
         returned = []
+        programs = programs_of(request.param, firmware)
+        images = programs.images()
 
         def host():
-            card = yield from bring_up_the_card(memory_size=RUNTIMES_MEMORY)
+            card = yield from bring_up_the_card(
+                images=images, memory_size=RUNTIMES_MEMORY
+            )
             channels = [
                 ChannelHost(
                     number,
@@ -79,9 +79,14 @@ def a_card_with_two_channels_runs(request):
             returned.append((yield from steps(card, *channels)))
 
         board = accelerator(
-            host=host, firmware=request.param(), channels=2, trace=True
+            host=host,
+            firmware=programs.script,
+            boot=programs.boot,
+            channels=2,
+            trace=True,
         )
         board.platform.build()
+        programs.load(board.platform, board.card)
         # A second is far more than any firmware needs, and still ends a run
         # that would never finish.
         board.platform.run_until(lambda: bool(returned), timeout=sp.ms(1000))
@@ -309,7 +314,7 @@ class TestWhenAChannelsHostLeavesItsResponsesUnread:
 
         def steps(card, one, other):
             yield from one.send(*(identify(one, n) for n in sent[:-1]))
-            yield sp.wait(LONG_ENOUGH)
+            yield from one.until_it_has(SLOTS - 1)
             yield from one.send(identify(one, sent[-1]))
             yield sp.wait(LONG_ENOUGH)
             others = yield from other.ask(identify(other, 21))
@@ -328,7 +333,7 @@ class TestWhenAChannelsHostLeavesItsResponsesUnread:
 
         def steps(card, one, other):
             yield from one.send(*(identify(one, n) for n in sent))
-            yield sp.wait(LONG_ENOUGH)
+            yield from one.until_it_has(SLOTS - 1)
             yield sp.write(one.buffer.address, image)
             yield from one.send(
                 Request(
