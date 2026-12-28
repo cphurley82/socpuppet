@@ -1,6 +1,6 @@
 # The Hexagon engine spike: a real DSP inside the accelerator card?
 
-This is the report of a time-boxed spike for milestone M78 in [roadmap.md](../roadmap.md). It ends with a recommendation and a stop: the decision is recorded at the end when it is made. The spike's code is in [spikes/hexagon-engine](../../spikes/hexagon-engine/README.md).
+This is the report of a time-boxed spike for milestone M78 in [roadmap.md](../roadmap.md). It ends with a recommendation, and with [the maintainer's decision](#decisions): it is built, as the DSP engine. The spike's code is in [spikes/hexagon-engine](../../spikes/hexagon-engine/README.md).
 
 **In one paragraph.** Yes, it works: QBox's Hexagon runs HVX, its vector unit, in 8-bit integers and in 32-bit floats, programmed with an open clang and nothing of Qualcomm's proprietary software; it reads the card's own tensor descriptors, sleeps until an interrupt wakes it, and runs on socpuppet's `Platform` beside either RISC-V CPU, all in one process and repeatably. HVX makes it 4 to 20 times as fast as the same core without. It is still about 75 times slower than 🎭 the stand-in, the simplified engine whose arithmetic is numpy's: one token of the 220M model's multiplies is an estimated 2.7 s against 34 ms. And one thing a realistic engine was wanted for is missing: a store to an address where nothing answers is dropped without a fault, and the job ends as done. The recommendation is an optional tier, built from source, for the engine's *firmware* and not for serving models, after the rest of Phase 13, with the stand-in still the default.
 
@@ -137,4 +137,13 @@ One token of smol_llama-220M on one card is a program of 640 steps and 185.6 mil
 
 ## Decisions
 
-None yet: the maintainer has not decided.
+The maintainer decided on 2026-12-27: it is built.
+
+- **Now, beside the rest of Phase 13**, not after it, so that several engines (M74) and a crash contained (M75) are designed with a real core in view. The milestones are M79 to M81 in [roadmap.md](../roadmap.md).
+- **An optional tier for the engine's firmware**, as recommended, with 🎭 the stand-in still the default and still what serves a model. Its answers need not be the stand-in's to the bit: the arithmetic is not what the tier is for, the configuration and the software around it are. The same tokens from the tiny Llama, and tensors within a stated tolerance, are enough.
+- **A neutral name.** In socpuppet's code and pages it is the DSP engine, `dsp_engine`. "Hexagon" is said only of what is someone else's: QEMU's target, the compiler, the architecture a reader must know to find either. It is no product of Qualcomm's and claims to be compatible with none.
+- **Linux on x86-64 alone**, since the open compiler has no other build. No image of its firmware is published, and no job of CI builds it, until CI is next reworked.
+- **QEMU is patched if it must be**: if the MMU does not make a wild store fault, the fix is a patch in `cmake/patches/` with its entry in [upstream.md](../upstream.md).
+- **After the first slice, the firmware's realism comes before the fabric**: a second image booted by the card's loader, a core held in reset, a hang and a crash the card's CPU notices; then other cards.
+- **Disk and build time are not a limit**; easy savings are taken where they are found.
+- **A card's engines are all one kind**, chosen when the board is made.
