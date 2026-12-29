@@ -93,3 +93,16 @@ class TestWhenAUserAsksForAChannelThroughTheKernelsDriver:
 
         with pytest.raises(sp.NoChannel, match="Linux driver"):
             list(driver.open_channel())
+
+
+class TestWhenAProgramClosesACardsFileTwice:
+    def test_what_was_opened_since_stays_open(self, tmp_path):
+        (tmp_path / "accel0").touch()
+        driver = accel.AccelCardDriver(tmp_path / "accel0")
+        list(driver.close())
+
+        # Linux gives the lowest number that is free: the closed file's.
+        with open(tmp_path / "accel0") as opened_since:
+            list(driver.close())
+
+            assert os.fstat(opened_since.fileno())
