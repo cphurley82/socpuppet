@@ -985,10 +985,10 @@ class TestARunThatTheEngineCouldNotDo:
 def on_the_second_of_two_linked_cards(programs):
     """Runs `steps(rig)` as the host of two cards on a switch, once their
     links are up. The rig is the second card's, on the switch's port 1, and
-    has one data channel. Its event ring is enabled, and its fabric's manager
-    can hold its link down."""
+    has one data channel. The cards report their `errors`, and its event ring
+    is enabled, unless told. Its fabric's manager can hold its link down."""
 
-    def run(steps, *, quantum=None):
+    def run(steps, *, quantum=None, errors=True):
         returned = []
         images = programs.images()
 
@@ -1012,9 +1012,10 @@ def on_the_second_of_two_linked_cards(programs):
                 fabric,
             )
             yield from rig.one.enable()
-            yield from rig.events.enable()
-            # Until the firmware is done with the event ring.
-            yield sp.wait(LONG_ENOUGH)
+            if errors:
+                yield from rig.events.enable()
+                # Until the firmware is done with the event ring.
+                yield sp.wait(LONG_ENOUGH)
             returned.append((yield from steps(rig)))
 
         board = accelerator(
@@ -1024,7 +1025,7 @@ def on_the_second_of_two_linked_cards(programs):
             cards=2,
             channels=1,
             scale_up=True,
-            errors=True,
+            errors=errors,
         )
         if quantum is not None:
             board.platform.quantum = quantum
@@ -1191,6 +1192,30 @@ class TestALinkThatGoesDown:
         assert records == [
             Event(2, LINK, CONTAINED, where=1, channel=0, request=request)
         ]
+
+
+class TestALinkThatGoesDownOnACardThatReportsNoErrors:
+    # Such a card has nobody to tell of its link, and has to forget it.
+    def test_fails_no_run_that_starts_once_it_is_down(
+        self, on_the_second_of_two_linked_cards
+    ):
+        def steps(rig):
+            # A firmware with no errors to report may look at its link only as
+            # it runs something, so it does while the link is up.
+            yield from a_program_run_once(rig.one)
+            handle = (
+                yield from rig.one.load(waiting_for_nobody(), id_=3)
+            ).handle
+            yield from rig.fabric.hold_down(1)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.one.start(handle, bytes(16), id_=4)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.one.abort(4)
+            return (yield from rig.one.next_response()).status
+
+        status = on_the_second_of_two_linked_cards(steps, errors=False)
+
+        assert status == accelerator_response.STATUS_ABORTED
 
 
 class TestACardThatHasDied:
