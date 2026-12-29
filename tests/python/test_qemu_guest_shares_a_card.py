@@ -213,6 +213,14 @@ class TestWhenProgramsInTheGuestShareACardByItsDriver:
             "back again, the newcomer's job right"
         )
 
+    def test_the_runtime_opens_channels_and_closes_them_with_the_card(
+        self, scenes
+    ):
+        assert scenes["by the runtime"] == (
+            "jobs right [True, True], one more NoChannel, "
+            "channels [1, 2, 3], and with the card closed []"
+        )
+
 
 @pytest.mark.long
 @pytest.mark.platform

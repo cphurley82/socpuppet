@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
-from socpuppet.accelerator_host import Card, ChannelDriver
+from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.errors import (
     CardBootError,
@@ -59,7 +59,7 @@ _READ = 2
 _DRM_COMMAND_BASE = 0x40
 #: The structs each passes, in the machine's own byte order.
 _CREATE_BO = struct.Struct("=QIIQ")
-_STATE = struct.Struct("=IIIIII")
+_STATE = struct.Struct("=IIIIIII")
 _SEND = struct.Struct("=QII")
 _RECEIVE = struct.Struct("=QII")
 _ABORT = struct.Struct("=II")
@@ -120,23 +120,226 @@ class CardBootEnd(NamedTuple):
     stage: int
 
 
-class AccelCardDriver:
+class CardState(NamedTuple):
+    """The driver's struct drm_socpuppet_state, field by field."""
+
+    flags: int = 0
+    pad: int = 0
+    boot_error: int = 0
+    boot_image: int = 0
+    boot_result: int = 0
+    boot_stage: int = 0
+    #: How many data channels the card has.
+    channels: int = 0
+
+
+class _CardFile:
+    """🐧 A file opened on the card's device: a user of the card's own.
+
+    The kernel's driver gives each a channel, which is disabled until the
+    file is enabled (`DRM_IOCTL_SOCPUPPET_ENABLE`), and takes it back once
+    the file is closed.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self._path = path
+        self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+        #: Whether `close` has closed it.
+        self.is_closed = False
+        #: Each buffer's BO, by the address the program names it by: its
+        #: handle, and its mapping.
+        self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
+
+    def enabled(self) -> Steps[bool]:
+        """Whether the file's channel is enabled.
+
+        A reset of the card disables it, whoever did it, and so does closing
+        the file.
+        """
+        yield from ()
+        if self.is_closed:
+            return False
+        return bool(self._state().flags & DRM_SOCPUPPET_STATE_ENABLED)
+
+    def send(self, request: bytes) -> Steps[None]:
+        """Have the driver put a request in the ring, and ring the doorbell."""
+        yield from ()
+        sent = ctypes.create_string_buffer(request, len(request))
+        try:
+            fcntl.ioctl(
+                self._device,
+                DRM_IOCTL_SOCPUPPET_SEND,
+                _SEND.pack(ctypes.addressof(sent), len(request), 0),
+            )
+        except PermissionError as error:
+            # EACCES, a buffer that is not this file's, is one too.
+            if error.errno != errno.EPERM:
+                raise
+            raise PermissionError(
+                error.errno,
+                "This is for the whole card to be asked, as giving it its "
+                "accelerator ID is, and a program has one of its data channels",
+            ) from error
+
+    def poll(self) -> Steps[bytes | None]:
+        """Take the next response, or None if the card has written none.
+
+        💡 Nor has a card that was reset since the file was enabled, and it
+        never will: `enabled` says so.
+        """
+        yield from ()
+        try:
+            return self._receive(0)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return None
+            raise
+
+    def interrupted(self, *, timeout: int) -> Steps[None]:
+        """Wait until the card has a response, as its interrupt says.
+
+        No longer than `timeout`, which is a time on the wall here: whoever
+        waits looks at the card again, with `poll`, and waits again if
+        need be.
+        """
+        yield from ()
+        select.select([self._device], [], [], timeout / s(1))
+
+    def allocate(self, length: int) -> HostBuffer:
+        """A buffer of `length` bytes the card can reach: a BO, mapped.
+
+        A buffer of no bytes is no buffer: a request that names it names
+        none. Nor does a closed file have any to give, and a request on one
+        fails.
+        """
+        if self.is_closed or not length:
+            return HostBuffer()
+        made = bytearray(_CREATE_BO.pack(length, 0, 0, 0))
+        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_CREATE_BO, made)
+        _, handle, _, address = _CREATE_BO.unpack(made)
+        mapped = mmap.mmap(
+            self._device,
+            -(-length // mmap.PAGESIZE) * mmap.PAGESIZE,
+            offset=address,
+        )
+        self._buffers[address] = (handle, mapped)
+        return HostBuffer(address, length)
+
+    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
+        """Put `data` in `buffer`."""
+        yield from ()
+        if data and not self.is_closed:
+            self._buffers[buffer.address][1][: len(data)] = data
+
+    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
+        """What is in `buffer`."""
+        yield from ()
+        if not buffer.length:
+            return b""
+        return self._buffers[buffer.address][1][: buffer.length]
+
+    def free(self, buffer: HostBuffer) -> None:
+        """Give `buffer` back: unmapped, and its handle closed.
+
+        Nothing is left to give once the file is closed.
+        """
+        if self.is_closed or not buffer.length:
+            return
+        handle, mapped = self._buffers.pop(buffer.address)
+        mapped.close()
+        fcntl.ioctl(
+            self._device, DRM_IOCTL_GEM_CLOSE, _GEM_CLOSE.pack(handle, 0)
+        )
+
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop this file's runs, of request `last` and before."""
+        yield from ()
+        fcntl.ioctl(
+            self._device, DRM_IOCTL_SOCPUPPET_ABORT, _ABORT.pack(last, 0)
+        )
+
+    def close(self) -> Steps[None]:
+        """Close the file, and give its channel back.
+
+        The card stops the file's runs and unloads its programs. 💡 It never
+        raises TimeoutError: a card that takes too long to let go of the
+        file's memory is the kernel's to wait for, and it keeps the memory
+        until then. Closing it again does nothing.
+        """
+        yield from ()
+        if self.is_closed:
+            return
+        self.is_closed = True
+        # The kernel closes the file once nothing of it is mapped.
+        for _, mapped in self._buffers.values():
+            mapped.close()
+        self._buffers.clear()
+        os.close(self._device)
+        # The number may be another file's from now on.
+        self._device = -1
+
+    def _receive(self, timeout_ms: int) -> bytes | None:
+        """The next response, waiting up to `timeout_ms`: None if none came."""
+        room = ctypes.create_string_buffer(accelerator_response.SIZE)
+        try:
+            fcntl.ioctl(
+                self._device,
+                DRM_IOCTL_SOCPUPPET_RECEIVE,
+                _RECEIVE.pack(ctypes.addressof(room), len(room), timeout_ms),
+            )
+        except OSError as error:
+            if error.errno in (errno.EAGAIN, errno.ETIMEDOUT):
+                return None
+            raise
+        return room.raw
+
+    def _state(self) -> CardState:
+        """What the driver says of the card, and of the file's channel."""
+        state = bytearray(_STATE.size)
+        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_STATE, state)
+        return CardState(*_STATE.unpack(state))
+
+
+class AccelChannelDriver(_CardFile):
+    """🐧 A user's channel of the card: one more file opened on its device.
+
+    `AccelCardDriver.open_channel` gives one, enabled. It is the runtime's
+    `ChannelDriver`.
+    """
+
+    def enable(self) -> Steps[None]:
+        """Enable the file's channel, and wait for the card to take to it.
+
+        Raises TimeoutError if the card does not look at it in time.
+        """
+        yield from ()
+        try:
+            fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_ENABLE)
+        except TimeoutError as error:
+            raise TimeoutError(
+                errno.ETIMEDOUT,
+                "The card did not open the channel in time: it does so "
+                "between one run and the next, and another user's run is "
+                "under way. Stop that run, or wait for it, and ask again",
+            ) from error
+
+
+class AccelCardDriver(_CardFile):
     """🐧 The card, from user space through its Linux driver.
 
-    `path` is the card's device, such as `/dev/accel/accel0`. One program
-    at a time may have a card: the card has one pair of rings. Call
-    `enable` before anything else.
+    `path` is the card's device, such as `/dev/accel/accel0`. Call `enable`
+    before anything else. A card made with data channels has as many programs
+    at a time as it has channels, and this is one of them. A card with none
+    has one.
 
     A card that boots from its host the kernel's driver boots, with files of
     this machine's, so there are no images to give it here.
     """
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
-        self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
-        #: Each buffer's BO, by the address the program names it by: its
-        #: handle, and its mapping.
-        self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
-        self._is_closed = False
+        super().__init__(path)
+        #: The channels it has opened, which close with it.
+        self._channels: list[AccelChannelDriver] = []
 
     @property
     def boots_from_host(self) -> bool:
@@ -145,8 +348,7 @@ class AccelCardDriver:
         The kernel is not told when someone else resets the card, so such a
         card waits in its ROM until `enable` has the driver boot it again.
         """
-        flags, *_ = self._state()
-        return bool(flags & DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST)
+        return bool(self._state().flags & DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST)
 
     @property
     def boot_log(self) -> str:
@@ -173,36 +375,28 @@ class AccelCardDriver:
         """
         yield from ()
         # The driver does not try a boot that failed again until a reset,
-        # and a program that asks for the card wants it tried.
-        failed = self.last_boot().error
-        self._bring_up(
-            DRM_IOCTL_SOCPUPPET_RESET if failed else DRM_IOCTL_SOCPUPPET_ENABLE
-        )
-
-    def enabled(self) -> Steps[bool]:
-        """Whether the card is enabled: a reset of the card disables it."""
-        yield from ()
-        flags, *_ = self._state()
-        return bool(flags & DRM_SOCPUPPET_STATE_ENABLED)
+        # and a program that asks for the card wants it tried. It may not
+        # be one that may reset a card with data channels: then enabling it
+        # says why the boot failed.
+        try:
+            self._bring_up(
+                DRM_IOCTL_SOCPUPPET_RESET
+                if self.last_boot().error
+                else DRM_IOCTL_SOCPUPPET_ENABLE
+            )
+        except PermissionError:
+            self._bring_up(DRM_IOCTL_SOCPUPPET_ENABLE)
+        yield from self._close_the_lost_channels()
 
     def last_boot(self) -> CardBootEnd:
         """How the card last booted, for one that boots from its host."""
-        _, _, error, image, result, stage = self._state()
+        state = self._state()
+        image = state.boot_image
         return CardBootEnd(
-            error,
+            state.boot_error,
             _IMAGES[image] if image < len(_IMAGES) else f"image {image}",
-            result,
-            stage,
-        )
-
-    def send(self, request: bytes) -> Steps[None]:
-        """Have the driver put a request in the ring, and ring the doorbell."""
-        yield from ()
-        sent = ctypes.create_string_buffer(request, len(request))
-        fcntl.ioctl(
-            self._device,
-            DRM_IOCTL_SOCPUPPET_SEND,
-            _SEND.pack(ctypes.addressof(sent), len(request), 0),
+            state.boot_result,
+            state.boot_stage,
         )
 
     def receive(self) -> Steps[bytes]:
@@ -220,110 +414,79 @@ class AccelCardDriver:
             )
         return response
 
-    def poll(self) -> Steps[bytes | None]:
-        """Take the next response, or None if the card has written none.
+    def open_channel(self) -> Steps[AccelChannelDriver]:
+        """Open the card's device again: a user of its own, enabled.
 
-        💡 Nor has a card that was reset since it was enabled, and it never
-        will: `enabled` says so.
+        Raises NoChannel if the card was made with no data channels, or if
+        each is in use, by this program or another. ⚠️ This program's own file
+        has one of them too. Raises TimeoutError if the card does not say in
+        time that the channel is ready.
         """
-        yield from ()
+        if not self._state().channels:
+            raise NoChannel(
+                "The card was made with no data channels, so one program at a "
+                "time has it. Give it some where its board is made, with "
+                "channels=2 say, or load and run on the card itself."
+            )
         try:
-            return self._receive(0)
+            channel = AccelChannelDriver(self._path)
         except OSError as error:
-            if error.errno == errno.EIO:
-                return None
+            if error.errno != errno.EBUSY:
+                raise
+            raise NoChannel(
+                "Each of the card's data channels is in use: a file opened on "
+                "its device has one, and so has this card's own. Close one "
+                "first, or make the card with more. One that was closed in the "
+                "middle of another user's run is free once the run has ended."
+            ) from error
+        try:
+            yield from channel.enable()
+        except BaseException:
+            yield from channel.close()
             raise
+        # One that its user has closed since is not kept, as a program may
+        # open any number, one after another.
+        self._channels = [
+            *(each for each in self._channels if not each.is_closed),
+            channel,
+        ]
+        return channel
 
-    def interrupted(self, *, timeout: int) -> Steps[None]:
-        """Wait until the card has a response, as its interrupt says.
+    def _close_the_lost_channels(self) -> Steps[None]:
+        """Close each channel opened by this that a reset of the card took.
 
-        No longer than `timeout`, which is a time on the wall here: whoever
-        waits looks at the card again, with `poll`, and waits again if
-        need be.
+        The kernel has a channel for a file for as long as the file is open,
+        and its user, who has lost it for good, may never close it.
         """
-        yield from ()
-        select.select([self._device], [], [], timeout / s(1))
-
-    def allocate(self, length: int) -> HostBuffer:
-        """A buffer of `length` bytes the card can reach: a BO, mapped.
-
-        A buffer of no bytes is no buffer: a request that names it names
-        none.
-        """
-        if not length:
-            return HostBuffer()
-        made = bytearray(_CREATE_BO.pack(length, 0, 0, 0))
-        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_CREATE_BO, made)
-        _, handle, _, address = _CREATE_BO.unpack(made)
-        mapped = mmap.mmap(
-            self._device,
-            -(-length // mmap.PAGESIZE) * mmap.PAGESIZE,
-            offset=address,
-        )
-        self._buffers[address] = (handle, mapped)
-        return HostBuffer(address, length)
-
-    def fill(self, buffer: HostBuffer, data: bytes) -> Steps[None]:
-        """Put `data` in `buffer`."""
-        yield from ()
-        if data:
-            self._buffers[buffer.address][1][: len(data)] = data
-
-    def contents(self, buffer: HostBuffer) -> Steps[bytes]:
-        """What is in `buffer`."""
-        yield from ()
-        if not buffer.length:
-            return b""
-        return self._buffers[buffer.address][1][: buffer.length]
-
-    def free(self, buffer: HostBuffer) -> None:
-        """Give `buffer` back: unmapped, and its handle closed."""
-        if not buffer.length:
-            return
-        handle, mapped = self._buffers.pop(buffer.address)
-        mapped.close()
-        fcntl.ioctl(
-            self._device, DRM_IOCTL_GEM_CLOSE, _GEM_CLOSE.pack(handle, 0)
-        )
-
-    def open_channel(self) -> Steps[ChannelDriver]:
-        """Raise NoChannel: 🚧 the kernel's driver has no channels yet."""
-        yield from ()
-        raise NoChannel(
-            "The card's Linux driver has no channels yet: one program at a "
-            "time has the card. Load and run on the card itself, or reach it "
-            "through VFIO, where the runtime works its registers and has them."
-        )
+        kept = []
+        for channel in self._channels:
+            if (yield from channel.enabled()):
+                kept.append(channel)
+            else:
+                yield from channel.close()
+        self._channels = kept
 
     def close(self) -> Steps[None]:
-        """Let go of the card, which its driver disables.
+        """Let go of the card, and of every channel opened by this.
 
-        Closing it again does nothing.
+        The programs of others go on with theirs.
         """
-        yield from ()
-        if self._is_closed:
-            return
-        self._is_closed = True
-        for _, mapped in self._buffers.values():
-            mapped.close()
-        self._buffers.clear()
-        os.close(self._device)
+        for channel in self._channels:
+            yield from channel.close()
+        self._channels.clear()
+        yield from super().close()
 
     def reset(self) -> Steps[None]:
         """Reset the card, and enable it again once it has started.
 
         A card that boots from its host is booted again on the way, and
-        fails as it does for `enable`.
+        fails as it does for `enable`. ⚠️ Every user of the card loses their
+        channel, so on a card with data channels only root may: for anyone
+        else it raises PermissionError.
         """
         yield from ()
         self._bring_up(DRM_IOCTL_SOCPUPPET_RESET)
-
-    def abort(self, last: int) -> Steps[None]:
-        """Have the card stop the runs of request `last` and before."""
-        yield from ()
-        fcntl.ioctl(
-            self._device, DRM_IOCTL_SOCPUPPET_ABORT, _ABORT.pack(last, 0)
-        )
+        yield from self._close_the_lost_channels()
 
     def _bring_up(self, request: int) -> None:
         """Have the driver enable or reset the card, by its ioctl `request`.
@@ -337,27 +500,6 @@ class AccelCardDriver:
             if error.errno != end.error:
                 raise
             raise _boot_error(end, self.boot_log) from error
-
-    def _state(self) -> tuple[int, ...]:
-        """What the driver says of the card, field by field."""
-        state = bytearray(_STATE.size)
-        fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_STATE, state)
-        return _STATE.unpack(state)
-
-    def _receive(self, timeout_ms: int) -> bytes | None:
-        """The next response, waiting up to `timeout_ms`: None if none came."""
-        room = ctypes.create_string_buffer(accelerator_response.SIZE)
-        try:
-            fcntl.ioctl(
-                self._device,
-                DRM_IOCTL_SOCPUPPET_RECEIVE,
-                _RECEIVE.pack(ctypes.addressof(room), len(room), timeout_ms),
-            )
-        except OSError as error:
-            if error.errno in (errno.EAGAIN, errno.ETIMEDOUT):
-                return None
-            raise
-        return room.raw
 
 
 def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:

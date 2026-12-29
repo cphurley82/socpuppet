@@ -92,9 +92,12 @@ struct drm_socpuppet_create_bo {
  * @boot_stage: out: where it stopped, if that is ETIME, for a card that
  *	said nothing for too long, or ECONNRESET, for one that started again
  *	by itself: the card's own BOOT_STAGE
+ * @channels: out: how many data channels the card has, and so how many files
+ *	can be open on it. 0 is a card with none, on which one can
  *
  * It ends at @pad for a program built before a card could boot from its
- * host, which is given that much.
+ * host, and at @boot_stage for one built before a card had channels: each is
+ * given that much.
  */
 struct drm_socpuppet_state {
 	__u32 flags;
@@ -103,6 +106,7 @@ struct drm_socpuppet_state {
 	__u32 boot_image;
 	__u32 boot_result;
 	__u32 boot_stage;
+	__u32 channels;
 };
 
 /**

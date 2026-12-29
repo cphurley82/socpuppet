@@ -31,11 +31,11 @@ from drive_the_cards import X, Y, floats, matrices
 from drive_the_cards_by_their_driver import function_of
 from stop_and_reset_a_card import waiting_for_nobody
 
-from socpuppet.accel import AccelCardDriver
+from socpuppet.accel import AccelCardDriver, open_card
 from socpuppet.accelerator_host import Card, Job, status_name
 from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
-from socpuppet.errors import AcceleratorError, CardBootError
+from socpuppet.errors import AcceleratorError, CardBootError, NoChannel
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_request, accelerator_rings
 from socpuppet.sysfs import SysfsFunction
@@ -649,6 +649,37 @@ def unbound_from_its_one_user() -> None:
         )
 
 
+def by_the_runtime() -> None:
+    """Have the runtime's `Card` open its users' channels itself."""
+    card = open_card(DEVICE)
+    spam = HOST.carry_out(card.open_channel())
+    eggs = HOST.carry_out(card.open_channel())
+    answers = [
+        HOST.carry_out(
+            channel.run(
+                HOST.carry_out(channel.load(program)), input_, len(expected)
+            )
+        )
+        == expected
+        for channel, program, input_, expected in (
+            (spam, matrices().image(), X, Y),
+            (eggs, adding_ten(), FOUR, FOURTEEN),
+        )
+    ]
+    try:
+        HOST.carry_out(card.open_channel())
+        third = "a channel"
+    except NoChannel:
+        third = "NoChannel"
+    before = enabled_channels()
+    HOST.carry_out(card.close())
+    say(
+        "by the runtime",
+        f"jobs right {answers}, one more {third}, channels {before}, "
+        f"and with the card closed {enabled_channels()}",
+    )
+
+
 #: The scenes, by the names they can be asked for by.
 SCENES: dict[str, Callable[[], None]] = {
     "at_once": at_once,
@@ -674,6 +705,7 @@ SCENES: dict[str, Callable[[], None]] = {
         written_beneath, "a disabling beneath", accelerator_rings.CONTROL, 0
     ),
     "unbound": unbound,
+    "by_the_runtime": by_the_runtime,
 }
 
 
