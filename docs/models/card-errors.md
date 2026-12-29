@@ -219,7 +219,7 @@ A card that does not report errors, or whose driver does not read them, raises `
    | uncorrected ones the log lost | not known | `FATAL`: it could have been anywhere |
 
 5. **Report the engine's faults.** A run answered `ENGINE_FAULT` is `ENGINE`, `CONTAINED`, with the step.
-6. **Report the card's own link going down**: `LINK`, `CONTAINED`, with the switch's port it was on, and the run it failed if it failed one. A link that has not come up yet has not gone down. Another card's link is that card's to report.
+6. **Report the card's own link going down**: `LINK`, `CONTAINED`, with the switch's port it was on, and the run it failed if it failed one. A link that has not come up yet has not gone down: training that ends without it is nobody's error, and stops no run. A run that starts once the link is down has not failed by it either: it waits, or its step that needs the link fails. So a link that came up and was down again before the firmware had looked is not reported either, since the port's registers say the same of both. Another card's link is that card's to report.
 7. **Declare what it cannot go on from.** An assertion or a crash of its own is `FATAL`, `FIRMWARE`, with a number that is not 0. After a `FATAL`, write its record and stop.
 8. **Switch the watchdog on, and feed it from the loop that answers requests**, not from a timer: a timer goes on ticking happily while the loop is stuck.
 

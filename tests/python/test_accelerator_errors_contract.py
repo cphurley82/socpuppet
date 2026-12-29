@@ -1074,6 +1074,31 @@ class TestALinkThatGoesDown:
 
         assert errors == [0] * len(MOMENTS_OF_A_LINK_THAT_CAME_UP)
 
+    def test_stops_no_run_when_it_was_down_already_and_fails_to_come_up(
+        self, on_the_second_of_two_linked_cards
+    ):
+        def steps(rig):
+            yield from rig.fabric.hold_down(1)
+            yield from rig.events.next_records()
+            handle = (
+                yield from rig.one.load(waiting_for_nobody(), id_=1)
+            ).handle
+            yield from rig.one.start(handle, bytes(16), id_=2)
+            yield sp.wait(LONG_ENOUGH)
+            # The port trains its link again as the switch lets it up, and
+            # the switch holds it down before it is done.
+            yield from rig.fabric.let_up(1)
+            yield from rig.fabric.hold_down(1)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.one.abort(2)
+            response = yield from rig.one.next_response()
+            return response.status, (yield from rig.events.take_records())
+
+        status, records = on_the_second_of_two_linked_cards(steps)
+
+        assert status == accelerator_response.STATUS_ABORTED
+        assert records == []
+
     def test_is_recorded_with_the_run_that_failed_by_it(
         self, on_the_second_of_two_linked_cards
     ):
@@ -1088,6 +1113,26 @@ class TestALinkThatGoesDown:
 
         assert records == [
             Event(1, LINK, CONTAINED, where=1, channel=0, request=request)
+        ]
+
+    def test_is_recorded_with_the_run_that_failed_by_it_though_it_came_up_during_the_run(
+        self, on_the_second_of_two_linked_cards
+    ):
+        def steps(rig):
+            handle = yield from rig.card.load(waiting_for_nobody())
+            yield from rig.fabric.hold_down(1)
+            yield from rig.events.next_records()
+            job = yield from rig.card.execute(handle, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.fabric.let_up(1)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.fabric.hold_down(1)
+            return (yield from rig.events.next_records()), job.id
+
+        records, request = on_the_second_of_two_linked_cards(steps)
+
+        assert records == [
+            Event(2, LINK, CONTAINED, where=1, channel=0, request=request)
         ]
 
 

@@ -281,6 +281,8 @@ class AcceleratorFirmware:
         #: Which of the switch's ports the card's link was on when last
         #: looked at, or None if it was down.
         self._link_was_on: int | None = None
+        #: The one it was on when it went down, until that is reported.
+        self._link_went_down_on: int | None = None
 
     def script(self) -> Steps[None]:
         """What the firmware does, for ever: hand it to a ScriptedBusMaster.
@@ -322,8 +324,9 @@ class AcceleratorFirmware:
         # programs, as the Zephyr firmware says too.
         self._arena = Arena(self._own + _OWN, max(memory_size - _OWN, 0))
         # The scale-up link comes up as the card does, saying which card
-        # this is. The firmware leaves the port's interrupt off: it reads
-        # the link's state when an IDENTIFY asks.
+        # this is. The script leaves the port's interrupt off: it reads
+        # the link's state when an IDENTIFY asks, while a run goes on, and,
+        # on a card that reports its errors, each time round.
         serial_number = yield from self._get(accelerator_frontend.SERIAL_NUMBER)
         yield write32(self._port + scale_up_port.SERIAL_NUMBER, serial_number)
         yield write32(
@@ -353,7 +356,7 @@ class AcceleratorFirmware:
                 if interrupting & accelerator_frontend.INTERRUPTING_EVENTS:
                     yield from self._reports.hear()
                 yield from self._look_at_the_memory(self._reports)
-                yield from self._look_at_the_link(self._reports)
+                yield from self._report_the_link()
             answered = False
             for channel in tuple(self._channels.values()):
                 # If the host disables the channel meanwhile, the next time
@@ -903,15 +906,8 @@ class AcceleratorFirmware:
         channel, or if the card's link goes down meanwhile.
         """
         engine = self._engine
-        port = self._port
-        # Whether the link goes down from here on.
-        if self._reports is None:
-            yield write32(
-                port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
-            )
-        else:
-            # Before now it was not this run that failed by it.
-            yield from self._look_at_the_link(self._reports)
+        # What the link did before the run is not the run's.
+        yield from self._report_the_link()
         yield write32(engine + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
         stopped_for = 0
         between = _FIRST_LOOK
@@ -945,10 +941,7 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_ABORTED
         if (yield from self._host_stops(channel, id_)):
             return accelerator_response.STATUS_ABORTED
-        link = yield read32(self._port + scale_up_port.STATUS)
-        if link & scale_up_port.STATUS_CHANGED and not (
-            link & scale_up_port.STATUS_UP
-        ):
+        if (yield from self._watch_the_link()):
             return accelerator_response.STATUS_LINK_DOWN
         return 0
 
@@ -962,6 +955,54 @@ class AcceleratorFirmware:
             accelerator_frontend.CHANNEL_ABORT, channel=channel.number
         )
         return _not_after(id_, last)
+
+    # ---- The card's link.
+
+    def _watch_the_link(self) -> Steps[bool]:
+        """Note what the card's link has done since the last look.
+
+        Returns whether it has gone down, which `_report_the_link` has not
+        said yet, and is still down. A link that was not up has not gone down
+        when it changes: it may only have failed to train.
+        """
+        port = self._port
+        status = yield read32(port + scale_up_port.STATUS)
+        if status & scale_up_port.STATUS_CHANGED:
+            far_end = 0
+            # The change is cleared before the link is looked at, and again if
+            # there is another by then, so that none is cleared unseen.
+            while status & scale_up_port.STATUS_CHANGED:
+                yield write32(
+                    port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
+                )
+                far_end = yield read32(port + scale_up_port.FAR_END)
+                status = yield read32(port + scale_up_port.STATUS)
+            if self._link_was_on is not None:
+                self._link_went_down_on = self._link_was_on
+            is_up = status & scale_up_port.STATUS_UP
+            self._link_was_on = far_end if is_up else None
+        return self._link_went_down_on is not None and self._link_was_on is None
+
+    def _report_the_link(self, failed: _Run | None = None) -> Steps[None]:
+        """Report the card's link if it has gone down since this last did.
+
+        It may be up again by now. `failed` is the run that failed by a link,
+        if one just has: it may have been another card's, which is that
+        card's to report. On a card that reports no errors this only forgets
+        what the link did.
+        """
+        yield from self._watch_the_link()
+        went_down_on = self._link_went_down_on
+        self._link_went_down_on = None
+        if went_down_on is None or self._reports is None:
+            return
+        yield from self._reports.report(
+            accelerator_event.SOURCE_LINK,
+            accelerator_event.SEVERITY_CONTAINED,
+            where=went_down_on,
+            channel=None if failed is None else failed.channel,
+            request=0 if failed is None else failed.request,
+        )
 
     # ---- The card's errors, on a card that reports them.
 
@@ -1010,36 +1051,6 @@ class AcceleratorFirmware:
             request=request,
         )
 
-    def _look_at_the_link(
-        self, reports: ErrorReports, failed: _Run | None = None
-    ) -> Steps[None]:
-        """Report the card's link if it was up and has gone down.
-
-        It may be up again by now. `failed` is the run that failed by a link,
-        if one just has: it may have been another card's, which is that
-        card's to report.
-        """
-        status = yield read32(self._port + scale_up_port.STATUS)
-        changed = status & scale_up_port.STATUS_CHANGED
-        if changed:
-            yield write32(self._port + scale_up_port.STATUS, changed)
-        was_on = self._link_was_on
-        is_up = status & scale_up_port.STATUS_UP
-        self._link_was_on = (
-            (yield read32(self._port + scale_up_port.FAR_END))
-            if is_up
-            else None
-        )
-        if was_on is None or (is_up and not changed):
-            return
-        yield from reports.report(
-            accelerator_event.SOURCE_LINK,
-            accelerator_event.SEVERITY_CONTAINED,
-            where=was_on,
-            channel=None if failed is None else failed.channel,
-            request=0 if failed is None else failed.request,
-        )
-
     def _look_after_the_run(
         self, reports: ErrorReports, run: _Run, status: int, detail: int
     ) -> Steps[int]:
@@ -1049,8 +1060,7 @@ class AcceleratorFirmware:
         memory went bad under it.
         """
         yield from self._look_at_the_memory(reports)
-        yield from self._look_at_the_link(
-            reports,
+        yield from self._report_the_link(
             failed=run
             if status == accelerator_response.STATUS_LINK_DOWN
             else None,

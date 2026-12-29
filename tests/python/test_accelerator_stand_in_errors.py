@@ -18,6 +18,7 @@ from socpuppet.accelerator_messages import Event
 from socpuppet.boards.accelerator import (
     DMA_BASE,
     ENGINE_BASE,
+    PORT_BASE,
     accelerator,
     bring_up_the_card,
     bring_up_the_cards,
@@ -32,6 +33,7 @@ from socpuppet.regs import (
     accelerator_response,
     accelerator_rings,
     dma_engine,
+    scale_up_port,
     tensor_engine,
 )
 
@@ -151,6 +153,12 @@ class TestAnErrorAtTheEdgeOfItsOwnMemory:
         )
 
 
+#: How the stand-in says that it has seen its link change.
+ACKNOWLEDGES_ITS_LINK = sp.write32(
+    PORT_BASE + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
+)
+
+
 def going_down_at(moment, *, up_again):
     """Have a card's link go down, and come `up_again` or not, as its firmware
     is stopped: just after the first operation of a run that writes the tensor
@@ -233,3 +241,61 @@ class TestWhenItsLinkGoesDownAndNoRunFailsByIt:
 
         assert status == accelerator_response.STATUS_ABORTED
         assert records == [self.LINK_ERROR]
+
+
+def going_down_and_up_as_it_looks():
+    """Have a card's link go down, and come up again as its firmware is
+    stopped: just after it has acknowledged the first of the two, and before it
+    has looked how the link is now.
+
+    Returns the records of the card's errors."""
+    armed, stopped, go_on, returned = [], [], [], []
+
+    def stop(operation, answer):
+        if armed and not stopped and operation == ACKNOWLEDGES_ITS_LINK:
+            stopped.append(True)
+            while not go_on:
+                yield sp.wait(sp.us(1))
+        return answer
+
+    def host():
+        cards = yield from bring_up_the_cards(memory_size=RUNTIMES_MEMORY)
+        fabric = sp.FabricManager((yield from bring_up_the_switch()), cards)
+        while not (yield from cards[1].identify()).link_up:
+            yield sp.wait(sp.us(1))
+        yield sp.wait(sp.ms(1))
+        events = EventHost(registers=card_registers(1), memory=EVENTS_AT)
+        yield from events.enable()
+        armed.append(True)
+        yield from fabric.hold_down(1)
+        while not stopped:
+            yield sp.wait(sp.us(1))
+        yield from fabric.let_up(1)
+        # Long enough for the link to have come up.
+        yield sp.wait(sp.ms(1))
+        go_on.append(True)
+        yield sp.wait(sp.ms(1))
+        returned.append((yield from events.take_records()))
+
+    board = accelerator(
+        host=leaving_the_errors_to_the_test(host),
+        firmware=[
+            scripted_firmware().script,
+            with_a_say(scripted_firmware().script, stop),
+        ],
+        cards=2,
+        scale_up=True,
+        errors=True,
+    )
+    board.platform.build()
+    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(100))
+    return returned[0]
+
+
+class TestWhenItsLinkIsUpAgainBeforeItHasLooked:
+    def test_that_is_one_error_and_not_two(self):
+        records = going_down_and_up_as_it_looks()
+
+        assert [record.source for record in records] == [
+            accelerator_event.SOURCE_LINK
+        ]
