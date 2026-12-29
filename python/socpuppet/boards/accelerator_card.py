@@ -65,7 +65,10 @@ FRONTEND_SOURCE = 1
 DMA_SOURCE = 2
 ENGINE_SOURCE = 3
 PORT_SOURCE = 4
-#: 5 is free, and so is where its registers would be, 0x1005_0000.
+#: The watchdog's is the same on every card, with the log of its memory's
+#: errors or without: one firmware image runs on both, and is told of one
+#: number.
+WATCHDOG_SOURCE = 5
 MEMORY_ERRORS_SOURCE = 6
 #: The registers of the frontend, the DMA engine, the tensor engine and the
 #: scale-up port.
@@ -74,6 +77,7 @@ DMA_BASE = 0x1002_0000
 ENGINE_BASE = 0x1003_0000
 PORT_BASE = 0x1004_0000
 #: The log of its memory's errors, on a card that reports its errors.
+#: 0x1005_0000 is free.
 MEMORY_ERRORS_BASE = 0x1006_0000
 #: The card's memory, for its programs, their weights and their tensors:
 #: 16 MiB unless the board says otherwise, and up to the top of the CPU's
@@ -355,6 +359,7 @@ def add_accelerator_function(
             # A card that boots from its host has a ROM like any other. The
             # program in it is what is different.
             boot=from_rom if boot is from_host else boot,
+            watchdog_source=WATCHDOG_SOURCE,
         )
     else:
         # The frontend's line goes straight to the script, which has one

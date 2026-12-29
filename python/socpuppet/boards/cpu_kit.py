@@ -125,14 +125,17 @@ def add_cpu_kit(
     die: int = COMPUTE_DIE,
     boot_address: int = BOOT_FLASH_BASE,
     boot: Boot | None = None,
+    watchdog_source: int | None = None,
 ) -> tuple[Placed, CpuKit]:
     """Put a 32-bit CPU on `bus`, with what a CPU needs around it.
 
     `sources` says which of the interrupt controller's sources each of the
     board's device lines goes to, numbered from 1 (source 0 means "no
     interrupt"). The watchdog's interrupt takes the source after the
-    highest of them. With a `gdb_port`, the CPU listens for a debugger on that
-    TCP port and waits for one to attach before it executes anything.
+    highest of them, or `watchdog_source`: a board that has some device only
+    when it is asked for one says it, so that its watchdog stays put. With a
+    `gdb_port`, the CPU listens for a debugger on that TCP port and waits for
+    one to attach before it executes anything.
 
     `die` and `boot_address` are what the CPU's system controller tells
     it: which die it is on, and where its boot ROM finds its image. Left
@@ -169,13 +172,14 @@ def add_cpu_kit(
     bus.map(sram.socket, base=SRAM_BASE)
     for source, line in sources.items():
         platform.connect(line, getattr(plic, f"source{source}"))
-    after_the_boards_own = max(sources) + 1
+    if watchdog_source is None:
+        watchdog_source = max(sources) + 1
     wdt = add_watchdog(
         platform,
         place,
         bus,
         syscon,
-        irq=getattr(plic, f"source{after_the_boards_own}"),
+        irq=getattr(plic, f"source{watchdog_source}"),
     )
     platform.connect(plic.irq, cpu.irq)
     platform.connect(timer.irq, cpu.timer_irq)

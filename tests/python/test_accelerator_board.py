@@ -27,7 +27,10 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
-from socpuppet.boards.accelerator_card import interrupt_lines
+from socpuppet.boards.accelerator_card import (
+    WATCHDOG_SOURCE,
+    interrupt_lines,
+)
 from socpuppet.boards.boot import ROM_BASE, from_host, from_rom
 from socpuppet.boards.cpu_kit import SRAM_BASE, WATCHDOG_BASE
 from socpuppet.boards.scripted_host import ROOT_PORTS_ECAM_BASE, idle_host
@@ -201,6 +204,20 @@ class TestACardDescribedAsReportingItsErrors:
         board.platform.run_until(lambda: len(statuses) == 2, timeout=sp.ms(10))
 
         assert statuses == [memory_error_log.STATUS_PENDING, 0]
+
+
+class TestACardsWatchdog:
+    @pytest.mark.parametrize("errors", [False, True])
+    def test_interrupts_by_one_number_whether_or_not_the_card_reports_errors(
+        self, errors
+    ):
+        # One firmware image runs on both, and is told of one number.
+        board = accelerator(host=idle_host, errors=errors)
+        kit = board.card.cpu_kit
+
+        assert what_drives(
+            board.platform, getattr(kit.plic, f"source{WATCHDOG_SOURCE}")
+        ) == [kit.wdt.irq.path]
 
 
 class TestACardWhoseCpuHangsWithItsWatchdogOn:
