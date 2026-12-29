@@ -11,7 +11,7 @@ board.platform.run(sp.us(500))
 board.card.memory_errors.inject(0x20_0000, corrected=True)    # 🧵 and now its memory has one
 ```
 
-The hardware's side is built, and 🧵 the runtime reads what a card reports. The card's real firmware, the Zephyr application in [`firmware/accelerator`](../../firmware/accelerator/README.md), reports errors, and 🚧 its own crashes and hangs not yet; so does 🎭 the stand-in for it (`scripted_firmware()`). 🚧 The Linux driver does not read them.
+The hardware's side is built, and 🧵 the runtime reads what a card reports. The card's real firmware, the Zephyr application in [`firmware/accelerator`](../../firmware/accelerator/README.md), reports errors, and so does 🎭 the stand-in for it (`scripted_firmware()`). 🚧 The Linux driver does not read them.
 
 ## What an error is
 
@@ -115,7 +115,7 @@ Real errors are rare, and never come while anyone is watching. Here 🧵 Python 
 | `MEMORY` | `card.memory_errors.inject(address, corrected=...)`, between two runs or from a script inside one. `address` counts from the start of the card's memory. | The memory's error detection finding a bad word. 🎭 The [memory error log](memory-error-log.md) is a stand-in: it says what was found, and the bytes themselves are not harmed. |
 | `LINK` | Have the [switch](scale-up-switch.md) hold the card's port down: `yield from fabric.hold_down(port)`. | A cable pulled out, or a port that failed. |
 | `ENGINE` | Run a program with a step the [engine](tensor-engine.md) cannot do, such as an operation it does not have. | A fault in the engine's own logic, and what the firmware sees of one is the same. The engine here never fails of itself. |
-| `FIRMWARE` | Hang it, with its watchdog on. | A bug. |
+| `FIRMWARE` | Change its instructions in the card's memory, `platform.poke(function, bytes(4), via=card.cpu.socket)`, so that it crashes when it gets there. `0x0000006F`, a jump to itself, hangs it. | A bug. |
 
 ## Reading them from Python
 
@@ -202,7 +202,7 @@ A card that does not report errors, or whose driver does not read them, raises `
 
 ## What the firmware has to do
 
-`tests/python/test_accelerator_errors_contract.py` holds a firmware to this, whichever it is given, all but the last two: a test cannot give a firmware it knows nothing of a bug.
+`tests/python/test_accelerator_errors_contract.py` holds a firmware to this, whichever it is given, all but the last two: a test cannot give a firmware it knows nothing of a bug. The real firmware's functions have names, so `test_accelerator_firmware_fails.py` gives it two, a crash and a hang, and `test_accelerator_watchdog.py` checks that nothing which only takes long is taken for a hang.
 
 1. **Say it does.** Where the frontend's `CONTROL.ERRORS` is set, `INTERFACE_VERSION` is `SIXTH`. Where it is clear there are no such registers, and nothing here applies.
 2. **Answer the host about the event ring**: take `EVENT_STATUS.ENABLED`, read where the ring is, and set `EVENT_CONTROL.READY`. At `DISABLED`, stop writing, and then write its one back.
@@ -222,6 +222,27 @@ A card that does not report errors, or whose driver does not read them, raises `
 6. **Report the card's own link going down**: `LINK`, `CONTAINED`, with the switch's port it was on, and the run it failed if it failed one. A link that has not come up yet has not gone down. Another card's link is that card's to report.
 7. **Declare what it cannot go on from.** An assertion or a crash of its own is `FATAL`, `FIRMWARE`, with a number that is not 0. After a `FATAL`, write its record and stop.
 8. **Switch the watchdog on, and feed it from the loop that answers requests**, not from a timer: a timer goes on ticking happily while the loop is stuck.
+
+### What the real firmware adds
+
+The contract leaves some of it to the firmware. This is what `firmware/accelerator` does with what it leaves:
+
+- **One image runs on every card.** It reads `CONTROL.ERRORS` as it starts. On a card that does not report its errors it answers `FIFTH`, touches none of these registers nor the memory's log, and leaves the watchdog off.
+- **`FATAL_WHERE` of its own crash** is one more than the reason Zephyr gives: 1 for a CPU exception, 2 for an interrupt nobody handles, 3 for a stack that overflowed, 4 for an oops, 5 for a panic, which is how the firmware itself gives up, and from 17 what the RISC-V port adds. The console has the registers. If it crashes while it is telling of another error, that one's record is counted in `EVENTS_LOST`. If it crashes before it has counted even its own crash, it stops, and the watchdog declares it.
+- **The watchdog waits one second**, of the card's time. The loop feeds it each time round, and with nothing to do it wakes every quarter of a second for that alone. 💡 So a simulation with an idle card of this kind never runs out of things to do: give `run()` a time, or `run_until()` a condition.
+- **A run that waits long for another card is not a hang.** The firmware is in a second loop then, which looks at the host's aborts, the link and the memory, and feeds the watchdog each time round. The run goes on until its peer comes or its host stops it, however long that is. Loading a big program feeds it too, piece by piece.
+
+### Two things to know about the hardware
+
+⚠️ **The host's `RESET.CARD` does not reach the watchdog**: the [watchdog](watchdog.md)'s model has its reset tied off. It goes on counting into the next boot, from wherever it was, and a bite in the middle of a boot starts the card's CPU over and makes the card dead again. So:
+
+- **A ROM that may have to wait for its host has to switch the watchdog off first**, by writing 0 to its configuration, as the ROM in [`firmware/accelerator_boot`](../../firmware/accelerator_boot/README.md) does, whose host may take its time to offer a loader.
+- **A ROM that waits for nobody can leave it alone, if it is quick.** The ROM of a card with a flash, `firmware/rom`, does. ⚠️ It has only what is left of the second, so a card reset at the very end of it could be bitten as it boots.
+- **The firmware has to feed it before it sets how long it waits**: the count may be past that already.
+
+🎓 On silicon, one reset line would see to all of it.
+
+⚠️ **A `FATAL` can be left with no record and not counted as lost**, if the host disables the event ring in the same few instructions. After `FATAL` the frontend takes one more word from the firmware, `EVENT_TAIL` or `EVENTS_LOST`. If the ring is disabled between the firmware's last look at it and its write of `EVENT_TAIL`, the frontend drops that write, and it was the one. The error itself is not lost: `FATAL`, `FATAL_WHERE` and the counts have it. So a host that has disabled the ring believes those, and does not wait for `EVENTS_LOST` to account for the last error.
 
 ## What the host's driver has to do
 

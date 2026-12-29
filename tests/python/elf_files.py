@@ -7,6 +7,7 @@ EXECUTABLE = 2
 LOADABLE = 1
 READ_AND_EXECUTE = 5  # a segment's permission flags
 ALIGNMENT = 4
+SYMBOL_TABLE = 2  # a section's type
 
 
 def elf_image(*, xlen, entry, segments):
@@ -74,3 +75,25 @@ def elf_file(directory, *, xlen, entry, segments):
     path = directory / "program.elf"
     path.write_bytes(elf_image(xlen=xlen, entry=entry, segments=segments))
     return path
+
+
+def symbol_in(path, name):
+    """The address of the function or variable `name` in the ELF file `path`,
+    a 32-bit one that has its symbols."""
+    image = path.read_bytes()
+    [sections_at] = struct.unpack_from("<I", image, 32)
+    section_size, sections = struct.unpack_from("<HH", image, 46)
+    headers = [
+        struct.unpack_from("<10I", image, sections_at + n * section_size)
+        for n in range(sections)
+    ]
+    for _, kind, _, _, at, size, names, _, _, entry_size in headers:
+        if kind != SYMBOL_TABLE:
+            continue
+        names_at = headers[names][4]
+        for entry in range(at, at + size, entry_size):
+            name_at, address = struct.unpack_from("<II", image, entry)
+            start = names_at + name_at
+            if image[start : image.index(0, start)] == name.encode():
+                return address
+    raise LookupError(f"{path} has no symbol {name!r}.")

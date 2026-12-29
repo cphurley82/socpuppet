@@ -8,8 +8,7 @@
  *
  * What goes wrong comes from four places. The memory's log and the scale-up
  * link are looked at here. The tensor engine's faults are found by whoever
- * ran it, in programs.c. 🚧 The firmware's own are its crashes, and it does not
- * tell of them yet.
+ * ran it, in programs.c. And the firmware's own are its crashes.
  *
  * Wherever it comes from, report() has the frontend count it, and
  * then puts a record of it in the event ring, which is the host's, in the
@@ -21,6 +20,7 @@
 
 #include <zephyr/arch/riscv/csr.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/fatal.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/toolchain.h>
 
@@ -132,6 +132,14 @@ static bool post_the_record(void)
 /* The end of the card, until its host resets it. */
 static FUNC_NORETURN void stop(void)
 {
+	/* A host that knows that the card is dead has nothing to hear from the
+	 * watchdog. One that does not, since the firmware crashed at telling it,
+	 * hears it from the watchdog, which is left on. A card that reports no
+	 * errors has neither. */
+	if (accelerator_frontend_reports_errors(card_frontend) &&
+	    accelerator_frontend_has_died(card_frontend)) {
+		watchdog_stop();
+	}
 	/* With no interrupt enabled nothing ends a wfi, which puts the CPU to
 	 * sleep. One that was pending would end every one at once. */
 	csr_write(mie, 0);
@@ -142,7 +150,14 @@ static FUNC_NORETURN void stop(void)
 
 void errors_start(void)
 {
-	reporting = accelerator_frontend_reports_errors(card_frontend);
+	if (!accelerator_frontend_reports_errors(card_frontend)) {
+		return;
+	}
+	if (accelerator_frontend_has_died(card_frontend)) {
+		stop();
+	}
+	reporting = true;
+	watchdog_start();
 }
 
 /*
@@ -152,9 +167,25 @@ void errors_start(void)
  */
 static void report(uint32_t source, uint32_t severity, uint32_t where, const struct work *hit)
 {
+	/* Whether an error has been counted, and is neither recorded nor said to
+	 * have no record; and whether one that is FATAL has been reported, or
+	 * nearly. If either is so already, the firmware has crashed in here. */
+	static bool untold;
+	static bool dying;
+
+	if (untold) {
+		untold = false;
+		accelerator_frontend_say_unrecorded(card_frontend);
+	}
+	if (dying) {
+		stop();
+	}
+	dying = severity == ACCELERATOR_EVENT_SEVERITY_FATAL;
+
 	uint32_t sequence = accelerator_frontend_report(card_frontend, source, severity, where);
 	uintptr_t at = CARD_EVENT_AT;
 
+	untold = true;
 	memset((void *)at, 0, ACCELERATOR_EVENT_SIZE);
 	put_word(at, ACCELERATOR_EVENT_SEQUENCE, sequence);
 	put_word(at, ACCELERATOR_EVENT_SOURCE, source);
@@ -168,7 +199,8 @@ static void report(uint32_t source, uint32_t severity, uint32_t where, const str
 	if (!post_the_record()) {
 		accelerator_frontend_say_unrecorded(card_frontend);
 	}
-	if (severity == ACCELERATOR_EVENT_SEVERITY_FATAL) {
+	untold = false;
+	if (dying) {
 		stop();
 	}
 }
@@ -199,6 +231,7 @@ void errors_look_at_the_memory(void)
 	}
 	memory_error_log_take_lost(memory_errors, &lost);
 	for (; lost.corrected != 0; lost.corrected--) {
+		watchdog_feed();
 		report(ACCELERATOR_EVENT_SOURCE_MEMORY, ACCELERATOR_EVENT_SEVERITY_CORRECTED,
 		       ACCELERATOR_EVENT_WHERE_UNKNOWN, NULL);
 	}
@@ -242,4 +275,24 @@ void errors_report_the_engine(uint32_t step, const struct work *failed)
 		report(ACCELERATOR_EVENT_SOURCE_ENGINE, ACCELERATOR_EVENT_SEVERITY_CONTAINED, step,
 		       failed);
 	}
+}
+
+/*
+ * Zephyr calls this when the firmware cannot go on: the CPU trapped, an
+ * interrupt came that nobody handles, a stack overflowed, or the code said so
+ * itself, with k_panic(). What `reason` is, is K_ERR_* in
+ * <zephyr/fatal_types.h>. The first of them is 0, and the host is told of a
+ * number that is not, so it is told of one more.
+ */
+void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+{
+	ARG_UNUSED(esf);
+
+	/* Asked of the frontend, since the firmware may have got no further than
+	 * its first few instructions. */
+	if (accelerator_frontend_reports_errors(card_frontend)) {
+		report(ACCELERATOR_EVENT_SOURCE_FIRMWARE, ACCELERATOR_EVENT_SEVERITY_FATAL,
+		       1 + reason, NULL);
+	}
+	stop();
 }

@@ -91,6 +91,7 @@ class TestWhereACardsBootProgramsHaveItsThings:
             ("FRONTEND_BASE", accelerator_card.FRONTEND_BASE),
             ("FRONTEND_SOURCE", accelerator_card.FRONTEND_SOURCE),
             ("DMA_BASE", accelerator_card.DMA_BASE),
+            ("WATCHDOG_BASE", cpu_kit.WATCHDOG_BASE),
             ("SRAM_BASE", cpu_kit.SRAM_BASE),
             ("STACK_TOP", cpu_kit.SRAM_BASE + cpu_kit.SRAM_SIZE),
         ],

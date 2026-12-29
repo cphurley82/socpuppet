@@ -57,12 +57,16 @@ BUILD_ASSERT(sizeof(FIRMWARE_NAME) - 1 <= ACCELERATOR_IDENTITY_FIRMWARE_NAME_SIZ
 BUILD_ASSERT(ACCELERATOR_PROGRAM_SIZE <= CARD_IDENTITY_AT - CARD_HEADER_AT,
 	     "A program's header is bigger than the firmware's room for one.");
 /* The most operands a step has, as many as a descriptor has room for. */
-#define MOST_OPERANDS (TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / sizeof(uint32_t))
+#define MOST_OPERANDS       (TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / sizeof(uint32_t))
 /* Where each program starts: at a multiple of this, so that a tensor of
  * floats in it is aligned however it is read. */
-#define ALIGNMENT     16U
+#define ALIGNMENT           16U
 /* The memory for programs: all the card's but what the firmware keeps. */
-#define ARENA_BASE    (CARD_MEMORY_BASE + CARD_OWN)
+#define ARENA_BASE          (CARD_MEMORY_BASE + CARD_OWN)
+/* How much of the long work of loading a program is done between two feeds of
+ * the watchdog: each is tens of milliseconds of the card's time. */
+#define STEPS_BETWEEN_FEEDS 1024U
+#define BYTES_BETWEEN_FEEDS MB(1)
 
 /* One way into a program, as regs/accelerator_entry.rdl lays it out. */
 struct entry {
@@ -297,6 +301,19 @@ static uint32_t identify(const struct host_buffer *into)
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
+/* Zeros `length` bytes of the programs' memory. */
+static void clear(uintptr_t at, uint32_t length)
+{
+	while (length != 0) {
+		uint32_t piece = MIN(length, BYTES_BETWEEN_FEEDS);
+
+		watchdog_feed();
+		memset((void *)at, 0, piece);
+		at += piece;
+		length -= piece;
+	}
+}
+
 /*
  * Makes the address of one tensor of a step the card's, from the image's.
  * Returns false if the tensor is outside the program's memory.
@@ -321,6 +338,9 @@ static bool relocate_tensor(const struct program *program, uintptr_t step, uint3
 static bool relocate(const struct program *program)
 {
 	for (uint32_t index = 0; index < program->steps; index++) {
+		if (index % STEPS_BETWEEN_FEEDS == 0) {
+			watchdog_feed();
+		}
 		uintptr_t step =
 			program->at + program->steps_offset + index * TENSOR_DESCRIPTOR_SIZE;
 		uint32_t operands = word_at(step, TENSOR_DESCRIPTOR_OPERANDS);
@@ -412,7 +432,7 @@ static struct response load(uint32_t channel, const struct request *request)
 	}
 	/* The program while it is worked out, before it has a slot. It is
 	 * kept off the stack: with its entries it is some 400 bytes, and the
-	 * thread that answers has a kilobyte of stack. */
+	 * thread that answers has only two kilobytes of stack. */
 	static struct program program;
 
 	memset(&program, 0, sizeof(program));
@@ -503,7 +523,7 @@ static struct response load(uint32_t channel, const struct request *request)
 	if (program.export_length != 0) {
 		/* What another card may reach starts as zeros, not as whatever
 		 * the memory held before: a program's flags start unset. */
-		memset((void *)(program.at + program.export_offset), 0, program.export_length);
+		clear(program.at + program.export_offset, program.export_length);
 		scale_up_port_open_window(card_port, (uint32_t)(program.at + program.export_offset),
 					  program.export_length);
 		exporter = program.handle;
@@ -565,6 +585,9 @@ static uint32_t run_the_engine(const struct work *work, const struct program *pr
 					   (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE),
 			    entry->steps);
 	while ((finished = tensor_engine_finished(card_engine, failed_at)) == -EBUSY) {
+		/* A run that waits long for another card is no hang: the
+		 * firmware still hears its host. */
+		watchdog_feed();
 		errors_look_at_the_memory();
 		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 			continue;

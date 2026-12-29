@@ -25,11 +25,23 @@ static uint32_t from_the_offer(uint32_t offset, uint32_t length, uintptr_t to)
 	return host_copy_in(ACCELERATOR_FRONTEND_LOADER_ADDRESS_LOW, offset, length, to);
 }
 
+/*
+ * Switches the card's watchdog off. The host's reset of the card does not reach
+ * it, so what the last firmware left of it is still counting, and the ROM waits
+ * for its host as long as that takes. The firmware switches it on again.
+ */
+static void stop_the_watchdog(void)
+{
+	*(volatile uint32_t *)(WATCHDOG_BASE + WATCHDOG_KEY) = WATCHDOG_UNLOCK;
+	*(volatile uint32_t *)(WATCHDOG_BASE + WATCHDOG_CONFIGURATION) = 0;
+}
+
 void boot_main(void)
 {
 	uint32_t header[BOOT_IMAGE_HEADER_SIZE / sizeof(uint32_t)];
 	uint32_t result;
 
+	stop_the_watchdog();
 	host_start(ACCELERATOR_FRONTEND_BOOT_STAGE_ROM);
 	do {
 		host_wait_for(ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED);

@@ -13,15 +13,16 @@ An accelerator card can be made with no flash, the memory that keeps its content
 
 Before anything else, each switches off every interrupt its CPU could be woken by, in the CPU's `mie` register ("machine interrupt enable"), and later enables the one it wants, the frontend's.
 
-🎓 Why, when the CPU has just been reset? Because `mie` survives a reset: RISC-V's specification lists the few registers a reset sets, and this is not one of them. A card that is reset while its firmware runs starts its ROM with the firmware's timer interrupt still enabled, and once that timer is due, a CPU told to sleep would wake at once, again and again. A boot program takes nothing for granted about what the program before it left.
+🎓 Why, when the CPU has just been reset? Because `mie` survives a reset: RISC-V's specification lists the few registers a reset sets, and this is not one of them. A card that is reset while its firmware runs starts its ROM with the firmware's timer interrupt still enabled, and once that timer is due, a CPU told to sleep would wake at once, again and again. A boot program takes nothing for granted about what the program before it left. The watchdog, below, is the same story.
 
 ## What the ROM does
 
-1. **Says it is there**: `BOOT_STAGE = ROM`, in the registers of [the card's frontend](../../docs/models/accelerator-frontend.md#a-boot-from-the-host), which is what the host sees of the card.
-2. **Sleeps until the host offers a loader.** The CPU stops at a `wfi` instruction, "wait for interrupt", and the frontend's interrupt wakes it.
-3. **Reads the header.** A loader is a [boot image](../../docs/models/boot-image.md): 72 bytes that say what the program is and where it goes, and then the program. The card's DMA engine, the part of it that reads and writes its host's memory (DMA is direct memory access), copies them in.
-4. **Copies the rest to where the header says**, if that is in the card's SRAM (the small memory beside its CPU), and checks its CRC, the sum that shows up damage.
-5. **Tells the host the result** in `LOADER_RESULT`, and jumps to the loader. A loader it cannot start it refuses, and goes back to step 2.
+1. **Switches the card's [watchdog](../../docs/models/watchdog.md) off.** A watchdog resets a CPU whose firmware has stopped feeding it, and the card's firmware switches it on. The host's reset of the card does not reach it, so it would go on counting while the ROM waits for a host that takes its time, and end a card that is well.
+2. **Says it is there**: `BOOT_STAGE = ROM`, in the registers of [the card's frontend](../../docs/models/accelerator-frontend.md#a-boot-from-the-host), which is what the host sees of the card.
+3. **Sleeps until the host offers a loader.** The CPU stops at a `wfi` instruction, "wait for interrupt", and the frontend's interrupt wakes it.
+4. **Reads the header.** A loader is a [boot image](../../docs/models/boot-image.md): 72 bytes that say what the program is and where it goes, and then the program. The card's DMA engine, the part of it that reads and writes its host's memory (DMA is direct memory access), copies them in.
+5. **Copies the rest to where the header says**, if that is in the card's SRAM (the small memory beside its CPU), and checks its CRC, the sum that shows up damage.
+6. **Tells the host the result** in `LOADER_RESULT`, and jumps to the loader. A loader it cannot start it refuses, and goes back to step 3.
 
 ## What the loader does
 
@@ -30,7 +31,7 @@ Before anything else, each switches off every interrupt its CPU could be woken b
 3. **Checks the firmware** exactly as the ROM checked the loader: they share the code.
 4. **Tells the host the result**, then that it is done, and jumps to the firmware. If it cannot start the firmware it stops, still at the stage `LOADER`, and the host has to reset the card.
 
-💡 A piece is at most 4096 bytes, and never crosses from one 4096 bytes of the image into the next. That is the size of a page, the unit an operating system hands out memory in. A driver that has read a file has it in pages which can be anywhere in memory, so it can say where one page is, and not where two in a row are. Zephyr for the card is 20 KB, which is a header and six pieces.
+💡 A piece is at most 4096 bytes, and never crosses from one 4096 bytes of the image into the next. That is the size of a page, the unit an operating system hands out memory in. A driver that has read a file has it in pages which can be anywhere in memory, so it can say where one page is, and not where two in a row are. Zephyr for the card is 24 KB, which is a header and six pieces.
 
 ## Where everything goes
 
@@ -89,4 +90,4 @@ PYTHONPATH=python uv run python -m socpuppet boot-image build/firmware/loader_ac
 - **Signatures.** A CRC catches damage and nothing else: these start whatever program the host hands them. A real ROM starts a loader only if its maker signed it, and the loader treats the firmware the same.
 - **Setting the hardware up.** A real loader starts the DRAM and the clocks, which here work from the start.
 - **More than one image.** A real loader may ask for a dozen, for the parts of the chip that have processors of their own.
-- **Time.** The copies take none. A boot is about 42 ms of the card's time, and nearly all of that is its CPU working out the firmware's CRC, half a byte at a time.
+- **Time.** The copies take none. A boot is about 50 ms of the card's time, and nearly all of that is its CPU working out the firmware's CRC, half a byte at a time.

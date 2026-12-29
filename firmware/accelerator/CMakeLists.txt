@@ -8,4 +8,5 @@ project(socpuppet_accelerator_firmware)
 target_sources(app PRIVATE
   src/errors.c
   src/main.c
-  src/programs.c)
+  src/programs.c
+  src/watchdog.c)

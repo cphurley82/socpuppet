@@ -17,7 +17,8 @@
  * The devices: the frontend, which keeps the host's rings, the DMA engine,
  * which copies to and from the host's memory, the tensor engine, which
  * carries out a program's steps, the scale-up port, which joins the card to
- * other cards' memory. errors.c has one more that nobody else uses.
+ * other cards' memory. errors.c and watchdog.c each have one more that nobody
+ * else uses.
  */
 extern const struct device *const card_frontend;
 extern const struct device *const card_dma;
@@ -112,8 +113,10 @@ uint32_t programs_memory_size(void);
 bool programs_condemn(uint32_t address, struct work *hit);
 
 /* errors.c: what goes wrong inside the card, and telling the host. */
-/* Finds out whether this card reports its errors. On one that does not, the
- * functions below report nothing. */
+/* Finds out whether this card reports its errors, and if it does, starts its
+ * watchdog. On one that does not, the functions below report nothing. Does not
+ * return if the card has died: its watchdog starts the CPU again, and only the
+ * host's reset the card. */
 void errors_start(void);
 bool errors_are_reported(void);
 /* Has accelerator_frontend_wait() return when there may be an error to look
@@ -136,5 +139,17 @@ void errors_report_the_link(const struct work *failed);
 /* Reports that the tensor engine could not do step `step` of the run
  * `failed`. */
 void errors_report_the_engine(uint32_t step, const struct work *failed);
+
+/* watchdog.c: the end of a card whose firmware hangs. */
+/* How long the watchdog waits to be fed. It is long beside anything the
+ * firmware does without feeding it, and short beside a host's patience. */
+#define WATCHDOG_WAITS_MS 1000
+/* Starts it, on a card that reports its errors. */
+void watchdog_start(void);
+/* Says that the firmware gets on with its work. Does nothing if the watchdog
+ * was not started. */
+void watchdog_feed(void);
+/* For a firmware that is about to stop, on purpose. */
+void watchdog_stop(void);
 
 #endif /* FIRMWARE_ACCELERATOR_CARD_H_ */

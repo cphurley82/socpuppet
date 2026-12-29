@@ -46,7 +46,9 @@ const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port
 
 /* How long the firmware waits for a host to make room in a full
  * response ring before it looks again. */
-#define A_MOMENT K_USEC(1)
+#define A_MOMENT            K_USEC(1)
+/* How long it sleeps at most on a card whose watchdog is on. */
+#define UNTIL_THE_NEXT_FEED K_MSEC(WATCHDOG_WAITS_MS / 4)
 
 /* What the firmware keeps of a channel. */
 struct channel {
@@ -254,12 +256,16 @@ static void hear(uint32_t number)
 
 int main(void)
 {
-	/* How long the firmware waits to be told of something: for ever, but
-	 * while there is something it has not finished. */
-	k_timeout_t patience = K_FOREVER;
+	errors_start();
+
+	/* How long the firmware waits to be told of something: for ever, or
+	 * until its watchdog is due to be fed, but while there is something it
+	 * has not finished. */
+	const k_timeout_t with_nothing_to_do =
+		errors_are_reported() ? UNTIL_THE_NEXT_FEED : K_FOREVER;
+	k_timeout_t patience = with_nothing_to_do;
 
 	accelerator_frontend_say_running(card_frontend);
-	errors_start();
 	programs_start(accelerator_frontend_memory_size(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
 	/* The scale-up link comes up as the card does, saying which card
@@ -273,7 +279,8 @@ int main(void)
 
 		uint32_t heard = accelerator_frontend_wait(card_frontend, patience);
 
-		patience = K_FOREVER;
+		watchdog_feed();
+		patience = with_nothing_to_do;
 		for (uint32_t number = 0; number < count; number++) {
 			if ((heard & BIT(number)) != 0) {
 				hear(number);

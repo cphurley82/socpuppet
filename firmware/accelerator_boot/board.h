@@ -28,6 +28,13 @@
 #define PLIC_BASE       0x0C000000
 #define FRONTEND_SOURCE 0x1
 
+/* The watchdog, a SiFive FE310's. Its configuration register, 0 of which is
+ * off, and the register that takes a key before each write. */
+#define WATCHDOG_BASE          0x00101000
+#define WATCHDOG_CONFIGURATION 0x00
+#define WATCHDOG_KEY           0x1C
+#define WATCHDOG_UNLOCK        0x51F15E
+
 #define SRAM_BASE     0x20000000
 /* Not the board's to say, but these programs': the last 4 KiB. */
 #define BOOT_RAM_BASE 0x2003F000

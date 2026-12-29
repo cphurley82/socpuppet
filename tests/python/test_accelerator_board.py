@@ -7,6 +7,7 @@ import re
 import pytest
 
 import socpuppet as sp
+from card_with_a_cpu import FIRST_WORDS
 from devicetree_compiler import dtc_errors, needs_dtc
 from elf_files import elf_file
 from processes import run_socpuppet
@@ -358,12 +359,6 @@ class TestTheCardsFirmware:
         said = FIRST_WORDS.search(console.output)
         assert said, console.output
         assert 0 < int(said["bytes"]) <= MEMORY_SIZE
-
-
-#: The line the card's firmware starts with, whole.
-FIRST_WORDS = re.compile(
-    r"socpuppet accelerator firmware: (?P<bytes>\d+) bytes for programs\r?\n"
-)
 
 
 def bytes_of_registers(label):

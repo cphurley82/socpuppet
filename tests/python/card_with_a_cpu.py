@@ -11,6 +11,7 @@ from its host: its ROM is given its program, and nothing else on it is given
 anything.
 """
 
+import re
 from typing import Any, NamedTuple
 
 import socpuppet as sp
@@ -32,6 +33,10 @@ ROM = "rom_accelerator.elf"
 LOADER = "loader_accelerator.elf"
 #: And what the loader starts: the card's Zephyr application.
 FIRMWARE = "accelerator_socpuppet_accelerator.elf"
+#: The line it starts with, whole.
+FIRST_WORDS = re.compile(
+    r"socpuppet accelerator firmware: (?P<bytes>\d+) bytes for programs\r?\n"
+)
 
 #: Where those two keep the line they are saying, in the card's SRAM, with
 #: its length first.
