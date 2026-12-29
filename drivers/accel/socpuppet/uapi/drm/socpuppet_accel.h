@@ -155,7 +155,8 @@ struct drm_socpuppet_abort {
 	DRM_IOR(DRM_COMMAND_BASE + DRM_SOCPUPPET_STATE, \
 		struct drm_socpuppet_state)
 /* Put a request in the ring, waiting for room, and ring the doorbell. On a data
- * channel, EPERM for an ASSIGN_ID, which is about the whole card.
+ * channel, EPERM for an ASSIGN_ID, which is about the whole card, and ENOENT
+ * for a program that this file has not loaded, or has unloaded.
  */
 #define DRM_IOCTL_SOCPUPPET_SEND \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \

@@ -118,6 +118,14 @@ class TestWhenProgramsInTheGuestShareACardByItsDriver:
             "IDs the same; spam's ABORTED, eggs's right"
         )
 
+    def test_a_program_is_refused_to_all_but_the_file_that_loaded_it(
+        self, scenes
+    ):
+        assert scenes["spam's program"] == (
+            "eggs runs it ENOENT, unloads it ENOENT; "
+            "spam's job right, once unloaded ENOENT"
+        )
+
     def test_no_user_may_give_the_card_its_id(self, scenes):
         assert scenes["the card's ID"] == "EPERM; spam's job right"
 
