@@ -368,13 +368,15 @@ TEST(WhenAMemoryWithdrawsDirectAccess, TheCpuGoesBackToTheBus) {
 }
 
 // A CPU whose reset line a test drives, with a RAM for its program, which
-// it runs up to 100 us ahead of the clock.
+// it runs up to 100 us ahead of the clock unless told.
 struct CpuWithItsResetInATestsHands {
   static constexpr std::uint64_t kResetVector = 0x8000'0000;
 
-  explicit CpuWithItsResetInATestsHands(const Drive& reset)
+  explicit CpuWithItsResetInATestsHands(
+      const Drive& reset,
+      sc_core::sc_time quantum = sc_core::sc_time{100, sc_core::SC_US})
       : platform{WithALineDriver(reset)} {
-    platform.SetQuantum(sc_core::sc_time{100, sc_core::SC_US});
+    platform.SetQuantum(quantum);
     AddTheCpu(platform, "cpu", {{"xlen", 64}, {"reset_vector", kResetVector}});
     platform.Add(
         "bus", "router",
@@ -418,6 +420,40 @@ TEST(WhenAResetPulseComesAndGoesWhileABusyCpuIsAheadOfTheClock,
   EXPECT_EQ(ResultWordOf(with_cpu.platform,
                          CpuWithItsResetInATestsHands::kResetVector, 0),
             2U);
+}
+
+// 🎓 A CPU model that is ahead of the clock lets it catch up before it goes
+// on, and a reset may come just then, with `wfi` the next instruction. Here
+// the CPU lets the clock catch up at every instruction, and the resets come
+// at every moment, half an instruction off, from its count of its starts
+// until long after it has gone to sleep.
+TEST(WhenAResetComesAsTheClockCatchesUpWithACpuAboutToSleep,
+     TheCpuStartsOverAtItsResetVector) {
+  constexpr sc_core::sc_time_unit kNs = sc_core::SC_NS;
+  constexpr int kAnInstruction = 100;
+  constexpr unsigned kResets = 8;
+  CpuWithItsResetInATestsHands with_cpu{
+      [](LineDriver& reset) {
+        for (unsigned number = 0; number < kResets; ++number) {
+          // The count is the program's fourth instruction, and `wfi` its
+          // fifth.
+          reset.WaitFor(sc_core::sc_time{(3.5 + number) * kAnInstruction, kNs});
+          reset.Set(true);
+          reset.WaitFor(sc_core::sc_time{1, sc_core::SC_US});
+          reset.Set(false);
+        }
+      },
+      sc_core::sc_time{kAnInstruction, kNs}};
+  const riscv::Program program = riscv::CountStartsThen(/*sleep=*/true);
+  with_cpu.platform.DebugWrite("cpu.socket",
+                               CpuWithItsResetInATestsHands::kResetVector,
+                               std::as_bytes(std::span{program}));
+
+  with_cpu.platform.Run(sc_core::sc_time{1, sc_core::SC_MS});
+
+  EXPECT_EQ(ResultWordOf(with_cpu.platform,
+                         CpuWithItsResetInATestsHands::kResetVector, 0),
+            1 + kResets);
 }
 
 TEST(WhenA64BitAndA32BitCpuShareASimulation, EachComputesInItsOwnWordSize) {

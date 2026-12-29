@@ -1,0 +1,14 @@
+diff --git a/src/sysc/core2sc_adapter.h b/src/sysc/core2sc_adapter.h
+--- a/src/sysc/core2sc_adapter.h
++++ b/src/sysc/core2sc_adapter.h
+@@ -264,7 +264,9 @@
+         wfi_inst.store(true, std::memory_order_relaxed);
+         std::function<void(void)> f = [this]() {
+             auto start = sc_core::sc_time_stamp();
+-            while((this->mip_csr & this->mie_csr) == 0) {
++            // The core may have been told to stop, by a reset for one, as it waited for the clock to catch up before
++            // this instruction. Nobody was asleep for cancel_wait() to wake then, so it must not fall asleep now.
++            while((this->mip_csr & this->mie_csr) == 0 && !this->interrupt_sim) {
+                 sc_core::wait(this->wfi_evt | this->debugger_stop_evt);
+                 bool is_debugger_stop_evt = this->debugger_stop_evt.triggered();
+                 if(is_debugger_stop_evt)

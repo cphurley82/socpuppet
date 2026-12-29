@@ -396,6 +396,16 @@ Each entry says:
 - **Kind**: bug.
 - **When it lands**: drop the patch.
 
+### A reset is lost if it comes as the clock catches up with a core about to execute `wfi`
+
+- **Where**: `wait_until` in `src/sysc/core2sc_adapter.h`, which is where `wfi` ends up.
+- **What is wrong**: a core that is ahead of the simulation's clock waits for it to catch up before it executes its next instruction. If reset rises during that wait, `rst_cb` tells the core to stop (`interrupt_sim`) and calls `cancel_wait()`, which wakes a core that is asleep, and this one is not yet. The core then executes the instruction it was about to, and only looks at `interrupt_sim` after it. If that instruction is `wfi` it goes to sleep with nobody left to wake it: the reset has come and gone, and the core never starts again. The window is as long as the core was ahead, up to a quantum.
+- **How to see it**: `WhenAResetComesAsTheClockCatchesUpWithACpuAboutToSleep` in `tests/cpp/platform/cpu_test.cpp`, with the patch taken out: one reset of eight is lost. 🧦 It was met as an accelerator card whose firmware reports that it is dead and then sleeps, just as its host, which has read the report, resets it.
+- **What we do**: `cmake/patches/dbt-rise-riscv-wfi-sees-a-reset.patch` has `wait_until` not fall asleep if the core has been told to stop.
+- **Upstream fix**: the patch as it is, with the scenario above as the test. It builds on the reset-restart change above.
+- **Kind**: bug.
+- **When it lands**: drop the patch.
+
 ### A debugger's register read is not answered by the simulation's thread
 
 - **Where**: `src/iss/debugger/riscv_target_adapter.h`, `read_single_register`, `write_single_register` and the two that take every register at once. `read_mem` and `write_mem`, lower in the same file, show the other way: `srv->execute_synchronized(f)`.

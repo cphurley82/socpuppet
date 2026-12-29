@@ -456,6 +456,8 @@ FetchContent_Declare(dbt_rise_riscv
   # ran it through its reset. wfi-keeps-the-quantum: every `wfi` started a
   # new quantum, slept or not, so a loop around one that an interrupt ends
   # at once ran ahead for ever, with the clock standing still.
+  # wfi-sees-a-reset: a reset that came as the clock caught up with a core
+  # about to execute `wfi` was lost, and the core slept for good.
   PATCH_COMMAND git apply
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-offsetof.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-reset-restart.patch
@@ -491,6 +493,7 @@ FetchContent_Declare(dbt_rise_riscv
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-topi.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-debugger-waits-for-reset.patch
     ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-wfi-keeps-the-quantum.patch
+    ${CMAKE_CURRENT_LIST_DIR}/patches/dbt-rise-riscv-wfi-sees-a-reset.patch
   UPDATE_DISCONNECTED TRUE
   EXCLUDE_FROM_ALL SYSTEM)
 # DBT-RISE-RISCV fetches its core library itself, under this name and at
