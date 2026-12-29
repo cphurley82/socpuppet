@@ -89,24 +89,26 @@ def scenes(request, firmware, the_files) -> dict[str, str]:
     return the_scenes(board, files=the_files)
 
 
-def the_scenes(board, *asked, files=None) -> dict[str, str]:
-    """How each scene went that the program was asked for, or all of them if
-    it was asked for none, by its name."""
+def the_scenes(
+    board, *asked, files=None, program=SHARES_A_CARD, says=OF_THE_SHARING
+) -> dict[str, str]:
+    """How each scene went that `program` was asked for, or all of them if
+    it was asked for none, by its name, which it says after `says`."""
     said = booted(
         board,
-        program=SHARES_A_CARD,
+        program=program,
         kernel_arguments=f'{KERNEL_ARGUMENTS} SCENES="{" ".join(asked)}"',
         files=files,
     )
-    if f"{OF_THE_SHARING}the end" not in said:
+    if f"{says}the end" not in said:
         pytest.fail(
             "The program did not get to its end. The guest said:\n"
             + "\n".join(said)
         )
     scenes = [
-        line.removeprefix(OF_THE_SHARING).split(": ", 1)
+        line.removeprefix(says).split(": ", 1)
         for line in said
-        if line.startswith(OF_THE_SHARING)
+        if line.startswith(says)
     ]
     return {name: how for name, *how_it_went in scenes for how in how_it_went}
 

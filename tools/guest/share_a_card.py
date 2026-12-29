@@ -572,6 +572,17 @@ def lost_and_found(scene: str, spam: User) -> None:
     )
 
 
+@contextmanager
+def no_loader() -> Iterator[None]:
+    """Have the host without the file it boots the card's loader from."""
+    away = LOADER.with_suffix(".away")
+    LOADER.rename(away)
+    try:
+        yield
+    finally:
+        away.rename(LOADER)
+
+
 def reset_with_no_loader() -> None:
     """Have one user reset a card whose host has lost its loader's file.
 
@@ -580,12 +591,8 @@ def reset_with_no_loader() -> None:
     with users(2) as (spam, eggs):
         spam.waits()
         thread, ended = waiting(spam)
-        away = LOADER.with_suffix(".away")
-        LOADER.rename(away)
-        try:
+        with no_loader():
             reset = failed_boot(eggs)
-        finally:
-            away.rename(LOADER)
         thread.join(SOON)
         say(
             "a reset with no loader",
@@ -719,17 +726,19 @@ OTHERS: dict[str, Callable[[], None]] = {
 }
 
 
-def main() -> None:
-    """Play the scenes named, or all of them.
+def play(
+    scenes: dict[str, Callable[[], None]], others: dict[str, Callable[[], None]]
+) -> None:
+    """Play the scenes named, of `others` too, or all of `scenes`.
 
     They are named on the command line, or on the kernel's, which gives them
     to the guest's init: `SCENES="abort killed"`.
     """
     asked = sys.argv[1:] or os.environ.get("SCENES", "").split()
-    for scene in asked or SCENES:
-        (SCENES | OTHERS)[scene]()
-    print("guest: share: the end", flush=True)
+    for scene in asked or scenes:
+        (scenes | others)[scene]()
 
 
 if __name__ == "__main__":
-    main()
+    play(SCENES, OTHERS)
+    print("guest: share: the end", flush=True)

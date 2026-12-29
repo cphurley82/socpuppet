@@ -28,17 +28,23 @@
  * disabling disables them all, is the driver's own. On a card with none it
  * is the control channel, so one file at a time is open. The rings are
  * channel.c's, and the user API is uapi/drm/socpuppet_accel.h.
+ *
+ * What is the whole card's to be asked no file of a card with data channels
+ * can send, so the driver sends it, on the control channel. That is the card's
+ * accelerator ID, which a fabric manager writes to a file in sysfs.
  */
 
 #include <linux/bitfield.h>
 #include <linux/capability.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
+#include <linux/sysfs.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -53,6 +59,7 @@
 #include <drm/drm_vma_manager.h>
 
 #include <socpuppet/regs/accelerator_request.h>
+#include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/accelerator_rings.h>
 
 #include "boot.h"
@@ -80,6 +87,10 @@ struct sp_card {
 	struct sp_boot boot;
 	/* Held while the card itself is reset or enabled. */
 	struct mutex starting;
+	/* Held while the driver has a question of its own for the card, on the
+	 * control channel of one with data channels: one is asked at a time.
+	 */
+	struct mutex asking;
 	/* Its channels, by number: the control channel, and @data_channels
 	 * after it.
 	 */
@@ -203,28 +214,32 @@ static void sp_boot_was_reset(struct sp_boot *boot)
 	sp_wake_everyone(container_of(boot, struct sp_card, boot));
 }
 
+/* Reset the card, as at power-on. */
+static int sp_reset_the_card(struct sp_card *card)
+{
+	int ret = mutex_lock_killable(&card->starting);
+
+	if (ret)
+		return ret;
+	sp_write(card, ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+	mutex_unlock(&card->starting);
+	/* Every channel has gone, and nothing else tells their files. */
+	sp_wake_everyone(card);
+	return 0;
+}
+
 /*
- * Bring the card up to where @channel can be enabled, resetting it first with
- * @reset, as at power-on. Every data channel needs the control channel, which
- * is enabled if it is not: if it is, nobody's channel is disturbed.
+ * Have the card's control channel enabled, which every data channel needs. If
+ * it is already, nobody's channel is disturbed.
  */
-static int sp_start_the_card(struct sp_card *card, struct sp_channel *channel,
-			     bool reset)
+static int sp_enable_control(struct sp_card *card)
 {
 	struct sp_channel *control = &card->channels[SP_CONTROL_CHANNEL];
 	int ret = mutex_lock_killable(&card->starting);
 
 	if (ret)
 		return ret;
-	if (reset) {
-		sp_write(card, ACCELERATOR_RINGS_RESET,
-			 ACCELERATOR_RINGS_RESET_CARD);
-		/* The other files' channels have gone, and nothing else tells
-		 * them.
-		 */
-		sp_wake_everyone(card);
-	}
-	if (channel != control && !sp_channel_is_ready(control))
+	if (!sp_channel_is_ready(control))
 		ret = sp_channel_enable(control);
 	mutex_unlock(&card->starting);
 	return ret;
@@ -244,9 +259,10 @@ static int sp_start(struct sp_channel *channel, bool reset)
 	if (reset && card->boot.from_host)
 		sp_boot_begin(&card->boot);
 	ret = sp_boot_wait(&card->boot);
-	if (!ret)
-		ret = sp_start_the_card(card, channel,
-					reset && !card->boot.from_host);
+	if (!ret && reset && !card->boot.from_host)
+		ret = sp_reset_the_card(card);
+	if (!ret && channel->number)
+		ret = sp_enable_control(card);
 	/* Not under the card's lock: it waits for whatever run is in the way,
 	 * and another file's is no concern of whoever resets the card.
 	 */
@@ -659,6 +675,71 @@ static const struct drm_driver sp_driver = {
 	.num_ioctls = ARRAY_SIZE(sp_ioctls),
 };
 
+/*
+ * Give the card its accelerator ID, on the control channel. The card is brought
+ * up first if it is not, as for a file that enables it.
+ */
+static int sp_assign_id(struct sp_card *card, u32 id)
+{
+	__le32 request[SP_REQUEST_WORDS] = {
+		[ACCELERATOR_REQUEST_OPCODE / sizeof(__le32)] =
+			cpu_to_le32(ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID),
+		[ACCELERATOR_REQUEST_ACCELERATOR_ID / sizeof(__le32)] =
+			cpu_to_le32(id),
+	};
+	__le32 response[SP_RESPONSE_WORDS];
+	int ret;
+
+	lockdep_assert_held(&card->asking);
+	ret = sp_boot_wait(&card->boot);
+	if (!ret)
+		ret = sp_enable_control(card);
+	if (!ret)
+		ret = sp_channel_ask(&card->channels[SP_CONTROL_CHANNEL],
+				     request, response);
+	if (ret)
+		return ret;
+	switch (le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS /
+				     sizeof(__le32)])) {
+	case ACCELERATOR_RESPONSE_STATUS_OK:
+		return 0;
+	case ACCELERATOR_RESPONSE_STATUS_BAD_ID:
+		return -EINVAL;
+	default:
+		return -EREMOTEIO;
+	}
+}
+
+/*
+ * The card's file for its accelerator ID, which only root may write unless root
+ * says otherwise. It is there on a card with data channels alone: on any other,
+ * the control channel is a file's, which sends the request itself.
+ */
+static ssize_t accelerator_id_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct sp_card *card = dev_get_drvdata(dev);
+	int idx, ret;
+	u32 id;
+
+	ret = kstrtou32(buf, 0, &id);
+	if (ret)
+		return ret;
+	ret = mutex_lock_killable(&card->asking);
+	if (ret)
+		return ret;
+	if (drm_dev_enter(&card->drm, &idx)) {
+		ret = sp_assign_id(card, id);
+		drm_dev_exit(idx);
+	} else {
+		ret = -ENODEV;
+	}
+	mutex_unlock(&card->asking);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_WO(accelerator_id);
+
 static irqreturn_t sp_interrupt(int irq, void *data)
 {
 	struct sp_card *card = data;
@@ -729,6 +810,8 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = drmm_mutex_init(&card->drm, &card->starting);
 	if (!ret)
 		ret = drmm_mutex_init(&card->drm, &card->giving);
+	if (!ret)
+		ret = drmm_mutex_init(&card->drm, &card->asking);
 	if (ret)
 		return ret;
 
@@ -748,7 +831,8 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 					sp_read(card, ACCELERATOR_RINGS_STATUS));
 	for (i = 0; i <= card->data_channels; i++) {
 		ret = sp_channel_init(&card->channels[i], &card->drm,
-				      card->registers, i);
+				      card->registers, i,
+				      card->data_channels);
 		if (ret)
 			return ret;
 		INIT_DELAYED_WORK(&card->channels[i].letting_go, sp_letting_go);
@@ -762,6 +846,11 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (ret)
 		return ret;
 	sp_boot_take_over(&card->boot);
+	/* Its users can do without. */
+	if (card->data_channels &&
+	    device_create_file(dev, &dev_attr_accelerator_id))
+		drm_warn(&card->drm,
+			 "there is no file to give the card its accelerator ID by\n");
 	return 0;
 }
 
@@ -777,6 +866,11 @@ static void sp_remove(struct pci_dev *pdev)
 	drm_dev_unplug(&card->drm);
 	/* A program waiting for the card hears that it has gone. */
 	sp_wake_everyone(card);
+	/* Not among the driver's dev_groups, which go before this is called:
+	 * that would wait for a program that waits for the card.
+	 */
+	if (card->data_channels)
+		device_remove_file(&pdev->dev, &dev_attr_accelerator_id);
 	for (i = 0; i <= card->data_channels; i++)
 		cancel_delayed_work_sync(&card->channels[i].letting_go);
 	/*

@@ -25,8 +25,9 @@
 
 /* How many slots each ring has: one is always empty. */
 #define SP_SLOTS		32
-/* How long a program waits for the card's firmware to say it is ready, or for
- * room in its ring, and how often the driver looks.
+/* How long a program waits for the card's firmware to say it is ready, for room
+ * in its ring, or for the answer to a request of the driver's own, and how often
+ * the driver looks.
  */
 #define SP_PATIENCE_MS		(10 * MSEC_PER_SEC)
 #define SP_LOOK_US		1000
@@ -150,12 +151,14 @@ void sp_channel_forget(struct sp_channel *channel)
 }
 
 int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
-		    void __iomem *registers, unsigned int number)
+		    void __iomem *registers, unsigned int number,
+		    bool ends_with_a_reset)
 {
 	int ret;
 
 	channel->drm = drm;
 	channel->number = number;
+	channel->ends_with_a_reset = ends_with_a_reset;
 	channel->registers = registers +
 			     number * ACCELERATOR_RINGS_CHANNEL_STRIDE;
 	init_waitqueue_head(&channel->answered);
@@ -211,14 +214,13 @@ int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us)
 }
 
 /*
- * Whether a file has lost its data channel, or has not enabled it yet. A card
- * that was reset, or disabled, has disabled every one, and only a channel's own
- * file enables it again. The control channel, which is a file's on a card with
- * no others, is as it always was: a wait on it goes on until its timeout.
+ * Whether the channel's user has lost it, or has not enabled it yet. A card
+ * that was reset, or disabled, has disabled every one, and only a data
+ * channel's own file enables that again.
  */
 static bool sp_channel_is_lost(struct sp_channel *channel)
 {
-	return channel->number && !sp_channel_is_enabled(channel);
+	return channel->ends_with_a_reset && !sp_channel_is_enabled(channel);
 }
 
 static bool sp_channel_is_ready_or_lost(struct sp_channel *channel)
@@ -369,6 +371,52 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	return 0;
 }
 
+/* Whether there is a response to take, or the channel is lost. */
+static bool sp_channel_has_news(struct sp_channel *channel)
+{
+	return sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL) !=
+		       READ_ONCE(channel->response_head) ||
+	       sp_channel_is_lost(channel);
+}
+
+/*
+ * Whether there is that, or never will be a response to the last request: the
+ * channel was lost, and has been enabled again since, which forgot what it had
+ * been asked.
+ */
+static bool sp_channel_has_news_of_the_last(struct sp_channel *channel)
+{
+	return sp_channel_has_news(channel) ||
+	       !xa_load(&channel->unanswered, channel->last_id);
+}
+
+int sp_channel_ask(struct sp_channel *channel, __le32 *request,
+		   __le32 *response)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(SP_PATIENCE_MS);
+	struct sp_sent *sent = kzalloc(sizeof(*sent), GFP_KERNEL);
+	__le32 id = cpu_to_le32(channel->last_id + 1);
+	int ret;
+
+	if (!sent)
+		return -ENOMEM;
+	request[ACCELERATOR_REQUEST_ID / sizeof(__le32)] = id;
+	ret = sp_channel_send(channel, request, le32_to_cpu(id), sent);
+	if (ret) {
+		sp_release_sent(sent);
+		return ret;
+	}
+	/* The first to come may be to a request that was given up on. */
+	do {
+		ret = sp_channel_wait(channel, sp_channel_has_news_of_the_last,
+				      deadline);
+		if (!ret)
+			ret = sp_channel_receive(channel, response);
+	} while (!ret &&
+		 response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)] != id);
+	return ret == -EAGAIN ? -EIO : ret;
+}
+
 int sp_channel_abort(struct sp_channel *channel, u32 id)
 {
 	if (sp_channel_is_lost(channel))
@@ -383,10 +431,7 @@ bool sp_channel_has_answered(struct sp_channel *channel)
 	int idx;
 
 	if (drm_dev_enter(channel->drm, &idx)) {
-		answered = sp_channel_read(channel,
-					   ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL) !=
-			   READ_ONCE(channel->response_head) ||
-			   sp_channel_is_lost(channel);
+		answered = sp_channel_has_news(channel);
 		drm_dev_exit(idx);
 	}
 	return answered;

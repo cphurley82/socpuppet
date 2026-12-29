@@ -44,6 +44,11 @@ struct sp_channel {
 	unsigned int number;
 	/* The channel's own block of the card's registers. */
 	void __iomem *registers;
+	/* Whether it is over for whoever uses it once a reset has disabled it,
+	 * as every channel is of a card with data channels. The control channel
+	 * of a card with none is not: a wait on it goes on until its timeout.
+	 */
+	bool ends_with_a_reset;
 	/* Woken by the card's interrupt, and when the card goes away. */
 	wait_queue_head_t answered;
 	/* The request ring, its tail, and the last request's ID. */
@@ -87,9 +92,11 @@ void sp_release_sent(struct sp_sent *sent);
 
 /* Get channel @number ready, of the card whose registers are at @registers,
  * with rings of its own, which it keeps until the driver lets go of the card.
+ * @ends_with_a_reset is the field's.
  */
 int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
-		    void __iomem *registers, unsigned int number);
+		    void __iomem *registers, unsigned int number,
+		    bool ends_with_a_reset);
 
 /*
  * Set the channel's rings up, both empty, enable it, and wait for the card to
@@ -125,8 +132,9 @@ int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us);
  * Put @request, whose ID is @id, in the ring, once the card has left room, and
  * ring. The channel keeps @sent until the card has answered, unless this fails.
  *
- * This and the next two fail with -EIO on a data channel that is not enabled,
- * as after a reset of the card.
+ * This fails with -EIO on a channel that is not enabled, as after a reset of
+ * the card, if it is one that ends with a reset. So do sp_channel_receive(),
+ * sp_channel_ask() and sp_channel_abort().
  */
 int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
 		    struct sp_sent *sent);
@@ -136,6 +144,18 @@ int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
  * back, which acknowledges the interrupt. Returns -EAGAIN if there is none.
  */
 int sp_channel_receive(struct sp_channel *channel, __le32 *response);
+
+/*
+ * Send @request, whose ID this gives it, and wait for its answer, @response.
+ * For a channel that nobody else sends on or receives from meanwhile.
+ *
+ * It is -ETIMEDOUT if the card does not answer in time, and -EINTR if the
+ * program is killed. The card has the request still, and may do as it says
+ * later: the answer to that is dropped by the next call, or forgotten when the
+ * channel is enabled again.
+ */
+int sp_channel_ask(struct sp_channel *channel, __le32 *request,
+		   __le32 *response);
 
 /*
  * Look at the program that a request of a data channel's is about, before it
