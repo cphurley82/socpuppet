@@ -5,7 +5,8 @@ A program on the card's host asks the runtime for a channel
 whoever else uses the card (docs/models/accelerator-card.md, "Several users
 of one card"). Here the host is scripted, and the card is of each kind there
 is (card_kinds.py): 🎭 the stand-in for its firmware answers, or the Zephyr
-application does. What the card owes a channel's user is the channels'
+application does (users_play.py). The same tests run in the QEMU guest, over
+the card's Linux driver (test_qemu_guest_shares_a_card.py). What the card owes a channel's user is the channels'
 contract (test_accelerator_channels_contract.py).
 """
 
@@ -14,64 +15,21 @@ import struct
 import pytest
 
 import socpuppet as sp
-from card_kinds import CARD_KINDS, programs_of
+import users_play
 from card_programs import FLOAT, adding, taking, waiting_for_nobody
 from fake_card import AReadyFabric
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import LOOK_AGAIN, reset_through_its_register
-from socpuppet.boards.accelerator import (
-    accelerator,
-    bring_up_the_card,
-    card_registers,
-)
-from socpuppet.boards.scripted_host import RAM_SIZE
 from socpuppet.regs import accelerator_response, accelerator_rings
 
 pytestmark = pytest.mark.platform
 
-#: Longer than the card takes to start a run it is sent.
-LONG_ENOUGH = sp.ms(1)
 #: Enough of the host's memory to boot a card and for a user or two, and not
 #: for the rings and buffers of `MANY_USERS`.
 ROOM = 12 * 1024
 MANY_USERS = 16
 
-
-@pytest.fixture(params=CARD_KINDS)
-def play(request, firmware):
-    """Plays `steps(card)`, the host's, to their end, on a board whose card
-    has so many data channels. The runtime has `memory_size` bytes of the
-    host's memory. `with_a_clock`, the steps are given one too, a function that
-    says the simulated time. Returns what the steps return."""
-    # Some of the steps reset the card.
-    programs = programs_of(request.param, firmware, from_rom=True)
-    images = programs.images()
-
-    def run(steps, *, channels=2, memory_size=RAM_SIZE, with_a_clock=False):
-        returned = []
-
-        def host():
-            card = yield from bring_up_the_card(
-                images=images, memory_size=memory_size
-            )
-            clock = [lambda: board.platform.time] if with_a_clock else []
-            returned.append((yield from steps(card, *clock)))
-
-        board = accelerator(
-            host=host,
-            firmware=programs.script,
-            boot=programs.boot,
-            channels=channels,
-        )
-        board.platform.build()
-        programs.load(board.platform, board.card)
-        # The runtime gives a card a second to let go of a channel, and no
-        # test has it wait so long more than twice.
-        board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
-        assert returned, "The host's script did not get to its end."
-        return returned[0]
-
-    return run
+play = users_play.play
 
 
 class TestWhenTwoUsersOfACardRunDifferentProgramsAtOnce:
@@ -113,7 +71,7 @@ class TestWhenAUserWaitsForItsRun:
             channel = yield from card.open_channel()
             handle = yield from channel.load(waiting_for_nobody())
             job = yield from channel.execute(handle, bytes(16), 16)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             yield from channel.abort(job)
             aborted_at = clock()
             yield from failure_of(channel.wait(job), sp.AcceleratorError)
@@ -221,7 +179,7 @@ class TestWhenAUserClosesItsChannel:
             waits = yield from spam.load(waiting_for_nobody())
             adds = yield from eggs.load(adding(10))
             yield from spam.execute(waits, bytes(16), 16)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             job = yield from eggs.execute(adds, a_float(0.5), FLOAT)
             yield from spam.close()
             return (yield from eggs.wait(job))
@@ -341,7 +299,7 @@ class TestWhenTheCardIsSlowToLetGoOfAChannel:
             spam = yield from card.open_channel()
             waits = yield from card.load(waiting_for_nobody())
             job = yield from card.execute(waits, bytes(16), 16)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             yield from failure_of(card.open_channel(), TimeoutError)
             yield from failure_of(spam.close(), TimeoutError)
             yield from card.abort(job)
@@ -359,7 +317,7 @@ class TestWhenTheCardIsSlowToLetGoOfAChannel:
 ENDS = {
     "its runtime resets it": lambda card: card.reset(),
     "somebody else resets it": lambda card: reset_through_its_register(
-        card_registers(0)
+        users_play.REGISTERS
     ),
     "its runtime closes it": lambda card: card.close(),
 }
@@ -379,7 +337,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
                 spam: (yield from spam.execute(waits, bytes(16), 16)),
                 eggs: (yield from eggs.execute(adds, a_float(0.5), FLOAT)),
             }
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             yield from ENDS[end](card)
             errors = []
             for channel, job in jobs.items():
@@ -434,7 +392,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
         def steps(card):
             channel = yield from card.open_channel()
             loading = yield from channel.start_load(adding(1))
-            yield from reset_through_its_register(card_registers(0))
+            yield from reset_through_its_register(users_play.REGISTERS)
             return (
                 yield from failure_of(
                     channel.finish_load(loading), sp.ChannelLost
@@ -470,7 +428,7 @@ class TestWhenACardGoesFromUnderTwoUsers:
             yield from failure_of(before.abort(old), sp.ChannelLost)
             yield from failure_of(before.wait(old), sp.ChannelLost)
             yield from before.close()
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             is_finished = yield from after.finished(new)
             yield from after.abort(new)
             failure = yield from failure_of(
@@ -498,11 +456,11 @@ class TestWhenACardGoesFromUnderTwoUsers:
             channel = yield from card.open_channel()
             handle = yield from channel.load(waiting_for_nobody())
             yield from channel.execute(handle, bytes(16), 16)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(users_play.LONG_ENOUGH)
             yield from card.close()
             return (
                 yield sp.read32(
-                    card_registers(0)
+                    users_play.REGISTERS
                     + accelerator_rings.CHANNEL
                     + accelerator_rings.CHANNEL_STATUS
                 )
@@ -556,7 +514,7 @@ def enabled_channels(count):
     enabled = []
     for number in range(1, count + 1):
         control = yield sp.read32(
-            card_registers(0)
+            users_play.REGISTERS
             + number * accelerator_rings.CHANNEL_STRIDE
             + accelerator_rings.CHANNEL_CONTROL
         )

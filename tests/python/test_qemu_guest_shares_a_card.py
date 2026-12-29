@@ -11,6 +11,9 @@ They run where test_qemu_guest.py's do.
 
 from __future__ import annotations
 
+from importlib.metadata import distribution
+from pathlib import Path
+
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
@@ -30,6 +33,21 @@ SHARES_A_CARD = REPO / "tools" / "guest" / "share_a_card.py"
 #: What the program says before the name of each scene.
 OF_THE_SHARING = "guest: share: "
 HEARS_A_NEIGHBOUR = REPO / "tools" / "guest" / "hear_a_neighbour.py"
+#: The runtime's tests of a card's users, what runs them in the guest, and
+#: what they need there.
+RUNS_THE_USERS_TESTS = REPO / "tools" / "guest" / "run_the_users_tests.py"
+TESTS = Path(__file__).parent
+THE_USERS_TESTS = {
+    "tests/test_accelerator_users.py": "test_accelerator_users.py",
+    "tests/users_play.py": "users_play_in_a_guest.py",
+    "tests/card_programs.py": "card_programs.py",
+    "tests/fake_card.py": "fake_card.py",
+}
+#: How many data channels their card has: two for the users that most of the
+#: tests have, and the runtime's own `Card`'s.
+CHANNELS_FOR_THE_USERS = 3
+#: pytest, and what it is made of: all of it Python.
+PYTEST = ["pytest", "pluggy", "iniconfig", "packaging", "pygments"]
 #: How many data channels the program's card has.
 CHANNELS = 3
 
@@ -256,6 +274,32 @@ class TestWhenTheDriverGoesFromACardWithNoDataChannels:
         assert said["the driver goes with a run under way"] == (
             "the card reset; back again, the newcomer's job right"
         )
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenTheRuntimesUsersShareACardByItsDriver:
+    # 🧵 They are the tests that have a scripted host's users share one.
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_they_find_what_a_scripted_hosts_users_do(
+        self, firmware, cards_run
+    ):
+        said = booted(
+            a_shared_card(cards_run, firmware, channels=CHANNELS_FOR_THE_USERS),
+            program=RUNS_THE_USERS_TESTS,
+            files={
+                name: (TESTS / source).read_bytes()
+                for name, source in THE_USERS_TESTS.items()
+            }
+            | {
+                f"program/{file}": Path(file.locate()).read_bytes()
+                for name in PYTEST
+                for file in distribution(name).files or []
+                if ".." not in file.parts and "__pycache__" not in file.parts
+            },
+        )
+
+        assert "guest: the users' tests: OK" in said, "\n".join(said)
 
 
 @pytest.mark.long
