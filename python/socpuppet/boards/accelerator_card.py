@@ -142,6 +142,7 @@ def scripted_firmware() -> AcceleratorFirmware:
         engine=ENGINE_BASE,
         port=PORT_BASE,
         memory=MEMORY_BASE,
+        memory_errors=MEMORY_ERRORS_BASE,
     )
 
 
@@ -293,8 +294,8 @@ def add_accelerator_function(
     (docs/models/card-errors.md): it has an event ring, with an interrupt
     vector of its own, its frontend hears its watchdog bite, and beside its
     memory is 🎭 a log of that memory's errors, which 🧵 Python injects:
-    `card.memory_errors.inject(0x1000, corrected=True)`. 🚧 Neither
-    the stand-in for its firmware nor the real one reports any yet.
+    `card.memory_errors.inject(0x1000, corrected=True)`. 🎭 The stand-in
+    for its firmware reports them, and 🚧 the real one does not yet.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(

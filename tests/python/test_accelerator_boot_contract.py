@@ -52,8 +52,10 @@ def damaged(image):
     return image[:-1] + bytes([image[-1] ^ 1])
 
 
-#: Where the card has no tensor engine, and nothing else.
+#: Where the card has no tensor engine, no log of its memory's errors, and
+#: nothing else.
 NO_ENGINE = 0x1003_0000
+NO_MEMORY_ERRORS = 0x1006_0000
 A_LOADER = b"a loader's instructions"
 #: The most a loader asks for at once. The firmware is two of it and a bit.
 A_PAGE = 4096
@@ -64,13 +66,15 @@ GOOD_FIRMWARE = an_image(THE_FIRMWARE, at=FIRMWARE_RUNS_AT)
 
 def the_stand_in():
     """🎭 The stand-in for the card's firmware, on the card of
-    flashless_card.py, which has no tensor engine: it runs no program."""
+    flashless_card.py, which has no tensor engine: it runs no program, and
+    reports no errors."""
     return AcceleratorFirmware(
         frontend=FRONTEND,
         dma=DMA,
         engine=NO_ENGINE,
         port=PORT,
         memory=MEMORY_BASE,
+        memory_errors=NO_MEMORY_ERRORS,
     )
 
 

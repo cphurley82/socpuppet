@@ -20,6 +20,11 @@ read how the card answers its host:
    asks, and put a response in that channel's other ring. Go on until none
    has any.
 
+On a card that reports its errors it looks for them each time round, before
+each request, and while a run goes on, and says whose each one is
+(docs/models/card-errors.md). A real firmware can have most of them interrupt
+it. A script has one interrupt line, the frontend's, and looks every so often.
+
 A card that its frontend says boots from its host has two programs to run
 before this one, its ROM and its loader: the script plays those first
 (`socpuppet.accelerator_rom`), and then says it is the firmware.
@@ -33,6 +38,11 @@ from typing import NamedTuple
 
 from socpuppet import command_device
 from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_error_reports import (
+    CardDied,
+    ErrorReports,
+    MemoryErrors,
+)
 from socpuppet.accelerator_messages import (
     WORD,
     HostBuffer,
@@ -46,6 +56,7 @@ from socpuppet.arena import Arena
 from socpuppet.ops import Steps, read, read32, wait, wait_irq, write, write32
 from socpuppet.regs import (
     accelerator_entry,
+    accelerator_event,
     accelerator_frontend,
     accelerator_identity,
     accelerator_program,
@@ -59,15 +70,16 @@ from socpuppet.regs import (
 from socpuppet.time import ns, us
 
 #: What the firmware keeps for itself at the start of the card's memory:
-#: room for a request, a response, a program's header and the card's
-#: identity as they pass through, and for what the ROM and the loader have
-#: passing through before it. The programs have the rest.
+#: room for a request, a response, a program's header, the card's identity
+#: and the record of an error as they pass through, and for what the ROM and
+#: the loader have passing through before it. The programs have the rest.
 _OWN = 0x1000
 _REQUEST_AT = 0x000
 _RESPONSE_AT = 0x040
 _HEADER_AT = 0x080
 _IDENTITY_AT = 0x0C0
 _ROM_AND_LOADER_AT = 0x100
+_EVENT_AT = 0x200
 #: How far after the stand-in's image of a loader its image of the firmware
 #: goes: the loader is still there while the firmware comes in.
 _LOADERS_ROOM = 0x100
@@ -91,6 +103,8 @@ _A_MOMENT = ns(100)
 #: first: each wait is twice the last, up to `_LONGEST_LOOK`.
 _FIRST_LOOK = ns(100)
 _LONGEST_LOOK = us(10)
+#: How long it waits, with nothing to do, before it looks for errors again.
+_BETWEEN_LOOKS = us(10)
 
 
 #: What the engine's FAULT says, as the status the host is answered with.
@@ -142,9 +156,22 @@ class _Program(NamedTuple):
     steps: int
     #: Its entries: one, all its steps, unless its image has a table.
     entries: tuple[_Entry, ...] = ()
+    #: How many bytes of the card's memory it has, from `at`.
+    memory: int = 0
     #: The piece of its memory other cards may reach: none if 0 long.
     export_offset: int = 0
     export_length: int = 0
+    #: Whether its memory has had an error that was not corrected: it is not
+    #: to run again.
+    is_spoiled: bool = False
+
+
+class _Run(NamedTuple):
+    """The run that is going on: whose request it is, and which program."""
+
+    channel: int
+    request: int
+    handle: int
 
 
 class _Ring(NamedTuple):
@@ -176,8 +203,10 @@ class AcceleratorFirmware:
     `frontend`, `dma`, `engine` and `port` are where the four devices'
     register blocks are on the card's bus, and `memory` where the card's
     own memory starts: how big it is, the firmware reads from the
-    frontend's straps as it starts. `script` is the generator function to
-    hand to a `ScriptedBusMaster`.
+    frontend's straps as it starts. `memory_errors` is where the log of that
+    memory's errors would be: the firmware reads it only on a card whose
+    frontend says it reports its errors. `script` is the generator function
+    to hand to a `ScriptedBusMaster`.
     """
 
     def __init__(
@@ -188,12 +217,14 @@ class AcceleratorFirmware:
         engine: int,
         port: int,
         memory: int,
+        memory_errors: int,
     ) -> None:
         self._frontend = frontend
         self._dma = dma
         self._engine = engine
         self._port = port
         self._own = memory
+        self._memory_errors_at = memory_errors
         self._rom_and_loader = RomAndLoader(
             frontend_at=frontend,
             dma_at=dma,
@@ -239,14 +270,35 @@ class AcceleratorFirmware:
         self._last_handle = 0
         #: The channels the host has enabled, by number.
         self._channels: dict[int, _Channel] = {}
+        #: The run that is going on, if one is.
+        self._running: _Run | None = None
+        #: How it reports the card's errors, on a card that does.
+        self._reports: ErrorReports | None = None
+        self._memory_errors = MemoryErrors(self._memory_errors_at)
+        #: Which of the switch's ports the card's link was on when last
+        #: looked at, or None if it was down.
+        self._link_was_on: int | None = None
 
     def script(self) -> Steps[None]:
         """What the firmware does, for ever: hand it to a ScriptedBusMaster.
 
         A reset of the card's CPU starts it again from the top, which is
-        the card starting again.
+        the card starting again. ⚠️ After an error the card cannot go on from
+        it does nothing more until then.
         """
         self._power_on()
+        control = yield from self._get(accelerator_frontend.CONTROL)
+        if control & accelerator_frontend.CONTROL_ERRORS:
+            self._reports = ErrorReports(
+                frontend=self._frontend,
+                dma=self._dma,
+                scratch=self._own + _EVENT_AT,
+            )
+        with contextlib.suppress(CardDied):
+            yield from self._start_and_answer()
+
+    def _start_and_answer(self) -> Steps[None]:
+        """Boot, if the host boots the card, and answer the host for ever."""
         memory_size = yield from self._get(accelerator_frontend.MEMORY_SIZE)
         if (
             yield from self._get(accelerator_frontend.BOOT_STAGE)
@@ -279,6 +331,8 @@ class AcceleratorFirmware:
                 | accelerator_frontend.CHANNEL_INTERRUPT_ENABLE_DOORBELL,
                 channel=number,
             )
+        if self._reports is not None:
+            yield from self._reports.start()
         while True:
             interrupting = yield from self._get(
                 accelerator_frontend.INTERRUPTING
@@ -286,6 +340,11 @@ class AcceleratorFirmware:
             for number in numbers:
                 if interrupting >> number & 1:
                     yield from self._hear(number)
+            if self._reports is not None:
+                if interrupting & accelerator_frontend.INTERRUPTING_EVENTS:
+                    yield from self._reports.hear()
+                yield from self._look_at_the_memory(self._reports)
+                yield from self._look_at_the_link(self._reports)
             answered = False
             for channel in tuple(self._channels.values()):
                 # If the host disables the channel meanwhile, the next time
@@ -300,7 +359,12 @@ class AcceleratorFirmware:
                 channel.unposted is not None
                 for channel in self._channels.values()
             )
-            yield wait_irq(timeout=_A_MOMENT if is_full else None)
+            if is_full:
+                yield wait_irq(timeout=_A_MOMENT)
+            elif self._reports is not None:
+                yield wait_irq(timeout=_BETWEEN_LOOKS)
+            else:
+                yield wait_irq()
 
     def _hear(self, number: int) -> Steps[None]:
         """Do what the host has done to channel `number` asks for."""
@@ -326,6 +390,8 @@ class AcceleratorFirmware:
             # acknowledgement says that they have all been let go of.
             for each in tuple(self._channels):
                 yield from self._let_go_of(each)
+            if self._reports is not None:
+                self._reports.let_go()
         else:
             yield from self._let_go_of(number)
         yield from self._acknowledge(
@@ -438,6 +504,9 @@ class AcceleratorFirmware:
 
     def _answer(self, channel: _Channel, request: Request) -> Steps[Response]:
         """Do what `request` asks, which came by `channel`: the response."""
+        if self._reports is not None:
+            # What is found now was there before the request.
+            yield from self._look_at_the_memory(self._reports)
         if request.opcode == accelerator_request.OPCODE_IDENTIFY:
             status = yield from self._identify(request.to_host)
             return Response(request.id, status)
@@ -486,7 +555,11 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_FIFTH,
+            interface_version=(
+                accelerator_identity.INTERFACE_VERSION_FIFTH
+                if self._reports is None
+                else accelerator_identity.INTERFACE_VERSION_SIXTH
+            ),
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
@@ -539,6 +612,7 @@ class AcceleratorFirmware:
             at=0,
             steps_offset=word(header, accelerator_program.STEPS_OFFSET),
             steps=word(header, accelerator_program.STEPS),
+            memory=memory,
         )
         # The first layout has no export: those words are not its.
         if version != accelerator_program.VERSION_FIRST:
@@ -726,24 +800,45 @@ class AcceleratorFirmware:
         self, channel: _Channel, request: Request
     ) -> Steps[tuple[int, int]]:
         """Run one entry of a program once: its status and detail."""
-        id_, input_, output = request.id, request.from_host, request.to_host
-        if (yield from self._host_stops(channel, id_)):
+        if (yield from self._host_stops(channel, request.id)):
             return accelerator_response.STATUS_ABORTED, 0
         program = self._held_by(channel, request.handle)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE, 0
+        if program.is_spoiled:
+            return accelerator_response.STATUS_MEMORY_ERROR, 0
         if request.entry >= len(program.entries):
             return accelerator_response.STATUS_BAD_ENTRY, 0
         entry = program.entries[request.entry]
         if (
-            input_.length != entry.input_length
-            or output.length != entry.output_length
+            request.from_host.length != entry.input_length
+            or request.to_host.length != entry.output_length
         ):
             return accelerator_response.STATUS_BAD_LENGTH, 0
+        self._running = _Run(channel.number, request.id, request.handle)
+        status, detail = yield from self._run(channel, request, program, entry)
+        if self._reports is not None:
+            status = yield from self._look_after_the_run(
+                self._reports, self._running, status, detail
+            )
+        self._running = None
+        return status, detail
+
+    def _run(
+        self,
+        channel: _Channel,
+        request: Request,
+        program: _Program,
+        entry: _Entry,
+    ) -> Steps[tuple[int, int]]:
+        """Carry out `request`, a run of one `entry` of `program`.
+
+        Returns its status and detail.
+        """
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_FROM_HOST,
-                input_,
+                request.from_host,
                 program.at + entry.input_offset,
             )
         ):
@@ -756,7 +851,7 @@ class AcceleratorFirmware:
             + entry.first_step * tensor_descriptor.SIZE,
         )
         yield write32(engine + tensor_engine.LIST_LENGTH, entry.steps)
-        stopped_for = yield from self._run_the_engine(channel, id_)
+        stopped_for = yield from self._run_the_engine(channel, request.id)
         if stopped_for is not None:
             failed_at = yield read32(engine + tensor_engine.FAILED_AT)
             fault = yield read32(engine + tensor_engine.FAULT)
@@ -771,7 +866,7 @@ class AcceleratorFirmware:
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_TO_HOST,
-                output,
+                request.to_host,
                 program.at + entry.output_offset,
             )
         ):
@@ -791,7 +886,13 @@ class AcceleratorFirmware:
         engine = self._engine
         port = self._port
         # Whether the link goes down from here on.
-        yield write32(port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED)
+        if self._reports is None:
+            yield write32(
+                port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
+            )
+        else:
+            # Before now it was not this run that failed by it.
+            yield from self._look_at_the_link(self._reports)
         yield write32(engine + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
         stopped_for = 0
         between = _FIRST_LOOK
@@ -817,6 +918,10 @@ class AcceleratorFirmware:
         It is a status, the one to answer the request with. 💡 A channel that
         was disabled has its run aborted, and nobody reads the answer.
         """
+        if self._reports is not None:
+            yield from self._look_at_the_memory(self._reports)
+            if self._is_spoiled(self._running):
+                return accelerator_response.STATUS_MEMORY_ERROR
         if (yield from self._is_disabled(channel.number)):
             return accelerator_response.STATUS_ABORTED
         if (yield from self._host_stops(channel, id_)):
@@ -838,6 +943,114 @@ class AcceleratorFirmware:
             accelerator_frontend.CHANNEL_ABORT, channel=channel.number
         )
         return _not_after(id_, last)
+
+    # ---- The card's errors, on a card that reports them.
+
+    def _look_at_the_memory(self, reports: ErrorReports) -> Steps[None]:
+        """Report each error the card's memory has had since the last look."""
+        for where, corrected in (yield from self._memory_errors.take()):
+            if corrected:
+                yield from reports.report(
+                    accelerator_event.SOURCE_MEMORY,
+                    accelerator_event.SEVERITY_CORRECTED,
+                    where=where,
+                )
+            elif where < _OWN or where == accelerator_event.WHERE_UNKNOWN:
+                # The firmware's own memory, or it could have been.
+                yield from reports.report(
+                    accelerator_event.SOURCE_MEMORY,
+                    accelerator_event.SEVERITY_FATAL,
+                    where=where,
+                )
+            else:
+                yield from self._spoil_what_is_at(reports, where)
+
+    def _spoil_what_is_at(
+        self, reports: ErrorReports, where: int
+    ) -> Steps[None]:
+        """Have no program with the byte `where` in its memory run again."""
+        channel, request = None, 0
+        for handle, program in self._programs.items():
+            start = program.at - self._own
+            if not start <= where < start + program.memory:
+                continue
+            self._programs[handle] = program._replace(is_spoiled=True)
+            channel = program.channel
+            if self._running is not None and self._running.handle == handle:
+                request = self._running.request
+            if handle == self._exporter:
+                # Before it is reported, so that whoever hears of it can count
+                # on no other card reading what is bad.
+                yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+            break
+        yield from reports.report(
+            accelerator_event.SOURCE_MEMORY,
+            accelerator_event.SEVERITY_CONTAINED,
+            where=where,
+            channel=channel,
+            request=request,
+        )
+
+    def _look_at_the_link(
+        self, reports: ErrorReports, failed: _Run | None = None
+    ) -> Steps[None]:
+        """Report the card's link if it was up and has gone down.
+
+        It may be up again by now. `failed` is the run that failed by a link,
+        if one just has: it may have been another card's, which is that
+        card's to report.
+        """
+        status = yield read32(self._port + scale_up_port.STATUS)
+        changed = status & scale_up_port.STATUS_CHANGED
+        if changed:
+            yield write32(self._port + scale_up_port.STATUS, changed)
+        was_on = self._link_was_on
+        is_up = status & scale_up_port.STATUS_UP
+        self._link_was_on = (
+            (yield read32(self._port + scale_up_port.FAR_END))
+            if is_up
+            else None
+        )
+        if was_on is None or (is_up and not changed):
+            return
+        yield from reports.report(
+            accelerator_event.SOURCE_LINK,
+            accelerator_event.SEVERITY_CONTAINED,
+            where=was_on,
+            channel=None if failed is None else failed.channel,
+            request=0 if failed is None else failed.request,
+        )
+
+    def _look_after_the_run(
+        self, reports: ErrorReports, run: _Run, status: int, detail: int
+    ) -> Steps[int]:
+        """Report what went wrong in `run`, which ended with `status`.
+
+        Returns the status to answer with, which is another if its program's
+        memory went bad under it.
+        """
+        yield from self._look_at_the_memory(reports)
+        yield from self._look_at_the_link(
+            reports,
+            failed=run
+            if status == accelerator_response.STATUS_LINK_DOWN
+            else None,
+        )
+        if status == accelerator_response.STATUS_ENGINE_FAULT:
+            yield from reports.report(
+                accelerator_event.SOURCE_ENGINE,
+                accelerator_event.SEVERITY_CONTAINED,
+                where=detail,
+                channel=run.channel,
+                request=run.request,
+            )
+        if self._is_spoiled(run):
+            return accelerator_response.STATUS_MEMORY_ERROR
+        return status
+
+    def _is_spoiled(self, run: _Run | None) -> bool:
+        """Whether the program that `run` is of is not to run again."""
+        return run is not None and self._programs[run.handle].is_spoiled
 
     # ---- The rings.
 

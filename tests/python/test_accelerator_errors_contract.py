@@ -7,8 +7,8 @@ card's memory go wrong, and 🎭 scripts play the host: the runtime has the
 card's control channel, a `ChannelHost` each data channel, and an `EventHost`
 the errors.
 
-Every test runs with each firmware that reports errors: so far 🎭 the least
-one that keeps this contract (firmware_with_errors.py).
+Every test runs with each kind of card whose firmware reports errors
+(card_kinds.py): so far the two that 🎭 the stand-in for the firmware plays.
 """
 
 import struct
@@ -17,11 +17,11 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
+from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
 from card_programs import FLOAT, adding, exporting, waiting_for_nobody
 from channel_host import MEMORY_SIZE as CHANNELS_SHARE
 from channel_host import ChannelHost, enable_the_card
 from event_host import EventHost
-from firmware_with_errors import firmware_with_errors
 from socpuppet import tensor_operations
 from socpuppet.accelerator_messages import Event, Request
 from socpuppet.boards.accelerator import (
@@ -34,9 +34,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_cards,
     bring_up_the_switch,
     card_registers,
-    scripted_images,
 )
-from socpuppet.boards.boot import from_host
 from socpuppet.boards.scripted_host import MSI_BASE, RAM_BASE, RAM_SIZE
 from socpuppet.msi_host import MsiHost
 from socpuppet.regs import (
@@ -106,24 +104,25 @@ class Rig(NamedTuple):
         return steps - MEMORY_BASE
 
 
-@pytest.fixture(params=[firmware_with_errors])
-def firmware(request):
-    """Makes a script for the CPU of a card that reports its errors."""
-    return request.param
+@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST])
+def programs(request, firmware):
+    """What a card that reports its errors runs, and where from."""
+    # Some of the tests reset the card.
+    return programs_of(request.param, firmware, from_rom=True)
 
 
 @pytest.fixture
-def on_a_card(firmware):
+def on_a_card(programs):
     """Runs `steps(rig)` as the host of a card that is up. Returns what they
     return, and the platform, which has recorded all that the card sent."""
 
-    def run(steps, *, boot=None, slots=4):
+    def run(steps, *, slots=4):
         returned = []
+        images = programs.images()
 
         def host():
             card = yield from bring_up_the_card(
-                memory_size=RUNTIMES_MEMORY,
-                images=scripted_images() if boot else None,
+                memory_size=RUNTIMES_MEMORY, images=images
             )
             rig = Rig(
                 card,
@@ -147,13 +146,14 @@ def on_a_card(firmware):
 
         board = accelerator(
             host=host,
-            firmware=firmware(),
+            firmware=programs.script,
             channels=2,
             errors=True,
-            boot=boot,
+            boot=programs.boot,
             trace=True,
         )
         board.platform.build()
+        programs.load(board.platform, board.card)
         play_until(board.platform, returned)
         return returned[0], board.platform
 
@@ -342,6 +342,30 @@ class TestAnErrorInAProgramsMemoryThatWasNotCorrected:
             < writes_to(platform, rig.one.responses)[-1]
         )
 
+    def test_lets_the_run_of_another_program_go_on(self, on_a_card):
+        def steps(rig):
+            yield from rig.events.enable()
+            yield from a_program_run_once(rig.one)
+            where = rig.where_the_last_run_was()
+            handle = (
+                yield from rig.other.load(waiting_for_nobody(), id_=1)
+            ).handle
+            yield from rig.other.start(handle, bytes(16), id_=7)
+            yield sp.wait(LONG_ENOUGH)
+            rig.inject(where, corrected=False)
+            records = yield from rig.events.next_records()
+            yield sp.wait(LONG_ENOUGH)
+            meanwhile = yield from rig.other.take_responses()
+            yield from rig.other.abort(7)
+            ending = yield from rig.other.next_response()
+            return records, where, meanwhile, ending.status
+
+        (records, where, meanwhile, status), _ = on_a_card(steps)
+
+        assert records == [Event(1, MEMORY, CONTAINED, where=where, channel=1)]
+        assert meanwhile == []
+        assert status == accelerator_response.STATUS_ABORTED
+
     def test_shuts_the_window_other_cards_read_it_through(self, on_a_card):
         def steps(rig):
             window = PORT_BASE + scale_up_port.WINDOW_CONTROL
@@ -411,10 +435,7 @@ class TestAnErrorInTheFirmwaresOwnMemoryThatWasNotCorrected:
 
         assert responses == []
 
-    @pytest.mark.parametrize(
-        "boot", [None, from_host], ids=["its flash", "its host"]
-    )
-    def test_is_over_once_the_host_has_reset_the_card(self, on_a_card, boot):
+    def test_is_over_once_the_host_has_reset_the_card(self, on_a_card):
         def steps(rig):
             rig.inject(THE_FIRMWARES, corrected=False)
             yield from rig.events.wait_until_it_dies()
@@ -426,7 +447,7 @@ class TestAnErrorInTheFirmwaresOwnMemoryThatWasNotCorrected:
             rig.inject(NOBODYS, corrected=True)
             return fatal, (yield from rig.events.next_records())
 
-        (fatal, records), _ = on_a_card(steps, boot=boot)
+        (fatal, records), _ = on_a_card(steps)
 
         assert fatal == accelerator_rings.FATAL_NONE
         assert records == [Event(1, MEMORY, CORRECTED, where=NOBODYS)]
@@ -451,6 +472,20 @@ class TestMoreErrorsThanTheMemorysLogHasRoomFor:
 
         assert count == errors
         assert [record.where for record in records].count(UNKNOWN) == self.MORE
+
+    def test_are_counted_once_each_when_it_happens_again(self, on_a_card):
+        errors = LOG_HOLDS + self.MORE
+
+        def steps(rig):
+            for _ in range(2):
+                for _ in range(errors):
+                    rig.inject(NOBODYS, corrected=True)
+                yield sp.wait(LONG_ENOUGH)
+            return (yield from rig.events.count(MEMORY, CORRECTED))
+
+        count, _ = on_a_card(steps)
+
+        assert count == 2 * errors
 
     def test_are_the_end_of_the_card_if_one_lost_was_not_corrected(
         self, on_a_card
@@ -581,6 +616,25 @@ class TestWhenTheHostDisablesTheCard:
 
         assert (record.sequence, count) == (2, 2)
 
+    def test_the_event_ring_is_not_written_to_again(self, on_a_card):
+        def steps(rig):
+            events = rig.events
+            scribble = b"\xa5" * len(events.ring)
+            yield from events.enable()
+            yield from events.set("CONTROL", 0)
+            while (yield from events.get("EVENT_STATUS")):
+                yield sp.wait(sp.us(1))
+            yield sp.write(events.ring.start, scribble)
+            rig.inject(NOBODYS, corrected=True)
+            yield from events.wait_for_errors(1)
+            yield sp.wait(LONG_ENOUGH)
+            contents = yield sp.read(events.ring.start, len(scribble))
+            return contents, scribble
+
+        (contents, scribble), _ = on_a_card(steps)
+
+        assert contents == scribble
+
 
 class TestARunThatTheEngineCouldNotDo:
     def test_is_recorded_with_its_step_and_its_request(self, on_a_card):
@@ -611,17 +665,20 @@ class TestARunThatTheEngineCouldNotDo:
 
 
 @pytest.fixture
-def on_the_second_of_two_linked_cards(firmware):
-    """Runs `steps(card, events, pull_the_cable)` as the host of two cards on
-    a switch, once their links are up. All three are the second card's, on
-    the switch's port 1: the runtime's card, its errors' host, whose ring is
-    enabled, and steps that have its link go down."""
+def on_the_second_of_two_linked_cards(programs):
+    """Runs `steps(card, events, fabric)` as the host of two cards on a
+    switch, once their links are up. The first two are the second card's, on
+    the switch's port 1: the runtime's card, and its errors' host, whose ring
+    is enabled. The fabric's manager can hold its link down."""
 
     def run(steps):
         returned = []
+        images = programs.images()
 
         def host():
-            cards = yield from bring_up_the_cards(memory_size=RUNTIMES_MEMORY)
+            cards = yield from bring_up_the_cards(
+                memory_size=RUNTIMES_MEMORY, images=images
+            )
             fabric = sp.FabricManager((yield from bring_up_the_switch()), cards)
             while not (yield from cards[1].identify()).link_up:
                 yield sp.wait(sp.us(1))
@@ -629,22 +686,19 @@ def on_the_second_of_two_linked_cards(firmware):
             yield sp.wait(LONG_ENOUGH)
             events = EventHost(registers=card_registers(1), memory=EVENTS_AT)
             yield from events.enable()
-            returned.append(
-                (
-                    yield from steps(
-                        cards[1], events, lambda: fabric.hold_down(1)
-                    )
-                )
-            )
+            returned.append((yield from steps(cards[1], events, fabric)))
 
         board = accelerator(
             host=host,
-            firmware=[firmware() for _ in range(2)],
+            firmware=[programs.script for _ in range(2)],
+            boot=programs.boot,
             cards=2,
             scale_up=True,
             errors=True,
         )
         board.platform.build()
+        for card in board.cards:
+            programs.load(board.platform, card)
         play_until(board.platform, returned)
         return returned[0]
 
@@ -655,8 +709,8 @@ class TestALinkThatGoesDown:
     def test_is_recorded_with_the_switchs_port_it_was_on(
         self, on_the_second_of_two_linked_cards
     ):
-        def steps(card, events, pull_the_cable):
-            yield from pull_the_cable()
+        def steps(card, events, fabric):
+            yield from fabric.hold_down(1)
             return (
                 (yield from events.next_records()),
                 (yield from events.count(LINK, CONTAINED)),
@@ -667,14 +721,29 @@ class TestALinkThatGoesDown:
         assert records == [Event(1, LINK, CONTAINED, where=1)]
         assert count == 1
 
+    def test_is_recorded_once_though_it_was_up_again_at_once(
+        self, on_the_second_of_two_linked_cards
+    ):
+        def steps(card, events, fabric):
+            yield from fabric.hold_down(1)
+            yield from fabric.let_up(1)
+            yield sp.wait(LONG_ENOUGH)
+            is_up = (yield from card.identify()).link_up
+            return is_up, (yield from events.take_records())
+
+        is_up, records = on_the_second_of_two_linked_cards(steps)
+
+        assert is_up
+        assert records == [Event(1, LINK, CONTAINED, where=1)]
+
     def test_is_recorded_with_the_run_that_failed_by_it(
         self, on_the_second_of_two_linked_cards
     ):
-        def steps(card, events, pull_the_cable):
+        def steps(card, events, fabric):
             handle = yield from card.load(waiting_for_nobody())
             job = yield from card.execute(handle, bytes(16), 16)
             yield sp.wait(LONG_ENOUGH)
-            yield from pull_the_cable()
+            yield from fabric.hold_down(1)
             return (yield from events.next_records()), job.id
 
         records, request = on_the_second_of_two_linked_cards(steps)

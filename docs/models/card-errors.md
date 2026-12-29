@@ -11,7 +11,7 @@ board.platform.run(sp.us(500))
 board.card.memory_errors.inject(0x20_0000, corrected=True)    # 🧵 and now its memory has one
 ```
 
-🚧 The hardware's side is built, and the contract is tested with the least firmware that keeps it. 🎭 The stand-in for the card's firmware, the real firmware, the host's runtime and the Linux driver do not report or read errors yet, so with any of those the card above says nothing.
+🚧 The hardware's side is built, and 🎭 the stand-in for the card's firmware (`scripted_firmware()`) reports errors. The real firmware does not yet, and the host's runtime and the Linux driver do not read them yet.
 
 ## What an error is
 

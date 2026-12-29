@@ -741,7 +741,7 @@ What a user can rely on, and what it is told when it cannot:
 
 ### Errors
 
-A card described with `errors=True` can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. 🚧 Its hardware is there, and neither firmware uses it yet. [The card's errors](card-errors.md) is the page.
+A card described with `errors=True` can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. 🎭 The stand-in for its firmware reports them, and 🚧 the real firmware does not yet. [The card's errors](card-errors.md) is the page.
 
 ## Test it
 
