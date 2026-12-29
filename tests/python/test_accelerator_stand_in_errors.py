@@ -26,6 +26,7 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
+from socpuppet.boards.accelerator_card import MEMORY_BASE
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.command_device import PATIENCE, DeviceHung
 from socpuppet.regs import (
@@ -150,6 +151,52 @@ class TestAnErrorAtTheEdgeOfItsOwnMemory:
     def test_in_the_first_byte_after_it_stops_nobody(self):
         assert the_memorys_errors_after_one_at(ITS_OWN) == (
             sp.SourceCounts(contained=1)
+        )
+
+
+def a_run_whose_memory_fails_as_it_ends():
+    """Has the memory of a card's only program fail, uncorrected, just after
+    the tensor engine has carried out a run of it, which is before the card
+    has looked. Returns the status the run is answered with."""
+    steps_at, returned = [], []
+
+    def fail(operation, answer):
+        yield from ()
+        if operation.kind == "write32":
+            register, value = operation.operands
+            if register == ENGINE_BASE + tensor_engine.LIST_ADDRESS:
+                steps_at.append(value)
+            # The engine takes no time over a list: once this is written, the
+            # run is over.
+            if register == ENGINE_BASE + tensor_engine.COMMAND:
+                board.card.memory_errors.inject(
+                    steps_at[-1] - MEMORY_BASE, corrected=False
+                )
+        return answer
+
+    def host():
+        card = yield from bring_up_the_card()
+        handle = yield from card.load(adding(1))
+        job = yield from card.execute(handle, bytes(4), 4)
+        with pytest.raises(sp.AcceleratorError) as failure:
+            yield from card.wait(job)
+        returned.append(failure.value.status)
+
+    board = accelerator(
+        host=host,
+        firmware=with_a_say(scripted_firmware().script, fail),
+        errors=True,
+    )
+    board.platform.build()
+    board.platform.run_until(lambda: bool(returned), timeout=sp.ms(100))
+    return returned[0]
+
+
+class TestAnErrorInAProgramsMemoryJustAfterItsLastStep:
+    def test_fails_the_run_though_every_step_was_carried_out(self):
+        assert (
+            a_run_whose_memory_fails_as_it_ends()
+            == accelerator_response.STATUS_MEMORY_ERROR
         )
 
 
