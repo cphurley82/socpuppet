@@ -25,6 +25,7 @@ from socpuppet.boards.accelerator import (
     scripted_firmware,
 )
 from socpuppet.boards.scripted_host import MSI_BASE, ROOT_PORTS_ECAM_BASE
+from socpuppet.components import MsiReceiver
 
 #: The cards' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -125,6 +126,25 @@ class TestAHostWithFourCards:
             CARDS
         )
 
+    def test_each_of_a_cards_users_interrupts_it_with_a_number_of_its_own(
+        self,
+    ):
+        channels = 2
+
+        numbers = numbers_that_interrupt_for_every_user_of(CARDS, channels)
+
+        assert len(numbers) == CARDS * (1 + channels)
+        assert len(set(numbers)) == len(numbers)
+
+    def test_users_share_the_receivers_numbers_once_they_have_gone_round(
+        self,
+    ):
+        channels = MsiReceiver.NUMBERS // CARDS
+
+        numbers = numbers_that_interrupt_for_every_user_of(CARDS, channels)
+
+        assert set(numbers) == set(range(MsiReceiver.NUMBERS))
+
     def test_each_says_a_serial_number_no_other_has_its_device_number(
         self, four_cards_run
     ):
@@ -205,6 +225,39 @@ class TestAHostWithFourCards:
 
         for output in outputs:
             np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+
+def numbers_that_interrupt_for_every_user_of(cards, channels):
+    """The number each user of each card interrupts its host with.
+
+    A card's users are whoever has the card itself, and one on each of its
+    `channels`. Each has the card answer it once, one after another.
+    """
+
+    def host():
+        for card in (yield from bring_up_the_cards()):
+            users = [card]
+            for _ in range(channels):
+                users.append((yield from card.open_channel()))
+            for user in users:
+                before = len(numbers_sent_to_the_receiver(board.platform.trace))
+                yield from user.identify()
+                (number,) = numbers_sent_to_the_receiver(board.platform.trace)[
+                    before:
+                ]
+                numbers.append(number)
+
+    numbers = []
+    board = accelerator(
+        host=host,
+        cards=cards,
+        firmware=[scripted_firmware().script for _ in range(cards)],
+        channels=channels,
+        trace=True,
+    )
+    board.platform.build()
+    board.platform.run()
+    return numbers
 
 
 def numbers_sent_to_the_receiver(trace):

@@ -235,18 +235,11 @@ class PcieHost:
         and the data should be is for whatever takes the messages to say,
         which here is `to`.
         """
-        capability = yield from self._find_capability(function, _MSIX)
-        if capability is None:
-            raise PcieError(
-                f"The function at {function} has no MSI-X "
-                "capability, so its interrupts cannot be routed this way."
-            )
-        # The capability's first word holds the table's size, counted from
-        # zero, in bits 26 to 16. The next says where the table is: which
-        # BAR it is behind (the low three bits, and this host knows only
-        # the first) and at what offset.
-        control: int = yield read32(self._at(function, capability))
-        vectors = ((control >> 16) & 0x7FF) + 1
+        capability = yield from self._msix_of(function)
+        vectors = yield from self._vectors_at(function, capability)
+        # The capability's second word says where the table is: which BAR it
+        # is behind (the low three bits, and this host knows only the first)
+        # and at what offset.
         table = (yield read32(self._at(function, capability + 4))) & ~0x7
         table += yield from self._where_bar0_is(function)
         for vector in range(vectors):
@@ -257,6 +250,34 @@ class PcieHost:
             # out set.
             yield write32(entry + 12, 0)
         yield write32(self._at(function, capability), _MSIX_ENABLE)
+
+    def interrupt_vectors(self, function: PcieFunction) -> Steps[int]:
+        """How many interrupt vectors a function has: its MSI-X table's size.
+
+        So a host with several devices can give each numbers of its own at
+        its `MsiHost`'s receiver.
+        """
+        capability = yield from self._msix_of(function)
+        return (yield from self._vectors_at(function, capability))
+
+    def _vectors_at(
+        self, function: PcieFunction, capability: int
+    ) -> Steps[int]:
+        """How many vectors the MSI-X capability at `capability` says."""
+        # The capability's first word holds the table's size, counted from
+        # zero, in bits 26 to 16.
+        control: int = yield read32(self._at(function, capability))
+        return ((control >> 16) & 0x7FF) + 1
+
+    def _msix_of(self, function: PcieFunction) -> Steps[int]:
+        """Where a function's MSI-X capability is."""
+        capability = yield from self._find_capability(function, _MSIX)
+        if capability is None:
+            raise PcieError(
+                f"The function at {function} has no MSI-X "
+                "capability, so its interrupts cannot be routed this way."
+            )
+        return capability
 
     def _find_capability(
         self, function: PcieFunction, wanted: int

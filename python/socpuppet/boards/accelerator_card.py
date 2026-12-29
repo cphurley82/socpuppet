@@ -47,20 +47,13 @@ from socpuppet.placed import Placed, PlacedMemoryErrorLog, PlacedRouter, Port
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
 
-# ---- What the host sees: who made the card, what it is, and how
-# many interrupt vectors it has.
+# ---- What the host sees: who made the card, and what it is.
 #: socpuppet's vendor ID, which the SSD has too, and this card's own.
 VENDOR_ID = 0x5350
 DEVICE_ID = 0xACC0
 #: A processing accelerator: class 0x12, subclass 0x00, no programming
 #: interface. It is the class Qualcomm's Cloud AI 100 says it is.
 ACCELERATOR_CLASS = 0x12_00_00
-#: The most interrupt vectors a card with no data channels has
-#: (`interrupt_lines`): the scripted host keeps so many of its interrupt
-#: numbers for each card. ⚠️ A card with data channels has more, and so has
-#: one that has a forwarder and reports its errors: it shares the next cards'
-#: numbers.
-MOST_VECTORS = 2
 
 #: Where the host finds a forwarder's registers in the card's BAR0, on a
 #: card that has one: after the frontend's.

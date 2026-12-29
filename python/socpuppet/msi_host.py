@@ -9,6 +9,7 @@ and what the host does when the line rises.
 
 from __future__ import annotations
 
+from socpuppet.components import MsiReceiver
 from socpuppet.ops import Steps, read32, wait_irq
 
 
@@ -43,9 +44,9 @@ class MsiHost:
 
         The receiver takes a message's data as the number of what
         interrupted, and a device's vectors have the numbers from `first`
-        on, one each.
+        on, one each. After its last number comes its first again.
         """
-        return self._first + vector
+        return (self._first + vector) % MsiReceiver.NUMBERS
 
     def wait(self, *, timeout: int | None = None) -> Steps[int]:
         """Wait for an interrupt, and take it.
@@ -55,7 +56,7 @@ class MsiHost:
 
         Returns which of the receiver's numbers have had a message since
         the last time, one bit each, whichever device sent them: a
-        device's vector `v` is bit `first + v`. Reading that from the
+        device's vector `v` is bit `data_for(v)`. Reading that from the
         receiver is also what makes the interrupt line fall again.
         """
         yield wait_irq(timeout=timeout)

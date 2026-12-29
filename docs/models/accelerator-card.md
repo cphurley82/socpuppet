@@ -313,7 +313,7 @@ What ours leaves out:
 
 `accelerator(host=..., cards=4)` puts four cards beneath the scripted host, each beneath a PCIe root port of its own, as cards in a server are. 🎓 The **root complex** is the part of a host where PCIe begins, and a **root port** is where one link leaves it: a slot's worth. `bring_up_the_cards()` opens every card the scan finds and hands back a `Card` for each, in bus order.
 
-- **Each card has its own of everything the host gives**: a MiB of the host's address map for its registers, interrupt numbers at the host's MSI receiver (which has 32, two kept for each card, so past 16 cards they share them), and a share of the host's memory for its rings and buffers.
+- **Each card has its own of everything the host gives**: a MiB of the host's address map for its registers, a number at the host's MSI receiver for each interrupt vector it has (one for the control channel, one for each [data channel](#several-users-of-one-card), and one each for a forwarder and for its errors; the receiver has 32, and once they have gone round the cards share them), and a share of the host's memory for its rings and buffers.
 - ⚠️ **The first card's name has no number.** On the board the cards are `card`, `card1`, `card2` and `card3`: socpuppet names the first of anything plainly and numbers the rest from 1. Counted, they are cards 0 to 3: card n is `board.cards[n]`, its serial number is n, and what a program prints says `card 0`. So `card` and card 0 are one card, and on [the grid's](../grid.md) pages the same thing is called a chip.
 
 ```mermaid

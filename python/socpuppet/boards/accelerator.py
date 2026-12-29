@@ -62,7 +62,6 @@ from socpuppet.boards.accelerator_card import (
     MEMORY_ERRORS_SOURCE,
     MEMORY_SIZE,
     MOST_MEMORY,
-    MOST_VECTORS,
     PORT_BASE,
     PORT_SOURCE,
     VENDOR_ID,
@@ -121,7 +120,6 @@ __all__ = [
     "MEMORY_SIZE",
     "MOST_CARDS",
     "MOST_MEMORY",
-    "MOST_VECTORS",
     "PORT_BASE",
     "PORT_SOURCE",
     "VENDOR_ID",
@@ -346,13 +344,14 @@ def bring_up_the_cards(
     """`bring_up_the_card` for every card on the host's bus.
 
     Each has a MiB of the host's window of its own, from `window`, for its
-    registers, and interrupt numbers at the host's MSI receiver: its own,
-    until the receiver's 32 have gone round, and then shared. The host's
-    memory from `memory` is shared out between their drivers, `memory_size`
-    bytes in all. Every card that boots from its host is booted with the
-    same `images`. The `Card`s come back in the order the scan found them.
-    ⚠️ Raises the CardBootError of the first that does not boot, whose
-    `card` is its place in that order.
+    registers, and a number at the host's MSI receiver for each interrupt
+    vector it has, however many that is: its own, until the receiver's 32
+    have gone round, and then shared. The host's memory from `memory` is
+    shared out between their drivers, `memory_size` bytes in all. Every
+    card that boots from its host is booted with the same `images`. The
+    `Card`s come back in the order the scan found them. ⚠️ Raises the
+    CardBootError of the first that does not boot, whose `card` is its
+    place in that order.
 
     💡 A script can have jobs on every card at once. A card's interrupt
     may wake the host while it waits for another's, and is taken then;
@@ -374,7 +373,10 @@ def bring_up_the_cards(
         },
     )
     opened = []
+    interrupts = 0
     for number, card in enumerate(cards):
+        msi = MsiHost(receiver=MSI_BASE, first=interrupts)
+        interrupts += yield from pci.interrupt_vectors(card)
         with saying_which_card(number):
             opened.append(
                 (
@@ -382,10 +384,7 @@ def bring_up_the_cards(
                         pci,
                         card,
                         window=card_registers(number, window=window),
-                        msi=MsiHost(
-                            receiver=MSI_BASE,
-                            first=number * MOST_VECTORS % MsiReceiver.NUMBERS,
-                        ),
+                        msi=msi,
                         memory=memory + number * share,
                         memory_size=share,
                         images=images,
