@@ -42,9 +42,8 @@ config SOCPUPPET_DMA_ENGINE
 	  memory and the SSD's own. The accelerator card has the same one. The driver's functions are in
 	  <socpuppet/drivers/dma_engine.h>.
 
-# The two devices of the accelerator card that its firmware drives besides
-# the DMA engine. Each driver is built whenever the devicetree has its
-# device.
+# The devices of the accelerator card that its firmware drives besides the
+# DMA engine. Each driver is built whenever the devicetree has its device.
 config SOCPUPPET_ACCELERATOR_FRONTEND
 	bool "socpuppet accelerator card frontend"
 	default y
@@ -73,6 +72,16 @@ config SOCPUPPET_SCALE_UP_PORT
 	  The scale-up port of socpuppet's accelerator card: its end of a link
 	  to a switch that joins it to other cards' memory. The driver's
 	  functions are in <socpuppet/drivers/scale_up_port.h>.
+
+config SOCPUPPET_MEMORY_ERROR_LOG
+	bool "socpuppet accelerator card memory error log"
+	default y
+	depends on DT_HAS_SOCPUPPET_MEMORY_ERROR_LOG_ENABLED
+	help
+	  The log of the errors that the memory of socpuppet's accelerator
+	  card has had, on a card that reports its errors. The driver leaves
+	  the log alone until the firmware calls it. Its functions are in
+	  <socpuppet/drivers/memory_error_log.h>.
 
 # The flash controller is a driver of Zephyr's flash class, so it is built
 # when the application has asked for flash drivers at all.
