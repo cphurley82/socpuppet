@@ -46,6 +46,45 @@
  * and then it takes a request from each channel that has one, from its head
  * to its tail, in turn, and answers it, until none has any.
  *
+ * A card may also report its errors: accelerator_frontend_reports_errors()
+ * says whether this one does, and nothing below that is about errors or
+ * events may be called on one that does not. Such a card has a ring more,
+ * the event ring, which the firmware puts a record of each error in.
+ * accelerator_frontend_wait() tells of it with ACCELERATOR_FRONTEND_EVENT_RING
+ * among the channels' bits, and it is seen to as they are:
+ *
+ *	uint32_t happened = accelerator_frontend_events_happened(dev);
+ *
+ *	if (happened & ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED) {
+ *		... write to it no more ...
+ *		accelerator_frontend_acknowledge_events(dev,
+ *			ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED);
+ *	}
+ *	if (happened & ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED) {
+ *		accelerator_frontend_acknowledge_events(dev,
+ *			ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED);
+ *		accelerator_frontend_get_event_ring(dev, &events);
+ *		accelerator_frontend_say_events_ready(dev);
+ *	}
+ *
+ * Disabling the card disables the event ring too, and acknowledging the
+ * card's disabling acknowledges the ring's: it is let go of before that.
+ *
+ * An error is reported in this order, whichever part of the card it is of:
+ *
+ *	uint32_t sequence = accelerator_frontend_report(dev, source, severity, where);
+ *
+ *	if (... the ring is ready, and has room at its tail ...) {
+ *		... copy a record that says `sequence` to the slot there ...
+ *		recorded = accelerator_frontend_set_event_tail(dev, next);
+ *	}
+ *	if (!recorded) {
+ *		accelerator_frontend_say_unrecorded(dev);
+ *	}
+ *
+ * and that is the end of it for one that is FATAL: the frontend hears no
+ * more of the firmware until the host has reset the card.
+ *
  * See docs/models/accelerator-frontend.md in socpuppet.
  */
 
@@ -73,6 +112,9 @@
 #define ACCELERATOR_FRONTEND_CONTROL_CHANNEL 0U
 /* The most channels a card has, the control channel among them. */
 #define ACCELERATOR_FRONTEND_MOST_CHANNELS   (1U + ACCELERATOR_FRONTEND_CHANNEL_COUNT)
+/* The event ring's bit, among the channels' that accelerator_frontend_wait()
+ * returns. */
+#define ACCELERATOR_FRONTEND_EVENT_RING      ACCELERATOR_FRONTEND_INTERRUPTING_EVENTS
 
 /* One of the host's rings: where it is in the host's memory, and how many
  * slots it has. */
@@ -92,14 +134,22 @@ uint32_t accelerator_frontend_channels(const struct device *dev);
 
 /*
  * Sleeps until the host has enabled or disabled a channel, or rung its
- * doorbell, and returns which channels, bit n for channel n. It returns at
+ * doorbell, and returns which channels, bit n for channel n. The event ring,
+ * on a card that has one, is ACCELERATOR_FRONTEND_EVENT_RING. It returns at
  * once if the host already has. It returns 0 if nothing has happened in
- * `timeout`.
+ * `timeout`, or if accelerator_frontend_wake() was called.
  *
  * Waiting again says that the firmware has seen to the channels it was told
  * of: any that still has something to say is told of again.
  */
 uint32_t accelerator_frontend_wait(const struct device *dev, k_timeout_t timeout);
+
+/*
+ * Has accelerator_frontend_wait() return, now or as soon as it is called:
+ * for the interrupt handler of another device that the firmware's one thread
+ * also waits for.
+ */
+void accelerator_frontend_wake(const struct device *dev);
 
 /*
  * What the host has done to the channel that the firmware has not
@@ -161,5 +211,50 @@ uint32_t accelerator_frontend_response_head(const struct device *dev, uint32_t c
 uint32_t accelerator_frontend_response_tail(const struct device *dev, uint32_t channel);
 void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t channel,
 					    uint32_t tail);
+
+/* Whether the card reports its errors, as the board made it. */
+bool accelerator_frontend_reports_errors(const struct device *dev);
+
+/* Whether the card has had an error that is FATAL since its host last reset
+ * it. The frontend then hears no more of the firmware. */
+bool accelerator_frontend_has_died(const struct device *dev);
+
+/* What the host has done to the event ring that the firmware has not
+ * acknowledged: enabled or disabled it, as
+ * ACCELERATOR_FRONTEND_EVENT_STATUS_* bits. */
+uint32_t accelerator_frontend_events_happened(const struct device *dev);
+
+/* Says that the firmware has seen to it. Acknowledging a disable is a promise
+ * to write to the ring no more. */
+void accelerator_frontend_acknowledge_events(const struct device *dev, uint32_t happened);
+
+/* Where the event ring is, as the host said when it enabled it. */
+void accelerator_frontend_get_event_ring(const struct device *dev, struct accelerator_ring *events);
+
+/* Says that the firmware writes a record of each error in the event ring,
+ * which the host waits for. It is dropped if the host has disabled the ring
+ * since. */
+void accelerator_frontend_say_events_ready(const struct device *dev);
+
+/*
+ * Reports an error, which the frontend counts: its source and its severity
+ * are ACCELERATOR_FRONTEND_REPORT_SOURCE_* and _SEVERITY_*, and `where` is in
+ * the source's own terms. Returns the error's number, for its record.
+ */
+uint32_t accelerator_frontend_report(const struct device *dev, uint32_t source, uint32_t severity,
+				     uint32_t where);
+
+/*
+ * The event ring's head, which the host moves on as it reads, and its tail,
+ * which the firmware moves on as it writes each record. Moving the tail on
+ * returns false if the frontend did not take it, since the host has disabled
+ * the ring: the host then has no record.
+ */
+uint32_t accelerator_frontend_event_head(const struct device *dev);
+uint32_t accelerator_frontend_event_tail(const struct device *dev);
+bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail);
+
+/* Says that the error that was just reported has no record. */
+void accelerator_frontend_say_unrecorded(const struct device *dev);
 
 #endif /* SOCPUPPET_DRIVERS_ACCELERATOR_FRONTEND_H_ */

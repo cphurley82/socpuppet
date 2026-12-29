@@ -8,9 +8,10 @@
  *
  * The frontend's interrupt is a level, as the SSD's NVMe frontend's is: its
  * one line is high for as long as a status bit the firmware asked about is
- * set, of any channel. So the handler tells the frontend not to interrupt
- * for those channels for now, and notes them for the firmware's thread,
- * which asks to be interrupted for them again when it has seen to them.
+ * set, of any channel or of the event ring. So the handler tells the
+ * frontend not to interrupt for those for now, and notes them for the
+ * firmware's thread, which asks to be interrupted for them again when it has
+ * seen to them.
  */
 
 #define DT_DRV_COMPAT socpuppet_accelerator_frontend
@@ -30,8 +31,19 @@
 	 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED |                                            \
 	 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL)
 
-/* A bit for each channel a card may have, as INTERRUPTING has them. */
-#define EVERY_CHANNEL ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK
+/* And of the event ring, whose bits are where a channel's are. It has no
+ * doorbell. */
+#define ANYTHING_OF_EVENTS                                                                         \
+	(ACCELERATOR_FRONTEND_EVENT_STATUS_ENABLED | ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED)
+
+/* A bit for each channel a card may have, and one for the event ring, as
+ * INTERRUPTING has them. */
+#define EVERYONE (ACCELERATOR_FRONTEND_INTERRUPTING_VALUE_MASK | ACCELERATOR_FRONTEND_EVENT_RING)
+
+/* A bit that INTERRUPTING has no use for: accelerator_frontend_wake() was
+ * called. */
+#define WOKEN BIT(31)
+BUILD_ASSERT((EVERYONE & WOKEN) == 0, "INTERRUPTING has a use for the bit of a wake.");
 
 struct accelerator_frontend_config {
 	mm_reg_t base;
@@ -39,8 +51,8 @@ struct accelerator_frontend_config {
 };
 
 struct accelerator_frontend_data {
-	/* The channels the interrupt handler has heard, a bit for each, and
-	 * that do not interrupt until the firmware next waits. */
+	/* Whom the interrupt handler has heard, a bit for each, and who do not
+	 * interrupt until the firmware next waits; and WOKEN. */
 	struct k_event heard;
 };
 
@@ -80,10 +92,15 @@ uint32_t accelerator_frontend_channels(const struct device *dev)
 	return get(dev, ACCELERATOR_FRONTEND_CHANNELS);
 }
 
-/* Has each of `channels`, a bit for each, interrupt for `what` of its status
- * and nothing else. */
-static void interrupt_for(const struct device *dev, uint32_t channels, uint32_t what)
+/* Has each of `who`, a bit for each, interrupt for `what` of its status and
+ * nothing else. */
+static void interrupt_for(const struct device *dev, uint32_t who, uint32_t what)
 {
+	uint32_t channels = who & ~ACCELERATOR_FRONTEND_EVENT_RING;
+
+	if (channels != who) {
+		set(dev, ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE, what & ANYTHING_OF_EVENTS);
+	}
 	for (; channels != 0; channels &= channels - 1) {
 		set_of(dev, find_lsb_set(channels) - 1,
 		       ACCELERATOR_FRONTEND_CHANNEL_INTERRUPT_ENABLE, what);
@@ -95,12 +112,25 @@ uint32_t accelerator_frontend_wait(const struct device *dev, k_timeout_t timeout
 	struct accelerator_frontend_data *data = dev->data;
 
 	/*
-	 * The firmware has seen to the channels it was told of last. If one
-	 * has something to say even so, or by now, the line is high as soon
-	 * as this is written, and the handler notes the channel again.
+	 * The firmware has seen to those it was told of last. If one has
+	 * something to say even so, or by now, the line is high as soon as
+	 * this is written, and the handler notes it again.
 	 */
-	interrupt_for(dev, k_event_clear(&data->heard, EVERY_CHANNEL), ANYTHING);
-	return k_event_wait(&data->heard, EVERY_CHANNEL, false, timeout);
+	interrupt_for(dev, k_event_clear(&data->heard, EVERYONE), ANYTHING);
+
+	uint32_t heard = k_event_wait(&data->heard, EVERYONE | WOKEN, false, timeout);
+
+	/* After the wait and not before it, so that a wake that came while the
+	 * firmware was on its way here is not lost. */
+	(void)k_event_clear(&data->heard, WOKEN);
+	return heard & EVERYONE;
+}
+
+void accelerator_frontend_wake(const struct device *dev)
+{
+	struct accelerator_frontend_data *data = dev->data;
+
+	k_event_post(&data->heard, WOKEN);
 }
 
 static void accelerator_frontend_isr(const struct device *dev)
@@ -204,6 +234,71 @@ void accelerator_frontend_set_response_tail(const struct device *dev, uint32_t c
 	set_of(dev, channel, ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL, tail);
 }
 
+bool accelerator_frontend_reports_errors(const struct device *dev)
+{
+	return (get(dev, ACCELERATOR_FRONTEND_CONTROL) & ACCELERATOR_FRONTEND_CONTROL_ERRORS) != 0;
+}
+
+bool accelerator_frontend_has_died(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_FATAL) != ACCELERATOR_FRONTEND_FATAL_NONE;
+}
+
+uint32_t accelerator_frontend_events_happened(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_EVENT_STATUS) & ANYTHING_OF_EVENTS;
+}
+
+void accelerator_frontend_acknowledge_events(const struct device *dev, uint32_t happened)
+{
+	set(dev, ACCELERATOR_FRONTEND_EVENT_STATUS, happened);
+}
+
+void accelerator_frontend_get_event_ring(const struct device *dev, struct accelerator_ring *events)
+{
+	events->base = (uint64_t)get(dev, ACCELERATOR_FRONTEND_EVENT_BASE_HIGH) << 32 |
+		       get(dev, ACCELERATOR_FRONTEND_EVENT_BASE_LOW);
+	events->slots = get(dev, ACCELERATOR_FRONTEND_EVENT_SLOTS);
+}
+
+void accelerator_frontend_say_events_ready(const struct device *dev)
+{
+	set(dev, ACCELERATOR_FRONTEND_EVENT_CONTROL, ACCELERATOR_FRONTEND_EVENT_CONTROL_READY);
+}
+
+uint32_t accelerator_frontend_report(const struct device *dev, uint32_t source, uint32_t severity,
+				     uint32_t where)
+{
+	set(dev, ACCELERATOR_FRONTEND_ERROR_WHERE, where);
+	set(dev, ACCELERATOR_FRONTEND_REPORT,
+	    source << ACCELERATOR_FRONTEND_REPORT_SOURCE_SHIFT |
+		    severity << ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT);
+	return get(dev, ACCELERATOR_FRONTEND_ERROR_SEQUENCE);
+}
+
+uint32_t accelerator_frontend_event_head(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_EVENT_HEAD);
+}
+
+uint32_t accelerator_frontend_event_tail(const struct device *dev)
+{
+	return get(dev, ACCELERATOR_FRONTEND_EVENT_TAIL);
+}
+
+bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail)
+{
+	set(dev, ACCELERATOR_FRONTEND_EVENT_TAIL, tail);
+	/* The frontend takes it only while the host has the ring enabled. */
+	return get(dev, ACCELERATOR_FRONTEND_EVENT_TAIL) == tail;
+}
+
+void accelerator_frontend_say_unrecorded(const struct device *dev)
+{
+	/* What is written is added. */
+	set(dev, ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
+}
+
 static int accelerator_frontend_init(const struct device *dev)
 {
 	const struct accelerator_frontend_config *config = dev->config;
@@ -213,7 +308,12 @@ static int accelerator_frontend_init(const struct device *dev)
 	config->connect_interrupt();
 	/* The frontend interrupts for nothing until it is told to. What the
 	 * host has done by the time the firmware waits is noted for it. */
-	interrupt_for(dev, BIT_MASK(1 + accelerator_frontend_channels(dev)), ANYTHING);
+	interrupt_for(dev,
+		      BIT_MASK(1 + accelerator_frontend_channels(dev)) |
+			      (accelerator_frontend_reports_errors(dev)
+				       ? ACCELERATOR_FRONTEND_EVENT_RING
+				       : 0),
+		      ANYTHING);
 
 	return 0;
 }

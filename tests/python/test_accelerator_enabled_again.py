@@ -31,8 +31,8 @@ CONTROL_CHANNEL = 0
 LONG_ENOUGH = sp.us(500)
 #: The moments the host picks, from when it first enabled the card: as close
 #: together as two things that the firmware does, and until it has done all
-#: that the enabling asks for.
-MOMENTS = range(0, sp.us(80), sp.ns(10))
+#: that the enabling asks for, for which the real one takes up to 90 µs.
+MOMENTS = range(0, sp.us(150), sp.ns(10))
 
 
 def taking_its_time(script):
