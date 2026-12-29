@@ -690,6 +690,36 @@ def by_the_runtime() -> None:
     )
 
 
+def full_and_busy() -> None:
+    """Ask a card for a channel when each is taken and a run never ends.
+
+    By the runtime, both ways it has. The card's firmware answers nobody
+    meanwhile, so neither may wait for it.
+    """
+    card = open_card(DEVICE)
+    with users(CHANNELS - 1) as (spam, *_):
+        spam.waits()
+        time.sleep(UNDER_WAY)
+        ways: dict[str, Callable[[], object]] = {
+            "open_channel": lambda: HOST.carry_out(card.open_channel()),
+            "open_card": lambda: open_card(DEVICE),
+        }
+        said = [f"{name} {how_soon(ask)}" for name, ask in ways.items()]
+    HOST.carry_out(card.close())
+    say("full and busy", ", ".join(said))
+
+
+def how_soon(ask: Callable[[], object]) -> str:
+    """The error that `ask` raises, and whether it did at once."""
+    started = time.monotonic()
+    try:
+        ask()
+    except (NoChannel, OSError) as error:
+        at_once = time.monotonic() - started < SOON
+        return f"{type(error).__name__} {'at once' if at_once else 'late'}"
+    return "nothing"
+
+
 #: The scenes, by the names they can be asked for by.
 SCENES: dict[str, Callable[[], None]] = {
     "at_once": at_once,
@@ -716,6 +746,7 @@ SCENES: dict[str, Callable[[], None]] = {
     ),
     "unbound": unbound,
     "by_the_runtime": by_the_runtime,
+    "full_and_busy": full_and_busy,
 }
 
 

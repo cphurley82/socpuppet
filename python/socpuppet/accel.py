@@ -37,6 +37,8 @@ import mmap
 import os
 import select
 import struct
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -471,17 +473,8 @@ class AccelCardDriver(_CardFile):
                 "time has it. Give it some where its board is made, with "
                 "channels=2 say, or load and run on the card itself."
             )
-        try:
+        with _told_if_it_is_full(self._path):
             channel = AccelChannelDriver(self._path)
-        except OSError as error:
-            if error.errno != errno.EBUSY:
-                raise
-            raise NoChannel(
-                "Each of the card's data channels is in use: a file opened on "
-                "its device has one, and so has this card's own. Close one "
-                "first, or make the card with more. One that was closed in the "
-                "middle of another user's run is free once the run has ended."
-            ) from error
         # One that its user has closed since is not kept, as a program may
         # open any number, one after another.
         self._channels = [
@@ -650,14 +643,36 @@ def _function_of(device: os.stat_result) -> Path:
 
 
 def open_card(path: str | os.PathLike[str]) -> Card:
-    """🧵 The card whose device is `path`, enabled: the runtime's `Card`."""
-    driver = AccelCardDriver(path)
+    """🧵 The card whose device is `path`, enabled: the runtime's `Card`.
+
+    Raises NoChannel if each of its channels is in use.
+    """
+    with _told_if_it_is_full(path):
+        driver = AccelCardDriver(path)
     try:
         _carry_out(driver.enable())
     except BaseException:
         _carry_out(driver.close())
         raise
     return Card(driver)
+
+
+@contextmanager
+def _told_if_it_is_full(path: str | os.PathLike[str]) -> Iterator[None]:
+    """Has an open of the card's device at `path` raise NoChannel if it is."""
+    try:
+        yield
+    except OSError as error:
+        if error.errno != errno.EBUSY:
+            raise
+        raise NoChannel(
+            f"Every channel of the card at {path} is in use: whoever opens its "
+            "device has one until they close it, and a card made with no data "
+            "channels can be open only once. Close one first, or make the card "
+            "with more data channels (channels=, where its board is made). One "
+            "that was closed in the middle of another user's run is free once "
+            "the run has ended."
+        ) from error
 
 
 def _carry_out(steps: Steps[None]) -> None:

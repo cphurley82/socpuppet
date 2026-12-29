@@ -191,7 +191,7 @@ guest: share: spam is killed: channels [1], then jobs ['right', 'right', 'right'
 
 **From Python**, `card.open_channel()` and `card.with_channel(use)` work as they do [over PCIe](accelerator-card.md#several-users-of-one-card): each opens the card's device again. Three things differ:
 
-- **The `Card` is a user too**, so it has one of the data channels. On a card with three, `open_card` leaves two for `open_channel()`, and then `sp.NoChannel` says to close one.
+- **The `Card` is a user too**, so it has one of the data channels. On a card with three, `open_card` leaves two for `open_channel()`. Once each is taken, both raise `sp.NoChannel` at once, and it says to close one.
 - **`close()` never raises `TimeoutError`**: waiting for a slow card is the kernel's work.
 - **`card.reset()` needs root**, and is a `PermissionError` without.
 

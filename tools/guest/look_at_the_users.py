@@ -21,6 +21,7 @@ from stop_and_reset_a_card import DEVICE
 
 from socpuppet.accel import open_card
 from socpuppet.accelerator_program import Program
+from socpuppet.errors import NoChannel
 from socpuppet.tensor_operations import ADD
 from socpuppet.user_space import UserSpaceHost
 
@@ -92,7 +93,7 @@ def main() -> None:
     shell(f"python3 /program/hold_a_card.py & echo $! > {EGGS_PID}")
     wait_until(HOLDS.exists, "eggs did not get its run under way.")
     show_the_interrupts()
-    python(f'ham = open_card("{DEVICE}")', raises=OSError)
+    python(f'ham = open_card("{DEVICE}")', raises=NoChannel)
     python("job = host.carry_out(spam.execute(handle, half, 4))")
 
     shell(f"kill -9 $(cat {EGGS_PID})")

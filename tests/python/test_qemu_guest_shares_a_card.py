@@ -241,6 +241,13 @@ class TestWhenProgramsInTheGuestShareACardByItsDriver:
             "channels [1, 2, 3], and with the card closed []"
         )
 
+    def test_with_each_channel_taken_the_runtime_says_so_in_a_long_run_too(
+        self, scenes
+    ):
+        assert scenes["full and busy"] == (
+            "open_channel NoChannel at once, open_card NoChannel at once"
+        )
+
 
 @pytest.mark.long
 @pytest.mark.platform

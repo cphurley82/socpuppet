@@ -89,7 +89,8 @@ class NoChannel(RuntimeError):
 
     Every data channel the card has may be in use, or it has none, or its
     firmware or its driver does not know of them: the message says which, and
-    what to do. The user can go without, and use the card itself.
+    what to do. One who has the card open can go without, and use the card
+    itself.
     """
 
 

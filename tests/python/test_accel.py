@@ -150,6 +150,11 @@ def open_files():
     return len(os.listdir("/proc/self/fd"))
 
 
+def busy(path, flags):
+    """What the kernel says to one who opens a card that is full."""
+    raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+
+
 class TestWhenThereIsNoChannelForAUserOfTheKernelsDriver:
     def test_it_is_told_that_the_card_was_made_with_none(self, driver_over):
         with pytest.raises(sp.NoChannel, match="made with no data channels"):
@@ -159,14 +164,24 @@ class TestWhenThereIsNoChannelForAUserOfTheKernelsDriver:
         self, driver_over, monkeypatch
     ):
         driver = driver_over(channels=2)
-
-        def busy(path, flags):
-            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
-
         monkeypatch.setattr(accel.os, "open", busy)
 
         with pytest.raises(sp.NoChannel, match="Close one"):
             list(driver.open_channel())
+
+    def test_a_program_that_opens_the_card_is_told_so_too(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(accel.os, "open", busy)
+
+        with pytest.raises(sp.NoChannel, match=r"accel0 is in use.*Close one"):
+            accel.open_card(tmp_path / "accel0")
+
+
+class TestWhenAProgramOpensACardThatIsNotThere:
+    def test_it_is_told_so_and_not_that_the_card_is_full(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            accel.open_card(tmp_path / "accel0")
 
 
 class TestWhenTheCardIsTooBusyToEnableAUsersChannel:

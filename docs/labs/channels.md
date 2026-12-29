@@ -258,7 +258,7 @@ eggs: I have a run on the card, and it never ends.
 0000:00:01.0-channel1 2
 0000:00:01.0-channel2 1
 >>> ham = open_card("/dev/accel/accel0")
-OSError: [Errno 16] Resource busy: '/dev/accel/accel0'
+NoChannel: Every channel of the card at /dev/accel/accel0 is in use: whoever opens its device has one until they close it, and a card made with no data channels can be open only once. Close one first, or make the card with more data channels (channels=, where its board is made). One that was closed in the middle of another user's run is free once the run has ended.
 >>> job = host.carry_out(spam.execute(handle, half, 4))
 # kill -9 $(cat /eggs.pid)
 >>> struct.unpack("<f", host.carry_out(spam.wait(job)))
@@ -278,7 +278,7 @@ OSError: [Errno 16] Resource busy: '/dev/accel/accel0'
 | `-channel1 2` | The kernel's own count of the interrupts, a line for each number the card can send. spam has had two answers, to its load and to its run |
 | `hold_a_card.py &` | eggs, a program of its own, started in the background. It opens the same file, and starts a run that never ends |
 | `-channel2 1` | eggs's load was answered, on eggs's interrupt. spam's count did not move |
-| `OSError: [Errno 16]` | A third program, when each of the two channels is somebody's. `EBUSY` is Linux's "in use" |
+| `NoChannel`, for ham | A third program, when each of the two channels is somebody's. It is step 3's error, `sp.NoChannel`. The kernel's own word for it is `EBUSY`, Linux's "in use", and the runtime says what to do about it |
 | `kill -9` | The rudest end a program can have: it is not asked, and gets to close nothing. The kernel closes its files, the driver gives the channel back, and the card stops the run |
 | `(1.5,)`, after it | spam's run had been waiting behind eggs's |
 | `1`, after `programs` | How many programs the card holds: spam's, and nothing of eggs's |
