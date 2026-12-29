@@ -30,6 +30,8 @@
 #include "socpuppet/models/builtin_components.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/run_free.h"
+#include "socpuppet/platform/errors.h"
+#include "socpuppet/platform/failure.h"
 #include "socpuppet/platform/platform.h"
 #include "socpuppet/platform/port.h"
 #include "socpuppet/platform/registry.h"
@@ -638,6 +640,24 @@ TEST(WhenTheFarEndGoesAwayWhileACallWaitsForItsReply,
 
   EXPECT_THAT(error, ::testing::HasSubstr("`end`"));
   EXPECT_EQ(status, tlm::TLM_GENERIC_ERROR_RESPONSE);
+}
+
+// ⚠️ A script whose access fails ends the run with an error of its own, a
+// hole in the address map say, before the run next looks at its far ends:
+// the far end is what went wrong, so it is what the run says.
+TEST(WhenAModelEndsTheRunOverACallThatFoundTheFarEndGone,
+     TheRunsErrorIsStillThatTheFarEndWentAway) {
+  AnEndAndAStandInFarEnd scene;
+  scene.far_end.goes_away_when_asked = true;
+
+  const std::string error = ErrorEndingTheRun([&] {
+    scene.Run([](BusDriver& bus) {
+      ReadAcross(bus, 4);
+      socpuppet::FailSimulation(socpuppet::BusError("nothing mapped there"));
+    });
+  });
+
+  EXPECT_THAT(error, ::testing::HasSubstr("`end` went away"));
 }
 
 // 🎓 A call spins a little before it sleeps for its reply, which pays

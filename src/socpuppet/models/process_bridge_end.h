@@ -33,6 +33,7 @@
 #include "socpuppet/core/spin_before_sleeping.h"
 #include "socpuppet/models/process_bridge_extensions.h"
 #include "socpuppet/models/tie_low.h"
+#include "socpuppet/platform/failure.h"
 #include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
@@ -109,7 +110,8 @@ class ProcessBridges {
   // ⚠️ Throws std::runtime_error, naming the bridge's end, if something
   // went wrong with a far end: it went away mid-run, so a crossing to it
   // has failed or would, or it set a wire this end does not have. Called
-  // between moments, never from inside a model's call.
+  // between moments, never from inside a model's call: a call that finds
+  // its far end gone ends the run with the same error itself.
   void ThrowWhatWentWrong() const;
 
   // Whether every far end has said goodbye: none will make another
@@ -338,14 +340,7 @@ class ProcessBridgeEnd : public sc_core::sc_module {
   // What went wrong with the far end, if anything: see
   // ProcessBridges::ThrowWhatWentWrong.
   std::optional<std::string> WhatWentWrong() const {
-    if (FarEndWentAwayMidRun()) {
-      return std::format(
-          "The far end of the process bridge `{}` went away mid-run, before "
-          "it said goodbye or with a crossing to it still to come: its "
-          "process ended, or closed its end of the pipe. What that process "
-          "wrote last says why.",
-          name());
-    }
+    if (FarEndWentAwayMidRun()) return ThatItWentAwayMidRun();
     return wrong_wire_;
   }
 
@@ -416,6 +411,16 @@ class ProcessBridgeEnd : public sc_core::sc_module {
     return given;
   }
 
+  // The run's error for a far end that went away mid-run.
+  std::string ThatItWentAwayMidRun() const {
+    return std::format(
+        "The far end of the process bridge `{}` went away mid-run, before "
+        "it said goodbye or with a crossing to it still to come: its "
+        "process ended, or closed its end of the pipe. What that process "
+        "wrote last says why.",
+        name());
+  }
+
   // Sends `transaction` to the far end as a request, a debugger's if
   // `debug`, and waits on the stack for its reply, or, in step and not a
   // debugger's, in the kernel. Nothing if it cannot cross: it carries an
@@ -471,9 +476,14 @@ class ProcessBridgeEnd : public sc_core::sc_module {
         return reply;
       }
       if (pipe_.FarEndHasGone()) {
-        // Nothing more will come: the run ends with the error, by name
-        // (ProcessBridges::ThrowWhatWentWrong).
+        // Nothing more will come: the run ends with the error, by name.
+        // ⚠️ Parked before the caller hears that its call failed: one that
+        // ends the run over it, as a script does, parks an error of its
+        // own, and the first is kept (platform/failure.h). A debugger's
+        // access may come while the kernel is not running, with nothing to
+        // pause: ProcessBridges::ThrowWhatWentWrong says it then.
         a_crossing_found_it_gone_ = true;
+        if (!debug) FailSimulation(std::runtime_error(ThatItWentAwayMidRun()));
         return std::nullopt;
       }
       if (!something_came && !answered &&
