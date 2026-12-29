@@ -90,6 +90,23 @@ class TestAGuestAcceleratorBoard:
         assert board.switch is None
 
 
+class TestAGuestAcceleratorBoardOfCardsWithDataChannels:
+    def test_has_a_vector_in_front_of_each_card_for_each_of_its_channels(self):
+        board = guest_accelerator(cards=2, channels=3)
+
+        assert [
+            (card.channels, host.component.vectors)
+            for card, host in zip(board.cards, board.hosts, strict=True)
+        ] == [(3, 1 + 3)] * 2
+
+    def test_on_a_grid_has_one_more_for_the_links_to_its_neighbours(self):
+        board = guest_grid(rows=1, columns=2, channels=3)
+
+        assert [host.component.vectors for host in board.hosts] == [
+            1 + 3 + 1
+        ] * 2
+
+
 class TestAGuestAcceleratorBoardWithTheScaleUpLink:
     def test_serves_the_switchs_management_function_from_a_host_of_its_own(
         self,
