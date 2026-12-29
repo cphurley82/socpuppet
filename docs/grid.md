@@ -342,7 +342,7 @@ What it says is a list of events, each a small record whose `str()` is a line fo
 | `CardCutOff(card)` | `saw card 4 cut off: no way leads to it` |
 | `IdLeft(card, id)` | `did leave card 4's ID 0x4e to the program that has the card` |
 
-💡 **When other programs have the chips.** One program at a time has a chip open, so a head node whose fabric manager has made the fabric and then closed the chips, for the programs that use them, says so: `fabric.let_the_cards_go()`. From then on a mend goes by the forwarders alone. A chip that was reset gets its table again, and `IdLeft` in place of `IdGiven`: its ID is for the program that has the chip open to give, as [vLLM's workers](vllm-plugin.md#on-a-grid) do. ⚠️ Until it has, the chip's `READY` mark says only that its table is written.
+💡 **When other programs have the chips.** One program at a time has a chip open, unless it has [data channels](models/accelerator-card.md#several-users-of-one-card), so a head node whose fabric manager has made the fabric and then closed the chips, for the programs that use them, says so: `fabric.let_the_cards_go()`. From then on a mend goes by the forwarders alone. A chip that was reset gets its table again, and `IdLeft` in place of `IdGiven`: its ID is for the program that has the chip open to give, as [vLLM's workers](vllm-plugin.md#on-a-grid) do. A head node that keeps its chips, as [vLLM's operator can](vllm-plugin.md#when-the-operator-keeps-its-cards) under Linux, gives the ID itself. ⚠️ Until it has, the chip's `READY` mark says only that its table is written.
 
 ### A job comes through it
 

@@ -351,7 +351,7 @@ The operator boots the cards to bring the fabric up. After a reset it is the car
 
 ### When the operator keeps its cards
 
-🐧 On Linux, on a blade whose cards have at least two data channels, the operator lets nothing go. `socpuppet_vllm.accel.the_fabric_up` opens each card as any program does, which takes one of its channels, and leaves the others to the card's worker and to whoever else comes. A card with fewer has no room for both, and then the operator lets every card go, as above. `fabric.json` says which it was (`cards_are_kept`), because it decides who gives a reset card its accelerator ID:
+🐧 On Linux, when every card has at least two data channels, the operator lets nothing go. `socpuppet_vllm.accel.the_fabric_up` opens each card as any program does, which takes one of its channels, and leaves the others to the card's worker and to whoever else comes. So does `the_grid_up`, a grid's. A card with fewer has no room for both, and then the operator lets every card go, as above. `fabric.json` says which it was (`cards_are_kept`), because it decides who gives a reset card its accelerator ID:
 
 | A card was reset | The operator let the cards go | The operator keeps the cards |
 |---|---|---|
@@ -364,7 +364,7 @@ So one program has the whole of the fabric in its hands, as a real fabric manage
 
 - **How a reset is seen** depends on whose word comes first, the switch's or the card's ([two roads](models/scale-up-link.md#what-else-the-manager-does-about-change)). Mostly it is the link, `saw card 2's link go down`, and as the link comes back the operator finds the ID gone. If the card is asked first it is `saw card 2 lose its ID`. Either way `did give card 2 its ID 0x12` follows.
 - ⚠️ **A card answers between one run and the next**, whosever they are. The operator opens the next generation before it asks the cards anything, so the workers have stopped their runs by then. Another program's long run on a card is not theirs to stop, and holds the mend up until it ends.
-- **A card that does not answer** does not stop the operator. It says so, `saw a card not answer, and will ask again`, and mends again at its next look, in the same generation. ⚠️ A card reset at the very moment it is asked is such a card, and a slow one to notice: nothing wakes the program that waits for its answer, which gives up after a minute.
+- **A card that does not answer** does not stop the operator. It says so, `saw a card not answer, and will ask again`, and mends again at its next look, in the same generation. What a grid's mend had seen by then is not said again. ⚠️ A card reset at the very moment it is asked is such a card, and a slow one to notice: nothing wakes the program that waits for its answer, which gives up after a minute.
 - **Another program can have a card meanwhile**, with a third channel. In the guest's test one multiplies matrices on card 1 all through a request, and through the mend. ⚠️ Its programs may not be ones that other cards reach: a card has [one export window](blade.md#two-users-of-one-card), and vLLM's program has it.
 
 ### On a grid
@@ -377,7 +377,7 @@ So one program has the whole of the fabric in its hands, as a real fabric manage
 | Sees a card's reset | as its link going down and coming up | as the card's table gone empty, at once, and its six links going down |
 | Mends a link that went down | resets the switch's port, which trains it again | **keeps it down**, as one to be looked at, and writes the two cards' tables to go round it ([the detour](grid.md#the-way-round)) |
 | Gives a reset card | its route in the switch | its table, and its `READY` mark once every table is written |
-| Leaves to the card's worker | the card's accelerator ID, its enabling and its program | the same |
+| Leaves to the card's worker | the card's enabling and its program, and its accelerator ID unless [the operator keeps the cards](#when-the-operator-keeps-its-cards) | the same |
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 230, "actorMargin": 100}}}%%
@@ -414,9 +414,9 @@ sequenceDiagram
 How to read it: time runs down, and as [above](#when-a-card-or-a-link-fails) the open arrowheads between the operator and the workers are files. The two columns on the left are registers, which only the operator touches, through sysfs, and the interrupt that a neighbour of the reset chip sends; the worker touches only its chip, through the driver. Nothing goes by a chip that is away, and the others reach each other all the while, but no token is worked out without it: every chip has a share of every layer.
 
 - **Who watches.** The operator, and it is told: a forwarder whose link changes [interrupts its host](models/scale-up-forwarder.md#each-neighbours-link), as a real fabric manager is interrupted, and until one does the operator reads no register, where a look at the links is 112 of them for sixteen chips. ⚠️ It wakes every 20 ms all the same, for the workers' words: those are files, which interrupt nobody. While a generation is not ready it reads the links at each look too, since a worker's word can overtake an interrupt. ⚠️ A reset chip's forwarder forgets to interrupt, and its neighbours' say what became of it. If every chip were reset at once nobody would, and the operator would hear of it from the workers.
-- **Who gives a reset chip its ID.** Its own worker, which has it open: the operator's fabric manager has let the chips go (`GridFabricManager.let_the_cards_go`), writes the chip's table when a link of its is up again, and says `did leave card 2's ID 0x12 to the program that has the card`.
+- **Who gives a reset chip its ID.** The operator, if the chips have data channels and it [keeps them](#when-the-operator-keeps-its-cards): `did give card 2 its ID 0x12`. Otherwise, as in the picture, its own worker, which has it open: the operator's fabric manager has let the chips go (`GridFabricManager.let_the_cards_go`), writes the chip's table when a link of its is up again, and says `did leave card 2's ID 0x12 to the program that has the card`.
 - **Why a link is kept down.** A mend alone resets a link it finds down, and the link trains again: what broke once would carry the next token. Kept down (`GridFabricManager.keep_down_what_goes_down`), it is gone round, and the forwarders' counters show it: for a token, the two chips' 44 accesses each way are passed on by a chip between. ⚠️ Nothing in the plugin lets it up again.
-- **A worker's two marks.** A worker takes the fabric as ready when the record says so and its own chip's forwarder is marked `READY`. With the chips let go the mark says that the tables are written, and cannot say that a reset chip has its ID yet: the record's generation says that, since the operator calls it ready only once all sixteen workers have said their chips are well.
+- **A worker's two marks.** A worker takes the fabric as ready when the record says so and its own chip's forwarder is marked `READY`. With the chips let go, the mark says that the tables are written, and cannot say that a reset chip has its ID yet: the record's generation says that, since the operator calls it ready only once all sixteen workers have said their chips are well.
 - **What a fault costs.** A link down or a reset between two requests costs the next request the mend alone, a few looks: no program was cut short, so only a reset chip's own is loaded again. In the middle of a run it costs all sixteen programs loaded again, 56 MB each, and with them the caches: the request's runs so far, done again. ([what it found](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails))
 
 ## Where it lives

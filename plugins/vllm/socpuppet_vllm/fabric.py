@@ -38,7 +38,7 @@ card's forwarder (`OnAGrid`). Its operator has the forwarders where a
 blade's has the switch, and tends the fabric by the same turns
 (`TheGridUp`), with two things of its own: a link that went down is kept
 down, everything going round it, and a card that was reset gets its
-table from the operator and its ID from its worker. ⚠️ That needs a road
+table from the operator, whoever gives it its ID. ⚠️ That needs a road
 to each forwarder beside the card's worker. 🐧 Linux has one, through
 sysfs (`socpuppet_vllm.accel`); a vfio-user socket takes one client, the
 worker, so there nobody tends a grid (`socpuppet_vllm.vfio_user`).
@@ -505,8 +505,9 @@ class TheGridUp(Tended[NeighbourTraffic]):
     """🧵 A grid's fabric, up, as its operator keeps it: by the forwarders.
 
     `manager` has each card's forwarder: its links, its table and its
-    counters. A card that was reset gets its table again from here, and
-    its ID from its own worker (`socpuppet_vllm.rank`).
+    counters. A card that was reset gets its table again from here, and its ID
+    if the cards are kept: otherwise from its own worker
+    (`socpuppet_vllm.rank`).
 
     💡 A link that went down by itself is kept down, as one to be looked
     at, and everything goes round it until somebody lets it up

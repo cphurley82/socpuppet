@@ -94,11 +94,27 @@ def a_blade_kept(directory, *, cards_are_kept):
 def kept_grid(tmp_path):
     """A grid of two rows of three cards, up, as its operator keeps it: the
     operator, the record, and the grid."""
+    with a_grid_kept(tmp_path, cards_are_kept=False) as kept:
+        yield kept
+
+
+@pytest.fixture
+def kept_grid_with_its_cards(tmp_path):
+    """The same, the operator having a data channel of each card."""
+    with a_grid_kept(tmp_path, cards_are_kept=True) as kept:
+        yield kept
+
+
+@contextlib.contextmanager
+def a_grid_kept(directory, *, cards_are_kept):
     grid = GridOnTheWall(2, 3)
     host = SimpleNamespace(carry_out=grid.play, interrupt=grid.interrupt)
     grid.play(grid.fabric.bring_up(grid.ids))
-    grid.fabric.let_the_cards_go()
-    with recorded(tmp_path, grid.ids, columns=3) as record:
+    if not cards_are_kept:
+        grid.fabric.let_the_cards_go()
+    with recorded(
+        directory, grid.ids, columns=3, cards_are_kept=cards_are_kept
+    ) as record:
         yield SimpleNamespace(
             operator=TheGridUp(host, grid.fabric, record),
             record=record,
@@ -415,6 +431,40 @@ class TestWhenACardOfAGridIsReset:
         assert generation_of(kept_grid.record) == (now, True)
 
 
+class TestWhenACardOfAGridIsResetWhoseOperatorHasIt:
+    def test_the_operator_gives_it_its_id_and_its_table(
+        self, kept_grid_with_its_cards
+    ):
+        kept, grid = kept_grid_with_its_cards, kept_grid_with_its_cards.grid
+        plain = grid.ways()
+        grid.reset(RESET)
+        kept.operator.look()
+        grid.start(RESET)
+
+        kept.operator.look()
+
+        assert grid.cards[RESET].accelerator_id == grid.ids[RESET]
+        assert grid.ways() == plain
+
+    def test_one_that_does_not_answer_is_brought_back_at_the_next_look(
+        self, kept_grid_with_its_cards
+    ):
+        kept, grid = kept_grid_with_its_cards, kept_grid_with_its_cards.grid
+        plain = grid.ways()
+
+        does_not_take_its_id_the_first_time(grid, RESET)
+        grid.reset(RESET)
+        grid.start(RESET)
+        said = kept.operator.look()
+
+        kept.operator.look()
+
+        assert any("A run is in the way." in line for line in said)
+        assert grid.cards[RESET].accelerator_id == grid.ids[RESET]
+        assert grid.ways() == plain
+        assert grid.play(grid.fabric.ready())
+
+
 class TestWhileTheFabricIsTended:
     def test_no_register_is_read_while_no_link_changes(self, kept):
         with kept.operator.tended():
@@ -638,6 +688,18 @@ def raising(error):
         raise error
 
     return call
+
+
+def does_not_take_its_id_the_first_time(grid, card):
+    """Have `card` not answer in time the next time it is given its ID."""
+
+    def is_busy(given):
+        assert given == card
+        grid.when_given = lambda card: None
+        grid.cards[card].accelerator_id = None
+        raise TimeoutError("A run is in the way.")
+
+    grid.when_given = is_busy
 
 
 def the_rank_of(kept, number):

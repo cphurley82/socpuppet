@@ -371,6 +371,21 @@ def served_from_a_grid_with_a_card_reset_mid_request(
 
 
 @pytest.fixture(scope="class")
+def served_from_a_grid_with_its_cards_kept(
+    firmware, model_for_sixteen
+) -> Served:
+    """What the guest said, vLLM asked twice on a 4 by 4 grid whose cards have
+    a data channel for the operator beside the worker's, a card reset in the
+    middle of the second request."""
+    return served(
+        a_grid_running("the stand-in", firmware, channels=2),
+        model_for_sixteen,
+        f"--reset-card {UNLUCKY_ON_THE_GRID} --mid-request",
+        guest=GRID,
+    )
+
+
+@pytest.fixture(scope="class")
 def served_from_a_grid_on_cores_with_a_card_reset_mid_request(
     cards_run, firmware, model_for_sixteen
 ) -> Served:
@@ -711,6 +726,28 @@ class TestWhenACardOfAGridIsResetInTheMiddleOfARequestToVllmInTheGuest:
         )
 
 
+@pytest.mark.platform(scope="class")
+class TestWhenTheOperatorInTheGuestKeepsTheCardsOfAGrid:
+    def test_a_card_reset_mid_request_is_mended_and_both_have_the_cpus_tokens(
+        self, served_from_a_grid_with_its_cards_kept, record_property
+    ):
+        run = served_from_a_grid_with_its_cards_kept
+
+        record_property(
+            "report",
+            mending_report("a grid, the stand-in, the cards kept", run),
+        )
+        assert_both_were_answered_on_the_grid(run)
+        assert_a_generation_was_mended(run)
+
+    def test_the_operator_itself_gives_the_card_its_id_again(
+        self, served_from_a_grid_with_its_cards_kept
+    ):
+        run = served_from_a_grid_with_its_cards_kept
+
+        assert_the_operator_gave_its_id_again(run, UNLUCKY_ON_THE_GRID)
+
+
 class TestWhenACardOfAGridOnFourCoresIsResetInTheMiddleOfARequest:
     def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
         self,
@@ -907,10 +944,7 @@ class TestWhenTheOperatorInTheGuestKeepsTheCardsBesideVllmsWorkers:
     ):
         run = served_with_the_cards_shared
 
-        assert any(
-            line.startswith(f"guest: did give card {UNLUCKY} its ID")
-            for line in run.said
-        ), run.tail()
+        assert_the_operator_gave_its_id_again(run, UNLUCKY)
 
     def test_every_rank_runs_again_as_many_runs_as_cross_the_link_again(
         self, served_with_the_cards_shared
@@ -1093,6 +1127,16 @@ def assert_a_generation_was_mended(run: Served) -> None:
     ), run.tail()
 
 
+def assert_the_operator_gave_its_id_again(run: Served, card: int) -> None:
+    """The operator, which the workers are told keeps the cards, gave `card`,
+    which was reset, its ID."""
+    assert "guest: the operator keeps a data channel of each card" in run.said
+    assert any(
+        line.startswith(f"guest: did give card {card} its ID")
+        for line in run.said
+    ), run.tail()
+
+
 def assert_both_were_answered_on_the_grid(run: Served) -> None:
     """Both of vLLM's answers have the tokens it gives on the CPU."""
     assert [each["tokens"] for each in answers(run)] == [
@@ -1173,10 +1217,13 @@ def cards_running(
     return board
 
 
-def a_grid_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
+def a_grid_running(
+    cards_run: str, firmware, *, channels: int = 0
+) -> GuestAcceleratorBoard:
     """The grid's board, built: sixteen cards, 4 by 4, with no switch.
 
-    The cards run their Zephyr firmware, or 🎭 the stand-in for it.
+    The cards run their Zephyr firmware, or 🎭 the stand-in for it, and each
+    has so many data `channels`.
     """
     zephyr = cards_run == "Zephyr"
     board = guest_grid(
@@ -1186,6 +1233,7 @@ def a_grid_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
         if zephyr
         else [scripted_firmware().script for _ in range(ROWS * COLUMNS)],
         memory_size=GRID_CARD_MEMORY,
+        channels=channels,
     )
     board.platform.build()
     if zephyr:

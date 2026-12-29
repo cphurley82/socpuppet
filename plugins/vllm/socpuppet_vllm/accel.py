@@ -161,9 +161,9 @@ def the_grid_up(
     The cards come row by row, `columns` to a row, and their IDs are `ids`,
     in the same order: both are recorded in `directory` for the workers.
     The fabric is made by `sp.GridFabricManager`, which marks each card's
-    forwarder ready, and the cards are let go of, so that each worker can
-    open its own; the forwarders are kept until the end, for their
-    counters and to mend with. Raises TimeoutError, naming them, if links
+    forwarder ready, and the forwarders are kept until the end, for their
+    counters and to mend with. The cards are kept or let go of as
+    `the_fabric_up`'s are. Raises TimeoutError, naming them, if links
     did not come up.
     """
     host = UserSpaceHost()
@@ -177,18 +177,17 @@ def the_grid_up(
             host.take_interrupts_of(
                 opened.enter_context(LinkInterrupts(function_of(device)))
             )
-        cards: list[Card] = []
-        try:
-            for device in found:
-                cards.append(accel.open_card(device))
-            manager = GridFabricManager(forwarders, cards, columns=columns)
-            # 💡 No card is left out: a link that is down raises.
-            host.carry_out(manager.bring_up(ids))
+        cards_open = opened.enter_context(contextlib.ExitStack())
+        cards, cards_are_kept = _open_the_cards(host, cards_open)
+        manager = GridFabricManager(forwarders, cards, columns=columns)
+        # 💡 No card is left out: a link that is down raises.
+        host.carry_out(manager.bring_up(ids))
+        if not cards_are_kept:
             manager.let_the_cards_go()
-        finally:
-            for card in cards:
-                host.carry_out(card.close())
-        with recorded(directory, ids, columns=columns) as record:
+            cards_open.close()
+        with recorded(
+            directory, ids, columns=columns, cards_are_kept=cards_are_kept
+        ) as record:
             yield TheGridUp(host, manager, record)
 
 

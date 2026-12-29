@@ -14,7 +14,7 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest eighteen times with the blade's four cards, and then sixteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's eighteen:
+The test boots the guest eighteen times with the blade's four cards, and then seventeen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's eighteen:
 
 - **Three serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, and with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`).
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
@@ -213,7 +213,7 @@ How to read it: the green boxes are socpuppet's software in the guest, the orang
 
 What differs from the blade's four cards:
 
-- **The operator keeps the forwarders.** `socpuppet_vllm.accel.the_grid_up` opens every chip through the driver and every forwarder through sysfs, has `sp.GridFabricManager` give each chip its ID and its table and mark it `READY`, writes the record (the IDs, and four chips to a row), and lets the chips go. The forwarders it keeps: their counters are what the last line above reports, and it [tends the fabric](#when-a-chip-or-a-link-of-the-grid-fails) with them for as long as vLLM serves. 💡 Over vfio-user from this machine's Python the operator [keeps nothing](vllm-plugin.md#on-a-grid-of-sixteen), since one client at a time has a chip's socket; Linux has the second road.
+- **The operator keeps the forwarders.** `socpuppet_vllm.accel.the_grid_up` opens every chip through the driver and every forwarder through sysfs, has `sp.GridFabricManager` give each chip its ID and its table and mark it `READY`, writes the record (the IDs, and four chips to a row), and lets the chips go, unless they have data channels. The forwarders it keeps: their counters are what the last line above reports, and it [tends the fabric](#when-a-chip-or-a-link-of-the-grid-fails) with them for as long as vLLM serves. 💡 Over vfio-user from this machine's Python the operator [keeps nothing](vllm-plugin.md#on-a-grid-of-sixteen), since one client at a time has a chip's socket; Linux has the second road.
 - **A worker asks its own chip.** `accel.open_card` reads the record, and takes the fabric as ready when the record says so and its own chip's forwarder is marked, which it reads through sysfs. `tools/vllm_guest/bring_up_a_grid_by_the_plugin.py` plays the two parts without vLLM, and a record written about a fabric nobody made leaves all sixteen chips not ready.
 - **The guest is bigger.** 16 GiB and 16 CPUs, where the blade's has 8 GiB and 8: vLLM's engine and sixteen workers hold about 12 GB between them. Each worker's program is 56 MB, loaded from a buffer the driver takes in one piece, so the kernel is booted with `cma=1536M`, room for the sixteen at once, 896 MB, with some to spare. Sixteen chips are [all a guest has room for](grid.md#-with-linux-as-the-head-node).
 - **numpy's threads are left as they come in the guest.** Telling the guest's processes to keep numpy and OpenMP to one thread each changed neither time (17 s to start and 4 s to answer, either way): the workers' arithmetic is the chips'. ⚠️ On this machine's side it matters a great deal, and the simulation's processes [keep numpy to one](placement.md#does-it-pay).
@@ -264,7 +264,7 @@ So a run now looks at its far ends every 0.1 ms for the 10 ms after one had some
 
 ### When a chip or a link of the grid fails
 
-Ten of the boots ask twice, and something goes wrong with chip 2, before the second request or in the middle of it, as [on the blade](#when-a-card-or-a-link-fails): `serve_a_prompt.py --columns 4 --link-down 2` or `--reset-card 2`, and `--mid-request` for the middle. The link that goes down is chip 2's to chip 3: chip 2's forwarder holds it down, by a write to its register through sysfs that the operator did not ask for. The chip is reset by a write to its own register, behind the back of its driver and its worker. The operator tends the grid all the while (`TheGridUp.tended`), and each second answer has the CPU's tokens, on both firmwares:
+Eleven of the boots ask twice, and something goes wrong with chip 2, before the second request or in the middle of it, as [on the blade](#when-a-card-or-a-link-fails): `serve_a_prompt.py --columns 4 --link-down 2` or `--reset-card 2`, and `--mid-request` for the middle. The link that goes down is chip 2's to chip 3: chip 2's forwarder holds it down, by a write to its register through sysfs that the operator did not ask for. The chip is reset by a write to its own register, behind the back of its driver and its worker. The operator tends the grid all the while (`TheGridUp.tended`), and each second answer has the CPU's tokens. Ten of the eleven are five faults, each on both firmwares:
 
 ```text
 fault: card 2's forwarder holds its link to card 3 down, in the middle of the second request
@@ -304,6 +304,8 @@ did mark generation 2 ready
 ```
 
 A chip that is reset has an empty table, which is how the operator knows it at once, and the others go round it while its firmware starts again. Then the operator writes its table, and its ID is its worker's to give, which has the chip open ([step by step](vllm-plugin.md#on-a-grid)). 🎭 The stand-in is back before the operator has looked, so there the links are seen to `go down and come up again`, and nothing is taken out. ⚠️ A Zephyr chip that is reset boots from its ROM, so those boots serve the chips from a process of the simulation's, which gives each its ROM (`serve_in_a_process(..., card_rom=...)`), and the last two of them with [a row of chips on each of four cores](placement.md#a-qemu-guests-cards-on-cores).
+
+The eleventh has chips with two **data channels** each, so the operator keeps one of every chip's, [as it does the blade's](#cards-with-data-channels), and a reset in the middle of a request ends in `did give card 2 its ID 0x12` where the lines above have `did leave`. 🚧 That one is on 🎭 the stand-in alone: a Zephyr chip needs its ROM to come back from a reset, and the process that serves chips with their ROMs does not make them with data channels yet.
 
 What a fault cost, in seconds to answer the request it came to beside the request before it, from the chips' cache, with 8 to 14 other programs wanting this machine's cores. Each is one run, but for a link down in the middle on the stand-in, which is two. ⚠️ Read them for which is larger. A fault in the middle comes an eighth of the way into a request of two tokens to a run and cuts a run short, so its mend has sixteen programs of 56 MB to load again and the two or three runs before it to do again.
 
