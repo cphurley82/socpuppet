@@ -114,10 +114,11 @@ set_tests_properties(example_boot_from_flash
                      PROPERTIES SKIP_RETURN_CODE 77)
 
 # The labs of the blade (docs/labs/blade.md), of a card's boot
-# (docs/labs/card-boot.md) and of the grid (docs/labs/grid.md): each runs on
-# 🎭 the stand-in for the cards' firmware, so it needs no image.
+# (docs/labs/card-boot.md), of its users (docs/labs/channels.md) and of the
+# grid (docs/labs/grid.md): each runs on 🎭 the stand-in for the cards'
+# firmware, so it needs no image.
 foreach(example blade_boot blade_fabric blade_mend blade_show card_boot
-                grid_answers grid_mend grid_show)
+                card_users grid_answers grid_mend grid_show)
   add_test(NAME example_${example}
     COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
             ${SOCPUPPET_TEST_PYTHON} examples/${example}.py
@@ -132,7 +133,7 @@ set_tests_properties(
   example_host_and_ssd_hello example_chiplet_host_hello
   example_shell_from_python example_full_bootchain example_boot_from_flash
   example_blade_boot example_blade_fabric example_blade_mend example_blade_show
-  example_card_boot
+  example_card_boot example_card_users
   example_grid_answers example_grid_mend example_grid_show
   PROPERTIES LABELS example)
 
@@ -157,15 +158,18 @@ foreach(example linux_hello linux_on_the_drive linux_cable)
                                   LABELS "${label_${example}}")
 endforeach()
 
-# 🐧 The last step of a card's boot's lab (docs/labs/card-boot.md): a QEMU
-# guest whose driver boots the card. It is a second or two, but few builds
-# have what it needs (libvfio-user, QEMU 10.1 and the guest), and without
-# one of them it counts as skipped. So it runs where the guest's own tests
-# do, in the dev test preset.
-add_test(NAME example_card_boot_linux
-  COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
-          ${SOCPUPPET_TEST_PYTHON} examples/card_boot_linux.py
-  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-set_tests_properties(example_card_boot_linux
-                     PROPERTIES SKIP_RETURN_CODE 77
-                                LABELS nightly)
+# 🐧 The Linux steps of two labs, of a card's boot (docs/labs/card-boot.md)
+# and of its users (docs/labs/channels.md): a QEMU guest whose driver has the
+# card. Each is a second or two, but few builds have what they need
+# (libvfio-user, QEMU 10.1 and the guest), and without one of them they count
+# as skipped. So they run where the guest's own tests do, in the dev test
+# preset.
+foreach(example card_boot_linux card_users_linux)
+  add_test(NAME example_${example}
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
+            ${SOCPUPPET_TEST_PYTHON} examples/${example}.py
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+  set_tests_properties(example_${example}
+                       PROPERTIES SKIP_RETURN_CODE 77
+                                  LABELS nightly)
+endforeach()

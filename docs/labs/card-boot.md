@@ -220,4 +220,5 @@ CardBootError: The accelerator card has no firmware to boot with: its file is mi
 - [The accelerator card](../models/accelerator-card.md#a-boot-from-the-host) has the same boot as a program of your own would do it, and every error it can raise.
 - [The frontend](../models/accelerator-frontend.md#a-boot-from-the-host) is the mechanism: the registers the two sides pass notes through, drawn step by step.
 - [The ROM and the loader](../../firmware/accelerator_boot/README.md) are two short C programs, with a table of every line they can say.
+- 🧪 [Several users share a card](channels.md) is what a booted card's host has to get right next.
 - 🧪 [The blade's lab](blade.md) puts four cards to work together.

@@ -15,7 +15,8 @@ its PCI bus. The driver finds the card there and boots it, and then
 tools/guest/look_at_a_boot.py, a program in the guest, shows the kernel's
 log of it, and what it looks like when the firmware's file is missing.
 
-docs/labs/card-boot.md, step 8, walks through what this prints.
+docs/labs/card-boot.md, step 8, walks through what this prints. What boots
+the guest here boots it for examples/card_users_linux.py too.
 
 Run it:                    python examples/card_boot_linux.py
 
