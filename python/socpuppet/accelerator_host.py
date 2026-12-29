@@ -29,6 +29,10 @@ from collections.abc import Callable, Iterator
 from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
+from socpuppet.accelerator_errors import (
+    CardErrors,
+    CardHealth,
+)
 from socpuppet.accelerator_messages import (
     HostBuffer,
     Identity,
@@ -157,6 +161,14 @@ class CardDriver(UserDriver, Protocol):
 
         Then nobody else will: after a reset by someone else it waits in
         its ROM until `enable`.
+        """
+        ...
+
+    def errors(self) -> Steps[CardErrors]:
+        """What the card has said of its errors by now.
+
+        Raises NoErrorReports if the card reports none, or if this driver
+        does not read them.
         """
         ...
 
@@ -644,6 +656,20 @@ class Card(CardUser):
         """
         return self._driver.boots_from_host
 
+    def errors(self) -> Steps[CardErrors]:
+        """What the card has said of the errors it has had.
+
+        How many there have been, by the part of the card they arose in and
+        how bad each was, and the records the card wrote of them
+        (docs/models/card-errors.md). Asking changes nothing about the card,
+        and nothing is sent to it: the counts are in its registers, and can be
+        read whatever its firmware is doing.
+
+        Raises NoErrorReports for a card that was described without
+        `errors=True`, and for one behind a driver that does not read them.
+        """
+        return (yield from self._driver.errors())
+
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
 
@@ -944,6 +970,10 @@ _READY_TIMEOUT = ms(1000)
 #: The longest it waits between looks at a channel's: a run of another user's
 #: may be in the way, and then it has long to wait.
 _LONGEST_LOOK = us(100)
+#: How long the driver waits for the card to say that it writes records in the
+#: event ring. ⚠️ Firmware from before there was one never does, and the card is
+#: as good without: what its hardware counts can be read all the same.
+_EVENTS_TIMEOUT = ms(10)
 
 
 def reset_through_its_register(registers: int) -> Steps[None]:
@@ -963,12 +993,19 @@ class _PcieRings:
     the offset where the card's own block has the control channel's, so this
     works either. The rings, and the buffers of whoever uses them, are pieces
     of `memory`. `interrupt` is steps that wait for the card's interrupt, or
-    with a timeout no longer than that.
+    with a timeout no longer than that. `health` is the card's, whoever's
+    rings these are.
     """
 
     def __init__(
-        self, *, registers: int, memory: Arena, interrupt: InterruptWait
+        self,
+        *,
+        registers: int,
+        memory: Arena,
+        interrupt: InterruptWait,
+        health: CardHealth,
     ) -> None:
+        self._health = health
         self._registers = registers
         self._memory = memory
         self._interrupt = interrupt
@@ -1070,16 +1107,20 @@ class _PcieRings:
         return bool(status & accelerator_rings.CHANNEL_STATUS_READY)
 
     def _look_until(
-        self, is_so: Callable[[], Steps[bool]], *, longest: int
+        self,
+        is_so: Callable[[], Steps[bool]],
+        *,
+        longest: int,
+        timeout: int = _READY_TIMEOUT,
     ) -> Steps[bool]:
         """Look again and again until `is_so`. False if it never was.
 
-        That is within `_READY_TIMEOUT`. Each wait between two looks is twice
-        the last, from `_A_MOMENT` up to `longest`.
+        That is within `timeout`. Each wait between two looks is twice the
+        last, from `_A_MOMENT` up to `longest`.
         """
         waited, between = 0, _A_MOMENT
         while not (yield from is_so()):
-            if waited >= _READY_TIMEOUT:
+            if waited >= timeout:
                 return False
             yield wait(between)
             waited += between
@@ -1104,6 +1145,7 @@ class _PcieChannelDriver(_PcieRings):
         registers: int,
         memory: Arena,
         interrupt: InterruptWait,
+        health: CardHealth,
     ) -> None:
         self._card = card
         #: Where each piece of the memory it has is, its rings' among them.
@@ -1112,7 +1154,10 @@ class _PcieChannelDriver(_PcieRings):
         self._is_closing = False
         self._is_closed = False
         super().__init__(
-            registers=registers, memory=memory, interrupt=interrupt
+            registers=registers,
+            memory=memory,
+            interrupt=interrupt,
+            health=health,
         )
 
     def open(self) -> Steps[None]:
@@ -1133,6 +1178,7 @@ class _PcieChannelDriver(_PcieRings):
         """Whether the channel is enabled: a reset of the card disables it."""
         if self._is_closed:
             return False
+        yield from self._health.look()
         control = yield from self._get(accelerator_rings.CHANNEL_CONTROL)
         if not control & accelerator_rings.CHANNEL_CONTROL_ENABLE:
             return False
@@ -1217,6 +1263,7 @@ class PcieCardDriver(_PcieRings):
             registers=registers,
             memory=Arena(memory, memory_size),
             interrupt=interrupt,
+            health=CardHealth(registers=registers, allocate=self.allocate),
         )
         self._images = images
         #: Who has, or last had, each data channel, by the channel's number.
@@ -1232,6 +1279,8 @@ class PcieCardDriver(_PcieRings):
         A card that boots from its host is booted first, unless its
         firmware runs already.
         """
+        yield from self._health.meet()
+        yield from self._health.look()
         # A card that is to be enabled has been reset since it last was, if it
         # was, and holds nothing of any channel's.
         for channel in self._channels.values():
@@ -1253,6 +1302,8 @@ class PcieCardDriver(_PcieRings):
                     "for a card with the stand-in for its firmware. Images "
                     "of your own go in an sp.CardImages."
                 )
+            # A boot starts with a reset.
+            yield from self._health.keep_what_a_reset_wipes()
             self.boot_log = yield from CardBoot(
                 self._read_the_images(self._images),
                 registers=self._registers,
@@ -1265,11 +1316,22 @@ class PcieCardDriver(_PcieRings):
                 f"The accelerator card did not say it was ready within "
                 f"{_READY_TIMEOUT // ms(1)} ms. Is its firmware running?"
             )
+        yield from self._health.enable_records()
+        # ⚠️ Not for long: see `_EVENTS_TIMEOUT`.
+        yield from self._look_until(
+            self._has_records_on, longest=_LONGEST_LOOK, timeout=_EVENTS_TIMEOUT
+        )
+
+    def _has_records_on(self) -> Steps[bool]:
+        """Whether the card writes a record of each error, if it is to."""
+        return (yield from self._health.has_records_on())
 
     def receive(self) -> Steps[bytes]:
         """Take the next response, waiting for the card's interrupt."""
         while (response := (yield from self.poll())) is None:
             yield from self._interrupt()
+            # An error may be what it was for.
+            yield from self._health.look()
         return response
 
     def enabled(self) -> Steps[bool]:
@@ -1279,6 +1341,7 @@ class PcieCardDriver(_PcieRings):
         watchdog say, on a card that boots from its host. The frontend was
         not reset, so it still says `ENABLE`, but the CPU is back in its ROM.
         """
+        yield from self._health.look()
         control = yield from self._get(accelerator_rings.CONTROL)
         if not control & accelerator_rings.CONTROL_ENABLE:
             return False
@@ -1324,22 +1387,45 @@ class PcieCardDriver(_PcieRings):
             + number * accelerator_rings.CHANNEL_STRIDE,
             memory=self._memory,
             interrupt=self._interrupt,
+            health=self._health,
         )
         yield from channel.open()
         return channel
 
     def close(self) -> Steps[None]:
-        """Disable the card, and wait for it to let go of every channel."""
+        """Disable the card, and wait for it to let go of every channel.
+
+        And of its event ring, if it has one, once the records in it are read.
+        """
+        yield from self._health.look()
+        yield from self._health.disable_records()
         yield from self._set(accelerator_rings.CONTROL, 0)
         for channel in self._channels.values():
             yield from channel.close()
+        if not (
+            yield from self._look_until(
+                self._has_let_go_of_records, longest=_LONGEST_LOOK
+            )
+        ):
+            raise TimeoutError(
+                "The accelerator card did not let go of its event ring within "
+                f"{_READY_TIMEOUT // ms(1)} ms, so it may still write there. "
+                "Reset the card before its driver's memory is anything "
+                "else's."
+            )
+
+    def _has_let_go_of_records(self) -> Steps[bool]:
+        """Whether the card is done with the event ring, if it had one."""
+        return (yield from self._health.has_let_go_of_records())
 
     def reset(self) -> Steps[None]:
         """Reset the card, and enable it again once it has started."""
-        yield from self._set(
-            accelerator_rings.RESET, accelerator_rings.RESET_CARD
-        )
+        yield from self._health.reset()
         yield from self.enable()
+
+    def errors(self) -> Steps[CardErrors]:
+        """What the card has said of its errors by now."""
+        return (yield from self._health.errors())
 
     def _read_the_images(self, images: ImageSource) -> CardImages:
         """What to boot the card with, read now if `images` is a function.

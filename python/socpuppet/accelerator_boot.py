@@ -23,6 +23,7 @@ from socpuppet.time import ms, s
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import ModuleType
 
     from socpuppet.accelerator_host import InterruptWait
 
@@ -348,12 +349,13 @@ class CardBoot:
         yield write32(self._registers + register, value)
 
 
-def name_of(value: int, prefix: str) -> str:
+def name_of(value: int, prefix: str, *, among: ModuleType = rings) -> str:
     """What the card's register map calls `value`, among names with `prefix`.
 
-    `name_of(4, "IMAGE_RESULT_")` is "BAD_CRC".
+    `name_of(4, "IMAGE_RESULT_")` is "BAD_CRC". `among` is the map's module,
+    the host's registers' unless told.
     """
-    for name, number in vars(rings).items():
+    for name, number in vars(among).items():
         if name.startswith(prefix) and number == value:
             return name.removeprefix(prefix)
     return f"{value}, which the register map has no name for"

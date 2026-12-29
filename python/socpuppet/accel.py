@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
+from socpuppet.accelerator_errors import CardErrors
 from socpuppet.accelerator_host import Card, ChannelDriver
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.errors import (
@@ -44,6 +45,7 @@ from socpuppet.errors import (
     CardBootRefused,
     CardBootStalled,
     NoChannel,
+    NoErrorReports,
 )
 from socpuppet.ops import Steps
 from socpuppet.regs import accelerator_response
@@ -129,6 +131,9 @@ class AccelCardDriver:
 
     A card that boots from its host the kernel's driver boots, with files of
     this machine's, so there are no images to give it here.
+
+    🚧 The kernel's driver does not read the card's errors yet
+    (docs/models/card-errors.md): `errors` says so.
     """
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
@@ -292,6 +297,16 @@ class AccelCardDriver:
             "The card's Linux driver has no channels yet: one program at a "
             "time has the card. Load and run on the card itself, or reach it "
             "through VFIO, where the runtime works its registers and has them."
+        )
+
+    def errors(self) -> Steps[CardErrors]:
+        """Raise NoErrorReports: 🚧 the kernel's driver reads none yet."""
+        yield from ()
+        raise NoErrorReports(
+            "The card's Linux driver does not read the card's errors yet, so "
+            "there is no telling here whether it has had any. "
+            "Reach the card through VFIO, where the runtime works its "
+            "registers and reads them."
         )
 
     def close(self) -> Steps[None]:

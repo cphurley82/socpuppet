@@ -1,10 +1,11 @@
-"""🧵 What the runtime does as its card has errors.
+"""🧵 The runtime reads its card's errors.
 
-An error is something that went wrong inside the card
-(docs/models/card-errors.md). Here the host is scripted, 🧵 Python has the
-card's memory go wrong, and 🎭 the stand-in for the card's firmware answers,
-on a card that boots itself and on one that its host boots. What the card owes
-its host is the errors' contract (test_accelerator_errors_contract.py).
+A card that reports its errors counts each, and writes a record of it for
+its host (docs/models/card-errors.md). Here the host is scripted, 🧵 Python
+has the card's memory go wrong, and 🎭 the stand-in for the card's firmware
+answers, on a card that boots itself and on one that its host boots. What the
+card owes its host is the errors' contract
+(test_accelerator_errors_contract.py).
 """
 
 import struct
@@ -15,20 +16,47 @@ import pytest
 import socpuppet as sp
 from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
 from card_programs import FLOAT, adding
+from scripts import play, with_a_say
+from socpuppet import tensor_operations
+from socpuppet.accelerator_errors import RING_SIZE, ErrorReader
+from socpuppet.accelerator_host import (
+    PcieCardDriver,
+    reset_through_its_register,
+)
+from socpuppet.accelerator_messages import Event
 from socpuppet.boards.accelerator import (
     ENGINE_BASE,
+    FRONTEND_BASE,
     MEMORY_BASE,
     accelerator,
     bring_up_the_card,
+    card_registers,
+    scripted_firmware,
 )
 from socpuppet.regs import (
+    accelerator_event,
+    accelerator_frontend,
+    accelerator_rings,
     tensor_engine,
 )
 
+MEMORY = accelerator_event.SOURCE_MEMORY
+ENGINE = accelerator_event.SOURCE_ENGINE
+CORRECTED = accelerator_event.SEVERITY_CORRECTED
+CONTAINED = accelerator_event.SEVERITY_CONTAINED
+FATAL = accelerator_event.SEVERITY_FATAL
+#: In memory that no program here has.
+NOBODYS = 0x80_0000
 #: Longer than the card takes to start a run, or to look for errors.
 LONG_ENOUGH = sp.ms(1)
 #: How long a test's steps have, unless they are to wait for longer.
 PATIENCE = sp.ms(300)
+#: Time for the card to write one record.
+ONE_RECORDS_TIME = sp.us(50)
+NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
+#: How many records the event ring the runtime makes has room for: one slot is
+#: always empty.
+RING_HOLDS = RING_SIZE // accelerator_event.SIZE - 1
 
 
 class Rig(NamedTuple):
@@ -63,9 +91,19 @@ def programs(request, firmware):
 @pytest.fixture
 def on_a_card(programs):
     """Runs `steps(rig)`, the host's, to their end, on a card that is up.
-    Returns what they return."""
+    Returns what they return.
 
-    def run(steps):
+    The steps have `patience`, simulated time, to get to their end. The card's
+    CPU plays `firmware`, or what the kind of card has.
+    """
+
+    def run(
+        steps,
+        *,
+        firmware=None,
+        errors=True,
+        patience=PATIENCE,
+    ):
         returned = []
         images = programs.images()
 
@@ -76,14 +114,14 @@ def on_a_card(programs):
 
         board = accelerator(
             host=host,
-            firmware=programs.script,
+            firmware=firmware or programs.script,
             boot=programs.boot,
             channels=2,
-            errors=True,
+            errors=errors,
         )
         board.platform.build()
         programs.load(board.platform, board.card)
-        board.platform.run_until(lambda: bool(returned), timeout=PATIENCE)
+        board.platform.run_until(lambda: bool(returned), timeout=patience)
         assert returned, "The host's script did not get to its end."
         return returned[0]
 
@@ -102,10 +140,305 @@ def failure_of(steps, error):
     return failure.value
 
 
+def have_an_error_seen(rig):
+    """Have the card's memory correct an error, and the runtime see it.
+    Returns the card's errors by then."""
+    rig.inject(NOBODYS, corrected=True)
+    yield sp.wait(LONG_ENOUGH)
+    return (yield from rig.card.errors())
+
+
 def one_more_than(user, number):
     """Have `user`, a card's or a channel's, load a program and run it."""
     handle = yield from user.load(adding(1))
     return (yield from user.run(handle, a_float(number), FLOAT))
+
+
+def from_before_errors():
+    """🎭 A script for a card's CPU: the stand-in's, that knows nothing of
+    errors, though its card does."""
+
+    def say(operation, answer):
+        yield from ()
+        if operation == sp.read32(FRONTEND_BASE + accelerator_frontend.CONTROL):
+            return answer & ~accelerator_frontend.CONTROL_ERRORS
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+def slow_to_hear_of_its_ring():
+    """🎭 A script for a card's CPU: the stand-in's, that takes 200 µs to say
+    that it has heard of the event ring."""
+
+    def say(operation, answer):
+        if operation == sp.write32(
+            FRONTEND_BASE + accelerator_frontend.EVENT_STATUS,
+            accelerator_frontend.EVENT_STATUS_ENABLED,
+        ):
+            yield sp.wait(sp.us(200))
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+def that_starts_again(once):
+    """🎭 A script for a card's CPU: the stand-in's, that starts again by itself
+    `once` there is something in that list, which it takes out."""
+
+    def script():
+        while True:
+            steps, answer = scripted_firmware().script(), None
+            while not once:
+                answer = yield steps.send(answer)
+            once.clear()
+
+    return script
+
+
+def slow_to_write_its_records():
+    """🎭 A script for a card's CPU: the stand-in's, that takes 20 µs from
+    counting an error to writing the record of it."""
+
+    def say(operation, answer):
+        if operation.kind == "write32" and operation.operands[0] == (
+            FRONTEND_BASE + accelerator_frontend.REPORT
+        ):
+            yield sp.wait(sp.us(20))
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+def that_stops(once):
+    """🎭 A script for a card's CPU: the stand-in's, that does nothing more
+    `once` there is something in that list, and says nothing of it."""
+
+    def say(operation, answer):
+        while once:
+            yield sp.wait(sp.s(1))
+        yield from ()
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+@pytest.mark.platform
+class TestWhenAHostAsksForItsCardsErrors:
+    def test_there_are_none_while_all_goes_well(self, on_a_card):
+        def steps(rig):
+            yield from one_more_than(rig.card, 1)
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps)
+
+        assert errors == sp.CardErrors(
+            counts=sp.ErrorCounts(),
+            totals=sp.ErrorCounts(),
+            events_lost=0,
+            records=(),
+        )
+
+    def test_each_is_counted_by_its_source_and_severity_and_has_its_record(
+        self, on_a_card
+    ):
+        program = sp.Program()
+        x = program.input(FLOAT)
+        program.step(NO_SUCH_OPERATION, [x], x)
+        program.output(x)
+
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            rig.inject(NOBODYS + 4, corrected=False)
+            channel = yield from rig.card.open_channel()
+            handle = yield from channel.load(program.image())
+            job = yield from channel.execute(handle, a_float(1), FLOAT)
+            yield from failure_of(channel.wait(job), sp.AcceleratorError)
+            return (yield from rig.card.errors()), job.id
+
+        errors, request = on_a_card(steps)
+
+        assert errors.counts.memory == (1, 1, 0)
+        assert errors.counts.engine == (0, 1, 0)
+        assert errors.counts.total == 3
+        assert errors.totals == errors.counts
+        assert [record.event for record in errors.records] == [
+            Event(1, MEMORY, CORRECTED, where=NOBODYS),
+            Event(2, MEMORY, CONTAINED, where=NOBODYS + 4),
+            Event(3, ENGINE, CONTAINED, where=0, channel=1, request=request),
+        ]
+
+    def test_every_record_is_read_however_often_the_ring_goes_round(
+        self, on_a_card
+    ):
+        count = 2 * RING_HOLDS
+
+        def steps(rig):
+            for _ in range(count):
+                rig.inject(NOBODYS, corrected=True)
+                yield sp.wait(ONE_RECORDS_TIME)
+                errors = yield from rig.card.errors()
+            return errors
+
+        errors = on_a_card(steps)
+
+        assert [
+            (record.event.sequence, record.missed) for record in errors.records
+        ] == [(number, 0) for number in range(1, count + 1)]
+
+    def test_those_with_no_record_are_a_number_and_a_gap(self, on_a_card):
+        too_many = 9
+
+        def steps(rig):
+            for _ in range(RING_HOLDS + too_many):
+                rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.card.errors()
+            rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps)
+
+        assert errors.events_lost == too_many
+        assert errors.counts.memory.corrected == RING_HOLDS + too_many + 1
+        *before, after = errors.records
+        assert [record.missed for record in before] == [0] * RING_HOLDS
+        assert after.missed == too_many
+
+    def test_one_whose_record_was_on_its_way_at_the_last_look_is_there_later(
+        self, on_a_card
+    ):
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            while not (
+                yield sp.read32(
+                    card_registers(0) + accelerator_rings.ERROR_SEQUENCE
+                )
+            ):
+                yield sp.wait(sp.us(1))
+            before = yield from rig.card.errors()
+            yield sp.wait(LONG_ENOUGH)
+            return before, (yield from rig.card.errors())
+
+        before, after = on_a_card(steps, firmware=slow_to_write_its_records())
+
+        assert (before.counts.total, before.records) == (1, ())
+        assert len(after.records) == 1
+
+    def test_the_card_writes_records_from_when_it_is_up(self, on_a_card):
+        def steps(rig):
+            status = yield sp.read32(
+                card_registers(0) + accelerator_rings.EVENT_STATUS
+            )
+            return status & accelerator_rings.EVENT_STATUS_READY
+
+        assert on_a_card(steps, firmware=slow_to_hear_of_its_ring())
+
+    def test_the_last_records_are_read_as_the_card_is_closed(self, on_a_card):
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.card.close()
+            return (yield from rig.card.errors())
+
+        [record] = on_a_card(steps).records
+
+        assert record.event == Event(1, MEMORY, CORRECTED, where=NOBODYS)
+
+
+@pytest.mark.platform
+class TestWhenACardIsReset:
+    def test_its_counts_start_again_and_the_drivers_totals_go_on(
+        self, on_a_card
+    ):
+        def steps(rig):
+            for _ in range(2):
+                rig.inject(NOBODYS, corrected=True)
+                yield sp.wait(LONG_ENOUGH)
+                yield from rig.card.reset()
+            rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps)
+
+        assert errors.counts.memory.corrected == 1
+        assert errors.totals.memory.corrected == 3
+        assert [
+            (record.event.sequence, record.missed) for record in errors.records
+        ] == [(1, 0)] * 3
+
+    def test_by_somebody_else_what_had_been_seen_stays_in_the_totals(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from have_an_error_seen(rig)
+            yield from reset_through_its_register(card_registers(0))
+            yield from rig.card.recover()
+            return (yield from have_an_error_seen(rig))
+
+        errors = on_a_card(steps)
+
+        assert errors.counts.memory.corrected == 1
+        assert errors.totals.memory.corrected == 2
+
+    # Only a card that boots itself is up again, and can report an error,
+    # before the runtime has seen to it.
+    @pytest.mark.parametrize("programs", [STAND_IN], indirect=True)
+    def test_by_somebody_else_that_is_so_though_it_had_as_many_errors_since(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from have_an_error_seen(rig)
+            yield from reset_through_its_register(card_registers(0))
+            rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.card.recover()
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps)
+
+        assert errors.counts.memory.corrected == 1
+        assert errors.totals.memory.corrected == 2
+
+
+@pytest.mark.platform
+class TestWhenTheHostBootsACardWhoseCpuStartedAgainByItself:
+    @pytest.mark.parametrize("programs", [STAND_IN_FROM_HOST], indirect=True)
+    def test_the_totals_have_what_the_boots_reset_wiped(self, on_a_card):
+        restarts = []
+
+        def steps(rig):
+            yield from have_an_error_seen(rig)
+            restarts.append(True)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.card.recover()
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps, firmware=that_starts_again(restarts))
+
+        assert errors.counts.total == 0
+        assert errors.totals.memory.corrected == 1
+
+    @pytest.mark.parametrize("programs", [STAND_IN_FROM_HOST], indirect=True)
+    def test_so_do_those_of_a_runtime_that_meets_the_card_only_then(
+        self, on_a_card, programs
+    ):
+        restarts = []
+
+        def steps(rig):
+            yield from have_an_error_seen(rig)
+            yield from rig.card.close()
+            restarts.append(True)
+            yield sp.wait(LONG_ENOUGH)
+            card = yield from bring_up_the_card(images=programs.images())
+            return (yield from card.errors())
+
+        errors = on_a_card(steps, firmware=that_starts_again(restarts))
+
+        assert errors.counts.total == 0
+        assert errors.totals.memory.corrected == 1
 
 
 @pytest.mark.platform
@@ -128,3 +461,199 @@ class TestWhenAProgramsMemoryGoesBad:
 
         assert "Load the program again" in str(error)
         assert answer == a_float(2)
+
+
+@pytest.mark.platform
+class TestWhenACardsFirmwareIsFromBeforeThereWereErrors:
+    def test_the_card_is_as_good_without(self, on_a_card):
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            answer = yield from one_more_than(rig.card, 1)
+            errors = yield from rig.card.errors()
+            yield from rig.card.close()
+            return answer, errors.records
+
+        assert on_a_card(steps, firmware=from_before_errors()) == (
+            a_float(2),
+            (),
+        )
+
+
+class TestWhenACardNeverLetsGoOfItsEventRing:
+    @pytest.mark.platform
+    def test_closing_it_says_that_its_memory_is_not_free(self, on_a_card):
+        """The runtime waits for a second."""
+        stops = []
+
+        def steps(rig):
+            stops.append(True)
+            return (yield from failure_of(rig.card.close(), TimeoutError))
+
+        error = on_a_card(steps, firmware=that_stops(stops), patience=sp.s(2))
+
+        assert "event ring" in str(error)
+
+
+class TestWhenACardDoesNotReportItsErrors:
+    @pytest.mark.platform
+    def test_the_host_that_asks_is_told_how_to_have_one_that_does(
+        self, on_a_card
+    ):
+        def steps(rig):
+            return (yield from failure_of(rig.card.errors(), sp.NoErrorReports))
+
+        assert "errors=True" in str(on_a_card(steps, errors=False))
+
+    def test_none_of_the_registers_about_them_is_touched(self):
+        registers = 0x4000_0000
+        driver = PcieCardDriver(
+            registers=registers,
+            memory=0x8000_0000,
+            memory_size=0x1_0000,
+            interrupt=sp.MsiHost(receiver=0x0200_0000).wait,
+        )
+        reached = set()
+
+        def bus(operation):
+            """A card enabled and ready, which has no other news."""
+            register = operation.operands[0] - registers
+            reached.add(register)
+            return {
+                accelerator_rings.CONTROL: accelerator_rings.CONTROL_ENABLE,
+                accelerator_rings.STATUS: accelerator_rings.STATUS_READY,
+            }.get(register, 0)
+
+        def steps():
+            yield from driver.enable()
+            yield from driver.enabled()
+            yield from driver.poll()
+            yield from driver.reset()
+            yield from driver.close()
+
+        play(steps(), bus)
+
+        errors_end = accelerator_rings.ERRORS + (
+            accelerator_rings.ERRORS_COUNT * accelerator_rings.ERRORS_STRIDE
+        )
+        assert not reached & set(
+            range(accelerator_rings.EVENT_CONTROL, errors_end)
+        )
+
+
+class CardOfRegisters:
+    """🎭 A card as an `ErrorReader` sees it, with no simulator: `registers`,
+    by their offset, and the `records` in its event ring.
+
+    `then` has what its registers say once `EVENT_HEAD` has been written.
+    `heads` has what was written there."""
+
+    RING = 0x9000_0000
+
+    def __init__(self, registers, *, records=(), then=None):
+        self.registers = registers
+        self.reader = ErrorReader(registers=0, ring=self.RING)
+        self.heads = []
+        self._records = records
+        self._then = then or {}
+
+    def play(self, steps):
+        """Plays `steps`. Returns what they return."""
+        return play(steps, self._bus)
+
+    def _bus(self, operation):
+        kind, at = operation.kind, operation.operands[0]
+        if kind == "read":
+            slot = (at - self.RING) // accelerator_event.SIZE
+            return self._records[slot].to_bytes()
+        if kind == "read32":
+            return self.registers.get(at, 0)
+        if kind == "write32":
+            self._write(at, operation.operands[1])
+        return None
+
+    def _write(self, at, value):
+        dead = self.registers.get(accelerator_rings.FATAL)
+        if at == accelerator_rings.EVENT_CONTROL and dead:
+            return
+        self.registers[at] = value
+        if at == accelerator_rings.EVENT_HEAD:
+            self.heads.append(value)
+            self.registers |= self._then
+
+
+def corrected_ones(count):
+    """The records of a card's first `count` errors, which it corrected."""
+    return [
+        Event(number + 1, MEMORY, CORRECTED, where=NOBODYS)
+        for number in range(count)
+    ]
+
+
+class TestWhenADriverReadsACardsRecords:
+    def test_what_came_just_as_it_acknowledged_the_others_is_found_too(self):
+        """💡 It has no interrupt of its own."""
+        records = corrected_ones(2)
+        card = CardOfRegisters(
+            {
+                accelerator_rings.ERROR_SEQUENCE: 2,
+                accelerator_rings.EVENT_TAIL: 1,
+            },
+            records=records,
+            then={accelerator_rings.EVENT_TAIL: 2},
+        )
+
+        card.play(card.reader.enable())
+        errors = card.play(card.reader.errors())
+
+        assert [record.event for record in errors.records] == records
+
+    def test_as_many_after_a_reset_as_before_it_are_read_too(self):
+        [record] = corrected_ones(1)
+        one_error = {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENT_TAIL: 1,
+        }
+        card = CardOfRegisters(dict(one_error), records=[record])
+
+        card.play(card.reader.enable())
+        card.play(card.reader.look())
+        card.play(card.reader.keep_what_a_reset_wipes())
+        card.registers = {}
+        card.play(card.reader.enable())
+        card.registers |= one_error
+        errors = card.play(card.reader.errors())
+
+        assert [each.event for each in errors.records] == [record, record]
+
+
+class TestWhatARecordSays:
+    @pytest.mark.parametrize(
+        ("record", "line"),
+        [
+            (
+                sp.ErrorRecord(Event(1, MEMORY, CORRECTED, where=0x1234)),
+                "error 1: MEMORY CORRECTED, at 0x1234",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(9, ENGINE, CONTAINED, where=2, channel=1, request=7),
+                    missed=4,
+                ),
+                "error 9: ENGINE CONTAINED, step 2, hit channel 1, failed "
+                "request 7 (4 before it have no record)",
+            ),
+            (
+                sp.ErrorRecord(
+                    Event(
+                        2,
+                        MEMORY,
+                        FATAL,
+                        where=accelerator_event.WHERE_UNKNOWN,
+                    )
+                ),
+                "error 2: MEMORY FATAL, nobody knows where",
+            ),
+        ],
+    )
+    def test_printed_it_is_a_line_for_a_log(self, record, line):
+        assert str(record) == line

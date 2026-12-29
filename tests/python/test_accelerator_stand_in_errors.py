@@ -11,7 +11,7 @@ import pytest
 
 import socpuppet as sp
 from card_programs import adding, waiting_for_nobody
-from event_host import EventHost
+from event_host import EventHost, leaving_the_errors_to_the_test
 from scripts import with_a_say
 from socpuppet.accelerator_firmware import DMA_ENGINE_HUNG
 from socpuppet.accelerator_messages import Event
@@ -69,7 +69,7 @@ def on_a_card_whose_dma_engine_hangs(meanwhile, *, errors=True):
         returned.append((yield from meanwhile(card, events, board)))
 
     board = accelerator(
-        host=host,
+        host=leaving_the_errors_to_the_test(host),
         firmware=with_a_say(scripted_firmware().script, its_status),
         errors=errors,
     )
@@ -162,7 +162,7 @@ def going_down_at(moment, *, up_again):
         returned.append((status, (yield from events.take_records())))
 
     board = accelerator(
-        host=host,
+        host=leaving_the_errors_to_the_test(host),
         firmware=[
             scripted_firmware().script,
             with_a_say(scripted_firmware().script, stop),

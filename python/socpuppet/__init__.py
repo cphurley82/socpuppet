@@ -1,6 +1,12 @@
 """socpuppet: a whole SoC in SystemC, with Python pulling the strings."""
 
 from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_errors import (
+    CardErrors,
+    ErrorCounts,
+    ErrorRecord,
+    SourceCounts,
+)
 from socpuppet.accelerator_firmware import AcceleratorFirmware
 from socpuppet.accelerator_host import Card, CardChannel, Job
 from socpuppet.accelerator_messages import Identity
@@ -68,6 +74,7 @@ from socpuppet.errors import (
     ExpectationFailed,
     FabricNotReady,
     NoChannel,
+    NoErrorReports,
     NvmeError,
     PcieError,
     SlirpUnavailable,
@@ -136,6 +143,7 @@ __all__ = [
     "CardBootRefused",
     "CardBootStalled",
     "CardChannel",
+    "CardErrors",
     "CardImages",
     "CardMemoryError",
     "CardWasReset",
@@ -148,6 +156,8 @@ __all__ = [
     "DmaEngine",
     "DspCore",
     "DspEngine",
+    "ErrorCounts",
+    "ErrorRecord",
     "EthernetCable",
     "ExpectationFailed",
     "FabricManager",
@@ -171,6 +181,7 @@ __all__ = [
     "MsiReceiver",
     "NeighbourTraffic",
     "NoChannel",
+    "NoErrorReports",
     "Ns16550",
     "NvmeError",
     "NvmeFrontend",
@@ -198,6 +209,7 @@ __all__ = [
     "ScriptedBusMaster",
     "SlirpUnavailable",
     "Soc",
+    "SourceCounts",
     "SpiFlash",
     "SsdFirmware",
     "StaleHandle",

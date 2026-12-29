@@ -93,3 +93,12 @@ class TestWhenAUserAsksForAChannelThroughTheKernelsDriver:
 
         with pytest.raises(sp.NoChannel, match="Linux driver"):
             list(driver.open_channel())
+
+
+class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
+    def test_it_is_told_that_nobody_reads_them_yet(self, tmp_path):
+        os.mkfifo(tmp_path / "accel0")
+        card = sp.Card(accel.AccelCardDriver(tmp_path / "accel0"))
+
+        with pytest.raises(sp.NoErrorReports, match="Linux driver"):
+            list(card.errors())

@@ -64,6 +64,14 @@ class ChannelLost(CardWasReset):
     """
 
 
+class NoErrorReports(RuntimeError):
+    """There is nothing to read of a card's errors.
+
+    The card was described without `errors=True`, or its driver does not read
+    them: the message says which (docs/models/card-errors.md).
+    """
+
+
 class NoChannel(RuntimeError):
     """A user asked for a channel of a card's, and there is none to give.
 

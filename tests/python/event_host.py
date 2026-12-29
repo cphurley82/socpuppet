@@ -7,10 +7,37 @@ script.
 """
 
 import socpuppet as sp
+from scripts import with_a_say
 from socpuppet.accelerator_messages import Event
+from socpuppet.boards.accelerator import card_registers
 from socpuppet.regs import accelerator_event, accelerator_rings
 
+#: How a host reads the state of the first card, and of the second.
+_LOOKS_AT_STATUS = [
+    sp.read32(card_registers(number) + accelerator_rings.STATUS)
+    for number in range(2)
+]
+
 SLOTS = 4
+
+
+def leaving_the_errors_to_the_test(host):
+    """The script `host`, with the runtime in it leaving the cards' errors to
+    an `EventHost`.
+
+    An event ring has one reader, and the runtime would be it: it looks, as it
+    enables a card, whether the card reports errors, and here it reads that
+    none does."""
+
+    def say(operation, answer):
+        yield from ()
+        if operation in _LOOKS_AT_STATUS:
+            return answer & ~accelerator_rings.STATUS_ERRORS
+        return answer
+
+    return with_a_say(host, say)
+
+
 #: Where a source's count of each severity is, among that source's.
 _COUNTS = {
     accelerator_event.SEVERITY_CORRECTED: accelerator_rings.ERRORS_CORRECTED,
@@ -74,7 +101,7 @@ class EventHost:
         return records
 
     def next_records(self, count=1):
-        """The next `count` records, waiting for them."""
+        """The next `count` records at least, waiting for them."""
         records = []
         while len(records) < count:
             records += yield from self.take_records()

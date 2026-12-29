@@ -21,7 +21,7 @@ from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
 from card_programs import FLOAT, adding, exporting, waiting_for_nobody
 from channel_host import MEMORY_SIZE as CHANNELS_SHARE
 from channel_host import ChannelHost, enable_the_card
-from event_host import EventHost
+from event_host import EventHost, leaving_the_errors_to_the_test
 from socpuppet import tensor_operations
 from socpuppet.accelerator_messages import Event, Request
 from socpuppet.boards.accelerator import (
@@ -145,7 +145,7 @@ def on_a_card(programs):
             returned.append((yield from steps(rig)))
 
         board = accelerator(
-            host=host,
+            host=leaving_the_errors_to_the_test(host),
             firmware=programs.script,
             channels=2,
             errors=True,
@@ -689,7 +689,7 @@ def on_the_second_of_two_linked_cards(programs):
             returned.append((yield from steps(cards[1], events, fabric)))
 
         board = accelerator(
-            host=host,
+            host=leaving_the_errors_to_the_test(host),
             firmware=[programs.script for _ in range(2)],
             boot=programs.boot,
             cards=2,
