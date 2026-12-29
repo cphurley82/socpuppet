@@ -7,5 +7,5 @@
 # Zephyr module.
 
 obj-m := socpuppet_accel.o
-socpuppet_accel-y := card.o boot.o links.o switch.o
+socpuppet_accel-y := card.o channel.o boot.o links.o switch.o
 ccflags-y := -I$(src)/../../../python/socpuppet/zephyr_module/include
