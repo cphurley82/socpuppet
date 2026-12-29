@@ -761,7 +761,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 | What the host sees when the Zephyr firmware crashes or hangs, and that nothing slow passes for a hang | `uv run pytest tests/python/test_accelerator_firmware_fails.py tests/python/test_accelerator_watchdog.py` | the build; the Zephyr firmware and the boot ROMs |
 | Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
-| 🧵 The runtime reading a card's errors, and bringing back a card that has died | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build |
+| 🧵 The runtime reading a card's errors, and bringing back a card that has died, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "not Zephyr"` runs the rest alone |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

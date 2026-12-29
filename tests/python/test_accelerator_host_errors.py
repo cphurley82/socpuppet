@@ -2,10 +2,12 @@
 
 A card that reports its errors counts each, writes a record of it for its
 host, and says so if it cannot go on (docs/models/card-errors.md). Here the
-host is scripted, 🧵 Python has the card's memory go wrong, and 🎭 the
-stand-in for the card's firmware answers, on a card that boots itself and on
-one that its host boots. What the card owes its host is the errors' contract
-(test_accelerator_errors_contract.py).
+host is scripted, 🧵 Python has the card's memory go wrong, and the card's
+firmware answers, 🎭 the stand-in for it and the real one, each on a card that
+boots itself and on one that its host boots. A firmware that is slow, or old,
+or that dies on cue is 🎭 the stand-in with a change to its script, so the tests
+of those are the stand-in's alone. What the card owes its host is the errors'
+contract (test_accelerator_errors_contract.py).
 """
 
 import struct
@@ -14,7 +16,13 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
-from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
+from card_kinds import (
+    STAND_IN,
+    STAND_IN_FROM_HOST,
+    ZEPHYR,
+    ZEPHYR_FROM_HOST,
+    programs_of,
+)
 from card_programs import FLOAT, adding, waiting_for_nobody
 from scripts import play, with_a_say
 from socpuppet import tensor_operations
@@ -59,7 +67,7 @@ LONG_ENOUGH = sp.ms(1)
 #: How long a test's steps have, unless they are to wait for longer.
 PATIENCE = sp.ms(300)
 #: Time for the card to write one record.
-ONE_RECORDS_TIME = sp.us(50)
+ONE_RECORDS_TIME = sp.us(200)
 #: Far less than the runtime waits for a card that says nothing, and more than
 #: it takes to do something about one that has.
 SOON = sp.ms(1)
@@ -73,6 +81,9 @@ RING_HOLDS = RING_SIZE // accelerator_event.SIZE - 1
 #: Enough of the host's memory for a few requests, and not for as many as
 #: `MANY` would leave behind.
 LITTLE_MEMORY = 12 * 1024
+#: Longer than a card takes to die and to be brought back: some 50 ms, if its
+#: host boots it.
+A_LIFE = sp.ms(100)
 MANY = 100
 
 
@@ -106,11 +117,18 @@ class Rig(NamedTuple):
         return steps - MEMORY_BASE
 
 
-@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST])
+@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST])
 def programs(request, firmware):
     """What a card that reports its errors runs, and where from."""
     # Some of the steps reset the card.
     return programs_of(request.param, firmware, from_rom=True)
+
+
+#: For a test whose card's CPU plays a script of its own, which takes a card
+#: without a real CPU.
+with_a_script = pytest.mark.parametrize(
+    "programs", [STAND_IN, STAND_IN_FROM_HOST], indirect=True
+)
 
 
 @pytest.fixture
@@ -394,6 +412,7 @@ class TestWhenAHostAsksForItsCardsErrors:
         assert [record.missed for record in before] == [0] * RING_HOLDS
         assert after.missed == too_many
 
+    @with_a_script
     def test_one_whose_record_was_on_its_way_at_the_last_look_is_there_later(
         self, on_a_card
     ):
@@ -414,6 +433,7 @@ class TestWhenAHostAsksForItsCardsErrors:
         assert (before.counts.total, before.records) == (1, ())
         assert len(after.records) == 1
 
+    @with_a_script
     def test_the_card_writes_records_from_when_it_is_up(self, on_a_card):
         def steps(rig):
             status = yield sp.read32(
@@ -693,6 +713,7 @@ class TestWhenACardDies:
             Event(2, MEMORY, FATAL, where=THE_FIRMWARES),
         ]
 
+    @with_a_script
     def test_the_record_is_read_though_it_comes_after_the_news(self, on_a_card):
         def steps(rig):
             rig.inject(THE_FIRMWARES)
@@ -765,6 +786,13 @@ class TestWhenACardDies:
 
         assert on_a_card(steps).death == ITS_DEATH
 
+    # Not on a card that starts from its flash: a ROM that copies the firmware
+    # out of it so often takes half a minute.
+    @pytest.mark.parametrize(
+        "programs",
+        [STAND_IN, STAND_IN_FROM_HOST, ZEPHYR_FROM_HOST],
+        indirect=True,
+    )
     def test_what_it_never_answered_leaves_the_hosts_memory_free(
         self, on_a_card
     ):
@@ -776,11 +804,16 @@ class TestWhenACardDies:
                 yield from failure_of(rig.card.wait(job), sp.CardWasReset)
             return (yield from one_more_than(rig.card, 1))
 
-        assert on_a_card(steps, memory_size=LITTLE_MEMORY) == a_float(2)
+        answer = on_a_card(
+            steps, memory_size=LITTLE_MEMORY, patience=MANY * A_LIFE
+        )
+
+        assert answer == a_float(2)
 
 
 @pytest.mark.platform
 class TestWhenACardDiesAgainAtOnce:
+    @with_a_script
     def test_the_runtime_stops_after_a_few_tries_and_says_so(self, on_a_card):
         firmware = dying_as_it_starts()
 
@@ -793,6 +826,7 @@ class TestWhenACardDiesAgainAtOnce:
         # enables it then.
         assert len(firmware.starts) <= 4
 
+    @with_a_script
     def test_one_that_comes_up_in_the_end_is_up(self, on_a_card):
         def steps(rig):
             return (yield from one_more_than(rig.card, 1))
@@ -828,7 +862,9 @@ class TestWhenACardDiesAgainAtOnce:
                 answer = yield from one_more_than(rig.card, 1)
             return answer
 
-        assert on_a_card(steps) == a_float(2)
+        answer = on_a_card(steps, patience=MORE_THAN_IT_TRIES * A_LIFE)
+
+        assert answer == a_float(2)
 
 
 @pytest.mark.platform
@@ -849,6 +885,7 @@ class TestWhenACardThatItsFabricsManagerBootsKeepsDying:
 
 @pytest.mark.platform
 class TestWhenACardsFirmwareIsFromBeforeThereWereErrors:
+    @with_a_script
     def test_the_card_is_as_good_without(self, on_a_card):
         def steps(rig):
             rig.inject(NOBODYS, corrected=True)
@@ -865,6 +902,7 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereErrors:
 
 class TestWhenACardNeverLetsGoOfItsEventRing:
     @pytest.mark.platform
+    @with_a_script
     def test_closing_it_says_that_its_memory_is_not_free(self, on_a_card):
         """The runtime waits for a second."""
         stops = []
