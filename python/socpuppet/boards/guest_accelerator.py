@@ -162,6 +162,7 @@ def guest_accelerator(
     memory_size: int = MEMORY_SIZE,
     scale_up: bool = False,
     neighbours: int = 0,
+    channels: int = 0,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
 
@@ -183,6 +184,10 @@ def guest_accelerator(
     Or with `neighbours`, each card has a forwarder with a port for each of
     so many, for a board that joins them with no switch to join by
     `connect_neighbours`, as `guest_grid` does.
+
+    With `channels`, each card has so many data channels, one for each of
+    several users (docs/models/accelerator-frontend.md#channels): in the
+    guest, for each program that has the card's device open.
     """
     _refuse_cards_a_guest_has_no_room_for(cards)
     scripts: Sequence[Script | None] = (
@@ -205,6 +210,7 @@ def guest_accelerator(
             boot=boot,
             memory_size=memory_size,
             neighbours=neighbours,
+            channels=channels,
         )
         placed.append(card)
         hosts.append(host)
@@ -224,16 +230,17 @@ def guest_grid(
     firmware: Sequence[Script] | None = None,
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
+    channels: int = 0,
 ) -> GuestAcceleratorBoard:
     """🧦 Describe a grid of `rows` by `columns` cards, served to a QEMU guest.
 
     The cards come row by row, each with a forwarder, joined to every card
     of its row and of its column by the grid's one rule
     (`socpuppet.boards.grid.links_of`), and served by a host of its own as
-    `guest_accelerator`'s are. `firmware`, `boot` and `memory_size` are as
-    it has them. The guest is the grid's head node: its fabric manager
-    reaches each forwarder in its own card's BAR0. A grid need not be
-    square, and has at most `MOST_CARDS`.
+    `guest_accelerator`'s are. `firmware`, `boot`, `memory_size` and
+    `channels` are as it has them. The guest is the grid's head node: its
+    fabric manager reaches each forwarder in its own card's BAR0. A grid need
+    not be square, and has at most `MOST_CARDS`.
     """
     refuse_unless_a_grid(rows, columns)
     board = guest_accelerator(
@@ -242,6 +249,7 @@ def guest_grid(
         boot=boot,
         memory_size=memory_size,
         neighbours=rows + columns - 2,
+        channels=channels,
     )
     for (card, port), (other, far_port) in links_of(rows=rows, columns=columns):
         connect_neighbours(
@@ -406,10 +414,12 @@ def _add_a_card_and_its_host(
     boot: Boot | None,
     memory_size: int,
     neighbours: int = 0,
+    channels: int = 0,
 ) -> tuple[AcceleratorCard, PlacedVfioUserHost]:
     """Card `number`, and the host that serves it to the guest.
 
-    With `neighbours`, it has a forwarder with a port for each of so many.
+    With `neighbours`, it has a forwarder with a port for each of so many, and
+    with `channels` so many data channels.
     """
     group = card_group(platform, number)
     card = add_accelerator_function(
@@ -421,6 +431,7 @@ def _add_a_card_and_its_host(
         memory_size=memory_size,
         serial_number=number,
         neighbours=neighbours,
+        channels=channels,
     )
     host = group.add(
         "host",
