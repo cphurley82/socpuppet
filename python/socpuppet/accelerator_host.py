@@ -30,8 +30,10 @@ from typing import NamedTuple, Protocol
 
 from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
 from socpuppet.accelerator_errors import (
+    CardDeath,
     CardErrors,
     CardHealth,
+    what_became_of_it,
 )
 from socpuppet.accelerator_messages import (
     HostBuffer,
@@ -99,7 +101,9 @@ class UserDriver(Protocol):
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled, and its firmware there to answer.
 
-        A reset of the card disables it.
+        A reset of the card disables it. One that says it has died is reset
+        here: the buffers of what it was doing are about to be given back, and
+        it must not reach them any more.
         """
         ...
 
@@ -164,6 +168,17 @@ class CardDriver(UserDriver, Protocol):
         """
         ...
 
+    @property
+    def death(self) -> CardDeath | None:
+        """What the card died of, if that is why it is not enabled.
+
+        A card that reports its errors can have one it cannot go on from
+        (docs/models/card-errors.md). The driver resets it when it finds it
+        so, `enabled` is false from then on, and this says why until `enable`.
+        None for a card somebody else reset.
+        """
+        ...
+
     def errors(self) -> Steps[CardErrors]:
         """What the card has said of its errors by now.
 
@@ -173,14 +188,18 @@ class CardDriver(UserDriver, Protocol):
         ...
 
     def receive(self) -> Steps[bytes]:
-        """Take the next response from the ring, waiting for one."""
+        """Take the next response from the ring, waiting for one.
+
+        Raises CardWasReset if the card dies first, on a card that says so.
+        """
         ...
 
     def enable(self) -> Steps[None]:
         """Enable the card, and wait for its firmware to say it is ready.
 
         A card that boots from its host, and that nothing has booted since
-        it was powered on or reset, is booted first.
+        it was powered on or reset, is booted first. Raises CardKeepsDying if
+        the card dies again and again before it has answered anything.
         """
         ...
 
@@ -452,16 +471,21 @@ class CardUser(abc.ABC):
         except BaseException:
             self._driver.free(input_buffer)
             raise
-        yield from self._driver.fill(input_buffer, input_)
-        id_ = yield from self.send(
-            Request(
-                opcode=accelerator_request.OPCODE_EXECUTE,
-                handle=handle,
-                from_host=input_buffer,
-                to_host=output,
-                entry=entry,
+        try:
+            yield from self._driver.fill(input_buffer, input_)
+            id_ = yield from self.send(
+                Request(
+                    opcode=accelerator_request.OPCODE_EXECUTE,
+                    handle=handle,
+                    from_host=input_buffer,
+                    to_host=output,
+                    entry=entry,
+                )
             )
-        )
+        except BaseException:
+            self._driver.free(input_buffer)
+            self._driver.free(output)
+            raise
         return Job(id_, input_buffer, output, self._life, self._channel)
 
     def finished(self, job: Job) -> Steps[bool]:
@@ -499,8 +523,8 @@ class CardUser(abc.ABC):
         """Wait for a run to finish, and return its output.
 
         ⚠️ Raises CardWasReset if the card was reset before the run
-        answered: it never will. Raises CardMemoryError if the program's
-        memory on the card went bad: load the program again.
+        answered, or died: it never will. Raises CardMemoryError if the
+        program's memory on the card went bad: load the program again.
         """
         self._refuse_anothers(job)
         try:
@@ -546,7 +570,7 @@ class CardUser(abc.ABC):
 
         💡 A reset by someone other than this runtime is seen here: the
         card is no longer enabled, and every handle from before is stale.
-        The card is left as it is: `recover` enables it again. ⚠️ A handle
+        The card is not enabled again: `recover` does that. ⚠️ A handle
         that another user of the card was given is a ValueError.
         """
         if isinstance(handle, Handle):
@@ -636,6 +660,8 @@ class Card(CardUser):
         #: once it has been asked. 💡 It is asked once, because it answers only
         #: when the run it is in the middle of has ended.
         self._speaks: int | None = None
+        #: What the card died of at the end of each life that ended so.
+        self._deaths: dict[int, CardDeath] = {}
 
     @property
     def boot_log(self) -> str:
@@ -646,6 +672,11 @@ class Card(CardUser):
         Empty for one that boots itself, which its host never hears boot.
         """
         return self._driver.boot_log
+
+    @property
+    def life(self) -> int:
+        """How many times the card has been reset, as this runtime knows."""
+        return self._life
 
     @property
     def boots_from_host(self) -> bool:
@@ -673,8 +704,8 @@ class Card(CardUser):
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
 
-        A card reset by someone else since the last request is recovered
-        first (`recover`), so that it can answer.
+        A card reset by someone else since the last request, or one that has
+        died, is recovered first (`recover`), so that it can answer.
         """
         yield from self.recover()
         return (yield from super().send(request))
@@ -755,17 +786,21 @@ class Card(CardUser):
     def was_reset(self) -> Steps[bool]:
         """Whether someone else has reset the card, and it is not yet back.
 
-        The card is left as it is, as by `check`: `recover` enables it again.
+        The card is not enabled again, as by `check`: `recover` does that. 💡
+        A card that has died is reset as soon as this runtime sees it, and
+        counts as one that was.
         """
         yield from self._look_for_a_reset()
         return self._disabled_by_a_reset
 
     def recover(self) -> Steps[None]:
-        """Enable the card again if someone else has reset it.
+        """Enable the card again if someone else has reset it, or it died.
 
         🎓 A reset by anyone but this runtime, a bus reset or another
         program's, leaves the card disabled, its programs gone. Every
-        handle from before is stale, as `reset` leaves them.
+        handle from before is stale, as `reset` leaves them. So it is with a
+        card that had an error it could not go on from: the runtime reset it
+        when it saw. Raises CardKeepsDying if that goes on happening.
         """
         yield from self._look_for_a_reset()
         if self._disabled_by_a_reset:
@@ -779,8 +814,8 @@ class Card(CardUser):
     def _look_for_a_reset(self) -> Steps[None]:
         """Look for a reset by someone else: the card is not enabled.
 
-        If it has been, what the card held is forgotten here too. The card
-        itself is not touched.
+        If it has been, what the card held is forgotten here too, and it is
+        not enabled again. The driver has reset it itself if it had died.
         """
         if (
             self.is_open
@@ -788,17 +823,24 @@ class Card(CardUser):
             and not (yield from self._driver.enabled())
         ):
             self._disabled_by_a_reset = True
-            self._started_again()
+            self._started_again(self._driver.death)
 
     def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
         """Why `sent` will never be answered: the card was reset since."""
         yield from self._look_for_a_reset()
         if sent.life == self._life:
             return None
+        death = self.death_in(sent.life)
         return CardWasReset(
-            f"The card was reset before it answered request {sent.id}, and "
-            "has forgotten it. Load the program again, and run it again."
+            f"The card {what_became_of_it(death)} before it answered request "
+            f"{sent.id}, and has forgotten it. Load the program again, and "
+            "run it again.",
+            death=death,
         )
+
+    def death_in(self, life: int) -> CardDeath | None:
+        """What the card died of in its `life`, or None if it did not."""
+        return self._deaths.get(life)
 
     def reset(self) -> Steps[None]:
         """Reset the card, as at power-on, and open it again.
@@ -807,13 +849,20 @@ class Card(CardUser):
         link goes down until its firmware has trained it again. A request
         it had not answered never will be. Every channel goes with it.
         """
+        # If it has died, its users are to hear of what.
+        yield from self._look_for_a_reset()
         yield from self._driver.reset()
         # The driver enables it again, whoever had reset it before.
         self._disabled_by_a_reset = False
         self._started_again()
 
-    def _started_again(self) -> None:
-        """Forget what the card held before it started again."""
+    def _started_again(self, death: CardDeath | None = None) -> None:
+        """Forget what the card held before it started again.
+
+        `death` is what it died of, if that was why.
+        """
+        if death is not None:
+            self._deaths[self._life] = death
         # It may have other firmware now.
         self._speaks = None
         self._early.clear()
@@ -834,6 +883,8 @@ class CardChannel(CardUser):
         super().__init__(driver)
         self._card = card
         self._is_closed = False
+        #: The card's life the channel is of, which it ends with.
+        self._life = card.life
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID."""
@@ -911,11 +962,16 @@ class CardChannel(CardUser):
             )
         if (yield from self._driver.enabled()):
             return None
-        how = "reset" if self._card.is_open else "closed"
+        # The card's own user may not have looked yet, and it keeps what the
+        # card died of.
+        yield from self._card.was_reset()
+        death = self._card.death_in(self._life)
+        how = what_became_of_it(death) if self._card.is_open else "was closed"
         return ChannelLost(
-            f"The card was {how}, and this channel went with it, its programs "
+            f"The card {how}, and this channel went with it, its programs "
             "and its runs. Once the card is up again, open another with its "
-            "open_channel(), and load them again."
+            "open_channel(), and load them again.",
+            death=death,
         )
 
 
@@ -986,7 +1042,7 @@ def reset_through_its_register(registers: int) -> Steps[None]:
     )
 
 
-class _PcieRings:
+class _PcieRings(abc.ABC):
     """🎭 One pair of a card's rings, worked through its registers.
 
     `registers` is where the pair's registers are: 💡 a channel has each at
@@ -1024,6 +1080,7 @@ class _PcieRings:
         while (
             yield from self._get(accelerator_rings.CHANNEL_REQUEST_HEAD)
         ) == (next_tail):
+            yield from self._refuse_if_down()
             yield wait(_A_MOMENT)
         slot = self._requests + self._request_tail * accelerator_request.SIZE
         yield write(slot, request)
@@ -1045,7 +1102,28 @@ class _PcieRings:
         yield from self._set(
             accelerator_rings.CHANNEL_RESPONSE_HEAD, self._response_head
         )
+        self._health.count_deaths_afresh()
         return response
+
+    @abc.abstractmethod
+    def enabled(self) -> Steps[bool]:
+        """Whether these rings are enabled, and the firmware there."""
+
+    def _refuse_if_down(self) -> Steps[None]:
+        """Raise CardWasReset if whoever waits for the card waits in vain.
+
+        💡 Only a card that reports its errors is asked, since only it can say
+        that it has died: on another this does nothing.
+        """
+        if not self._health.is_known or (yield from self.enabled()):
+            return
+        death = self._health.death
+        raise CardWasReset(
+            f"The card {what_became_of_it(death)} while its host waited for "
+            "it, and has forgotten every program and request. Load what you "
+            "need again.",
+            death=death,
+        )
 
     def allocate(self, length: int) -> HostBuffer:
         """A buffer of `length` bytes of the driver's memory."""
@@ -1102,7 +1180,11 @@ class _PcieRings:
         return (yield from self._look_until(self._is_ready, longest=longest))
 
     def _is_ready(self) -> Steps[bool]:
-        """Whether the firmware has said it takes requests."""
+        """Whether the firmware has said it takes requests.
+
+        Raises CardWasReset if it never will.
+        """
+        yield from self._refuse_if_down()
         status = yield from self._get(accelerator_rings.CHANNEL_STATUS)
         return bool(status & accelerator_rings.CHANNEL_STATUS_READY)
 
@@ -1206,6 +1288,8 @@ class _PcieChannelDriver(_PcieRings):
         The channel's memory is given back when it is found so.
         """
         if self._is_closing and not self._is_closed:
+            # A dead card never lets go, and one that is reset has.
+            yield from self._health.look()
             status = yield from self._get(accelerator_rings.CHANNEL_STATUS)
             if not status & accelerator_rings.CHANNEL_STATUS_RELEASING:
                 self.give_back()
@@ -1273,11 +1357,17 @@ class PcieCardDriver(_PcieRings):
         self.boots_from_host = False
         self.boot_log = ""
 
+    @property
+    def death(self) -> CardDeath | None:
+        """What the card died of, if that is why it is not enabled."""
+        return self._health.death
+
     def enable(self) -> Steps[None]:
         """Tell the card where the rings are, enable it, and wait for it.
 
         A card that boots from its host is booted first, unless its
-        firmware runs already.
+        firmware runs already. One that dies meanwhile is reset and enabled
+        again, a few times. Then it raises CardKeepsDying.
         """
         yield from self._health.meet()
         yield from self._health.look()
@@ -1285,6 +1375,22 @@ class PcieCardDriver(_PcieRings):
         # was, and holds nothing of any channel's.
         for channel in self._channels.values():
             channel.give_back()
+        while True:
+            self._health.refuse_if_it_keeps_dying(boot_log=self.boot_log)
+            self._health.death = None
+            try:
+                yield from self._try_to_enable()
+            except CardWasReset:
+                if self.death is None:
+                    raise
+            else:
+                return
+
+    def _try_to_enable(self) -> Steps[None]:
+        """Boot the card if it needs it, and enable it and its event ring.
+
+        Raises CardWasReset if it dies meanwhile.
+        """
         stage = yield from self._get(accelerator_rings.BOOT_STAGE)
         self.boots_from_host = (
             stage != accelerator_rings.BOOT_STAGE_BOOTS_ITSELF
@@ -1323,16 +1429,27 @@ class PcieCardDriver(_PcieRings):
         )
 
     def _has_records_on(self) -> Steps[bool]:
-        """Whether the card writes a record of each error, if it is to."""
+        """Whether the card writes a record of each error, if it is to.
+
+        Raises CardWasReset if it never will.
+        """
+        yield from self._refuse_if_down()
         return (yield from self._health.has_records_on())
 
     def receive(self) -> Steps[bytes]:
-        """Take the next response, waiting for the card's interrupt."""
-        while (response := (yield from self.poll())) is None:
+        """Take the next response, waiting for the card's interrupt.
+
+        💡 Any of the card's vectors ends the wait, so an error is seen as
+        soon as the card interrupts for it. Raises CardWasReset if the card
+        has died.
+        """
+        while True:
+            # Before the ring is looked at: one of before a reset is not to be
+            # read, and an error may be what the interrupt was for.
+            yield from self._refuse_if_down()
+            if (response := (yield from self.poll())) is not None:
+                return response
             yield from self._interrupt()
-            # An error may be what it was for.
-            yield from self._health.look()
-        return response
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it.
@@ -1340,6 +1457,7 @@ class PcieCardDriver(_PcieRings):
         And so does a CPU that has started again by itself, bitten by its
         watchdog say, on a card that boots from its host. The frontend was
         not reset, so it still says `ENABLE`, but the CPU is back in its ROM.
+        A card that says it has died is reset here (`death`).
         """
         yield from self._health.look()
         control = yield from self._get(accelerator_rings.CONTROL)
@@ -1416,11 +1534,17 @@ class PcieCardDriver(_PcieRings):
 
     def _has_let_go_of_records(self) -> Steps[bool]:
         """Whether the card is done with the event ring, if it had one."""
+        # A dead card never lets go, and one that is reset has.
+        yield from self._health.look()
         return (yield from self._health.has_let_go_of_records())
 
     def reset(self) -> Steps[None]:
-        """Reset the card, and enable it again once it has started."""
+        """Reset the card, and enable it again once it has started.
+
+        However often it has died: whoever asks may have mended it.
+        """
         yield from self._health.reset()
+        self._health.count_deaths_afresh()
         yield from self.enable()
 
     def errors(self) -> Steps[CardErrors]:

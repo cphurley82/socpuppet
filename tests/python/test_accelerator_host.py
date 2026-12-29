@@ -133,6 +133,20 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
         assert isinstance(play(steps(), nothing_on_the_bus), sp.CardChannel)
 
 
+class TestARunThatCannotBeSent:
+    def test_leaves_nothing_in_the_drivers_memory(self):
+        driver = DriverOfACardThatIsGone(INTERFACE_VERSION_FIFTH)
+        card = sp.Card(driver)
+
+        def steps():
+            with pytest.raises(sp.CardWasReset):
+                yield from card.execute(1, b"spam", 4)
+
+        play(steps(), nothing_on_the_bus)
+
+        assert driver.held == []
+
+
 class TestWhenTheRuntimeResetsACardThatWasLoadingAProgram:
     def test_whoever_waits_for_the_load_is_told_that_it_is_lost(self):
         card = sp.Card(DriverOfACardThatSpeaks(INTERFACE_VERSION_FIFTH))
@@ -152,6 +166,7 @@ class DriverOfACardThatSpeaks:
     every request with that, and has a channel for whoever asks."""
 
     boots_from_host = False
+    death = None
 
     def __init__(self, version):
         self._asked = 0
@@ -202,11 +217,33 @@ class DriverOfACardThatSpeaks:
         return self._identity.to_bytes()
 
 
+class DriverOfACardThatIsGone(DriverOfACardThatSpeaks):
+    """🎭 The driver of a card that is reset just before anything is sent to
+    it. `held` has the buffers that have not been given back."""
+
+    def __init__(self, version):
+        super().__init__(version)
+        self.held = []
+
+    def allocate(self, length):
+        buffer = super().allocate(length)
+        self.held.append(buffer)
+        return buffer
+
+    def free(self, buffer):
+        self.held.remove(buffer)
+
+    def send(self, request):
+        yield from ()
+        raise sp.CardWasReset("The card was reset.")
+
+
 class EnablingDriver:
     """🎭 A card's driver that keeps only whether its card is enabled, and
     counts the times it is asked to enable it."""
 
     boots_from_host = False
+    death = None
 
     def __init__(self):
         self.enabled_now = True

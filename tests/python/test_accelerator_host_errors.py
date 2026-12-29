@@ -1,10 +1,10 @@
-"""🧵 The runtime reads its card's errors.
+"""🧵 The runtime reads its card's errors, and sees to a card that has died.
 
-A card that reports its errors counts each, and writes a record of it for
-its host (docs/models/card-errors.md). Here the host is scripted, 🧵 Python
-has the card's memory go wrong, and 🎭 the stand-in for the card's firmware
-answers, on a card that boots itself and on one that its host boots. What the
-card owes its host is the errors' contract
+A card that reports its errors counts each, writes a record of it for its
+host, and says so if it cannot go on (docs/models/card-errors.md). Here the
+host is scripted, 🧵 Python has the card's memory go wrong, and 🎭 the
+stand-in for the card's firmware answers, on a card that boots itself and on
+one that its host boots. What the card owes its host is the errors' contract
 (test_accelerator_errors_contract.py).
 """
 
@@ -15,11 +15,12 @@ import pytest
 
 import socpuppet as sp
 from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
-from card_programs import FLOAT, adding
+from card_programs import FLOAT, adding, waiting_for_nobody
 from scripts import play, with_a_say
 from socpuppet import tensor_operations
 from socpuppet.accelerator_errors import RING_SIZE, ErrorReader
 from socpuppet.accelerator_host import (
+    LOOK_AGAIN,
     PcieCardDriver,
     reset_through_its_register,
 )
@@ -33,6 +34,8 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
+from socpuppet.boards.scripted_host import RAM_SIZE
+from socpuppet.fabric_manager import CardDidNotBoot, boot_those_that_wait
 from socpuppet.regs import (
     accelerator_event,
     accelerator_frontend,
@@ -42,21 +45,35 @@ from socpuppet.regs import (
 
 MEMORY = accelerator_event.SOURCE_MEMORY
 ENGINE = accelerator_event.SOURCE_ENGINE
+FIRMWARE = accelerator_event.SOURCE_FIRMWARE
 CORRECTED = accelerator_event.SEVERITY_CORRECTED
 CONTAINED = accelerator_event.SEVERITY_CONTAINED
 FATAL = accelerator_event.SEVERITY_FATAL
-#: In memory that no program here has.
+#: In the firmware's own memory, and in memory that no program here has.
+THE_FIRMWARES = 0x10
 NOBODYS = 0x80_0000
+#: What a card died of that `Rig.kill` has killed.
+ITS_DEATH = sp.CardDeath(accelerator_rings.FATAL_MEMORY, THE_FIRMWARES)
 #: Longer than the card takes to start a run, or to look for errors.
 LONG_ENOUGH = sp.ms(1)
 #: How long a test's steps have, unless they are to wait for longer.
 PATIENCE = sp.ms(300)
 #: Time for the card to write one record.
 ONE_RECORDS_TIME = sp.us(50)
+#: Far less than the runtime waits for a card that says nothing, and more than
+#: it takes to do something about one that has.
+SOON = sp.ms(1)
+#: How many deaths running the runtime puts up with, and more.
+IT_TRIES = 3
+MORE_THAN_IT_TRIES = 5
 NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
 #: How many records the event ring the runtime makes has room for: one slot is
 #: always empty.
 RING_HOLDS = RING_SIZE // accelerator_event.SIZE - 1
+#: Enough of the host's memory for a few requests, and not for as many as
+#: `MANY` would leave behind.
+LITTLE_MEMORY = 12 * 1024
+MANY = 100
 
 
 class Rig(NamedTuple):
@@ -66,10 +83,18 @@ class Rig(NamedTuple):
     platform: sp.Platform
     #: 🧵 The card as it is placed on its board.
     placed: object
+    #: What the steps put here says that they are about to wait.
+    waiting: list
 
     def inject(self, address, *, corrected=False):
         """Have the card's memory go wrong at `address`, now."""
         self.placed.memory_errors.inject(address, corrected=corrected)
+
+    def kill(self):
+        """Have the card's memory go wrong where its firmware keeps its own
+        notes, and give the card time to say so."""
+        self.inject(THE_FIRMWARES)
+        yield sp.wait(LONG_ENOUGH)
 
     def where_the_last_run_was(self):
         """An address in the memory of the program that the card ran last:
@@ -93,24 +118,30 @@ def on_a_card(programs):
     """Runs `steps(rig)`, the host's, to their end, on a card that is up.
     Returns what they return.
 
-    The steps have `patience`, simulated time, to get to their end. The card's
-    CPU plays `firmware`, or what the kind of card has.
+    `meanwhile(rig)` is done once the steps have said that they are about to
+    wait, and have had time to. The steps have `patience`, simulated time, to
+    get to their end. The card's CPU plays `firmware`, or what the kind of
+    card has.
     """
 
     def run(
         steps,
         *,
+        meanwhile=None,
         firmware=None,
         errors=True,
+        memory_size=RAM_SIZE,
         patience=PATIENCE,
     ):
-        returned = []
+        returned, rigs, waiting = [], [], []
         images = programs.images()
 
         def host():
-            card = yield from bring_up_the_card(images=images)
-            rig = Rig(card, board.platform, board.card)
-            returned.append((yield from steps(rig)))
+            card = yield from bring_up_the_card(
+                images=images, memory_size=memory_size
+            )
+            rigs.append(Rig(card, board.platform, board.card, waiting))
+            returned.append((yield from steps(rigs[0])))
 
         board = accelerator(
             host=host,
@@ -121,6 +152,11 @@ def on_a_card(programs):
         )
         board.platform.build()
         programs.load(board.platform, board.card)
+        if meanwhile is not None:
+            board.platform.run_until(lambda: bool(waiting), timeout=sp.ms(100))
+            board.platform.run(LONG_ENOUGH)
+            assert not returned, "The host's script did not wait."
+            meanwhile(rigs[0])
         board.platform.run_until(lambda: bool(returned), timeout=patience)
         assert returned, "The host's script did not get to its end."
         return returned[0]
@@ -148,10 +184,62 @@ def have_an_error_seen(rig):
     return (yield from rig.card.errors())
 
 
+def itself(card):
+    """Steps that give the card itself, for its own user."""
+    yield from ()
+    return card
+
+
 def one_more_than(user, number):
     """Have `user`, a card's or a channel's, load a program and run it."""
     handle = yield from user.load(adding(1))
     return (yield from user.run(handle, a_float(number), FLOAT))
+
+
+def start_a_run_that_never_ends(user):
+    """Load a program that waits for nobody, and start it. Its run is under
+    way when these steps end."""
+    handle = yield from user.load(waiting_for_nobody())
+    job = yield from user.execute(handle, bytes(16), 16)
+    yield sp.wait(LONG_ENOUGH)
+    return job
+
+
+def dying_as_it_starts(*, times=None):
+    """🎭 A script for a card's CPU: the stand-in's, that gives up, for reason
+    7, whenever its host has enabled it: `times` over, or always.
+
+    `starts` has an entry for each time the card has started."""
+    starts = []
+
+    def script():
+        starts.append(True)
+        yield from scripted_firmware().script()
+
+    def give_up(operation, answer):
+        if operation == saying_it_is_ready and (
+            times is None or len(starts) <= times
+        ):
+            yield sp.write32(
+                FRONTEND_BASE + accelerator_frontend.ERROR_WHERE, 7
+            )
+            yield sp.write32(
+                FRONTEND_BASE + accelerator_frontend.REPORT,
+                FIRMWARE << accelerator_frontend.REPORT_SOURCE_SHIFT
+                | FATAL << accelerator_frontend.REPORT_SEVERITY_SHIFT,
+            )
+            yield sp.write32(
+                FRONTEND_BASE + accelerator_frontend.EVENTS_LOST, 1
+            )
+        return answer
+
+    saying_it_is_ready = sp.write32(
+        FRONTEND_BASE + accelerator_frontend.CONTROL,
+        accelerator_frontend.CONTROL_READY,
+    )
+    dying = with_a_say(script, give_up)
+    dying.starts = starts
+    return dying
 
 
 def from_before_errors():
@@ -464,6 +552,285 @@ class TestWhenAProgramsMemoryGoesBad:
 
 
 @pytest.mark.platform
+class TestWhenACardDies:
+    def test_a_run_under_way_ends_with_what_the_card_died_of(self, on_a_card):
+        def steps(rig):
+            job = yield from start_a_run_that_never_ends(rig.card)
+            yield from rig.kill()
+            return (yield from failure_of(rig.card.wait(job), sp.CardWasReset))
+
+        error = on_a_card(steps)
+
+        assert error.death == ITS_DEATH
+        assert "died (MEMORY, at 0x10)" in str(error)
+
+    def test_its_interrupt_wakes_whoever_waits_for_a_run(self, on_a_card):
+        def steps(rig):
+            job = yield from start_a_run_that_never_ends(rig.card)
+            rig.waiting.append("for the run")
+            yield from failure_of(rig.card.wait(job), sp.CardWasReset)
+            return rig.platform.time
+
+        died_at = []
+
+        def kill(rig):
+            died_at.append(rig.platform.time)
+            rig.inject(THE_FIRMWARES)
+
+        # And not the runtime's looking again after a while.
+        assert SOON < LOOK_AGAIN
+        assert on_a_card(steps, meanwhile=kill) - died_at[0] < SOON
+
+    def test_a_request_that_waits_for_its_answer_ends_so_too(self, on_a_card):
+        def steps(rig):
+            channel = yield from rig.card.open_channel()
+            yield from start_a_run_that_never_ends(channel)
+            rig.waiting.append("for the card to finish that run")
+            return (yield from failure_of(rig.card.identify(), sp.CardWasReset))
+
+        error = on_a_card(
+            steps, meanwhile=lambda rig: rig.inject(THE_FIRMWARES)
+        )
+
+        assert error.death == ITS_DEATH
+
+    @pytest.mark.parametrize("user", [itself, sp.Card.open_channel])
+    def test_a_request_that_waits_for_room_in_the_ring_does_too(
+        self, on_a_card, user
+    ):
+        def steps(rig):
+            sender = yield from user(rig.card)
+            job = yield from start_a_run_that_never_ends(sender)
+            rig.waiting.append("for room, before long")
+
+            def more_than_the_ring_holds():
+                for _ in range(20):
+                    yield from sender.abort(job._replace(id=0))
+                    yield from sender.start_load(adding(1))
+
+            return (
+                yield from failure_of(
+                    more_than_the_ring_holds(), sp.CardWasReset
+                )
+            )
+
+        error = on_a_card(
+            steps, meanwhile=lambda rig: rig.inject(THE_FIRMWARES)
+        )
+
+        assert error.death == ITS_DEATH
+
+    def test_each_of_its_users_is_told_and_can_have_another_channel(
+        self, on_a_card
+    ):
+        def steps(rig):
+            spam = yield from rig.card.open_channel()
+            eggs = yield from rig.card.open_channel()
+            job = yield from start_a_run_that_never_ends(spam)
+            yield from rig.kill()
+            errors = (
+                (yield from failure_of(spam.wait(job), sp.ChannelLost)),
+                (yield from failure_of(eggs.identify(), sp.ChannelLost)),
+            )
+            again = yield from rig.card.open_channel()
+            # Those that were lost still say of what.
+            later = yield from failure_of(eggs.identify(), sp.ChannelLost)
+            return (*errors, later), (yield from one_more_than(again, 1))
+
+        errors, answer = on_a_card(steps)
+
+        for error in errors:
+            assert error.death == ITS_DEATH
+            assert "died (MEMORY, at 0x10)" in str(error)
+        assert answer == a_float(2)
+
+    def test_the_runtime_brings_it_back_and_its_programs_are_gone(
+        self, on_a_card
+    ):
+        def steps(rig):
+            handle = yield from rig.card.load(adding(1))
+            yield from rig.kill()
+            yield from failure_of(
+                rig.card.run(handle, a_float(1), FLOAT), sp.StaleHandle
+            )
+            return (yield from one_more_than(rig.card, 1))
+
+        assert on_a_card(steps) == a_float(2)
+
+    def test_what_it_died_of_is_in_its_records_and_the_totals(self, on_a_card):
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            yield from rig.kill()
+            before = yield from rig.card.errors()
+            yield from rig.card.recover()
+            return before, (yield from rig.card.errors())
+
+        before, after = on_a_card(steps)
+
+        # Asking resets nothing: a dead card can be looked at.
+        assert before.counts.memory == (1, 0, 1)
+        assert after.counts.total == 0
+        assert after.totals.memory == (1, 0, 1)
+        assert [record.event for record in after.records] == [
+            Event(1, MEMORY, CORRECTED, where=NOBODYS),
+            Event(2, MEMORY, FATAL, where=THE_FIRMWARES),
+        ]
+
+    def test_the_record_is_read_though_it_comes_after_the_news(self, on_a_card):
+        def steps(rig):
+            rig.inject(THE_FIRMWARES)
+            # Seen as soon as can be.
+            while (
+                yield sp.read32(card_registers(0) + accelerator_rings.FATAL)
+            ) == accelerator_rings.FATAL_NONE:
+                yield sp.wait(sp.us(1))
+            yield from rig.card.recover()
+            return (yield from rig.card.errors())
+
+        [record] = on_a_card(
+            steps, firmware=slow_to_write_its_records()
+        ).records
+
+        assert record.event.severity == FATAL
+
+    def test_a_load_sent_before_is_lost_though_the_card_is_up_again(
+        self, on_a_card
+    ):
+        def steps(rig):
+            channel = yield from rig.card.open_channel()
+            yield from start_a_run_that_never_ends(channel)
+            loading = yield from rig.card.start_load(adding(1))
+            yield from rig.kill()
+            yield from rig.card.recover()
+            yield from rig.card.reset()
+            return (
+                yield from failure_of(
+                    rig.card.finish_load(loading), sp.CardWasReset
+                )
+            )
+
+        assert on_a_card(steps).death == ITS_DEATH
+
+    @pytest.mark.parametrize("closes", ["the card", "a channel"])
+    def test_closing_it_does_not_wait_for_it_to_let_go(self, on_a_card, closes):
+        def steps(rig):
+            channel = yield from rig.card.open_channel()
+            yield from rig.kill()
+            started = rig.platform.time
+            yield from (rig.card if closes == "the card" else channel).close()
+            return rig.platform.time - started
+
+        assert on_a_card(steps) < SOON
+
+    def test_a_run_lost_to_a_reset_after_that_is_not_lost_to_it(
+        self, on_a_card
+    ):
+        def steps(rig):
+            yield from rig.kill()
+            yield from rig.card.recover()
+            job = yield from start_a_run_that_never_ends(rig.card)
+            yield from reset_through_its_register(card_registers(0))
+            return (yield from failure_of(rig.card.wait(job), sp.CardWasReset))
+
+        error = on_a_card(steps)
+
+        assert error.death is None
+        assert "was reset" in str(error)
+
+    def test_a_run_is_lost_to_that_though_its_user_resets_the_card_first(
+        self, on_a_card
+    ):
+        def steps(rig):
+            job = yield from start_a_run_that_never_ends(rig.card)
+            yield from rig.kill()
+            yield from rig.card.reset()
+            return (yield from failure_of(rig.card.wait(job), sp.CardWasReset))
+
+        assert on_a_card(steps).death == ITS_DEATH
+
+    def test_what_it_never_answered_leaves_the_hosts_memory_free(
+        self, on_a_card
+    ):
+        def steps(rig):
+            for _ in range(MANY):
+                handle = yield from rig.card.load(adding(1))
+                job = yield from rig.card.execute(handle, bytes(FLOAT), FLOAT)
+                yield from rig.kill()
+                yield from failure_of(rig.card.wait(job), sp.CardWasReset)
+            return (yield from one_more_than(rig.card, 1))
+
+        assert on_a_card(steps, memory_size=LITTLE_MEMORY) == a_float(2)
+
+
+@pytest.mark.platform
+class TestWhenACardDiesAgainAtOnce:
+    def test_the_runtime_stops_after_a_few_tries_and_says_so(self, on_a_card):
+        firmware = dying_as_it_starts()
+
+        with pytest.raises(sp.CardKeepsDying) as failure:
+            on_a_card(lambda rig: None, firmware=firmware)
+
+        assert failure.value.death == (accelerator_rings.FATAL_FIRMWARE, 7)
+        assert "3 times" in str(failure.value)
+        # Once for each, or twice: the last reset starts it too, and nobody
+        # enables it then.
+        assert len(firmware.starts) <= 4
+
+    def test_one_that_comes_up_in_the_end_is_up(self, on_a_card):
+        def steps(rig):
+            return (yield from one_more_than(rig.card, 1))
+
+        answer = on_a_card(steps, firmware=dying_as_it_starts(times=2))
+
+        assert answer == a_float(2)
+
+    def test_it_is_left_be_until_it_is_asked_to_reset(self, on_a_card):
+        def steps(rig):
+            for _ in range(IT_TRIES - 1):
+                yield from rig.kill()
+                yield from rig.card.recover()
+            yield from rig.kill()
+            refusal = yield from failure_of(
+                rig.card.recover(), sp.CardKeepsDying
+            )
+            again = yield from failure_of(
+                rig.card.identify(), sp.CardKeepsDying
+            )
+            yield from rig.card.reset()
+            return refusal, again, (yield from one_more_than(rig.card, 1))
+
+        refusal, again, answer = on_a_card(steps)
+
+        assert refusal.death == again.death == ITS_DEATH
+        assert answer == a_float(2)
+
+    def test_it_is_not_at_once_if_it_answered_in_between(self, on_a_card):
+        def steps(rig):
+            for _ in range(MORE_THAN_IT_TRIES):
+                yield from rig.kill()
+                answer = yield from one_more_than(rig.card, 1)
+            return answer
+
+        assert on_a_card(steps) == a_float(2)
+
+
+@pytest.mark.platform
+class TestWhenACardThatItsFabricsManagerBootsKeepsDying:
+    @pytest.mark.parametrize("programs", [STAND_IN_FROM_HOST], indirect=True)
+    def test_it_is_one_that_did_not_boot_like_any_other(self, on_a_card):
+        def steps(rig):
+            for _ in range(IT_TRIES):
+                yield from rig.kill()
+                [event] = yield from boot_those_that_wait({5: rig.card})
+            return event
+
+        event = on_a_card(steps)
+
+        assert isinstance(event, CardDidNotBoot)
+        assert event.error.death.source == accelerator_rings.FATAL_MEMORY
+
+
+@pytest.mark.platform
 class TestWhenACardsFirmwareIsFromBeforeThereWereErrors:
     def test_the_card_is_as_good_without(self, on_a_card):
         def steps(rig):
@@ -607,6 +974,20 @@ class TestWhenADriverReadsACardsRecords:
 
         assert [record.event for record in errors.records] == records
 
+    def test_a_card_that_died_without_one_is_acknowledged_all_the_same(self):
+        card = CardOfRegisters({})
+        card.play(card.reader.enable())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 1,
+            accelerator_rings.EVENTS_LOST: 1,
+            accelerator_rings.FATAL: accelerator_rings.FATAL_FIRMWARE,
+        }
+
+        death = card.play(card.reader.look())
+
+        assert death == sp.CardDeath(accelerator_rings.FATAL_FIRMWARE, where=0)
+        assert card.heads == [0]
+
     def test_as_many_after_a_reset_as_before_it_are_read_too(self):
         [record] = corrected_ones(1)
         one_error = {
@@ -624,6 +1005,29 @@ class TestWhenADriverReadsACardsRecords:
         errors = card.play(card.reader.errors())
 
         assert [each.event for each in errors.records] == [record, record]
+
+    def test_a_card_that_died_before_its_ring_was_enabled_counts_once(self):
+        corrected = (
+            accelerator_rings.ERRORS + accelerator_rings.ERRORS_CORRECTED
+        )
+        card = CardOfRegisters(
+            {
+                accelerator_rings.ERROR_SEQUENCE: 1,
+                accelerator_rings.EVENTS_LOST: 1,
+                corrected: 1,
+            }
+        )
+        card.play(card.reader.look())
+        card.registers |= {
+            accelerator_rings.ERROR_SEQUENCE: 2,
+            accelerator_rings.EVENTS_LOST: 2,
+            accelerator_rings.FATAL: accelerator_rings.FATAL_MEMORY,
+        }
+
+        card.play(card.reader.enable())
+        errors = card.play(card.reader.errors())
+
+        assert errors.totals.memory.corrected == 1
 
 
 class TestWhatARecordSays:
@@ -657,3 +1061,15 @@ class TestWhatARecordSays:
     )
     def test_printed_it_is_a_line_for_a_log(self, record, line):
         assert str(record) == line
+
+
+class TestWhatADeathSays:
+    def test_of_a_card_whose_watchdog_bit_that_it_did(self):
+        death = sp.CardDeath(accelerator_rings.FATAL_FIRMWARE, where=0)
+
+        assert "watchdog" in str(death)
+
+    def test_of_a_card_whose_firmware_gave_up_its_reason(self):
+        death = sp.CardDeath(accelerator_rings.FATAL_FIRMWARE, where=7)
+
+        assert str(death) == "FIRMWARE, its reason 7"

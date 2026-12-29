@@ -14,15 +14,24 @@ from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
 from socpuppet.accelerator_messages import Event, HostBuffer
-from socpuppet.errors import NoErrorReports
-from socpuppet.ops import Steps, read, read32, write32
+from socpuppet.errors import CardKeepsDying, NoErrorReports
+from socpuppet.ops import Steps, read, read32, wait, write32
 from socpuppet.regs import accelerator_event, accelerator_rings
+from socpuppet.time import ms, us
 
 #: How many records the event ring has room for, and one more, since one slot
 #: is always empty.
 _SLOTS = 32
 #: How many bytes of the host's memory the ring takes.
 RING_SIZE = _SLOTS * accelerator_event.SIZE
+#: How long a card that has died is given to write the record of what it died
+#: of, which it does just after it says it has, and how long between looks.
+_LAST_RECORD_TIMEOUT = ms(1)
+_A_MOMENT = us(1)
+#: How many times running a card may die without having answered a request
+#: before the driver leaves it be: it would most likely die again, for ever.
+_MOST_DEATHS = 3
+
 type Allocate = Callable[[int], HostBuffer]
 
 
@@ -100,6 +109,21 @@ class CardErrors(NamedTuple):
     records: tuple[ErrorRecord, ...]
 
 
+class CardDeath(NamedTuple):
+    """What a card died of: an error it could not go on from."""
+
+    #: Where it arose, one of `accelerator_rings.FATAL_*`.
+    source: int
+    #: Where exactly, as `FATAL_WHERE` says it, in the source's own terms.
+    where: int
+
+    def __str__(self) -> str:
+        source = name_of(self.source, "FATAL_")
+        if self.source == accelerator_rings.FATAL_FIRMWARE and not self.where:
+            return f"{source}, which hung, and its watchdog bit"
+        return f"{source}, {_place(self.source, self.where)}"
+
+
 class ErrorReader:
     """🧵 A driver's side of the errors of a card that reports them.
 
@@ -118,8 +142,8 @@ class ErrorReader:
         self._last_read = 0
         #: How many records it has read since the card was last reset.
         self._read = 0
-        #: The number of the last error up to which every one has been seen
-        #: to, or 0: read, or found to have no record.
+        #: The number of the last error of a card that is well up to which
+        #: every one has been seen to, or 0: read, or found to have no record.
         self._settled = 0
         #: Every record it has read.
         self._records: list[ErrorRecord] = []
@@ -145,7 +169,7 @@ class ErrorReader:
             ),
         }.items():
             yield from self._set(register, value)
-        # It is not if the card is not ready after all.
+        # It is not if the card has died meanwhile.
         self._is_on = yield from self._is_enabled()
 
     def disable(self) -> Steps[None]:
@@ -166,8 +190,8 @@ class ErrorReader:
         status = yield from self._get(accelerator_rings.EVENT_STATUS)
         return not status & accelerator_rings.EVENT_STATUS_RELEASING
 
-    def look(self) -> Steps[None]:
-        """Read every record there is.
+    def look(self) -> Steps[CardDeath | None]:
+        """Read every record there is. What the card died of, if it has.
 
         What a driver does when the card interrupts on `EVENT_VECTOR`, and it
         does no harm at any other time. 💡 One register says that there has
@@ -175,13 +199,19 @@ class ErrorReader:
         """
         latest = yield from self._get(accelerator_rings.ERROR_SEQUENCE)
         if latest == self._settled:
-            return
+            return None
         yield from self._take_the_records()
         if latest != self._counts.total:
             # In case somebody else resets the card before the next look.
             yield from self._read_the_counts()
+        source = yield from self._get(accelerator_rings.FATAL)
+        if source != accelerator_rings.FATAL_NONE:
+            yield from self._wait_for_the_last_record()
+            where = yield from self._get(accelerator_rings.FATAL_WHERE)
+            return CardDeath(source, where)
         if (yield from self._has_accounted_for(latest)):
             self._settled = latest
+        return None
 
     def errors(self) -> Steps[CardErrors]:
         """What there is to know of the card's errors by now."""
@@ -217,8 +247,8 @@ class ErrorReader:
                 )
                 self._keep(Event.from_bytes(slot))
                 self._head = (self._head + 1) % _SLOTS
-            # Even if there was none: the card may be waiting for this
-            # acknowledgement.
+            # Even if there was none: a card that died without a record waits
+            # for this acknowledgement.
             yield from self._set(accelerator_rings.EVENT_HEAD, self._head)
             # What the card wrote meanwhile has no interrupt of its own.
             waiting = (yield from self._waiting()) or None
@@ -243,6 +273,19 @@ class ErrorReader:
         self._records.append(ErrorRecord(event, missed))
         self._last_read = event.sequence
         self._read += 1
+
+    def _wait_for_the_last_record(self) -> Steps[None]:
+        """Give a card that has died a moment to write what it died of.
+
+        💡 It says it has died before it writes the record, so a host that
+        looks in between finds the one and not the other.
+        """
+        last = yield from self._get(accelerator_rings.ERROR_SEQUENCE)
+        for _ in range(_LAST_RECORD_TIMEOUT // _A_MOMENT):
+            if (yield from self._has_accounted_for(last)):
+                return
+            yield wait(_A_MOMENT)
+            yield from self._take_the_records()
 
     def _has_accounted_for(self, last: int) -> Steps[bool]:
         """Whether every error up to number `last` is read, or has no record.
@@ -293,6 +336,15 @@ class CardHealth:
         self._allocate = allocate
         #: Who reads the errors, once the card has said that it reports them.
         self._reader: ErrorReader | None = None
+        #: What the card died of, until it is brought up again.
+        self.death: CardDeath | None = None
+        #: How many times it has died since it last answered a request.
+        self._deaths = 0
+
+    @property
+    def is_known(self) -> bool:
+        """Whether the card reports its errors: then it can say it has died."""
+        return self._reader is not None
 
     def meet(self) -> Steps[None]:
         """See whether the card reports its errors, unless that is known."""
@@ -306,9 +358,19 @@ class CardHealth:
             )
 
     def look(self) -> Steps[None]:
-        """See to what the card says of its errors, if it says anything."""
-        if self._reader is not None:
-            yield from self._reader.look()
+        """See to what the card says of its errors, and reset it if it died.
+
+        `death` says what of. ⚠️ It is reset at once, and not when somebody
+        next needs it: the requests it had are lost, and their buffers go to
+        others, so it must not reach them any more.
+        """
+        if self._reader is None:
+            return
+        death = yield from self._reader.look()
+        if death is not None:
+            yield from self.reset()
+            self.death = death
+            self._deaths += 1
 
     def reset(self) -> Steps[None]:
         """Reset the card, once what that would wipe has been read."""
@@ -323,6 +385,26 @@ class CardHealth:
         if self._reader is not None:
             yield from self._reader.look()
             yield from self._reader.keep_what_a_reset_wipes()
+
+    def refuse_if_it_keeps_dying(self, *, boot_log: str) -> None:
+        """Raise CardKeepsDying if there is no use in bringing the card up.
+
+        `boot_log` is what it said as it last booted.
+        """
+        if self.death is not None and self._deaths >= _MOST_DEATHS:
+            raise CardKeepsDying(
+                f"The accelerator card has died {self._deaths} times running "
+                "without answering a request in between, the last time of an "
+                f"error of its {self.death}. The runtime has reset it each "
+                "time, and will not try again by itself. The card's errors() "
+                "says what it has had, and its reset() tries again.",
+                death=self.death,
+                boot_log=boot_log,
+            )
+
+    def count_deaths_afresh(self) -> None:
+        """Forget how often the card has died: there is reason for hope."""
+        self._deaths = 0
 
     def enable_records(self) -> Steps[None]:
         """Have a card that is ready write the host a record of each error."""
@@ -351,6 +433,11 @@ class CardHealth:
                 "docs/models/card-errors.md says what it will tell you."
             )
         return (yield from self._reader.errors())
+
+
+def what_became_of_it(death: CardDeath | None) -> str:
+    """What happened to a card that is not enabled any more, for a message."""
+    return "was reset" if death is None else f"died ({death})"
 
 
 def _event_name(value: int, prefix: str) -> str:

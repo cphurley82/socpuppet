@@ -498,11 +498,13 @@ def finish_together(
 def how_it_ended(outcome: Outcome) -> str:
     """How a card's run ended, in a few words.
 
-    That is "finished", "ended ABORTED at step 3", or "was lost to a reset
-    of its card".
+    That is "finished", "ended ABORTED at step 3", "was lost to a reset of
+    its card", or "was lost as its card died" and what the card died of.
     """
     if isinstance(outcome, AcceleratorError):
         return f"ended {status_name(outcome.status)} at step {outcome.detail}"
+    if isinstance(outcome, CardWasReset) and outcome.death is not None:
+        return f"was lost as its card died ({outcome.death})"
     if isinstance(outcome, CardWasReset):
         return "was lost to a reset of its card"
     return "finished"

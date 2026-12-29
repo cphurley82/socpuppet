@@ -2,6 +2,7 @@
 
 from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_errors import (
+    CardDeath,
     CardErrors,
     ErrorCounts,
     ErrorRecord,
@@ -66,6 +67,7 @@ from socpuppet.errors import (
     CardBootError,
     CardBootRefused,
     CardBootStalled,
+    CardKeepsDying,
     CardMemoryError,
     CardsDidNotBoot,
     CardWasReset,
@@ -143,8 +145,10 @@ __all__ = [
     "CardBootRefused",
     "CardBootStalled",
     "CardChannel",
+    "CardDeath",
     "CardErrors",
     "CardImages",
+    "CardKeepsDying",
     "CardMemoryError",
     "CardWasReset",
     "CardsDidNotBoot",

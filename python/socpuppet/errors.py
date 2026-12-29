@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from socpuppet.accelerator_errors import CardDeath
 
 
 class ExpectationFailed(AssertionError):
@@ -51,7 +55,15 @@ class CardWasReset(RuntimeError):
     for them: the runtime, which looks at its card every so often while
     it waits, sees the card is no longer enabled and ends the wait with
     this, as a GPU's runtime reports a job lost to the GPU's reset.
+
+    `death` is what the card died of, if that is why it was reset: an error it
+    could not go on from, which a card that reports its errors tells its host
+    of (docs/models/card-errors.md). It is None for any other reset.
     """
+
+    def __init__(self, message: str, *, death: CardDeath | None = None) -> None:
+        super().__init__(message)
+        self.death = death
 
 
 class ChannelLost(CardWasReset):
@@ -95,9 +107,12 @@ class CardBootError(RuntimeError):
     are by the card's place already.
     """
 
+    #: What the message ends with if there is no `boot_log`.
+    _if_silent = " It said nothing."
+
     def __init__(self, message: str, *, boot_log: str) -> None:
-        said = f"It said:\n{boot_log}" if boot_log else "It said nothing."
-        super().__init__(f"{message} {said}")
+        said = f" It said:\n{boot_log}" if boot_log else self._if_silent
+        super().__init__(message + said)
         self.boot_log = boot_log
         self.card: int | None = None
 
@@ -131,6 +146,26 @@ class CardBootStalled(CardBootError):
     def __init__(self, message: str, *, stage: int, boot_log: str) -> None:
         super().__init__(message, boot_log=boot_log)
         self.stage = stage
+
+
+class CardKeepsDying(CardBootError):
+    """A card came up and died again, as often as its host would try it.
+
+    A card that reports its errors can have one it cannot go on from, and the
+    runtime resets it then and brings it up again. `death` is what it died of
+    the last time (docs/models/card-errors.md). 🎓 A driver that did so for
+    ever would keep the card from whoever could find out what is wrong with
+    it. The card's `errors` has the whole story, and its `reset` tries again.
+    """
+
+    #: A card that boots itself is not heard to boot.
+    _if_silent = ""
+
+    def __init__(
+        self, message: str, *, death: CardDeath, boot_log: str
+    ) -> None:
+        super().__init__(message, boot_log=boot_log)
+        self.death = death
 
 
 class CardsDidNotBoot(RuntimeError):

@@ -133,8 +133,12 @@ class AccelCardDriver:
     this machine's, so there are no images to give it here.
 
     🚧 The kernel's driver does not read the card's errors yet
-    (docs/models/card-errors.md): `errors` says so.
+    (docs/models/card-errors.md): `errors` says so, and a card that has died
+    of one is a card that does not answer.
     """
+
+    #: What the card died of. 🚧 The kernel's driver does not know.
+    death = None
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._device = os.open(path, os.O_RDWR | os.O_CLOEXEC)
@@ -304,8 +308,8 @@ class AccelCardDriver:
         yield from ()
         raise NoErrorReports(
             "The card's Linux driver does not read the card's errors yet, so "
-            "there is no telling here whether it has had any. "
-            "Reach the card through VFIO, where the runtime works its "
+            "there is no telling here whether it has had any, or has died of "
+            "one. Reach the card through VFIO, where the runtime works its "
             "registers and reads them."
         )
 

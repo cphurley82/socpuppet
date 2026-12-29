@@ -52,6 +52,7 @@ from socpuppet.boards.scripted_host import (
 )
 from socpuppet.collectives import (
     finish_together,
+    how_it_ended,
     load_together,
     run_together,
     start_together,
@@ -970,3 +971,15 @@ def passing_on(rank):
         mine if rank == 0 else communicator.receive(LENGTH, peer=rank - 1)
     )
     return program
+
+
+class TestWhenACardDiedUnderItsRun:
+    def test_how_the_run_ended_says_so_and_of_what(self):
+        died = sp.CardWasReset(
+            "It died.",
+            death=sp.CardDeath(accelerator_rings.FATAL_MEMORY, where=0x10),
+        )
+
+        assert how_it_ended(died) == (
+            "was lost as its card died (MEMORY, at 0x10)"
+        )
