@@ -145,6 +145,7 @@ class AccelCardDriver:
         #: Each buffer's BO, by the address the program names it by: its
         #: handle, and its mapping.
         self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
+        self._is_closed = False
 
     @property
     def boots_from_host(self) -> bool:
@@ -314,8 +315,14 @@ class AccelCardDriver:
         )
 
     def close(self) -> Steps[None]:
-        """Let go of the card, which its driver disables."""
+        """Let go of the card, which its driver disables.
+
+        Closing it again does nothing.
+        """
         yield from ()
+        if self._is_closed:
+            return
+        self._is_closed = True
         for _, mapped in self._buffers.values():
             mapped.close()
         self._buffers.clear()
