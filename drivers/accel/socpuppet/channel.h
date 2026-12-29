@@ -8,7 +8,9 @@
 #define SOCPUPPET_CHANNEL_H_
 
 #include <linux/io.h>
+#include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -57,6 +59,9 @@ struct sp_channel {
 	u32 response_head;
 	/* What each request the card has not answered holds, by its ID. */
 	struct xarray unanswered;
+	/* The programs loaded by the channel, and what guards them. */
+	spinlock_t programs_lock;
+	struct list_head programs;
 	/* Whose it is, which card.c keeps, and the work that looks whether the
 	 * card has let go of one that was left.
 	 */
@@ -64,9 +69,17 @@ struct sp_channel {
 	struct delayed_work letting_go;
 };
 
-/* The BOs a request names, kept until the card has answered it. */
+struct sp_program;
+
+/* What a request holds until the card has answered it: the BOs it names, and
+ * for a LOAD, room to note its program.
+ */
 struct sp_sent {
 	struct drm_gem_object *bos[2];
+	struct sp_program *loads;
+	/* Whether it is an UNLOAD, and whose handle. */
+	bool unloads;
+	u32 handle;
 };
 
 /* Let go of what a request held. */
@@ -124,6 +137,18 @@ int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
  */
 int sp_channel_receive(struct sp_channel *channel, __le32 *response);
 
+/*
+ * Look at the program that a request of a data channel's is about, before it
+ * is sent with @sent: a LOAD needs room to note its own, and the others name
+ * one by @handle, which has to be one the channel loaded and has not unloaded.
+ * Any other is -ENOENT, whether it is another file's or nobody's: the card
+ * would refuse it, but the driver keeps its files apart by itself, whatever
+ * firmware the card runs, and does not say which it was. The control
+ * channel's go to the card as they are, for its file has the card alone.
+ */
+int sp_channel_look_at_program(struct sp_channel *channel, u32 opcode,
+			       u32 handle, struct sp_sent *sent);
+
 /* Stop the run of request @id, and those before it. */
 int sp_channel_abort(struct sp_channel *channel, u32 id);
 
@@ -133,8 +158,8 @@ int sp_channel_abort(struct sp_channel *channel, u32 id);
  */
 bool sp_channel_has_answered(struct sp_channel *channel);
 
-/* Let go of what every unanswered request holds: the card has forgotten
- * them. Called with both rings' locks held, or once no ioctl can be in it.
+/* Let go of what every unanswered request holds, and of every program: the
+ * card has forgotten them. Called with both rings' locks held, or once no ioctl can be in it.
  */
 void sp_channel_forget(struct sp_channel *channel);
 

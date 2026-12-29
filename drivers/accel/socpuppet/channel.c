@@ -31,6 +31,12 @@
 #define SP_PATIENCE_MS		(10 * MSEC_PER_SEC)
 #define SP_LOOK_US		1000
 
+/* A program the card holds, by the handle it gave it. */
+struct sp_program {
+	struct list_head loaded;
+	u32 handle;
+};
+
 static u32 sp_channel_read(struct sp_channel *channel, unsigned int reg)
 {
 	return ioread32(channel->registers + reg);
@@ -59,17 +65,87 @@ void sp_release_sent(struct sp_sent *sent)
 	for (i = 0; i < ARRAY_SIZE(sent->bos); i++)
 		if (sent->bos[i])
 			drm_gem_object_put(sent->bos[i]);
+	kfree(sent->loads);
 	kfree(sent);
+}
+
+/* The program @handle of the channel's, or NULL if it has none by it. */
+static struct sp_program *sp_channel_program(struct sp_channel *channel,
+					     u32 handle)
+{
+	struct sp_program *program;
+
+	lockdep_assert_held(&channel->programs_lock);
+	list_for_each_entry(program, &channel->programs, loaded)
+		if (program->handle == handle)
+			return program;
+	return NULL;
+}
+
+int sp_channel_look_at_program(struct sp_channel *channel, u32 opcode,
+			       u32 handle, struct sp_sent *sent)
+{
+	if (!channel->number)
+		return 0;
+	switch (opcode) {
+	case ACCELERATOR_REQUEST_OPCODE_LOAD:
+		sent->loads = kzalloc(sizeof(*sent->loads), GFP_KERNEL);
+		return sent->loads ? 0 : -ENOMEM;
+	case ACCELERATOR_REQUEST_OPCODE_UNLOAD:
+		sent->unloads = true;
+		sent->handle = handle;
+		break;
+	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
+		break;
+	default:
+		return 0;
+	}
+	guard(spinlock)(&channel->programs_lock);
+	return sp_channel_program(channel, handle) ? 0 : -ENOENT;
+}
+
+/* Note what the card did, as @response says: loaded a program, or unloaded
+ * one.
+ */
+static void sp_channel_note(struct sp_channel *channel, struct sp_sent *sent,
+			    const __le32 *response)
+{
+	struct sp_program *program;
+
+	if (!sent ||
+	    le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS / sizeof(__le32)]) !=
+	    ACCELERATOR_RESPONSE_STATUS_OK)
+		return;
+	guard(spinlock)(&channel->programs_lock);
+	if (sent->loads) {
+		program = sent->loads;
+		sent->loads = NULL;
+		program->handle = le32_to_cpu(response[ACCELERATOR_RESPONSE_HANDLE /
+						       sizeof(__le32)]);
+		list_add(&program->loaded, &channel->programs);
+	} else if (sent->unloads) {
+		program = sp_channel_program(channel, sent->handle);
+		if (program) {
+			list_del(&program->loaded);
+			kfree(program);
+		}
+	}
 }
 
 void sp_channel_forget(struct sp_channel *channel)
 {
+	struct sp_program *program, *next;
 	struct sp_sent *sent;
 	unsigned long id;
 
 	xa_for_each(&channel->unanswered, id, sent) {
 		xa_erase(&channel->unanswered, id);
 		sp_release_sent(sent);
+	}
+	guard(spinlock)(&channel->programs_lock);
+	list_for_each_entry_safe(program, next, &channel->programs, loaded) {
+		list_del(&program->loaded);
+		kfree(program);
 	}
 }
 
@@ -84,6 +160,8 @@ int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
 			     number * ACCELERATOR_RINGS_CHANNEL_STRIDE;
 	init_waitqueue_head(&channel->answered);
 	xa_init(&channel->unanswered);
+	spin_lock_init(&channel->programs_lock);
+	INIT_LIST_HEAD(&channel->programs);
 	ret = drmm_mutex_init(drm, &channel->sending);
 	if (!ret)
 		ret = drmm_mutex_init(drm, &channel->receiving);
@@ -266,6 +344,7 @@ int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
 
 int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 {
+	struct sp_sent *sent;
 	u32 tail, head, id;
 
 	guard(mutex)(&channel->receiving);
@@ -284,7 +363,9 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD,
 			 channel->response_head);
 	id = le32_to_cpu(response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)]);
-	sp_release_sent(xa_erase(&channel->unanswered, id));
+	sent = xa_erase(&channel->unanswered, id);
+	sp_channel_note(channel, sent, response);
+	sp_release_sent(sent);
 	return 0;
 }
 

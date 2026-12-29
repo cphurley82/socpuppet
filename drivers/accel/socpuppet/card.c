@@ -366,7 +366,7 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 	struct drm_socpuppet_send *args = data;
 	__le32 request[SP_REQUEST_WORDS];
 	struct sp_sent *sent;
-	u32 id, opcode;
+	u32 handle, id, opcode;
 	int idx, ret;
 
 	if (args->length != ACCELERATOR_REQUEST_SIZE || args->pad)
@@ -383,9 +383,16 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 	sent = kzalloc(sizeof(*sent), GFP_KERNEL);
 	if (!sent)
 		return -ENOMEM;
-	ret = sp_translate(drm, file, request, ACCELERATOR_REQUEST_FROM_HOST_LOW,
-			   ACCELERATOR_REQUEST_FROM_HOST_HIGH,
-			   ACCELERATOR_REQUEST_FROM_HOST_LENGTH, &sent->bos[0]);
+	handle = le32_to_cpu(request[ACCELERATOR_REQUEST_HANDLE /
+				     sizeof(__le32)]);
+	ret = sp_channel_look_at_program(sp_channel_of(file), opcode, handle,
+					 sent);
+	if (!ret)
+		ret = sp_translate(drm, file, request,
+				   ACCELERATOR_REQUEST_FROM_HOST_LOW,
+				   ACCELERATOR_REQUEST_FROM_HOST_HIGH,
+				   ACCELERATOR_REQUEST_FROM_HOST_LENGTH,
+				   &sent->bos[0]);
 	if (!ret)
 		ret = sp_translate(drm, file, request,
 				   ACCELERATOR_REQUEST_TO_HOST_LOW,

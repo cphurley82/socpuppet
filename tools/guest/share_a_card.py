@@ -281,6 +281,34 @@ def abort() -> None:
         )
 
 
+def anothers_program() -> None:
+    """Name one user's program from another's file, in the card's own words.
+
+    The runtime would refuse it by itself, so this goes round it.
+    """
+    with users(2) as (spam, eggs):
+        handle = HOST.carry_out(spam.card.load(matrices().image()))
+        refused = [
+            failure(partial(ask, eggs, opcode, handle))
+            for opcode in (
+                accelerator_request.OPCODE_EXECUTE,
+                accelerator_request.OPCODE_UNLOAD,
+            )
+        ]
+        answer = HOST.carry_out(spam.card.run(handle, X, len(Y)))
+        HOST.carry_out(spam.card.unload(handle))
+        refused.append(
+            failure(
+                partial(ask, spam, accelerator_request.OPCODE_EXECUTE, handle)
+            )
+        )
+    say(
+        "spam's program",
+        f"eggs runs it {refused[0]}, unloads it {refused[1]}; "
+        f"spam's job {verdict(answer, Y)}, once unloaded {refused[2]}",
+    )
+
+
 def ask(user: User, opcode: int, handle: int = 0) -> None:
     """Send the card a request from `user`'s file, as it is."""
     request = Request(
@@ -631,6 +659,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "woken": woken,
     "one_too_many": one_too_many,
     "abort": abort,
+    "anothers_program": anothers_program,
     "the_whole_cards": the_whole_cards,
     "killed": killed,
     "held_up": held_up,
