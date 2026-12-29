@@ -14,9 +14,9 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest eighteen times with the blade's four cards, and then seventeen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's eighteen:
+The test boots the guest nineteen times with the blade's four cards, and then seventeen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's nineteen:
 
-- **Three serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, and with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`).
+- **Four serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`), and with the stand-in and one data channel a card, which is the worker's, so that the operator [lets the cards go](#cards-with-data-channels) as it does cards with none.
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
 - **Thirteen have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores, one with [cards that have no flash](#cards-with-no-flash), and two with [cards that several programs share](#cards-with-data-channels).
 

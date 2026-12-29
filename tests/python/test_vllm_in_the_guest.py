@@ -35,6 +35,8 @@ the middle of a request has the driver boot it again. And with cards that have
 data channels the operator keeps one of each, beside the workers', and gives
 the card that was reset its ID itself, while another program has a job of its
 own on another of the cards.
+With one data channel a card, which is its
+worker's, the operator lets the cards go, as it does cards with none.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
@@ -139,6 +141,8 @@ BESIDE_VLLM = re.compile(
     rf"guest: beside vLLM, on card {SHARED}, "
     r"(?P<right>\d+) of (?P<runs>\d+) multiplies were right"
 )
+#: What the guest's program says if its operator keeps the cards.
+KEEPS_THE_CARDS = "guest: the operator keeps a data channel of each card"
 #: What Linux is told as it boots: its console, to stop at a panic, and
 #: its root, read-only.
 LINUX_ARGUMENTS = "console=ttyS0 panic=-1 quiet root=/dev/vda ro"
@@ -462,6 +466,13 @@ def served_with_the_cards_shared(cards_run, firmware, model) -> Served:
         model,
         f"--reset-card {UNLUCKY} --mid-request --beside {SHARED}",
     )
+
+
+@pytest.fixture(scope="class")
+def served_with_one_data_channel_a_card(firmware, model) -> Served:
+    """What the guest said, its cards with one data channel each: the
+    worker's, and none to spare for the operator."""
+    return served(cards_running("the stand-in", firmware, channels=1), model)
 
 
 @pytest.fixture(scope="class")
@@ -966,6 +977,19 @@ class TestWhenTheOperatorInTheGuestKeepsTheCardsBesideVllmsWorkers:
 
 
 @pytest.mark.platform(scope="class")
+class TestWhenTheCardsInTheGuestHaveOneDataChannelEach:
+    # 🎓 The operator needs a channel of its own to keep a card, and a card's
+    # one channel is its worker's.
+    def test_the_operator_lets_them_go_and_vllm_answers_with_the_cpus_tokens(
+        self, served_with_one_data_channel_a_card
+    ):
+        run = served_with_one_data_channel_a_card
+
+        assert KEEPS_THE_CARDS not in run.said, run.tail()
+        assert answer(run)["tokens"] == REFERENCE, run.tail()
+
+
+@pytest.mark.platform(scope="class")
 class TestWhenACardWithNoFlashIsResetInTheMiddleOfARequest:
     def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
         self, served_with_no_flash_and_a_card_reset, record_property
@@ -1130,7 +1154,7 @@ def assert_a_generation_was_mended(run: Served) -> None:
 def assert_the_operator_gave_its_id_again(run: Served, card: int) -> None:
     """The operator, which the workers are told keeps the cards, gave `card`,
     which was reset, its ID."""
-    assert "guest: the operator keeps a data channel of each card" in run.said
+    assert KEEPS_THE_CARDS in run.said, run.tail()
     assert any(
         line.startswith(f"guest: did give card {card} its ID")
         for line in run.said
