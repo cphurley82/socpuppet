@@ -751,6 +751,10 @@ A card described with `errors=True` can tell its host what goes wrong inside it:
 
 The card's firmware reports errors, and so does 🎭 the stand-in for it; the runtime reads them, and 🚧 the Linux driver does not yet. [The card's errors](card-errors.md) is the page, with an example.
 
+### Several engines
+
+🚧 Not built yet. A card will be made with several tensor engines, and its host will **activate** a loaded program: set an idle engine aside for it, so that two programs run at once and neither waits for the other. [The card's engines](card-engines.md) is the contract, as a draft.
+
 ## Test it
 
 | To see | Run | It needs |

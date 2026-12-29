@@ -1,0 +1,234 @@
+# The accelerator card's engines
+
+🚧 **None of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today every card has one engine, and works as [its own page](accelerator-card.md) says.
+
+## What it stands for
+
+An **engine** is the part of a card that does the arithmetic: here 🎭 the [tensor engine](tensor-engine.md), a stand-in (a simplified model) for a neural processing unit. A real card for a data centre has several side by side, and more than one neural network runs on it at once, each on engines of its own. The software on the host decides which network has which engines, for how long, and what happens when there are none left. That software is what a card with several engines lets you try.
+
+🎓 On cards of this kind the host does it in two moves. It loads a network once, which is slow, since the weights are big. Then it activates the network: the card sets idle engines aside for it, and hands back something to send inputs to. Deactivating gives the engines back and leaves the weights where they are. The words on this page are socpuppet's own, and the card claims to be compatible with nobody's.
+
+## The words
+
+- A **program** is what a `LOAD` puts in the card's memory: steps, weights, and room to work in ([a program](accelerator-card.md#a-program)).
+- An **activation** is a loaded program with an engine set aside for it. The card gives it a handle, and runs are sent to that.
+- A **workload** is what you would call "my model, running on the card": a program and its activation, for as long as it is activated.
+- An engine is **idle** when no activation has it and no run is on it.
+
+```mermaid
+flowchart LR
+    subgraph users["the host"]
+        spam["🧵 spam's channel"]
+        eggs["🧵 eggs's channel"]
+    end
+    subgraph card["the card"]
+        a["activation 3<br/>of program 1"]
+        b["activation 4<br/>of program 2"]
+        e0["🎭 engine 0"]
+        e1["🎭 engine 1"]
+        e2["🎭 engine 2<br/>idle"]
+        mem["the card's memory:<br/>programs 1 and 2,<br/>a piece each"]
+    end
+    spam -- "EXECUTE 3" --> a
+    eggs -- "EXECUTE 4" --> b
+    a --> e0
+    b --> e1
+    e0 --> mem
+    e1 --> mem
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class e0,e1,e2 standin
+    class mem memory
+```
+
+How to read it: from left to right, who asks, what they ask, and what does the work. Two users each have an activation on an engine of its own, so neither waits for the other. The third engine is idle, and the next `ACTIVATE` gets it. All the engines share one memory, in which each program has a piece of its own.
+
+## What the host asks for
+
+| Request | What it asks | What it gives back |
+|---|---|---|
+| `ACTIVATE` | Set an idle engine aside for the program `HANDLE`. | `HANDLE`: the activation's own handle, never 0. `ENGINES`: which engine it has, a bit for each, engine 0 lowest. |
+| `DEACTIVATE` | Give back the engine of the activation `HANDLE`. The program stays loaded. | Nothing. |
+| `EXECUTE` | As ever, but `HANDLE` may name an activation. | As ever. |
+
+💡 Handles of programs and of activations are counted together, so no number is ever both, and an `EXECUTE` needs no new word to say which it means.
+
+What a host can rely on:
+
+- **An activation has one engine, and does one run at a time.** A program is one list of steps, and one engine carries out one list. An `EXECUTE` sent while the activation is busy waits its turn.
+- **A program is activated once at a time.** Its input, its output and what it keeps from run to run are in one piece of memory, and two runs in there at once would write over each other. To run a model twice at once, load it twice.
+- **While a program is activated, runs go to its activation.** An `EXECUTE` or an `UNLOAD` that names the program itself is refused with `ACTIVATED`, and so is another `ACTIVATE` of it.
+- **Deactivating loses nothing but the engine.** The program is loaded still, with what it kept, and can be activated again. That is another activation, with another handle, and the old one is `BAD_HANDLE` from then on.
+- **An activation belongs to the channel it was asked for on**, as [a program does](accelerator-card.md#several-users-of-one-card), and on any other its handle is `BAD_HANDLE`.
+
+### When the card says no
+
+| Status | When |
+|---|---|
+| `NO_ENGINE` | An `ACTIVATE` found no idle engine. Or an `EXECUTE` named a program that is not activated, and every engine belongs to an activation. |
+| `ACTIVATED` | The program is activated, and the request named the program. |
+| `BAD_HANDLE` | An `ACTIVATE` named no program of the channel's, or a `DEACTIVATE` no activation of its. |
+| `MEMORY_ERROR` | An `ACTIVATE` named a program whose memory [has gone bad](card-errors.md#what-the-firmware-has-to-do). |
+
+The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last one may never give it back, and only the host knows whom to ask. ⚠️ An engine that is on a run of a program that is not activated is not idle, though it may be a moment later. So `NO_ENGINE` can mean "ask again".
+
+### How many engines there are
+
+`IDENTIFY` says, in a word of the [identity](accelerator-card.md#the-cards-identity) that has been zero until now, so the identity is as long as it was:
+
+| Offset | Name | What it is |
+|---|---|---|
+| `0x3C` | `ENGINES` | Bits 7 to 0 `COUNT`: how many engines the card has. Bits 15 to 8 `IDLE`: how many of them are idle. |
+
+⚠️ `IDLE` is how it was when the card looked. With several users, the way to find out whether there is an engine is to ask for it.
+
+### The new words and numbers
+
+🚧 For `regs/`, once this is agreed. Each takes a number or a word that nothing uses yet, so no message changes its size.
+
+| Where | Name | Value |
+|---|---|---|
+| A request's `OPCODE` | `ACTIVATE` | 6 |
+| | `DEACTIVATE` | 7 |
+| A response's `STATUS` | `NO_ENGINE` | 16 |
+| | `ACTIVATED` | 17 |
+| A response | `ENGINES` | the word at `0x10`: a bit for each engine an activation has |
+| The identity | `ENGINES` | the word at `0x3C`, as above |
+| The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
+| The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
+| An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`: [which engine](#when-something-goes-wrong) |
+
+## Runs that name no activation
+
+Everything written before there were activations goes on working. An `EXECUTE` that names a program borrows an idle engine for that one run, and gives it back at the end. With none idle, it waits until another borrowed engine is free, and the channels that wait take turns.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Idle
+    Idle --> Borrowed: EXECUTE of a program
+    Borrowed --> Idle: the run ends
+    Idle --> Activated: ACTIVATE
+    Activated --> Idle: DEACTIVATE, or its channel is closed
+```
+
+How to read it: the life of one engine. Whichever way it is taken, it comes back to idle before anybody else has it. A reset of the card makes every engine idle, from anywhere.
+
+⚠️ If activations have every engine, such a run would wait for something that may never come. It is refused with `NO_ENGINE` instead.
+
+## In what order things happen
+
+- **A channel's requests are begun in the order they were sent**, as ever.
+- **A run on an activation is answered when it ends**, and the channel's later requests are begun meanwhile. So two activations on one channel may be answered in either order: go by the response's `ID`.
+- **A request waits if it needs what a run still has**: a second run on the same activation, or its `DEACTIVATE`. What was sent after it on that channel waits too.
+- **A run that names a program holds up its own channel**, and nothing after it is begun until it is answered. That is the order there was before, so software that never activates anything sees no difference.
+- **Channels wait for each other only for an engine to borrow.** A run that lasts for ever on one no longer keeps the card from answering, opening or closing another.
+
+💡 So two workloads that must never hold each other up want a channel each.
+
+```mermaid
+%%{init: {"sequence": {"wrap": true, "width": 180}}}%%
+sequenceDiagram
+    participant spam as 🧵 spam's channel
+    participant eggs as 🧵 eggs's channel
+    participant fw as the card's firmware
+    participant e0 as 🎭 engine 0
+    participant e1 as 🎭 engine 1
+    spam->>fw: ACTIVATE program 1
+    fw-->>spam: activation 3, engine 0
+    eggs->>fw: ACTIVATE program 2
+    fw-->>eggs: activation 4, engine 1
+    spam->>fw: EXECUTE 3
+    fw->>e0: RUN
+    Note over e0: a step waits for another card
+    eggs->>fw: EXECUTE 4
+    fw->>e1: RUN
+    e1-)fw: DONE
+    fw-->>eggs: the output
+    e0-)fw: DONE
+    fw-->>spam: the output
+```
+
+How to read it: time runs down the page. spam's run is under way for the whole of eggs's, which starts later and is answered first.
+
+⚠️ **What you can see of it here.** The 🎭 tensor engine does its arithmetic in no simulated time, and only a step that waits for another card (`WAIT`) takes any. So two runs overlap when one of them waits. Two that only do arithmetic are over at the instant they start, one just before the other.
+
+## When a run is stopped, or a user leaves
+
+| What happens | What becomes of runs and activations |
+|---|---|
+| `ABORT` on a channel | The run it names ends `ABORTED`, and so does every run sent before it on that channel, whichever activation it is on. The activations stay. |
+| The channel is closed, or the program on the host dies and the kernel closes it | Its runs are stopped, its engines are idle, its programs are unloaded. Only then does the card say it has let go. Other channels' runs go on throughout. |
+| The card is disabled | The same, for every channel. |
+| The card is reset | Every engine is reset with it. Handles from before are stale. |
+
+A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a workload at once, `ABORT` its last run first.
+
+## When something goes wrong
+
+The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.
+
+- **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next. The error's record names the engine, in a word that has been zero until now: `ENGINE`, at `0x18`, counted from 0. It says something only when `SOURCE` is `ENGINE`.
+- **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
+- **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, and if it failed several runs, `REQUEST` is that of the lowest-numbered engine's.
+- **A `FATAL` error**: the whole card, as ever.
+
+## An old host, or an old card
+
+| | A card from before | A card with this contract |
+|---|---|---|
+| **A host from before** | As today. | It never activates, so each run borrows an engine. Two of its users may run at once. It meets `NO_ENGINE`, a status it does not know, only if somebody else has activated every engine. |
+| **A host that activates** | `INTERFACE_VERSION` is less than `SEVENTH`, and `ENGINES` is 0. An `ACTIVATE` would be `UNKNOWN_OPCODE`. It can still name the program. | This page. |
+
+`SEVENTH` is what the firmware speaks on every card, of one engine or of several, with [errors](card-errors.md) or without. Whether the card reports errors is for `STATUS.ERRORS` to say, as it does now. A card with one engine takes an `ACTIVATE` like any other.
+
+## 🧵 From Python
+
+🚧 A sketch, of names that do not exist yet:
+
+```text
+board = accelerator(host=host, firmware=..., channels=2, engines=2)
+
+spam = yield from card.open_channel()
+handle = yield from spam.load(image)
+running = yield from spam.activate(handle)      # sp.NoEngine if there is none
+output = yield from spam.run(running, x, 4)     # wherever a handle went before
+yield from spam.deactivate(running)
+```
+
+## What the hardware has to do
+
+A card is made with 1 to 16 engines, all of one kind.
+
+- **Each is a tensor engine as it is today**, with the same registers and [the same contract](tensor-engine.md#the-contract). Nothing in it knows of the others.
+- **Engine n's registers are at `0x1003_0000` plus n times `0x1000`**, so engine 0 is where the one engine is now. Its interrupt stays source 3, and engine n's, from 1 up, is source 6 + n.
+- **They share the card's memory through its bus**, each with an input of its own. Nothing keeps one out of another's program but the firmware's check of each step at the `LOAD`.
+- **They share the one [scale-up port](scale-up-port.md)**, whose accesses go one at a time. Each access is whole, and an atomic is still done in one go.
+- **The port still has one window**, so one program at a time exports memory. ⚠️ Two workloads that both need other cards do not fit on one card yet.
+- **The [frontend](accelerator-frontend.md#the-cards-straps) says how many there are**, in read-only bits of its `CONTROL` for the card's CPU, 20 to 16, beside `ERRORS`. One firmware image runs on every card, and touches no engine that is not there.
+- **A reset of the card reaches them all.**
+
+## What the firmware has to do
+
+Today's firmware starts the engine and then does nothing but look after that run. With several, it has one loop, and a run is a note it keeps: which request, on which channel, on which engine, and whether it has been told to stop. Each time round:
+
+1. **Hear the host**: channels and the event ring, enabled and disabled.
+2. **Look at the memory's error log and at the link**, and mark the runs they hit.
+3. **Look at each engine that has a run.** If it is done, copy the output out, report what went wrong, and answer. If its host has aborted it or closed its channel, or step 2 marked it, tell the engine to `ABORT`, and find it done on a later round.
+4. **Take the next request of each channel in turn**, unless the channel is held up.
+5. **Feed the watchdog, and sleep** until an interrupt. ⚠️ `ABORT` has no interrupt, so while a run is under way the firmware wakes every so often to look at it.
+
+What has to hold, whichever firmware it is:
+
+- **Nothing waits for an engine.** Stopping a run is asking, and going round again. The card says it has let go of a channel once each of its engines has stopped.
+- **An answer that has no room in the ring is kept**, and holds up its own channel alone. Its engine is idle all the same.
+- **There is one [DMA engine](dma-engine.md)**, and the firmware does one copy at a time. A big `LOAD` holds up everybody's answers until it is done, though not their engines.
+- **The watchdog is fed by that one loop.** A run that waits for ever is no hang, and a loop that has stopped is one, whatever the engines do.
+
+## What it leaves out
+
+- **One run spread over several engines.** 🎓 A real compiler cuts a big network into a piece for each of a number of engines, which work on one input together. Here a program is one list of steps. `ENGINES` in the answer to an `ACTIVATE` is a bit for each engine, so that an activation can have more than one some day.
+- **Weights shared by two copies of a model.** Each `LOAD` has its own.
+- **Who goes first.** No priorities, no queue for engines, and nobody's engine is taken away to give to somebody else.
+- **An engine that hangs or crashes.** The firmware counts on `ABORT` being heard. Resetting one engine by itself, and starting its workload again, comes next.
+- **Time**, as [everywhere on the card](accelerator-card.md#what-it-leaves-out).
