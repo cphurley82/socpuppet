@@ -23,9 +23,9 @@ flowchart TB
     subgraph kernel["🐧 the kernel: socpuppet_accel"]
         direction TB
         check["checks each request:<br/>its opcode, its buffers, its ID"]
-        rings["the request ring and the response ring<br/>in DMA memory of the driver's own"]
+        rings["the request ring and the response ring<br/>of each channel, in DMA memory of the driver's own"]
         bos["the BOs: contiguous DMA memory"]
-        irqh["the handler of MSI-X vector 0:<br/>a response is waiting,<br/>or news of a boot"]
+        irqh["the handler of each channel's MSI-X vector:<br/>a response is waiting there.<br/>Vector 0 is news of a boot too"]
         check --> rings
     end
     subgraph cardg["the card"]
@@ -87,6 +87,9 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 |---|---|
 | `drive_the_cards_by_their_driver.py` | Runs a job on each of four cards |
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
+| `share_a_card.py` | Has [several users share a card](#several-users-of-one-card), who come, go and get in each other's way |
+| `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |
+| `run_the_users_tests.py` | Runs the 🧵 runtime's own tests of a card's users, with pytest, over this driver |
 | `boot_a_card.py` | Says how [a card with no flash](#a-card-that-boots-from-its-host) booted, and how it fails with a file missing or damaged |
 | `look_at_a_boot.py` | Shows a boot at the console, as [the lab](../labs/card-boot.md#8-with-linux-as-the-host-) has it |
 | `outlive_a_restart.py` | Has a card's CPU start again unasked, with a run waiting |
@@ -109,7 +112,8 @@ What it checks, since a program is not trusted with the card's DMA:
 
 - the opcode is one it knows (`IDENTIFY`, `LOAD`, `UNLOAD`, `EXECUTE`, `ASSIGN_ID`);
 - each buffer the request names (`FROM_HOST`, `TO_HOST`) lies inside a BO of the program's own, which the driver names to the card by its DMA address in the program's address's place, and keeps until the card has answered;
-- the request's ID is not one the card has yet to answer.
+- the request's ID is not one the card has yet to answer on the same channel;
+- on a data channel, it is not `ASSIGN_ID`, which is about the whole card, and the program it names is one that this file loaded.
 
 ### The user API
 
@@ -118,14 +122,77 @@ What it checks, since a program is not trusted with the card's DMA:
 | Ioctl | Takes, gives | Does |
 |---|---|---|
 | `DRM_IOCTL_SOCPUPPET_CREATE_BO` | `size` in; `handle`, `address` out | Makes a buffer object (BO) of DMA memory, which the program maps with `mmap` at `address`; a request names a buffer by that address. |
-| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Turns the card off, sets its rings up and turns it on: returns once the firmware says it is ready, or `ETIMEDOUT`. Every request not yet answered is forgotten. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. |
-| `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage` out | Whether the card is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): a card reset behind the program's back is not. Whether this driver boots it (`DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`), which is so of [a card with no flash](#a-card-that-boots-from-its-host), whatever that card is doing. And how its last boot ended: [the errors](#when-a-boot-fails). A program built before the four were there passes a shorter struct, and gets `flags` alone. |
-| `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight. |
+| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Sets the file's rings up, both empty, and enables its channel, and the card first if it is not enabled: returns once the firmware says it is ready, or `ETIMEDOUT` after 10 s. Every request of the file's not yet answered is forgotten, and its programs with them; other files go on as they were. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. |
+| `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage`, `channels` out | Whether the file's channel is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): with a card reset behind the program's back it is not. How many data channels the card has (`channels`). Whether this driver boots it (`DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`), which is so of [a card with no flash](#a-card-that-boots-from-its-host), whatever that card is doing. And how its last boot ended: [the errors](#when-a-boot-fails). A program built before a field was there passes a shorter struct, and gets those it knows. |
+| `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight, `ETIMEDOUT` if the ring has no room for 10 s. On a data channel, `EPERM` for an `ASSIGN_ID` and `ENOENT` for a program that is not the file's. |
 | `DRM_IOCTL_SOCPUPPET_RECEIVE` | `response`, `length`, `timeout_ms` in | Takes the next response, sleeping on the card's interrupt for up to `timeout_ms`: `EAGAIN` if none waits and `timeout_ms` is 0, `ETIMEDOUT` if none came. |
-| `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the run of request `id` and every run before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
-| `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started, which for a card that boots from its host is after another boot: the card forgets its programs, and the runtime's old handles are stale. |
+| `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the file's run of request `id` and every run of its own before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
+| `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started, which for a card that boots from its host is after another boot: the card forgets its programs, and the runtime's old handles are stale. On a card with data channels it takes every user's channel, so it is `EPERM` without `CAP_SYS_ADMIN`, which root has. |
 
-`poll` on the device says `POLLIN` once a response waits, so a program waits for any of several cards with one `select`. One program has a card at a time: a second `open` gets `EBUSY`, since the card has one pair of rings. A program that closes the card with runs in flight has them aborted, and the card turned off, before the next can open it.
+`poll` on the device says `POLLIN` once a response waits, so a program waits for any of several cards with one `select`. A card with no data channels has one pair of rings, so one program has it at a time: a second `open` gets `EBUSY`, and a program that closes the card with runs in flight has them aborted, and the card turned off, before the next can open it. A card with some is for as many programs as it has channels.
+
+### Several users of one card
+
+🌱 A card can be made with several **data channels** ([what they are](accelerator-frontend.md#channels)): pairs of rings, each with its own doorbell, interrupt and way to stop a run. On such a card every file opened on `/dev/accel/accelN` is a user with a channel of its own, from its `open` to its close. Two programs that know nothing of each other each open the card, enable it, load their programs and run them, as if each had it alone.
+
+```mermaid
+flowchart LR
+    spam["spam's program:<br/>a file on /dev/accel/accel0"]
+    eggs["eggs's program:<br/>another file on it"]
+    subgraph kernel["🐧 socpuppet_accel"]
+        c0["the control channel:<br/>the driver's own"]
+        c1["data channel 1:<br/>spam's rings, programs, requests"]
+        c2["data channel 2:<br/>eggs's rings, programs, requests"]
+    end
+    card["the card"]
+    spam -- "ioctl" --> c1
+    eggs -- "ioctl" --> c2
+    c0 <-- "enable · vector 0" --> card
+    c1 <-- "doorbell · vector 1" --> card
+    c2 <-- "doorbell · vector 2" --> card
+```
+
+How to read it: each program's arrows meet no other's until they reach the card. The control channel at the top is no program's: disabling it would disable every other, so the driver enables it once and keeps it.
+
+- **An `open` gets the lowest channel that is free.** With each in use it fails with `EBUSY`, and works again once a file is closed. 💡 It is `EBUSY` as on a card with no data channels, whose one file is in use: the device is busy, and trying again later is what to do.
+- **What a file has is its own.** Its requests count their IDs for themselves, its `ABORT` stops its own runs, and `poll` wakes for its own answers. A program it loaded can be run and unloaded by it alone: the driver refuses the handle on any other file with `ENOENT`, before the card is asked, and does not say whether there is such a program.
+- **What is the whole card's is not a user's.** `ASSIGN_ID` gets `EPERM`, and so does `RESET` for a program without `CAP_SYS_ADMIN`. `IDENTIFY` is answered to anyone.
+- **`ENABLE` may have to wait.** The card looks at its channels between one run and the next, so a user that comes in the middle of another's long run waits for it, for up to 10 s, and then gets `ETIMEDOUT`. It may try again. A card that is reset meanwhile is `EIO`. The wait holds nobody else up: a reset goes ahead, and a program that is killed in it ends.
+- **A card reset, or disabled, beneath its users** takes every channel. `SEND`, `RECEIVE` and `ABORT` fail with `EIO`, and `STATE` says the file is not enabled. A `RECEIVE` that was asleep fails at once if it was a `RESET` through this driver, or a boot, that did it. After a write to a register behind the driver's back it sleeps to its timeout, [as below](#a-card-reset-behind-its-back). `ENABLE` starts the same file again, with no programs, and a file opened afterwards works.
+- **When the driver lets go of the card**, every call fails with `ENODEV`, a sleeping one too. The driver resets a card that has data channels as it goes, because its memory goes too, and only a reset says that the card has let go of its control channel's rings.
+
+⚠️ **A close waits for the card, for a second.** Until the card says that it has let go of the channel (`RELEASING` in the channel's `STATUS`), it may still be reading and writing the rings and buffers. So the driver stops the file's runs, waits, and only then gives the memory back. That is soon, unless another user's long run is in the way. Then the close returns all the same, the memory stays where it is, nobody is given the channel, and the kernel's log says so, and says when it is over:
+
+```text
+the card has not let go of channel 1 in 1000 ms: its memory is kept until it has, or is reset
+the card has let go of channel 1
+```
+
+💡 A file is closed when nothing of it is left: a program that has closed it and still has a buffer mapped has the channel still. A program that is killed leaves nothing, so its channel is given back as by a close.
+
+`tools/guest/share_a_card.py` plays all of this in the QEMU guest, on a card with three data channels, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_shares_a_card.py`. Its first scenes, with 🎭 the stand-in for the card's firmware:
+
+```text
+guest: share: at once: spam's job right, eggs's job right
+guest: share: eggs runs a job: interrupts -channel2
+guest: share: spam sleeps: asleep, then woken
+guest: share: one too many: EBUSY; with spam's closed [2, 3]; then [1, 2, 3], the newcomer's job right
+guest: share: spam aborts: IDs the same; spam's ABORTED, eggs's right
+guest: share: spam's program: eggs runs it ENOENT, unloads it ENOENT; spam's job right, once unloaded ENOENT
+guest: share: the card's ID: EPERM; spam's job right
+guest: share: a reset by nobody: EPERM; spam's job right
+guest: share: spam is killed: channels [1], then jobs ['right', 'right', 'right']
+```
+
+`-channel2` is the end of the interrupt's name in `/proc/interrupts`, after the card's PCI address.
+
+**From Python**, `card.open_channel()` and `card.with_channel(use)` work as they do [over PCIe](accelerator-card.md#several-users-of-one-card): each opens the card's device again. Three things differ:
+
+- **The `Card` is a user too**, so it has one of the data channels. On a card with three, `open_card` leaves two for `open_channel()`, and then `sp.NoChannel` says to close one.
+- **`close()` never raises `TimeoutError`**: waiting for a slow card is the kernel's work.
+- **`card.reset()` needs root**, and is a `PermissionError` without.
+
+🚧 **A fabric manager cannot bring up cards that have data channels** through this driver. It gives each card its ID with `ASSIGN_ID`, which no file may send there, and the driver has no call of its own for it yet.
 
 ### A card reset behind its back
 
@@ -318,7 +385,7 @@ with SysfsFunction("0000:00:01.0") as function:
     forwarder = host.carry_out(forwarder_of(host.place(function)))
 ```
 
-It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and a forwarder does no DMA. Its interrupt, a link to a neighbour having changed, is the card's second MSI-X vector, beside the one for its responses (🚧 the driver knows no card with [data channels](accelerator-frontend.md#channels), whose vectors come before it): the card's driver takes it too, and hands it on by UIO exactly as the switch's is, so a grid's manager has a `LinkInterrupts` for each card, whichever program has the card open. The registers are one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
+It is safe because the two never meet. The driver touches the frontend's registers and none of the forwarder's, the manager touches the forwarder's alone, and a forwarder does no DMA. Its interrupt, a link to a neighbour having changed, is the MSI-X vector after those of the card's channels, which is the second on a card with no [data channels](accelerator-frontend.md#channels): the card's driver takes it too, and hands it on by UIO exactly as the switch's is, so a grid's manager has a `LinkInterrupts` for each card, whichever program has the card open. The registers are one manager's to write: `ROUTE_ID` and `ROUTE` are a pair, so two programs writing tables at once would mix them. Any number may read `READY`, which is one register.
 
 - ⚠️ **It needs root, and a kernel built without `CONFIG_IO_STRICT_DEVMEM`**, which keeps every program out of registers a driver has. It is off by default, a distribution's kernel may have it on, and `tools/guest/linux.config` holds the guest's kernel to having it off.
 - 🎓 **A production driver would own these registers**, and offer a fabric manager a narrow way in: calls to read a chip's links and write its table, for a process with the right privilege, with the kernel making each table's writes one step. That is worth having for a manager that does not run as root. Today a call would only pass a register's number through, and the driver would be the longer for it.
@@ -406,8 +473,9 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
   - **In the QEMU guest** the kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA.
   - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module and UIO's are built beside it, so a BO there is 4 MiB at most.
   - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
-- **Channels.** One program at a time, as the card has one pair of rings.
 - 🚧 **The card's errors.** A [card that reports them](card-errors.md) keeps its counts and its records to itself here: `card.errors()` raises `sp.NoErrorReports`, and a card that has died is one that does not answer.
+- **Fairness between users, and walls.** Each has a turn at the card, and [no more](accelerator-card.md#what-it-leaves-out): a user with long runs holds the others up, and one can fill the card's memory.
+- **A call for the whole card**, for a program that manages it: 🚧 to give it its ID beside its users, [as above](#several-users-of-one-card).
 - **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
 - **Power management.** A card is on, or being reset.
@@ -415,7 +483,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 
 ## Under the hood
 
-- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `boot.c` its boots, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
-- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.

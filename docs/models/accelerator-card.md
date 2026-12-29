@@ -730,14 +730,14 @@ How to read it: time runs down the page. The card has one tensor engine, so the 
 What a user can rely on, and what it is told when it cannot:
 
 - **What it was given is its own.** A program belongs to the channel it was loaded on, and the card refuses its handle on any other. The runtime refuses it sooner: another user's handle or `Job` is a `ValueError`, with nothing sent. 💡 Each channel counts its requests from 1, so another's run would most likely pass for one of your own.
-- **With no channel to give**, `open_channel()` raises `sp.NoChannel`, which says why and what to do: all are in use, the card was made with none, its firmware is from before there were any, or it is reached through the Linux driver, which has none yet.
+- **With no channel to give**, `open_channel()` raises `sp.NoChannel`, which says why and what to do: all are in use, the card was made with none, or its firmware is from before there were any.
 - **After `close()`** the card has forgotten the user's programs and stopped its runs, and using the channel is a `ValueError`.
 - **When the card is reset or closed**, every channel goes with it. A user's next use of its own, or its wait for a run, raises `sp.ChannelLost`, which is a kind of `sp.CardWasReset`. An output it had not fetched yet is lost too, with the buffer it was in. Open another once the card is up again, and load the programs again.
 - ⚠️ **The card opens and closes a channel between one run and the next**, except that closing stops that user's own run. So both wait for another user's run, for up to a second of simulated time, and then raise `TimeoutError`. The first `open_channel()` after a card starts also asks the card which version it speaks, and waits for that as long as the run takes. A `close()` that did so can be called again, and until one has returned the memory stays the channel's.
 
 `card.with_channel(use)` opens a channel, does the steps `use(channel)`, and closes it however they end. 💡 It is there because a Python `with` block cannot be: closing a channel takes steps on the bus, and the end of a `with` block has no way to `yield` them.
 
-[The frontend's page](accelerator-frontend.md#channels) has the registers, and what a driver and a firmware each have to do. The Zephyr firmware and the 🎭 stand-in for it answer on every channel. 🚧 The card's Linux driver keeps to the control channel so far.
+[The frontend's page](accelerator-frontend.md#channels) has the registers, and what a driver and a firmware each have to do. The Zephyr firmware and the 🎭 stand-in for it answer on every channel. 🐧 On Linux the card's driver gives one to each program that opens the card ([its page](card-linux-driver.md#several-users-of-one-card)), and `open_channel()` works over it the same way, but for who waits when a channel is closed: the kernel does.
 
 ### Errors
 
@@ -764,7 +764,7 @@ A card described with `errors=True` can tell its host what goes wrong inside it:
 ## What it leaves out
 
 - **Time.** The card takes no time of its own: the CPU's instructions take time, and nothing else does. A run of a big network takes as long as a small one.
-- **Fair shares, and walls, between its users.** [Several users](#several-users-of-one-card) take turns a request at a time, so one with long runs has more of the engine, and nobody has a priority. The card's memory is one pool that any of them can fill, and its window on the scale-up link is one, so one user's program that exports memory leaves no room for another's. 🚧 With the Zephyr firmware the card has one user still.
+- **Fair shares, and walls, between its users.** [Several users](#several-users-of-one-card) take turns a request at a time, so one with long runs has more of the engine, and nobody has a priority. The card's memory is one pool that any of them can fill, and its window on the scale-up link is one, so one user's program that exports memory leaves no room for another's.
 - **PCIe's own resets.** A card is reset through its own register; a root port's secondary bus reset and a function-level reset are not modelled, and nor is a link that goes down and is hot-plugged back.
 - **Protection.** The card copies whatever host memory a request names, as a PCIe device can when the host has no [IOMMU](iommu.md), the part of a host that confines a device's DMA to the memory it was given. A request for host memory where nothing answers gets `HOST_MEMORY`.
 - **A real compiler.** A program is written by hand with `sp.Program`, or made from a PyTorch model's graph by [the backend for `torch.compile`](../torch-backend.md), and either way its steps are the tensor engine's own.

@@ -283,7 +283,7 @@ How to read it: each arrow between the host and the card is one user's own, so t
 
 🎓 **What it stands for**: a card that many processes use at once gives each a queue of its own, so that one user's requests and answers never mix with another's, and one can go away without the rest noticing. Linux's `qaic` driver does it for Qualcomm's Cloud AI 100, NVMe has a pair of queues for each of a host's CPUs, and a network card has them by the hundred. What is left out is what keeps the users apart. On a real host an IOMMU, which checks a device's accesses to memory, can hold each user's queue to that user's memory, if the accesses carry an ID that says whose they are. Here every channel's accesses are simply the card's, and a channel's user is trusted with the addresses it gives. Nor is there a priority or a share of the engine: it is a turn each.
 
-The 🧵 runtime gives each user a channel with `card.open_channel()` ([several users of one card](accelerator-card.md#several-users-of-one-card)), and the card's firmware answers on every one: the real one, Zephyr's, and the 🎭 stand-in for it. 🚧 The card's Linux driver keeps to the control channel so far.
+The 🧵 runtime gives each user a channel with `card.open_channel()` ([several users of one card](accelerator-card.md#several-users-of-one-card)), and the card's firmware answers on every one: the real one, Zephyr's, and the 🎭 stand-in for it. 🐧 The card's Linux driver gives one to each file that is opened on the card ([its page](card-linux-driver.md#several-users-of-one-card)).
 
 ### A boot from the host
 
