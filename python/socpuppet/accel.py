@@ -367,6 +367,15 @@ class AccelCardDriver(_CardFile):
         return bool(self._state().flags & DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST)
 
     @property
+    def data_channels(self) -> int:
+        """How many data channels the card was made with.
+
+        So many programs can have the card at a time, this one among them. A
+        card with none is one program's.
+        """
+        return self._state().channels
+
+    @property
     def boot_log(self) -> str:
         """What the card's ROM and loader said as the driver last booted it.
 
@@ -435,7 +444,7 @@ class AccelCardDriver(_CardFile):
         own rings, and sends the request itself.
         """
         yield from ()
-        if not self._state().channels:
+        if not self.data_channels:
             return None
         try:
             assign_id(self._path, accelerator_id)
@@ -453,7 +462,7 @@ class AccelCardDriver(_CardFile):
         has one of them too. Raises TimeoutError if the card does not say in
         time that the channel is ready.
         """
-        if not self._state().channels:
+        if not self.data_channels:
             raise NoChannel(
                 "The card was made with no data channels, so one program at a "
                 "time has it. Give it some where its board is made, with "

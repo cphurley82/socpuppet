@@ -51,6 +51,19 @@ a grid's (`socpuppet_vllm.fabric`), and says what it saw and did:
     ...
     guest: did mark generation 2 ready
 
+On a blade whose cards have data channels the operator keeps one of each
+card, and gives a card that was reset its ID again itself:
+
+    guest: the operator keeps a data channel of each card
+    guest: did give card 2 its ID 0x12
+
+With `--beside N`, vLLM is asked twice as well, and another program
+(multiply_beside.py) has card N, on a data channel of its own, while the second
+is answered:
+
+    guest: beside vLLM, a program multiplies on card 1
+    guest: beside vLLM, on card 1, 214 of 214 multiplies were right
+
 On a grid the link that goes down is card N's to the next card of its row,
 held down by card N's forwarder. The operator keeps it down and has
 everything go round it, and the cards pass on for each other what went by
@@ -66,8 +79,9 @@ import argparse
 import contextlib
 import json
 import os
+import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -80,7 +94,7 @@ from socpuppet_vllm.accel import (
     the_grid_up,
 )
 from socpuppet_vllm.conversation import Conversation
-from socpuppet_vllm.fabric import TheFabric, TheGridUp
+from socpuppet_vllm.fabric import FabricRecord, TheFabric, TheGridUp
 
 from socpuppet.boards.grid import neighbours_of
 from socpuppet.grid_fabric_manager import forwarder_of, hold_link_down
@@ -204,6 +218,35 @@ def across_the_grid(grid: TheGridUp) -> str:
     )
 
 
+@contextlib.contextmanager
+def another_program_uses(card: int) -> Iterator[None]:
+    """Within it, a program that is not vLLM's uses card `card` too.
+
+    It runs a job of its own there again and again (multiply_beside.py).
+    """
+    with subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("multiply_beside.py")),
+            str(card),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as program:
+        assert program.stdout is not None, "It was asked for."
+        started = program.stdout.readline().strip()
+        if started:
+            say(f"beside vLLM, a program {started}")
+            yield
+        said, _ = program.communicate()
+    if program.returncode:
+        raise RuntimeError(
+            "The program beside vLLM failed. What it said of it is above."
+        )
+    say(f"beside vLLM, {said.strip()}")
+
+
 def serve(
     prompt: str,
     arguments: Sequence[str],
@@ -213,15 +256,17 @@ def serve(
     whole_context: bool = False,
     fault: Callable[[], None] | None = None,
     mid_request: bool = False,
+    beside: int | None = None,
 ) -> int:
-    """Have vLLM answer `prompt`, and again if there is a fault to play.
+    """Have vLLM answer `prompt`, and again if anything is to go on meanwhile.
 
     After each answer it says what `crossed` says the cards have sent by
     then. The fault comes between the two requests, or with `mid_request`
     in the middle of the second: once `fabric`'s cards have sent each
     other an eighth as many writes as for the first, the workers told to
-    take the prompt two tokens to a run. With `whole_context` the workers
-    keep no key-value cache. Returns how vLLM ended.
+    take the prompt two tokens to a run. While the second is answered another
+    program uses the card `beside`, if given one. With `whole_context` the
+    workers keep no key-value cache. Returns how vLLM ended.
     """
 
     def tell_the_answer() -> None:
@@ -239,21 +284,26 @@ def serve(
     if mid_request:
         told[cards.PREFILL] = IN_THE_MIDDLE.buckets
     with Conversation(arguments, told) as vllm:
-        before = fabric.written() if mid_request else 0
+        before = fabric.written()
         vllm.ask(prompt)
         tell_the_answer()
-        if fault is not None and not mid_request:
-            fault()
+        a_request = fabric.written() - before
+        if fault is None and beside is None:
+            return vllm.end()
+        with (
+            contextlib.nullcontext()
+            if beside is None
+            else another_program_uses(beside)
+        ):
+            if fault is not None and not mid_request:
+                fault()
             vllm.ask(prompt)
-            tell_the_answer()
-        elif fault is not None:
-            a_request = fabric.written() - before
-            vllm.ask(prompt)
-            # 💡 The same prompt sends as much again.
-            fabric.wait_for_traffic(
-                timeout=PATIENCE, writes=a_request // IN_THE_MIDDLE.part
-            )
-            fault()
+            if fault is not None and mid_request:
+                # 💡 The same prompt sends as much again.
+                fabric.wait_for_traffic(
+                    timeout=PATIENCE, writes=a_request // IN_THE_MIDDLE.part
+                )
+                fault()
             tell_the_answer()
         return vllm.end()
 
@@ -281,6 +331,13 @@ def main(arguments: Sequence[str]) -> int:
         action="store_true",
         help="the fault comes in the middle of the second request instead, "
         "whose prompt the workers take two tokens to a run",
+    )
+    parser.add_argument(
+        "--beside",
+        type=int,
+        metavar="CARD",
+        help="ask twice, and have another program use this card during the "
+        "second: it needs a data channel, and is not the card that is reset",
     )
     parser.add_argument(
         "--whole-context",
@@ -313,6 +370,8 @@ def main(arguments: Sequence[str]) -> int:
             )
         kept.enter_context(fabric.tended(say))
         say(up)
+        if FabricRecord(RECORD).standing().cards_are_kept:
+            say("the operator keeps a data channel of each card")
         return serve(
             given.prompt,
             for_vllm,
@@ -321,6 +380,7 @@ def main(arguments: Sequence[str]) -> int:
             whole_context=given.whole_context,
             fault=fault_to_play(given, a_link_goes_down),
             mid_request=given.mid_request,
+            beside=given.beside,
         )
 
 

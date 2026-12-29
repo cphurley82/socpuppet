@@ -54,6 +54,34 @@ class TestWhenACardStaysOutPastOneMendAndComesBackBeforeTheNext:
         assert blade.play(blade.fabric.ready())
 
 
+class TestWhenACardDoesNotAnswerInTheMiddleOfAMend:
+    @pytest.fixture
+    def blade(self):
+        """Card `CARD` has been reset, and a mend cut short by card 0, which
+        did not answer, and does now."""
+        blade = Blade()
+        blade.play(blade.fabric.bring_up([A, B]))
+        blade.cards[CARD].reset()
+        blade.switch.link_goes_down_and_up(PORT)
+        blade.cards[0].is_busy = True
+        with pytest.raises(TimeoutError):
+            blade.play(blade.fabric.mend(timeout=A_LITTLE))
+        blade.cards[0].is_busy = False
+        return blade
+
+    def test_the_next_mend_still_knows_whose_link_went_down(self, blade):
+        did = blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        assert LinkWentDown(CARD, PORT, came_up_again=True) in did
+        assert IdGiven(card=CARD, id=B) in did
+        assert blade.play(blade.fabric.ready())
+
+    def test_once_a_mend_has_finished_the_next_sees_nothing_more(self, blade):
+        blade.play(blade.fabric.mend(timeout=A_LITTLE))
+
+        assert blade.play(blade.fabric.mend(timeout=A_LITTLE)) == []
+
+
 class TestWhenACardHasLostItsIdBeforeTheSwitchHasHeardItsLinkWentDown:
     def test_it_is_given_its_id_only_once_the_switch_has_heard(self):
         blade = Blade()
@@ -365,7 +393,8 @@ class FakeCard:
 
     `given_at` is the clock's time when it was given its ID, since it was
     last reset. Once it `is_anothers`, another program has it open, and it
-    answers the manager nothing. If it `boots_from_host`, a reset leaves it
+    answers the manager nothing, and while it `is_busy` with another user's run
+    it does not answer in time. If it `boots_from_host`, a reset leaves it
     waiting for its host to boot it, which trains its link again, unless
     it `is_refusing`.
     """
@@ -378,6 +407,7 @@ class FakeCard:
         self.given_at: int | None = None
         self.fabric = None
         self.is_anothers = False
+        self.is_busy = False
         self.boots_from_host = boots_from_host
         self.is_refusing = False
         self._waits_to_be_booted = False
@@ -426,6 +456,8 @@ class FakeCard:
     def _refuse_if_anothers(self) -> None:
         if self.is_anothers:
             raise OSError("Another program has the card open.")
+        if self.is_busy:
+            raise TimeoutError("A run is in the way.")
 
 
 class FakeSwitch:

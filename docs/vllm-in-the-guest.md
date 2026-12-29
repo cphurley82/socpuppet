@@ -14,11 +14,11 @@ uv run tools/build_vllm_guest.py     # the vLLM guest's root disk, into build/vl
 uv run pytest tests/python/test_vllm_in_the_guest.py -rA
 ```
 
-The test boots the guest sixteen times with the blade's four cards, and then sixteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's sixteen:
+The test boots the guest eighteen times with the blade's four cards, and then sixteen times with [a grid's sixteen](#on-a-grid-of-sixteen). Each time vLLM must answer the prompt, "The puppet show begins", with the tokens plain vLLM gives on this machine's CPU. Of the blade's eighteen:
 
 - **Three serve one request**: with 🎭 the stand-in for the cards' firmware, with their Zephyr firmware, and with the stand-in and [no cache on the cards](vllm-plugin.md#the-whole-context-behind-an-option) (`serve_a_prompt.py --whole-context`).
 - **Two more do the same with [the cards on five cores](placement.md#a-qemu-guests-cards-on-cores)**.
-- **Eleven have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores, and one with [cards that have no flash](#cards-with-no-flash).
+- **Thirteen have [something go wrong](#when-a-card-or-a-link-fails)**, two of them with the cards on five cores, one with [cards that have no flash](#cards-with-no-flash), and two with [cards that several programs share](#cards-with-data-channels).
 
 What the second prints:
 
@@ -94,14 +94,14 @@ Before any of it, the operator brings the fabric up, as a blade's fabric manager
 
 1. The init loads the driver, which binds each card as `/dev/accel/accel0` to `accel3`.
 2. The operator opens every card through its driver and the switch's management function through sysfs, and `sp.FabricManager` gives the cards their accelerator IDs (0x10 to 0x13) and the switch its routes.
-3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go, and keeps the switch, to read its counters and to tend the fabric with while vLLM serves.
+3. It writes the IDs down in `/run/socpuppet/fabric.json`, lets the cards go (unless they have [data channels](#cards-with-data-channels)), and keeps the switch, to read its counters and to tend the fabric with while vLLM serves.
 4. vLLM starts, told `SOCPUPPET_CARDS=accel:/run/socpuppet`. Each of its four workers opens the card of its rank through the driver, reads the IDs, compiles its share of the model into a program of 40 MB, and loads it into a buffer the driver set aside (`cma=512M` on the kernel's command line gives the driver room for four).
 
 From there it is [vLLM on the cards](vllm-plugin.md#what-happens), through the driver where that page's workers go over vfio-user from this machine's Python.
 
 ## When a card or a link fails
 
-Eleven of the boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
+Thirteen of the boots ask vLLM the prompt twice, and something goes wrong with card 2, before the second request or in the middle of it: `tools/vllm_guest/serve_a_prompt.py --reset-card 2` or `--link-down 2`, and `--mid-request` for the middle. The card is reset by a write to its own register through sysfs, behind the back of its driver and of the worker that has it open. The link goes down by a write to the switch's register that the operator did not make. The operator and the workers mend it between them, and the second answer has the CPU's tokens as the first did, on both firmwares:
 
 ```text
 fault: card 2 is reset, in the middle of the second request
@@ -115,7 +115,7 @@ heard every card's worker say its card is well
 did mark generation 2 ready
 ```
 
-vLLM is never told, and one program at a time has a card, so the work is shared: the operator mends the link and the switch's routes, card 2's worker enables its card, gives it its ID and loads its program again, and they tell each other through files in `/run/socpuppet`. [vLLM on the cards](vllm-plugin.md#when-a-card-or-a-link-fails) follows one reset step by step, and it is the same code here: only the way to a card differs, the driver in place of vfio-user. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with the reason `error`, and vLLM stays up for the next.
+vLLM is never told, and one program at a time has a card of this kind, so the work is shared: the operator mends the link and the switch's routes, card 2's worker enables its card, gives it its ID and loads its program again, and they tell each other through files in `/run/socpuppet`. [vLLM on the cards](vllm-plugin.md#when-a-card-or-a-link-fails) follows one reset step by step, and it is the same code here: only the way to a card differs, the driver in place of vfio-user. 🎓 NVIDIA's Fabric Manager and a serving program are separate in the same way. ⚠️ Without the mend, the second request ends with the reason `error`, and vLLM stays up for the next.
 
 💡 **The middle of a request is by the link's count**: the operator counts the writes of the first request, and plays the fault once an eighth as many have crossed in the second: among the prompt's runs, which come one straight after another, so that the fault cuts a run short. A prompt of six tokens is [one run](vllm-plugin.md#a-prompt-in-one-run), so with `--mid-request` the workers are told two tokens to a run (`SOCPUPPET_PREFILL=2`): the prompt is three runs, and the fault falls in the second. ⚠️ A mend that loads the programs again empties the cards' caches, so every rank runs the request's tokens again from position 0 ([why every rank](vllm-plugin.md#when-a-card-or-a-link-fails)). vLLM's process prints how many runs each rank did a second time, and the test holds the four to one count, and that count to the switch's: as many runs must have crossed the link again.
 
@@ -127,11 +127,34 @@ across the link card0 1162 writes of 5059880 bytes, card1 1162 writes of 5059880
 
 The counters are of both requests. With two tokens to a run a request is 10 runs of 54 writes, three of the prompt and seven after: 540 writes a card for the first, and 622 for the second, which is 11 runs, the one before the fault and the request's ten from position 0, and 28 writes of the run that was cut short. 💡 A link that goes down between two runs and is mended before the next cuts nothing short: then nothing is loaded or run again, and the second request is 540 writes too.
 
-Two of the eleven reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
+Two of the thirteen reset the card in the middle of a request with the switch and each card in a process of its own. Nothing is different for vLLM or the operator: the write reaches the card through its own socket, and the switch hears the link go down across the process bridge.
+
+### Cards with data channels
+
+The last two of the thirteen, one on each firmware, have cards with three **data channels** each. A data channel is a pair of request and response rings for one user of the card, and the driver gives one to each program that opens it ([several users of one card](models/card-linux-driver.md#several-users-of-one-card)). So the operator lets no card go: it has a channel of each, the card's worker has another, and the third is for a program that has nothing to do with vLLM. While vLLM answers the second request that program, `tools/vllm_guest/multiply_beside.py`, multiplies two matrices on card 1 over and over, and in the middle of the request card 2 is reset (`--reset-card 2 --mid-request --beside 1`):
+
+```text
+the operator keeps a data channel of each card
+beside vLLM, a program multiplies on card 1
+fault: card 2 is reset, in the middle of the second request
+did open generation 2
+saw card 2's link go down, on port 2
+did mark the fabric not ready
+did take card 2 out of the fabric
+did reset port 2, and its link trained again
+did give card 2 its ID 0x12
+did route ID 0x12 to port 2
+did mark the fabric ready
+heard every card's worker say its card is well
+did mark generation 2 ready
+beside vLLM, on card 1, 130 of 130 multiplies were right
+```
+
+The line that is new is `did give card 2 its ID`. The operator has asked the card who it is, found it nameless, and named it, where above it could not ask and the worker did it ([who does what](vllm-plugin.md#when-the-operator-keeps-its-cards)). Both of vLLM's answers have the CPU's tokens, and every one of the other program's products is right.
 
 ### Cards with no flash
 
-One more of the eleven has cards with no flash, on their real programs: the ROM's, the loader and Zephyr. [Their driver boots them](models/card-linux-driver.md#a-card-that-boots-from-its-host), as Linux starts and again after the reset, which comes in the middle of the second request. The worker that has card 2 enables it, as it does any card that was reset, and the driver boots the card before it answers. So the plugin has nothing to do for such cards, and vLLM knows nothing of it. The operator's lines are the ones above, and the second answer has the CPU's tokens. On a 24-core Intel desktop with KVM that boot of the guest takes about 28 seconds, from QEMU's start to its power-off.
+One more of the thirteen has cards with no flash, on their real programs: the ROM's, the loader and Zephyr. [Their driver boots them](models/card-linux-driver.md#a-card-that-boots-from-its-host), as Linux starts and again after the reset, which comes in the middle of the second request. The worker that has card 2 enables it, as it does any card that was reset, and the driver boots the card before it answers. So the plugin has nothing to do for such cards, and vLLM knows nothing of it. The operator's lines are the ones above, and the second answer has the CPU's tokens. On a 24-core Intel desktop with KVM that boot of the guest takes about 28 seconds, from QEMU's start to its power-off.
 
 💡 The guest's root disk is read-only, so the two images are on the share that has the program, and Linux is told to look there on its command line: `firmware_class.path=/program/firmware`.
 

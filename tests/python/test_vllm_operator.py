@@ -17,6 +17,7 @@ test_vllm_in_the_guest.py's.
 """
 
 import contextlib
+import errno
 import queue
 import threading
 import time
@@ -29,6 +30,7 @@ pytest.importorskip(
     reason="🧵 the plugin is not installed: `uv sync --group vllm` brings it",
 )
 
+from socpuppet_vllm.cards import OpenCard
 from socpuppet_vllm.fabric import (
     FabricRecord,
     Tended,
@@ -38,6 +40,7 @@ from socpuppet_vllm.fabric import (
     bring_up,
     recorded,
 )
+from socpuppet_vllm.rank import Rank
 
 import socpuppet as sp
 from counting_reads import CountingReads
@@ -53,13 +56,31 @@ RESET = 4
 @pytest.fixture
 def kept(tmp_path):
     """A fabric of two cards, up, as its operator keeps it: the operator,
-    the record, and the switch the operator reaches."""
+    the record, and the switch the operator reaches. The cards are the
+    workers', and answer nobody else."""
+    with a_blade_kept(tmp_path, cards_are_kept=False) as kept:
+        for card in kept.blade.cards:
+            card.is_anothers = True
+        yield kept
+
+
+@pytest.fixture
+def kept_with_its_cards(tmp_path):
+    """The same, the operator having a data channel of each card."""
+    with a_blade_kept(tmp_path, cards_are_kept=True) as kept:
+        yield kept
+
+
+@contextlib.contextmanager
+def a_blade_kept(directory, *, cards_are_kept):
     blade = BladeOnTheWall()
     host = SimpleNamespace(carry_out=blade.play, interrupt=blade.interrupt)
     counted = CountingReads(blade.switch)
     fabric = sp.FabricManager(counted, blade.cards)
     bring_up(host, fabric, [A, B])
-    with recorded(tmp_path, [A, B]) as record:
+    if not cards_are_kept:
+        fabric.let_the_cards_go()
+    with recorded(directory, [A, B], cards_are_kept=cards_are_kept) as record:
         yield SimpleNamespace(
             operator=TheFabric(host, blade.switch, fabric, record),
             record=record,
@@ -76,6 +97,7 @@ def kept_grid(tmp_path):
     grid = GridOnTheWall(2, 3)
     host = SimpleNamespace(carry_out=grid.play, interrupt=grid.interrupt)
     grid.play(grid.fabric.bring_up(grid.ids))
+    grid.fabric.let_the_cards_go()
     with recorded(tmp_path, grid.ids, columns=3) as record:
         yield SimpleNamespace(
             operator=TheGridUp(host, grid.fabric, record),
@@ -151,6 +173,131 @@ class TestWhenAWorkerSaysSomethingWentWrong:
 
         assert "heard card 1's worker say: its card was reset" in said
         assert generation_of(kept.record) == (2, False)
+
+
+class TestWhenACardIsResetWhoseOperatorHasIt:
+    def test_the_operator_gives_it_its_id_and_routes_to_it(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        kept.blade.cards[PORT].reset()
+        kept.switch.link_goes_down_and_up(PORT)
+
+        said = kept.operator.look()
+
+        assert f"did give card {PORT} its ID {B:#04x}" in said
+        assert f"did route ID {B:#x} to port {PORT}" in said
+        assert kept.blade.cards[PORT].accelerator_id == B
+
+    def test_the_generation_is_ready_once_every_card_is_said_to_be_well(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        kept.blade.cards[PORT].reset()
+        kept.switch.link_goes_down_and_up(PORT)
+        kept.operator.look()
+        kept.record.say(0, Word(generation=2))
+        kept.record.say(1, Word(generation=2))
+
+        kept.operator.look()
+
+        assert generation_of(kept.record) == (2, True)
+
+
+class TestWhenACardDoesNotAnswerItsOperatorInTheMiddleOfAMend:
+    @pytest.fixture(autouse=True)
+    def silent(self, kept_with_its_cards):
+        """Card 0 does not answer in time, and card 1 has been reset."""
+        blade = kept_with_its_cards.blade
+        blade.cards[0].is_busy = True
+        blade.cards[PORT].reset()
+        blade.switch.link_goes_down_and_up(PORT)
+
+    def test_it_says_so_once_however_often_it_tries(self, kept_with_its_cards):
+        operator = kept_with_its_cards.operator
+
+        said = [*operator.look(), *operator.look()]
+
+        about_it = [line for line in said if "A run is in the way" in line]
+        assert len(about_it) == 1
+
+    def test_the_generation_is_not_ready_though_every_card_is_said_to_be_well(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        kept.operator.look()
+        kept.record.say(0, Word(generation=2))
+        kept.record.say(1, Word(generation=2))
+
+        kept.operator.look()
+
+        assert generation_of(kept.record) == (2, False)
+
+    def test_once_it_answers_the_fabric_is_mended_in_the_same_generation(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        kept.operator.look()
+        kept.blade.cards[0].is_busy = False
+
+        said = kept.operator.look()
+
+        assert f"did give card {PORT} its ID {B:#04x}" in said
+        assert generation_of(kept.record) == (2, False)
+
+
+class TestWhenACardIsResetAsItsOperatorAsksItWhoItIs:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                sp.CardWasReset("The card was reset."), id="the runtime saw it"
+            ),
+            pytest.param(
+                OSError(errno.EIO, "The card was reset."),
+                id="Linux's driver did",
+            ),
+        ],
+    )
+    def test_the_operator_will_ask_it_again(self, kept_with_its_cards, error):
+        kept = kept_with_its_cards
+        kept.blade.cards[0].identify = raising(error)
+        kept.switch.link_goes_down_and_up(PORT)
+
+        said = kept.operator.look()
+
+        assert any("will ask again" in line for line in said)
+
+
+class TestWhenAnErrorThatAskingAgainDoesNotMendEndsAMend:
+    def test_the_operator_ends_with_it(self, kept_with_its_cards):
+        kept = kept_with_its_cards
+        kept.blade.cards[0].is_anothers = True
+        kept.switch.link_goes_down_and_up(PORT)
+
+        with pytest.raises(OSError, match="Another program"):
+            kept.operator.look()
+
+
+class TestWhenARankWhoseCardWasResetJoinsTheFabric:
+    def test_it_gives_the_card_its_id_as_the_operator_has_let_it_go(self, kept):
+        card = kept.blade.cards[PORT]
+        card.is_anothers = False
+        card.reset()
+
+        the_rank_of(kept, PORT).join()
+
+        assert card.accelerator_id == B
+
+    def test_it_leaves_the_id_to_an_operator_that_has_the_card_too(
+        self, kept_with_its_cards
+    ):
+        card = kept_with_its_cards.blade.cards[PORT]
+        card.reset()
+
+        the_rank_of(kept_with_its_cards, PORT).join()
+
+        assert card.accelerator_id is None
 
 
 class TestWhenALinkStaysDown:
@@ -359,9 +506,6 @@ class Sending:
         self.sent = 0
         self._a_look_sends = 0 if nothing else 1
 
-    def let_the_cards_go(self):
-        pass
-
     def traffic(self):
         self.sent += self._a_look_sends
         return [SimpleNamespace(writes=self.sent)]
@@ -484,6 +628,33 @@ class OnTheWall(FakeHost):
         """Wait until the operator has gone to wait `count` times more."""
         enough = self.waits + count
         wait_until(lambda: self.waits >= enough)
+
+
+def raising(error):
+    """A card's driver's call that ends with `error`."""
+
+    def call():
+        yield from ()
+        raise error
+
+    return call
+
+
+def the_rank_of(kept, number):
+    """The part of vLLM's worker that has card `number`, in a group of its
+    own: it waits for no other."""
+    return Rank(
+        OpenCard(
+            SimpleNamespace(carry_out=kept.blade.play),
+            kept.blade.cards[number],
+            kept.record.standing().ids,
+            kept.record,
+        ),
+        backend=None,
+        rank=number,
+        everyone=lambda mine: [mine],
+        patience=AMPLE,
+    )
 
 
 class BladeOnTheWall(OnTheWall, Blade):

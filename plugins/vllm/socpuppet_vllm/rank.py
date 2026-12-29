@@ -16,9 +16,10 @@ they still wait for it, they read in the operator's record
 A step, then, in each rank, is:
 
 1. **Join** the fabric's newest generation, if it is not the one this rank
-   is in: enable the card if it was reset, give it its ID if it lost it,
-   say it is well, and wait until the operator says the generation is
-   ready. Go on once every rank is in the same one.
+   is in: enable the card if it was reset, give it its ID if it lost it and
+   the operator has let the card go, say it is well, and wait until the
+   operator says the generation is ready. Go on once every rank is in the same
+   one.
 2. **Load** the program again, if the card has forgotten it, or the run
    before this was stopped halfway, and say so to every rank.
 3. **Run** it, once for each of the step's runs the cards do not hold,
@@ -273,7 +274,9 @@ class Rank:
                 return
             time.sleep(_A_MOMENT)
         try:
-            self._host.carry_out(self._make_the_card_well())
+            self._host.carry_out(
+                self._make_the_card_well(gives_its_id=not now.cards_are_kept)
+            )
         except Exception as fault:
             self._over(now.generation, _in_words(fault))
             return
@@ -288,13 +291,16 @@ class Rank:
             time.sleep(_A_MOMENT)
             now = self._standing()
 
-    def _make_the_card_well(self) -> Steps[None]:
-        """Enable the card if a reset disabled it, and give it its ID.
+    def _make_the_card_well(self, *, gives_its_id: bool) -> Steps[None]:
+        """Enable the card if a reset disabled it, and see that it has its ID.
 
-        🎓 The fabric manager gave it, and would again had it the card open:
-        the ID is still the one it chose, which the record has.
+        🎓 The fabric manager gave it, and if it has kept the card it gives it
+        again. If it has not, this does (`gives_its_id`): the ID is still the
+        one the manager chose, which the record has.
         """
         yield from self._card.recover()
+        if not gives_its_id:
+            return
         identity = yield from self._card.identify()
         if identity.accelerator_id != self._id:
             yield from self._card.assign_id(self._id)

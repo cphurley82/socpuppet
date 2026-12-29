@@ -449,13 +449,13 @@ class GridFabricManager:
     def let_the_cards_go(self) -> None:
         """Ask the cards nothing from now on: other programs have them.
 
-        One program at a time has a card open, so a manager that has made
-        the fabric lets the cards go for the programs that use them, and
-        keeps the forwarders. `mend` then goes by the forwarders alone: a
-        card that was reset is given its table again once a link of its is
-        up, and is `IdLeft`. ⚠️ Its ID the manager cannot give: the program
-        that has the card open must, and until it has, the card's `READY`
-        mark says only that its table is written.
+        One program at a time has a card with no data channels open, so a
+        manager that has made the fabric lets such cards go for the programs
+        that use them, and keeps the forwarders. `mend` then goes by the
+        forwarders alone: a card that was reset is given its table again once
+        a link of its is up, and is `IdLeft`. ⚠️ Its ID the manager cannot
+        give: the program that has the card open must, and until it has, the
+        card's `READY` mark says only that its table is written.
         """
         self._let_go = True
 
@@ -498,6 +498,9 @@ class GridFabricManager:
 
         A card or a link that `bring_up` went ahead without is used once it
         has come up, and is neither missed nor waited for until then.
+
+        ⚠️ A card that does not answer as it is given its ID ends the `mend`
+        with what the card's driver raised. The next `mend` goes on from there.
 
         Returns what the manager saw and did, an event each: nothing, if
         every link of the fabric is up, and has been since the last look.

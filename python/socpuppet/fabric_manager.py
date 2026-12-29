@@ -519,6 +519,10 @@ class FabricManager:
         #: it has, so that a route made to it is not met by a link going
         #: down afterwards.
         self._unheard: dict[int, int] = {}
+        #: The ports whose links have changed since a `mend` last dealt with
+        #: them. 💡 Looking clears the switch's word that one did, and a card
+        #: that does not answer can end a `mend` before it has.
+        self._changed: set[int] = set()
         #: The cards that did not boot when they were last tried, and why.
         self._did_not_boot: dict[int, CardBootError] = {}
         #: Whether other programs have the cards now (`let_the_cards_go`).
@@ -569,13 +573,13 @@ class FabricManager:
     def let_the_cards_go(self) -> None:
         """Ask the cards nothing from now on: other programs have them.
 
-        One program at a time has a card open, so a manager that has made
-        the fabric lets the cards go for the programs that use them, and
-        keeps the switch. `mend` then goes by the switch alone: a card
-        whose link went down is taken to have kept its ID, and routed to
-        again once its link is back. ⚠️ A card that was reset has lost its
-        ID, which the manager can neither see nor give again: a program
-        that has it open must.
+        One program at a time has a card with no data channels open, so a
+        manager that has made the fabric lets such cards go for the programs
+        that use them, and keeps the switch. `mend` then goes by the switch
+        alone: a card whose link went down is taken to have kept its ID, and
+        routed to again once its link is back. ⚠️ A card that was reset has
+        lost its ID, which the manager can neither see nor give again: a
+        program that has it open must.
         """
         self._let_go = True
 
@@ -598,19 +602,24 @@ class FabricManager:
         every card taken out is back, but those the manager holds out,
         whether in this `mend` or a later one.
 
+        ⚠️ A card that does not answer ends the `mend` with what the card's
+        driver raised, and one behind another user's long run is such a card.
+        What the switch had said is kept, and the next `mend` goes on from
+        there.
+
         Returns what the manager saw and did, an event each: nothing, if
         every link is as it was.
         """
         events: list[FabricEvent] = []
         was_missing = bool(self._missing)
-        changed = yield from self._look()
+        is_up = yield from self._look()
         for number, port in list(self._unheard.items()):
-            if changed[port][1]:
+            if port in self._changed:
                 del self._unheard[number]
         out = {}
         for number, port in sorted(self._ports.items()):
-            up, went = changed[port]
-            if up and not went:
+            up = is_up[port]
+            if up and port not in self._changed:
                 continue
             events.append(LinkWentDown(number, port, came_up_again=up))
             out[number] = port
@@ -626,6 +635,7 @@ class FabricManager:
             else:
                 continue
             out[number] = self._unheard[number] = port
+        self._changed.clear()
         if out:
             yield from self._mark_ready(False)
             events.append(FabricMarked(ready=False))
@@ -636,7 +646,7 @@ class FabricManager:
             events.append(CardTakenOut(number))
             if port in self._held:
                 events.append(PortKeptDown(port))
-            elif not changed[port][0]:
+            elif not is_up[port]:
                 yield from self._reset(port)
                 reset.append(port)
         self._missing |= {
@@ -713,6 +723,9 @@ class FabricManager:
         `mend` looked, which is what to call next. 🎓 On a host that takes
         the switch's interrupt, the manager waits for it, as a real switch's
         does. ⚠️ Another device's interrupt starts the `timeout` again.
+
+        ⚠️ What a `mend` that a card cut short had seen is no change after it:
+        call `mend` again, whatever this says.
         """
         return (
             yield from watch_for_a_change(
@@ -799,26 +812,24 @@ class FabricManager:
                 return True
         return False
 
-    def _look(self) -> Steps[dict[int, tuple[bool, bool]]]:
-        """Each port's link, by port: whether it is up, and has changed.
+    def _look(self) -> Steps[dict[int, bool]]:
+        """Whether each port's link is up, by port.
 
-        Changed since the last look, which this clears.
+        Those that have changed since the last look are in `_changed` too, and
+        the switch is told that they were seen.
         """
         ports = yield from self._switch.read(scale_up_switch.PORTS)
-        seen = {}
+        is_up = {}
         for port in range(ports):
             register = scale_up_switch.PORT_STATUS + port * WORD.size
             status = yield from self._switch.read(register)
-            changed = bool(status & scale_up_switch.PORT_STATUS_CHANGED)
-            if changed:
+            if status & scale_up_switch.PORT_STATUS_CHANGED:
+                self._changed.add(port)
                 yield from self._switch.write(
                     register, scale_up_switch.PORT_STATUS_CHANGED
                 )
-            seen[port] = (
-                bool(status & scale_up_switch.PORT_STATUS_UP),
-                changed,
-            )
-        return seen
+            is_up[port] = bool(status & scale_up_switch.PORT_STATUS_UP)
+        return is_up
 
     def _hear(self, timeout: int) -> Steps[None]:
         """Wait for each port in `_unheard` to say its link changed.

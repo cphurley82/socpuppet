@@ -87,6 +87,7 @@ def the_fabric_up(
         )
         manager = FabricManager(blade.switch, blade.cards)
         bring_up(blade.host, manager, ids)
+        manager.let_the_cards_go()
         for card in blade.cards:
             blade.host.carry_out(card.close())
         for function in functions:

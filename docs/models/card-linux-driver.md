@@ -227,7 +227,7 @@ A card with no data channels has no such file. Its one file has the control chan
 
 **From Python** it is `card.assign_id(0x3c)` on any card: the runtime uses whichever way the card has, so `sp.FabricManager` brings up both kinds. For a program that has the card's device not open, `socpuppet.accel.assign_id("/dev/accel/accel0", 0x3c)` does it by itself. A program that may not is told what to do by a `PermissionError`, one with a run in its way by a `TimeoutError`, and one whose card was reset by `sp.CardWasReset`.
 
-⚠️ A fabric manager also asks each card who it is, with `IDENTIFY`, and for that its `Card` has the device open: it takes one data channel for as long as it has the cards. `fabric.let_the_cards_go()` and closing them gives those back.
+⚠️ A fabric manager also asks each card who it is, with `IDENTIFY`, and for that its `Card` has the device open: it takes one data channel for as long as it has the cards. `fabric.let_the_cards_go()` and closing them gives those back. [vLLM's operator](../vllm-plugin.md#when-the-operator-keeps-its-cards) keeps them on cards that have a channel to spare, and gives a card that was reset its ID while the card's other users are at work.
 
 `tools/guest/give_a_card_its_id.py` plays all of this in the QEMU guest, and `tools/guest/share_the_blade.py` has a fabric manager bring two such cards up while a user of one has a run under way. Their test is `uv run pytest -n 0 tests/python/test_qemu_guest_gives_a_card_its_id.py`, and with 🎭 the stand-in for the cards' firmware they say:
 

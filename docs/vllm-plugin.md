@@ -150,7 +150,9 @@ How to read it: one rank's column of the picture above, in time. The compiling h
 - **The operator**, before vLLM starts: `socpuppet_vllm.vfio_user.the_fabric_up` brings the fabric up with `sp.FabricManager`, giving the cards their accelerator IDs, writes the IDs down beside the sockets (`fabric.json`), lets the cards go and keeps the switch, for its counters and to mend with: `with fabric.tended():` watches it for as long as vLLM runs, and mends what goes wrong ([when a card or a link fails](#when-a-card-or-a-link-fails)).
 - **The plugin**: each of vLLM's workers opens its own rank's card alone, with memory of its own for the card's DMA, reads the IDs, and takes the fabric as ready when the operator's record says it is.
 
-How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS`, and as this machine's Python reaches them, a vfio-user client, in `socpuppet_vllm.vfio_user` alone: the rest of the plugin knows only an opened card. 🐧 On Linux, where the card's driver has bound the cards, they are reached through it instead, `accel:<directory>`, in `socpuppet_vllm.accel`: its operator opens the switch's management function through sysfs and each card as `/dev/accel/accelN`, and each worker the card of its rank. The record in `socpuppet_vllm.fabric` is the two ways' own. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) is vLLM serving that way, in a QEMU guest.
+How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS`, and as this machine's Python reaches them, a vfio-user client, in `socpuppet_vllm.vfio_user` alone: the rest of the plugin knows only an opened card. 🐧 On Linux, where the card's driver has bound the cards, they are reached through it instead, `accel:<directory>`, in `socpuppet_vllm.accel`: its operator opens the switch's management function through sysfs and each card as `/dev/accel/accelN`, and each worker the card of its rank. The record in `socpuppet_vllm.fabric` is what the two ways share. [vLLM on Linux, driving the blade](vllm-in-the-guest.md) is vLLM serving that way, in a QEMU guest.
+
+**Why the operator lets the cards go, and when it need not.** A card reached over vfio-user is a socket that takes one client, and the worker has to be it, so here the operator keeps the switch alone. That is so however many **data channels** the cards have, which are a pair of rings each for one user of a card ([several users of one card](models/accelerator-card.md#several-users-of-one-card)): the channels are in the card, and the socket in front of it is still one client's. 🐧 On Linux the card's driver gives a channel to each program that opens the card, and there an operator [keeps the cards](#when-the-operator-keeps-its-cards), beside the workers.
 
 ## On a grid of sixteen
 
@@ -280,7 +282,7 @@ A card is reset, or its scale-up link goes down, and vLLM is not told: between t
 
 | | Has | Can see | Can mend |
 |---|---|---|---|
-| **The operator** (`socpuppet_vllm.fabric`) | the switch, and no card | a link that went down, and not whether its card was reset | the links and the switch's routes |
+| **The operator** (`socpuppet_vllm.fabric`) | the switch, and no card, [unless it keeps them](#when-the-operator-keeps-its-cards) | a link that went down, and not whether its card was reset | the links and the switch's routes |
 | **A worker** (`socpuppet_vllm.rank`), one for each rank | its rank's card, and no switch | that its own card was reset, or its own run failed, and nothing of the other ranks' | its card: enable it, give it its accelerator ID again, load its program again |
 
 They tell each other through files in the directory of the operator's record, each file written by one side alone, and no socket is opened for it. Whoever may write in that directory is trusted, as with the record itself:
@@ -347,9 +349,27 @@ The operator boots the cards to bring the fabric up. After a reset it is the car
 
 ⚠️ The switch's own `READY` mark says that the links are up and the routes written, and once the operator has let the cards go it cannot say more: the workers go by the record, not by it.
 
+### When the operator keeps its cards
+
+🐧 On Linux, on a blade whose cards have at least two data channels, the operator lets nothing go. `socpuppet_vllm.accel.the_fabric_up` opens each card as any program does, which takes one of its channels, and leaves the others to the card's worker and to whoever else comes. A card with fewer has no room for both, and then the operator lets every card go, as above. `fabric.json` says which it was (`cards_are_kept`), because it decides who gives a reset card its accelerator ID:
+
+| A card was reset | The operator let the cards go | The operator keeps the cards |
+|---|---|---|
+| Who sees that its ID is gone | the card's worker | the operator: `sp.FabricManager` asks the card who it is |
+| Who gives it the ID again | the card's worker | the operator, by the driver's [file for it](models/card-linux-driver.md#the-cards-id-beside-its-users) |
+| Who enables its own channel and loads the program again | the card's worker | the card's worker |
+| What "the fabric is ready" says, before any worker's word | the links are up and the routes written | that, and every card has its ID |
+
+So one program has the whole of the fabric in its hands, as a real fabric manager does, and a worker does no more than any user of a card whose card was reset. The words and the generations are the same.
+
+- **How a reset is seen** depends on whose word comes first, the switch's or the card's ([two roads](models/scale-up-link.md#what-else-the-manager-does-about-change)). Mostly it is the link, `saw card 2's link go down`, and as the link comes back the operator finds the ID gone. If the card is asked first it is `saw card 2 lose its ID`. Either way `did give card 2 its ID 0x12` follows.
+- ⚠️ **A card answers between one run and the next**, whosever they are. The operator opens the next generation before it asks the cards anything, so the workers have stopped their runs by then. Another program's long run on a card is not theirs to stop, and holds the mend up until it ends.
+- **A card that does not answer** does not stop the operator. It says so, `saw a card not answer, and will ask again`, and mends again at its next look, in the same generation. ⚠️ A card reset at the very moment it is asked is such a card, and a slow one to notice: nothing wakes the program that waits for its answer, which gives up after a minute.
+- **Another program can have a card meanwhile**, with a third channel. In the guest's test one multiplies matrices on card 1 all through a request, and through the mend. ⚠️ Its programs may not be ones that other cards reach: a card has [one export window](blade.md#two-users-of-one-card), and vLLM's program has it.
+
 ### On a grid
 
-🐧 A grid of sixteen is tended the same way, by the same code, where the operator has a road to each card's forwarder beside the card's worker: on Linux, through sysfs ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)). `socpuppet_vllm.fabric.Tended` is the look, the generations and the words, and asks six things of a fabric manager, which `sp.FabricManager` and `sp.GridFabricManager` both do: let the cards go, have a link that changes interrupt, say whether one has changed, mend, say whether every card reaches every other, and count the traffic. `TheFabric` is the blade's operator and `TheGridUp` the grid's. What differs is what each has in its hands:
+🐧 A grid of sixteen is tended the same way, by the same code, where the operator has a road to each card's forwarder beside the card's worker: on Linux, through sysfs ([vLLM on Linux](vllm-in-the-guest.md#when-a-chip-or-a-link-of-the-grid-fails)). `socpuppet_vllm.fabric.Tended` is the look, the generations and the words, and asks five things of a fabric manager, which `sp.FabricManager` and `sp.GridFabricManager` both do: have a link that changes interrupt, say whether one has changed, mend, say whether every card reaches every other, and count the traffic. `TheFabric` is the blade's operator and `TheGridUp` the grid's. What differs is what each has in its hands:
 
 | | A blade's operator | A grid's operator |
 |---|---|---|

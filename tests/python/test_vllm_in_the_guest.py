@@ -31,7 +31,10 @@ then of two tokens each. And with the cards and the switch each
 in a process of its own, on several cores, it must answer the same, and
 come through a card's reset. And with cards that have no flash, whose
 driver boots them from two files on the program's share, a card's reset in
-the middle of a request has the driver boot it again.
+the middle of a request has the driver boot it again. And with cards that have
+data channels the operator keeps one of each, beside the workers', and gives
+the card that was reset its ID itself, while another program has a job of its
+own on another of the cards.
 With KVM where /dev/kvm opens, and QEMU's own translation where it does
 not, where it takes minutes.
 
@@ -129,6 +132,13 @@ CARD_MEMORY = 256 * MiB
 PATIENCE = 1800.0
 #: What the guest's program says each card sent across the scale-up link.
 SENT = re.compile(r"card\d+ (?P<writes>\d+) writes of (?P<bytes>\d+) bytes")
+#: The card that another program uses beside vLLM, and what the guest's program
+#: says that came to.
+SHARED = 1
+BESIDE_VLLM = re.compile(
+    rf"guest: beside vLLM, on card {SHARED}, "
+    r"(?P<right>\d+) of (?P<runs>\d+) multiplies were right"
+)
 #: What Linux is told as it boots: its console, to stop at a panic, and
 #: its root, read-only.
 LINUX_ARGUMENTS = "console=ttyS0 panic=-1 quiet root=/dev/vda ro"
@@ -423,6 +433,19 @@ def served_with_a_fault_mid_request(
         cards_running(cards_run, firmware),
         model,
         f"{fault} {UNLUCKY} --mid-request",
+    )
+
+
+@pytest.fixture(scope="class")
+def served_with_the_cards_shared(cards_run, firmware, model) -> Served:
+    """What the guest said, its cards with a data channel for vLLM's worker,
+    one for the operator and one for another program, which uses card
+    `SHARED` during the second request, in the middle of which card
+    `UNLUCKY` is reset."""
+    return served(
+        cards_running(cards_run, firmware, channels=3),
+        model,
+        f"--reset-card {UNLUCKY} --mid-request --beside {SHARED}",
     )
 
 
@@ -867,6 +890,48 @@ class TestWhenAFaultComesInTheMiddleOfARequestToVllmInTheGuest:
 
 
 @pytest.mark.platform(scope="class")
+class TestWhenTheOperatorInTheGuestKeepsTheCardsBesideVllmsWorkers:
+    def test_a_card_reset_mid_request_is_mended_and_both_have_the_cpus_tokens(
+        self, served_with_the_cards_shared, cards_run, record_property
+    ):
+        run = served_with_the_cards_shared
+
+        record_property(
+            "report", mending_report(f"{cards_run}, the cards shared", run)
+        )
+        assert_both_were_answered(run)
+        assert_a_generation_was_mended(run)
+
+    def test_the_operator_itself_gives_the_card_its_id_again(
+        self, served_with_the_cards_shared
+    ):
+        run = served_with_the_cards_shared
+
+        assert any(
+            line.startswith(f"guest: did give card {UNLUCKY} its ID")
+            for line in run.said
+        ), run.tail()
+
+    def test_every_rank_runs_again_as_many_runs_as_cross_the_link_again(
+        self, served_with_the_cards_shared
+    ):
+        assert_the_ranks_ran_again_what_the_blade_sent_again(
+            served_with_the_cards_shared
+        )
+
+    def test_another_programs_jobs_on_one_of_the_cards_are_done_right_meanwhile(
+        self, served_with_the_cards_shared
+    ):
+        run = served_with_the_cards_shared
+
+        (done,) = [
+            found for line in run.said if (found := BESIDE_VLLM.fullmatch(line))
+        ]
+        assert int(done["runs"]) > 0, run.tail()
+        assert done["right"] == done["runs"], run.tail()
+
+
+@pytest.mark.platform(scope="class")
 class TestWhenACardWithNoFlashIsResetInTheMiddleOfARequest:
     def test_it_is_mended_and_the_request_is_answered_with_the_cpus_tokens(
         self, served_with_no_flash_and_a_card_reset, record_property
@@ -1080,8 +1145,11 @@ class Served(NamedTuple):
         return "\n".join(self.said[-200:])
 
 
-def cards_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
+def cards_running(
+    cards_run: str, firmware, *, channels: int = 0
+) -> GuestAcceleratorBoard:
     """The board, built: four cards with room for the model, and the switch.
+    Each card has so many data `channels`.
 
     The cards run their Zephyr firmware, from their ROMs, as a card that is
     reset needs, or 🎭 the stand-in for it.
@@ -1095,6 +1163,7 @@ def cards_running(cards_run: str, firmware) -> GuestAcceleratorBoard:
         boot=from_rom if zephyr else None,
         scale_up=True,
         memory_size=CARD_MEMORY,
+        channels=channels,
     )
     board.platform.build()
     if zephyr:
@@ -1264,13 +1333,16 @@ def shared(folder: Path, tag: str) -> list[str]:
 def lay_out_the_program(program: Path, main: Path) -> None:
     """The program for the guest, with what it imports, in `program`.
 
-    `__main__.py` is the program, `main`; beside it are the package's pure Python
+    `__main__.py` is the program, `main`; beside it are the programs that are
+    beside it in the checkout, the package's pure Python
     and the plugin's, as they are in the checkout, with what vLLM finds
     the plugin by, its entry point, written as an installed package has
     it; and the card's driver, built for the guest's kernel. The
     simulator's extension stays here.
     """
     program.mkdir()
+    for beside in main.parent.glob("*.py"):
+        (program / beside.name).write_bytes(beside.read_bytes())
     (program / "__main__.py").write_bytes(main.read_bytes())
     for source in (PACKAGE, PLUGIN / "socpuppet_vllm"):
         for path in source.rglob("*.py"):
@@ -1393,7 +1465,7 @@ def mending_report(cards_run: str, run: Served) -> str:
                 if line.startswith(
                     (
                         *("{", "guest: fault", "guest: heard", "guest: across"),
-                        *("guest: saw", "guest: did"),
+                        *("guest: saw", "guest: did", "guest: beside"),
                     )
                 )
             ),

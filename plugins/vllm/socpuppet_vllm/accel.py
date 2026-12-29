@@ -7,11 +7,12 @@ management function are reached through sysfs (docs/models/
 card-linux-driver.md). Its interrupt, and that of a grid's forwarders, says
 that a link has changed: the driver takes it and wakes the operator
 (`socpuppet.link_interrupts`). Card n of the blade is the device numbered n.
-Two parts reach them, one after the other, as on a real blade:
+Two parts reach them, as on a real blade:
 
 - **The operator**, before vLLM starts: `the_fabric_up` brings a blade's
   fabric up, or `the_grid_up` a grid's, and records it in a directory of
-  its choosing (`socpuppet_vllm.fabric`).
+  its choosing (`socpuppet_vllm.fabric`). Cards with data channels to spare it
+  keeps beside the workers, and any others it lets go for them.
 - **Each of vLLM's workers**: `open_card` opens its rank's card alone,
   through its driver, and reads the IDs.
 
@@ -50,6 +51,9 @@ from socpuppet_vllm.fabric import (
 
 #: Where Linux puts a compute accelerator's device.
 DEVICES = Path("/dev/accel")
+#: How many data channels a card needs for the operator to keep it: one of its
+#: own, and one for the card's worker.
+_TO_SHARE = 2
 #: Where sysfs says which PCI function each of those devices is.
 ACCEL_CLASS = Path("/sys/class/accel")
 
@@ -86,6 +90,26 @@ def _forwarder_through_sysfs(
         yield host.carry_out(forwarder_of(host.place(function)))
 
 
+def _open_the_cards(
+    host: UserSpaceHost, opened: contextlib.ExitStack
+) -> tuple[list[Card], bool]:
+    """Every card the driver bound, open until `opened` is closed.
+
+    And whether each has a data channel to spare for its worker, so that the
+    operator can keep them all.
+    """
+    drivers = []
+    cards = []
+    for device in devices():
+        driver = accel.AccelCardDriver(device)
+        card = Card(driver)
+        opened.callback(host.carry_out, card.close())
+        host.carry_out(driver.enable())
+        drivers.append(driver)
+        cards.append(card)
+    return cards, all(driver.data_channels >= _TO_SHARE for driver in drivers)
+
+
 @contextlib.contextmanager
 def the_fabric_up(
     directory: str | os.PathLike[str], ids: Sequence[int]
@@ -93,10 +117,12 @@ def the_fabric_up(
     """🧵 The operator's part: the fabric of every card the driver bound, up.
 
     The cards' IDs are `ids`, in the cards' order, and are recorded in
-    `directory` for the workers. The cards are let go of, so that each
-    worker can open its own; the switch is kept until the end, for its
-    counters and to mend links with. Raises RuntimeError if Linux has not
-    found the switch, or if a card's link did not come up.
+    `directory` for the workers. The switch is kept until the end, for its
+    counters and to mend links with. So are the cards, if each has a data
+    channel for the operator and one more for its worker, and then the
+    operator gives a card that was reset its ID again. Otherwise every card
+    is let go of, so that each worker can open its own. Raises RuntimeError if
+    Linux has not found the switch, or if a card's link did not come up.
     """
     host = UserSpaceHost()
     switches = functions(device=SWITCH_DEVICE_ID)
@@ -109,20 +135,18 @@ def the_fabric_up(
     with (
         SysfsFunction(switches[0]) as switch,
         LinkInterrupts(switches[0]) as links,
+        contextlib.ExitStack() as opened,
     ):
         host.take_interrupts_of(links)
-        cards: list[Card] = []
-        try:
-            for device in devices():
-                cards.append(accel.open_card(device))
-            driver = host.open_switch(switch)
-            manager = FabricManager(driver, cards)
-            bring_up(host, manager, ids)
-        finally:
-            for card in cards:
-                host.carry_out(card.close())
-        with recorded(directory, ids) as record:
-            yield TheFabric(host, driver, manager, record)
+        cards, cards_are_kept = _open_the_cards(host, opened)
+        registers = host.open_switch(switch)
+        manager = FabricManager(registers, cards)
+        bring_up(host, manager, ids)
+        if not cards_are_kept:
+            manager.let_the_cards_go()
+            opened.close()
+        with recorded(directory, ids, cards_are_kept=cards_are_kept) as record:
+            yield TheFabric(host, registers, manager, record)
 
 
 @contextlib.contextmanager
@@ -160,6 +184,7 @@ def the_grid_up(
             manager = GridFabricManager(forwarders, cards, columns=columns)
             # 💡 No card is left out: a link that is down raises.
             host.carry_out(manager.bring_up(ids))
+            manager.let_the_cards_go()
         finally:
             for card in cards:
                 host.carry_out(card.close())

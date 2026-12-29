@@ -4,17 +4,21 @@
 brings the switch and the links up at boot, before any program runs, and
 NVIDIA's drivers ask it whether the fabric is ready. Here the operator
 does the same with `sp.FabricManager`, giving the cards their accelerator
-IDs and the switch its routes, then lets the cards go so that each worker
-can open its own, and keeps the switch, for its counters and to mend with.
+IDs and the switch its routes, and keeps the switch, for its counters and
+to mend with. A card with data channels it keeps too, beside the worker that
+has another of them (docs/models/accelerator-card.md, "Several users of one
+card"); any other it lets go, so that the worker can open it.
 
 From then on neither side can mend a fault alone: the operator has the
-switch and no card, and each of vLLM's workers has its rank's card and no
-switch. They tell each other through files in one directory
-(`FabricRecord`), each written by one side alone:
+switch and none of the programs, and each of vLLM's workers has its rank's
+card, its program on it, and no switch. They tell each other through files in
+one directory (`FabricRecord`), each written by one side alone:
 
 - **`fabric.json` is the operator's**: the cards' IDs, the fabric's
   **generation**, a number that goes up each time something has gone wrong,
-  and whether that generation is ready.
+  whether that generation is ready, and whether the operator has kept the
+  cards: a card that was reset is given its ID again by its operator then,
+  and by its worker otherwise.
 - **`card2.json` is card 2's worker's word** (`Word`), about a generation:
   that its card is enabled and has its ID, or what went wrong.
 
@@ -43,6 +47,7 @@ worker, so there nobody tends a grid (`socpuppet_vllm.vfio_user`).
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import threading
@@ -52,6 +57,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
+from socpuppet.errors import CardWasReset
 from socpuppet.fabric_manager import (
     FabricManager,
     FabricRegisters,
@@ -87,6 +93,10 @@ class Standing(NamedTuple):
     #: For cards that are a grid, row by row: how many are in a row. None
     #: for a blade's, which a switch joins.
     columns: int | None = None
+    #: Whether the operator has every card open too, on a data channel of its
+    #: own, and gives a card that was reset its ID again. If not, the card's
+    #: worker does.
+    cards_are_kept: bool = False
 
 
 class Word(NamedTuple):
@@ -131,6 +141,7 @@ class FabricRecord:
             said["generation"],
             said["ready"],
             said["columns"],
+            said["cards_are_kept"],
         )
 
     def clear(self) -> None:
@@ -203,10 +214,6 @@ class Manager[Sent: Counted](Protocol):
     `Sent` is what its `traffic` counts by: a card, or a link of a card's.
     """
 
-    def let_the_cards_go(self) -> None:
-        """Ask the cards nothing from now on: other programs have them."""
-        ...
-
     def watch(self, *, timeout: int) -> Steps[bool]:
         """Whether a link has changed since the last `mend` looked."""
         ...
@@ -233,8 +240,9 @@ class Tended[Sent: Counted]:
 
     What a blade's operator and a grid's share (`TheFabric`, `TheGridUp`).
     `manager` made the fabric, and keeps what joins the cards: the switch,
-    or each card's forwarder. The cards are the workers' by now, and what
-    the operator knows of them it reads in `record`.
+    or each card's forwarder. The cards are the workers' by now, and unless the
+    operator keeps them too the manager has let them go: what the operator
+    knows of them then it reads in `record`.
 
     `host` takes the fabric's interrupt, which says that a link has changed,
     so while nothing does, `tended` reads no register. ⚠️ A reset card's
@@ -249,7 +257,6 @@ class Tended[Sent: Counted]:
         manager: Manager[Sent],
         record: FabricRecord,
     ) -> None:
-        manager.let_the_cards_go()
         self._host = host
         self._manager = manager
         self._record = record
@@ -388,17 +395,39 @@ class Tended[Sent: Counted]:
         self._host.carry_out(self._manager.let_changes_interrupt(True))
 
     def _mend(self) -> list[str]:
-        """Mend the links and the routes: what was seen and done, if new."""
-        events = self._host.carry_out(self._manager.mend())
-        self._whole = self._host.carry_out(self._manager.ready())
+        """Mend the links and the routes: what was seen and done, if new.
+
+        A card the operator has may not answer it: it was reset again, or is
+        in the middle of another user's long run. The next look mends again.
+        ⚠️ Its driver waits for its answer for up to a minute, and whoever asks
+        for the traffic waits as long.
+        """
+        events: Sequence[object]
+        try:
+            events = self._host.carry_out(self._manager.mend())
+            self._whole = self._host.carry_out(self._manager.ready())
+        except (CardWasReset, OSError) as error:
+            if not _is_a_card_not_answering(error):
+                raise
+            events = [f"saw a card not answer, and will ask again: {error}"]
         # A link that stays down is said once, however often it is seen to.
         new = [event for event in events if event not in self._events]
         self._events += new
         return [str(event) for event in new]
 
 
+def _is_a_card_not_answering(error: Exception) -> bool:
+    """Whether it is one that may well answer the next time it is asked.
+
+    💡 The card's driver in Linux says EIO of a card reset as it is asked.
+    """
+    return isinstance(error, CardWasReset | TimeoutError) or (
+        isinstance(error, OSError) and error.errno == errno.EIO
+    )
+
+
 class TheFabric(Tended[LinkTraffic]):
-    """🧵 A blade's fabric, up, as its operator keeps it: by the switch alone.
+    """🧵 A blade's fabric, up, as its operator keeps it: by the switch.
 
     `switch` is the switch's driver, which `manager` has too.
     """
@@ -445,17 +474,26 @@ def recorded(
     ids: Sequence[int],
     *,
     columns: int | None = None,
+    cards_are_kept: bool = False,
 ) -> Iterator[FabricRecord]:
     """🧵 The fabric recorded in `directory`, its cards' IDs `ids`: ready.
 
-    For a grid's cards, `columns` is how many are in a row. The record is
-    taken away at the end. Record it once the operator has let the cards
-    go: a worker opens its card once the record is there.
+    For a grid's cards, `columns` is how many are in a row, and
+    `cards_are_kept` whether the operator has the cards still. The record is
+    taken away at the end. Record it once the operator has let go of any
+    cards that it does not keep: a worker opens its card once the record is
+    there.
     """
     record = FabricRecord(directory)
     record.clear()
     record.stand(
-        Standing(tuple(ids), generation=1, ready=True, columns=columns)
+        Standing(
+            tuple(ids),
+            generation=1,
+            ready=True,
+            columns=columns,
+            cards_are_kept=cards_are_kept,
+        )
     )
     try:
         yield record
