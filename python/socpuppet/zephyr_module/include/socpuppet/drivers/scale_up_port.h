@@ -24,6 +24,13 @@ struct scale_up_port_state {
 	uint32_t far_end;
 };
 
+/* How the link is. */
+struct scale_up_port_link {
+	/* Whether it is up, and the switch's port at its far end if it is. */
+	bool up;
+	uint32_t far_end;
+};
+
 /*
  * Asks the link to train, saying the card is `serial_number`: the switch
  * tells the host so, which is how the host knows which card is on which
@@ -39,14 +46,19 @@ int scale_up_port_assign_id(const struct device *dev, uint32_t accelerator_id);
 void scale_up_port_state(const struct device *dev, struct scale_up_port_state *state);
 
 /*
- * Starts looking out for the link going down: scale_up_port_went_down()
- * says whether it has since.
+ * Whether the link has come up or gone down, or has ended its training without
+ * coming up, since this last returned true; and if it has, how it is now. It
+ * may have done more than one: a link that was up and is, and has changed,
+ * went down and came up again.
  */
-void scale_up_port_watch(const struct device *dev);
+bool scale_up_port_take_change(const struct device *dev, struct scale_up_port_link *link);
 
-/* Whether the link has gone down since scale_up_port_watch(), and is not
- * up again. */
-bool scale_up_port_went_down(const struct device *dev);
+/*
+ * Has `changed` called, once, from an interrupt, when the link has come up or
+ * gone down: at once if there is such a change to take. To be told of the next
+ * one, take this one and ask again.
+ */
+void scale_up_port_tell(const struct device *dev, void (*changed)(void));
 
 /* Lets other cards reach the `length` bytes at `base` of the card's
  * memory, and nothing else of it. */

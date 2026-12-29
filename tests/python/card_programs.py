@@ -41,6 +41,16 @@ def exporting(length=16):
     return program
 
 
+def of_steps(count):
+    """The image of a program of `count` steps."""
+    program = sp.Program()
+    x = program.input(16)
+    for _ in range(count):
+        program.step(tensor_operations.RELU, [x], x)
+    program.output(x)
+    return program.image()
+
+
 def waiting_for_nobody():
     """The image of a program that waits for a word of its export that no
     card adds to, at its first step: a run of it ends only if it is stopped.

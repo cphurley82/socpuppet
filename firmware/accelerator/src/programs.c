@@ -92,6 +92,8 @@ struct program {
 	/* The piece of its memory other cards may reach: none if 0 long. */
 	uint32_t export_offset;
 	uint32_t export_length;
+	/* Whether its memory has an error that could not be put right. */
+	bool is_condemned;
 };
 
 /* How many bytes of memory there are for programs: what the straps say,
@@ -102,6 +104,12 @@ static uint32_t last_handle;
 /* The handle of the program whose export the port's window is: 0 for
  * none. */
 static uint32_t exporter;
+/* The run that is going on: of which program, NULL if there is none, and
+ * whose. */
+static struct {
+	const struct program *program;
+	struct work work;
+} running;
 
 void programs_start(uint32_t memory_size)
 {
@@ -131,6 +139,32 @@ void programs_forget(uint32_t channel)
 			forget(&programs[i]);
 		}
 	}
+}
+
+bool programs_condemn(uint32_t address, struct work *hit)
+{
+	uintptr_t at = CARD_MEMORY_BASE + address;
+
+	for (size_t i = 0; i < MOST_PROGRAMS; i++) {
+		struct program *program = &programs[i];
+
+		if (program->handle == 0 || at < program->at ||
+		    at - program->at >= program->allocated) {
+			continue;
+		}
+		program->is_condemned = true;
+		if (program->handle == exporter) {
+			/* The port's window is still its, until it is unloaded,
+			 * but shut: no other card is to read what is bad. */
+			scale_up_port_close_window(card_port);
+		}
+		*hit = (struct work){
+			.channel = program->channel,
+			.request = program == running.program ? running.work.request : 0,
+		};
+		return true;
+	}
+	return false;
 }
 
 static uint32_t held(void)
@@ -243,7 +277,8 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH);
+		 errors_are_reported() ? ACCELERATOR_IDENTITY_INTERFACE_VERSION_SIXTH
+				       : ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
@@ -505,34 +540,42 @@ static uint32_t status_of_fault(uint32_t fault)
 }
 
 /*
- * Has the engine carry out the `steps` descriptors at `list` for request
- * `id` of channel `channel`, and waits for it. Returns 0 if every step was
+ * Has the engine carry out the steps of `entry`, one of the ways into
+ * `program`, for `work`, and waits for it. Returns 0 if every step was
  * carried out, or the status to answer with, and then `failed_at` says at
  * which step it ended.
  *
  * A step that waits waits as long as its peers take, so the firmware has
  * no patience of its own: it stops the engine only if the host asks, by
  * aborting the channel's runs or by disabling the channel, or if the card's
- * link goes down meanwhile. A channel that was disabled has its run aborted,
- * and nobody reads the answer.
+ * link goes down meanwhile, or the program's memory has an error that could
+ * not be put right. A channel that was disabled has its run aborted, and
+ * nobody reads the answer.
  */
-static uint32_t run_the_engine(uint32_t channel, uint32_t id, const void *list, uint32_t steps,
-			       uint32_t *failed_at)
+static uint32_t run_the_engine(const struct work *work, const struct program *program,
+			       const struct entry *entry, uint32_t *failed_at)
 {
 	uint32_t stopped_for = ACCELERATOR_RESPONSE_STATUS_OK;
 	int finished;
 
-	scale_up_port_watch(card_port);
-	tensor_engine_start(card_engine, list, steps);
+	/* What the link did before the run is not the run's. */
+	errors_report_the_link(NULL);
+	tensor_engine_start(card_engine,
+			    (const void *)(program->at + program->steps_offset +
+					   (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE),
+			    entry->steps);
 	while ((finished = tensor_engine_finished(card_engine, failed_at)) == -EBUSY) {
+		errors_look_at_the_memory();
 		if (stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 			continue;
 		}
-		if (accelerator_frontend_disabled(card_frontend, channel) ||
-		    accelerator_frontend_aborts(card_frontend, channel, id)) {
+		if (accelerator_frontend_disabled(card_frontend, work->channel) ||
+		    accelerator_frontend_aborts(card_frontend, work->channel, work->request)) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
-		} else if (scale_up_port_went_down(card_port)) {
+		} else if (errors_watch_the_link()) {
 			stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+		} else if (program->is_condemned) {
+			stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 		} else {
 			continue;
 		}
@@ -549,9 +592,58 @@ static uint32_t run_the_engine(uint32_t channel, uint32_t id, const void *list, 
 	return status_of_fault(fault);
 }
 
+/*
+ * Runs `program` as `request` asks. Returns how it went, as the status to
+ * answer with, and if a step of it failed, `failed_at` says which.
+ */
+static uint32_t run(const struct work *work, const struct request *request,
+		    const struct program *program, uint32_t *failed_at)
+{
+	if (request->entry >= program->entries) {
+		return ACCELERATOR_RESPONSE_STATUS_BAD_ENTRY;
+	}
+	const struct entry *entry = &program->entry[request->entry];
+
+	if (request->from_host.length != entry->input_length ||
+	    request->to_host.length != entry->output_length) {
+		return ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
+	}
+	if (dma_engine_copy_from_host(card_dma, request->from_host.address,
+				      (void *)(program->at + entry->input_offset),
+				      entry->input_length) != 0) {
+		return ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+	}
+	uint32_t ran = run_the_engine(work, program, entry, failed_at);
+
+	if (ran != ACCELERATOR_RESPONSE_STATUS_OK) {
+		return ran;
+	}
+	if (dma_engine_copy_to_host(card_dma, request->to_host.address,
+				    (const void *)(program->at + entry->output_offset),
+				    entry->output_length) != 0) {
+		return ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
+	}
+	return ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+/*
+ * Reports what went wrong inside the card during the run that `work` is, which
+ * ended with `status`, at step `failed_at` if a step failed. The host is told
+ * before the user of the run is, so that it never knows less.
+ */
+static void report_the_run(const struct work *work, uint32_t status, uint32_t failed_at)
+{
+	errors_look_at_the_memory();
+	errors_report_the_link(status == ACCELERATOR_RESPONSE_STATUS_LINK_DOWN ? work : NULL);
+	if (status == ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT) {
+		errors_report_the_engine(failed_at, work);
+	}
+}
+
 static struct response execute(uint32_t channel, const struct request *request)
 {
 	struct response response = {.id = request->id};
+	const struct work work = {.channel = channel, .request = request->id};
 
 	if (accelerator_frontend_aborts(card_frontend, channel, request->id)) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_ABORTED;
@@ -563,41 +655,20 @@ static struct response execute(uint32_t channel, const struct request *request)
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 		return response;
 	}
-	if (request->entry >= program->entries) {
-		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_ENTRY;
+	/* The firmware may have been long at another channel's request. */
+	errors_look_at_the_memory();
+	if (program->is_condemned) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 		return response;
 	}
-	const struct entry *entry = &program->entry[request->entry];
-
-	if (request->from_host.length != entry->input_length ||
-	    request->to_host.length != entry->output_length) {
-		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_LENGTH;
-		return response;
+	running.program = program;
+	running.work = work;
+	response.status = run(&work, request, program, &response.detail);
+	report_the_run(&work, response.status, response.detail);
+	running.program = NULL;
+	if (program->is_condemned) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 	}
-	if (dma_engine_copy_from_host(card_dma, request->from_host.address,
-				      (void *)(program->at + entry->input_offset),
-				      entry->input_length) != 0) {
-		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
-		return response;
-	}
-	uint32_t failed_at = 0;
-	uintptr_t steps = program->at + program->steps_offset +
-			  (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE;
-	uint32_t ran =
-		run_the_engine(channel, request->id, (const void *)steps, entry->steps, &failed_at);
-
-	if (ran != ACCELERATOR_RESPONSE_STATUS_OK) {
-		response.status = ran;
-		response.detail = failed_at;
-		return response;
-	}
-	if (dma_engine_copy_to_host(card_dma, request->to_host.address,
-				    (const void *)(program->at + entry->output_offset),
-				    entry->output_length) != 0) {
-		response.status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
-		return response;
-	}
-	response.status = ACCELERATOR_RESPONSE_STATUS_OK;
 	return response;
 }
 

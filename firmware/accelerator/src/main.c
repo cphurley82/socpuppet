@@ -15,7 +15,9 @@
  *      card, and every channel.
  *   3. If the host has enabled it, find out where its rings are, and say
  *      the channel is ready.
- *   4. Take one request from each channel that has one, in turn, do what it
+ *   4. On a card that reports its errors, see to its event ring in the same
+ *      way, and look for errors (errors.c).
+ *   5. Take one request from each channel that has one, in turn, do what it
  *      asks, and put a response in that channel's other ring. Go on until
  *      none has any.
  *
@@ -177,11 +179,13 @@ static void let_go_of(uint32_t number)
 static void the_host_disabled(uint32_t number)
 {
 	if (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
-		/* The card is disabled, and every channel with it. The one
-		 * acknowledgement says that they have all been let go of. */
+		/* The card is disabled, and every channel with it, and the
+		 * event ring. The one acknowledgement says that they have all
+		 * been let go of. */
 		for (uint32_t each = 0; each < ARRAY_SIZE(channels); each++) {
 			let_go_of(each);
 		}
+		errors_forget_the_ring();
 	} else {
 		let_go_of(number);
 	}
@@ -255,6 +259,7 @@ int main(void)
 	k_timeout_t patience = K_FOREVER;
 
 	accelerator_frontend_say_running(card_frontend);
+	errors_start();
 	programs_start(accelerator_frontend_memory_size(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
 	/* The scale-up link comes up as the card does, saying which card
@@ -264,6 +269,8 @@ int main(void)
 	uint32_t count = 1 + accelerator_frontend_channels(card_frontend);
 
 	for (;;) {
+		errors_listen();
+
 		uint32_t heard = accelerator_frontend_wait(card_frontend, patience);
 
 		patience = K_FOREVER;
@@ -272,6 +279,12 @@ int main(void)
 				hear(number);
 			}
 		}
+		if ((heard & ACCELERATOR_FRONTEND_EVENT_RING) != 0) {
+			errors_hear();
+		}
+		errors_look_at_the_memory();
+		errors_report_the_link(NULL);
+
 		bool answered = false;
 
 		for (uint32_t number = 0; number < count; number++) {

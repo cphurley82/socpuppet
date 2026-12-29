@@ -11,7 +11,7 @@ board.platform.run(sp.us(500))
 board.card.memory_errors.inject(0x20_0000, corrected=True)    # 🧵 and now its memory has one
 ```
 
-🚧 The hardware's side is built, 🎭 the stand-in for the card's firmware (`scripted_firmware()`) reports errors, and 🧵 the runtime reads them. The real firmware does not report them yet, and the Linux driver does not read them.
+The hardware's side is built, and 🧵 the runtime reads what a card reports. The card's real firmware, the Zephyr application in [`firmware/accelerator`](../../firmware/accelerator/README.md), reports errors, and 🚧 its own crashes and hangs not yet; so does 🎭 the stand-in for it (`scripted_firmware()`). 🚧 The Linux driver does not read them.
 
 ## What an error is
 

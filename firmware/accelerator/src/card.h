@@ -6,6 +6,7 @@
 #ifndef FIRMWARE_ACCELERATOR_CARD_H_
 #define FIRMWARE_ACCELERATOR_CARD_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -13,10 +14,10 @@
 #include <zephyr/devicetree.h>
 
 /*
- * The four devices: the frontend, which keeps the host's rings, the DMA
- * engine, which copies to and from the host's memory, the tensor engine,
- * which carries out a program's steps, and the scale-up port, which joins
- * the card to other cards' memory.
+ * The devices: the frontend, which keeps the host's rings, the DMA engine,
+ * which copies to and from the host's memory, the tensor engine, which
+ * carries out a program's steps, the scale-up port, which joins the card to
+ * other cards' memory. errors.c has one more that nobody else uses.
  */
 extern const struct device *const card_frontend;
 extern const struct device *const card_dma;
@@ -29,8 +30,8 @@ extern const struct device *const card_port;
  * straps say: one image runs on a card of any size. The firmware keeps
  * the first part of it for itself, for what passes through on its way
  * between the host and the card: a request, a response, a program's
- * header and the card's identity, in that order. The programs have the
- * rest.
+ * header, the card's identity and the record of an error, in that order. The
+ * programs have the rest.
  */
 #define CARD_MEMORY_BASE ((uintptr_t)DT_REG_ADDR(DT_NODELABEL(card_memory)))
 #define CARD_OWN         0x1000U
@@ -38,6 +39,7 @@ extern const struct device *const card_port;
 #define CARD_RESPONSE_AT (CARD_MEMORY_BASE + 0x040U)
 #define CARD_HEADER_AT   (CARD_MEMORY_BASE + 0x080U)
 #define CARD_IDENTITY_AT (CARD_MEMORY_BASE + 0x0C0U)
+#define CARD_EVENT_AT    (CARD_MEMORY_BASE + 0x100U)
 
 /* A buffer in the host's memory, as a request names it. */
 struct host_buffer {
@@ -63,6 +65,13 @@ struct response {
 	uint32_t status;
 	uint32_t handle;
 	uint32_t detail;
+};
+
+/* Whose work an error hit: a channel's, and its request that failed by it,
+ * or 0 if none was running. */
+struct work {
+	uint32_t channel;
+	uint32_t request;
 };
 
 /* The 32-bit word at `offset` of a message, a header or a descriptor in
@@ -94,5 +103,38 @@ struct response programs_answer(uint32_t channel, const struct request *request)
 void programs_forget(uint32_t channel);
 /* How many bytes of memory there are for programs. */
 uint32_t programs_memory_size(void);
+/*
+ * What was at `address`, counted from the start of the card's memory, is
+ * lost. If that is in a program's memory, no run of the program goes well
+ * from now on, no other card can reach what it exports, `hit` says whose work
+ * it is, and this returns true.
+ */
+bool programs_condemn(uint32_t address, struct work *hit);
+
+/* errors.c: what goes wrong inside the card, and telling the host. */
+/* Finds out whether this card reports its errors. On one that does not, the
+ * functions below report nothing. */
+void errors_start(void);
+bool errors_are_reported(void);
+/* Has accelerator_frontend_wait() return when there may be an error to look
+ * for. It is asked for again after each look. */
+void errors_listen(void);
+/* Does what the host has done to the event ring asks for. */
+void errors_hear(void);
+/* The host has taken the event ring back: nothing is written to it again. */
+void errors_forget_the_ring(void);
+/* Reports every error that the card's memory has had since the last look.
+ * Returns only if the card can go on. */
+void errors_look_at_the_memory(void);
+/* Whether the scale-up link is down, and has gone down since
+ * errors_report_the_link() was last called. This works on every card. */
+bool errors_watch_the_link(void);
+/* Reports the link if it has gone down since this was last called, though it
+ * may be up again. `failed` is the run that failed by it, or NULL if none
+ * did. */
+void errors_report_the_link(const struct work *failed);
+/* Reports that the tensor engine could not do step `step` of the run
+ * `failed`. */
+void errors_report_the_engine(uint32_t step, const struct work *failed);
 
 #endif /* FIRMWARE_ACCELERATOR_CARD_H_ */

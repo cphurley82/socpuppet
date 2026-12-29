@@ -122,6 +122,18 @@ class ChannelHost:
             )
         )
 
+    @property
+    def inputs(self):
+        """Where in the host's memory a run's input is. An image that `load`
+        sends is there too, while it is sent."""
+        return range(self.buffer.address, self.buffer.address + _OUTPUT_AT)
+
+    @property
+    def outputs(self):
+        """Where in the host's memory a run's output goes."""
+        start = self.buffer.address + _OUTPUT_AT
+        return range(start, self._memory + MEMORY_SIZE)
+
     def output(self, length):
         """The `length` bytes that the last run's output is."""
         return (yield sp.read(self.buffer.address + _OUTPUT_AT, length))

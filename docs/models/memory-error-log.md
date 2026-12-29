@@ -68,7 +68,7 @@ card_memory_errors: memory-error-log@10060000 {
 
 ⚠️ The Zephyr board `socpuppet_accelerator` has this node, and a card has the log only if it reports its errors. One image runs on both kinds of card, so nothing touches these registers before the firmware has read in the frontend's `CONTROL.ERRORS` that they are there.
 
-Zephyr reads it with a driver of socpuppet's own, `<socpuppet/drivers/memory_error_log.h>`. It takes the errors out of the log, says how many were lost since it was last asked, and calls the firmware back, once, when there is something to take.
+Zephyr reads it with a driver of socpuppet's own, `<socpuppet/drivers/memory_error_log.h>`. It takes the errors out of the log, says how many were lost since it was last asked, and calls the firmware back, once, when there is something to take. The card's firmware uses it: [what the firmware has to do](card-errors.md#what-the-firmware-has-to-do).
 
 ## Under the hood
 

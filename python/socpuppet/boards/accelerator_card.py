@@ -291,8 +291,8 @@ def add_accelerator_function(
     (docs/models/card-errors.md): it has an event ring, with an interrupt
     vector of its own, its frontend hears its watchdog bite, and beside its
     memory is 🎭 a log of that memory's errors, which 🧵 Python injects:
-    `card.memory_errors.inject(0x1000, corrected=True)`. 🎭 The stand-in
-    for its firmware reports them, and 🚧 the real one does not yet.
+    `card.memory_errors.inject(0x1000, corrected=True)`. The card's firmware
+    reports them, and so does 🎭 the stand-in for it.
     """
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(

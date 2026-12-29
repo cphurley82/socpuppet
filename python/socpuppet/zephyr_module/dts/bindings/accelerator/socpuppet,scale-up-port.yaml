@@ -6,8 +6,7 @@ description: |
 
   `interrupts-extended` names the PLIC source of its line, which is high
   while the link has changed (come up, or gone down) and the firmware
-  asked to be told. A driver that polls the status register instead has
-  no use for it.
+  asked to be told.
 
 compatible: "socpuppet,scale-up-port"
 
@@ -15,4 +14,7 @@ include: base.yaml
 
 properties:
   reg:
+    required: true
+
+  interrupts-extended:
     required: true
