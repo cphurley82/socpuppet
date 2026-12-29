@@ -88,6 +88,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `drive_the_cards_by_their_driver.py` | Runs a job on each of four cards |
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
 | `share_a_card.py` | Has [several users share a card](#several-users-of-one-card), who come, go and get in each other's way |
+| `look_at_the_users.py` | Shows two programs sharing a card at the console, as [the lab](../labs/channels.md#8-two-programs-under-linux-) has it; the second is `hold_a_card.py` |
 | `give_a_card_its_id.py` | Gives a card [its ID beside its users](#the-cards-id-beside-its-users), and everything that can be in the way of that |
 | `share_the_blade.py` | Has a fabric manager bring two cards up while a user of one has a run under way |
 | `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |
@@ -135,7 +136,7 @@ What it checks, since a program is not trusted with the card's DMA:
 
 ### Several users of one card
 
-🌱 A card can be made with several **data channels** ([what they are](accelerator-frontend.md#channels)): pairs of rings, each with its own doorbell, interrupt and way to stop a run. On such a card every file opened on `/dev/accel/accelN` is a user with a channel of its own, from its `open` to its close. Two programs that know nothing of each other each open the card, enable it, load their programs and run them, as if each had it alone.
+🌱 A card can be made with several **data channels** ([what they are](accelerator-frontend.md#channels)): pairs of rings, each with its own doorbell, interrupt and way to stop a run. On such a card every file opened on `/dev/accel/accelN` is a user with a channel of its own, from its `open` to its close. Two programs that know nothing of each other each open the card, enable it, load their programs and run them, as if each had it alone. 🧪 [The channels lab](../labs/channels.md#8-two-programs-under-linux-) has two, one of which is killed.
 
 ```mermaid
 flowchart LR

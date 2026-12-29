@@ -68,12 +68,12 @@ How to read it: the host is at the top and the card's own computer beneath it. T
 
 ### A run, end to end
 
-The host and the card talk through two **rings** in the host's memory. A ring is a queue: a fixed row of slots, used round and round. The host puts **requests** in one, and the card puts a **response** to each in the other. Four words name what moves:
+The host and the card talk through two **rings** in the host's memory. A ring is a queue: a fixed row of slots, used round and round. The host puts **requests** in one, and the card puts a **response** to each in the other. The pair of them, with what makes it work, is a **channel**. Every card has one, and a card that several programs share has more, a pair of rings for each ([several users of one card](#several-users-of-one-card)). Four words name what moves:
 
 - A **program** is what the card runs: a list of steps (multiply, add, copy…) and the weights they use. The host loads it once, with a `LOAD` request, and is given a **handle**, a number to name it by afterwards.
 - A **run** is one go through a program's steps, on one input: an `EXECUTE` request.
 - The **doorbell** is a register the host writes to say "there is something new in the request ring".
-- An **interrupt** is how one part tells another "look now" without being asked. The card's is MSI-X, PCIe's kind: a message to the host. A card has one *vector*, one message it can send, which says there are responses; a card made with [data channels](accelerator-frontend.md#channels) has one more for each, and a card of [the grid](../grid.md) has one after those, which says a link to a neighbour has changed ([the forwarder](scale-up-forwarder.md#each-neighbours-link)).
+- An **interrupt** is how one part tells another "look now" without being asked. The card's is MSI-X, PCIe's kind: a message to the host. A card has one *vector*, one message it can send, which says there are responses; a card with more channels has one more for each, and a card of [the grid](../grid.md) has one after those, which says a link to a neighbour has changed ([the forwarder](scale-up-forwarder.md#each-neighbours-link)).
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 190}}}%%
@@ -553,6 +553,8 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `EXECUTE` | Run the program `HANDLE`, from its entry `ENTRY`, on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
 | `ASSIGN_ID` | Be known on the scale-up link by the accelerator ID the request carries. The host's [fabric manager](scale-up-link.md#how-a-fabric-comes-up) sends it. | Nothing. |
 
+🚧 Open: `NO_ROOM` has three reasons (too little memory free, as many programs as the card can hold, and an export window that another program has), and the response does not say which it was.
+
 ⚠️ A request the card does not understand still gets a response: an opcode it does not know is `UNKNOWN_OPCODE`, a handle it does not hold `BAD_HANDLE`, and so on through the statuses below. The card never stays silent and never stops. The one exception is a request it cannot read at all, from a ring where nothing answers, which has no ID to answer with: it is passed over.
 
 ### A request
@@ -648,9 +650,9 @@ Every request carries an `ID`, which its response echoes, and every response a `
 
 ### Several users of one card
 
-🌱 One card is often shared: two programs on its host, neither knowing of the other, each with a model of its own to run. On the pair of rings this page has described so far they would have to agree on everything, down to which numbers their requests have. So a card can have more pairs. Each pair, with its own doorbell, interrupt and `ABORT`, is a **channel**: the pair every card has is the **control channel**, and `accelerator(host=..., channels=2)` has two **data channels** beside it, one for each of two users.
+🌱 One card is often shared: two programs on its host, neither knowing of the other, each with a model of its own to run. On one pair of rings they would have to agree on everything, down to which numbers their requests have. So a card can have more pairs. Each pair, with its own doorbell, interrupt and `ABORT`, is a **channel**: the pair every card has, which the rest of this page is about, is the **control channel**, and `accelerator(host=..., channels=2)` has two **data channels** beside it, one for each of two users.
 
-In the 🧵 runtime `card.open_channel()` gives a user the lowest data channel that is free, as an `sp.CardChannel`. It loads, runs, aborts and unloads as a `Card` does, and `close()` gives the channel back:
+🧪 [The channels lab](../labs/channels.md) is this section by hand, a command at a time. In the 🧵 runtime `card.open_channel()` gives a user the lowest data channel that is free, as an `sp.CardChannel`. It loads, runs, aborts and unloads as a `Card` does, and `close()` gives the channel back:
 
 ```python
 import struct

@@ -4,7 +4,7 @@
 
 ## What it stands for
 
-The part of socpuppet's [accelerator card](accelerator-card.md) that the host talks to: the hardware between the host and the card's firmware. The host keeps two rings in its own memory, one of requests and one of responses, and the frontend keeps track of them: where each is, and the slot at each end. 🎓 A ring is a queue in a fixed piece of memory: one side writes at the tail and moves it on, the other reads at the head and moves that on, and both wrap round at the end.
+The part of socpuppet's [accelerator card](accelerator-card.md) that the host talks to: the hardware between the host and the card's firmware. The host keeps two rings in its own memory, one of requests and one of responses, and the frontend keeps track of them: where each is, and the slot at each end. A card that several programs share has such a pair for each, a [channel](#channels), and what this page says of one pair up to there is true of every one. 🎓 A ring is a queue in a fixed piece of memory: one side writes at the tail and moves it on, the other reads at the head and moves that on, and both wrap round at the end.
 
 It is shaped like the message interface of Qualcomm's Cloud AI 100 as Linux's `qaic` driver uses it, and like NVMe's queues, from their public descriptions: the doorbell is a write of the tail, and the host is interrupted when there are responses, not for each one. It claims to be neither, and a host for one would not work with it.
 
@@ -26,7 +26,7 @@ sequenceDiagram
     fe-)fw: cpu_irq: STATUS.RESPONSES_READ
 ```
 
-How to read it: the frontend sits in the middle and never touches a ring's contents. It holds four numbers, a head and a tail for each ring, and turns a write of one side's number into an interrupt for the other side.
+How to read it: the frontend sits in the middle and never touches a ring's contents. For a pair of rings it holds four numbers, a head and a tail for each, and turns a write of one side's number into an interrupt for the other side.
 
 ## What it does
 
@@ -57,8 +57,8 @@ The host says where its two rings are and how many slots each has, then sets `CO
 - **The interrupt is for a ring that was empty.** The host is interrupted when the firmware moves `RESPONSE_TAIL` on from `RESPONSE_HEAD`, and not again until the host has written `RESPONSE_HEAD`, which is the acknowledgement.
 - ⚠️ **Read the tail again after writing the head.** A response the card wrote while the head lagged behind raises no interrupt of its own: the ring was never empty. `qaic`'s driver does the same.
 - **Enabling is a reset.** Both rings start again from slot 0. Disabling takes `READY` away at once, and the firmware forgets every program.
-- **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the CPU's interrupt controller, the tensor engine, the scale-up port, and the [forwarder](scale-up-forwarder.md) of a card that has one. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does).
-- **`ABORT` stops runs.** The host writes a request's ID, and the firmware, which reads it as its own `ABORT`, stops that run and every run sent before it ([the card's page](accelerator-card.md#when-a-run-is-stopped)). Enabling the card sets it to zero.
+- **`RESET.CARD` resets the whole card.** The frontend is at once as at power-on, but for its straps, and its `card_reset` line is high for a microsecond: on the card it goes to the CPU (through its system controller's `hold`, or a script's `reset`), the CPU's interrupt controller, the tensor engine, the scale-up port, and the [forwarder](scale-up-forwarder.md) of a card that has one. The host then sets its rings up and enables the card again, as at first ([the card's page](accelerator-card.md#a-reset) says what the runtime does). 🚧 Open: nothing here says whether a copy that the DMA engine has under way as the reset comes is over once the card can be enabled again.
+- **`ABORT` stops runs.** The host writes a request's ID, and the firmware, which reads it as its own `ABORT`, stops that run and every run sent before it ([the card's page](accelerator-card.md#when-a-run-is-stopped)). Enabling the card sets it to zero. 🚧 Open: it stops runs alone, so a host that gives up waiting for an `ASSIGN_ID` cannot take it back, and the card may still do it later.
 
 #### The host's registers
 
@@ -283,7 +283,7 @@ How to read it: each arrow between the host and the card is one user's own, so t
 
 🎓 **What it stands for**: a card that many processes use at once gives each a queue of its own, so that one user's requests and answers never mix with another's, and one can go away without the rest noticing. Linux's `qaic` driver does it for Qualcomm's Cloud AI 100, NVMe has a pair of queues for each of a host's CPUs, and a network card has them by the hundred. What is left out is what keeps the users apart. On a real host an IOMMU, which checks a device's accesses to memory, can hold each user's queue to that user's memory, if the accesses carry an ID that says whose they are. Here every channel's accesses are simply the card's, and a channel's user is trusted with the addresses it gives. Nor is there a priority or a share of the engine: it is a turn each.
 
-The 🧵 runtime gives each user a channel with `card.open_channel()` ([several users of one card](accelerator-card.md#several-users-of-one-card)), and the card's firmware answers on every one: the real one, Zephyr's, and the 🎭 stand-in for it. 🐧 The card's Linux driver gives one to each file that is opened on the card ([its page](card-linux-driver.md#several-users-of-one-card)).
+🧪 [The channels lab](../labs/channels.md) shows all of it from the host's side. The 🧵 runtime gives each user a channel with `card.open_channel()` ([several users of one card](accelerator-card.md#several-users-of-one-card)), and the card's firmware answers on every one: the real one, Zephyr's, and the 🎭 stand-in for it. 🐧 The card's Linux driver gives one to each file that is opened on the card ([its page](card-linux-driver.md#several-users-of-one-card)).
 
 ### A boot from the host
 

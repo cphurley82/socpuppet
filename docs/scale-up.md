@@ -2,7 +2,7 @@
 
 This page is where to begin if you want to learn how the accelerators in one AI server share a model, or to test the software that makes them do it. It says what scale-up is, shows the whole cast in one picture, defines every word the other pages use, gives an order to read them in, and lists what you can test, with the command for each.
 
-🧪 If you would rather do than read, there are two labs, each half an hour of commands that need nothing but the build: [the blade's](labs/blade.md), four cards joined by a switch, and then [the grid's](labs/grid.md), chips joined to each other with no switch.
+🧪 If you would rather do than read, there are two labs, each half an hour of commands that need nothing but the build: [the blade's](labs/blade.md), four cards joined by a switch, and then [the grid's](labs/grid.md), chips joined to each other with no switch. Two more are about one card: [how it boots from its host](labs/card-boot.md), and [how several users share it](labs/channels.md).
 
 ## What scale-up is
 
@@ -191,6 +191,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 | **DMA** | Direct memory access: a device reading and writing the host's memory itself, at addresses the host gave it | [PCIe](pcie.md) |
 | **interrupt**, **MSI-X** | How a device tells the host "look now". MSI-X is PCIe's kind: the device sends a message | [PCIe](pcie.md) |
 | **ring** | A queue in the host's memory, a fixed row of slots used round and round. The host puts **requests** for a card in one, and the card puts its **responses** in another | [messages](models/accelerator-card.md#messages) |
+| **channel** | A pair of those rings, with a doorbell and an interrupt of its own. Every card has a **control channel**, and may have **data channels** beside it, one for each program that shares the card | [several users of one card](models/accelerator-card.md#several-users-of-one-card) |
 | **doorbell** | A register the host writes to say "there is something new in the ring" | [accelerator frontend](models/accelerator-frontend.md) |
 | **handle** | The number a card gives back for a program it has loaded, which the host names the program by afterwards. A card that is reset forgets its programs, and their handles are *stale* | [a reset](models/accelerator-card.md#a-reset) |
 | **export** | What a program does to let the other cards in: it names a stretch of its memory, and the card's firmware opens the port's window over it | [what a peer may touch](models/scale-up-port.md#what-a-peer-may-touch) |
@@ -202,6 +203,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 | 1 | 🧪 [The blade's lab](labs/blade.md) | The whole thing running, with something to look at in each step |
 | 2 | [Accelerator card](models/accelerator-card.md) | What a card is, how the host talks to it, a run from request to response, and what a reset forgets |
 | | 🧪 [The card boot lab](labs/card-boot.md), if your cards have no flash and boot from their host | One card handed its loader and its firmware, and then the boot broken on purpose: what each failure looks like |
+| | 🧪 [The channels lab](labs/channels.md), if several programs share your cards | Two users of one card at once: one leaves, one is refused, the card is reset under both, and what each is told |
 | 3 | [Scale-up link](models/scale-up-link.md) | The mechanism: bring-up, an access end to end, the refusals, and `mend` |
 | 4 | [Scale-up port](models/scale-up-port.md), then [scale-up switch](models/scale-up-switch.md) | The two ends, register by register |
 | | [Scale-up forwarder](models/scale-up-forwarder.md), if your chips are joined with no switch | Three cards in an L, and an access that crosses the one between |
@@ -223,6 +225,7 @@ Every row is a thing the software must get right, and a command that runs the te
 | To test | Run | Needs |
 |---|---|---|
 | A card's host interface: load, run, abort, reset, every refusal | `uv run pytest tests/python/test_accelerator_contract.py` | Nothing; Zephyr too |
+| [Several users of one card](models/accelerator-card.md#several-users-of-one-card): runs at once, a user that leaves, a card reset or closed beneath them, and what a card's firmware owes them; 🧪 [the lab](labs/channels.md) shows each | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | Nothing; Zephyr too |
 | A [program of several entries](models/accelerator-card.md#a-program-of-several-entries): a run names one, each has an input and an output of its own, and they share the weights and what the program keeps; on one card, and on a group's cards together | `uv run pytest tests/python/test_accelerator_contract.py tests/python/test_accelerator_program.py tests/python/test_collectives.py -k "Entry or Entries"` | Nothing; Zephyr too |
 | 🎭 The [tensor engine](models/tensor-engine.md): a step's operands handed to Python's arithmetic, each standard operation, and each fault | `uv run pytest tests/python/test_tensor_engine_contract.py tests/python/test_tensor_operations_contract.py` and `uv run ctest --preset fast -R TensorEngine` | Nothing |
 | The link's contract, in C++: training, an access landing in a window, each refusal, atomics | `uv run ctest --preset fast -R ScaleUpLinkContract` | Nothing |
@@ -238,7 +241,7 @@ Every row is a thing the software must get right, and a command that runs the te
 |---|---|---|
 | The collectives: send, receive, all-reduce and all-gather on four cards, all-reduce and all-gather on a grid by rows and then columns, and a run that fails | `uv run pytest tests/python/test_collectives.py` | Nothing; Zephyr too |
 | The model split both ways gives numpy's answer | `uv run pytest tests/python/test_transformer.py` | Nothing |
-| The blade: both splits at three placements, the traffic each sends, and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr too |
+| The blade: both splits at three placements, the traffic each sends, [two users of one card](blade.md#two-users-of-one-card), and the five scenarios | `uv run pytest tests/python/test_blade.py -rA` | Nothing; Zephyr too |
 | A key-value cache on the cards: the same tokens from a run a token, on the blade and on a grid, a thirty-second of the bytes in each part sent, and a fault that costs the cache | `uv run pytest tests/python/test_transformer.py tests/python/test_blade.py tests/python/test_grid_model.py tests/python/test_grid_scenarios.py -k "cache or Cache" -rA` | Nothing; Zephyr too |
 | A board placed onto cores, and the bridge between processes | `uv run pytest tests/python/test_placement.py` and `uv run ctest --preset fast -R ProcessBridge` | Nothing |
 | The blade with its cards on another machine, and an 8 by 8 grid with four of its rows there: on a 🎭 stand-in for one, and on a real one reached by ssh | `uv run pytest tests/python/test_across_machines.py tests/python/test_on_two_machines.py -rA` | SIL Kit; for a real machine, one set up as [placement.md](placement.md#across-machines) says, named by `SOCPUPPET_OTHER_MACHINE` |
@@ -264,6 +267,7 @@ Every row is a thing the software must get right, and a command that runs the te
 |---|---|---|
 | Linux in a QEMU guest and the blade: it finds the cards, binds its driver, runs jobs, aborts, resets, brings the fabric up, has the four cards answer the prompt both ways, and mends the five scenarios | `uv run pytest tests/python/test_qemu_guest.py` | libvfio-user, QEMU 10.1, the guest |
 | The guest's cards on one, three and five cores, each card's vfio-user server beside it, with the same answers; and eight cards on nine | `uv run pytest tests/python/test_qemu_guest.py -k "PlacedOntoCores or OnACoreEach"` | The same; Zephyr too |
+| Several programs in the guest share a card by its driver: each has its own answers and interrupt, one is killed, one resets the card, and a fabric manager gives the card its ID beside them | `uv run pytest tests/python/test_qemu_guest_shares_a_card.py tests/python/test_qemu_guest_gives_a_card_its_id.py -rA` | The same; Zephyr too |
 | Linux in a QEMU guest brings a grid up, 2 by 2 and 4 by 4, through the card's driver, and every chip reaches every other | `uv run pytest tests/python/test_qemu_guest.py -k GridUp -rA` | The same; Zephyr too |
 | Linux in a QEMU guest mends a grid with a link down, a chip reset or a chip late: every chip reaches every other, and a model answers with the same tokens | `uv run pytest tests/python/test_qemu_guest.py -k GridGoes -rA` | The same |
 | Cards with no flash, booted by the card's driver: how a boot ends, and each way it fails; and on a blade and on a 2 by 2 grid, a card reset and booted again, and one left out because its firmware's file is damaged | `uv run pytest tests/python/test_qemu_guest_boots_cards.py -rA` | The same, and Zephyr |
@@ -283,7 +287,7 @@ Every row is a thing the software must get right, and a command that runs the te
 | What each of vLLM's workers does so that a group comes through a fault: two ranks, a card each, a fault between two steps and in the middle of one, and the runs done again | `uv run pytest tests/python/test_vllm_rank.py` | libvfio-user, vLLM |
 | vLLM serving a model from four cards, from the cards' key-value cache and with the prompt in one run, a card reset or its link down on the way included; and five prompts asked at once, a card reset among several, and a cache too small for them | `uv run pytest tests/python/test_vllm_on_cards.py -rA` | libvfio-user, vLLM; Zephyr too |
 | vLLM serving a model split sixteen ways from a 4 by 4 grid, by rows and then columns, one prompt and five asked at once | `uv run pytest tests/python/test_vllm_on_a_grid.py -rA` | libvfio-user, vLLM, 16 GB of memory free; Zephyr too |
-| 🐧 vLLM on Linux in a QEMU guest serving from four cards through the card's driver: one request; a card's reset or a link down, between two requests and in the middle of one, a card with [no flash](vllm-in-the-guest.md#cards-with-no-flash) among them; and the cards on five cores | `uv run pytest tests/python/test_vllm_in_the_guest.py -k "not Grid" -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
+| 🐧 vLLM on Linux in a QEMU guest serving from four cards through the card's driver: one request; a card's reset or a link down, between two requests and in the middle of one, a card with [no flash](vllm-in-the-guest.md#cards-with-no-flash) among them; the cards on five cores; and cards that [another program and the operator share](vllm-in-the-guest.md#cards-with-data-channels) with vLLM | `uv run pytest tests/python/test_vllm_in_the_guest.py -k "not Grid" -rA` | libvfio-user, QEMU 10.1, the guest, the vLLM guest, PyTorch |
 | 🐧 The same guest serving from a 4 by 4 grid's sixteen chips: in one process and with a row of chips to a core; and a link down or a chip's reset, between two requests and in the middle of one | `uv run pytest tests/python/test_vllm_in_the_guest.py -k Grid -rA` | The same, and 20 GB of memory free |
 
 ### What each need is
@@ -373,6 +377,7 @@ What is built and tested, by who plays the host. ✅ is done and held by a test,
 | | 🎭 A script | Python on this machine | 🐧 Linux in a guest | 🐧 Linux on the RISC-V host |
 |---|---|---|---|---|
 | **The blade**: the fabric up, and the four cards answering the prompt, split both ways | ✅ at any placement, and with its cards [on another machine](placement.md#across-machines) | ✅ | ✅ through [the card's driver](models/card-linux-driver.md), with the cards on one core or several | ✅ [in one simulation](models/card-linux-driver.md#on-the-simulated-risc-v-host) with the cards' firmware |
+| [Several users of one card](models/accelerator-card.md#several-users-of-one-card), each on a channel of its own | ✅ and two users on [the blade](blade.md#two-users-of-one-card) beside its fabric manager | – (a card's socket takes one client) | ✅ [a file opened on the card](models/card-linux-driver.md#several-users-of-one-card) is a user, and [vLLM's operator](vllm-in-the-guest.md#cards-with-data-channels) and another program are two beside vLLM | ✅ |
 | The blade's five scenarios, mended | ✅ | ✅ | ✅ | 🚧 |
 | [PyTorch's compiler](torch-backend.md) and [vLLM](vllm-plugin.md) serving from the blade's four cards | – (but for the cache's test, below, where PyTorch drives a scripted host) | ✅ | ✅ [end to end](vllm-in-the-guest.md) | – ([too slow](history/blade-software-spike.md)) |
 | vLLM coming through a card's reset or a link down, between two requests and [in the middle of one](vllm-plugin.md#when-a-card-or-a-link-fails) | – | ✅ | ✅ | – |

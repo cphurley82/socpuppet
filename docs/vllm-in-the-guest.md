@@ -131,7 +131,7 @@ Two of the thirteen reset the card in the middle of a request with the switch an
 
 ### Cards with data channels
 
-The last two of the thirteen, one on each firmware, have cards with three **data channels** each. A data channel is a pair of request and response rings for one user of the card, and the driver gives one to each program that opens it ([several users of one card](models/card-linux-driver.md#several-users-of-one-card)). So the operator lets no card go: it has a channel of each, the card's worker has another, and the third is for a program that has nothing to do with vLLM. While vLLM answers the second request that program, `tools/vllm_guest/multiply_beside.py`, multiplies two matrices on card 1 over and over, and in the middle of the request card 2 is reset (`--reset-card 2 --mid-request --beside 1`):
+The last two of the thirteen, one on each firmware, have cards with three **data channels** each. A data channel is a pair of request and response rings for one user of the card, and the driver gives one to each program that opens it ([several users of one card](models/card-linux-driver.md#several-users-of-one-card), and 🧪 [the channels lab](labs/channels.md), which ends with this). So the operator lets no card go: it has a channel of each, the card's worker has another, and the third is for a program that has nothing to do with vLLM. While vLLM answers the second request that program, `tools/vllm_guest/multiply_beside.py`, multiplies two matrices on card 1 over and over, and in the middle of the request card 2 is reset (`--reset-card 2 --mid-request --beside 1`):
 
 ```text
 the operator keeps a data channel of each card

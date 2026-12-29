@@ -312,6 +312,8 @@ How to read it: an arrow is a channel of a card, and whose it is. The thick ones
 
 `transformer.answer`, `load_together`, `run_together` and the rest take a user's channels where they take the cards.
 
+To see it: `PYTHONPATH=python uv run python examples/blade_show.py --two-users`, which 🧪 [the channels lab](labs/channels.md#6-a-blade-its-fabric-manager-and-two-users) walks through.
+
 ## When things go wrong
 
 `blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. Three hosts play them, with the same steps (`socpuppet.blade_scenarios`): the blade's scripted host in the simulation, [this machine's Python](#-from-this-machines-python), and 🐧 [Linux in a QEMU guest](#-with-linux-as-the-host). The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
@@ -701,7 +703,7 @@ sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes
 done
 ```
 
-`tests/python/test_blade.py` runs both splits on one core, five and two, on the stand-in and on Zephyr, and checks each answer against numpy's. Each run's wall time and what each card sent go into the test report, printed after the results:
+`tests/python/test_blade.py` runs both splits on one core, five and two, on the stand-in and on Zephyr, and checks each answer against numpy's, with [two users](#two-users-of-one-card) on card 2 too. Each run's wall time and what each card sent go into the test report, printed after the results:
 
 ```bash
 uv run pytest tests/python/test_blade.py
