@@ -8,6 +8,7 @@ number, and the test holds the Python's to it. It runs where a C compiler and Li
 (/usr/include/drm, from the C library's development package) are.
 """
 
+import errno
 import os
 import shutil
 import subprocess
@@ -86,15 +87,6 @@ class TestWhenTheRuntimeWaitsForTheCardsInterrupt:
         assert waits == [0.01]
 
 
-class TestWhenAUserAsksForAChannelThroughTheKernelsDriver:
-    def test_it_is_told_that_there_are_none_yet(self, tmp_path):
-        os.mkfifo(tmp_path / "accel0")
-        driver = accel.AccelCardDriver(tmp_path / "accel0")
-
-        with pytest.raises(sp.NoChannel, match="Linux driver"):
-            list(driver.open_channel())
-
-
 class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
     def test_it_is_told_that_nobody_reads_them_yet(self, tmp_path):
         os.mkfifo(tmp_path / "accel0")
@@ -115,3 +107,107 @@ class TestWhenAProgramClosesACardsFileTwice:
             list(driver.close())
 
             assert os.fstat(opened_since.fileno())
+
+
+class AKernel:
+    """🎭 The card's driver in the kernel, to a program: it says the `state`
+    it is given, and refuses each ioctl of `refused` with its errno."""
+
+    def __init__(self, *, refused=None, **state):
+        self._refused = refused or {}
+        self._state = accel.CardState(**state)
+
+    def ioctl(self, device, request, passed=None):
+        if request in self._refused:
+            error = self._refused[request]
+            raise OSError(error, os.strerror(error))
+        if request == accel.DRM_IOCTL_SOCPUPPET_STATE:
+            passed[:] = b"".join(
+                field.to_bytes(4, "little") for field in self._state
+            )
+
+
+@pytest.fixture
+def driver_over(tmp_path, monkeypatch):
+    """Makes the driver of a card whose kernel is an AKernel(...)."""
+
+    def make(**kernel):
+        os.mkfifo(tmp_path / "accel0")
+        driver = accel.AccelCardDriver(tmp_path / "accel0")
+        monkeypatch.setattr(accel.fcntl, "ioctl", AKernel(**kernel).ioctl)
+        return driver
+
+    return make
+
+
+def open_files():
+    """How many files this process has open."""
+    return len(os.listdir("/proc/self/fd"))
+
+
+class TestWhenThereIsNoChannelForAUserOfTheKernelsDriver:
+    def test_it_is_told_that_the_card_was_made_with_none(self, driver_over):
+        with pytest.raises(sp.NoChannel, match="made with no data channels"):
+            list(driver_over(channels=0).open_channel())
+
+    def test_it_is_told_to_close_one_when_each_is_in_use(
+        self, driver_over, monkeypatch
+    ):
+        driver = driver_over(channels=2)
+
+        def busy(path, flags):
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+
+        monkeypatch.setattr(accel.os, "open", busy)
+
+        with pytest.raises(sp.NoChannel, match="Close one"):
+            list(driver.open_channel())
+
+    def test_it_is_told_what_holds_it_up_when_the_card_is_busy(
+        self, driver_over
+    ):
+        driver = driver_over(
+            channels=2,
+            refused={accel.DRM_IOCTL_SOCPUPPET_ENABLE: errno.ETIMEDOUT},
+        )
+
+        open_before = open_files()
+
+        with pytest.raises(TimeoutError, match="another user's run"):
+            list(driver.open_channel())
+
+        # Nor does it have a channel, which its file would keep.
+        assert open_files() == open_before
+
+
+class TestWhenTheKernelsDriverRefusesARequest:
+    def test_one_for_the_whole_card_is_said_to_be(self, driver_over):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_SEND: errno.EPERM}
+        )
+
+        with pytest.raises(PermissionError, match="for the whole card"):
+            list(driver.send(b"spam"))
+
+    def test_one_with_another_programs_buffer_is_not(self, driver_over):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_SEND: errno.EACCES}
+        )
+
+        with pytest.raises(PermissionError, match="Permission denied"):
+            list(driver.send(b"spam"))
+
+
+class TestWhenAProgramThatMayNotResetACardFindsThatItsBootFailed:
+    def test_it_is_told_why_it_did(self, driver_over):
+        driver = driver_over(
+            channels=2,
+            boot_error=errno.ENOENT,
+            refused={
+                accel.DRM_IOCTL_SOCPUPPET_RESET: errno.EPERM,
+                accel.DRM_IOCTL_SOCPUPPET_ENABLE: errno.ENOENT,
+            },
+        )
+
+        with pytest.raises(sp.CardBootError, match="no loader"):
+            list(driver.enable())

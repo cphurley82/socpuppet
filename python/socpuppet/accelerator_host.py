@@ -142,7 +142,8 @@ class ChannelDriver(UserDriver, Protocol):
 
         The card stops the channel's runs and unloads its programs, and only
         then is the memory of its rings and buffers given back. Raises
-        TimeoutError if the card takes too long, and can be called again.
+        TimeoutError if the card takes too long, and can be called again; a
+        driver in a host's kernel waits for the card itself, and never does.
         Once it is closed, calling it does nothing, and so does `free`.
         """
         ...

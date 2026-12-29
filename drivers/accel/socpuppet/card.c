@@ -280,6 +280,7 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 		.boot_image = end.image,
 		.boot_result = end.result,
 		.boot_stage = end.stage,
+		.channels = card->data_channels,
 	};
 	if (sp_channel_is_enabled(sp_channel_of(file)))
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;
