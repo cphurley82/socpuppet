@@ -105,11 +105,29 @@ class ErrorReports:
             channel=channel,
             request=request,
         )
-        if not (yield from self._write(record)):
-            # What is written is added.
-            yield from self._set(accelerator_frontend.EVENTS_LOST, 1)
+        try:
+            is_written = yield from self._write(record)
+        except command_device.DeviceHung:
+            # It is not, and every error has a record or is lost.
+            yield from self._lose_one()
+            raise
+        if not is_written:
+            yield from self._lose_one()
         if severity == accelerator_event.SEVERITY_FATAL:
             raise CardDied
+
+    def give_up(self, number: int) -> Steps[None]:
+        """Report that the firmware itself cannot go on, and why, a `number`.
+
+        ⚠️ With no record: it takes the DMA engine to write one, and that may
+        be what is the matter.
+        """
+        yield from self._count(
+            accelerator_event.SOURCE_FIRMWARE,
+            accelerator_event.SEVERITY_FATAL,
+            number,
+        )
+        yield from self._lose_one()
 
     def _count(self, source: int, severity: int, where: int) -> Steps[None]:
         yield from self._set(accelerator_frontend.ERROR_WHERE, where)
@@ -118,6 +136,10 @@ class ErrorReports:
             source << accelerator_frontend.REPORT_SOURCE_SHIFT
             | severity << accelerator_frontend.REPORT_SEVERITY_SHIFT,
         )
+
+    def _lose_one(self) -> Steps[None]:
+        """Say that an error has no record: what is written is added."""
+        yield from self._set(accelerator_frontend.EVENTS_LOST, 1)
 
     def _write(self, record: Event) -> Steps[bool]:
         """Put `record` in the event ring. False if it has no room."""

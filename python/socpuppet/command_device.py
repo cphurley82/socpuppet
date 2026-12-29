@@ -28,12 +28,17 @@ _FIRST_WAIT = ns(100)
 _LONGEST_WAIT = us(10)
 
 
+class DeviceHung(RuntimeError):
+    """A device was given a command and is still busy after `PATIENCE`."""
+
+
 def do(device: int, command: int) -> Steps[bool]:
     """Give the device at `device` a command, and wait for it.
 
     True if it was carried out. The device does its work a moment after
     the write returns, and says it is busy until then, so the script asks
-    until it is not, waiting longer each time it is.
+    until it is not, waiting longer each time it is. Raises DeviceHung if it
+    is busy for too long.
     """
     yield write32(device + command_device.COMMAND, command)
     waited = 0
@@ -43,7 +48,7 @@ def do(device: int, command: int) -> Steps[bool]:
         if not status & command_device.STATUS_BUSY:
             return not status & command_device.STATUS_ERROR
         if waited >= PATIENCE:
-            raise RuntimeError(
+            raise DeviceHung(
                 f"The device at {device:#x} is still busy with command "
                 f"{command} after {PATIENCE // ms(1)} ms of simulated time."
             )

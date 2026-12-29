@@ -105,6 +105,9 @@ _FIRST_LOOK = ns(100)
 _LONGEST_LOOK = us(10)
 #: How long it waits, with nothing to do, before it looks for errors again.
 _BETWEEN_LOOKS = us(10)
+#: What the firmware says it cannot go on from, as the `WHERE` of an error of
+#: its own: a DMA engine that has a command and never finishes it.
+DMA_ENGINE_HUNG = 1
 
 
 #: What the engine's FAULT says, as the status the host is answered with.
@@ -294,8 +297,14 @@ class AcceleratorFirmware:
                 dma=self._dma,
                 scratch=self._own + _EVENT_AT,
             )
-        with contextlib.suppress(CardDied):
+        try:
             yield from self._start_and_answer()
+        except CardDied:
+            return
+        except command_device.DeviceHung:
+            if self._reports is None:
+                raise
+            yield from self._reports.give_up(DMA_ENGINE_HUNG)
 
     def _start_and_answer(self) -> Steps[None]:
         """Boot, if the host boots the card, and answer the host for ever."""

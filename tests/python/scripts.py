@@ -13,6 +13,25 @@ def writing(writes):
     return script
 
 
+def with_a_say(script, say):
+    """`script`, with `say` having a say in the answer to each operation.
+
+    `say(operation, answer)` is steps, done after the operation: they return
+    what the script is told in place of `answer`."""
+
+    def said():
+        steps, answer = script(), None
+        while True:
+            try:
+                operation = steps.send(answer)
+            except StopIteration:
+                return
+            answer = yield operation
+            answer = yield from say(operation, answer)
+
+    return said
+
+
 def play(steps, bus):
     """Plays a driver's steps against `bus`, with no simulator.
 
