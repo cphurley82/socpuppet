@@ -16,8 +16,10 @@ from functools import partial
 import pytest
 
 from socpuppet.accelerator_firmware import AcceleratorFirmware
+from socpuppet.boards.accelerator_card import scripted_firmware
+from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import accelerator_response
-from test_qemu_guest import REPO, pytestmark
+from test_qemu_guest import IMAGE, REPO, pytestmark
 from test_qemu_guest_boots_cards import the_files
 from test_qemu_guest_shares_a_card import CHANNELS, a_shared_card, the_scenes
 
@@ -143,6 +145,49 @@ class TestWhenACardWithDataChannelsCannotBeGivenItsId:
         )
 
         assert said["a card that knows no IDs"] == "EREMOTEIO"
+
+
+@pytest.fixture(scope="class", params=["the stand-in", "Zephyr"])
+def shared_blade(request, firmware) -> dict[str, str]:
+    """How each of share_the_blade.py's scenes went, by its name: two cards of
+    two data channels each on a scale-up link, on each firmware."""
+    zephyr = request.param == "Zephyr"
+    board = guest_accelerator(
+        cards=2,
+        firmware=None
+        if zephyr
+        else [scripted_firmware().script for _ in range(2)],
+        scale_up=True,
+        channels=2,
+    )
+    board.platform.build()
+    if zephyr:
+        for card in board.cards:
+            board.platform.load_elf(firmware(IMAGE), via=card.cpu.socket)
+    return the_scenes(
+        board,
+        program=GUEST_PROGRAMS / "share_the_blade.py",
+        says="guest: shared blade: ",
+    )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenAFabricManagerBringsCardsWithDataChannelsUpByTheirDriver:
+    def test_the_fabric_is_ready_once_a_users_run_has_ended(self, shared_blade):
+        assert shared_blade["beside spam's run"] == "waits for it, then ready"
+
+    def test_the_user_has_its_answers_and_its_programs_still(
+        self, shared_blade
+    ):
+        assert shared_blade["spam's"] == (
+            "run ends ABORTED as spam has it, the job behind it right, "
+            "the same program again right"
+        )
+
+    def test_the_cards_have_their_ids_and_reach_each_other(self, shared_blade):
+        assert shared_blade["the cards"] == "IDs as given"
+        assert shared_blade["their all-reduce"] == "right"
 
 
 @pytest.mark.long

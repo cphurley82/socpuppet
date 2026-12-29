@@ -88,26 +88,31 @@ def the_blade_brought_up(
         yield cards, ids
 
 
+def all_reduced(host: UserSpaceHost, cards: list[Card], ids: list[int]) -> bool:
+    """Have the cards add up a tensor together: whether each has the sum."""
+    programs = [all_reducing(rank, ids) for rank in range(len(cards))]
+    handles = [
+        host.carry_out(card.load(program.image()))
+        for card, program in zip(cards, programs, strict=True)
+    ]
+    parts = [[rank + 1.0] * FLOATS for rank in range(len(cards))]
+    outputs = host.carry_out(
+        run_together(
+            cards,
+            handles,
+            [struct.pack(f"<{FLOATS}f", *part) for part in parts],
+            [program.output_length for program in programs],
+        )
+    )
+    total = struct.pack(f"<{FLOATS}f", *map(sum, zip(*parts, strict=True)))
+    return all(out == total for out in outputs)
+
+
 def main() -> None:
     """Bring up the fabric, add up across it, and say how each went."""
     host = UserSpaceHost()
     with the_blade_brought_up(host) as (cards, ids):
-        programs = [all_reducing(rank, ids) for rank in range(len(cards))]
-        handles = [
-            host.carry_out(card.load(program.image()))
-            for card, program in zip(cards, programs, strict=True)
-        ]
-        parts = [[rank + 1.0] * FLOATS for rank in range(len(cards))]
-        outputs = host.carry_out(
-            run_together(
-                cards,
-                handles,
-                [struct.pack(f"<{FLOATS}f", *part) for part in parts],
-                [program.output_length for program in programs],
-            )
-        )
-        total = struct.pack(f"<{FLOATS}f", *map(sum, zip(*parts, strict=True)))
-        verdict = "right" if all(out == total for out in outputs) else "wrong"
+        verdict = "right" if all_reduced(host, cards, ids) else "wrong"
         print(
             f"guest: all-reduce on {len(cards)} cards by their driver: "
             f"{verdict}",
