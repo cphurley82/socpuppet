@@ -1,0 +1,259 @@
+"""🐧 Several programs in a QEMU guest share a card, by its Linux driver.
+
+The guest and its board are test_qemu_guest.py's. The card is made with data
+channels (docs/models/accelerator-frontend.md#channels), and its driver
+(drivers/accel/socpuppet) gives one to each file that is opened on it. The
+guest runs tools/guest/share_a_card.py, whose users come, go, and get in each
+other's way, a scene at a time, and which says how each scene went.
+
+They run where test_qemu_guest.py's do.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from cast import ROM_FOR_A_32_BIT_CPU
+from socpuppet.boards.accelerator_card import scripted_firmware
+from socpuppet.boards.boot import from_host, from_rom
+from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.boards.guest_accelerator import (
+    guest_accelerator,
+    guest_grid,
+)
+from test_qemu_guest import IMAGE, KERNEL_ARGUMENTS, REPO, booted, pytestmark
+from test_qemu_guest_boots_cards import built_with_no_flash, the_files
+
+__all__ = ["pytestmark", "the_files"]
+
+SHARES_A_CARD = REPO / "tools" / "guest" / "share_a_card.py"
+#: What the program says before the name of each scene.
+OF_THE_SHARING = "guest: share: "
+HEARS_A_NEIGHBOUR = REPO / "tools" / "guest" / "hear_a_neighbour.py"
+#: How many data channels the program's card has.
+CHANNELS = 3
+
+
+def a_shared_card(cards_run, firmware, *, channels):
+    """A guest's board, built, whose one card has so many data channels. It
+    runs the firmware named. ⚠️ Zephyr's starts from its ROM, as a card that is
+    reset needs, or `the_files` in the guest are what its driver boots it with.
+    """
+    if cards_run == "Zephyr, which the driver boots":
+        return built_with_no_flash(
+            guest_accelerator(boot=from_host, channels=channels), firmware
+        )
+    zephyr = cards_run == "Zephyr"
+    board = guest_accelerator(
+        firmware=None if zephyr else [scripted_firmware().script],
+        boot=from_rom if zephyr else None,
+        channels=channels,
+    )
+    board.platform.build()
+    if zephyr:
+        load_firmware(
+            board.platform,
+            firmware(IMAGE),
+            via=board.card.cpu.socket,
+            rom=firmware(ROM_FOR_A_32_BIT_CPU),
+        )
+    return board
+
+
+@pytest.fixture(
+    scope="class",
+    params=["the stand-in", "Zephyr", "Zephyr, which the driver boots"],
+)
+def scenes(request, firmware, the_files) -> dict[str, str]:
+    """How each of the program's scenes went, by its name, with a card on
+    each firmware."""
+    board = a_shared_card(request.param, firmware, channels=CHANNELS)
+    return the_scenes(board, files=the_files)
+
+
+def the_scenes(board, *asked, files=None) -> dict[str, str]:
+    """How each scene went that the program was asked for, or all of them if
+    it was asked for none, by its name."""
+    said = booted(
+        board,
+        program=SHARES_A_CARD,
+        kernel_arguments=f'{KERNEL_ARGUMENTS} SCENES="{" ".join(asked)}"',
+        files=files,
+    )
+    if f"{OF_THE_SHARING}the end" not in said:
+        pytest.fail(
+            "The program did not get to its end. The guest said:\n"
+            + "\n".join(said)
+        )
+    scenes = [
+        line.removeprefix(OF_THE_SHARING).split(": ", 1)
+        for line in said
+        if line.startswith(OF_THE_SHARING)
+    ]
+    return {name: how for name, *how_it_went in scenes for how in how_it_went}
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenProgramsInTheGuestShareACardByItsDriver:
+    def test_two_users_runs_at_once_each_have_their_own_answer(self, scenes):
+        assert scenes["at once"] == "spam's job right, eggs's job right"
+
+    def test_a_users_answers_interrupt_on_its_own_vector_alone(self, scenes):
+        assert scenes["eggs runs a job"] == "interrupts -channel2"
+
+    def test_a_user_asleep_until_its_answer_is_woken_by_it(self, scenes):
+        assert scenes["spam sleeps"] == "asleep, then woken"
+
+    def test_one_more_than_there_are_channels_is_refused_until_one_closes(
+        self, scenes
+    ):
+        assert scenes["one too many"] == (
+            "EBUSY; with spam's closed [2, 3]; "
+            "then [1, 2, 3], the newcomer's job right"
+        )
+
+    def test_an_abort_stops_its_own_users_run_and_no_other(self, scenes):
+        assert scenes["spam aborts"] == (
+            "IDs the same; spam's ABORTED, eggs's right"
+        )
+
+    def test_no_user_may_give_the_card_its_id(self, scenes):
+        assert scenes["the card's ID"] == "EPERM; spam's job right"
+
+    def test_a_user_with_no_privileges_may_not_reset_the_card(self, scenes):
+        assert scenes["a reset by nobody"] == "EPERM; spam's job right"
+
+    def test_a_program_that_is_killed_leaves_its_channel_free(self, scenes):
+        assert scenes["spam is killed"] == (
+            "channels [1], then jobs ['right', 'right', 'right']"
+        )
+
+    def test_a_long_run_that_holds_one_up_holds_up_no_kill_and_no_reset(
+        self, scenes
+    ):
+        assert scenes["held up"] == (
+            "one that is killed goes at once; a reset is done at once, "
+            "the other's ENABLE ['EIO'], spam's job right"
+        )
+
+    def test_each_that_closes_gives_its_memory_back(self, scenes):
+        assert scenes["they come and go"] == (
+            "nothing fails, memory given back"
+        )
+
+    def test_one_that_comes_in_a_long_run_is_told_and_can_try_again(
+        self, scenes
+    ):
+        assert scenes["ham comes late"] == (
+            "ETIMEDOUT, and is not enabled later; asking again, ham's job right"
+        )
+
+    def test_a_long_run_in_the_way_of_a_close_keeps_what_the_card_may_use(
+        self, scenes
+    ):
+        assert scenes["in the way"] == (
+            "spam goes in time, its memory kept, another file EBUSY"
+        )
+        assert scenes["the log says"].startswith(
+            "the card has not let go of channel 1"
+        )
+
+    def test_once_the_run_has_ended_all_of_it_is_given_back(self, scenes):
+        assert scenes["then it says"] == "the card has let go of channel 1"
+        assert scenes["out of the way"] == (
+            "memory given back, channels [1, 2, 3], the newcomer's job right"
+        )
+
+    def test_a_reset_by_one_user_ends_the_others_wait(self, scenes):
+        assert scenes["eggs resets the card"] == (
+            "spam's wait ['EIO'], eggs's job right"
+        )
+
+    # 💡 What ends the channels is no parameter: tests with different ones
+    # share no guest, and each would boot.
+    def test_a_card_that_goes_beneath_its_users_works_for_the_next(
+        self, scenes
+    ):
+        ends = ["a reset beneath", "a disabling beneath"]
+
+        assert {end: scenes[end] for end in ends} == dict.fromkeys(
+            ends, "the newcomer's job right"
+        )
+
+    def test_one_whose_channel_was_lost_is_told_and_can_enable_it_again(
+        self, scenes
+    ):
+        ends = [
+            "eggs resets the card",
+            "a reset beneath",
+            "a disabling beneath",
+        ]
+
+        assert {end: scenes[f"spam after {end}"] for end in ends} == (
+            dict.fromkeys(
+                ends,
+                "not enabled, SEND EIO, ABORT EIO, enabled again its job right",
+            )
+        )
+
+    def test_a_driver_that_goes_tells_its_users_and_works_once_back(
+        self, scenes
+    ):
+        assert scenes["the driver goes"] == (
+            "spam's wait ['ENODEV'], eggs's SEND ENODEV, the card reset; "
+            "back again, the newcomer's job right"
+        )
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenAUserResetsACardThatItsHostCannotBoot:
+    def test_the_others_are_told_and_a_reset_mends_it(
+        self, firmware, the_files
+    ):
+        said = the_scenes(
+            a_shared_card(
+                "Zephyr, which the driver boots", firmware, channels=CHANNELS
+            ),
+            "reset_with_no_loader",
+            files=the_files,
+        )
+
+        assert said["a reset with no loader"] == (
+            "CardBootError, spam's wait ['EIO']"
+        )
+        assert said["a reset with one"] == "eggs's job right"
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenTheDriverGoesFromACardWithNoDataChannels:
+    def test_a_run_under_way_has_the_card_reset_before_its_memory_goes(
+        self, firmware
+    ):
+        said = the_scenes(
+            a_shared_card("the stand-in", firmware, channels=0),
+            "unbound_from_its_one_user",
+        )
+
+        assert said["the driver goes with a run under way"] == (
+            "the card reset; back again, the newcomer's job right"
+        )
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenALinkOfACardWithDataChannelsChanges:
+    def test_whoever_listens_for_it_is_woken(self):
+        board = guest_grid(
+            rows=1,
+            columns=2,
+            firmware=[scripted_firmware().script for _ in range(2)],
+            channels=2,
+        )
+        board.platform.build()
+
+        said = booted(board, program=HEARS_A_NEIGHBOUR)
+
+        assert "guest: neighbour: woken True" in said, "\n".join(said)

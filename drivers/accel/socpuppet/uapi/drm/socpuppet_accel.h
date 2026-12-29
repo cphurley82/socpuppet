@@ -17,7 +17,18 @@
  * puts the address the card's DMA reaches it by in its place, and keeps the
  * BO until the card has answered.
  *
- * One program at a time has a card: the card has one pair of rings.
+ * Each file opened on a card is a user of its own. A card made with data
+ * channels has room for as many files as it has channels: a file has one of
+ * them from its open to its close, with its own requests, responses and
+ * programs, and no other file can reach them. A card made with none has room
+ * for one. With no room, open(2) fails with EBUSY.
+ *
+ * A file's channel is lost if the card is reset or disabled, by whomever:
+ * SEND, RECEIVE and ABORT fail with EIO, and poll(2) says there is something
+ * to read. A RECEIVE that waits fails too, unless it was a register written
+ * behind the driver's back that did it: then it waits until its timeout, as
+ * any does on a card with no data channels. ENABLE starts the file again,
+ * with no programs.
  */
 
 #ifndef SOCPUPPET_ACCEL_H_
@@ -52,7 +63,7 @@ struct drm_socpuppet_create_bo {
 	__u64 address;
 };
 
-/* The card is enabled: a reset of the card disables it. */
+/* The file's channel is enabled: a reset of the card disables it. */
 #define DRM_SOCPUPPET_STATE_ENABLED	0x1
 /* The card has no flash, and boots from its host: this driver boots it. It
  * is so for as long as the driver has the card, whatever the card is doing.
@@ -133,14 +144,19 @@ struct drm_socpuppet_abort {
 #define DRM_IOCTL_SOCPUPPET_CREATE_BO \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_SOCPUPPET_CREATE_BO, \
 		 struct drm_socpuppet_create_bo)
-/* Set the rings up and enable the card; return once its firmware is ready. */
+/* Set the file's rings up and enable its channel, and the card if it is not;
+ * return once its firmware is ready. ETIMEDOUT if that takes too long, as it
+ * may in the middle of another file's run.
+ */
 #define DRM_IOCTL_SOCPUPPET_ENABLE \
 	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_ENABLE)
 /* Say how the card is. */
 #define DRM_IOCTL_SOCPUPPET_STATE \
 	DRM_IOR(DRM_COMMAND_BASE + DRM_SOCPUPPET_STATE, \
 		struct drm_socpuppet_state)
-/* Put a request in the ring, waiting for room, and ring the doorbell. */
+/* Put a request in the ring, waiting for room, and ring the doorbell. On a data
+ * channel, EPERM for an ASSIGN_ID, which is about the whole card.
+ */
 #define DRM_IOCTL_SOCPUPPET_SEND \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \
 		struct drm_socpuppet_send)
@@ -148,11 +164,14 @@ struct drm_socpuppet_abort {
 #define DRM_IOCTL_SOCPUPPET_RECEIVE \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_RECEIVE, \
 		struct drm_socpuppet_receive)
-/* Stop runs. */
+/* Stop runs of the file's. */
 #define DRM_IOCTL_SOCPUPPET_ABORT \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_ABORT, \
 		struct drm_socpuppet_abort)
-/* Reset the card, as at power-on, and enable it again once it has started. */
+/* Reset the card, as at power-on, and enable it again once it has started. On a
+ * card with data channels every file loses its channel, so only a program with
+ * CAP_SYS_ADMIN may: EPERM for any other.
+ */
 #define DRM_IOCTL_SOCPUPPET_RESET \
 	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_RESET)
 

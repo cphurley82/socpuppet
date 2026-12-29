@@ -479,6 +479,7 @@ static void sp_boot_work(struct work_struct *work)
 
 	/* Whatever the card was in the middle of, it starts from its ROM. */
 	sp_boot_reset_card(boot);
+	boot->was_reset(boot);
 	scoped_guard(mutex, &boot->log_lock)
 		boot->log_length = 0;
 	booting.end.error = sp_boot_the_card(&booting);
@@ -508,8 +509,10 @@ static void sp_boot_work(struct work_struct *work)
 }
 
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
-		  void __iomem *registers, struct dentry *debugfs)
+		  void __iomem *registers, struct dentry *debugfs,
+		  void (*was_reset)(struct sp_boot *boot))
 {
+	boot->was_reset = was_reset;
 	boot->dev = dev;
 	boot->registers = registers;
 	INIT_WORK(&boot->work, sp_boot_work);

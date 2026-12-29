@@ -40,6 +40,8 @@ struct sp_boot {
 	void __iomem *registers;
 	/* Whether the card has no flash, and boots from its host. */
 	bool from_host;
+	/* Called once a boot has reset the card, and every channel with it. */
+	void (*was_reset)(struct sp_boot *boot);
 	/* A boot, which sleeps, and so is a kernel thread's. */
 	struct work_struct work;
 	/* Woken by the card's news, by the end of a boot, and by the last
@@ -64,10 +66,12 @@ struct sp_boot {
 
 /* Get ready to boot the card whose registers are at @registers, if it is
  * one that boots from its host, and have what it says read in the debugfs
- * directory @debugfs, as `boot_log`. Nothing is asked of the card yet.
+ * directory @debugfs, as `boot_log`. Nothing is asked of the card yet. Each
+ * boot resets the card, and calls @was_reset then, where it may sleep.
  */
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
-		  void __iomem *registers, struct dentry *debugfs);
+		  void __iomem *registers, struct dentry *debugfs,
+		  void (*was_reset)(struct sp_boot *boot));
 
 /* Take what the card's interrupt says of a boot: for its handler. */
 void sp_boot_interrupt(struct sp_boot *boot);
