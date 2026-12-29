@@ -49,7 +49,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import CardUser
 from socpuppet.accelerator_program import Program, Tensor
 from socpuppet.collectives import Communicator, load_together, run_together
 from socpuppet.ops import Steps
@@ -389,7 +389,7 @@ def programs(
 
 
 def answer(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     programs: Sequence[Program],
     prompt: Sequence[int],
     count: int,
@@ -398,6 +398,8 @@ def answer(
 ) -> Steps[list[int]]:
     """🧵 A host's steps: the `count` tokens the cards answer `prompt` with.
 
+    `cards` may be channels of the cards' too (`sp.Card.open_channel`), for
+    one of several users of them.
     It loads `programs`, one on each of `cards` and all at the same time
     (`load_together`), answers with them (`answer_with`), and unloads
     them. `cache` says whether the programs
@@ -420,7 +422,7 @@ def answer(
 
 
 def answer_with(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     output_lengths: Sequence[int],
     prompt: Sequence[int],
@@ -458,21 +460,17 @@ def answer_with(
                 cards, handles, output_lengths, prompt, count, cached
             )
         )
-    np = _numpy()
     tokens = list(prompt)
     for _ in range(count):
         outputs = yield from run_together(
             cards, handles, [context(tokens)] * len(cards), output_lengths
         )
-        logits = np.frombuffer(outputs[-1], dtype=_FLOAT).reshape(
-            CONTEXT, len(VOCABULARY)
-        )
-        tokens.append(_likeliest(logits[len(tokens) - 1]))
+        tokens.append(next_token(outputs[-1], after=tokens))
     return tokens[len(prompt) :]
 
 
 def _answer_from_a_cache(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     output_lengths: Sequence[int],
     prompt: Sequence[int],
@@ -500,6 +498,19 @@ def _answer_from_a_cache(
         if position + 1 == len(tokens):
             tokens.append(_likeliest(np.frombuffer(outputs[-1], dtype=_FLOAT)))
     return tokens[len(prompt) :]
+
+
+def next_token(output: bytes, *, after: Sequence[int]) -> int:
+    """The likeliest token to follow `after`, from a run on its `context`.
+
+    `output` is the run's: the logits of every position.
+    """
+    logits = (
+        _numpy()
+        .frombuffer(output, dtype=_FLOAT)
+        .reshape(CONTEXT, len(VOCABULARY))
+    )
+    return _likeliest(logits[len(after) - 1])
 
 
 def next_input(tokens: Sequence[int], *, cache: bool) -> bytes:

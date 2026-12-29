@@ -49,7 +49,7 @@ from collections.abc import Sequence
 
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import (
-    Card,
+    CardUser,
     FabricsAsked,
     Handle,
     Job,
@@ -334,10 +334,12 @@ class Communicator:
 
 
 def load_together(
-    cards: Sequence[Card], images: Sequence[bytes]
+    cards: Sequence[CardUser], images: Sequence[bytes]
 ) -> Steps[list[Handle]]:
     """🧵 Load a group's programs, one on each card, side by side.
 
+    `cards` are the cards, or a user's channel of each (`sp.CardChannel`), as
+    they are to everything here that takes a group's.
     `images` are the programs, in the cards' order. Every card is sent
     its program before any is waited for, so the cards load at the same
     time: 🎓 a card clears and checks what it is given with its own CPU,
@@ -377,7 +379,7 @@ def load_together(
 
 
 def run_together(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     inputs: Sequence[bytes],
     output_lengths: Sequence[int],
@@ -403,7 +405,7 @@ def run_together(
 
 
 def start_together(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     inputs: Sequence[bytes],
     output_lengths: Sequence[int],
@@ -448,7 +450,7 @@ def start_together(
 
 
 def finish_together(
-    cards: Sequence[Card], jobs: Sequence[Job]
+    cards: Sequence[CardUser], jobs: Sequence[Job]
 ) -> Steps[list[bytes]]:
     """🧵 Wait for a group's runs, and return each card's output, by rank.
 

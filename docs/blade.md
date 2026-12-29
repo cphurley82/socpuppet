@@ -278,6 +278,40 @@ The host brings the fabric up before the cards trade anything: `sp.FabricManager
 - **A program that uses the link, loaded before the fabric is ready**: the host tries it first, and the runtime refuses with `sp.FabricNotReady`. The host prints `refused` and the reason.
 - **A card whose link is down**: with `held_down=n` the host holds the switch's port n down first, and the fabric manager's `TimeoutError` names the card by its serial number. Nothing is answered.
 
+## Two users of one card
+
+The host on this page has been one program with four cards to itself. On a real server several programs share a card, and one that uses the scale-up link has neighbours that do not. With `channels=2` each card has two **data channels**, which are a pair of request and response rings for one user of the card, beside the **control channel** that every card has ([several users of one card](models/accelerator-card.md#several-users-of-one-card)). The host then has three parts, and card 2, `SHARED`, works for all of them:
+
+```mermaid
+flowchart LR
+    subgraph hostg["the host"]
+        direction TB
+        fm["🧵 sp.FabricManager<br/>keeps the cards:<br/>their control channels"]
+        spam["spam: the split model,<br/>one data channel of each card"]
+        eggs["eggs: the whole model,<br/>one data channel of card2"]
+    end
+    subgraph cards["the cards"]
+        direction TB
+        c0["card"]
+        c1["card1"]
+        c2["card2"]
+        c3["card3"]
+    end
+    fm --> c0 & c1 & c2 & c3
+    spam ==> c0 & c1 & c2 & c3
+    eggs --> c2
+    classDef link fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class c0,c1,c2,c3 link
+```
+
+How to read it: an arrow is a channel of a card, and whose it is. The thick ones are the user whose programs cross the scale-up link, and `card2` is the one card with an arrow from each of the three.
+
+- **Both are answered**, with the same tokens. For each token eggs's run on card 2 is started, then spam's on all four, and only then is either waited for. A card has one tensor engine, so card 2 does the two runs one after the other, and spam's other three cards wait at their next all-reduce meanwhile: eggs costs spam time, and nothing else.
+- ⚠️ **One of them can have a program that other cards reach.** A card's scale-up port has one window, for one program at a time, and every program of a collective exports into it. So if eggs loads a program of the split model on card 2 while spam's is there, the card refuses it, and the runtime's `sp.AcceleratorError` says that the card has one export window and another program has it. eggs waits until spam's is unloaded, or takes other cards. A program that exports nothing, as the whole model on one card does not, is never refused for it.
+- **The fabric manager has let nothing go.** It has each card's control channel all along, so it can ask a card who it is, and give it its ID again, while both users are at work.
+
+`transformer.answer`, `load_together`, `run_together` and the rest take a user's channels where they take the cards.
+
 ## When things go wrong
 
 `blade(..., scenario=...)` has something go wrong, and the host's software mend it: five scenarios, each a short sketch with a small cast. Three hosts play them, with the same steps (`socpuppet.blade_scenarios`): the blade's scripted host in the simulation, [this machine's Python](#-from-this-machines-python), and 🐧 [Linux in a QEMU guest](#-with-linux-as-the-host). The host's own script plays the part that goes wrong, as a person at the blade's console would, and says so with `fault`; then the host's software, which is told nothing, says what it `saw` and what it `did`, and the cards answer the prompt again with numpy's tokens.
@@ -608,6 +642,7 @@ for line in run.transcript.lines:
 - **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
 - **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
+- **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. With a `scenario` the cards have the channels, and the host is one program still.
 - **`boots_from_host=True`** makes them [cards with no flash](#cards-that-boot-from-the-host), on either, which the host boots.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 

@@ -30,12 +30,15 @@ any number of cores (`sp.run_on_cores`, docs/placement.md):
 The host says what it does on its console, "host", a line each:
 
 - `refused ...`: a refusal, and why: the host first loads a program
-  that uses the link before the fabric is up, and is refused.
+  that uses the link before the fabric is up, and is refused. With two
+  users, the second is refused a program that other cards reach.
 - `fault ...`: in a `scenario`, what goes wrong, which the host's own
   script does to the blade as a person at its console would.
 - `saw ...` and `did ...`: what the host's software saw of it, and what
   it did to mend it.
 - `tokens ...`: the letters the cards answered the prompt with.
+- `beside ...`: with two users, the letters one card answered the second
+  with meanwhile.
 - `sent card...`: what each card sent across the scale-up link, as the
   switch counted it: writes, atomics, reads and bytes.
 - `done`, once it has finished, whatever came of it.
@@ -44,8 +47,11 @@ The host says what it does on its console, "host", a line each:
 from __future__ import annotations
 
 import functools
+from collections.abc import Sequence
 
 from socpuppet import transformer
+from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_program import Program
 from socpuppet.blade_scenarios import SCENARIOS, Faults, Scenario, play
 from socpuppet.boards.accelerator import (
     bring_up_the_cards,
@@ -62,7 +68,8 @@ from socpuppet.boards.scale_up import (
     switch_ports,
 )
 from socpuppet.boards.scripted_host import add_console, add_scripted_host, say
-from socpuppet.errors import FabricNotReady
+from socpuppet.collectives import load_together
+from socpuppet.errors import AcceleratorError, FabricNotReady
 from socpuppet.fabric_manager import FabricManager, hold_port_down
 from socpuppet.ops import Steps
 from socpuppet.placement import Board, Soc
@@ -76,6 +83,8 @@ IDS = (0x0A, 0x2B, 0x3C, 0x4D)
 #: The device the switch's management function is on the host's bus:
 #: the one after the cards'.
 SWITCH_DEVICE = CARDS
+#: The card a second user has a channel of, on a blade whose cards have them.
+SHARED = 2
 
 
 def blade(
@@ -88,6 +97,7 @@ def blade(
     held_down: int | None = None,
     scenario: Scenario | None = None,
     cache: bool = False,
+    channels: int = 0,
 ) -> None:
     """Describe the blade, the model split across its cards as `split` says.
 
@@ -105,6 +115,12 @@ def blade(
     (`SCENARIOS`). With `cache`, the cards keep a key-value cache
     (`socpuppet.transformer`): a run is one token's, and a fault costs the host
     the cache.
+
+    With `channels`, each card has so many data channels, one for each of
+    several users of it. With two or more, and no `scenario`, the host has
+    two users beside its fabric manager, which keeps the cards: one answers
+    the prompt on a channel of every card, and the other answers it too, on
+    a channel of card `SHARED` alone.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -128,6 +144,7 @@ def blade(
             held_down=held_down,
             scenario=scenario,
             cache=cache,
+            two_users=channels >= 2,
         ),
     )
     board.soc("switch", _the_switch)
@@ -135,7 +152,10 @@ def blade(
         board.soc(
             card_name(number),
             functools.partial(
-                add_card_soc, number=number, programs=card_programs
+                add_card_soc,
+                number=number,
+                programs=card_programs,
+                channels=channels,
             ),
         )
     for number in range(CARDS):
@@ -157,6 +177,7 @@ def _the_host(
     held_down: int | None,
     scenario: Scenario | None,
     cache: bool,
+    two_users: bool,
 ) -> Soc:
     group = platform.group("host")
     script = (
@@ -166,6 +187,7 @@ def _the_host(
             split=split,
             held_down=held_down,
             cache=cache,
+            two_users=two_users,
         )
         if scenario is None
         else functools.partial(
@@ -191,12 +213,14 @@ def _answer(
     split: Split,
     held_down: int | None,
     cache: bool,
+    two_users: bool,
 ) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
     cards = yield from bring_up_the_cards(images=card_programs.images())
     switch = yield from bring_up_the_switch()
     fabric = FabricManager(switch, cards, interrupt=wait_for_an_interrupt)
-    split_up = programs(split, transformer.Transformer(), IDS, cache=cache)
+    model = transformer.Transformer()
+    split_up = programs(split, model, IDS, cache=cache)
     try:
         yield from cards[0].load(split_up[0].image())
     except FabricNotReady as refusal:
@@ -209,16 +233,76 @@ def _answer(
         yield from say(f"refused {refusal}")
         yield from say("done")
         return
-    answer = yield from transformer.answer(
-        cards, split_up, transformer.encode(PROMPT), TOKENS, cache=cache
-    )
-    yield from say(f"tokens {transformer.decode(answer)}")
+    if two_users:
+        yield from _answer_two_users(
+            cards, split_up, model.one_card(), cache=cache
+        )
+    else:
+        answer = yield from transformer.answer(
+            cards, split_up, transformer.encode(PROMPT), TOKENS, cache=cache
+        )
+        yield from say(f"tokens {transformer.decode(answer)}")
     for number, sent in enumerate((yield from fabric.traffic())):
         yield from say(
             f"sent {card_name(number)}: {sent.writes} writes, {sent.atomics} "
             f"atomics, {sent.reads} reads, {sent.bytes} bytes"
         )
     yield from say("done")
+
+
+def _answer_two_users(
+    cards: Sequence[Card],
+    split_up: Sequence[Program],
+    whole: Program,
+    *,
+    cache: bool,
+) -> Steps[None]:
+    """Two users have the cards answer the prompt at once, a token at a time.
+
+    The first, spam, has the model `split_up` across them, on a channel of
+    each. The second, eggs, has the `whole` model on card `SHARED`, on
+    another channel of it, and a run of eggs's is under way there as spam's
+    next is started. Whoever opened `cards` has them still.
+
+    eggs asks for a program of the split model first, and is refused: other
+    cards would reach it, and spam's has the card's one export window.
+    """
+    spam = []
+    for card in cards:
+        spam.append((yield from card.open_channel()))
+    eggs = yield from cards[SHARED].open_channel()
+    handles = yield from load_together(
+        spam, [program.image() for program in split_up]
+    )
+    try:
+        yield from eggs.load(split_up[SHARED].image())
+    except AcceleratorError as refusal:
+        yield from say(f"refused card {SHARED}'s other user: {refusal}")
+    whole_model = yield from eggs.load(whole.image())
+    prompt = transformer.encode(PROMPT)
+    spam_tokens, eggs_tokens = list(prompt), list(prompt)
+    for answered in range(TOKENS):
+        run = yield from eggs.execute(
+            whole_model, transformer.context(eggs_tokens), whole.output_length
+        )
+        spam_tokens += yield from transformer.answer_with(
+            spam,
+            handles,
+            [program.output_length for program in split_up],
+            spam_tokens,
+            1,
+            cache=cache,
+            cached=len(spam_tokens) - 1 if answered else 0,
+        )
+        output = yield from eggs.wait(run)
+        eggs_tokens.append(transformer.next_token(output, after=eggs_tokens))
+    yield from say(f"tokens {transformer.decode(spam_tokens[len(prompt) :])}")
+    yield from say(
+        f"beside card {SHARED}'s other user: "
+        f"{transformer.decode(eggs_tokens[len(prompt) :])}"
+    )
+    for channel in (*spam, eggs):
+        yield from channel.close()
 
 
 def _play(

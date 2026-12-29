@@ -577,6 +577,8 @@ def my_script(cards, fabric, ids):
     ...                                  # work for the chips
 ```
 
+With `channels=2` each chip has two data channels, one for each of [two users of it](blade.md#two-users-of-one-card), and a script can open them: `tests/python/test_grid.py` has one user try every pair of chips while another has the last chip run a program of its own.
+
 What crossed each link is said after it, and then `done`, whatever the script does. `socpuppet.boards.grid_model` is one of these.
 
 ## How long it takes

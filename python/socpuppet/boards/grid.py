@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import NamedTuple
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_host import Card, Handle, InterruptWait
+from socpuppet.accelerator_host import Card, CardUser, Handle, InterruptWait
 from socpuppet.accelerator_messages import WORD
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import (
@@ -122,6 +122,7 @@ def grid(
     card_image: str | None = None,
     card_rom: str | None = None,
     boots_from_host: bool = False,
+    channels: int = 0,
     script: HeadNodeScript = try_every_pair,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips and its head node.
@@ -133,7 +134,9 @@ def grid(
     have no flash, and the head node boots each one, 🎭 the stand-ins too:
     `card_image` is then what it hands them, and the ROM and the loader are
     found beside that file, or `card_rom` is the ROM in place of the one
-    there. A grid need not be square.
+    there. With `channels`, each chip has so many data channels, one for each
+    of several users of it (`sp.Card.open_channel`). A grid need not be
+    square.
 
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls
@@ -163,6 +166,7 @@ def grid(
                 number=chip,
                 programs=card_programs,
                 neighbours=len(neighbours),
+                channels=channels,
             ),
         )
         pcie_link(
@@ -355,7 +359,7 @@ class EveryPair(NamedTuple):
 
 
 def load_every_pair(
-    cards: Sequence[Card], ids: Sequence[int]
+    cards: Sequence[CardUser], ids: Sequence[int]
 ) -> Steps[EveryPair]:
     """Load what `pairs_that_do_not_reach` runs, and let every chip in.
 
@@ -375,7 +379,7 @@ def load_every_pair(
 
 
 def pairs_that_do_not_reach(
-    cards: Sequence[Card], ids: Sequence[int], loaded: EveryPair
+    cards: Sequence[CardUser], ids: Sequence[int], loaded: EveryPair
 ) -> Steps[list[tuple[int, int]]]:
     """Have every chip read a word of every other's memory, and write one.
 

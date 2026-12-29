@@ -18,11 +18,13 @@ Each run's wall time goes into the test report (`report`): no test asserts
 on one. All are free-running.
 """
 
+import struct
 import time
 
 import pytest
 
 import socpuppet as sp
+from card_programs import FLOAT, adding
 from card_with_a_cpu import boots_from_its_host
 from fake_card import ADriverThatSaysWhatItIsAsked, AReadyFabric
 from grid_talk import (
@@ -42,6 +44,7 @@ from socpuppet.boards.grid import (
     grid,
     load_every_pair,
     neighbours_of,
+    pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import say
 
@@ -172,6 +175,23 @@ class TestAGridWhoseHeadNodeIsGivenAScript:
         ]
 
 
+@pytest.mark.platform
+class TestAGridWhoseChipsHaveAChannelForEachOfTwoUsers:
+    @pytest.mark.parametrize("chips_run", ["the stand-in", "Zephyr"])
+    def test_one_has_every_chip_reach_every_other_while_one_has_a_chip_add(
+        self, the_grid, firmware, chips_run
+    ):
+        card_image = str(firmware(IMAGE)) if chips_run == "Zephyr" else None
+
+        said = the_grid(
+            2, 2, card_image=card_image, board=grid_of_two_users, channels=2
+        )
+
+        assert what_was_reached(said) == every_pair(2, 2)
+        assert what_was_sent(said) == by_the_rule(2, 2)
+        assert "added 1.5" in said
+
+
 class TestWhenAHeadNodeLoadsWhatLetsEveryChipReachEveryOther:
     def test_each_of_the_two_programs_is_sent_to_every_chip_before_any_is_waited_for(
         self,
@@ -236,6 +256,29 @@ class TestAGridOfASizeThereIsNoRoomFor:
 def grid_loading_too_soon(board, **arguments):
     """A grid whose head node runs `loading_too_soon_and_then_in_time`."""
     grid(board, script=loading_too_soon_and_then_in_time, **arguments)
+
+
+def grid_of_two_users(board, **arguments):
+    """A grid whose head node runs `two_users`."""
+    grid(board, script=two_users, **arguments)
+
+
+def two_users(cards, fabric, ids):
+    """A head node's script: one user has a channel of every chip and tries
+    every pair, and another has the last chip add meanwhile."""
+    yield from fabric.bring_up(ids)
+    spam = []
+    for card in cards:
+        spam.append((yield from card.open_channel()))
+    eggs = yield from cards[-1].open_channel()
+    loaded = yield from load_every_pair(spam, ids)
+    adds_one = yield from eggs.load(adding(1))
+    adds = yield from eggs.execute(adds_one, struct.pack("<f", 0.5), FLOAT)
+    wrong = yield from pairs_that_do_not_reach(spam, ids, loaded)
+    pairs = len(ids) * (len(ids) - 1)
+    yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
+    (added,) = struct.unpack("<f", (yield from eggs.wait(adds)))
+    yield from say(f"added {added}")
 
 
 def loading_too_soon_and_then_in_time(cards, fabric, ids):

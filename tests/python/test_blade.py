@@ -50,7 +50,7 @@ from socpuppet.boards.accelerator import (
     scripted_firmware,
     wait_for_an_interrupt,
 )
-from socpuppet.boards.blade import CARDS, IDS, blade
+from socpuppet.boards.blade import CARDS, IDS, SHARED, blade
 from socpuppet.regs import accelerator_program, tensor_descriptor
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
 
@@ -146,6 +146,57 @@ class TestTheBladePlaced:
         transcript = the_blade(split, cores, card_image=card_image, cache=True)
 
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
+@pytest.mark.platform
+class TestTheBladeWhoseCardsHaveAChannelForEachOfTwoUsers:
+    """The host's fabric manager keeps the cards, one user has the four of
+    them answer the prompt, and another has one of the four answer it too,
+    by itself, a run beside each of the first's."""
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_each_is_answered_with_numpy_s_tokens(
+        self, the_blade, firmware, numpy_s_answer, split, cards_run, cores
+    ):
+        card_image = str(firmware(IMAGE)) if cards_run == "Zephyr" else None
+
+        transcript = the_blade(split, cores, card_image=card_image, channels=2)
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+        assert what_the_host_said(transcript, "beside") == [
+            f"card {SHARED}'s other user: {numpy_s_answer}"
+        ]
+
+    def test_each_is_answered_with_them_from_a_cache_on_the_cards_too(
+        self, the_blade, numpy_s_answer
+    ):
+        transcript = the_blade("tensor parallel", 1, cache=True, channels=2)
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+        assert what_the_host_said(transcript, "beside") == [
+            f"card {SHARED}'s other user: {numpy_s_answer}"
+        ]
+
+    def test_the_second_is_refused_a_program_that_other_cards_reach(
+        self, the_blade
+    ):
+        transcript = the_blade("tensor parallel", 1, channels=2)
+
+        (refusal,) = what_the_host_said(
+            transcript, f"refused card {SHARED}'s other user"
+        )
+        assert "one export window" in refusal
+
+    def test_a_card_reset_is_mended_as_on_a_blade_with_no_data_channels(
+        self, the_blade, numpy_s_answer
+    ):
+        transcript = the_blade(
+            "tensor parallel", 1, scenario="card reset", channels=2
+        )
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
 
 
 @pytest.mark.platform
