@@ -141,26 +141,17 @@ def show(qemu, said):
         print(said[-1], flush=True)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
-    parser.add_argument(
-        "--guest",
-        type=pathlib.Path,
-        default=REPOSITORY / "build" / "guest",
-        help="where tools/build_guest.py put the guest (build/guest)",
-    )
-    options = parser.parse_args()
+def run_in_a_guest(kernel, root, board, files):
+    """Boot Linux with the board's card in a slot, and print what it says.
 
-    kernel, root = the_guest_in(options.guest)
-    rom, good = the_cards_programs()
-    board = a_card_with(rom)
+    `files` are the guest's besides its root's, by path, the program its
+    init runs among them. Stops if the program does not get to its end.
+    """
     said = []
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         # Linux unpacks archives that come one after the other as one.
         whole = pathlib.Path(directory, "root.cpio")
-        whole.write_bytes(
-            root.read_bytes() + initramfs.archive(the_guests_files(good))
-        )
+        whole.write_bytes(root.read_bytes() + initramfs.archive(files))
         print("🧦 Booting 🐧 Linux in QEMU, with the card in a slot.\n")
         started = time.monotonic()
         qemu = boot_linux(kernel, whole, board, directory)
@@ -189,3 +180,21 @@ if __name__ == "__main__":
             "    uv run tools/build_guest.py"
         )
     print(f"\n✅ It took {time.monotonic() - started:.0f} s on the wall.")
+
+
+def the_guest_asked_for(description):
+    """The guest that the command line names, by `--guest`, or the usual."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "--guest",
+        type=pathlib.Path,
+        default=REPOSITORY / "build" / "guest",
+        help="where tools/build_guest.py put the guest (build/guest)",
+    )
+    return the_guest_in(parser.parse_args().guest)
+
+
+if __name__ == "__main__":
+    kernel, root = the_guest_asked_for(__doc__.partition("\n")[0])
+    rom, good = the_cards_programs()
+    run_in_a_guest(kernel, root, a_card_with(rom), the_guests_files(good))

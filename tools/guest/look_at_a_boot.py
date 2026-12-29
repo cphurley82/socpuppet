@@ -12,10 +12,9 @@ docs/labs/card-boot.md walks through what it says.
 """
 
 import struct
-import subprocess
-from typing import Any
 
 from boot_a_card import BOOT_LOG, FIRMWARE
+from console_session import Python, shell
 from drive_the_cards import X, matrices
 
 from socpuppet.accel import open_card
@@ -24,39 +23,17 @@ from socpuppet.user_space import UserSpaceHost
 
 #: Where the firmware's file is put away.
 AWAY = "/accelerator_firmware.img"
-#: What the lines typed at Python start with: a program for the card that
-#: multiplies the matrix `x` by one of its own, and what they call.
-NAMES: dict[str, Any] = {
-    "UserSpaceHost": UserSpaceHost,
-    "open_card": open_card,
-    "program": matrices(),
-    "struct": struct,
-    "x": X,
-}
-
-
-def say(line: str) -> None:
-    """Say `line` on the console, before whatever comes after it."""
-    print(line, flush=True)
-
-
-def shell(command: str) -> None:
-    """Run `command` in the guest's shell, showing it first."""
-    say(f"# {command}")
-    subprocess.run(command, shell=True, check=True)
-
-
-def python(line: str) -> None:
-    """Run `line` as Python's prompt does, showing it first.
-
-    What it comes to is printed. Of a boot that failed, the last line of
-    what Python would print.
-    """
-    say(f">>> {line}")
-    try:
-        exec(compile(line, "<console>", "single"), NAMES)
-    except CardBootError as error:
-        say(f"{type(error).__name__}: {error}")
+#: Python's prompt. Its lines start with a program for the card that
+#: multiplies the matrix `x` by one of its own, and with what they call.
+python = Python(
+    {
+        "UserSpaceHost": UserSpaceHost,
+        "open_card": open_card,
+        "program": matrices(),
+        "struct": struct,
+        "x": X,
+    }
+)
 
 
 def run_the_program() -> None:
@@ -75,7 +52,7 @@ def main() -> None:
 
     shell("dmesg -c > /dev/null")
     shell(f"mv {FIRMWARE} {AWAY}")
-    python("host.carry_out(card.reset())")
+    python("host.carry_out(card.reset())", raises=CardBootError)
     shell("dmesg | grep socpuppet_accel")
 
     shell(f"mv {AWAY} {FIRMWARE}")
