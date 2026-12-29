@@ -471,6 +471,23 @@ class TestWhenACardIsReset:
         assert errors.counts.memory.corrected == 1
         assert errors.totals.memory.corrected == 2
 
+    def test_by_somebody_else_what_it_saw_as_it_looked_for_a_reset_stays_too(
+        self, on_a_card
+    ):
+        def steps(rig):
+            rig.inject(NOBODYS, corrected=True)
+            yield sp.wait(LONG_ENOUGH)
+            # The runtime looks at the card, and nobody asks for its errors.
+            yield from rig.card.was_reset()
+            yield from reset_through_its_register(card_registers(0))
+            yield from rig.card.recover()
+            return (yield from rig.card.errors())
+
+        errors = on_a_card(steps)
+
+        assert errors.counts.memory.corrected == 0
+        assert errors.totals.memory.corrected == 1
+
     # Only a card that boots itself is up again, and can report an error,
     # before the runtime has seen to it.
     @pytest.mark.parametrize("programs", [STAND_IN], indirect=True)

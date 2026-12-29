@@ -115,6 +115,42 @@ class TestWhenItsDmaEngineHangs:
             on_a_card_whose_dma_engine_hangs(meanwhile, errors=False)
 
 
+#: How much of the card's memory the stand-in keeps for itself, from the start.
+ITS_OWN = 0x1000
+
+
+def the_memorys_errors_after_one_at(where):
+    """Has the memory of a card with no program fail at `where`, uncorrected.
+    Returns how many errors of its memory the card has had in all, by how bad
+    each was, as the runtime tells them."""
+    told = []
+
+    def host():
+        card = yield from bring_up_the_card()
+        board.card.memory_errors.inject(where, corrected=False)
+        yield sp.wait(sp.ms(1))
+        told.append((yield from card.errors()).totals.memory)
+
+    board = accelerator(
+        host=host, firmware=scripted_firmware().script, errors=True
+    )
+    board.platform.build()
+    board.platform.run_until(lambda: bool(told), timeout=sp.ms(100))
+    return told[0]
+
+
+class TestAnErrorAtTheEdgeOfItsOwnMemory:
+    def test_in_its_last_byte_is_the_end_of_the_card(self):
+        assert the_memorys_errors_after_one_at(ITS_OWN - 1) == (
+            sp.SourceCounts(fatal=1)
+        )
+
+    def test_in_the_first_byte_after_it_stops_nobody(self):
+        assert the_memorys_errors_after_one_at(ITS_OWN) == (
+            sp.SourceCounts(contained=1)
+        )
+
+
 def going_down_at(moment, *, up_again):
     """Have a card's link go down, and come `up_again` or not, as its firmware
     is stopped: just after the first operation of a run that writes the tensor
