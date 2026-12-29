@@ -61,9 +61,12 @@ platform.run(sp.us(5))
 ```dts
 card_memory_errors: memory-error-log@10060000 {
 	compatible = "socpuppet,memory-error-log";
-	reg = <0x10060000 0x20>;
+	reg = <0x0 0x10060000 0x0 0x20>;
+	interrupts-extended = <&card_plic 6 1>;
 };
 ```
+
+⚠️ The Zephyr board `socpuppet_accelerator` has this node, and a card has the log only if it reports its errors. One image runs on both kinds of card, so nothing touches these registers before the firmware has read in the frontend's `CONTROL.ERRORS` that they are there.
 
 🚧 No driver of Zephyr's reads it yet.
 

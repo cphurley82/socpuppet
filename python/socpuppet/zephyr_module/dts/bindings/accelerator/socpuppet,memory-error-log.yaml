@@ -1,0 +1,22 @@
+description: |
+  The log of the errors that the memory of socpuppet's accelerator card has
+  had: which address, and whether the memory could put it right. It stands
+  for what a memory controller with an error-correcting code (ECC) keeps.
+
+  Only a card that reports its errors has one. One image runs on every card,
+  so a driver touches the registers once the firmware, which reads in the
+  frontend's CONTROL whether this card does, has asked it to.
+
+  `interrupts-extended` names the PLIC source of its line, which is high
+  while the log has something to tell the CPU that the CPU asked to be told.
+
+compatible: "socpuppet,memory-error-log"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts-extended:
+    required: true

@@ -143,8 +143,11 @@ def _iomgr(shields: Sequence[str], how: boot.Boot | None) -> _Stage:
 
 
 def _accelerator(shields: Sequence[str], how: boot.Boot | None) -> _Stage:
-    """The accelerator card, with 🎭 a host that asks nothing of it."""
-    it = accelerator(host=idle_host, boot=how)
+    """The accelerator card, with 🎭 a host that asks nothing of it.
+
+    It has every device its Zephyr board has, so it reports its errors.
+    """
+    it = accelerator(host=idle_host, boot=how, errors=True)
     return _on_a_kit(it.platform, it.card.cpu, it.card.cpu_kit)
 
 

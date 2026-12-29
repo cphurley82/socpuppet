@@ -432,8 +432,9 @@ The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerato
 | [DMA engine](models/dma-engine.md) | `0x1002_0000`, PLIC source 2 | `socpuppet,dma-engine` |
 | 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
 | [Scale-up port](models/scale-up-port.md) | `0x1004_0000`, PLIC source 4 | `socpuppet,scale-up-port` |
+| 🎭 [Memory error log](models/memory-error-log.md), on a card described with `errors=True` | `0x1006_0000`, PLIC source 6 | `socpuppet,memory-error-log` |
 
-The machine timer, the PLIC, the UART and the system controller are where the SSD's are, and the watchdog too but for its interrupt, PLIC source 5 on every card. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):
+The machine timer, the PLIC, the UART and the system controller are where the SSD's are, and the watchdog too but for its interrupt, PLIC source 5. 💡 One image runs on every card. The devicetree has every device that a card may have, and what this card has not got, the firmware reads in the frontend and leaves alone. The firmware is [`firmware/accelerator`](../firmware/accelerator/README.md):
 
 ```sh
 west build -b socpuppet_accelerator firmware/accelerator -- \

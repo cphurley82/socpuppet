@@ -111,5 +111,11 @@
 			reg = <0x0 0x10040000 0x0 0x40>;
 			interrupts-extended = <&card_plic 4 1>;
 		};
+
+		card_memory_errors: memory-error-log@10060000 {
+			compatible = "socpuppet,memory-error-log";
+			reg = <0x0 0x10060000 0x0 0x20>;
+			interrupts-extended = <&card_plic 6 1>;
+		};
 	};
 };

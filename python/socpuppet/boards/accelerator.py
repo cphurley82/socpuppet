@@ -525,8 +525,10 @@ def _open(
 
 #: What `socpuppet devicetree` looks for in a description file. The card's
 #: firmware is built against the view from its own CPU:
-#: `socpuppet devicetree boards/accelerator.py --via card.cpu.socket`.
-platform = accelerator(host=idle_host).platform
+#: `socpuppet devicetree boards/accelerator.py --via card.cpu.socket`. It is
+#: a card with every device that one may have, so that one firmware image runs
+#: on them all: what a card has not got, the frontend tells the firmware.
+platform = accelerator(host=idle_host, errors=True).platform
 
 if __name__ == "__main__":
     board = accelerator(host=idle_host)
