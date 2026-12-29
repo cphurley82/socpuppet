@@ -205,15 +205,15 @@ A card that does not report errors, or whose driver does not read them, raises `
 `tests/python/test_accelerator_errors_contract.py` holds a firmware to this, whichever it is given, all but the last two: a test cannot give a firmware it knows nothing of a bug. The real firmware's functions have names, so `test_accelerator_firmware_fails.py` gives it two, a crash and a hang, and `test_accelerator_watchdog.py` checks that nothing which only takes long is taken for a hang.
 
 1. **Say it does.** Where the frontend's `CONTROL.ERRORS` is set, `INTERFACE_VERSION` is `SIXTH`. Where it is clear there are no such registers, and nothing here applies.
-2. **Answer the host about the event ring**: take `EVENT_STATUS.ENABLED`, read where the ring is, and set `EVENT_CONTROL.READY`. At `DISABLED`, stop writing, and then write its one back.
-3. **Report every error once, and in this order**: `ERROR_WHERE`, then `REPORT`, then read `ERROR_SEQUENCE`, then the record in the ring by DMA, then `EVENT_TAIL`. If there is no room or no ring, write 1 to `EVENTS_LOST` in place of the last two, which adds it. If a request failed by it, all of that comes before the response, so that the host never knows less than its user does.
+2. **Answer the host about the event ring**: take `EVENT_STATUS.ENABLED`, read where the ring is, and set `EVENT_CONTROL.READY`. At `DISABLED`, stop writing, and then write its one back. ⚠️ A firmware may see to this only between two requests, so a host that takes its ring back while a run waits for another card waits as long as the run does, or stops the run first.
+3. **Report every error once, and in this order**: `ERROR_WHERE`, then `REPORT`, then read `ERROR_SEQUENCE`, then the record in the ring by DMA, then `EVENT_TAIL`. If there is no room or no ring, write 1 to `EVENTS_LOST` in place of the last two, which adds it. A record whose DMA fails is lost in the same way. If a request failed by it, all of that comes before the response, so that the host never knows less than its user does.
 4. **Look at the memory's error log**, by its interrupt or often enough, and before and after each run at the least. What it finds is:
 
    | In the log | Where | What it is |
    |---|---|---|
    | corrected | anywhere | `CORRECTED`, and nobody's |
    | not corrected | the firmware's own memory, which starts at address 0 | `FATAL` |
-   | not corrected | a program's memory | `CONTAINED`, on the channel that loaded it. The run in progress, if it is that program's, ends with `MEMORY_ERROR`, and so does every later `EXECUTE` that names the program, until it is unloaded. If the program exports memory to other cards, its window is shut before the error is reported, so that they do not read what is bad. |
+   | not corrected | a program's memory | `CONTAINED`, on the channel that loaded it. The run in progress, if it is that program's, ends with `MEMORY_ERROR`, though its host may have stopped it meanwhile, and `DETAIL` is the step it had got to. Every later `EXECUTE` that names the program is refused with `MEMORY_ERROR`, before anything of it is done, until it is unloaded; one its host had stopped before it began is `ABORTED`, as ever. If the program exports memory to other cards, its window is shut before the error is reported, so that they do not read what is bad. |
    | not corrected | memory no program has | `CONTAINED`, and nobody's |
    | corrected ones the log lost | not known | one `CORRECTED` for each, with `WHERE` `UNKNOWN` |
    | uncorrected ones the log lost | not known | `FATAL`: it could have been anywhere |

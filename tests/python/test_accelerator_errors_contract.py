@@ -90,6 +90,8 @@ NO_SUCH_PROGRAM = 1234
 #: A program that a card's CPU goes through for several `LONG_ENOUGH`s, step by
 #: step, as it loads it. 🎭 A script does it in no time.
 A_LONG_LOAD = of_steps(2000)
+#: Past the end of the host's memory.
+NOWHERE_IN_THE_HOST = RAM_BASE + 16 * RAM_SIZE
 #: From before a firmware has heard of an error until after it has handed its
 #: record over, a few of the card's instructions apart. The test that uses them
 #: checks that they are.
@@ -497,6 +499,40 @@ class TestAnErrorInAProgramsMemoryThatWasNotCorrected:
         assert windows == (scale_up_port.WINDOW_CONTROL_ENABLED, 0)
 
 
+class TestAnErrorInTheMemoryOfAProgramWhoseRunIsStopped:
+    def test_is_what_the_run_failed_by_at_the_step_it_had_got_to(
+        self, on_a_card
+    ):
+        def steps(rig):
+            handle = (
+                yield from rig.one.load(waiting_for_nobody(at_step=2), id_=1)
+            ).handle
+            yield from rig.one.start(handle, bytes(16), id_=7)
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.one.abort(7)
+            # In the same instant, before any firmware can have answered.
+            rig.inject(rig.where_the_last_run_was(), corrected=False)
+            return (yield from rig.one.next_response())
+
+        response, _ = on_a_card(steps)
+
+        assert (response.status, response.detail) == (MEMORY_ERROR, 2)
+
+    def test_does_not_change_that_a_run_stopped_before_it_began_was_aborted(
+        self, on_a_card
+    ):
+        def steps(rig):
+            hit = yield from a_program_run_once(rig.one)
+            rig.inject(rig.where_the_last_run_was(), corrected=False)
+            yield from rig.events.wait_for_errors(1)
+            yield from rig.one.abort(3)
+            return (yield from run_on(rig.one, hit, 5.0, id_=3))
+
+        status, _ = on_a_card(steps)
+
+        assert status == accelerator_response.STATUS_ABORTED
+
+
 class TestAnErrorInAProgramsMemoryAsARunOfItEnds:
     #: From before the card has the run until after it has answered it.
     MOMENTS = tuple(sp.us(moment) for moment in range(0, 200, 2))
@@ -763,6 +799,27 @@ class TestAnEventRingTheHostHasNotEnabled:
         counted_and_lost, _ = on_a_card(steps)
 
         assert counted_and_lost == (1, 1)
+
+
+class TestAnEventRingWhereTheHostHasNoMemory:
+    def test_leaves_every_error_counted_and_lost(self, on_a_card):
+        def steps(rig):
+            events = EventHost(
+                registers=card_registers(0), memory=NOWHERE_IN_THE_HOST
+            )
+            yield from events.enable()
+            rig.inject(NOBODYS, corrected=True)
+            yield from events.wait_for_lost_records(1)
+            yield sp.wait(LONG_ENOUGH)
+            return (
+                (yield from events.count(MEMORY, CORRECTED)),
+                (yield from events.get("EVENTS_LOST")),
+                (yield from events.get("EVENT_TAIL")),
+            )
+
+        (count, lost, tail), _ = on_a_card(steps)
+
+        assert (count, lost, tail) == (1, 1, 0)
 
 
 class TestAnEventRingTheHostHasTakenBack:

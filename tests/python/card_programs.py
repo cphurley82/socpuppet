@@ -51,12 +51,14 @@ def of_steps(count):
     return program.image()
 
 
-def waiting_for_nobody():
+def waiting_for_nobody(*, at_step=0):
     """The image of a program that waits for a word of its export that no
-    card adds to, at its first step: a run of it ends only if it is stopped.
-    Its input and its output are 16 bytes each."""
+    card adds to, at its first step unless told: a run of it ends only if it
+    is stopped. Its input and its output are 16 bytes each."""
     program = sp.Program()
     x = program.input(16)
+    for _ in range(at_step):
+        program.step(tensor_operations.RELU, [x], x)
     exported = program.export(16)
     program.wait_for(
         program.part(exported, 0, 4), at_least=1, seen=program.scratch(4)
