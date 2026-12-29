@@ -137,6 +137,15 @@ class ChannelDriver(UserDriver, Protocol):
     card has another user where this one was.
     """
 
+    def enable(self) -> Steps[None]:
+        """Enable the channel, and wait for the card to say it is ready.
+
+        Raises TimeoutError if the card does not say so in time. A channel
+        that could not be enabled needs no `close`: it is given back once the
+        card has let go of it.
+        """
+        ...
+
     def close(self) -> Steps[None]:
         """Give the channel back, once the card has let go of it.
 
@@ -213,8 +222,9 @@ class CardDriver(UserDriver, Protocol):
         rings up. One in a host's kernel has done so for whoever opens its
         device's file, so there this is opening the file again.
 
-        Raises NoChannel if there is none to give, and TimeoutError if the
-        card does not say in time that the channel is ready.
+        The channel is the user's to enable, or to close. Raises NoChannel if
+        there is none to give. 💡 The card's firmware has no part in this, and
+        may be busy for as long as it likes.
         """
         ...
 
@@ -747,9 +757,10 @@ class Card(CardUser):
 
         Raises NoChannel if there is none to give: all are in use, the card
         was made with none or is closed, or its firmware is from before there
-        were any. Raises TimeoutError if that run does not end in time. ⚠️ The
-        first time, the card is asked its version on its own channel, and that
-        waits for the run for as long as it takes.
+        were any. That all are in use it says at once, whatever run the card
+        is in. Raises TimeoutError if the run does not end in time. ⚠️ The
+        first time there is one to give, the card is asked its version on its
+        own channel, and that waits for the run for as long as it takes.
         """
         if not self.is_open:
             raise NoChannel(
@@ -757,6 +768,26 @@ class Card(CardUser):
                 "again, as at first, and ask it for one then."
             )
         yield from self.recover()
+        life = self._life
+        channel = yield from self._driver.open_channel()
+        try:
+            yield from self._refuse_firmware_with_no_channels()
+        except Exception:
+            yield from channel.close()
+            raise
+        if self._life != life:
+            # The card had been reset by the time it was to be asked, and the
+            # channel went with that.
+            yield from channel.close()
+            return (yield from self.open_channel())
+        yield from channel.enable()
+        return CardChannel(self, channel)
+
+    def _refuse_firmware_with_no_channels(self) -> Steps[None]:
+        """Raise NoChannel if the firmware is from before there were channels.
+
+        It would leave a channel that is enabled unanswered.
+        """
         if self._speaks is None:
             self._speaks = (yield from self.identify()).interface_version
         if self._speaks < accelerator_identity.INTERFACE_VERSION_FIFTH:
@@ -767,7 +798,6 @@ class Card(CardUser):
                 f"{accelerator_identity.INTERFACE_VERSION_FIFTH}. Give the "
                 "card newer firmware, or load and run on the card itself."
             )
-        return CardChannel(self, (yield from self._driver.open_channel()))
 
     def with_channel[Result](
         self, use: Callable[[CardChannel], Steps[Result]]
@@ -1298,7 +1328,7 @@ class _PcieChannelDriver(_PcieRings):
             health=health,
         )
 
-    def open(self) -> Steps[None]:
+    def enable(self) -> Steps[None]:
         """Enable the channel, and wait for the card to say it is ready."""
         if (yield from self._start(longest=_LONGEST_LOOK)):
             return
@@ -1568,7 +1598,6 @@ class PcieCardDriver(_PcieRings):
             interrupt=self._interrupt,
             health=self._health,
         )
-        yield from channel.open()
         return channel
 
     def close(self) -> Steps[None]:

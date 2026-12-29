@@ -118,7 +118,7 @@ What the real-host spike (M30) taught, putting the puppet's drive on this machin
 ## Cards and their users
 
 - **News that is cleared by reading it is kept until it has been acted on.** The switch's `CHANGED` bit goes as the fabric manager reads it. A mend that was cut short, by a card that did not answer, had read the bit and done nothing about it, and the next one saw no news and waited for good. `sp.FabricManager` now remembers what changed until a mend has got to its end (M72).
-- **What is asked only once is asked at the worst time.** A `Card` asks the card's version at its first `open_channel()`, on the control channel, and that waits for whatever run is under way. Behind a run that never ends it waits until its own patience is over, and a user who came to find a channel is told of a timeout. The page says so ([accelerator-card.md](../models/accelerator-card.md#several-users-of-one-card)), and the guest's programs open the card's device instead (M72).
+- **Look for what can be known without asking, before asking.** A `Card` asked the card's version at its first `open_channel()`, before it looked for a channel, and the firmware answers only when the run it is in has ended. So on a full card, behind a run that never ends, a user was told of a timeout after a minute, when the host had known all along that there was no channel. The runtime now takes a channel first, which needs nothing of the firmware, and then asks ([accelerator-card.md](../models/accelerator-card.md#several-users-of-one-card)). ⚠️ What is taken early can be lost before it is used: if the card turns out to have been reset by the time it is to be asked, the channel went with that, and the runtime takes another (M72).
 
 ## Zephyr
 

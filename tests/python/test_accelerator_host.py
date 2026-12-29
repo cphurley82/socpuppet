@@ -132,6 +132,48 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
 
         assert isinstance(play(steps(), nothing_on_the_bus), sp.CardChannel)
 
+    def test_the_channel_that_was_to_be_its_users_is_given_back(self):
+        driver = DriverOfACardThatSpeaks(INTERFACE_VERSION_FOURTH)
+
+        with pytest.raises(sp.NoChannel):
+            play(sp.Card(driver).open_channel(), nothing_on_the_bus)
+
+        assert driver.channels_in_use == []
+
+
+class TestWhenEachOfTheCardsChannelsIsAnothers:
+    def test_a_user_is_told_there_is_none_with_nothing_asked_of_the_card(self):
+        # Its firmware answers nobody while another user's run goes on.
+        card = sp.Card(DriverOfACardThatIsFull())
+
+        with pytest.raises(sp.NoChannel):
+            play(card.open_channel(), nothing_on_the_bus)
+
+
+class TestWhenACardIsTooBusyToSayItsVersionToAUserOfAChannel:
+    def test_the_channel_that_was_to_be_the_users_is_given_back(self):
+        # Or each time the user tried again would cost the card one more.
+        driver = DriverOfACardThatDoesNotAnswer()
+
+        with pytest.raises(TimeoutError):
+            play(sp.Card(driver).open_channel(), nothing_on_the_bus)
+
+        assert driver.channels_in_use == []
+
+
+class TestWhenACardIsResetAsAChannelIsBeingOpened:
+    def test_the_user_has_one_that_was_taken_since(self):
+        # The one taken before went with the reset, and its memory too.
+        driver = DriverOfACardResetOnceAChannelIsTaken()
+
+        user = play(sp.Card(driver).open_channel(), nothing_on_the_bus)
+
+        (channel,) = driver.channels_in_use
+        assert channel.is_enabled
+        assert channel.number == 2
+        play(user.close(), nothing_on_the_bus)
+        assert driver.channels_in_use == []
+
 
 class TestARunThatCannotBeSent:
     def test_leaves_nothing_in_the_drivers_memory(self):
@@ -163,13 +205,16 @@ class TestWhenTheRuntimeResetsACardThatWasLoadingAProgram:
 class DriverOfACardThatSpeaks:
     """🎭 The driver of a card whose identity says it speaks one `version` of
     the host interface, until it is told that it speaks another. It answers
-    every request with that, and has a channel for whoever asks."""
+    every request with that, and has a channel for whoever asks.
+    `channels_in_use` has those that have not been given back."""
 
     boots_from_host = False
     death = None
 
     def __init__(self, version):
         self._asked = 0
+        self._channels_given = 0
+        self.channels_in_use = []
         self.speaks(version)
 
     def speaks(self, version):
@@ -189,7 +234,10 @@ class DriverOfACardThatSpeaks:
 
     def open_channel(self):
         yield from ()
-        return self
+        self._channels_given += 1
+        channel = AChannel(self._channels_given, self.channels_in_use)
+        self.channels_in_use.append(channel)
+        return channel
 
     def enabled(self):
         yield from ()
@@ -215,6 +263,73 @@ class DriverOfACardThatSpeaks:
     def contents(self, buffer):
         yield from ()
         return self._identity.to_bytes()
+
+
+class DriverOfACardThatIsFull(DriverOfACardThatSpeaks):
+    """🎭 The driver of a card that has given all its channels to others, and
+    is not to be asked anything."""
+
+    def __init__(self):
+        super().__init__(INTERFACE_VERSION_FIFTH)
+
+    def open_channel(self):
+        yield from ()
+        raise sp.NoChannel("The card's data channels are each in use.")
+
+    def send(self, request):
+        raise AssertionError("The card was asked, and may never answer.")
+
+
+class DriverOfACardThatDoesNotAnswer(DriverOfACardThatSpeaks):
+    """🎭 The driver of a card that has a channel to give, and is busy with
+    another user's run for longer than anybody waits."""
+
+    def __init__(self):
+        super().__init__(INTERFACE_VERSION_FIFTH)
+
+    def receive(self):
+        yield from ()
+        raise TimeoutError("The card did not answer in time.")
+
+
+class AChannel:
+    """🎭 A channel of a card's, by the order they were taken in. It is among
+    those `in_use` until it is closed."""
+
+    def __init__(self, number, in_use):
+        self.number = number
+        self.is_enabled = False
+        self._in_use = in_use
+
+    def enable(self):
+        yield from ()
+        self.is_enabled = True
+
+    def close(self):
+        yield from ()
+        self._in_use.remove(self)
+
+
+class DriverOfACardResetOnceAChannelIsTaken(DriverOfACardThatSpeaks):
+    """🎭 The driver of a card that somebody resets as soon as it has given
+    its first channel."""
+
+    def __init__(self):
+        super().__init__(INTERFACE_VERSION_FIFTH)
+        self._was_reset = False
+
+    def enabled(self):
+        yield from ()
+        return not self._was_reset
+
+    def enable(self):
+        yield from ()
+        self._was_reset = False
+
+    def open_channel(self):
+        channel = yield from super().open_channel()
+        self._was_reset = channel.number == 1
+        return channel
 
 
 class DriverOfACardThatIsGone(DriverOfACardThatSpeaks):

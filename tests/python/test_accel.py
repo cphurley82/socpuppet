@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import socpuppet as sp
+from scripts import nothing_on_the_bus, play
 from socpuppet import accel
 from socpuppet.regs import accelerator_response
 
@@ -167,20 +168,40 @@ class TestWhenThereIsNoChannelForAUserOfTheKernelsDriver:
         with pytest.raises(sp.NoChannel, match="Close one"):
             list(driver.open_channel())
 
-    def test_it_is_told_what_holds_it_up_when_the_card_is_busy(
-        self, driver_over
-    ):
-        driver = driver_over(
+
+class TestWhenTheCardIsTooBusyToEnableAUsersChannel:
+    @pytest.fixture
+    def driver(self, driver_over):
+        return driver_over(
             channels=2,
             refused={accel.DRM_IOCTL_SOCPUPPET_ENABLE: errno.ETIMEDOUT},
         )
 
-        open_before = open_files()
+    def test_the_user_is_told_what_holds_it_up(self, driver):
+        channel = play(driver.open_channel(), nothing_on_the_bus)
 
         with pytest.raises(TimeoutError, match="another user's run"):
-            list(driver.open_channel())
+            list(channel.enable())
 
-        # Nor does it have a channel, which its file would keep.
+
+class TestWhenAUsersChannelCannotBeEnabled:
+    @pytest.mark.parametrize(
+        ("error", "said"),
+        [
+            pytest.param(errno.ETIMEDOUT, "in time", id="the card is busy"),
+            pytest.param(errno.EIO, os.strerror(errno.EIO), id="it was reset"),
+        ],
+    )
+    def test_its_file_is_not_left_open(self, driver_over, error, said):
+        driver = driver_over(
+            channels=2, refused={accel.DRM_IOCTL_SOCPUPPET_ENABLE: error}
+        )
+        open_before = open_files()
+
+        channel = play(driver.open_channel(), nothing_on_the_bus)
+        with pytest.raises(OSError, match=said):
+            list(channel.enable())
+
         assert open_files() == open_before
 
 

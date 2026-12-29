@@ -312,19 +312,22 @@ class _CardFile:
 class AccelChannelDriver(_CardFile):
     """🐧 A user's channel of the card: one more file opened on its device.
 
-    `AccelCardDriver.open_channel` gives one, enabled. It is the runtime's
+    `AccelCardDriver.open_channel` gives one, to be enabled. It is the runtime's
     `ChannelDriver`.
     """
 
     def enable(self) -> Steps[None]:
         """Enable the file's channel, and wait for the card to take to it.
 
-        Raises TimeoutError if the card does not look at it in time.
+        Raises TimeoutError if the card does not look at it in time. If it
+        cannot be enabled the file is closed, and its channel with it.
         """
-        yield from ()
         try:
             fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_ENABLE)
-        except TimeoutError as error:
+        except OSError as error:
+            yield from self.close()
+            if error.errno != errno.ETIMEDOUT:
+                raise
             raise TimeoutError(
                 errno.ETIMEDOUT,
                 "The card did not open the channel in time: it does so "
@@ -455,13 +458,13 @@ class AccelCardDriver(_CardFile):
         return accelerator_response.STATUS_OK
 
     def open_channel(self) -> Steps[AccelChannelDriver]:
-        """Open the card's device again: a user of its own, enabled.
+        """Open the card's device again: a user of its own, to be enabled.
 
         Raises NoChannel if the card was made with no data channels, or if
         each is in use, by this program or another. ⚠️ This program's own file
-        has one of them too. Raises TimeoutError if the card does not say in
-        time that the channel is ready.
+        has one of them too.
         """
+        yield from ()
         if not self.data_channels:
             raise NoChannel(
                 "The card was made with no data channels, so one program at a "
@@ -479,11 +482,6 @@ class AccelCardDriver(_CardFile):
                 "first, or make the card with more. One that was closed in the "
                 "middle of another user's run is free once the run has ended."
             ) from error
-        try:
-            yield from channel.enable()
-        except BaseException:
-            yield from channel.close()
-            raise
         # One that its user has closed since is not kept, as a program may
         # open any number, one after another.
         self._channels = [
