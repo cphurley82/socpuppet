@@ -407,6 +407,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
   - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module and UIO's are built beside it, so a BO there is 4 MiB at most.
   - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
 - **Channels.** One program at a time, as the card has one pair of rings.
+- 🚧 **The card's errors.** A [card that reports them](card-errors.md) keeps its counts and its records to itself here: `card.errors()` raises `sp.NoErrorReports`, and a card that has died is one that does not answer.
 - **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
 - **Power management.** A card is on, or being reset.

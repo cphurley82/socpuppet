@@ -741,7 +741,13 @@ What a user can rely on, and what it is told when it cannot:
 
 ### Errors
 
-A card described with `errors=True` can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. 🎭 The stand-in for its firmware reports them, and 🚧 the real firmware does not yet. [The card's errors](card-errors.md) is the page.
+A card described with `errors=True` can tell its host what goes wrong inside it: an error of its memory's, its link's, its engine's or its firmware's own is counted, and a record of it sent to the host in a ring kept for that. For a program of yours:
+
+- `card.errors()` gives an `sp.CardErrors`: how many errors there have been, by source and severity, and the records of them.
+- A run of a program whose memory went bad raises `sp.CardMemoryError`: load the program again.
+- A card that had an error it cannot go on from has **died**. The runtime resets it and brings it back at its next use, and a run that was waiting raises `sp.CardWasReset`, or `sp.ChannelLost` on a channel, whose `death` says what of.
+
+🚧 The stand-in for the card's firmware reports errors, and the real firmware does not yet; the runtime reads them, and the Linux driver does not. [The card's errors](card-errors.md) is the page, with an example.
 
 ## Test it
 
@@ -751,6 +757,8 @@ A card described with `errors=True` can tell its host what goes wrong inside it:
 | A boot from the host, on 🎭 the stand-in: a good one, every refusal, a card that stops or starts again half way, and a reset | `uv run pytest tests/python/test_accelerator_host_boot.py` | the build |
 | The same with the real ROM, loader and firmware on the card's CPU | `uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py` | the build; the Zephyr firmware and the boot ROMs (`uv run firmware/build.py zephyr rom`) |
 | Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
+| What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build |
+| 🧵 The runtime reading a card's errors, and bringing back a card that has died | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

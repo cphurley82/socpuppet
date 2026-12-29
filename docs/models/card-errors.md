@@ -11,7 +11,7 @@ board.platform.run(sp.us(500))
 board.card.memory_errors.inject(0x20_0000, corrected=True)    # 🧵 and now its memory has one
 ```
 
-🚧 The hardware's side is built, and 🎭 the stand-in for the card's firmware (`scripted_firmware()`) reports errors. The real firmware does not yet, and the host's runtime and the Linux driver do not read them yet.
+🚧 The hardware's side is built, 🎭 the stand-in for the card's firmware (`scripted_firmware()`) reports errors, and 🧵 the runtime reads them. The real firmware does not report them yet, and the Linux driver does not read them.
 
 ## What an error is
 
@@ -117,6 +117,89 @@ Real errors are rare, and never come while anyone is watching. Here 🧵 Python 
 | `ENGINE` | Run a program with a step the [engine](tensor-engine.md) cannot do, such as an operation it does not have. | A fault in the engine's own logic, and what the firmware sees of one is the same. The engine here never fails of itself. |
 | `FIRMWARE` | Hang it, with its watchdog on. | A bug. |
 
+## Reading them from Python
+
+🧵 The runtime, `sp.Card`, does all that [the host's driver has to do](#what-the-hosts-driver-has-to-do), wherever it works the card's registers itself: on the scripted host, where the tests have it, and [through VFIO](accelerator-card.md#one-runtime-on-every-host), with the same code and 🚧 no test yet. Here a card's memory corrects one error, and has another in the middle of the firmware's own notes, just as a run is asked for:
+
+```python
+import socpuppet as sp
+from socpuppet import tensor_operations as ops
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    scripted_firmware,
+)
+
+program = sp.Program()                           # a very small one: y = relu(x)
+x = program.input(4)
+program.step(ops.RELU, [x], x)
+program.output(x)
+
+told = []
+
+def host():
+    card = yield from bring_up_the_card()
+    memory = board.card.memory_errors
+    eggs = yield from card.load(program.image())
+
+    memory.inject(0x20_0000, corrected=True)     # nobody is any the worse for it
+    yield sp.wait(sp.us(100))
+    job = yield from card.execute(eggs, b"spam", 4)
+    memory.inject(0x10, corrected=False)         # where the firmware's notes are
+    try:
+        yield from card.wait(job)
+    except sp.CardWasReset as error:
+        told.append(f"The run: {error}")
+
+    eggs = yield from card.load(program.image())  # brings the card back first
+    told.append(f"Another: {(yield from card.run(eggs, b'spam', 4))}")
+
+    errors = yield from card.errors()
+    told.extend(str(record) for record in errors.records)
+    told.append(f"since the reset: {errors.counts.total}")
+    told.append(f"in all, of the memory's: {errors.totals.memory}")
+
+board = accelerator(
+    host=host, firmware=scripted_firmware().script, errors=True
+)
+board.platform.build()
+board.platform.run_until(lambda: len(told) == 6, timeout=sp.ms(100))
+print("\n".join(told))
+```
+
+It prints how the run ended, what the next one gave, and what the card had said:
+
+```text
+The run: The card died (MEMORY, at 0x10) before it answered request 2, and has forgotten it. Load the program again, and run it again.
+Another: b'spam'
+error 1: MEMORY CORRECTED, at 0x200000
+error 2: MEMORY FATAL, at 0x10
+since the reset: 0
+in all, of the memory's: SourceCounts(corrected=1, contained=0, fatal=1)
+```
+
+How to read it: the first error stopped nobody. The second killed the card, so the run ended with an exception that says what the card died of. The next `load` found the card reset and brought it back, and the run after it gave its answer. The counts in the card's registers started at zero again with the reset, and the runtime's totals did not.
+
+**`errors = yield from card.errors()`** is an `sp.CardErrors`, and asking changes nothing about the card. It has:
+
+| | What it is |
+|---|---|
+| `counts` | An `sp.ErrorCounts`, as the card's registers have them, since it was powered on or last reset: `counts.memory.corrected`, and so on for `memory`, `link`, `engine` and `firmware`, each with `corrected`, `contained` and `fatal`. `counts.total` is all of them. |
+| `totals` | The same, with those from before each reset too: the runtime reads the counts just before it resets the card. ⚠️ If somebody else resets the card, what it had since the runtime last looked is not among them. |
+| `events_lost` | How many of `counts` have no record. |
+| `records` | Every record the runtime has read, as `sp.ErrorRecord`s, the oldest first. `event` is what the card wrote, and `missed` how many errors just before it have no record: the gap in the numbers. Printed, one is a line for a log. |
+
+A card that does not report errors, or whose driver does not read them, raises `sp.NoErrorReports`, which says which it is.
+
+**What each error does to a program of yours:**
+
+- **`CORRECTED`: nothing.** It is counted and recorded.
+- **`CONTAINED`, in a program's memory:** every run of that program raises `sp.CardMemoryError`, a kind of `sp.AcceleratorError`, the one under way among them. Load the program again, and unload the bad one. A step that the engine could not do, or a link that went down, is the `sp.AcceleratorError` it always was, and now has a record as well.
+- **`FATAL`: the card is lost, and comes back.** Whoever waits for a run or an answer gets an `sp.CardWasReset`, or on a [channel](accelerator-card.md#several-users-of-one-card) an `sp.ChannelLost`, and its `death` says what the card died of: an `sp.CardDeath`, with `source` and `where`. The runtime reads the counts and resets the card as soon as it sees this, and the next request boots it again if it boots from its host, and enables it. The programs are gone: their handles raise `sp.StaleHandle`, as after [any reset](accelerator-card.md#a-reset).
+- **`FATAL`, again and again:** after three deaths running, with no answer to a request in between, the runtime stops and raises `sp.CardKeepsDying`. `card.errors()` still answers, and `card.reset()` tries once more. A [fabric manager](scale-up-switch.md) leaves out such a card if it boots from its host, as one that did not boot.
+
+⚠️ **The runtime has no thread of its own.** It looks at the card whenever you use it or wait for it, and the card's interrupt ends such a wait at once. In between, the card's records wait in the event ring, which has room for 31. More than that are counted and have no record.
+
 ## What the firmware has to do
 
 `tests/python/test_accelerator_errors_contract.py` holds a firmware to this, whichever it is given, all but the last two: a test cannot give a firmware it knows nothing of a bug.
@@ -144,7 +227,7 @@ Real errors are rare, and never come while anyone is watching. Here 🧵 Python 
 
 1. **Look before it uses any of this**: `STATUS.ERRORS` says whether the card has it.
 2. **Set the event ring up once the card is ready**, after every enable and every reset, with a handler on vector `EVENT_VECTOR`.
-3. **In the handler**: read records from `EVENT_HEAD` to `EVENT_TAIL`, write `EVENT_HEAD`, and look at the tail and `FATAL` again until there is nothing new. Write `EVENT_HEAD` even if there was no record: a card that died without one is waiting for that acknowledgement.
+3. **In the handler**: read records from `EVENT_HEAD` to `EVENT_TAIL`, write `EVENT_HEAD`, and look at the tail and `FATAL` again until there is nothing new. Write `EVENT_HEAD` even if there was no record: a card that died without one is waiting for that acknowledgement. ⚠️ The card says `FATAL` a moment before it writes the last record, so give it that moment: every error has a record or is one of `EVENTS_LOST`, so the two together come to `ERROR_SEQUENCE` once it is done.
 4. **Log each record**, and note a gap in the numbers or a change of `EVENTS_LOST`.
 5. **Show the counts from the registers**, not from adding records up. They start at zero again with each reset, so a total for the driver's lifetime is the driver's to keep: read them just before resetting the card.
 6. **At a `FATAL`**: end every request in flight with an error, read the counts, reset the card, boot it if it boots from the host, and tell its users that their programs are gone. If it dies again at once, stop after a few tries.
