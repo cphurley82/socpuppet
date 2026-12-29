@@ -22,6 +22,10 @@ in place of the address the program named it by, and rings the card. A
 buffer is a buffer object (BO) the driver made, which this program maps,
 and a request names it by where it is in the device's file. Each step is
 the driver's work, done in the kernel, so the steps here yield nothing.
+
+What is the whole card's to be told, its accelerator ID, no user of a card with
+data channels sends. The driver has a file for it in sysfs, which `assign_id`
+writes, and with it `Card.assign_id` and so a fabric manager.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from socpuppet.errors import (
     CardBootError,
     CardBootRefused,
     CardBootStalled,
+    CardWasReset,
     NoChannel,
     NoErrorReports,
 )
@@ -96,6 +101,8 @@ DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST = 0x2
 
 #: Where Linux says which device each device file is, by its number.
 _CHARACTER_DEVICES = Path("/sys/dev/char")
+#: The driver's file for a card's accelerator ID, among its PCI function's.
+_ID_FILE = "accelerator_id"
 #: Where the driver keeps each card's boot log, by its PCI address.
 _DEBUGFS = Path("/sys/kernel/debug/accel")
 
@@ -368,9 +375,7 @@ class AccelCardDriver(_CardFile):
         for anyone else, or with no debugfs mounted, it is empty too, and
         the kernel's log has the lines.
         """
-        number = os.fstat(self._device).st_rdev
-        device = f"{os.major(number)}:{os.minor(number)}"
-        address = (_CHARACTER_DEVICES / device / "device").resolve().name
+        address = _function_of(os.fstat(self._device)).name
         try:
             return (_DEBUGFS / address / "boot_log").read_text()
         except OSError:
@@ -422,6 +427,23 @@ class AccelCardDriver(_CardFile):
                 "the simulation running, with the card's host pumped?"
             )
         return response
+
+    def assign_id(self, accelerator_id: int) -> Steps[int | None]:
+        """Have the kernel's driver give the card its ID, as `assign_id` does.
+
+        On a card with no data channels it is None: this file has the card's
+        own rings, and sends the request itself.
+        """
+        yield from ()
+        if not self._state().channels:
+            return None
+        try:
+            assign_id(self._path, accelerator_id)
+        except OSError as error:
+            if error.errno != errno.EINVAL:
+                raise
+            return accelerator_response.STATUS_BAD_ID
+        return accelerator_response.STATUS_OK
 
     def open_channel(self) -> Steps[AccelChannelDriver]:
         """Open the card's device again: a user of its own, enabled.
@@ -559,6 +581,65 @@ def _boot_error(end: CardBootEnd, boot_log: str) -> CardBootError:
         f"{os.strerror(end.error)}. {look}",
         boot_log=boot_log,
     )
+
+
+def assign_id(path: str | os.PathLike[str], accelerator_id: int) -> None:
+    """🐧 Give the card whose device is `path` its accelerator ID.
+
+    For a card with data channels, whose users go on undisturbed. The device
+    is not opened, so it takes none of the channels, and works with each in
+    use. The card forgets its ID in a reset, and is to be given it again.
+
+    It needs root, or the right to write the card's `accelerator_id` in sysfs:
+    without, it raises PermissionError. Raises TimeoutError if the card does
+    not answer in time, CardWasReset if it is reset meanwhile, and OSError
+    for an ID that is not one: with EINVAL if it does not fit in ten bits, and
+    ERANGE if not in 32.
+    """
+    file = _function_of(os.stat(path)) / _ID_FILE
+    try:
+        opened = os.open(file, os.O_WRONLY)
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            error.errno,
+            "The card's driver has no file for its accelerator ID. A card "
+            "with no data channels has none: there the program that has the "
+            "card open gives it, with card.assign_id()",
+            str(file),
+        ) from error
+    except PermissionError as error:
+        raise PermissionError(
+            error.errno,
+            "Giving a card its accelerator ID is for whoever looks after the "
+            "whole card. Run the fabric manager as root, or as root give its "
+            "user the right to write this file",
+            str(file),
+        ) from error
+    try:
+        os.write(opened, f"{accelerator_id:#x}\n".encode())
+    except TimeoutError as error:
+        raise TimeoutError(
+            error.errno,
+            "The card did not take its accelerator ID in time. Most likely a "
+            "user's run is under way, as it answers between one run and the "
+            "next. It may take the ID yet. Give it again once the run has "
+            "ended",
+        ) from error
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        raise CardWasReset(
+            "The card was reset before it took its accelerator ID, or has "
+            "forgotten it since. Once it is up, give it its ID again."
+        ) from error
+    finally:
+        os.close(opened)
+
+
+def _function_of(device: os.stat_result) -> Path:
+    """Where sysfs has the PCI function whose device file has the status."""
+    number = f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}"
+    return (_CHARACTER_DEVICES / number / "device").resolve()
 
 
 def open_card(path: str | os.PathLike[str]) -> Card:

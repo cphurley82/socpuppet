@@ -218,6 +218,16 @@ class CardDriver(UserDriver, Protocol):
         """
         ...
 
+    def assign_id(self, accelerator_id: int) -> Steps[int | None]:
+        """Give the card its accelerator ID, if this driver has its own way.
+
+        Returns the card's status, one of `accelerator_response`'s `STATUS_*`,
+        or None if there is no such way: then the request is this user's to
+        send. 🎓 The ID is the whole card's. A driver in a host's kernel, which
+        gives each program a channel of its own, has to send it for them.
+        """
+        ...
+
     def close(self) -> Steps[None]:
         """Disable the card, which forgets everything it held."""
         ...
@@ -770,14 +780,27 @@ class Card(CardUser):
     def assign_id(self, accelerator_id: int) -> Steps[None]:
         """Give the card its accelerator ID on the scale-up link.
 
-        The fabric manager does this for every card it finds.
+        The fabric manager does this for every card it finds. ⚠️ On a card
+        with data channels, behind its Linux driver, it needs root, and raises
+        PermissionError without (`socpuppet.accel.assign_id`).
         """
-        yield from self._ask_expecting_ok(
-            Request(
-                opcode=accelerator_request.OPCODE_ASSIGN_ID,
-                accelerator_id=accelerator_id,
+        yield from self.recover()
+        status = yield from self._driver.assign_id(accelerator_id)
+        if status is None:
+            yield from self._ask_expecting_ok(
+                Request(
+                    opcode=accelerator_request.OPCODE_ASSIGN_ID,
+                    accelerator_id=accelerator_id,
+                )
             )
-        )
+        elif status != accelerator_response.STATUS_OK:
+            raise AcceleratorError(
+                f"The accelerator card refused {accelerator_id:#x} for its "
+                f"accelerator ID ({status_name(status)}). An ID is a number "
+                "of ten bits.",
+                status=status,
+                detail=0,
+            )
 
     def close(self) -> Steps[None]:
         """Disable the card. It forgets its programs, on every channel."""
@@ -1474,6 +1497,11 @@ class PcieCardDriver(_PcieRings):
             or (yield from self._get(accelerator_rings.BOOT_STAGE))
             == accelerator_rings.BOOT_STAGE_FIRMWARE
         )
+
+    def assign_id(self, accelerator_id: int) -> Steps[int | None]:
+        """None: the rings are the card's own, and take the request."""
+        yield from ()
+        return None
 
     def open_channel(self) -> Steps[ChannelDriver]:
         """Give another user the lowest data channel that is free."""

@@ -18,6 +18,7 @@ import pytest
 
 import socpuppet as sp
 from socpuppet import accel
+from socpuppet.regs import accelerator_response
 
 REPO = Path(__file__).resolve().parents[2]
 UAPI = REPO / "drivers" / "accel" / "socpuppet" / "uapi"
@@ -111,7 +112,8 @@ class TestWhenAProgramClosesACardsFileTwice:
 
 class AKernel:
     """🎭 The card's driver in the kernel, to a program: it says the `state`
-    it is given, and refuses each ioctl of `refused` with its errno."""
+    it is given, and refuses each ioctl of `refused` with its errno. Its card
+    never answers."""
 
     def __init__(self, *, refused=None, **state):
         self._refused = refused or {}
@@ -125,6 +127,8 @@ class AKernel:
             passed[:] = b"".join(
                 field.to_bytes(4, "little") for field in self._state
             )
+        if request == accel.DRM_IOCTL_SOCPUPPET_RECEIVE:
+            raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
 
 
 @pytest.fixture
@@ -196,6 +200,123 @@ class TestWhenTheKernelsDriverRefusesARequest:
 
         with pytest.raises(PermissionError, match="Permission denied"):
             list(driver.send(b"spam"))
+
+
+@pytest.fixture
+def a_file_for_the_id(tmp_path, monkeypatch):
+    """The file that the kernel's driver has for a card's ID, in a sysfs of
+    the test's own. The card of `driver_over` is there: a FIFO, whose number
+    is 0:0."""
+    monkeypatch.setattr(accel, "_CHARACTER_DEVICES", tmp_path)
+    file = tmp_path / "0:0" / "device" / "accelerator_id"
+    file.parent.mkdir(parents=True)
+    file.touch()
+    return file
+
+
+def fails_with(monkeypatch, error):
+    """Have the kernel's driver refuse whatever ID is written, with `error`."""
+    write_a_file = os.write
+
+    def write(file, data):
+        # ⚠️ pytest writes with this too.
+        if not os.readlink(f"/proc/self/fd/{file}").endswith("accelerator_id"):
+            return write_a_file(file, data)
+        raise OSError(error, os.strerror(error))
+
+    monkeypatch.setattr(accel.os, "write", write)
+
+
+class TestWhenARuntimesCardWithDataChannelsIsGivenItsId:
+    def test_the_kernels_driver_is_given_it_through_its_file(
+        self, driver_over, a_file_for_the_id
+    ):
+        card = sp.Card(
+            driver_over(channels=2, flags=accel.DRM_SOCPUPPET_STATE_ENABLED)
+        )
+
+        list(card.assign_id(0x3C))
+
+        assert int(a_file_for_the_id.read_text(), 0) == 0x3C
+
+    def test_one_that_is_no_id_is_refused_as_the_card_refuses_it(
+        self, driver_over, a_file_for_the_id, monkeypatch
+    ):
+        card = sp.Card(
+            driver_over(channels=2, flags=accel.DRM_SOCPUPPET_STATE_ENABLED)
+        )
+        fails_with(monkeypatch, errno.EINVAL)
+
+        with pytest.raises(
+            sp.AcceleratorError, match="refused 0x400"
+        ) as refused:
+            list(card.assign_id(0x400))
+
+        assert refused.value.status == accelerator_response.STATUS_BAD_ID
+
+
+class TestWhenTheKernelsDriverDoesNotGiveACardItsId:
+    def test_a_program_that_may_not_is_told_what_to_do(
+        self, driver_over, a_file_for_the_id, monkeypatch
+    ):
+        driver = driver_over(channels=2)
+
+        def refuse(path, flags):
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+
+        monkeypatch.setattr(accel.os, "open", refuse)
+
+        with pytest.raises(PermissionError, match="as root"):
+            list(driver.assign_id(7))
+
+    @pytest.mark.parametrize(
+        ("error", "raised", "told"),
+        [
+            (errno.ETIMEDOUT, TimeoutError, "run is under way"),
+            (errno.EIO, sp.CardWasReset, "give it its ID again"),
+            (errno.ENODEV, OSError, "No such device"),
+        ],
+    )
+    def test_the_program_is_told_why(
+        self, driver_over, a_file_for_the_id, monkeypatch, error, raised, told
+    ):
+        driver = driver_over(channels=2)
+        fails_with(monkeypatch, error)
+
+        with pytest.raises(raised, match=told):
+            list(driver.assign_id(7))
+
+    def test_a_failed_boot_is_not_taken_for_a_card_with_no_data_channels(
+        self, driver_over, a_file_for_the_id, monkeypatch
+    ):
+        driver = driver_over(channels=2)
+        # A file of the card's images is missing.
+        fails_with(monkeypatch, errno.ENOENT)
+
+        with pytest.raises(FileNotFoundError) as raised:
+            list(driver.assign_id(7))
+
+        assert "no data channels" not in str(raised.value)
+
+    def test_the_file_for_the_id_is_not_left_open(
+        self, driver_over, a_file_for_the_id, monkeypatch
+    ):
+        driver = driver_over(channels=2)
+        fails_with(monkeypatch, errno.EIO)
+        open_before = open_files()
+
+        with pytest.raises(sp.CardWasReset):
+            list(driver.assign_id(7))
+
+        assert open_files() == open_before
+
+
+class TestWhenACardThatHasNoDataChannelsIsToBeGivenItsIdByItsFileInSysfs:
+    def test_the_program_is_told_which_way_there_is(self, tmp_path):
+        (tmp_path / "accel0").touch()
+
+        with pytest.raises(FileNotFoundError, match="no data channels"):
+            accel.assign_id(tmp_path / "accel0", 7)
 
 
 class TestWhenAProgramThatMayNotResetACardFindsThatItsBootFailed:
