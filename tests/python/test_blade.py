@@ -179,6 +179,20 @@ class TestTheBladeWhoseCardsHaveAChannelForEachOfTwoUsers:
             f"card {SHARED}'s other user: {numpy_s_answer}"
         ]
 
+    def test_only_the_card_they_share_has_a_second_channel_in_use(
+        self, the_blade
+    ):
+        transcript = the_blade("tensor parallel", 1, channels=2)
+
+        in_use = ["channel 1"] * CARDS
+        in_use[SHARED] = "channels 1 and 2"
+        assert what_the_host_said(transcript, "in use") == [
+            ", ".join(
+                f"card{number or ''} {channels}"
+                for number, channels in enumerate(in_use)
+            )
+        ]
+
     def test_the_second_is_refused_a_program_that_other_cards_reach(
         self, the_blade
     ):

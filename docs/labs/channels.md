@@ -198,6 +198,7 @@ Both ask their model to go on from the same eight letters:
 ```text
 process 0: host, switch, card, card1, card2, card3
 refused This program reaches other cards across the scale-up link, and the fabric is not ready: no fabric manager has given the cards their IDs and the fabric its routes. Bring the fabric up first, with the bring_up() of a socpuppet.FabricManager, or a GridFabricManager for cards with no switch between them.
+in use card channel 1, card1 channel 1, card2 channels 1 and 2, card3 channel 1
 refused card 2's other user: The accelerator card has no room for the program (NO_ROOM): it has too little memory free, or holds as many programs as it can. identify() says how much and how many; unload a program that is no longer needed. Or, since this program exports memory for other cards to reach: a card has one export window, for one program at a time, whichever user's it is, and another has it. Wait until that program is unloaded, or use another card.
 tokens em?kkkkk
 beside card 2's other user: em?kkkkk
@@ -211,6 +212,7 @@ done
 | Look at | What you are looking at |
 |---|---|
 | `refused This program reaches other cards …` | Before the fabric manager has set the link up, a program that uses it is refused. It is there with no second user too |
+| `in use … card2 channels 1 and 2` | The data channels the host has enabled, read from the cards' own registers. spam has channel 1 of every card, and eggs channel 2 of `card2`. The fabric manager's are not in the list, since every card has its control channel |
 | `refused card 2's other user: … NO_ROOM` | Step 4 again. eggs first tries a part of the split model on card 2, spam's part has the export window, and the card says no. eggs then loads the whole model, which needs no other card and exports nothing |
 | `tokens em?kkkkk`, and `beside card 2's other user: em?kkkkk` | spam's answer and eggs's. It is one model, split and whole, so they have to agree. The example checks that they do |
 | `sent card2: 192 writes` | What crossed the scale-up link. Card 2 sent as much as the others: eggs sent nothing |

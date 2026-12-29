@@ -644,7 +644,7 @@ for line in run.transcript.lines:
 - **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
 - **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
-- **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. With a `scenario` the cards have the channels, and the host is one program still.
+- **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. A line before it, `in use …`, says which data channels of each card are enabled. With a `scenario` the cards have the channels, and the host is one program still.
 - **`boots_from_host=True`** makes them [cards with no flash](#cards-that-boot-from-the-host), on either, which the host boots.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 

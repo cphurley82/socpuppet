@@ -36,6 +36,8 @@ The host says what it does on its console, "host", a line each:
   script does to the blade as a person at its console would.
 - `saw ...` and `did ...`: what the host's software saw of it, and what
   it did to mend it.
+- `in use ...`: with two users, which data channels of each card its host
+  has enabled, as the card's registers say.
 - `tokens ...`: the letters the cards answered the prompt with.
 - `beside ...`: with two users, the letters one card answered the second
   with meanwhile.
@@ -71,9 +73,10 @@ from socpuppet.boards.scripted_host import add_console, add_scripted_host, say
 from socpuppet.collectives import load_together
 from socpuppet.errors import AcceleratorError, FabricNotReady
 from socpuppet.fabric_manager import FabricManager, hold_port_down
-from socpuppet.ops import Steps
+from socpuppet.ops import Steps, read32
 from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
+from socpuppet.regs import accelerator_rings
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, Split, programs
 
 #: How many cards the blade has.
@@ -271,6 +274,7 @@ def _answer_two_users(
     for card in cards:
         spam.append((yield from card.open_channel()))
     eggs = yield from cards[SHARED].open_channel()
+    yield from say(f"in use {(yield from _channels_in_use())}")
     handles = yield from load_together(
         spam, [program.image() for program in split_up]
     )
@@ -303,6 +307,36 @@ def _answer_two_users(
     )
     for channel in (*spam, eggs):
         yield from channel.close()
+
+
+def _channels_in_use() -> Steps[str]:
+    """Each card's enabled data channels, in words: "card channel 1, ..."."""
+    cards = []
+    for number in range(CARDS):
+        enabled = yield from _enabled_channels(number)
+        plural = "s" if len(enabled) != 1 else ""
+        channels = " and ".join(map(str, enabled))
+        cards.append(f"{card_name(number)} channel{plural} {channels}")
+    return ", ".join(cards)
+
+
+def _enabled_channels(card: int) -> Steps[list[int]]:
+    """Which data channels of card number `card` the host has enabled."""
+    registers = card_registers(card)
+    status = yield read32(registers + accelerator_rings.STATUS)
+    count = (
+        status & accelerator_rings.STATUS_CHANNELS_MASK
+    ) >> accelerator_rings.STATUS_CHANNELS_SHIFT
+    enabled = []
+    for number in range(1, count + 1):
+        control = yield read32(
+            registers
+            + number * accelerator_rings.CHANNEL_STRIDE
+            + accelerator_rings.CHANNEL_CONTROL
+        )
+        if control & accelerator_rings.CHANNEL_CONTROL_ENABLE:
+            enabled.append(number)
+    return enabled
 
 
 def _play(
