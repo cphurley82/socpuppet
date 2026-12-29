@@ -23,29 +23,25 @@
 
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
-#include <linux/iopoll.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
-#include <linux/xarray.h>
 
 #include <drm/drm_accel.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
-#include <drm/drm_managed.h>
 #include <drm/drm_vma_manager.h>
 
 #include <socpuppet/regs/accelerator_request.h>
-#include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/accelerator_rings.h>
 
 #include "boot.h"
+#include "channel.h"
 #include "socpuppet.h"
 #include "uapi/drm/socpuppet_accel.h"
 
@@ -57,17 +53,6 @@
 #define SP_LINKS_VECTOR		1
 #define SP_MOST_VECTORS		2
 
-/* How many slots each ring has: one is always empty. */
-#define SP_SLOTS		32
-/* Words of a request and of a response. */
-#define SP_REQUEST_WORDS	(ACCELERATOR_REQUEST_SIZE / sizeof(__le32))
-#define SP_RESPONSE_WORDS	(ACCELERATOR_RESPONSE_SIZE / sizeof(__le32))
-/* How long the card's firmware may take to say it is ready, and how often
- * the driver looks; how long a request may wait for room in its ring.
- */
-#define SP_READY_TIMEOUT_US	(10 * USEC_PER_SEC)
-#define SP_LOOK_US		1000
-#define SP_ROOM_TIMEOUT_US	(10 * USEC_PER_SEC)
 /* How long a file that closes waits for the runs it aborted to end. */
 #define SP_CLOSE_TIMEOUT_MS	1000
 
@@ -75,23 +60,10 @@ struct sp_card {
 	struct drm_device drm;
 	void __iomem *registers;
 	struct sp_boot boot;
-	/* Woken by the card's interrupt, and when the card goes away. */
-	wait_queue_head_t answered;
+	/* Its rings, of requests and of responses. */
+	struct sp_channel channel;
 	/* Whether a file has the card: one at a time. */
 	atomic_t taken;
-	/* The request ring, its tail, and the last request's ID. */
-	struct mutex sending;
-	__le32 *requests;
-	dma_addr_t requests_dma;
-	u32 request_tail;
-	u32 last_id;
-	/* The response ring, and its head. */
-	struct mutex receiving;
-	__le32 *responses;
-	dma_addr_t responses_dma;
-	u32 response_head;
-	/* What each request the card has not answered holds, by its ID. */
-	struct xarray unanswered;
 };
 
 /* A buffer object: memory the card's DMA reaches, in one piece. */
@@ -99,11 +71,6 @@ struct sp_bo {
 	struct drm_gem_object base;
 	void *memory;
 	dma_addr_t dma;
-};
-
-/* The BOs a request names, kept until the card has answered it. */
-struct sp_sent {
-	struct drm_gem_object *bos[2];
 };
 
 static struct sp_card *to_sp_card(struct drm_device *drm)
@@ -114,11 +81,6 @@ static struct sp_card *to_sp_card(struct drm_device *drm)
 static struct sp_bo *to_sp_bo(struct drm_gem_object *obj)
 {
 	return container_of(obj, struct sp_bo, base);
-}
-
-static u32 sp_read(struct sp_card *card, unsigned int reg)
-{
-	return ioread32(card->registers + reg);
 }
 
 static void sp_write(struct sp_card *card, unsigned int reg, u32 value)
@@ -193,112 +155,6 @@ put:
 }
 
 /*
- * Whether the card has a response for the host, or has gone: either way a
- * wait for it is over.
- */
-static bool sp_answered(struct sp_card *card)
-{
-	bool answered = true;
-	int idx;
-
-	if (drm_dev_enter(&card->drm, &idx)) {
-		answered = sp_read(card, ACCELERATOR_RINGS_RESPONSE_TAIL) !=
-			   READ_ONCE(card->response_head);
-		drm_dev_exit(idx);
-	}
-	return answered;
-}
-
-static void sp_release_sent(struct sp_sent *sent)
-{
-	unsigned int i;
-
-	if (!sent)
-		return;
-	for (i = 0; i < ARRAY_SIZE(sent->bos); i++)
-		if (sent->bos[i])
-			drm_gem_object_put(sent->bos[i]);
-	kfree(sent);
-}
-
-/* Let go of what every unanswered request holds: the card has forgotten
- * them. Called with both rings' locks held, or once the card has gone and
- * no ioctl is left in it.
- */
-static void sp_forget_unanswered(struct sp_card *card)
-{
-	struct sp_sent *sent;
-	unsigned long id;
-
-	xa_for_each(&card->unanswered, id, sent) {
-		xa_erase(&card->unanswered, id);
-		sp_release_sent(sent);
-	}
-}
-
-/*
- * Take the next response from the ring into @response, giving its slot
- * back, which acknowledges the interrupt. Returns -EAGAIN if there is none.
- */
-static int sp_take_response(struct sp_card *card, __le32 *response)
-{
-	u32 tail = sp_read(card, ACCELERATOR_RINGS_RESPONSE_TAIL);
-	u32 head = card->response_head;
-	u32 id;
-
-	lockdep_assert_held(&card->receiving);
-	if (tail == head)
-		return -EAGAIN;
-	/* A card reset behind the driver's back has rings of nothing. */
-	if (tail >= SP_SLOTS || !(sp_read(card, ACCELERATOR_RINGS_CONTROL) &
-				  ACCELERATOR_RINGS_CONTROL_ENABLE))
-		return -EIO;
-	memcpy(response, card->responses + head * SP_RESPONSE_WORDS,
-	       ACCELERATOR_RESPONSE_SIZE);
-	WRITE_ONCE(card->response_head, (head + 1) % SP_SLOTS);
-	sp_write(card, ACCELERATOR_RINGS_RESPONSE_HEAD, card->response_head);
-	id = le32_to_cpu(response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)]);
-	sp_release_sent(xa_erase(&card->unanswered, id));
-	return 0;
-}
-
-static int sp_enable(struct sp_card *card)
-{
-	u32 status;
-
-	int ret;
-
-	lockdep_assert_held(&card->sending);
-	lockdep_assert_held(&card->receiving);
-	/* Disabled first, so that enabling empties the rings even of a card
-	 * that was enabled: the card forgets what it was asked.
-	 */
-	sp_write(card, ACCELERATOR_RINGS_CONTROL, 0);
-	sp_write(card, ACCELERATOR_RINGS_REQUEST_BASE_LOW,
-		 lower_32_bits(card->requests_dma));
-	sp_write(card, ACCELERATOR_RINGS_REQUEST_BASE_HIGH,
-		 upper_32_bits(card->requests_dma));
-	sp_write(card, ACCELERATOR_RINGS_REQUEST_SLOTS, SP_SLOTS);
-	sp_write(card, ACCELERATOR_RINGS_RESPONSE_BASE_LOW,
-		 lower_32_bits(card->responses_dma));
-	sp_write(card, ACCELERATOR_RINGS_RESPONSE_BASE_HIGH,
-		 upper_32_bits(card->responses_dma));
-	sp_write(card, ACCELERATOR_RINGS_RESPONSE_SLOTS, SP_SLOTS);
-	card->request_tail = 0;
-	WRITE_ONCE(card->response_head, 0);
-	sp_write(card, ACCELERATOR_RINGS_CONTROL,
-		 ACCELERATOR_RINGS_CONTROL_ENABLE);
-	ret = read_poll_timeout(sp_read, status,
-				status & ACCELERATOR_RINGS_STATUS_READY,
-				SP_LOOK_US, SP_READY_TIMEOUT_US, false, card,
-				ACCELERATOR_RINGS_STATUS);
-	/* Ready is the firmware's word that it holds nothing from before. */
-	if (!ret)
-		sp_forget_unanswered(card);
-	return ret;
-}
-
-/*
  * Enable the card once its firmware is there to answer, or with @reset,
  * reset it first, as at power-on. A card that boots from its host is reset
  * by its boot, which this waits for.
@@ -312,14 +168,14 @@ static int sp_start(struct sp_card *card, bool reset)
 	ret = sp_boot_wait(&card->boot);
 	if (ret)
 		return ret;
-	mutex_lock(&card->sending);
-	mutex_lock(&card->receiving);
+	mutex_lock(&card->channel.sending);
+	mutex_lock(&card->channel.receiving);
 	if (reset && !card->boot.from_host)
 		sp_write(card, ACCELERATOR_RINGS_RESET,
 			 ACCELERATOR_RINGS_RESET_CARD);
-	ret = sp_enable(card);
-	mutex_unlock(&card->receiving);
-	mutex_unlock(&card->sending);
+	ret = sp_channel_enable(&card->channel);
+	mutex_unlock(&card->channel.receiving);
+	mutex_unlock(&card->channel.sending);
 	return ret;
 }
 
@@ -351,8 +207,7 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 		.boot_result = end.result,
 		.boot_stage = end.stage,
 	};
-	if (sp_read(card, ACCELERATOR_RINGS_CONTROL) &
-	    ACCELERATOR_RINGS_CONTROL_ENABLE)
+	if (sp_channel_is_enabled(&card->channel))
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;
 	if (card->boot.from_host)
 		args->flags |= DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST;
@@ -422,27 +277,6 @@ static bool sp_known_opcode(u32 opcode)
 	}
 }
 
-/* Put @request in the ring, once the card has left room, and ring. */
-static int sp_ring(struct sp_card *card, const __le32 *request)
-{
-	u32 next = (card->request_tail + 1) % SP_SLOTS;
-	u32 head;
-	int ret;
-
-	lockdep_assert_held(&card->sending);
-	ret = read_poll_timeout(sp_read, head, head != next, SP_LOOK_US,
-				SP_ROOM_TIMEOUT_US, false, card,
-				ACCELERATOR_RINGS_REQUEST_HEAD);
-	if (ret)
-		return ret;
-	memcpy(card->requests + card->request_tail * SP_REQUEST_WORDS,
-	       request, ACCELERATOR_REQUEST_SIZE);
-	card->request_tail = next;
-	/* The doorbell: ordered after the request, which the card reads. */
-	sp_write(card, ACCELERATOR_RINGS_REQUEST_TAIL, next);
-	return 0;
-}
-
 static int sp_send_ioctl(struct drm_device *drm, void *data,
 			 struct drm_file *file)
 {
@@ -480,17 +314,7 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 		goto release;
 	}
 	id = le32_to_cpu(request[ACCELERATOR_REQUEST_ID / sizeof(__le32)]);
-	mutex_lock(&card->sending);
-	/* An ID the card has not answered yet would answer for two. */
-	ret = xa_insert(&card->unanswered, id, sent, GFP_KERNEL);
-	if (!ret) {
-		ret = sp_ring(card, request);
-		if (ret)
-			xa_erase(&card->unanswered, id);
-		else
-			card->last_id = id;
-	}
-	mutex_unlock(&card->sending);
+	ret = sp_channel_send(&card->channel, request, id, sent);
 	drm_dev_exit(idx);
 	if (!ret)
 		return 0;
@@ -503,15 +327,15 @@ static int sp_receive_ioctl(struct drm_device *drm, void *data,
 			    struct drm_file *file)
 {
 	struct drm_socpuppet_receive *args = data;
-	struct sp_card *card = to_sp_card(drm);
+	struct sp_channel *channel = &to_sp_card(drm)->channel;
 	__le32 response[SP_RESPONSE_WORDS];
 	long waited;
 	int idx, ret;
 
 	if (args->length != ACCELERATOR_RESPONSE_SIZE)
 		return -EINVAL;
-	waited = wait_event_interruptible_timeout(card->answered,
-						  sp_answered(card),
+	waited = wait_event_interruptible_timeout(channel->answered,
+						  sp_channel_has_answered(channel),
 						  msecs_to_jiffies(args->timeout_ms));
 	if (waited < 0)
 		return waited;
@@ -519,9 +343,7 @@ static int sp_receive_ioctl(struct drm_device *drm, void *data,
 		return args->timeout_ms ? -ETIMEDOUT : -EAGAIN;
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	mutex_lock(&card->receiving);
-	ret = sp_take_response(card, response);
-	mutex_unlock(&card->receiving);
+	ret = sp_channel_receive(channel, response);
 	drm_dev_exit(idx);
 	if (ret)
 		return ret;
@@ -541,7 +363,7 @@ static int sp_abort_ioctl(struct drm_device *drm, void *data,
 		return -EINVAL;
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	sp_write(to_sp_card(drm), ACCELERATOR_RINGS_ABORT, args->id);
+	sp_channel_abort(&to_sp_card(drm)->channel, args->id);
 	drm_dev_exit(idx);
 	return 0;
 }
@@ -567,15 +389,13 @@ static int sp_open(struct drm_device *drm, struct drm_file *file)
  * Whether every request the card had not answered has been: each response
  * the ring holds is taken, and dropped.
  */
-static bool sp_drained(struct sp_card *card)
+static bool sp_drained(struct sp_channel *channel)
 {
 	__le32 response[SP_RESPONSE_WORDS];
 
-	mutex_lock(&card->receiving);
-	while (!sp_take_response(card, response))
+	while (!sp_channel_receive(channel, response))
 		;
-	mutex_unlock(&card->receiving);
-	return xa_empty(&card->unanswered);
+	return xa_empty(&channel->unanswered);
 }
 
 /*
@@ -587,21 +407,23 @@ static bool sp_drained(struct sp_card *card)
 static void sp_postclose(struct drm_device *drm, struct drm_file *file)
 {
 	struct sp_card *card = to_sp_card(drm);
+	struct sp_channel *channel = &card->channel;
 	unsigned long deadline = jiffies + msecs_to_jiffies(SP_CLOSE_TIMEOUT_MS);
 	int idx;
 
 	if (drm_dev_enter(drm, &idx)) {
-		if (!xa_empty(&card->unanswered))
-			sp_write(card, ACCELERATOR_RINGS_ABORT, card->last_id);
-		while (!sp_drained(card)) {
+		if (!xa_empty(&channel->unanswered))
+			sp_channel_abort(channel, channel->last_id);
+		while (!sp_drained(channel)) {
 			long left = (long)(deadline - jiffies);
 
 			if (left <= 0)
 				break;
-			wait_event_timeout(card->answered, sp_answered(card),
+			wait_event_timeout(channel->answered,
+					   sp_channel_has_answered(channel),
 					   left);
 		}
-		sp_write(card, ACCELERATOR_RINGS_CONTROL, 0);
+		sp_channel_disable(channel);
 		drm_dev_exit(idx);
 	}
 	atomic_set(&card->taken, 0);
@@ -610,10 +432,10 @@ static void sp_postclose(struct drm_device *drm, struct drm_file *file)
 static __poll_t sp_poll(struct file *filp, poll_table *wait)
 {
 	struct drm_file *file = filp->private_data;
-	struct sp_card *card = to_sp_card(file->minor->dev);
+	struct sp_channel *channel = &to_sp_card(file->minor->dev)->channel;
 
-	poll_wait(filp, &card->answered, wait);
-	return sp_answered(card) ? EPOLLIN | EPOLLRDNORM : 0;
+	poll_wait(filp, &channel->answered, wait);
+	return sp_channel_has_answered(channel) ? EPOLLIN | EPOLLRDNORM : 0;
 }
 
 static const struct file_operations sp_fops = {
@@ -655,7 +477,7 @@ static irqreturn_t sp_interrupt(int irq, void *data)
 
 	/* The vector is the responses' and a boot's: see to both. */
 	sp_boot_interrupt(&card->boot);
-	wake_up_all(&card->answered);
+	wake_up_all(&card->channel.answered);
 	return IRQ_HANDLED;
 }
 
@@ -668,14 +490,6 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	card = devm_drm_dev_alloc(dev, &sp_driver, struct sp_card, drm);
 	if (IS_ERR(card))
 		return PTR_ERR(card);
-	init_waitqueue_head(&card->answered);
-	xa_init(&card->unanswered);
-	ret = drmm_mutex_init(&card->drm, &card->sending);
-	if (!ret)
-		ret = drmm_mutex_init(&card->drm, &card->receiving);
-	if (ret)
-		return ret;
-
 	ret = pcim_enable_device(pdev);
 	if (ret)
 		return ret;
@@ -688,14 +502,9 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return PTR_ERR(card->registers);
 	sp_boot_init(&card->boot, dev, card->registers,
 		     card->drm.debugfs_root);
-	card->requests = dmam_alloc_coherent(dev,
-					     SP_SLOTS * ACCELERATOR_REQUEST_SIZE,
-					     &card->requests_dma, GFP_KERNEL);
-	card->responses = dmam_alloc_coherent(dev,
-					      SP_SLOTS * ACCELERATOR_RESPONSE_SIZE,
-					      &card->responses_dma, GFP_KERNEL);
-	if (!card->requests || !card->responses)
-		return -ENOMEM;
+	ret = sp_channel_init(&card->channel, &card->drm, card->registers);
+	if (ret)
+		return ret;
 
 	/* One vector, or two, for a card joined to its neighbours. */
 	vectors = pci_alloc_irq_vectors(pdev, 1, SP_MOST_VECTORS, PCI_IRQ_MSIX);
@@ -729,11 +538,11 @@ static void sp_remove(struct pci_dev *pdev)
 	sp_boot_stop(&card->boot);
 	drm_dev_unplug(&card->drm);
 	/* A program waiting for the card hears that it has gone. */
-	wake_up_all(&card->answered);
-	sp_write(card, ACCELERATOR_RINGS_CONTROL, 0);
+	wake_up_all(&card->channel.answered);
+	sp_channel_disable(&card->channel);
 	/* No DMA of the card's reaches the BOs it was given after this. */
 	pci_clear_master(pdev);
-	sp_forget_unanswered(card);
+	sp_channel_forget(&card->channel);
 }
 
 static const struct pci_device_id sp_ids[] = {
