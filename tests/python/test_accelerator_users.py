@@ -16,7 +16,13 @@ import pytest
 
 import socpuppet as sp
 import users_play
-from card_programs import FLOAT, adding, taking, waiting_for_nobody
+from card_programs import (
+    FLOAT,
+    adding,
+    exporting,
+    taking,
+    waiting_for_nobody,
+)
 from fake_card import AReadyFabric
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import LOOK_AGAIN, reset_through_its_register
@@ -136,6 +142,42 @@ class TestWhenAUserLoadsAProgramThatReachesOtherCards:
             return (yield from channel.load(program.image()))
 
         assert play(steps) != 0
+
+
+class TestWhenTheCardHasNoRoomForAUsersProgram:
+    def test_with_the_cards_one_export_window_anothers_it_says_so(self, play):
+        def steps(card):
+            spam = yield from card.open_channel()
+            eggs = yield from card.open_channel()
+            yield from spam.load(exporting().image())
+            return (
+                yield from failure_of(
+                    eggs.load(exporting().image()), sp.AcceleratorError
+                )
+            )
+
+        refusal = play(steps)
+
+        assert refusal.status == accelerator_response.STATUS_NO_ROOM
+        assert "one export window" in str(refusal)
+
+    def test_a_program_that_exports_nothing_is_not_told_of_the_window(
+        self, play
+    ):
+        def steps(card):
+            channel = yield from card.open_channel()
+            card_memory = (yield from channel.identify()).memory_size
+            return (
+                yield from failure_of(
+                    channel.load(taking(card_memory)), sp.AcceleratorError
+                )
+            )
+
+        refusal = play(steps)
+
+        assert refusal.status == accelerator_response.STATUS_NO_ROOM
+        assert "memory" in str(refusal)
+        assert "window" not in str(refusal)
 
 
 class TestWhenAUserAbortsItsRun:

@@ -201,7 +201,7 @@ In the image, each address in a step counts from the image's first byte. A LOAD 
 **A program may also use the [scale-up link](scale-up-link.md#a-program-that-uses-the-link)**: a step's tensor may be another card's, and the program may *export* a piece of its own memory, which is to say let the other cards reach it.
 
 - A program that exports is in the header's second layout, or its third if it has [several entries](#a-program-of-several-entries). A LOAD leaves another card's addresses as they are, and opens the port's window on what the program exports.
-- The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it.
+- The port has one window, so one program at a time may export: another's LOAD is refused with `NO_ROOM` until the first's UNLOAD closes it, and it makes no difference whose the other is: [two users](#several-users-of-one-card) of a card have the one window between them. The runtime's error says so.
 - `IDENTIFY` says the card's accelerator ID, whether its link is up and which of the switch's ports it is on.
 
 ### A program of several entries

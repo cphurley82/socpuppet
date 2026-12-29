@@ -521,6 +521,20 @@ class Program:
         )
 
 
+def exports_memory(image: bytes) -> bool:
+    """Whether a program's image lets other cards reach some of its memory.
+
+    `image` is the program as `Program.image` makes it, and what is not one
+    exports nothing.
+    """
+    return (
+        len(image) >= accelerator_program.SIZE
+        and word(image, accelerator_program.VERSION)
+        != accelerator_program.VERSION_FIRST
+        and word(image, accelerator_program.EXPORT_LENGTH) != 0
+    )
+
+
 def uses_the_link(image: bytes) -> bool:
     """Whether a program's image reaches other cards: a step of it does.
 

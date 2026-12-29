@@ -41,7 +41,7 @@ from socpuppet.accelerator_messages import (
     Request,
     Response,
 )
-from socpuppet.accelerator_program import uses_the_link
+from socpuppet.accelerator_program import exports_memory, uses_the_link
 from socpuppet.arena import Arena
 from socpuppet.errors import (
     AcceleratorError,
@@ -323,6 +323,8 @@ class Loading(NamedTuple):
     image: HostBuffer
     life: int
     channel: CardChannel | None = None
+    #: Whether the program exports memory (`Program.export`).
+    exports: bool = False
 
 
 class Job(NamedTuple):
@@ -438,7 +440,9 @@ class CardUser(abc.ABC):
         except BaseException:
             self._driver.free(buffer)
             raise
-        return Loading(id_, buffer, self._life, self._channel)
+        return Loading(
+            id_, buffer, self._life, self._channel, exports_memory(image)
+        )
 
     def finish_load(self, loading: Loading) -> Steps[Handle]:
         """Wait for the card to have loaded what `start_load` sent it.
@@ -454,6 +458,12 @@ class CardUser(abc.ABC):
             response = yield from self.response_to(loading.id)
         finally:
             self._driver.free(loading.image)
+        if response.status == accelerator_response.STATUS_NO_ROOM:
+            raise AcceleratorError(
+                _why_there_is_no_room(exports=loading.exports),
+                status=response.status,
+                detail=response.detail,
+            )
         _check(accelerator_request.OPCODE_LOAD, response)
         return Handle(response.handle, self._life, self._channel)
 
@@ -1009,6 +1019,28 @@ _STATUS_NAMES = {
 def status_name(status: int) -> str:
     """A response's status by its name: ABORTED, for one."""
     return _STATUS_NAMES.get(status, "not a status there is")
+
+
+def _why_there_is_no_room(*, exports: bool) -> str:
+    """What a card's NO_ROOM means for a program, and what to do.
+
+    `exports` is whether the program exports memory: the card does not say
+    which of its reasons it had.
+    """
+    window = (
+        ". Or, since this program exports memory for other cards to reach: "
+        "a card has one export window, for one program at a time, whichever "
+        "user's it is, and another has it. Wait until that program is "
+        "unloaded, or use another card"
+        if exports
+        else ""
+    )
+    return (
+        "The accelerator card has no room for the program (NO_ROOM): it has "
+        "too little memory free, or holds as many programs as it can. "
+        "identify() says how much and how many; unload a program that is no "
+        f"longer needed{window}."
+    )
 
 
 def _check(opcode: int, response: Response) -> None:

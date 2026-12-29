@@ -8,8 +8,12 @@ card: the ones the image's format sets.
 import pytest
 
 from socpuppet import tensor_operations
-from socpuppet.accelerator_messages import word
-from socpuppet.accelerator_program import Program, uses_the_link
+from socpuppet.accelerator_messages import WORD, word
+from socpuppet.accelerator_program import (
+    Program,
+    exports_memory,
+    uses_the_link,
+)
 from socpuppet.regs import accelerator_entry, accelerator_program
 
 
@@ -51,6 +55,30 @@ class TestAProgramThatUsesTheScaleUpLink:
 
     def test_is_not_what_an_image_too_short_for_a_header_is(self):
         assert not uses_the_link(b"spam")
+
+
+class TestAProgramThatExportsMemory:
+    @pytest.fixture
+    def image(self):
+        program = reading_from(None)
+        program.export(16)
+        return program.image()
+
+    def test_is_one_whose_image_says_so(self, image):
+        assert exports_memory(image)
+
+    def test_is_not_one_in_the_first_layout_which_has_no_exports(self, image):
+        in_the_first = bytearray(image)
+        WORD.pack_into(
+            in_the_first,
+            accelerator_program.VERSION,
+            accelerator_program.VERSION_FIRST,
+        )
+
+        assert not exports_memory(bytes(in_the_first))
+
+    def test_is_not_what_an_image_too_short_for_a_header_is(self):
+        assert not exports_memory(b"spam")
 
 
 class TestAProgramsOutput:
