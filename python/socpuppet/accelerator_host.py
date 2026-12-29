@@ -40,6 +40,7 @@ from socpuppet.arena import Arena
 from socpuppet.errors import (
     AcceleratorError,
     CardBootError,
+    CardMemoryError,
     CardWasReset,
     ChannelLost,
     FabricNotReady,
@@ -480,7 +481,8 @@ class CardUser(abc.ABC):
         """Wait for a run to finish, and return its output.
 
         ⚠️ Raises CardWasReset if the card was reset before the run
-        answered: it never will.
+        answered: it never will. Raises CardMemoryError if the program's
+        memory on the card went bad: load the program again.
         """
         self._refuse_anothers(job)
         try:
@@ -901,6 +903,15 @@ def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
     if response.status == accelerator_response.STATUS_OK:
         return
+    if response.status == accelerator_response.STATUS_MEMORY_ERROR:
+        raise CardMemoryError(
+            f"The accelerator card ended request {response.id}: the memory of "
+            "the program it names had an error that could not be corrected, "
+            "so the card will not run it again. Load the program again, which "
+            "writes its memory afresh, and unload this one.",
+            status=response.status,
+            detail=response.detail,
+        )
     name = status_name(response.status)
     raise AcceleratorError(
         f"The accelerator card answered request {response.id} (opcode "

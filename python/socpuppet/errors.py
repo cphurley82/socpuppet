@@ -23,6 +23,17 @@ class AcceleratorError(RuntimeError):
         self.detail = detail
 
 
+class CardMemoryError(AcceleratorError):
+    """A program's memory on the card had an error that was not corrected.
+
+    🎓 A memory finds two flipped bits in a word and cannot put them right, so
+    what the program's weights or tensors were is lost. The card is well, and
+    so is every other program on it, but this one is not run again: load it
+    again, which writes its memory afresh. `detail` is the step a run was at,
+    if one was under way (docs/models/card-errors.md).
+    """
+
+
 class FabricNotReady(RuntimeError):
     """A program that uses the scale-up link was refused: no fabric yet.
 
