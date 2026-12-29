@@ -2,39 +2,54 @@
 /*
  * socpuppet's accelerator card, as a compute accelerator device.
  *
- * The card is a PCIe function with one BAR of registers and an MSI-X
- * vector, and a second if it is joined to its neighbours: its forwarder's,
- * which links.c hands to a fabric manager. Its host keeps two rings in its
- * own memory, one of requests and one of responses; the registers say where
- * the rings are and hold the slot at each end of them, and the card
- * interrupts when the response ring goes from empty to not. The card's
- * firmware copies each request in, and each response and buffer across, with
- * its own DMA. The layouts are the card's register maps, as socpuppet
+ * The card is a PCIe function with one BAR of registers. Its host keeps
+ * pairs of rings in its own memory, each a ring of requests and one of
+ * responses, and the registers say where they are and hold the slot at each
+ * end. The card's firmware copies each request in, and each response and
+ * buffer across, with its own DMA. A pair is a channel. Every card has its
+ * control channel, and a card made for several users has data channels
+ * beside it. The layouts are the card's register maps, as socpuppet
  * generates them for C.
+ *
+ * Each channel has an MSI-X vector, which the card interrupts on when the
+ * channel's response ring goes from empty to not. After those is the vector
+ * of the card's forwarder, if it is joined to its neighbours, which links.c
+ * hands to a fabric manager.
  *
  * This driver owns what a host's kernel owns: the BAR, the vectors, the
  * rings and the memory the card's DMA reaches, the card's enable and its
  * reset, and the waits for its answers, which sleep until it interrupts.
  * The messages are the program's: it sends a request and receives the
  * response, and the driver checks each request before the card sees it,
- * putting the DMA address of each buffer it names in its place. The user
- * API is uapi/drm/socpuppet_accel.h.
+ * putting the DMA address of each buffer it names in its place.
+ *
+ * Whoever opens the device has a channel until it is closed. On a card with
+ * data channels that is one of them, and the control channel, whose
+ * disabling disables them all, is the driver's own. On a card with none it
+ * is the control channel, so one file at a time is open. The rings are
+ * channel.c's, and the user API is uapi/drm/socpuppet_accel.h.
  */
 
+#include <linux/bitfield.h>
+#include <linux/capability.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_accel.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_managed.h>
+#include <drm/drm_print.h>
 #include <drm/drm_vma_manager.h>
 
 #include <socpuppet/regs/accelerator_request.h>
@@ -48,22 +63,30 @@
 /* The card's device ID, as socpuppet.boards.accelerator_card. */
 #define SP_DEVICE_ID		0xacc0
 
-/* The card's MSI-X vectors: its response ring's, and its forwarder's. */
-#define SP_ANSWERED_VECTOR	0
-#define SP_LINKS_VECTOR		1
-#define SP_MOST_VECTORS		2
+/* The control channel's number, and its vector's: each channel's vector has
+ * its number.
+ */
+#define SP_CONTROL_CHANNEL	0
 
-/* How long a file that closes waits for the runs it aborted to end. */
+/* How long a file that closes waits for its runs to end and the card to let go
+ * of its channel, and how often the driver looks after that.
+ */
 #define SP_CLOSE_TIMEOUT_MS	1000
+#define SP_LOOK_AGAIN_MS	100
 
 struct sp_card {
 	struct drm_device drm;
 	void __iomem *registers;
 	struct sp_boot boot;
-	/* Its rings, of requests and of responses. */
-	struct sp_channel channel;
-	/* Whether a file has the card: one at a time. */
-	atomic_t taken;
+	/* Held while the card itself is reset or enabled. */
+	struct mutex starting;
+	/* Its channels, by number: the control channel, and @data_channels
+	 * after it.
+	 */
+	struct sp_channel channels[1 + ACCELERATOR_RINGS_CHANNEL_COUNT];
+	unsigned int data_channels;
+	/* Guards whose each channel is. */
+	struct mutex giving;
 };
 
 /* A buffer object: memory the card's DMA reaches, in one piece. */
@@ -81,6 +104,17 @@ static struct sp_card *to_sp_card(struct drm_device *drm)
 static struct sp_bo *to_sp_bo(struct drm_gem_object *obj)
 {
 	return container_of(obj, struct sp_bo, base);
+}
+
+/* The channel the program has that opened the card as @file. */
+static struct sp_channel *sp_channel_of(struct drm_file *file)
+{
+	return file->driver_priv;
+}
+
+static u32 sp_read(struct sp_card *card, unsigned int reg)
+{
+	return ioread32(card->registers + reg);
 }
 
 static void sp_write(struct sp_card *card, unsigned int reg, u32 value)
@@ -154,29 +188,69 @@ put:
 	return ret;
 }
 
-/*
- * Enable the card once its firmware is there to answer, or with @reset,
- * reset it first, as at power-on. A card that boots from its host is reset
- * by its boot, which this waits for.
- */
-static int sp_start(struct sp_card *card, bool reset)
+/* Wake whoever waits on any channel, to look again. */
+static void sp_wake_everyone(struct sp_card *card)
 {
+	unsigned int i;
+
+	for (i = 0; i <= card->data_channels; i++)
+		wake_up_all(&card->channels[i].answered);
+}
+
+/* A boot has reset the card, and nothing else tells the channels' files. */
+static void sp_boot_was_reset(struct sp_boot *boot)
+{
+	sp_wake_everyone(container_of(boot, struct sp_card, boot));
+}
+
+/*
+ * Bring the card up to where @channel can be enabled, resetting it first with
+ * @reset, as at power-on. Every data channel needs the control channel, which
+ * is enabled if it is not: if it is, nobody's channel is disturbed.
+ */
+static int sp_start_the_card(struct sp_card *card, struct sp_channel *channel,
+			     bool reset)
+{
+	struct sp_channel *control = &card->channels[SP_CONTROL_CHANNEL];
+	int ret = mutex_lock_killable(&card->starting);
+
+	if (ret)
+		return ret;
+	if (reset) {
+		sp_write(card, ACCELERATOR_RINGS_RESET,
+			 ACCELERATOR_RINGS_RESET_CARD);
+		/* The other files' channels have gone, and nothing else tells
+		 * them.
+		 */
+		sp_wake_everyone(card);
+	}
+	if (channel != control && !sp_channel_is_ready(control))
+		ret = sp_channel_enable(control);
+	mutex_unlock(&card->starting);
+	return ret;
+}
+
+/*
+ * Enable @channel, once the card's firmware is there to answer. Every other
+ * channel goes on as it was, unless with @reset: then the card is reset before
+ * that, and with it every channel. A card that boots from its host is reset by
+ * its boot, which this waits for.
+ */
+static int sp_start(struct sp_channel *channel, bool reset)
+{
+	struct sp_card *card = to_sp_card(channel->drm);
 	int ret;
 
 	if (reset && card->boot.from_host)
 		sp_boot_begin(&card->boot);
 	ret = sp_boot_wait(&card->boot);
-	if (ret)
-		return ret;
-	mutex_lock(&card->channel.sending);
-	mutex_lock(&card->channel.receiving);
-	if (reset && !card->boot.from_host)
-		sp_write(card, ACCELERATOR_RINGS_RESET,
-			 ACCELERATOR_RINGS_RESET_CARD);
-	ret = sp_channel_enable(&card->channel);
-	mutex_unlock(&card->channel.receiving);
-	mutex_unlock(&card->channel.sending);
-	return ret;
+	if (!ret)
+		ret = sp_start_the_card(card, channel,
+					reset && !card->boot.from_host);
+	/* Not under the card's lock: it waits for whatever run is in the way,
+	 * and another file's is no concern of whoever resets the card.
+	 */
+	return ret ? ret : sp_channel_enable(channel);
 }
 
 static int sp_enable_ioctl(struct drm_device *drm, void *data,
@@ -186,7 +260,7 @@ static int sp_enable_ioctl(struct drm_device *drm, void *data,
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	ret = sp_start(to_sp_card(drm), false);
+	ret = sp_start(sp_channel_of(file), false);
 	drm_dev_exit(idx);
 	return ret;
 }
@@ -207,7 +281,7 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 		.boot_result = end.result,
 		.boot_stage = end.stage,
 	};
-	if (sp_channel_is_enabled(&card->channel))
+	if (sp_channel_is_enabled(sp_channel_of(file)))
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;
 	if (card->boot.from_host)
 		args->flags |= DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST;
@@ -277,24 +351,35 @@ static bool sp_known_opcode(u32 opcode)
 	}
 }
 
+/*
+ * Whether the request is about the whole card, and so not for a user of one
+ * of its data channels to make. The card would refuse it there.
+ */
+static bool sp_is_the_whole_cards(u32 opcode)
+{
+	return opcode == ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID;
+}
+
 static int sp_send_ioctl(struct drm_device *drm, void *data,
 			 struct drm_file *file)
 {
 	struct drm_socpuppet_send *args = data;
-	struct sp_card *card = to_sp_card(drm);
 	__le32 request[SP_REQUEST_WORDS];
 	struct sp_sent *sent;
+	u32 id, opcode;
 	int idx, ret;
-	u32 id;
 
 	if (args->length != ACCELERATOR_REQUEST_SIZE || args->pad)
 		return -EINVAL;
 	if (copy_from_user(request, u64_to_user_ptr(args->request),
 			   sizeof(request)))
 		return -EFAULT;
-	if (!sp_known_opcode(le32_to_cpu(request[ACCELERATOR_REQUEST_OPCODE /
-						 sizeof(__le32)])))
+	opcode = le32_to_cpu(request[ACCELERATOR_REQUEST_OPCODE /
+				     sizeof(__le32)]);
+	if (!sp_known_opcode(opcode))
 		return -EINVAL;
+	if (sp_channel_of(file)->number && sp_is_the_whole_cards(opcode))
+		return -EPERM;
 	sent = kzalloc(sizeof(*sent), GFP_KERNEL);
 	if (!sent)
 		return -ENOMEM;
@@ -314,7 +399,7 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 		goto release;
 	}
 	id = le32_to_cpu(request[ACCELERATOR_REQUEST_ID / sizeof(__le32)]);
-	ret = sp_channel_send(&card->channel, request, id, sent);
+	ret = sp_channel_send(sp_channel_of(file), request, id, sent);
 	drm_dev_exit(idx);
 	if (!ret)
 		return 0;
@@ -327,7 +412,7 @@ static int sp_receive_ioctl(struct drm_device *drm, void *data,
 			    struct drm_file *file)
 {
 	struct drm_socpuppet_receive *args = data;
-	struct sp_channel *channel = &to_sp_card(drm)->channel;
+	struct sp_channel *channel = sp_channel_of(file);
 	__le32 response[SP_RESPONSE_WORDS];
 	long waited;
 	int idx, ret;
@@ -357,15 +442,15 @@ static int sp_abort_ioctl(struct drm_device *drm, void *data,
 			  struct drm_file *file)
 {
 	struct drm_socpuppet_abort *args = data;
-	int idx;
+	int idx, ret;
 
 	if (args->pad)
 		return -EINVAL;
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	sp_channel_abort(&to_sp_card(drm)->channel, args->id);
+	ret = sp_channel_abort(sp_channel_of(file), args->id);
 	drm_dev_exit(idx);
-	return 0;
+	return ret;
 }
 
 static int sp_reset_ioctl(struct drm_device *drm, void *data,
@@ -373,16 +458,77 @@ static int sp_reset_ioctl(struct drm_device *drm, void *data,
 {
 	int idx, ret;
 
+	/* It would take every other user's channel away. */
+	if (sp_channel_of(file)->number && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
-	ret = sp_start(to_sp_card(drm), true);
+	ret = sp_start(sp_channel_of(file), true);
 	drm_dev_exit(idx);
 	return ret;
 }
 
+/*
+ * Take a channel back that was left, if the card has let go of it by now, and
+ * with it the memory the card may have been using until then.
+ */
+static void sp_take_back(struct sp_channel *channel)
+{
+	lockdep_assert_held(&to_sp_card(channel->drm)->giving);
+	if (channel->user != SP_CHANNEL_LEFT ||
+	    !sp_channel_is_let_go(channel))
+		return;
+	sp_channel_forget(channel);
+	channel->user = SP_CHANNEL_FREE;
+	drm_info(channel->drm, "the card has let go of channel %u\n",
+		 channel->number);
+}
+
+static void sp_letting_go(struct work_struct *work)
+{
+	struct sp_channel *channel = container_of(to_delayed_work(work),
+						  struct sp_channel,
+						  letting_go);
+	int idx;
+
+	if (!drm_dev_enter(channel->drm, &idx))
+		return;
+	scoped_guard(mutex, &to_sp_card(channel->drm)->giving) {
+		sp_take_back(channel);
+		if (channel->user == SP_CHANNEL_LEFT)
+			schedule_delayed_work(&channel->letting_go,
+					      msecs_to_jiffies(SP_LOOK_AGAIN_MS));
+	}
+	drm_dev_exit(idx);
+}
+
+/*
+ * Give the file the lowest channel that is free: a data channel, or the
+ * control channel of a card that has no others.
+ */
 static int sp_open(struct drm_device *drm, struct drm_file *file)
 {
-	return atomic_cmpxchg(&to_sp_card(drm)->taken, 0, 1) ? -EBUSY : 0;
+	struct sp_card *card = to_sp_card(drm);
+	int idx, ret = -EBUSY;
+	unsigned int i;
+
+	if (!drm_dev_enter(drm, &idx))
+		return -ENODEV;
+	scoped_guard(mutex, &card->giving) {
+		for (i = !!card->data_channels; i <= card->data_channels; i++) {
+			struct sp_channel *channel = &card->channels[i];
+
+			sp_take_back(channel);
+			if (channel->user != SP_CHANNEL_FREE)
+				continue;
+			channel->user = SP_CHANNEL_TAKEN;
+			file->driver_priv = channel;
+			ret = 0;
+			break;
+		}
+	}
+	drm_dev_exit(idx);
+	return ret;
 }
 
 /*
@@ -399,40 +545,74 @@ static bool sp_drained(struct sp_channel *channel)
 }
 
 /*
- * The file that had the card has closed: stop its runs, wait a moment for the
- * card to answer what it was asked, and disable it. What the card still has
- * not answered keeps its BOs until the card is enabled again, by which time
- * its firmware has let go of them.
+ * Disable the control channel, which the file that had the card has closed:
+ * stop its runs, and wait a moment for the card to answer what it was asked.
+ * What the card still has not answered keeps its BOs until the card is enabled
+ * again, by which time its firmware has let go of them.
  */
+static enum sp_channel_user sp_leave_the_card(struct sp_channel *channel)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(SP_CLOSE_TIMEOUT_MS);
+
+	if (!xa_empty(&channel->unanswered))
+		sp_channel_abort(channel, channel->last_id);
+	while (!sp_drained(channel)) {
+		long left = (long)(deadline - jiffies);
+
+		if (left <= 0)
+			break;
+		wait_event_timeout(channel->answered,
+				   sp_channel_has_answered(channel), left);
+	}
+	sp_channel_disable(channel);
+	return SP_CHANNEL_FREE;
+}
+
+/*
+ * Disable a data channel, whose file has closed. The card stops its runs and
+ * unloads its programs, once it hears of it. That is between one request and
+ * the next, or in the middle of a run of the channel's own, so another user's
+ * long run may be in the way: then the channel is nobody's for now, and what
+ * the card may still read or write stays where it is.
+ */
+static enum sp_channel_user sp_leave_a_channel(struct sp_channel *channel)
+{
+	sp_channel_disable(channel);
+	if (sp_channel_wait_until_let_go(channel,
+					 SP_CLOSE_TIMEOUT_MS * USEC_PER_MSEC)) {
+		drm_warn(channel->drm,
+			 "the card has not let go of channel %u in %d ms: its memory is kept until it has, or is reset\n",
+			 channel->number, SP_CLOSE_TIMEOUT_MS);
+		return SP_CHANNEL_LEFT;
+	}
+	sp_channel_forget(channel);
+	return SP_CHANNEL_FREE;
+}
+
 static void sp_postclose(struct drm_device *drm, struct drm_file *file)
 {
-	struct sp_card *card = to_sp_card(drm);
-	struct sp_channel *channel = &card->channel;
-	unsigned long deadline = jiffies + msecs_to_jiffies(SP_CLOSE_TIMEOUT_MS);
+	struct sp_channel *channel = sp_channel_of(file);
+	enum sp_channel_user user;
 	int idx;
 
-	if (drm_dev_enter(drm, &idx)) {
-		if (!xa_empty(&channel->unanswered))
-			sp_channel_abort(channel, channel->last_id);
-		while (!sp_drained(channel)) {
-			long left = (long)(deadline - jiffies);
-
-			if (left <= 0)
-				break;
-			wait_event_timeout(channel->answered,
-					   sp_channel_has_answered(channel),
-					   left);
-		}
-		sp_channel_disable(channel);
-		drm_dev_exit(idx);
+	/* A card that has gone took its channels with it. */
+	if (!drm_dev_enter(drm, &idx))
+		return;
+	user = channel->number ? sp_leave_a_channel(channel) :
+				 sp_leave_the_card(channel);
+	scoped_guard(mutex, &to_sp_card(drm)->giving) {
+		channel->user = user;
+		if (user == SP_CHANNEL_LEFT)
+			schedule_delayed_work(&channel->letting_go,
+					      msecs_to_jiffies(SP_LOOK_AGAIN_MS));
 	}
-	atomic_set(&card->taken, 0);
+	drm_dev_exit(idx);
 }
 
 static __poll_t sp_poll(struct file *filp, poll_table *wait)
 {
 	struct drm_file *file = filp->private_data;
-	struct sp_channel *channel = &to_sp_card(file->minor->dev)->channel;
+	struct sp_channel *channel = sp_channel_of(file);
 
 	poll_wait(filp, &channel->answered, wait);
 	return sp_channel_has_answered(channel) ? EPOLLIN | EPOLLRDNORM : 0;
@@ -475,21 +655,75 @@ static irqreturn_t sp_interrupt(int irq, void *data)
 {
 	struct sp_card *card = data;
 
-	/* The vector is the responses' and a boot's: see to both. */
+	/* The vector is the control channel's responses' and a boot's: see to
+	 * both. A boot is news for every channel: the card was reset.
+	 */
 	sp_boot_interrupt(&card->boot);
-	wake_up_all(&card->channel.answered);
+	sp_wake_everyone(card);
 	return IRQ_HANDLED;
+}
+
+static irqreturn_t sp_channel_interrupt(int irq, void *data)
+{
+	struct sp_channel *channel = data;
+
+	wake_up_all(&channel->answered);
+	return IRQ_HANDLED;
+}
+
+/*
+ * Take the card's vectors: one for each channel, by its number, and the next
+ * for its forwarder's links, if it has a forwarder. A card that has more keeps
+ * them to itself.
+ */
+static int sp_take_the_vectors(struct sp_card *card, struct pci_dev *pdev)
+{
+	unsigned int links = 1 + card->data_channels;
+	struct device *dev = &pdev->dev;
+	bool has_links = sp_read(card, ACCELERATOR_RINGS_FORWARDER);
+	unsigned int i;
+	int vectors, ret;
+
+	vectors = pci_alloc_irq_vectors(pdev, links, links + has_links,
+					PCI_IRQ_MSIX);
+	if (vectors < 0)
+		return vectors;
+	ret = devm_request_irq(dev, pci_irq_vector(pdev, SP_CONTROL_CHANNEL),
+			       sp_interrupt, 0, dev_name(dev), card);
+	if (ret)
+		return ret;
+	for (i = 1; i <= card->data_channels; i++) {
+		const char *name = devm_kasprintf(dev, GFP_KERNEL,
+						  "%s-channel%u",
+						  dev_name(dev), i);
+
+		if (!name)
+			return -ENOMEM;
+		ret = devm_request_irq(dev, pci_irq_vector(pdev, i),
+				       sp_channel_interrupt, 0, name,
+				       &card->channels[i]);
+		if (ret)
+			return ret;
+	}
+	return vectors > links ? devm_sp_links_register(pdev, links) : 0;
 }
 
 static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct device *dev = &pdev->dev;
 	struct sp_card *card;
-	int vectors, ret;
+	unsigned int i;
+	int ret;
 
 	card = devm_drm_dev_alloc(dev, &sp_driver, struct sp_card, drm);
 	if (IS_ERR(card))
 		return PTR_ERR(card);
+	ret = drmm_mutex_init(&card->drm, &card->starting);
+	if (!ret)
+		ret = drmm_mutex_init(&card->drm, &card->giving);
+	if (ret)
+		return ret;
+
 	ret = pcim_enable_device(pdev);
 	if (ret)
 		return ret;
@@ -501,24 +735,19 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(card->registers))
 		return PTR_ERR(card->registers);
 	sp_boot_init(&card->boot, dev, card->registers,
-		     card->drm.debugfs_root);
-	ret = sp_channel_init(&card->channel, &card->drm, card->registers);
-	if (ret)
-		return ret;
-
-	/* One vector, or two, for a card joined to its neighbours. */
-	vectors = pci_alloc_irq_vectors(pdev, 1, SP_MOST_VECTORS, PCI_IRQ_MSIX);
-	if (vectors < 0)
-		return vectors;
-	ret = devm_request_irq(dev, pci_irq_vector(pdev, SP_ANSWERED_VECTOR),
-			       sp_interrupt, 0, dev_name(dev), card);
-	if (ret)
-		return ret;
-	if (vectors > SP_LINKS_VECTOR) {
-		ret = devm_sp_links_register(pdev, SP_LINKS_VECTOR);
+		     card->drm.debugfs_root, sp_boot_was_reset);
+	card->data_channels = FIELD_GET(ACCELERATOR_RINGS_STATUS_CHANNELS_MASK,
+					sp_read(card, ACCELERATOR_RINGS_STATUS));
+	for (i = 0; i <= card->data_channels; i++) {
+		ret = sp_channel_init(&card->channels[i], &card->drm,
+				      card->registers, i);
 		if (ret)
 			return ret;
+		INIT_DELAYED_WORK(&card->channels[i].letting_go, sp_letting_go);
 	}
+	ret = sp_take_the_vectors(card, pdev);
+	if (ret)
+		return ret;
 
 	pci_set_drvdata(pdev, card);
 	ret = drm_dev_register(&card->drm, 0);
@@ -531,6 +760,7 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 static void sp_remove(struct pci_dev *pdev)
 {
 	struct sp_card *card = pci_get_drvdata(pdev);
+	unsigned int i;
 
 	/* First, or the unplugging would wait for a program that waits for a
 	 * boot.
@@ -538,11 +768,25 @@ static void sp_remove(struct pci_dev *pdev)
 	sp_boot_stop(&card->boot);
 	drm_dev_unplug(&card->drm);
 	/* A program waiting for the card hears that it has gone. */
-	wake_up_all(&card->channel.answered);
-	sp_channel_disable(&card->channel);
+	sp_wake_everyone(card);
+	for (i = 0; i <= card->data_channels; i++)
+		cancel_delayed_work_sync(&card->channels[i].letting_go);
+	/*
+	 * Only a reset says that the card has let go of its control channel's
+	 * rings, which are freed after this. A card that has answered all it
+	 * was asked, and has no other channels, has nothing under way to touch
+	 * them with, and its firmware goes on running for the next driver.
+	 */
+	if (card->data_channels ||
+	    !xa_empty(&card->channels[SP_CONTROL_CHANNEL].unanswered))
+		sp_write(card, ACCELERATOR_RINGS_RESET,
+			 ACCELERATOR_RINGS_RESET_CARD);
+	else
+		sp_channel_disable(&card->channels[SP_CONTROL_CHANNEL]);
 	/* No DMA of the card's reaches the BOs it was given after this. */
 	pci_clear_master(pdev);
-	sp_channel_forget(&card->channel);
+	for (i = 0; i <= card->data_channels; i++)
+		sp_channel_forget(&card->channels[i]);
 }
 
 static const struct pci_device_id sp_ids[] = {

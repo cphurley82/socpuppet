@@ -11,6 +11,7 @@
 #include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 
 #include <drm/drm_device.h>
@@ -23,8 +24,22 @@
 #define SP_REQUEST_WORDS	(ACCELERATOR_REQUEST_SIZE / sizeof(__le32))
 #define SP_RESPONSE_WORDS	(ACCELERATOR_RESPONSE_SIZE / sizeof(__le32))
 
+/* Whose a channel is. The control channel of a card with data channels is
+ * nobody's but the driver's own, and this says nothing of it.
+ */
+enum sp_channel_user {
+	/* Nobody's: the next file to be opened may have it. */
+	SP_CHANNEL_FREE,
+	/* A file's. */
+	SP_CHANNEL_TAKEN,
+	/* Nobody's, and the card has not let go of it. */
+	SP_CHANNEL_LEFT,
+};
+
 struct sp_channel {
 	struct drm_device *drm;
+	/* 0 is the control channel, and the data channels go from 1. */
+	unsigned int number;
 	/* The channel's own block of the card's registers. */
 	void __iomem *registers;
 	/* Woken by the card's interrupt, and when the card goes away. */
@@ -42,6 +57,11 @@ struct sp_channel {
 	u32 response_head;
 	/* What each request the card has not answered holds, by its ID. */
 	struct xarray unanswered;
+	/* Whose it is, which card.c keeps, and the work that looks whether the
+	 * card has let go of one that was left.
+	 */
+	enum sp_channel_user user;
+	struct delayed_work letting_go;
 };
 
 /* The BOs a request names, kept until the card has answered it. */
@@ -52,14 +72,19 @@ struct sp_sent {
 /* Let go of what a request held. */
 void sp_release_sent(struct sp_sent *sent);
 
-/* Get the channel ready whose registers are at @registers, with rings of its
- * own, which it keeps until the driver lets go of the card.
+/* Get channel @number ready, of the card whose registers are at @registers,
+ * with rings of its own, which it keeps until the driver lets go of the card.
  */
 int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
-		    void __iomem *registers);
+		    void __iomem *registers, unsigned int number);
 
-/* Set the channel's rings up, both empty, enable it, and wait for the card to
- * say it is ready. Called with both rings' locks held.
+/*
+ * Set the channel's rings up, both empty, enable it, and wait for the card to
+ * say it is ready: -ETIMEDOUT if it does not in time. It may take a while: the
+ * card looks at its channels between one run and the next. A data channel can
+ * be enabled only while the control channel is ready, and it is -EIO if the
+ * card is reset meanwhile. A program that is killed waits no longer, and nor
+ * does one whose card has gone.
  */
 int sp_channel_enable(struct sp_channel *channel);
 
@@ -69,9 +94,26 @@ void sp_channel_disable(struct sp_channel *channel);
 /* Whether the host has the channel enabled: a reset of the card disables it. */
 bool sp_channel_is_enabled(struct sp_channel *channel);
 
+/* Whether the card takes requests from the channel. */
+bool sp_channel_is_ready(struct sp_channel *channel);
+
+/*
+ * Whether the card has let go of a data channel that is disabled: until then
+ * it may read and write the channel's rings, and the BOs of its requests. The
+ * control channel has no such word: nothing but a reset says the card has let
+ * go of that one, or its being ready again.
+ */
+bool sp_channel_is_let_go(struct sp_channel *channel);
+
+/* Wait for that, up to @timeout_us, which is not 0: -ETIMEDOUT if it is not. */
+int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us);
+
 /*
  * Put @request, whose ID is @id, in the ring, once the card has left room, and
  * ring. The channel keeps @sent until the card has answered, unless this fails.
+ *
+ * This and the next two fail with -EIO on a data channel that is not enabled,
+ * as after a reset of the card.
  */
 int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
 		    struct sp_sent *sent);
@@ -83,17 +125,16 @@ int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
 int sp_channel_receive(struct sp_channel *channel, __le32 *response);
 
 /* Stop the run of request @id, and those before it. */
-void sp_channel_abort(struct sp_channel *channel, u32 id);
+int sp_channel_abort(struct sp_channel *channel, u32 id);
 
 /*
- * Whether the card has a response for the host, or has gone: either way a
- * wait for it is over.
+ * Whether the card has a response for the host, or never will, having gone or
+ * lost the channel: either way a wait for it is over.
  */
 bool sp_channel_has_answered(struct sp_channel *channel);
 
 /* Let go of what every unanswered request holds: the card has forgotten
- * them. Called with both rings' locks held, or once the card has gone and
- * no ioctl is left in it.
+ * them. Called with both rings' locks held, or once no ioctl can be in it.
  */
 void sp_channel_forget(struct sp_channel *channel);
 

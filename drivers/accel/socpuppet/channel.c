@@ -9,8 +9,11 @@
  * answered it.
  */
 
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 
 #include <drm/drm_drv.h>
@@ -22,12 +25,11 @@
 
 /* How many slots each ring has: one is always empty. */
 #define SP_SLOTS		32
-/* How long the card's firmware may take to say it is ready, and how often
- * the driver looks; how long a request may wait for room in its ring.
+/* How long a program waits for the card's firmware to say it is ready, or for
+ * room in its ring, and how often the driver looks.
  */
-#define SP_READY_TIMEOUT_US	(10 * USEC_PER_SEC)
+#define SP_PATIENCE_MS		(10 * MSEC_PER_SEC)
 #define SP_LOOK_US		1000
-#define SP_ROOM_TIMEOUT_US	(10 * USEC_PER_SEC)
 
 static u32 sp_channel_read(struct sp_channel *channel, unsigned int reg)
 {
@@ -72,12 +74,14 @@ void sp_channel_forget(struct sp_channel *channel)
 }
 
 int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
-		    void __iomem *registers)
+		    void __iomem *registers, unsigned int number)
 {
 	int ret;
 
 	channel->drm = drm;
-	channel->registers = registers;
+	channel->number = number;
+	channel->registers = registers +
+			     number * ACCELERATOR_RINGS_CHANNEL_STRIDE;
 	init_waitqueue_head(&channel->answered);
 	xa_init(&channel->unanswered);
 	ret = drmm_mutex_init(drm, &channel->sending);
@@ -96,17 +100,103 @@ int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
 	return channel->requests && channel->responses ? 0 : -ENOMEM;
 }
 
+void sp_channel_disable(struct sp_channel *channel)
+{
+	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL, 0);
+}
+
+bool sp_channel_is_enabled(struct sp_channel *channel)
+{
+	return sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL) &
+	       ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE;
+}
+
+bool sp_channel_is_ready(struct sp_channel *channel)
+{
+	return sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_STATUS) &
+	       ACCELERATOR_RINGS_CHANNEL_STATUS_READY;
+}
+
+bool sp_channel_is_let_go(struct sp_channel *channel)
+{
+	return !channel->number ||
+	       !(sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_STATUS) &
+		 ACCELERATOR_RINGS_CHANNEL_STATUS_RELEASING);
+}
+
+int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us)
+{
+	bool let_go;
+
+	return read_poll_timeout(sp_channel_is_let_go, let_go, let_go,
+				 SP_LOOK_US, timeout_us, false, channel);
+}
+
+/*
+ * Whether a file has lost its data channel, or has not enabled it yet. A card
+ * that was reset, or disabled, has disabled every one, and only a channel's own
+ * file enables it again. The control channel, which is a file's on a card with
+ * no others, is as it always was: a wait on it goes on until its timeout.
+ */
+static bool sp_channel_is_lost(struct sp_channel *channel)
+{
+	return channel->number && !sp_channel_is_enabled(channel);
+}
+
+static bool sp_channel_is_ready_or_lost(struct sp_channel *channel)
+{
+	return sp_channel_is_ready(channel) || sp_channel_is_lost(channel);
+}
+
+/* The slot after the next request's, which is the head of a full ring. */
+static u32 sp_channel_next_tail(struct sp_channel *channel)
+{
+	return (channel->request_tail + 1) % SP_SLOTS;
+}
+
+static bool sp_channel_has_room_or_is_lost(struct sp_channel *channel)
+{
+	return sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_REQUEST_HEAD) !=
+		       sp_channel_next_tail(channel) ||
+	       sp_channel_is_lost(channel);
+}
+
+/*
+ * Wait for a program until @is_so of the channel, looking every so often:
+ * -ETIMEDOUT at @deadline, -EINTR if the program is killed, and -ENODEV if the
+ * driver is letting go of the card, which waits for this to end.
+ */
+static int sp_channel_wait(struct sp_channel *channel,
+			   bool (*is_so)(struct sp_channel *channel),
+			   unsigned long deadline)
+{
+	while (!is_so(channel)) {
+		if (drm_dev_is_unplugged(channel->drm))
+			return -ENODEV;
+		if (fatal_signal_pending(current))
+			return -EINTR;
+		if (time_after(jiffies, deadline))
+			return is_so(channel) ? 0 : -ETIMEDOUT;
+		usleep_range(SP_LOOK_US / 2, SP_LOOK_US);
+	}
+	return 0;
+}
+
 int sp_channel_enable(struct sp_channel *channel)
 {
-	u32 status;
+	unsigned long deadline = jiffies + msecs_to_jiffies(SP_PATIENCE_MS);
 	int ret;
 
-	lockdep_assert_held(&channel->sending);
-	lockdep_assert_held(&channel->receiving);
-	/* Disabled first, so that enabling empties the rings even of a card
+	guard(mutex)(&channel->sending);
+	guard(mutex)(&channel->receiving);
+	/* Disabled first, so that enabling empties the rings even of a channel
 	 * that was enabled: the card forgets what it was asked.
 	 */
 	sp_channel_disable(channel);
+	/* The card drops the enabling of one that it has not let go of. */
+	ret = sp_channel_wait(channel, sp_channel_is_let_go, deadline);
+	if (ret)
+		return ret;
 	sp_channel_write_address(channel,
 				 ACCELERATOR_RINGS_CHANNEL_REQUEST_BASE_LOW,
 				 channel->requests_dma);
@@ -121,40 +211,33 @@ int sp_channel_enable(struct sp_channel *channel)
 	WRITE_ONCE(channel->response_head, 0);
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL,
 			 ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
-	ret = read_poll_timeout(sp_channel_read, status,
-				status & ACCELERATOR_RINGS_CHANNEL_STATUS_READY,
-				SP_LOOK_US, SP_READY_TIMEOUT_US, false, channel,
-				ACCELERATOR_RINGS_CHANNEL_STATUS);
+	ret = sp_channel_wait(channel, sp_channel_is_ready_or_lost, deadline);
+	if (!ret && sp_channel_is_lost(channel))
+		ret = -EIO;
 	/* Ready is the firmware's word that it holds nothing from before. */
 	if (!ret)
 		sp_channel_forget(channel);
+	else if (channel->number)
+		/* Its user is told that it has none, so it is not to have one
+		 * after all when the card gets round to it.
+		 */
+		sp_channel_disable(channel);
 	return ret;
-}
-
-void sp_channel_disable(struct sp_channel *channel)
-{
-	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL, 0);
-}
-
-bool sp_channel_is_enabled(struct sp_channel *channel)
-{
-	return sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL) &
-	       ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE;
 }
 
 /* Put @request in the ring, once the card has left room, and ring. */
 static int sp_channel_ring(struct sp_channel *channel, const __le32 *request)
 {
-	u32 next = (channel->request_tail + 1) % SP_SLOTS;
-	u32 head;
+	u32 next = sp_channel_next_tail(channel);
 	int ret;
 
 	lockdep_assert_held(&channel->sending);
-	ret = read_poll_timeout(sp_channel_read, head, head != next, SP_LOOK_US,
-				SP_ROOM_TIMEOUT_US, false, channel,
-				ACCELERATOR_RINGS_CHANNEL_REQUEST_HEAD);
+	ret = sp_channel_wait(channel, sp_channel_has_room_or_is_lost,
+			      jiffies + msecs_to_jiffies(SP_PATIENCE_MS));
 	if (ret)
 		return ret;
+	if (sp_channel_is_lost(channel))
+		return -EIO;
 	memcpy(channel->requests + channel->request_tail * SP_REQUEST_WORDS,
 	       request, ACCELERATOR_REQUEST_SIZE);
 	channel->request_tail = next;
@@ -186,6 +269,8 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	u32 tail, head, id;
 
 	guard(mutex)(&channel->receiving);
+	if (sp_channel_is_lost(channel))
+		return -EIO;
 	tail = sp_channel_read(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL);
 	head = channel->response_head;
 	if (tail == head)
@@ -203,9 +288,12 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	return 0;
 }
 
-void sp_channel_abort(struct sp_channel *channel, u32 id)
+int sp_channel_abort(struct sp_channel *channel, u32 id)
 {
+	if (sp_channel_is_lost(channel))
+		return -EIO;
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_ABORT, id);
+	return 0;
 }
 
 bool sp_channel_has_answered(struct sp_channel *channel)
@@ -216,7 +304,8 @@ bool sp_channel_has_answered(struct sp_channel *channel)
 	if (drm_dev_enter(channel->drm, &idx)) {
 		answered = sp_channel_read(channel,
 					   ACCELERATOR_RINGS_CHANNEL_RESPONSE_TAIL) !=
-			   READ_ONCE(channel->response_head);
+			   READ_ONCE(channel->response_head) ||
+			   sp_channel_is_lost(channel);
 		drm_dev_exit(idx);
 	}
 	return answered;
