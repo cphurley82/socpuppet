@@ -13,7 +13,7 @@ Zephyr application, takes some as it is.
 import pytest
 
 import socpuppet as sp
-from card_kinds import STAND_IN, ZEPHYR, programs_of
+from card_kinds import STAND_IN, ZEPHYR, programs_of, taking_its_time
 from channel_host import ChannelHost
 from socpuppet.accelerator_messages import Request
 from socpuppet.boards.accelerator import (
@@ -33,23 +33,6 @@ LONG_ENOUGH = sp.us(500)
 #: together as two things that the firmware does, and until it has done all
 #: that the enabling asks for, for which the real one takes up to 90 µs.
 MOMENTS = range(0, sp.us(150), sp.ns(10))
-
-
-def taking_its_time(script):
-    """🎭 `script`, with a microsecond gone before each thing it does."""
-
-    def steps():
-        doing = script()
-        answer = None
-        while True:
-            try:
-                operation = doing.send(answer)
-            except StopIteration:
-                return
-            yield sp.wait(sp.us(1))
-            answer = yield operation
-
-    return steps
 
 
 @pytest.fixture(params=[STAND_IN, ZEPHYR])

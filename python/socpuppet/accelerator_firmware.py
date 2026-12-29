@@ -414,16 +414,26 @@ class AcceleratorFirmware:
             if program.channel == number:
                 yield from self._forget(handle)
 
+    def _let_go_of_the_disabled(self) -> Steps[None]:
+        """Let go of every channel whose host has disabled it by now."""
+        count = 1 + (yield from self._get(accelerator_frontend.CHANNELS))
+        for number in range(count):
+            if (yield from self._is_disabled(number)):
+                yield from self._the_host_disabled(number)
+
     def _the_host_enabled(self, number: int) -> Steps[None]:
         yield from self._acknowledge(
             number, accelerator_frontend.CHANNEL_STATUS_ENABLED
         )
-        # The host may have disabled the card and enabled it again just before
-        # that write, which then acknowledged both enablings. No second ENABLED
-        # will come, so the disabling is seen to now: the next time round it
-        # would let go of the card, and nothing would take it as enabled again.
-        if (yield from self._is_disabled(number)):
-            yield from self._the_host_disabled(number)
+        # A host that sees this channel ready may count on the card having let
+        # go of every one that it disabled before it enabled this.
+        #
+        # This one may be among them: the host may have disabled the card and
+        # enabled it again just before that write, which then acknowledged both
+        # enablings. No second ENABLED will come, and the next time round the
+        # disabling would let go of the card with nothing to take it as enabled
+        # again.
+        yield from self._let_go_of_the_disabled()
         channel = _Channel(
             number,
             requests=(

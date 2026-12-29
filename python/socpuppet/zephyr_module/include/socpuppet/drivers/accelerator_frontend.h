@@ -32,8 +32,10 @@
  *	if (happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED) {
  *		accelerator_frontend_acknowledge(dev, channel,
  *			ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
- *		... if accelerator_frontend_disabled(dev, channel) by now, do
- *		as above first: the host may have enabled it again since,
+ *		... for every channel that accelerator_frontend_disabled()
+ *		says is disabled by now, do as above first: once this one is
+ *		ready, the host counts on those it disabled earlier being let
+ *		go of. This one may be among them, and enabled again since,
  *		which has just been acknowledged too ...
  *		accelerator_frontend_get_rings(dev, channel, &requests, &responses);
  *		is_ready = accelerator_frontend_say_ready(dev, channel);

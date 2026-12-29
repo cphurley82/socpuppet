@@ -191,6 +191,18 @@ static void the_host_disabled(uint32_t number)
 					 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
 }
 
+/* Lets go of every channel whose host has disabled it by now. */
+static void let_go_of_the_disabled(void)
+{
+	uint32_t count = 1 + accelerator_frontend_channels(card_frontend);
+
+	for (uint32_t number = 0; number < count; number++) {
+		if (accelerator_frontend_disabled(card_frontend, number)) {
+			the_host_disabled(number);
+		}
+	}
+}
+
 static void the_host_enabled(uint32_t number)
 {
 	struct channel *channel = &channels[number];
@@ -198,14 +210,16 @@ static void the_host_enabled(uint32_t number)
 	accelerator_frontend_acknowledge(card_frontend, number,
 					 ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
 	/*
-	 * The host may have disabled the card and enabled it again just before
-	 * that write, which then acknowledged both enablings. No second ENABLED
-	 * will come, so the disabling is seen to now: the next time round it
-	 * would let go of the card, and nothing would take it as enabled again.
+	 * A host that sees this channel ready may count on the card having let
+	 * go of every one that it disabled before it enabled this.
+	 *
+	 * This one may be among them: the host may have disabled the card and
+	 * enabled it again just before that write, which then acknowledged both
+	 * enablings. No second ENABLED will come, and the next time round the
+	 * disabling would let go of the card with nothing to take it as enabled
+	 * again.
 	 */
-	if (accelerator_frontend_disabled(card_frontend, number)) {
-		the_host_disabled(number);
-	}
+	let_go_of_the_disabled();
 	accelerator_frontend_get_rings(card_frontend, number, &channel->requests,
 				       &channel->responses);
 	channel->is_ready = accelerator_frontend_say_ready(card_frontend, number);

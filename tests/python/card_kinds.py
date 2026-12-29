@@ -8,6 +8,7 @@ same: a test takes a kind from `CARD_KINDS`, and gives its board what
 `programs_of` says.
 """
 
+import socpuppet as sp
 from card_with_a_cpu import FIRMWARE, LOADER, ROM
 from cast import ROM_FOR_A_32_BIT_CPU
 from socpuppet.boards.accelerator_card import CardPrograms
@@ -43,3 +44,20 @@ def programs_of(kind, firmware, *, from_rom=False):
         return CardPrograms(image=image, from_host=True)
     rom = str(firmware(ROM_FOR_A_32_BIT_CPU)) if from_rom else None
     return CardPrograms(image=image, rom=rom)
+
+
+def taking_its_time(script):
+    """🎭 `script`, with a microsecond gone before each thing it does."""
+
+    def steps():
+        doing = script()
+        answer = None
+        while True:
+            try:
+                operation = doing.send(answer)
+            except StopIteration:
+                return
+            yield sp.wait(sp.us(1))
+            answer = yield operation
+
+    return steps

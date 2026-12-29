@@ -16,7 +16,7 @@ import struct
 import pytest
 
 import socpuppet as sp
-from card_kinds import CARD_KINDS, programs_of
+from card_kinds import CARD_KINDS, programs_of, taking_its_time
 from card_programs import FLOAT, adding, exporting, taking, waiting_for_nobody
 from channel_host import MEMORY_SIZE, SLOTS, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Identity, Request
@@ -59,12 +59,17 @@ def a_card_with_two_channels_runs(request, firmware):
     platform, which has recorded all that the card sent the host. The steps may
     ask `lets_other_cards_in()`: whether the card's scale-up port has its
     window on a program's memory open. With a `quantum`, no CPU runs further
-    ahead of the host than that (`Platform.quantum`).
+    ahead of the host than that (`Platform.quantum`). 🎭 The stand-in takes no
+    time over what it does, so what it does first does not show: with
+    `takes_its_time` it takes some, as the real firmware does.
     """
 
-    def run(steps, *, quantum=None):
+    def run(steps, *, quantum=None, takes_its_time=False):
         returned = []
         programs = programs_of(request.param, firmware)
+        script = programs.script
+        if script and takes_its_time:
+            script = taking_its_time(script)
         images = programs.images()
 
         def host():
@@ -85,7 +90,7 @@ def a_card_with_two_channels_runs(request, firmware):
 
         board = accelerator(
             host=host,
-            firmware=programs.script,
+            firmware=script,
             boot=programs.boot,
             channels=2,
             trace=True,
@@ -603,6 +608,36 @@ class TestWhenAChannelAbortsRuns:
         response, _ = a_card_with_two_channels_runs(steps)
 
         assert response.status == OK
+
+
+class TestWhenOneChannelIsDisabledAndThenAnotherIsEnabled:
+    #: As long as the host is between two looks, and as a CPU may be ahead of
+    #: it: shorter than a firmware takes to let go of a channel.
+    A_LOOK = sp.ns(100)
+
+    def test_the_first_is_let_go_of_by_the_time_the_other_is_ready(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from one.disable()
+            waits = yield from card.load(waiting_for_nobody())
+            job = yield from card.execute(waits, bytes(16), 16)
+            yield sp.wait(LONG_ENOUGH)
+            # The card hears of both at once, when the run has ended, and one
+            # that takes its channels in order comes to the enabling first.
+            yield from other.start_to_disable()
+            yield from one.start_to_enable()
+            had_not_heard = yield from other.is_releasing()
+            yield from card.abort(job)
+            while not (yield from one.is_ready()):
+                yield sp.wait(self.A_LOOK)
+            return had_not_heard, not (yield from other.is_releasing())
+
+        (had_not_heard, is_let_go_of), _ = a_card_with_two_channels_runs(
+            steps, quantum=self.A_LOOK, takes_its_time=True
+        )
+        assert had_not_heard
+        assert is_let_go_of
 
 
 class TestWhenTheWholeCardIsDisabledInTheMiddleOfARun:

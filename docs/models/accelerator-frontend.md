@@ -266,6 +266,7 @@ How to read it: each arrow between the host and the card is one user's own, so t
 
 - A channel can be enabled only while the card's own `STATUS.READY` is set. Before that the write does nothing.
 - Disabling one channel leaves the others as they are. Disabling the card disables every channel, and `RESET.CARD` puts every one as it was at power-on.
+- When a channel says `READY`, the card has let go of every channel that was disabled before that one was enabled.
 - A program belongs to the channel its `LOAD` came by. On any other channel its handle is `BAD_HANDLE`, whoever asks.
 - A request's `ID` is counted on its own channel: two channels may use the same one, and a channel's `ABORT` stops only runs that were sent on it.
 - `IDENTIFY` is answered on any channel. `ASSIGN_ID` is about the whole card and is the control channel's alone: on a data channel it is refused with `CONTROL_CHANNEL_ONLY`.
@@ -275,6 +276,7 @@ How to read it: each arrow between the host and the card is one user's own, so t
 **What the firmware has to do:**
 
 - Hear `DISABLED` of a channel before anything else about it, and write the one back only when nothing of the channel's is left: no run, no program, no copy under way. The control channel's `DISABLED` is the whole card's: let go of every channel, and that one acknowledgement clears `DISABLED` of them all.
+- Before saying `READY` on a channel, let go of every channel that says `DISABLED`. The host may enable one of those next, and an `ENABLE` does nothing while the channel is `RELEASING`.
 - Look for `DISABLED`, and at the channel's `ABORT`, while a run of that channel goes on. `ABORT` raises no interrupt.
 - Take one request from each enabled channel that has one, in turn, so that a user with one request does not wait for all of another's hundred. A run still goes to its end before the next one starts. 🚧 One tensor engine does one thing at a time.
 - Let no channel's full response ring hold up another. A host may leave its responses unread for as long as it likes, so a response with no room is kept, and the other channels are answered meanwhile.
