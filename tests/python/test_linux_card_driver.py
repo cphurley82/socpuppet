@@ -42,7 +42,10 @@ from linux_shell import (
     type_and_wait_for_the_prompt,
 )
 from socpuppet import boot_image, linux
-from socpuppet.boards.accelerator_card import add_accelerator
+from socpuppet.boards.accelerator_card import (
+    add_accelerator,
+    scripted_firmware,
+)
 from socpuppet.boards.boot import from_host
 from socpuppet.transformer import SPLITS
 from test_qemu_guest import IMAGE, answers, python_host_s_answer
@@ -114,6 +117,25 @@ def what_cards_of_zephyr_answered(firmware, tmp_path_factory):
     for card in board.cards:
         board.platform.load_elf(image, via=card.cpu.socket)
     return what_it_says(booted_with_the_driver(board), ANSWERS_THE_PROMPT)
+
+
+@pytest.fixture(scope="class")
+def linux_with_a_card_to_share(firmware, tmp_path_factory):
+    """A host with one card, 🎭 the stand-in for its firmware, with as many
+    data channels as the program that shares it wants, booted to Linux's
+    prompt with the modules loaded."""
+    return booted_with_the_driver(
+        a_host_with_the_share(
+            firmware,
+            tmp_path_factory,
+            cards=1,
+            card=partial(
+                add_accelerator,
+                firmware=scripted_firmware().script,
+                channels=3,
+            ),
+        )
+    )
 
 
 @pytest.fixture(scope="class")
@@ -277,6 +299,48 @@ class TestWhenLinuxOnTheHostHasACardThatBootsFromItsHost:
             for line in said.splitlines()
             if "jumping to" in line
         ] == ["rom", "loader"], said
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenProgramsOnTheHostShareACardByItsDriver:
+    # 🐧 The QEMU guest plays every scene (test_qemu_guest_shares_a_card.py).
+    # These are the ones about whose channel is whose.
+    @pytest.fixture(scope="class")
+    def what_the_users_said(self, linux_with_a_card_to_share):
+        return what_it_says(
+            linux_with_a_card_to_share,
+            "share_a_card.py at_once its_own_interrupt one_too_many abort",
+        )
+
+    def test_two_users_runs_at_once_each_have_their_own_answer(
+        self, what_the_users_said
+    ):
+        assert (
+            "at once: spam's job right, eggs's job right" in what_the_users_said
+        ), what_the_users_said
+
+    def test_a_users_answers_interrupt_on_its_own_vector_alone(
+        self, what_the_users_said
+    ):
+        assert "eggs runs a job: interrupts -channel2" in what_the_users_said, (
+            what_the_users_said
+        )
+
+    def test_one_more_than_there_are_channels_is_refused_until_one_closes(
+        self, what_the_users_said
+    ):
+        assert (
+            "one too many: EBUSY; with spam's closed [2, 3]; "
+            "then [1, 2, 3], the newcomer's job right" in what_the_users_said
+        ), what_the_users_said
+
+    def test_an_abort_stops_its_own_users_run_and_no_other(
+        self, what_the_users_said
+    ):
+        assert (
+            "spam aborts: IDs the same; spam's ABORTED, eggs's right"
+            in what_the_users_said
+        ), what_the_users_said
 
 
 def what_it_says(board, program):

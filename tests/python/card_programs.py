@@ -1,6 +1,6 @@
 """Small programs for the accelerator card's tests, by what each is for."""
 
-import numpy as np
+import struct
 
 import socpuppet as sp
 from socpuppet import tensor_operations
@@ -12,7 +12,7 @@ def adding(number):
     """The image of a program that answers a float with `number` more."""
     program = sp.Program()
     x = program.input(FLOAT)
-    more = program.constant(np.array([number], dtype=np.float32))
+    more = program.constant(struct.pack("<f", number))
     y = program.scratch(FLOAT)
     program.step(tensor_operations.ADD, [x, more], y, parameters=(1, 1))
     program.output(y)
