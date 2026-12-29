@@ -7,6 +7,7 @@ itself, so a test sees what the runtime asks of the bus.
 import pytest
 
 import socpuppet as sp
+from card_programs import adding
 from scripts import nothing_on_the_bus, play
 from socpuppet.accelerator_host import LOOK_AGAIN, PcieCardDriver
 from socpuppet.accelerator_messages import (
@@ -132,6 +133,19 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
         assert isinstance(play(steps(), nothing_on_the_bus), sp.CardChannel)
 
 
+class TestWhenTheRuntimeResetsACardThatWasLoadingAProgram:
+    def test_whoever_waits_for_the_load_is_told_that_it_is_lost(self):
+        card = sp.Card(DriverOfACardThatSpeaks(INTERFACE_VERSION_FIFTH))
+
+        def steps():
+            loading = yield from card.start_load(adding(1))
+            yield from card.reset()
+            with pytest.raises(sp.CardWasReset, match="was reset before"):
+                yield from card.finish_load(loading)
+
+        play(steps(), nothing_on_the_bus)
+
+
 class DriverOfACardThatSpeaks:
     """🎭 The driver of a card whose identity says it speaks one `version` of
     the host interface, until it is told that it speaks another. It answers
@@ -171,6 +185,9 @@ class DriverOfACardThatSpeaks:
 
     def free(self, buffer):
         pass
+
+    def fill(self, buffer, data):
+        yield from ()
 
     def send(self, request):
         yield from ()

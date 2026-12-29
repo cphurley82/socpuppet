@@ -272,12 +272,14 @@ class Loading(NamedTuple):
     """A program the card has been sent to load.
 
     `image` is the buffer its image is in, which is the host's again once
-    the card has answered, and `channel` the channel it was sent on, or None
-    for the card itself.
+    the card has answered, `life` the card's life it was sent in (see
+    `Handle`), and `channel` the channel it was sent on, or None for the card
+    itself.
     """
 
     id: int
     image: HostBuffer
+    life: int
     channel: CardChannel | None = None
 
 
@@ -394,7 +396,7 @@ class CardUser(abc.ABC):
         except BaseException:
             self._driver.free(buffer)
             raise
-        return Loading(id_, buffer, self._channel)
+        return Loading(id_, buffer, self._life, self._channel)
 
     def finish_load(self, loading: Loading) -> Steps[Handle]:
         """Wait for the card to have loaded what `start_load` sent it.
@@ -403,6 +405,10 @@ class CardUser(abc.ABC):
         """
         self._refuse_anothers(loading)
         try:
+            if loading.life != self._life:
+                lost = yield from self._loss_of(loading)
+                assert lost is not None, "The card has forgotten it."
+                raise lost
             response = yield from self.response_to(loading.id)
         finally:
             self._driver.free(loading.image)
@@ -564,8 +570,8 @@ class CardUser(abc.ABC):
         """Look for a reset of the card, and forget what it held then."""
 
     @abc.abstractmethod
-    def _loss_of(self, job: Job) -> Steps[Exception | None]:
-        """Why `job` will never be answered, as the error to say so with.
+    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+        """Why `sent` will never be answered, as the error to say so with.
 
         None if it may yet be.
         """
@@ -758,13 +764,13 @@ class Card(CardUser):
             self._disabled_by_a_reset = True
             self._started_again()
 
-    def _loss_of(self, job: Job) -> Steps[Exception | None]:
-        """Why `job` will never be answered: the card was reset since."""
+    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+        """Why `sent` will never be answered: the card was reset since."""
         yield from self._look_for_a_reset()
-        if job.life == self._life:
+        if sent.life == self._life:
             return None
         return CardWasReset(
-            f"The card was reset before it answered request {job.id}, and "
+            f"The card was reset before it answered request {sent.id}, and "
             "has forgotten it. Load the program again, and run it again."
         )
 
@@ -865,8 +871,8 @@ class CardChannel(CardUser):
         if end is not None:
             raise end
 
-    def _loss_of(self, job: Job) -> Steps[Exception | None]:
-        """Why `job` will never be answered: the channel is no more."""
+    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+        """Why `sent` will never be answered: the channel is no more."""
         return (yield from self._why_it_ended())
 
     def _why_it_ended(self) -> Steps[Exception | None]:
