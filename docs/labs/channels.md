@@ -122,19 +122,16 @@ The users have channels of their own and share the rest of the card. Two things 
 ```text
 spam's program lets other cards in, and eggs loads one that does:
   AcceleratorError, status NO_ROOM:
-    The accelerator card has no room for the program (NO_ROOM): it has too
-    little memory free, or holds as many programs as it can. identify() says
-    how much and how many; unload a program that is no longer needed. Or,
-    since this program exports memory for other cards to reach: a card has
-    one export window, for one program at a time, whichever user's it is,
-    and another has it. Wait until that program is unloaded, or use another
-    card.
+    The accelerator card has no room for the program (NO_ROOM): the program
+    exports memory for other cards to reach, and a card has one export
+    window, for one program at a time, whichever user's it is. Another has
+    it. Wait until that program is unloaded, or use another card.
 spam unloads its own, and now eggs's is loaded.
 eggs loads a program as big as the card's whole memory:
   AcceleratorError, status NO_ROOM:
     The accelerator card has no room for the program (NO_ROOM): it has too
-    little memory free, or holds as many programs as it can. identify() says
-    how much and how many; unload a program that is no longer needed.
+    little memory free. identify() says how much; unload a program that is
+    no longer needed.
 ```
 
 | Look at | What you are looking at |
@@ -142,7 +139,7 @@ eggs loads a program as big as the card's whole memory:
 | `status NO_ROOM`, the first time | A card has one **export window**: one stretch of its memory that other cards may reach, for one program at a time. spam's program has it, and eggs's wants it. This program is tiny, so memory is not the matter |
 | `now eggs's is loaded` | The same program, and nothing changed but that spam unloaded its own |
 | `status NO_ROOM`, the second time | Now it is memory: the program asks for all that the card has, and the firmware keeps a little for itself |
-| The end of the first message, which the second does not have | ⚠️ The card says `NO_ROOM` for either reason, and which it was in a number beside it, `DETAIL`, which this message leaves out. The runtime knows whether the program exports memory, so it names the window only when that can be the reason |
+| What follows `(NO_ROOM):`, each time | The card says `NO_ROOM` for either reason, and which it was in a number beside it, called `DETAIL`: 1 for memory, 2 for as many programs as it can hold, and 3 for the export window. The runtime turns that into the sentence you read. ⚠️ Firmware from before `DETAIL` says 0, and then the message names every reason there can be |
 
 One thing to try: take the line `yield from spam.unload(spams)` out, and see where eggs's second try gets to.
 
@@ -199,7 +196,7 @@ Both ask their model to go on from the same eight letters:
 process 0: host, switch, card, card1, card2, card3
 refused This program reaches other cards across the scale-up link, and the fabric is not ready: no fabric manager has given the cards their IDs and the fabric its routes. Bring the fabric up first, with the bring_up() of a socpuppet.FabricManager, or a GridFabricManager for cards with no switch between them.
 in use card channel 1, card1 channel 1, card2 channels 1 and 2, card3 channel 1
-refused card 2's other user: The accelerator card has no room for the program (NO_ROOM): it has too little memory free, or holds as many programs as it can. identify() says how much and how many; unload a program that is no longer needed. Or, since this program exports memory for other cards to reach: a card has one export window, for one program at a time, whichever user's it is, and another has it. Wait until that program is unloaded, or use another card.
+refused card 2's other user: The accelerator card has no room for the program (NO_ROOM): the program exports memory for other cards to reach, and a card has one export window, for one program at a time, whichever user's it is. Another has it. Wait until that program is unloaded, or use another card.
 tokens em?kkkkk
 beside card 2's other user: em?kkkkk
 sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes

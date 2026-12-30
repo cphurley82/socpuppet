@@ -522,7 +522,7 @@ class CardUser(abc.ABC):
             self._driver.free(loading.image)
         if response.status == accelerator_response.STATUS_NO_ROOM:
             raise AcceleratorError(
-                _why_there_is_no_room(exports=loading.exports),
+                _why_there_is_no_room(response.detail, exports=loading.exports),
                 status=response.status,
                 detail=response.detail,
             )
@@ -1203,12 +1203,35 @@ def status_name(status: int) -> str:
     return _STATUS_NAMES.get(status, "not a status there is")
 
 
-def _why_there_is_no_room(*, exports: bool) -> str:
+#: What there may be no room in, by the NO_ROOM's DETAIL, and what to do.
+_NO_ROOM_IN = {
+    accelerator_response.DETAIL_NO_ROOM_IN_MEMORY: (
+        "it has too little memory free. identify() says how much; unload a "
+        "program that is no longer needed."
+    ),
+    accelerator_response.DETAIL_NO_ROOM_FOR_PROGRAMS: (
+        "it holds as many programs as it can. identify() says how many; "
+        "unload one that is no longer needed."
+    ),
+    accelerator_response.DETAIL_NO_ROOM_IN_WINDOW: (
+        "the program exports memory for other cards to reach, and a card has "
+        "one export window, for one program at a time, whichever user's it "
+        "is. Another has it. Wait until that program is unloaded, or use "
+        "another card."
+    ),
+}
+
+
+def _why_there_is_no_room(detail: int, *, exports: bool) -> str:
     """What a card's NO_ROOM means for a program, and what to do.
 
-    `exports` is whether the program exports memory: the card does not say
-    which of its reasons it had.
+    `detail` is the reason the card gave. Firmware from before there were any
+    gives 0, and then `exports`, whether the program exports memory, says
+    which there can be.
     """
+    no_room = "The accelerator card has no room for the program (NO_ROOM): "
+    if detail in _NO_ROOM_IN:
+        return no_room + _NO_ROOM_IN[detail]
     window = (
         ". Or, since this program exports memory for other cards to reach: "
         "a card has one export window, for one program at a time, whichever "
@@ -1218,10 +1241,9 @@ def _why_there_is_no_room(*, exports: bool) -> str:
         else ""
     )
     return (
-        "The accelerator card has no room for the program (NO_ROOM): it has "
-        "too little memory free, or holds as many programs as it can. "
-        "identify() says how much and how many; unload a program that is no "
-        f"longer needed{window}."
+        f"{no_room}it has too little memory free, or holds as many programs "
+        "as it can. identify() says how much and how many; unload a program "
+        f"that is no longer needed{window}."
     )
 
 

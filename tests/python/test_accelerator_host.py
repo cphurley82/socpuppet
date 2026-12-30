@@ -7,7 +7,7 @@ itself, so a test sees what the runtime asks of the bus.
 import pytest
 
 import socpuppet as sp
-from card_programs import adding
+from card_programs import adding, exporting
 from scripts import nothing_on_the_bus, play
 from socpuppet.accelerator_host import LOOK_AGAIN, PcieCardDriver
 from socpuppet.accelerator_messages import (
@@ -179,6 +179,47 @@ class TestWhenEachOfTheCardsChannelsIsAnothers:
             play(card.open_channel(), nothing_on_the_bus)
 
 
+class TestWhenACardHasNoRoomForAProgram:
+    @pytest.mark.parametrize(
+        ("detail", "says", "does_not_say"),
+        [
+            pytest.param(
+                accelerator_response.DETAIL_NO_ROOM_IN_MEMORY,
+                ["too little memory"],
+                ["as many programs", "window"],
+                id="memory",
+            ),
+            pytest.param(
+                accelerator_response.DETAIL_NO_ROOM_FOR_PROGRAMS,
+                ["as many programs"],
+                ["too little memory", "window"],
+                id="programs",
+            ),
+            pytest.param(
+                accelerator_response.DETAIL_NO_ROOM_IN_WINDOW,
+                ["one export window"],
+                ["too little memory", "as many programs"],
+                id="window",
+            ),
+            pytest.param(
+                0,
+                ["too little memory", "as many programs", "one export window"],
+                [],
+                id="firmware that does not say",
+            ),
+        ],
+    )
+    def test_its_user_is_told_of_what(self, detail, says, does_not_say):
+        card = sp.Card(DriverOfACardWithNoRoom(detail))
+
+        with pytest.raises(sp.AcceleratorError) as refusal:
+            play(card.load(exporting().image()), nothing_on_the_bus)
+
+        assert refusal.value.detail == detail
+        assert all(reason in str(refusal.value) for reason in says)
+        assert not any(other in str(refusal.value) for other in does_not_say)
+
+
 class TestWhenACardIsTooBusyToSayItsVersionToAUserOfAChannel:
     def test_the_channel_that_was_to_be_the_users_is_given_back(self):
         # Or each time the user tried again would cost the card one more.
@@ -314,6 +355,23 @@ class DriverOfACardThatIsFull(DriverOfACardThatSpeaks):
 
     def send(self, request):
         raise AssertionError("The card was asked, and may never answer.")
+
+
+class DriverOfACardWithNoRoom(DriverOfACardThatSpeaks):
+    """🎭 The driver of a card that answers all it is asked with NO_ROOM, and
+    `detail` for the reason."""
+
+    def __init__(self, detail):
+        super().__init__(INTERFACE_VERSION_FIFTH)
+        self._detail = detail
+
+    def receive(self):
+        yield from ()
+        return Response(
+            self._asked,
+            accelerator_response.STATUS_NO_ROOM,
+            detail=self._detail,
+        ).to_bytes()
 
 
 class DriverOfACardThatDoesNotAnswer(DriverOfACardThatSpeaks):
