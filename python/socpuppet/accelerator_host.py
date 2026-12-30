@@ -51,6 +51,7 @@ from socpuppet.errors import (
     ChannelLost,
     FabricNotReady,
     NoChannel,
+    NoEngine,
     StaleHandle,
 )
 from socpuppet.ops import Steps, read, read32, wait, write, write32
@@ -1178,6 +1179,50 @@ def _why_there_is_no_room(*, exports: bool) -> str:
     )
 
 
+#: What to say of a handle that the card does not know, by what was asked of
+#: it: what it had to be a handle of, and how it may have come to be none.
+_NO_SUCH_HANDLE = {
+    accelerator_request.OPCODE_UNLOAD: (
+        "program",
+        "It may have been unloaded already. Or it is an activation's, which "
+        "is deactivated instead. Use what load() gave.",
+    ),
+    accelerator_request.OPCODE_EXECUTE: (
+        "program or activation",
+        "It may have been unloaded, or deactivated, since. Use what load() "
+        "or activate() gave.",
+    ),
+    accelerator_request.OPCODE_ACTIVATE: (
+        "program",
+        "It may have been unloaded since. Or it is an activation's, which "
+        "is activated already. Use what load() gave.",
+    ),
+    accelerator_request.OPCODE_DEACTIVATE: (
+        "activation",
+        "It may have been deactivated already. Or it is a program's, which "
+        "is unloaded instead. Use what activate() gave.",
+    ),
+}
+
+
+def _why_there_is_no_engine(opcode: int) -> str:
+    """What a card's NO_ENGINE means for a request, and what to do."""
+    if opcode == accelerator_request.OPCODE_ACTIVATE:
+        return (
+            "The accelerator card has no idle engine to set aside for the "
+            "program (NO_ENGINE): each belongs to an activation, or is on a "
+            "run of a program that has none. Such a run ends, so ask again "
+            "in a while; or deactivate something. identify() says how many "
+            "engines there are, and how many were idle when it was asked."
+        )
+    return (
+        "The accelerator card did not run the program: each of its engines "
+        "belongs to an activation (NO_ENGINE), and a run that names a "
+        "program borrows one that does not. Once something is deactivated, "
+        "run it again, or activate it and have an engine of its own."
+    )
+
+
 def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
     if response.status == accelerator_response.STATUS_OK:
@@ -1188,6 +1233,32 @@ def _check(opcode: int, response: Response) -> None:
             "the program it names had an error that could not be corrected, "
             "so the card will not run it again. Load the program again, which "
             "writes its memory afresh, and unload this one.",
+            status=response.status,
+            detail=response.detail,
+        )
+    if response.status == accelerator_response.STATUS_NO_ENGINE:
+        raise NoEngine(
+            _why_there_is_no_engine(opcode),
+            status=response.status,
+            detail=response.detail,
+        )
+    if response.status == accelerator_response.STATUS_ACTIVATED:
+        raise AcceleratorError(
+            f"The accelerator card refused request {response.id}: the program "
+            "it names is activated (ACTIVATED), and until it no longer is, "
+            "its own handle cannot be run, unloaded or activated again. Run "
+            "what activate() gave, or deactivate() that first.",
+            status=response.status,
+            detail=response.detail,
+        )
+    if (
+        response.status == accelerator_response.STATUS_BAD_HANDLE
+        and opcode in _NO_SUCH_HANDLE
+    ):
+        what, why = _NO_SUCH_HANDLE[opcode]
+        raise AcceleratorError(
+            f"The accelerator card refused request {response.id}: this user "
+            f"has no {what} there by the handle it names (BAD_HANDLE). {why}",
             status=response.status,
             detail=response.detail,
         )

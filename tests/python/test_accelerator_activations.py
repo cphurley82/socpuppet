@@ -36,6 +36,8 @@ from socpuppet.regs import accelerator_response
 
 pytestmark = pytest.mark.platform
 
+NO_ENGINE = accelerator_response.STATUS_NO_ENGINE
+BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
 #: Longer than any firmware takes to do a request it is sent, to start a run,
 #: or to end one.
 LONG_ENOUGH = sp.ms(1)
@@ -141,6 +143,98 @@ class TestWhenAUserActivatesAProgram:
             return (yield from rig.card.run(handle, a_float(0.5), FLOAT))
 
         assert on_a_card(steps) == a_float(1.5)
+
+
+class TestWhenNoEngineIsIdle:
+    def test_an_activate_is_refused_until_one_is(self, on_a_card):
+        def steps(rig):
+            spam = yield from rig.card.open_channel()
+            spams = yield from loaded_and_activated(spam, adding(1))
+            handle = yield from rig.card.load(adding(10))
+            refusal = yield from failure_of(
+                rig.card.activate(handle), sp.NoEngine
+            )
+            yield from spam.deactivate(spams)
+            return refusal, (yield from rig.card.activate(handle)).engines
+
+        refusal, engines = on_a_card(steps, engines=1)
+
+        assert refusal.status == NO_ENGINE
+        assert "no idle engine" in str(refusal)
+        assert engines == (0,)
+
+    def test_a_run_that_names_a_program_is_told_that_activations_have_them(
+        self, on_a_card
+    ):
+        def steps(rig):
+            spam = yield from rig.card.open_channel()
+            yield from loaded_and_activated(spam, adding(1))
+            handle = yield from rig.card.load(adding(10))
+            return (
+                yield from failure_of(
+                    rig.card.run(handle, a_float(0.5), FLOAT), sp.NoEngine
+                )
+            )
+
+        refusal = on_a_card(steps, engines=1)
+
+        assert refusal.status == NO_ENGINE
+        assert "did not run the program" in str(refusal)
+
+
+class TestWhenAUserNamesAProgramThatIsActivated:
+    def test_it_is_told_to_name_the_activation_or_deactivate_it(
+        self, on_a_card
+    ):
+        def steps(rig):
+            handle = yield from rig.card.load(adding(1))
+            yield from rig.card.activate(handle)
+            return (
+                yield from failures_of(
+                    rig.card.run(handle, a_float(0.5), FLOAT),
+                    rig.card.unload(handle),
+                    rig.card.activate(handle),
+                )
+            )
+
+        refusals = on_a_card(steps)
+
+        assert [error.status for error in refusals] == [
+            accelerator_response.STATUS_ACTIVATED
+        ] * 3
+        assert all("deactivate() that" in str(error) for error in refusals)
+
+
+class TestWhenAUserNamesWhatTheCardDoesNotHave:
+    def test_it_is_told_which_kind_of_handle_to_use(self, on_a_card):
+        def steps(rig):
+            card = rig.card
+            handle = yield from card.load(adding(1))
+            gone = yield from card.activate(handle)
+            yield from card.deactivate(gone)
+            running = yield from loaded_and_activated(card, adding(10))
+            return (
+                yield from failures_of(
+                    card.deactivate(gone),
+                    card.deactivate(handle),
+                    card.activate(running),
+                    card.unload(running),
+                    card.run(gone, a_float(0.5), FLOAT),
+                )
+            )
+
+        refusals = on_a_card(steps)
+
+        assert [error.status for error in refusals] == [BAD_HANDLE] * 5
+        assert [
+            str(error).rpartition(" Use what ")[2] for error in refusals
+        ] == [
+            "activate() gave.",
+            "activate() gave.",
+            "load() gave.",
+            "load() gave.",
+            "load() or activate() gave.",
+        ]
 
 
 class TestWhenAUserHasRunsOnTwoActivations:

@@ -38,6 +38,16 @@ class CardMemoryError(AcceleratorError):
     """
 
 
+class NoEngine(AcceleratorError):
+    """There was no engine of the card's to have: activations have them.
+
+    Asked to activate a program, the card found no engine idle. Or a run
+    named a program that is not activated, and each engine belongs to an
+    activation, so there is none that the run could borrow. The message says
+    which, and what to do (docs/models/card-engines.md).
+    """
+
+
 class FabricNotReady(RuntimeError):
     """A program that uses the scale-up link was refused: no fabric yet.
 
