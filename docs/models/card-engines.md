@@ -4,8 +4,7 @@ This page is the contract for an [accelerator card](accelerator-card.md) with se
 
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other, but for the one in an error's record.
-- ✅ 🎭 **The stand-in for the card's firmware** keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
-- 🚧 **The card's real firmware**, the Zephyr application, has each run borrow an idle engine, so runs of several channels are under way at once. It has no activations yet: it answers an `ACTIVATE` with `UNKNOWN_OPCODE`. It does not say that it speaks `SEVENTH`.
+- ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
 - 🚧 **The 🧵 runtime and the kernel's driver** have no way to ask for an activation yet.
 
 ## What it stands for
@@ -224,7 +223,7 @@ A card is made with 1 to 16 engines, all of one kind.
 
 ## What the firmware has to do
 
-✅ 🎭 The stand-in does this, and `tests/python/test_accelerator_engines_contract.py` holds it to what a host sees of it. 🚧 The real firmware does not yet.
+✅ The Zephyr firmware ([`firmware/accelerator`](../../firmware/accelerator/README.md)) and 🎭 the stand-in both do this, and `tests/python/test_accelerator_engines_contract.py` holds the two to what a host sees of it.
 
 The firmware has one loop already, in which a run is a note it keeps: which request, on which channel, and whether it has been told to stop. With several engines there is a note for each, which says the engine too, and an answer may have to wait for room. Each time round:
 
@@ -237,7 +236,7 @@ The firmware has one loop already, in which a run is a note it keeps: which requ
 What has to hold, whichever firmware it is:
 
 - **Nothing waits for an engine.** Stopping a run is asking, and going round again. The card says it has let go of a channel once each of its engines has stopped.
-- **An answer that has no room in the ring is kept**, and holds up its own channel alone. Its engine is idle all the same.
+- **An answer that has no room in the ring is kept**, and holds up its own channel alone. Its engine is free for the next run all the same. 💡 A channel is owed 17 such answers at the most, on a card of 16 engines: nothing more of its is begun meanwhile, so they are to the runs that were under way, one on each engine, and to the one request that was answered last. The Zephyr firmware has no heap, and sets that much room aside for each channel.
 - **There is one [DMA engine](dma-engine.md)**, and the firmware does one copy at a time. A big `LOAD` holds up everybody's answers until it is done, though not their engines.
 - **The watchdog is fed by that one loop.** A run that waits for ever is no hang, and a loop that has stopped is one, whatever the engines do.
 

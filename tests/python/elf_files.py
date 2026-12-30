@@ -80,6 +80,18 @@ def elf_file(directory, *, xlen, entry, segments):
 def symbol_in(path, name):
     """The address of the function or variable `name` in the ELF file `path`,
     a 32-bit one that has its symbols."""
+    address, _ = _symbol(path, name)
+    return address
+
+
+def place_in(path, name):
+    """Where the variable `name` in the ELF file `path`, as `symbol_in`'s, is:
+    a range of addresses."""
+    address, size = _symbol(path, name)
+    return range(address, address + size)
+
+
+def _symbol(path, name):
     image = path.read_bytes()
     [sections_at] = struct.unpack_from("<I", image, 32)
     section_size, sections = struct.unpack_from("<HH", image, 46)
@@ -92,8 +104,10 @@ def symbol_in(path, name):
             continue
         names_at = headers[names][4]
         for entry in range(at, at + size, entry_size):
-            name_at, address = struct.unpack_from("<II", image, entry)
+            name_at, address, size_of_it = struct.unpack_from(
+                "<III", image, entry
+            )
             start = names_at + name_at
             if image[start : image.index(0, start)] == name.encode():
-                return address
+                return address, size_of_it
     raise LookupError(f"{path} has no symbol {name!r}.")

@@ -552,8 +552,8 @@ Every request carries an `ID`, which its response echoes, and every response a `
 | `LOAD` | Load the program whose image is `FROM_HOST`. | Its handle, which is never 0. |
 | `UNLOAD` | Forget the program `HANDLE`. | Nothing. |
 | `EXECUTE` | Run the program `HANDLE`, or the one that `HANDLE` is an activation of, from its entry `ENTRY`, on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
-| `ACTIVATE` | Set an idle engine aside for the program `HANDLE` ([several engines](#several-engines)). 🚧 Only 🎭 the stand-in for the firmware answers it yet. | A handle for the activation, and which engine it has. |
-| `DEACTIVATE` | Give back the engine of the activation `HANDLE`. 🚧 As `ACTIVATE`. | Nothing. |
+| `ACTIVATE` | Set an idle engine aside for the program `HANDLE` ([several engines](#several-engines)). | A handle for the activation, and which engine it has. |
+| `DEACTIVATE` | Give back the engine of the activation `HANDLE`. | Nothing. |
 | `ASSIGN_ID` | Be known on the scale-up link by the accelerator ID the request carries. The host's [fabric manager](scale-up-link.md#how-a-fabric-comes-up) sends it. | Nothing. |
 
 `NO_ROOM` has three reasons, and the response's `DETAIL` says which it was: 1, too little memory free, 2, as many programs as the card can hold, or 3, an export window that another program has. A program may meet several at once, and hears of one: the window before the count, and the count before the memory.
@@ -762,7 +762,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 `accelerator(host=..., engines=4)` is a card with four tensor engines, each with registers and an interrupt of its own, and a card may have up to 16.
 
-A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🚧 So far only 🎭 the stand-in for the firmware takes an `ACTIVATE`. With the Zephyr firmware every run borrows its engine. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
+A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🎭 The stand-in for the firmware and the Zephyr firmware both do this. 🚧 The 🧵 runtime has no call for it yet. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
 ### A workload that crashes
 
@@ -775,11 +775,11 @@ A host may **activate** a loaded program: have the card set an idle engine aside
 | The host interface's contract: identify, load, run, unload, abort, reset and every refusal, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | A boot from the host, on 🎭 the stand-in: a good one, every refusal, a card that stops or starts again half way, and a reset | `uv run pytest tests/python/test_accelerator_host_boot.py` | the build |
 | The same with the real ROM, loader and firmware on the card's CPU | `uv run pytest tests/python/test_accelerator_host_boots_real_firmware.py` | the build; the Zephyr firmware and the boot ROMs (`uv run firmware/build.py zephyr rom`) |
-| What the host sees when the Zephyr firmware crashes or hangs, and that nothing slow passes for a hang | `uv run pytest tests/python/test_accelerator_firmware_fails.py tests/python/test_accelerator_watchdog.py` | the build; the Zephyr firmware and the boot ROMs |
+| What the host sees when the Zephyr firmware crashes or hangs, that nothing slow passes for a hang, and how much of its stack it uses | `uv run pytest tests/python/test_accelerator_firmware_fails.py tests/python/test_accelerator_watchdog.py tests/python/test_accelerator_firmware_stack.py` | the build; the Zephyr firmware and the boot ROMs |
 | Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | 🧵 The runtime reading a card's errors, and bringing back a card that has died, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "not Zephyr"` runs the rest alone |
-| Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build |
+| Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out

@@ -50,6 +50,20 @@ def disable_the_card(registers):
     yield sp.write32(registers + accelerator_rings.CONTROL, 0)
 
 
+def start_on_activations(channel, count, image, input_):
+    """Load the program `image` on `channel` so many times, activate each, and
+    start a run of it with `input_`. The runs are not to end yet. Returns the
+    runs' IDs, in order: they are 1 to three times `count`, with the requests
+    before each."""
+    runs = []
+    for id_ in range(1, 3 * count + 1, 3):
+        program = yield from channel.load(image, id_=id_)
+        activation = yield from channel.activate(program.handle, id_=id_ + 1)
+        yield from channel.start(activation.handle, input_, id_=id_ + 2)
+        runs.append(id_ + 2)
+    return runs
+
+
 class ChannelHost:
     """🎭 What one user of the card at `registers` has: channel `number`.
 
@@ -97,6 +111,11 @@ class ChannelHost:
             )
             tail = (tail + 1) % SLOTS
         yield from self._set("REQUEST_TAIL", tail)
+
+    def slots_taken(self):
+        """How many slots of the request ring the card has not given back."""
+        head = yield from self._get("REQUEST_HEAD")
+        return ((yield from self._get("REQUEST_TAIL")) - head) % SLOTS
 
     def ask(self, request):
         """Send `request`, and return the next response, waiting for it."""

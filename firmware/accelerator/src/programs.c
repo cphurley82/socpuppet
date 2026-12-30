@@ -83,6 +83,13 @@ uint32_t programs_memory_size(void)
 	return arena_size;
 }
 
+uint32_t programs_next_handle(void)
+{
+	/* They go from 1, and 0 is never one. */
+	last_handle = last_handle % UINT32_MAX + 1;
+	return last_handle;
+}
+
 /* Unloads `program`: its memory is free, and its slot. */
 static void forget(struct program *program)
 {
@@ -237,8 +244,7 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_SERIAL_NUMBER,
 		 accelerator_frontend_serial_number(card_frontend));
 	put_word(at, ACCELERATOR_IDENTITY_INTERFACE_VERSION,
-		 errors_are_reported() ? ACCELERATOR_IDENTITY_INTERFACE_VERSION_SIXTH
-				       : ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH);
+		 ACCELERATOR_IDENTITY_INTERFACE_VERSION_SEVENTH);
 	if (link.assigned) {
 		put_word(at, ACCELERATOR_IDENTITY_ACCELERATOR_ID,
 			 link.accelerator_id | ACCELERATOR_IDENTITY_ACCELERATOR_ID_ASSIGNED);
@@ -246,6 +252,9 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_LINK, link.up ? ACCELERATOR_IDENTITY_LINK_UP : 0);
 	put_word(at, ACCELERATOR_IDENTITY_SWITCH_PORT, link.far_end);
 	put_word(at, ACCELERATOR_IDENTITY_FIRMWARE_VERSION, FIRMWARE_VERSION);
+	put_word(at, ACCELERATOR_IDENTITY_ENGINES,
+		 runs_engines() << ACCELERATOR_IDENTITY_ENGINES_COUNT_SHIFT |
+			 runs_idle_engines() << ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT);
 	/* Without its terminating zero: the name may fill its 16 bytes, and
 	 * the zeros after a shorter one are there already. */
 	memcpy((void *)(at + ACCELERATOR_IDENTITY_FIRMWARE_NAME), FIRMWARE_NAME,
@@ -479,9 +488,7 @@ static struct response load(uint32_t channel, const struct request *request)
 		response.status = ACCELERATOR_RESPONSE_STATUS_BAD_PROGRAM;
 		return response;
 	}
-	/* Handles go from 1, and 0 is never one. */
-	last_handle = last_handle % UINT32_MAX + 1;
-	program.handle = last_handle;
+	program.handle = programs_next_handle();
 	program.allocated = (uint32_t)rounded;
 	*slot = program;
 	if (program.export_length != 0) {
@@ -504,6 +511,9 @@ static uint32_t unload(uint32_t channel, uint32_t handle)
 	if (program == NULL) {
 		return ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 	}
+	if (runs_have_activated(program)) {
+		return ACCELERATOR_RESPONSE_STATUS_ACTIVATED;
+	}
 	forget(program);
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
@@ -524,6 +534,9 @@ enum answer programs_answer(uint32_t channel, const struct request *request,
 			    struct response *response)
 {
 	*response = (struct response){.id = request->id};
+	/* What is found now was there before the request: the firmware may have
+	 * been long at another channel's. */
+	errors_look_at_the_memory();
 	switch (request->opcode) {
 	case ACCELERATOR_REQUEST_OPCODE_IDENTIFY:
 		response->status = identify(&request->to_host);
@@ -536,6 +549,11 @@ enum answer programs_answer(uint32_t channel, const struct request *request,
 		break;
 	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
 		return runs_execute(channel, request, response);
+	case ACCELERATOR_REQUEST_OPCODE_ACTIVATE:
+		runs_activate(channel, request, response);
+		break;
+	case ACCELERATOR_REQUEST_OPCODE_DEACTIVATE:
+		return runs_deactivate(channel, request->handle, response);
 	case ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID:
 		response->status = assign_id(channel, request->accelerator_id);
 		break;

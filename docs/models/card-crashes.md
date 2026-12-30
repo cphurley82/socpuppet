@@ -2,7 +2,7 @@
 
 🚧 **Of this only the 🎭 engine's part is built**: it says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
-It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which 🎭 the stand-in firmware works and the Zephyr one does not yet.
+It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
 ## What it stands for
 

@@ -73,9 +73,8 @@ def a_card_runs(request, firmware):
     boots itself and on one that its host boots. With `trace`,
     everything the card sends up to the host is recorded. Returns what
     the steps return, and the platform. Its `firmware_name` is what that
-    firmware says it is, its `interface_version` the version of the host
-    interface that it speaks, and its `traced_before` how many records there
-    were before the steps: a boot from the host has some of its own.
+    firmware says it is, and its `traced_before` how many records there were
+    before the steps: a boot from the host has some of its own.
 
     `from_rom` is `programs_of`'s: a test that resets the card needs it.
     """
@@ -116,7 +115,6 @@ def a_card_runs(request, firmware):
         return value, board.platform
 
     run.firmware_name = FIRMWARE_NAMES[request.param]
-    run.interface_version = INTERFACE_VERSIONS[run.firmware_name]
     return run
 
 
@@ -138,11 +136,6 @@ FIRMWARE_NAMES = {
     STAND_IN_FROM_HOST: "socpuppet script",
     ZEPHYR: "socpuppet zephyr",
     ZEPHYR_FROM_HOST: "socpuppet zephyr",
-}
-#: Which version of the host interface each firmware speaks, by its name.
-INTERFACE_VERSIONS = {
-    "socpuppet script": accelerator_identity.INTERFACE_VERSION_SEVENTH,
-    "socpuppet zephyr": accelerator_identity.INTERFACE_VERSION_FIFTH,
 }
 #: Which step of waiting_for_nobody() waits.
 WAITING_STEP = 0
@@ -183,7 +176,10 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
     ):
         identity, _ = a_card_runs(lambda card: card.identify())
 
-        assert identity.interface_version == a_card_runs.interface_version
+        assert (
+            identity.interface_version
+            == accelerator_identity.INTERFACE_VERSION_SEVENTH
+        )
         assert identity.firmware_name == a_card_runs.firmware_name
         assert identity.firmware_version > 0
 

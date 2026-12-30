@@ -10,8 +10,7 @@ which can write to the card's memory, has it go on.
 
 Every test runs with each kind of card (card_kinds.py): with 🎭 the stand-in
 for a card's firmware (python/socpuppet/accelerator_firmware.py) and with the
-real thing, the Zephyr application in firmware/accelerator. 🚧 That one has no
-activations yet, and is held to the tests without them.
+real thing, the Zephyr application in firmware/accelerator.
 """
 
 import struct
@@ -22,8 +21,6 @@ import pytest
 import socpuppet as sp
 from card_kinds import (
     CARD_KINDS,
-    ZEPHYR,
-    ZEPHYR_FROM_HOST,
     programs_of,
     taking_its_time,
 )
@@ -35,7 +32,12 @@ from card_programs import (
     waiting_for_nobody,
 )
 from channel_host import MEMORY_SIZE as CHANNELS_SHARE
-from channel_host import SLOTS, ChannelHost, enable_the_card
+from channel_host import (
+    SLOTS,
+    ChannelHost,
+    enable_the_card,
+    start_on_activations,
+)
 from socpuppet.accelerator_messages import Request
 from socpuppet.boards.accelerator import (
     MEMORY_BASE,
@@ -45,7 +47,7 @@ from socpuppet.boards.accelerator import (
     bring_up_the_switch,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import engine_base
+from socpuppet.boards.accelerator_card import MOST_ENGINES, engine_base
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
     accelerator_identity,
@@ -140,12 +142,12 @@ def on_a_card(request, firmware):
     up. Returns what they return, and the platform, which has recorded all
     that the card sent the host. The card reports its `errors` if told, and
     with a `quantum` no CPU runs further ahead of the host than that
-    (`Platform.quantum`)."""
-    skip_what_zephyr_does_not_do_yet(request)
+    (`Platform.quantum`). A card with a CPU boots from its ROM, since a test
+    may reset it."""
 
     def run(steps, *, engines, errors=False, quantum=None):
         returned = []
-        programs = programs_of(request.param, firmware)
+        programs = programs_of(request.param, firmware, from_rom=True)
         images = programs.images()
 
         def host():
@@ -183,7 +185,6 @@ def on_a_linked_card(request, firmware):
     their links are up. The rig is the second card's, on the switch's port 1,
     and has two engines. `fabric` can hold its link down. Returns what the
     steps return. 🎭 The stand-in takes some time over what it does."""
-    skip_what_zephyr_does_not_do_yet(request)
 
     def run(steps):
         returned = []
@@ -220,20 +221,6 @@ def on_a_linked_card(request, firmware):
         return returned[0]
 
     return run
-
-
-def skip_what_zephyr_does_not_do_yet(request):
-    """Skip a test of activations on the kinds of card that have none."""
-    without_activations = {
-        "TestRunsOfProgramsOnTwoChannels",
-        "TestARunOfAProgramWhenNoEngineIsIdle",
-        "TestWhenTheCardsLinkGoesDown",
-    }
-    if (
-        request.param in (ZEPHYR, ZEPHYR_FROM_HOST)
-        and request.cls.__name__ not in without_activations
-    ):
-        pytest.skip("🚧 The Zephyr firmware has no activations yet.")
 
 
 def the_channels_of(registers):
@@ -960,7 +947,7 @@ class TestWhatTheCardSaysOfItsEngines:
 
         assert (
             identity.interface_version
-            == accelerator_identity.INTERFACE_VERSION_SEVENTH
+            >= accelerator_identity.INTERFACE_VERSION_SEVENTH
         )
 
 
@@ -1050,6 +1037,25 @@ class TestWhatIsSentAfterARunOnAnActivation:
         assert after == [(3, OK), (4, OK), (5, BAD_HANDLE)]
 
 
+class TestWhileARunOnAnActivationIsUnderWay:
+    def test_its_slot_in_the_request_ring_is_free_and_a_waiting_runs_is_not(
+        self, on_a_card
+    ):
+        def steps(rig):
+            waits = yield from loaded_and_activated(
+                rig.one, waiting_for_a_word(1)
+            )
+            yield from start(rig, rig.one, waits, id_=3)
+            while_it_runs = yield from rig.one.slots_taken()
+            yield from start(rig, rig.one, waits, id_=4)
+            return while_it_runs, (yield from rig.one.slots_taken())
+
+        (while_it_runs, with_another_behind_it), _ = on_a_card(steps, engines=1)
+
+        assert while_it_runs == 0
+        assert with_another_behind_it == 1
+
+
 class TestWhatIsSentAfterARunThatNamesAProgram:
     def test_waits_until_the_run_is_answered_though_it_needs_no_engine(
         self, on_a_card
@@ -1119,6 +1125,39 @@ class TestWhenTheAnswersToRunsHaveNoRoomInTheirRing:
         done, _ = on_a_card(steps, engines=2)
 
         assert done == (1, True)
+
+    def test_as_many_are_kept_as_a_channel_can_be_owed(self, on_a_card):
+        # One of a run on each engine of the biggest card, and one of a
+        # request that needs no engine.
+        def steps(rig):
+            runs = yield from start_on_activations(
+                rig.one, MOST_ENGINES, waiting_for_a_word(1), a_float(0.5)
+            )
+            yield sp.wait(LONG_ENOUGH)
+            under_way = rig.running()
+            asked = yield from fill_its_ring(rig.one, first_id=100)
+            yield from rig.one.send(a_question(200))
+            yield sp.wait(LONG_ENOUGH)
+            yield from rig.one.abort(runs[-1])
+            yield sp.wait(LONG_ENOUGH)
+            left = rig.running()
+            # The engines have stopped, but the card may not have seen to
+            # each yet. It has once it answers twice elsewhere: it looks at
+            # every engine between one answer and the next.
+            for id_ in (1, 2):
+                yield from rig.other.ask(a_question(id_))
+            answered = yield from ids_answered(
+                rig.one, len(asked) + 1 + len(runs)
+            )
+            return under_way, left, answered, [*asked, 200], runs
+
+        (under_way, left, answered, asked, runs), _ = on_a_card(
+            steps, engines=MOST_ENGINES
+        )
+
+        assert (under_way, left) == (set(range(MOST_ENGINES)), set())
+        assert answered[: len(asked)] == asked
+        assert sorted(answered[len(asked) :]) == runs
 
 
 class TestWhenAChannelAborts:

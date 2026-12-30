@@ -66,6 +66,8 @@ struct response {
 	uint32_t status;
 	uint32_t handle;
 	uint32_t detail;
+	/* The engines that an activation has, a bit for each. */
+	uint32_t engines;
 };
 
 /* One way into a program, as regs/accelerator_entry.rdl lays it out. */
@@ -106,8 +108,7 @@ enum answer {
 	ANSWERED,
 	/* It is a run, and it is under way. The response comes when it ends. */
 	UNDER_WAY,
-	/* It is a run, and there is no engine for it. It is to be asked for
-	 * again. */
+	/* It needs what a run still has. It is to be asked for again. */
 	HAS_TO_WAIT,
 };
 
@@ -144,6 +145,9 @@ void programs_start(uint32_t memory_size);
  * ANSWERED is `response` the answer. */
 enum answer programs_answer(uint32_t channel, const struct request *request,
 			    struct response *response);
+/* A handle for a program or an activation. They are counted together, so that
+ * no handle is ever both. */
+uint32_t programs_next_handle(void);
 /* The program `handle` names on channel `channel`, or NULL if none does: one
  * loaded on another channel is no program on this one. */
 struct program *programs_find(uint32_t channel, uint32_t handle);
@@ -160,18 +164,35 @@ uint32_t programs_memory_size(void);
  */
 bool programs_condemn(uint32_t address, struct work *hit);
 
-/* runs.c: the programs' runs, each on a tensor engine. */
+/* runs.c: the programs' runs, and who has each tensor engine. */
+/* The most engines a card has: the board has them all. */
+#define MOST_ENGINES DT_NUM_INST_STATUS_OKAY(socpuppet_tensor_engine)
 /* Sets the runs up on a card of `count` tensor engines. */
 void runs_start(uint32_t count);
-/* How many engines the card has. */
+/* How many engines the card has, and how many of them are idle. */
 uint32_t runs_engines(void);
-/* Starts the run that `request` of channel `channel` asks for on an idle engine,
- * unless it is not to be or there is none. */
+uint32_t runs_idle_engines(void);
+/* Sets an idle engine aside for the program that `request` of channel `channel`
+ * names, unless there is a reason not to. */
+void runs_activate(uint32_t channel, const struct request *request, struct response *response);
+/* Gives the engine of the activation `handle` of channel `channel` back, once
+ * the run on it is over. */
+enum answer runs_deactivate(uint32_t channel, uint32_t handle, struct response *response);
+/* Whether `program` is activated. */
+bool runs_have_activated(const struct program *program);
+/* Gives back every engine that an activation of channel `channel` has. No run of
+ * the channel is under way. */
+void runs_forget_activations(uint32_t channel);
+/* Starts the run that `request` of channel `channel` asks for, unless it is not
+ * to be or has to wait. It goes to the engine of the activation the request
+ * names, and if that names a program to an idle one, which it borrows. */
 enum answer runs_execute(uint32_t channel, const struct request *request,
 			 struct response *response);
 /* Whether any run is under way, and whether one of channel `channel`'s is. */
 bool runs_are_under_way(void);
 bool runs_include_one_of(uint32_t channel);
+/* Whether a run of channel `channel` that borrowed its engine is under way. */
+bool runs_have_borrowed_for(uint32_t channel);
 /* The request that the run of `program` that is under way is of, or 0 if none
  * is. */
 uint32_t runs_request_on(const struct program *program);

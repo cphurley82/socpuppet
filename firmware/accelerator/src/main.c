@@ -10,8 +10,8 @@
  *      the card's channels: its control channel, and each of its data
  *      channels if it has any. A channel is a pair of rings, for one user of
  *      the card.
- *   2. If the host has disabled the channel, forget every program that was
- *      loaded on it, and say so. Disabling the control channel disables the
+ *   2. If the host has disabled the channel, forget its activations and every
+ *      program that was loaded on it, and say so. Disabling the control channel disables the
  *      card, and every channel.
  *   3. If the host has enabled it, find out where its rings are, and say
  *      the channel is ready.
@@ -21,7 +21,7 @@
  *      and have its tensor engine stop it if there is a reason to.
  *   6. Take one request from each channel that has one, in turn, do what it
  *      asks, and put a response in that channel's other ring. A run is only
- *      started, if an engine is idle.
+ *      started, if the engine it is to have is free.
  *
  * That is one loop, and nothing in it waits for a run, which may take as long
  * as other cards make it. So whatever one user runs, the card hears the others.
@@ -56,6 +56,12 @@ const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port
 /* How long it sleeps at most on a card whose watchdog is on. */
 #define UNTIL_THE_NEXT_FEED K_MSEC(WATCHDOG_WAITS_MS / 4)
 
+/* The most responses a channel can be owed that have no room in its ring. While
+ * there are any no request of its is begun, so they are of the runs that were
+ * under way by then, one on each engine at most, and of the one request that was
+ * answered last. */
+#define MOST_KEPT (MOST_ENGINES + 1)
+
 /* What the firmware keeps of a channel. */
 struct channel {
 	/* Whether the frontend took the firmware's word that it is ready, as
@@ -68,10 +74,11 @@ struct channel {
 	 * and that request. */
 	bool has_taken;
 	struct request taken;
-	/* Whether that has been done and its response waits for the host to
-	 * make room, and that response. */
-	bool has_unposted;
-	struct response unposted;
+	/* The responses that the host has left no room for yet: how many, the
+	 * place of the oldest, and the others after it, round and round. */
+	uint32_t kept_count;
+	uint32_t oldest_kept;
+	struct response kept[MOST_KEPT];
 };
 
 /* Every channel a card could have, by number. */
@@ -130,6 +137,7 @@ static bool post(uint32_t number, const struct response *response)
 	put_word(at, ACCELERATOR_RESPONSE_STATUS, response->status);
 	put_word(at, ACCELERATOR_RESPONSE_HANDLE, response->handle);
 	put_word(at, ACCELERATOR_RESPONSE_DETAIL, response->detail);
+	put_word(at, ACCELERATOR_RESPONSE_ENGINES, response->engines);
 	(void)dma_engine_copy_to_host(card_dma,
 				      responses->base + (uint64_t)tail * ACCELERATOR_RESPONSE_SIZE,
 				      (const void *)at, ACCELERATOR_RESPONSE_SIZE);
@@ -147,39 +155,53 @@ static void pass(uint32_t number)
 }
 
 /*
- * Answers the request at the head of the ring of channel `number`, which has
- * been done. Returns false if the host has left no room for the response, or
- * has disabled the channel: the next time round sees to that.
+ * Puts the responses that channel `number` is owed in its ring, oldest first.
+ * Returns whether it put any: the host may have left no room, or have disabled
+ * the channel, which the next time round sees to.
  */
-static bool hand_over(uint32_t number)
+static bool post_what_there_is_room_for(uint32_t number)
+{
+	struct channel *channel = &channels[number];
+	bool posted = false;
+
+	while (channel->kept_count != 0 && !accelerator_frontend_disabled(card_frontend, number) &&
+	       post(number, &channel->kept[channel->oldest_kept])) {
+		channel->oldest_kept = (channel->oldest_kept + 1) % MOST_KEPT;
+		channel->kept_count--;
+		posted = true;
+	}
+	return posted;
+}
+
+/* Answers a request of channel `number`: now, or once there is room. */
+static void respond(uint32_t number, const struct response *response)
 {
 	struct channel *channel = &channels[number];
 
-	if (accelerator_frontend_disabled(card_frontend, number) ||
-	    !post(number, &channel->unposted)) {
-		return false;
-	}
-	channel->has_taken = false;
-	channel->has_unposted = false;
-	pass(number);
-	return true;
+	channel->kept[(channel->oldest_kept + channel->kept_count) % MOST_KEPT] = *response;
+	channel->kept_count++;
+	(void)post_what_there_is_room_for(number);
 }
 
 /*
  * Does the next request of channel `number`, and answers it. Returns whether
  * it got on.
  *
- * A channel is held up, and no other is, while a run of its own is under way or
- * waits for an engine, and while its host leaves its responses unread until
- * their ring is full: the next is then kept until there is room.
+ * A channel is held up, and no other is, while a run of its own that borrowed
+ * its engine is under way, while its next request needs what a run still has,
+ * and while its host leaves its responses unread until their ring is full: the
+ * next are then kept until there is room.
  */
 static bool get_on_with(uint32_t number)
 {
 	struct channel *channel = &channels[number];
 
+	if (channel->kept_count != 0) {
+		return post_what_there_is_room_for(number);
+	}
 	/* A ring of no slots, or of one, can hold no requests. */
 	if (!channel->is_ready || channel->requests.slots < 2 || channel->responses.slots < 2 ||
-	    runs_include_one_of(number)) {
+	    runs_have_borrowed_for(number)) {
 		return false;
 	}
 	uint32_t head = accelerator_frontend_request_head(card_frontend, number);
@@ -199,21 +221,28 @@ static bool get_on_with(uint32_t number)
 		}
 		channel->has_taken = true;
 	}
-	if (!channel->has_unposted) {
-		switch (programs_answer(number, &channel->taken, &channel->unposted)) {
-		case HAS_TO_WAIT:
-			return false;
-		case UNDER_WAY:
-			/* The turn goes to the channel after the one that was
-			 * given an engine last, so that of several with runs
-			 * waiting for one none waits for ever. */
-			first_in_turn = number + 1;
-			return true;
-		case ANSWERED:
-			channel->has_unposted = true;
-		}
+	struct response response;
+	enum answer outcome = programs_answer(number, &channel->taken, &response);
+
+	if (outcome == HAS_TO_WAIT) {
+		return false;
 	}
-	return hand_over(number);
+	if (runs_have_borrowed_for(number)) {
+		/* None had above, so this is that request's run. The turn goes to the channel after
+		 * the one that was lent an engine last, so that of several with runs waiting for
+		 * one none waits for ever. */
+		first_in_turn = number + 1;
+	}
+	channel->has_taken = false;
+	if (accelerator_frontend_disabled(card_frontend, number)) {
+		return false;
+	}
+	/* The request is done, or begun, and its slot is the host's again. */
+	pass(number);
+	if (outcome == ANSWERED) {
+		respond(number, &response);
+	}
+	return true;
 }
 
 /* Looks at each run that is under way, and answers those that have ended.
@@ -226,20 +255,32 @@ static bool look_at_the_runs(void)
 
 	for (uint32_t engine = 0; engine < runs_engines(); engine++) {
 		if (runs_look(engine, &number, &response)) {
-			channels[number].unposted = response;
-			channels[number].has_unposted = true;
-			(void)hand_over(number);
+			respond(number, &response);
 			any_has = true;
 		}
 	}
 	return any_has;
 }
 
-/* Forgets channel `number`, and unloads the programs it holds. */
+/*
+ * Forgets channel `number`, its activations, and the programs it holds.
+ *
+ * The host waits for this, for every channel at once if it has disabled the
+ * card. So one that was not ready is passed over, since it holds nothing, and
+ * responses that nobody will read are left where they are.
+ */
 static void let_go_of(uint32_t number)
 {
+	struct channel *channel = &channels[number];
+
+	if (!channel->is_ready) {
+		return;
+	}
+	runs_forget_activations(number);
 	programs_forget(number);
-	channels[number] = (struct channel){0};
+	channel->is_ready = false;
+	channel->has_taken = false;
+	channel->kept_count = 0;
 }
 
 /*
@@ -389,7 +430,7 @@ int main(void)
 			uint32_t number = (first + turn) % count;
 
 			got_on |= get_on_with(number);
-			if (channels[number].has_unposted) {
+			if (channels[number].kept_count != 0) {
 				patience = A_MOMENT;
 			}
 		}

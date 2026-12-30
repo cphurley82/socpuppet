@@ -1,13 +1,19 @@
 /*
- * The runs: an EXECUTE, from when it is asked for until it is answered.
+ * The runs, and who has each tensor engine.
  *
+ * A run is an EXECUTE, from when it is asked for until it is answered.
  * To start one its input is copied in, and the tensor engine is told where the
  * steps are. When the engine has carried them out the output is copied back.
  *
  * Nothing here waits for an engine, which takes as long as other cards make
  * it. A run that is under way is a note of its engine's, and the loop in main.c
- * has it looked at each time round. A run borrows an idle engine, so there are
- * as many under way at once as the card has engines.
+ * has it looked at each time round. So there may be as many under way at once
+ * as the card has engines.
+ *
+ * An activation is a loaded program with an engine set aside for it, until its
+ * host gives that back. It has a handle of its own, and an EXECUTE that names it
+ * runs there. One that names a program borrows an engine that is idle: that no
+ * activation has, and no run is on.
  */
 
 #include <errno.h>
@@ -42,22 +48,32 @@ struct run {
 	bool link_went_down;
 };
 
-/* One of the card's tensor engines, and the run that it has. */
+/* A program with an engine set aside for it. It is the program's channel's. */
+struct activation {
+	/* The handle that the host knows it by. */
+	uint32_t handle;
+	/* The program, or NULL if there is no activation. */
+	const struct program *program;
+};
+
+/* One of the card's tensor engines, and who has it. */
 struct engine {
 	const struct device *device;
+	/* The activation it is set aside for, if it is. A run on an engine that
+	 * is not has borrowed it. */
+	struct activation activation;
+	/* The run that is under way on it, if one is. */
 	struct run run;
 };
 
-/* The most engines a card has. The board has them all, and a card may have
- * fewer: none is touched that this one has not got. */
-#define MOST_ENGINES DT_NUM_INST_STATUS_OKAY(socpuppet_tensor_engine)
 /* Engine n + 1, by its label. The first is card_engine, with no number. */
 #define ENGINE_AFTER(n, _)                                                                         \
 	{                                                                                          \
 		.device = DEVICE_DT_GET(DT_NODELABEL(UTIL_CAT(card_engine, UTIL_INC(n)))),         \
 	}
 
-/* The engines, by number, and how many of them the card has. */
+/* The engines, by number, and how many of them the card has. None is touched
+ * that it has not got. */
 static struct engine engines[MOST_ENGINES] = {
 	{.device = DEVICE_DT_GET(DT_NODELABEL(card_engine))},
 	LISTIFY(UTIL_DEC(MOST_ENGINES), ENGINE_AFTER, (, )),
@@ -72,6 +88,138 @@ void runs_start(uint32_t count)
 uint32_t runs_engines(void)
 {
 	return engine_count;
+}
+
+/* Whether an activation has `engine`, and whether a run is on it. */
+static bool is_set_aside(const struct engine *engine)
+{
+	return engine->activation.program != NULL;
+}
+
+static bool has_a_run(const struct engine *engine)
+{
+	return engine->run.program != NULL;
+}
+
+static bool is_idle(const struct engine *engine)
+{
+	return !is_set_aside(engine) && !has_a_run(engine);
+}
+
+/* The first idle engine, or NULL if there is none. */
+static struct engine *an_idle_engine(void)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (is_idle(&engines[i])) {
+			return &engines[i];
+		}
+	}
+	return NULL;
+}
+
+uint32_t runs_idle_engines(void)
+{
+	uint32_t idle = 0;
+
+	for (uint32_t i = 0; i < engine_count; i++) {
+		idle += is_idle(&engines[i]);
+	}
+	return idle;
+}
+
+/* The engine of the activation `handle` names on channel `channel`, or NULL if
+ * it names none there. */
+static struct engine *engine_of(uint32_t channel, uint32_t handle)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		const struct activation *activation = &engines[i].activation;
+
+		if (is_set_aside(&engines[i]) && activation->handle == handle &&
+		    activation->program->channel == channel) {
+			return &engines[i];
+		}
+	}
+	return NULL;
+}
+
+bool runs_have_activated(const struct program *program)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (engines[i].activation.program == program) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Whether activations have every engine. */
+static bool all_are_activated(void)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (!is_set_aside(&engines[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void runs_activate(uint32_t channel, const struct request *request, struct response *response)
+{
+	const struct program *program = programs_find(channel, request->handle);
+
+	if (program == NULL) {
+		response->status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
+		return;
+	}
+	if (runs_have_activated(program)) {
+		response->status = ACCELERATOR_RESPONSE_STATUS_ACTIVATED;
+		return;
+	}
+	if (program->is_condemned) {
+		response->status = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+		return;
+	}
+	struct engine *engine = an_idle_engine();
+
+	/* Never kept waiting for one: whoever has the last may never give it
+	 * back, and only the host knows whom to ask. */
+	if (engine == NULL) {
+		response->status = ACCELERATOR_RESPONSE_STATUS_NO_ENGINE;
+		return;
+	}
+	engine->activation = (struct activation){
+		.handle = programs_next_handle(),
+		.program = program,
+	};
+	response->status = ACCELERATOR_RESPONSE_STATUS_OK;
+	response->handle = engine->activation.handle;
+	response->engines = BIT(engine - engines);
+}
+
+enum answer runs_deactivate(uint32_t channel, uint32_t handle, struct response *response)
+{
+	struct engine *engine = engine_of(channel, handle);
+
+	if (engine == NULL) {
+		response->status = ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
+		return ANSWERED;
+	}
+	if (has_a_run(engine)) {
+		return HAS_TO_WAIT;
+	}
+	engine->activation.program = NULL;
+	response->status = ACCELERATOR_RESPONSE_STATUS_OK;
+	return ANSWERED;
+}
+
+void runs_forget_activations(uint32_t channel)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (is_set_aside(&engines[i]) &&
+		    engines[i].activation.program->channel == channel) {
+			engines[i].activation.program = NULL;
+		}
+	}
 }
 
 /* What the engine's fault says, as the status the host is answered with. */
@@ -148,7 +296,7 @@ static struct response end_the_run(struct engine *engine, uint32_t status, uint3
 bool runs_are_under_way(void)
 {
 	for (uint32_t i = 0; i < engine_count; i++) {
-		if (engines[i].run.program != NULL) {
+		if (has_a_run(&engines[i])) {
 			return true;
 		}
 	}
@@ -158,7 +306,18 @@ bool runs_are_under_way(void)
 bool runs_include_one_of(uint32_t channel)
 {
 	for (uint32_t i = 0; i < engine_count; i++) {
-		if (engines[i].run.program != NULL && engines[i].run.work.channel == channel) {
+		if (has_a_run(&engines[i]) && engines[i].run.work.channel == channel) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool runs_have_borrowed_for(uint32_t channel)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (!is_set_aside(&engines[i]) && has_a_run(&engines[i]) &&
+		    engines[i].run.work.channel == channel) {
 			return true;
 		}
 	}
@@ -189,7 +348,7 @@ bool runs_look(uint32_t number, uint32_t *channel, struct response *response)
 	uint32_t failed_at = 0;
 	uint32_t status = ACCELERATOR_RESPONSE_STATUS_OK;
 
-	if (run->program == NULL) {
+	if (!has_a_run(engine)) {
 		return false;
 	}
 	switch (tensor_engine_finished(engine->device, &failed_at)) {
@@ -218,22 +377,12 @@ bool runs_look(uint32_t number, uint32_t *channel, struct response *response)
 	return true;
 }
 
-/* The first engine that has no run, or NULL if each has one. */
-static struct engine *an_idle_engine(void)
-{
-	for (uint32_t i = 0; i < engine_count; i++) {
-		if (engines[i].run.program == NULL) {
-			return &engines[i];
-		}
-	}
-	return NULL;
-}
-
 /* Why the run that `request` of channel `channel` asks for, of `program` or of
  * NULL if there is no such program, is not to be, as the status to answer with,
- * or OK. */
+ * or OK. `its_own` is the engine of the activation that it names, or NULL if it
+ * names a program. */
 static uint32_t why_refuse(uint32_t channel, const struct request *request,
-			   const struct program *program)
+			   const struct engine *its_own, const struct program *program)
 {
 	if (accelerator_frontend_aborts(card_frontend, channel, request->id)) {
 		return ACCELERATOR_RESPONSE_STATUS_ABORTED;
@@ -241,8 +390,9 @@ static uint32_t why_refuse(uint32_t channel, const struct request *request,
 	if (program == NULL) {
 		return ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE;
 	}
-	/* The firmware may have been long at another channel's request. */
-	errors_look_at_the_memory();
+	if (its_own == NULL && runs_have_activated(program)) {
+		return ACCELERATOR_RESPONSE_STATUS_ACTIVATED;
+	}
 	if (program->is_condemned) {
 		return ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 	}
@@ -285,15 +435,22 @@ static enum answer begin(struct engine *engine, const struct run *run,
 
 enum answer runs_execute(uint32_t channel, const struct request *request, struct response *response)
 {
-	const struct program *program = programs_find(channel, request->handle);
+	struct engine *its_own = engine_of(channel, request->handle);
+	const struct program *program = its_own != NULL ? its_own->activation.program
+							: programs_find(channel, request->handle);
 
-	response->status = why_refuse(channel, request, program);
+	response->status = why_refuse(channel, request, its_own, program);
 	if (response->status != ACCELERATOR_RESPONSE_STATUS_OK) {
 		return ANSWERED;
 	}
-	struct engine *engine = an_idle_engine();
+	struct engine *engine = its_own != NULL ? its_own : an_idle_engine();
 
-	if (engine == NULL) {
+	if (engine == NULL && all_are_activated()) {
+		/* It would wait for something that may never come. */
+		response->status = ACCELERATOR_RESPONSE_STATUS_NO_ENGINE;
+		return ANSWERED;
+	}
+	if (engine == NULL || has_a_run(engine)) {
 		return HAS_TO_WAIT;
 	}
 	const struct run run = {
