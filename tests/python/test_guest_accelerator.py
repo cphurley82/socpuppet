@@ -8,11 +8,13 @@ the guest itself is tests/python/test_qemu_guest.py's.
 
 import functools
 import json
+import struct
 import tempfile
 from contextlib import ExitStack
 
 import pytest
 
+from card_programs import FLOAT, adding
 from grid_talk import (
     by_the_rule,
     every_pair,
@@ -36,6 +38,7 @@ from socpuppet.boards.guest_accelerator import (
     qemu_arguments,
 )
 from socpuppet.boards.scale_up import SWITCH_CLASS, SWITCH_DEVICE_ID
+from socpuppet.errors import NoEngine
 from socpuppet.fabric_manager import FabricManager
 from socpuppet.grid_fabric_manager import forwarder_of
 from socpuppet.user_space import UserSpaceHost
@@ -247,6 +250,33 @@ class TestWhenAClientConnectsToEachCardsSocket:
         "tools/build_vfio_user.py, then uv run cmake --preset vfio-user"
     ),
 )
+class TestWhenAClientsUsersActivateProgramsOnACard:
+    def test_each_has_the_cards_engine_in_its_turn(self):
+        board = guest_accelerator(
+            firmware=[scripted_firmware().script], channels=1
+        )
+        board.platform.build()
+        with tempfile.TemporaryDirectory(prefix="sp-") as directory:
+            sockets = listen(board, directory)
+            refusal, answers = as_the_guest(
+                board.platform,
+                board.hosts,
+                lambda: said_as_users_activate(sockets[0]),
+                patience=PATIENCE,
+            )
+
+        assert isinstance(refusal, NoEngine)
+        assert answers == [a_float(1.5), a_float(2.5), a_float(10.5)]
+
+
+@pytest.mark.platform
+@pytest.mark.skipif(
+    not _core.has_vfio_user,
+    reason=(
+        "this build has no libvfio-user: uv run python "
+        "tools/build_vfio_user.py, then uv run cmake --preset vfio-user"
+    ),
+)
 class TestWhenAClientConnectsToTheScaleUpLinksSockets:
     def test_the_last_says_it_is_the_switch(self):
         board = guest_accelerator(
@@ -355,6 +385,43 @@ def said_of_the_grid_at(sockets, *, columns) -> list[str]:
             )
         )
     return said
+
+
+def said_as_users_activate(socket):
+    """What the users of the card at `socket`, of one engine, are told: how
+    the card refuses one an activation while another has the engine, and the
+    output of each run of theirs."""
+
+    def steps(card):
+        spam = yield from card.open_channel()
+        spams = yield from spam.activate((yield from spam.load(adding(1))))
+        first = yield from spam.execute(spams, a_float(0.5), FLOAT)
+        second = yield from spam.execute(spams, a_float(1.5), FLOAT)
+        handle = yield from card.load(adding(10))
+        try:
+            yield from card.activate(handle)
+        except NoEngine as error:
+            refusal = error
+        answers = []
+        # The later first, which has to keep the other's.
+        answers.append((yield from spam.wait(second)))
+        answers.insert(0, (yield from spam.wait(first)))
+        yield from spam.deactivate(spams)
+        cards = yield from card.activate(handle)
+        answers.append((yield from card.run(cards, a_float(0.5), FLOAT)))
+        yield from spam.close()
+        return refusal, answers
+
+    with VfioUserFunction(socket) as function, SharedMemory(SHARE) as memory:
+        function.share(memory)
+        host = UserSpaceHost(memory)
+        card = host.open_card(function, memory_size=SHARE)
+        return host.carry_out(steps(card))
+
+
+def a_float(number):
+    """`number` as the card takes it: a 32-bit float."""
+    return struct.pack("<f", number)
 
 
 def links_once_brought_up(sockets) -> list[bool]:
