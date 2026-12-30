@@ -14,7 +14,7 @@
 enum accelerator_response_status_e {
     OK = 0 { desc = "Done as asked."; };
     UNKNOWN_OPCODE = 1 { desc = "The request's opcode is not one the card knows."; };
-    BAD_HANDLE = 2 { desc = "No program the card holds has the request's handle, or the one that has it was loaded on another channel: a program belongs to the channel its `LOAD` came by."; };
+    BAD_HANDLE = 2 { desc = "No program the card holds has the request's handle, or the one that has it was loaded on another channel: a program belongs to the channel its `LOAD` came by. An activation is no program, and a program no activation: only an `EXECUTE` takes either."; };
     BAD_LENGTH = 3 { desc = "A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program's entry says, and an `IDENTIFY`'s has room for the card's identity."; };
     BAD_PROGRAM = 4 { desc = "What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own."; };
     NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window."; };
@@ -27,7 +27,9 @@ enum accelerator_response_status_e {
     ABORTED = 12 { desc = "An `EXECUTE` was stopped before it was done: the host asked, with its `ABORT` register. `DETAIL` says the step it stopped at, or 0 if none had started."; };
     BAD_ENTRY = 13 { desc = "An `EXECUTE`'s `ENTRY` is not one of its program's: the program has fewer entries, or no table of them and so only entry 0."; };
     CONTROL_CHANNEL_ONLY = 14 { desc = "The request is about the whole card, as an `ASSIGN_ID` is, and it came by a data channel. The card takes it on its control channel."; };
-    MEMORY_ERROR = 15 { desc = "The card's memory had an error it could not correct in the memory of the program an `EXECUTE` names, before the run or during it. No run of that program will do better: `UNLOAD` it, and `LOAD` it again."; };
+    MEMORY_ERROR = 15 { desc = "The card's memory had an error it could not correct in the memory of the program an `EXECUTE` or an `ACTIVATE` names, before the request or during the run. No run of that program will do better: `UNLOAD` it, and `LOAD` it again."; };
+    NO_ENGINE = 16 { desc = "An `ACTIVATE` found no idle engine, or an `EXECUTE` named a program that is not activated and every engine belongs to an activation. The card keeps neither waiting."; };
+    ACTIVATED = 17 { desc = "The request named a program that is activated. Runs go to its activation, and it is unloaded or activated again once that is deactivated."; };
 };
 
 addrmap accelerator_response {
@@ -47,7 +49,7 @@ addrmap accelerator_response {
     } STATUS @ 0x04;
 
     reg {
-        desc = "A `LOAD`'s answer: the handle the program is known by from now on. Never 0.";
+        desc = "A `LOAD`'s answer, or an `ACTIVATE`'s: the handle the program, or the activation, is known by from now on. Never 0, and never that of another of either.";
         field { sw = rw; } VALUE[31:0] = 0;
     } HANDLE @ 0x08;
 
@@ -55,4 +57,9 @@ addrmap accelerator_response {
         desc = "More about a failure, where `STATUS` says what.";
         field { sw = rw; } VALUE[31:0] = 0;
     } DETAIL @ 0x0C;
+
+    reg {
+        desc = "An `ACTIVATE`'s answer: which engines the activation has, a bit for each, engine 0 lowest.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ENGINES @ 0x10;
 };

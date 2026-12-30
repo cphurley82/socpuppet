@@ -49,6 +49,11 @@ INTERFACE_VERSION_FIFTH = 5
 #: firmware reports each error it has and writes a record of it in the event
 #: ring, and the status `MEMORY_ERROR`.
 INTERFACE_VERSION_SIXTH = 6
+#: The sixth's, on every card, with errors or without, which `STATUS.ERRORS`
+#: alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's
+#: `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and
+#: `ACTIVATED`.
+INTERFACE_VERSION_SEVENTH = 7
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18
@@ -73,3 +78,14 @@ LINK_UP = 1 << 0
 
 #: Which of the switch's ports the card's link is on, while it is up.
 SWITCH_PORT = 0x38
+
+#: The card's engines. Zero from firmware that speaks an interface version
+#: before `SEVENTH`.
+ENGINES = 0x3C
+#: How many it has.
+ENGINES_COUNT_MASK = 0x000000FF
+ENGINES_COUNT_SHIFT = 0
+#: How many of them were idle when the card looked: no activation has them,
+#: and no run is on them.
+ENGINES_IDLE_MASK = 0x0000FF00
+ENGINES_IDLE_SHIFT = 8

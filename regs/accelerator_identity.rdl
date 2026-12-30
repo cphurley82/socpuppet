@@ -20,6 +20,7 @@ enum accelerator_identity_interface_e {
     FOURTH = 4 { desc = "The third's, and a program's entries: the image's third layout with its table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`."; };
     FIFTH = 5 { desc = "The fourth's, and data channels: the firmware answers on each that the card has, a program belongs to the channel it was loaded on, and the status `CONTROL_CHANNEL_ONLY`."; };
     SIXTH = 6 { desc = "The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the firmware reports each error it has and writes a record of it in the event ring, and the status `MEMORY_ERROR`."; };
+    SEVENTH = 7 { desc = "The sixth's, on every card, with errors or without, which `STATUS.ERRORS` alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and `ACTIVATED`."; };
 };
 
 addrmap accelerator_identity {
@@ -83,4 +84,10 @@ addrmap accelerator_identity {
         desc = "Which of the switch's ports the card's link is on, while it is up.";
         field { sw = rw; } VALUE[31:0] = 0;
     } SWITCH_PORT @ 0x38;
+
+    reg {
+        desc = "The card's engines. Zero from firmware that speaks an interface version before `SEVENTH`.";
+        field { sw = rw; desc = "How many it has."; } COUNT[7:0] = 0;
+        field { sw = rw; desc = "How many of them were idle when the card looked: no activation has them, and no run is on them."; } IDLE[15:8] = 0;
+    } ENGINES @ 0x3C;
 };

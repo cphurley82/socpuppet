@@ -18,22 +18,30 @@ OPCODE_IDENTIFY = 1
 #: Copy the program in the buffer `FROM_HOST` says into the card's memory, and
 #: answer with a handle for it.
 OPCODE_LOAD = 2
-#: Forget the program `HANDLE` names, and give its memory back.
+#: Forget the program `HANDLE` names, and give its memory back. One that is
+#: activated is refused, until it is deactivated.
 OPCODE_UNLOAD = 3
-#: Run the program `HANDLE` names once, from its entry `ENTRY`, on the input
-#: in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST`
-#: says.
+#: Run the program `HANDLE` names, or the one it names an activation of, once,
+#: from its entry `ENTRY`, on the input in the buffer `FROM_HOST` says, and
+#: put its output in the buffer `TO_HOST` says.
 OPCODE_EXECUTE = 4
 #: Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
 #: by on the scale-up link from now on: the host's fabric manager sends it.
 #: The control channel's alone.
 OPCODE_ASSIGN_ID = 5
+#: Set an idle engine aside for the program `HANDLE` names, and answer with a
+#: handle for that activation.
+OPCODE_ACTIVATE = 6
+#: Give back the engine of the activation `HANDLE` names, once the runs sent
+#: before this are over. Its program stays loaded.
+OPCODE_DEACTIVATE = 7
 
 #: The host's own number for the request, which the response to it has too.
 #: Each channel has its own count.
 ID = 0x04
 
-#: Which program: the handle the card answered a `LOAD` with, on this channel.
+#: Which program, or which activation of one: the handle the card answered a
+#: `LOAD` or an `ACTIVATE` with, on this channel.
 HANDLE = 0x08
 
 #: An `ASSIGN_ID`'s accelerator ID, ten bits.

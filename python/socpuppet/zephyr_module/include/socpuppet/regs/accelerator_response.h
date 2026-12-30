@@ -26,7 +26,8 @@
 /*
  * No program the card holds has the request's handle, or the one that has it
  * was loaded on another channel: a program belongs to the channel its `LOAD`
- * came by.
+ * came by. An activation is no program, and a program no activation: only an
+ * `EXECUTE` takes either.
  */
 #define ACCELERATOR_RESPONSE_STATUS_BAD_HANDLE           2U
 /*
@@ -89,17 +90,37 @@
 #define ACCELERATOR_RESPONSE_STATUS_CONTROL_CHANNEL_ONLY 14U
 /*
  * The card's memory had an error it could not correct in the memory of the
- * program an `EXECUTE` names, before the run or during it. No run of that
- * program will do better: `UNLOAD` it, and `LOAD` it again.
+ * program an `EXECUTE` or an `ACTIVATE` names, before the request or during
+ * the run. No run of that program will do better: `UNLOAD` it, and `LOAD` it
+ * again.
  */
 #define ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR         15U
+/*
+ * An `ACTIVATE` found no idle engine, or an `EXECUTE` named a program that is
+ * not activated and every engine belongs to an activation. The card keeps
+ * neither waiting.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_NO_ENGINE            16U
+/*
+ * The request named a program that is activated. Runs go to its activation,
+ * and it is unloaded or activated again once that is deactivated.
+ */
+#define ACCELERATOR_RESPONSE_STATUS_ACTIVATED            17U
 
 /*
- * A `LOAD`'s answer: the handle the program is known by from now on. Never 0.
+ * A `LOAD`'s answer, or an `ACTIVATE`'s: the handle the program, or the
+ * activation, is known by from now on. Never 0, and never that of another of
+ * either.
  */
 #define ACCELERATOR_RESPONSE_HANDLE 0x08U
 
 /* More about a failure, where `STATUS` says what. */
 #define ACCELERATOR_RESPONSE_DETAIL 0x0CU
+
+/*
+ * An `ACTIVATE`'s answer: which engines the activation has, a bit for each,
+ * engine 0 lowest.
+ */
+#define ACCELERATOR_RESPONSE_ENGINES 0x10U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_RESPONSE_H_ */

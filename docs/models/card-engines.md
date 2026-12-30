@@ -84,7 +84,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 
 ### The new words and numbers
 
-🚧 For `regs/`, once this is agreed, but for the frontend's, which is there. Each takes a number or a word that nothing uses yet, so no message changes its size.
+✅ They are in `regs/`, but for the last, which comes with [the errors of each engine](#when-something-goes-wrong). Each takes a number or a word that nothing uses yet, so no message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
@@ -95,8 +95,8 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 | A response | `ENGINES` | the word at `0x10`: a bit for each engine an activation has |
 | The identity | `ENGINES` | the word at `0x3C`, as above |
 | The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
-| ✅ The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
-| An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`: [which engine](#when-something-goes-wrong) |
+| The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
+| 🚧 An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`: [which engine](#when-something-goes-wrong) |
 
 ## Runs that name no activation
 

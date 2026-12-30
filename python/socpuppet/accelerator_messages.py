@@ -115,10 +115,12 @@ class Response(NamedTuple):
     id: int
     #: How the request went: one of `accelerator_response.STATUS_*`.
     status: int
-    #: A `LOAD`'s answer.
+    #: A `LOAD`'s answer, or an `ACTIVATE`'s.
     handle: int = 0
     #: More about a failure.
     detail: int = 0
+    #: Which engines an `ACTIVATE` set aside, a bit for each.
+    engines: int = 0
 
     def to_bytes(self) -> bytes:
         """The response as it goes in a slot of the ring."""
@@ -129,6 +131,7 @@ class Response(NamedTuple):
                 accelerator_response.STATUS: self.status,
                 accelerator_response.HANDLE: self.handle,
                 accelerator_response.DETAIL: self.detail,
+                accelerator_response.ENGINES: self.engines,
             },
         )
 
@@ -140,6 +143,7 @@ class Response(NamedTuple):
             status=word(data, accelerator_response.STATUS),
             handle=word(data, accelerator_response.HANDLE),
             detail=word(data, accelerator_response.DETAIL),
+            engines=word(data, accelerator_response.ENGINES),
         )
 
 
@@ -220,6 +224,10 @@ class Identity(NamedTuple):
     #: is on while it is.
     link_up: bool = False
     switch_port: int = 0
+    #: How many engines it has, and how many of them were idle when it
+    #: looked. Both are 0 if its firmware is from before activations.
+    engines: int = 0
+    idle_engines: int = 0
 
     def to_bytes(self) -> bytes:
         """The identity as the card writes it in the host's buffer."""
@@ -248,6 +256,11 @@ class Identity(NamedTuple):
                         accelerator_identity.LINK_UP if self.link_up else 0
                     ),
                     accelerator_identity.SWITCH_PORT: self.switch_port,
+                    accelerator_identity.ENGINES: (
+                        self.engines << accelerator_identity.ENGINES_COUNT_SHIFT
+                        | self.idle_engines
+                        << accelerator_identity.ENGINES_IDLE_SHIFT
+                    ),
                 },
             )
         )
@@ -262,6 +275,7 @@ class Identity(NamedTuple):
         at = accelerator_identity.FIRMWARE_NAME
         name = data[at : at + accelerator_identity.FIRMWARE_NAME_SIZE]
         accelerator_id = word(data, accelerator_identity.ACCELERATOR_ID)
+        engines = word(data, accelerator_identity.ENGINES)
         return cls(
             memory_size=word(data, accelerator_identity.MEMORY_SIZE),
             memory_free=word(data, accelerator_identity.MEMORY_FREE),
@@ -283,4 +297,8 @@ class Identity(NamedTuple):
                 & accelerator_identity.LINK_UP
             ),
             switch_port=word(data, accelerator_identity.SWITCH_PORT),
+            engines=(engines & accelerator_identity.ENGINES_COUNT_MASK)
+            >> accelerator_identity.ENGINES_COUNT_SHIFT,
+            idle_engines=(engines & accelerator_identity.ENGINES_IDLE_MASK)
+            >> accelerator_identity.ENGINES_IDLE_SHIFT,
         )

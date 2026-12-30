@@ -32,41 +32,48 @@
  * Which version of the host interface it speaks: of its requests, responses,
  * identity and program image.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION        0x14U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION         0x14U
 /*
  * The requests, responses, identity and program image these maps lay out,
  * before the scale-up link.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST  1U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIRST   1U
 /*
  * The first's, and the scale-up link: `ASSIGN_ID`, the identity's
  * `ACCELERATOR_ID`, `LINK` and `SWITCH_PORT`, a program's export, and the
  * link's three refusals.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND 2U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SECOND  2U
 /*
  * The second's, and what a fault in the middle of a job needs: a program's
  * step that waits (`WAIT`), the host's `ABORT` and `RESET`, the status
  * `ABORTED`, and an export that starts as zeros.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD  3U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_THIRD   3U
 /*
  * The third's, and a program's entries: the image's third layout with its
  * table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH 4U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FOURTH  4U
 /*
  * The fourth's, and data channels: the firmware answers on each that the card
  * has, a program belongs to the channel it was loaded on, and the status
  * `CONTROL_CHANNEL_ONLY`.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH  5U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_FIFTH   5U
 /*
  * The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the
  * firmware reports each error it has and writes a record of it in the event
  * ring, and the status `MEMORY_ERROR`.
  */
-#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SIXTH  6U
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SIXTH   6U
+/*
+ * The sixth's, on every card, with errors or without, which `STATUS.ERRORS`
+ * alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's
+ * `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and
+ * `ACTIVATED`.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SEVENTH 7U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U
@@ -93,5 +100,20 @@
 
 /* Which of the switch's ports the card's link is on, while it is up. */
 #define ACCELERATOR_IDENTITY_SWITCH_PORT 0x38U
+
+/*
+ * The card's engines. Zero from firmware that speaks an interface version
+ * before `SEVENTH`.
+ */
+#define ACCELERATOR_IDENTITY_ENGINES             0x3CU
+/* How many it has. */
+#define ACCELERATOR_IDENTITY_ENGINES_COUNT_MASK  0x000000FFU
+#define ACCELERATOR_IDENTITY_ENGINES_COUNT_SHIFT 0U
+/*
+ * How many of them were idle when the card looked: no activation has them,
+ * and no run is on them.
+ */
+#define ACCELERATOR_IDENTITY_ENGINES_IDLE_MASK   0x0000FF00U
+#define ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT  8U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_IDENTITY_H_ */

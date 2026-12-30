@@ -15,31 +15,44 @@
 #define ACCELERATOR_REQUEST_SIZE 0x40U
 
 /* What the host asks for. */
-#define ACCELERATOR_REQUEST_OPCODE           0x00U
+#define ACCELERATOR_REQUEST_OPCODE            0x00U
 /*
  * Write the card's identity (regs/accelerator_identity.rdl) into the buffer
  * `TO_HOST` says.
  */
-#define ACCELERATOR_REQUEST_OPCODE_IDENTIFY  1U
+#define ACCELERATOR_REQUEST_OPCODE_IDENTIFY   1U
 /*
  * Copy the program in the buffer `FROM_HOST` says into the card's memory, and
  * answer with a handle for it.
  */
-#define ACCELERATOR_REQUEST_OPCODE_LOAD      2U
-/* Forget the program `HANDLE` names, and give its memory back. */
-#define ACCELERATOR_REQUEST_OPCODE_UNLOAD    3U
+#define ACCELERATOR_REQUEST_OPCODE_LOAD       2U
 /*
- * Run the program `HANDLE` names once, from its entry `ENTRY`, on the input
- * in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST`
- * says.
+ * Forget the program `HANDLE` names, and give its memory back. One that is
+ * activated is refused, until it is deactivated.
  */
-#define ACCELERATOR_REQUEST_OPCODE_EXECUTE   4U
+#define ACCELERATOR_REQUEST_OPCODE_UNLOAD     3U
+/*
+ * Run the program `HANDLE` names, or the one it names an activation of, once,
+ * from its entry `ENTRY`, on the input in the buffer `FROM_HOST` says, and
+ * put its output in the buffer `TO_HOST` says.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_EXECUTE    4U
 /*
  * Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known
  * by on the scale-up link from now on: the host's fabric manager sends it.
  * The control channel's alone.
  */
-#define ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID 5U
+#define ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID  5U
+/*
+ * Set an idle engine aside for the program `HANDLE` names, and answer with a
+ * handle for that activation.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_ACTIVATE   6U
+/*
+ * Give back the engine of the activation `HANDLE` names, once the runs sent
+ * before this are over. Its program stays loaded.
+ */
+#define ACCELERATOR_REQUEST_OPCODE_DEACTIVATE 7U
 
 /*
  * The host's own number for the request, which the response to it has too.
@@ -48,7 +61,8 @@
 #define ACCELERATOR_REQUEST_ID 0x04U
 
 /*
- * Which program: the handle the card answered a `LOAD` with, on this channel.
+ * Which program, or which activation of one: the handle the card answered a
+ * `LOAD` or an `ACTIVATE` with, on this channel.
  */
 #define ACCELERATOR_REQUEST_HANDLE 0x08U
 
