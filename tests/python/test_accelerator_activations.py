@@ -429,6 +429,41 @@ class TestWhenTheCardIsResetUnderAnActivation:
         assert all("activate it" in str(error) for error in errors)
         assert answer == a_float(10.5)
 
+    def test_at_any_moment_of_a_run_or_an_activate_no_other_is_named(
+        self, on_a_card
+    ):
+        def steps(rig):
+            card = rig.card
+            lost = 0
+            for moment in range(40):
+                handle = yield from card.load(adding(1))
+                for use in (
+                    activated_and_run(card, handle),
+                    card.run(handle, a_float(0.5), FLOAT),
+                ):
+                    try:
+                        answer = yield from with_in_the_middle(
+                            use,
+                            reset_through_its_register(card_registers(0)),
+                            after=moment,
+                        )
+                    except (sp.StaleHandle, sp.CardWasReset):
+                        lost += 1
+                        handle = yield from card.load(adding(1))
+                    else:
+                        assert answer == a_float(1.5)
+            return lost
+
+        # Not each: a run that is over by then has its answer.
+        #
+        # ⚠️ The runtime enables the card again in the instant of its reset. A
+        # CPU that is busy hears of the reset when it next looks, a quantum
+        # later at the most, and till then its old firmware can still write to
+        # the frontend that was just reset. Then the new one may never hear
+        # that the card is enabled. Real reset lines are not late, so here the
+        # quantum is short.
+        assert on_a_card(steps, quantum=sp.us(1)) > 40
+
     @pytest.mark.parametrize("by", RESETS)
     def test_on_a_channel_the_channel_went_too_and_says_so(self, on_a_card, by):
         def steps(rig):
@@ -480,6 +515,15 @@ def a_float(number):
 def loaded_and_activated(user, image):
     """Load `image` as `user`, and activate it. Returns the activation."""
     return (yield from user.activate((yield from user.load(image))))
+
+
+def activated_and_run(user, handle):
+    """Activate the program `handle`, run it with 0.5, and deactivate it.
+    Returns the output."""
+    running = yield from user.activate(handle)
+    answer = yield from user.run(running, a_float(0.5), FLOAT)
+    yield from user.deactivate(running)
+    return answer
 
 
 def two_runs(rig, user):

@@ -842,9 +842,13 @@ class Card(CardUser):
         """Send `request` with an ID of its own, and return the ID.
 
         A card reset by someone else since the last request, or one that has
-        died, is recovered first (`recover`), so that it can answer.
+        died, is recovered first (`recover`), so that it can answer. If the
+        request names a Handle from before that, StaleHandle is raised and
+        nothing is sent.
         """
         yield from self.recover()
+        # Its handle was looked at before, and that may have been in time.
+        self._refuse_if_stale(request.handle)
         return (yield from super().send(request))
 
     def response_to(self, id_: int) -> Steps[Response]:
