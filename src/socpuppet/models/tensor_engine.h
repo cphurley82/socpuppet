@@ -58,6 +58,11 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
     once_set_.operations = &operations;
   }
 
+  // Whether the engine is broken: it hangs with every list it is given from
+  // then on, and no reset mends it.
+  bool Broken() const { return logic_.Broken(); }
+  void SetBroken(bool broken) { logic_.SetBroken(broken); }
+
  private:
   void Reset() {
     logic_.Reset();

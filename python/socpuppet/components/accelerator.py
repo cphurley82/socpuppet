@@ -18,6 +18,7 @@ from socpuppet.components.base import (
     wire_in,
     wire_out,
 )
+from socpuppet.placed import PlacedTensorEngine
 from socpuppet.regs import (
     accelerator_frontend,
     accelerator_rings,
@@ -28,6 +29,7 @@ from socpuppet.regs import (
 if TYPE_CHECKING:
     from socpuppet import _core
     from socpuppet.address_map import Reached
+    from socpuppet.platform import Platform
 
 
 class EngineFailure(enum.Enum):
@@ -264,6 +266,10 @@ class TensorEngine(Component):
                     "function that takes the operands and the parameters and "
                     "returns the result (`TensorOperation`)."
                 )
+
+    @override
+    def place(self, platform: Platform, path: str) -> PlacedTensorEngine:
+        return PlacedTensorEngine(platform, path, self)
 
     @override
     def configure(self, native: _core.Platform, path: str) -> None:

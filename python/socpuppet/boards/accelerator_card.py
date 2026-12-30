@@ -43,7 +43,13 @@ from socpuppet.components import (
     TensorEngine,
     TensorOperation,
 )
-from socpuppet.placed import Placed, PlacedMemoryErrorLog, PlacedRouter, Port
+from socpuppet.placed import (
+    Placed,
+    PlacedMemoryErrorLog,
+    PlacedRouter,
+    PlacedTensorEngine,
+    Port,
+)
 from socpuppet.platform import Group, Platform
 from socpuppet.tensor_operations import OPERATIONS
 
@@ -104,8 +110,9 @@ class AcceleratorCard(NamedTuple):
     bus: PlacedRouter
     frontend: Placed
     dma: Placed
-    #: Its tensor engines, all of one kind.
-    engines: tuple[Placed, ...]
+    #: Its tensor engines, all of one kind. 🧵 `engines[n].broken = True` is
+    #: how one breaks.
+    engines: tuple[PlacedTensorEngine, ...]
     memory: Placed
     #: Its end of the scale-up link to other cards, which a board joins to
     #: a switch (`socpuppet.boards.scale_up`), or leaves alone. On a card
@@ -135,7 +142,7 @@ class AcceleratorCard(NamedTuple):
     memory_errors: PlacedMemoryErrorLog | None = None
 
     @property
-    def engine(self) -> Placed:
+    def engine(self) -> PlacedTensorEngine:
         """Its first tensor engine: the only one, unless it has more."""
         return self.engines[0]
 

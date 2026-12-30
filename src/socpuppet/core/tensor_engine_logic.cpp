@@ -213,6 +213,10 @@ bool TensorEngineLogic::Run(Job job) {
   fault_ = TENSOR_ENGINE_FAULT_NONE;
   step_ = 0;
   pauses_ = 0;
+  if (broken_) {
+    Fail(EngineFailure::kHung);
+    return false;
+  }
   // An empty list is more likely a mistake in the firmware than something
   // it meant, as a copy of nothing is to the DMA engine.
   if (job.list_length == 0) {

@@ -151,6 +151,8 @@ Of that step nothing is written, and no step after it is begun. What the registe
 
 In each of them the engine refuses a `RUN` on the bus. A reset mends it, by its own `RESET` or the card's, and it is as at power-on. [What a card is to make of it](card-crashes.md#what-a-crash-is) is another page's. 🚧 No firmware does yet.
 
+The failure is the operation's, so it goes with the program that has the step, to whichever engine that is given. For an engine that is itself past mending, 🧵 Python breaks it where it is placed, once the platform is built: `engine.broken = True`, or `board.card.engines[0].broken = True` on a [card](accelerator-card.md). It hangs with every list from then on, an empty one too, whatever resets it. A list that it was on goes on to its end. With `broken = False` it is well from its next reset on.
+
 ### The registers
 
 <!-- regs:tensor_engine start -->

@@ -353,6 +353,17 @@ PYBIND11_MODULE(_core, m) {
             self.platform.ModuleAt<socpuppet::TensorEngine>(path).SetOperations(
                 wrapped);
           })
+      // Whether the tensor engine at `path` is broken, and breaking it.
+      .def("tensor_engine_is_broken",
+           [](NativePlatform& self, const std::string& path) {
+             return self.platform.ModuleAt<socpuppet::TensorEngine>(path)
+                 .Broken();
+           })
+      .def("tensor_engine_break",
+           [](NativePlatform& self, const std::string& path, bool broken) {
+             self.platform.ModuleAt<socpuppet::TensorEngine>(path).SetBroken(
+                 broken);
+           })
 #if SOCPUPPET_HAS_DSP_CORE
       // Puts the firmware in the ELF file `firmware` in the dsp_engine at
       // `path`.

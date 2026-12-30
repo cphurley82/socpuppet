@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **None of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Of this only the 🎭 engine's part is built**: it says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which 🎭 the stand-in firmware works and the Zephyr one does not yet.
 
@@ -75,7 +75,7 @@ An engine also has to look for an `ABORT` as often as it beats. That is what mak
 
 ### Making one happen
 
-🚧 A sketch. The engine's arithmetic is a table of Python functions, so a bad one is a function that says how it fails in place of an answer:
+✅ Built, but for a firmware that makes anything of it. The engine's arithmetic is a table of Python functions, so a bad one is a function that says [how it fails](tensor-engine.md#an-engine-that-fails-itself) in place of an answer:
 
 ```text
 def cursed(operands, parameters):
@@ -241,7 +241,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 
 ## The new words and numbers
 
-🚧 For `regs/`, once this is agreed. No message changes its size.
+🚧 For `regs/`, once this is agreed, but for the engine's own, which are there (✅). No message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
@@ -251,9 +251,9 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 | An error's record | `ENGINE`, `DUMP` | [as above](#what-the-card-says) |
 | The host's `EVENT_CONTROL` | `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write |
 | The card's side of it, `EVENT_STATUS` | `DUMP_ROOM` | bit 8, read only: the same bit |
-| The [engine's registers](tensor-engine.md#the-registers) | `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list. |
-| | `RESET` | `0x20`: the engine is held in reset while bit 0 is set. The card's own reset clears it. |
-| | `FAULT` | 6 `TRAPPED`: the engine has crashed, and takes nothing more until it is reset |
+| The [engine's registers](tensor-engine.md#the-registers) | ✅ `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list, a new one each millisecond of a `WAIT` on the stand-in. |
+| | ✅ `RESET` | `0x20`: the engine is held in reset while bit 0 is set. The card's own reset clears it. |
+| | ✅ `FAULT` | 6 `TRAPPED`: the engine has crashed, and takes nothing more until it is reset |
 
 `EIGHTH` is what the firmware speaks on every card, whether it has one engine or sixteen and whether or not it reports errors. The numbers follow on from the engines' page. Telemetry is built after this, and takes the ones after these.
 
@@ -279,6 +279,19 @@ What has to hold:
 - **Nothing waits.** The loop feeds the [watchdog](watchdog.md) throughout, and an engine that is hung is never a firmware that is.
 - **Better late than wrong.** A big `LOAD` can hold the loop up for longer than 100 ms. So one look is never enough: `PROGRESS` has to be the same at two looks that are 100 ms apart. The other way round, a beat takes at least 200 ms to come round to where it was, so that a loop which looks twice in that time cannot miss it.
 - **A crash while another is being dealt with** is dealt with too. Each engine has its own note. Only the room for a dump is shared, and the second goes without.
+
+### What to allow for
+
+Three things about an access to another card, for whoever builds this. All are true of 🎭 the stand-in engine as it is.
+
+- ⚠️ **It has no beat.** `PROGRESS` stands still from when the engine asks until it is answered, so a well engine that waits longer than 100 ms for an answer looks `HUNG`. How long that is in simulated time depends on how the cards are run:
+  - In one kernel, and across processes that run [free](../placement.md#free-or-in-step), it takes none, so 100 ms is safe.
+  - Across processes [in step](process-bridge.md), each bridge on the way costs up to a step or two, and a step is 1 ms unless told otherwise. A few bridges are far inside 100 ms. A step of 10 ms, over a grid with a bridge at each hop, is not.
+  - Nothing bounds the wait for a turn at the port, which counts too (below).
+
+  So the 100 ms has to be longer than the slowest access of the board at hand, turns and all. 🚧 Before cards that run in step have their crashes looked for, either their step is held short enough, or the engine learns to beat while an access is under way.
+- ⚠️ **It outlives a reset.** An engine that is let go takes its next list only once an access that was under way is over, so the empty list can go unanswered for that long, with `STATUS` at `BUSY` and `PROGRESS` standing still. The three tries have to allow for it: each waits for its answer for as long as an access may take, or a well engine is `RETIRED`.
+- ⚠️ **It may wait long for its turn.** The engines [share one port](card-engines.md#what-the-hardware-has-to-do), and one with accesses back to back goes ahead of one that waits. The one that waits looks hung, and it is well.
 
 ## What the host's driver has to do
 
@@ -370,12 +383,14 @@ And beside it:
 
 Each piece builds and is tested without the next.
 
+⚠️ **Before any firmware reads `PROGRESS` or writes `RESET`, the [DSP engine](dsp-engine.md) has to answer both**, and it refuses both on the bus today. A firmware that looked at one would get a bus error in place of a number. So pieces 2 and 4 need that much first: M80's part of this, or the least of it brought forward.
+
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|
-| 1 | **The contract, the words and the engine**: this page agreed, `regs/`, `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, operations that fail on purpose, `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing |
-| 2 | **The stand-in firmware**, and the suite both are held to | The stand-in's activations | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
+| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, and operations that fail on purpose; 🚧 the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing |
+| 2 | **The stand-in firmware**, and the suite both are held to | The stand-in's activations, which are in, and a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
-| 4 | **The Zephyr firmware** | The Zephyr firmware's activations | The suite of piece 2 |
+| 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 

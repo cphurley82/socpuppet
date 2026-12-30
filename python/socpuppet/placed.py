@@ -16,6 +16,7 @@ if TYPE_CHECKING:
         MemoryErrorLog,
         PortSpec,
         Router,
+        TensorEngine,
     )
     from socpuppet.platform import Platform
 
@@ -217,6 +218,31 @@ class PlacedMemoryErrorLog(Placed):
         self._platform.native().memory_error_log_found(
             self.path, address, corrected
         )
+
+
+class PlacedTensorEngine(Placed):
+    """🎭 A tensor engine at its place in a platform.
+
+    🧵 Python is what breaks it. The platform must be built first.
+    """
+
+    component: TensorEngine
+
+    @property
+    def broken(self) -> bool:
+        """Whether it is broken, in a way that no reset mends.
+
+        Set it between two runs, or from a script while one goes on. From
+        then on the engine hangs with every list it is given, an empty one
+        too, as `EngineFailure.HUNG` says. A list that it is on already goes
+        on to its end. Set to False, the engine is well from its next reset
+        on.
+        """
+        return self._platform.native().tensor_engine_is_broken(self.path)
+
+    @broken.setter
+    def broken(self, broken: bool) -> None:
+        self._platform.native().tensor_engine_break(self.path, broken)
 
 
 class PlacedUart(PlacedFarEnd):

@@ -79,6 +79,11 @@ class TensorEngineLogic {
   // way, and holds it so, with the RESET register.
   void Reset();
 
+  // Whether the engine is broken: it hangs with every list it is given from
+  // then on, and no reset mends it.
+  bool Broken() const { return broken_; }
+  void SetBroken(bool broken) { broken_ = broken; }
+
  private:
   // A list to run, as the registers said when it was given.
   struct Job {
@@ -142,6 +147,7 @@ class TensorEngineLogic {
   // How the engine has failed, until it is reset. One that is deaf is not
   // here: it is still at its step.
   std::optional<EngineFailure> failure_;
+  bool broken_ = false;
 };
 
 }  // namespace socpuppet

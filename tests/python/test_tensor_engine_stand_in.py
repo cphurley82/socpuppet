@@ -415,6 +415,91 @@ class TestWhenAnOperationHasTheEngineFail:
         assert card.play(part()) == (DONE, b"spam")
 
 
+def poke(address, value):
+    """The CPU's part that writes a word."""
+    yield sp.write32(address, value)
+
+
+def broken_card():
+    """A card whose engine is broken, and that engine."""
+    card = CardWithAnEngine(STAND_IN)
+    card.placed_engine.broken = True
+    return card, card.placed_engine
+
+
+@pytest.mark.platform
+class TestAnEngineThatIsBroken:
+    def test_is_only_so_once_it_is_said_to_be(self):
+        card = CardWithAnEngine(STAND_IN)
+        before = card.placed_engine.broken
+
+        card.placed_engine.broken = True
+
+        assert (before, card.placed_engine.broken) == (False, True)
+
+    @pytest.mark.parametrize(
+        "steps", [[], [Step(COPY, [SPAM], EGGS)]], ids=["empty", "one step"]
+    )
+    def test_hangs_with_whatever_list_it_is_given(self, steps):
+        card, _ = broken_card()
+        card.play(card.start(steps))
+
+        assert set(looks(card)) == {0}
+        assert card.play(card.how_it_ended()) == STILL_BUSY
+
+    @pytest.mark.parametrize("whose", ["its own", "the card's"])
+    def test_is_not_mended_by_a_reset(self, whose):
+        card, _ = broken_card()
+
+        def part():
+            yield from card.start([])
+            if whose == "its own":
+                yield from reset_it_alone(card)
+            else:
+                yield from card.reset()
+            said = yield from card.how_it_ended()
+            yield from card.start([])
+            yield from card.a_while()
+            return said, (yield from card.how_it_ended())
+
+        assert card.play(part()) == ((0, 0, 0), STILL_BUSY)
+
+    def test_once_mended_is_well_after_a_reset(self):
+        card, engine = broken_card()
+        card.play(card.start([]))
+
+        engine.broken = False
+        card.play(reset_it_alone(card))
+
+        assert card.play(card.carry_out([Step(COPY, [SPAM], EGGS)])) == DONE
+
+    def test_ends_the_list_that_it_was_on_when_it_broke(self):
+        card = CardWithAnEngine(STAND_IN)
+        wait = Step(tensor_descriptor.OPERATION_WAIT, [SPAM], EGGS, [1])
+
+        def part():
+            yield sp.write32(SPAM.address, 0)
+            yield from card.start([wait])
+
+        card.play(part())
+        card.placed_engine.broken = True
+        card.play(poke(SPAM.address, 1))
+
+        assert card.play(card.until_ended()) == DONE
+
+    def test_is_one_of_a_card_whose_others_are_well(self):
+        card = CardWithEngines(2)
+        card.card.engines[0].broken = True
+        copy = [Step(COPY, [SPAM], EGGS)]
+
+        def part():
+            yield from card.start(copy)
+            well = yield from card.of(1).carry_out(copy, at=LIST + 0x1000)
+            return well, (yield from card.how_it_ended())
+
+        assert card.play(part()) == (DONE, STILL_BUSY)
+
+
 @pytest.mark.platform
 class TestAnEngineWhoseWayToTheMemoryIsTraced:
     def test_is_seen_to_read_its_operand(self):
