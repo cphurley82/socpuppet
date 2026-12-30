@@ -1,6 +1,12 @@
 # The accelerator card's engines
 
-🚧 **Only [the hardware](#what-the-hardware-has-to-do) of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today a card can be made with several engines. The card's real firmware runs everything on the first, as [the card's own page](accelerator-card.md) says, and 🎭 the stand-in for it uses them all.
+This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. 🚧 Part of it is built:
+
+- ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
+- ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other, but for the one in an error's record.
+- ✅ 🎭 **The stand-in for the card's firmware** keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
+- 🚧 **The card's real firmware**, the Zephyr application, runs everything on the first engine, and answers an `ACTIVATE` with `UNKNOWN_OPCODE`. It does not say that it speaks `SEVENTH`.
+- 🚧 **The 🧵 runtime and the kernel's driver** have no way to ask for an activation yet.
 
 ## What it stands for
 
@@ -168,6 +174,8 @@ A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a wo
 
 The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.
 
+🚧 Not all built: the record does not name the engine yet, and when the card's link goes down every run under way ends `LINK_DOWN`, whether its program uses the link or not.
+
 - **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next. The error's record names the engine, in a word that has been zero until now: `ENGINE`, at `0x18`, counted from 0. It says something only when `SOURCE` is `ENGINE`.
 - **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
 - **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, and if it failed several runs, `REQUEST` is that of the lowest-numbered engine's.
@@ -212,7 +220,7 @@ A card is made with 1 to 16 engines, all of one kind.
 
 ## What the firmware has to do
 
-🚧 Not built.
+✅ 🎭 The stand-in does this, and `tests/python/test_accelerator_engines_contract.py` holds it to what a host sees of it. 🚧 The real firmware does not yet.
 
 The firmware has one loop already, in which a run is a note it keeps: which request, on which channel, and whether it has been told to stop. With several engines there is a note for each, which says the engine too, and an answer may have to wait for room. Each time round:
 

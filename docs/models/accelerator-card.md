@@ -57,7 +57,7 @@ How to read it: the host is at the top and the card's own computer beneath it. T
 - The [accelerator frontend](accelerator-frontend.md) is what the host's registers are: where the rings are, and the slot at each end of them.
 - The [DMA engine](dma-engine.md) is the SSD's, borrowed whole: the firmware copies each request in with it, and each response, each program and each input and output across.
 - 🎭 The [tensor engine](tensor-engine.md) is a stand-in for an NPU (a neural processing unit, the part of a real card that does the arithmetic): a simplified model that carries out a list of steps on tensors in the card's memory, with Python doing the arithmetic.
-- A card described with `engines=n`, up to 16, has so many tensor engines, all on the one memory and the one port. The picture has one, and the firmware uses only the first yet ([several engines](#several-engines)).
+- A card described with `engines=n`, up to 16, has so many tensor engines, all on the one memory and the one port. The picture has one, and the Zephyr firmware uses only the first yet ([several engines](#several-engines)).
 - The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`). A **board** is the description of a whole machine to simulate, which SoCs it has and how they are joined, and a Python function writes one: here `accelerator`.
 - The [scale-up forwarder](scale-up-forwarder.md) is only on a card described with `neighbours=n`: links straight to n other cards, with no switch, and what arrives for another card sent on in hardware. The picture leaves it out. The host reaches its registers, and the firmware does not know of it.
 - The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them (and 2 KiB more on a card with a forwarder), and everything the host sends crosses by DMA.
@@ -544,14 +544,16 @@ loader: stand-in firmware: bad CRC: its header says 0x4092591b, and its bytes co
 
 ### Messages
 
-Every request carries an `ID`, which its response echoes, and every response a `STATUS`. Requests are answered in the order they come.
+Every request carries an `ID`, which its response echoes, and every response a `STATUS`. Requests are answered in the order they come, but for runs on [activations](card-engines.md#in-what-order-things-happen), which are answered as they end.
 
 | Request | What it asks | What it gives back |
 |---|---|---|
 | `IDENTIFY` | What the card has. | The card's identity, written to `TO_HOST`. |
 | `LOAD` | Load the program whose image is `FROM_HOST`. | Its handle, which is never 0. |
 | `UNLOAD` | Forget the program `HANDLE`. | Nothing. |
-| `EXECUTE` | Run the program `HANDLE`, from its entry `ENTRY`, on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
+| `EXECUTE` | Run the program `HANDLE`, or the one that `HANDLE` is an activation of, from its entry `ENTRY`, on the input `FROM_HOST`. | The output, written to `TO_HOST`. |
+| `ACTIVATE` | Set an idle engine aside for the program `HANDLE` ([several engines](#several-engines)). 🚧 Only 🎭 the stand-in for the firmware answers it yet. | A handle for the activation, and which engine it has. |
+| `DEACTIVATE` | Give back the engine of the activation `HANDLE`. 🚧 As `ACTIVATE`. | Nothing. |
 | `ASSIGN_ID` | Be known on the scale-up link by the accelerator ID the request carries. The host's [fabric manager](scale-up-link.md#how-a-fabric-comes-up) sends it. | Nothing. |
 
 `NO_ROOM` has three reasons, and the response's `DETAIL` says which it was: 1, too little memory free, 2, as many programs as the card can hold, or 3, an export window that another program has. A program may meet several at once, and hears of one: the window before the count, and the count before the memory.
@@ -760,7 +762,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 `accelerator(host=..., engines=4)` is a card with four tensor engines, each with registers and an interrupt of its own, and a card may have up to 16.
 
-🚧 The hardware is all there is of them so far: the firmware runs everything on the first engine and leaves the others alone. When it uses them, a host will **activate** a loaded program: set an idle engine aside for it, so that two programs run at once and neither waits for the other. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
+A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🚧 So far this is what 🎭 the stand-in for the firmware does. The Zephyr firmware runs everything on the first engine and leaves the others alone. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
 ## Test it
 
@@ -773,6 +775,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 | Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | 🧵 The runtime reading a card's errors, and bringing back a card that has died, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "not Zephyr"` runs the rest alone |
+| Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out
