@@ -38,23 +38,21 @@ from channel_host import (
     enable_the_card,
     start_on_activations,
 )
+from engines_at_work import EnginesAtWork
 from socpuppet.accelerator_messages import Request
 from socpuppet.boards.accelerator import (
-    MEMORY_BASE,
     accelerator,
     bring_up_the_card,
     bring_up_the_cards,
     bring_up_the_switch,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import MOST_ENGINES, engine_base
+from socpuppet.boards.accelerator_card import MOST_ENGINES
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
     accelerator_identity,
     accelerator_request,
     accelerator_response,
-    tensor_descriptor,
-    tensor_engine,
 )
 
 pytestmark = pytest.mark.platform
@@ -101,39 +99,18 @@ class Rig(NamedTuple):
 
     def running(self):
         """Which engines have a run now, by number."""
-        return {
-            number
-            for number in range(len(self.placed.engines))
-            if self._engine(number, tensor_engine.STATUS)
-            & tensor_engine.STATUS_BUSY
-        }
+        return self._engines().running()
 
     def let_go_on(self, number):
-        """Have the run on engine `number` go on, whose program is
-        `waiting_for_a_word`, and wait until the engine is done. The next run
-        of the program waits again."""
-        assert number in self.running()
-        steps = self._engine(number, tensor_engine.LIST_ADDRESS)
-        cpu = self.placed.cpu.socket
-        word = self.platform.peek32(
-            steps + tensor_descriptor.OPERAND_ADDRESS, via=cpu
-        )
-        self.platform.poke32(word, 1, via=cpu)
-        while number in self.running():
-            yield sp.wait(sp.ns(10))
-        self.platform.poke32(word, 0, via=cpu)
+        """`EnginesAtWork.let_go_on`."""
+        yield from self._engines().let_go_on(number)
 
     def spoil_what_runs_on(self, number):
-        """Have the memory of the program whose run engine `number` has go
-        bad: the steps the engine was given are in it."""
-        steps = self._engine(number, tensor_engine.LIST_ADDRESS)
-        self.placed.memory_errors.inject(steps - MEMORY_BASE, corrected=False)
+        """`EnginesAtWork.spoil_what_runs_on`."""
+        self._engines().spoil_what_runs_on(number)
 
-    def _engine(self, number, register):
-        """A register of engine `number`, as a debugger sees it."""
-        return self.platform.peek32(
-            engine_base(number) + register, via=self.placed.cpu.socket
-        )
+    def _engines(self):
+        return EnginesAtWork(self.placed, self.platform)
 
 
 @pytest.fixture(params=CARD_KINDS)
