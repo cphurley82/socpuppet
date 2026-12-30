@@ -195,6 +195,8 @@ class _Run:
     #: Why the firmware has told the engine to stop it, as the status to
     #: answer with, or 0 if it has not.
     stopped_for: int = 0
+    #: Whether the card's link has gone down since it began. It may be up again.
+    link_went_down: bool = False
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
 
@@ -1131,8 +1133,10 @@ class AcceleratorFirmware:
             + run.entry.first_step * tensor_descriptor.SIZE,
         )
         yield write32(engine.at + tensor_engine.LIST_LENGTH, run.entry.steps)
-        # What the link did before the run is not the run's.
+        # What the link did before the run is not the run's, though it may be
+        # that of others that are under way.
         yield from self._report_the_link()
+        run.link_went_down = False
         yield write32(
             engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
         )
@@ -1252,7 +1256,8 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_ABORTED
         if (yield from self._host_stops(run.channel, run.request.id)):
             return accelerator_response.STATUS_ABORTED
-        if (yield from self._watch_the_link()):
+        yield from self._watch_the_link()
+        if run.link_went_down and self._link_was_on is None:
             return accelerator_response.STATUS_LINK_DOWN
         return 0
 
@@ -1269,12 +1274,12 @@ class AcceleratorFirmware:
 
     # ---- The card's link.
 
-    def _watch_the_link(self) -> Steps[bool]:
+    def _watch_the_link(self) -> Steps[None]:
         """Note what the card's link has done since the last look.
 
-        Returns whether it has gone down, which `_report_the_link` has not
-        said yet, and is still down. A link that was not up has not gone down
-        when it changes: it may only have failed to train.
+        If it has gone down each run that is under way is marked, and it is
+        left for `_report_the_link` to say. A link that was not up has not gone
+        down when it changes: it may only have failed to train.
         """
         port = self._port
         status = yield read32(port + scale_up_port.STATUS)
@@ -1290,9 +1295,10 @@ class AcceleratorFirmware:
                 status = yield read32(port + scale_up_port.STATUS)
             if self._link_was_on is not None:
                 self._link_went_down_on = self._link_was_on
+                for run in self._runs():
+                    run.link_went_down = True
             is_up = status & scale_up_port.STATUS_UP
             self._link_was_on = far_end if is_up else None
-        return self._link_went_down_on is not None and self._link_was_on is None
 
     def _report_the_link(self, failed: _Run | None = None) -> Steps[None]:
         """Report the card's link if it has gone down since this last did.

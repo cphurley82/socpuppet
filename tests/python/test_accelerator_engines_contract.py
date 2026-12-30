@@ -18,8 +18,19 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
-from card_kinds import STAND_IN, STAND_IN_FROM_HOST, programs_of
-from card_programs import FLOAT, adding, adding_up, waiting_for_a_word
+from card_kinds import (
+    STAND_IN,
+    STAND_IN_FROM_HOST,
+    programs_of,
+    taking_its_time,
+)
+from card_programs import (
+    FLOAT,
+    adding,
+    adding_up,
+    waiting_for_a_word,
+    waiting_for_nobody,
+)
 from channel_host import MEMORY_SIZE as CHANNELS_SHARE
 from channel_host import SLOTS, ChannelHost, enable_the_card
 from socpuppet.accelerator_messages import Request
@@ -27,6 +38,8 @@ from socpuppet.boards.accelerator import (
     MEMORY_BASE,
     accelerator,
     bring_up_the_card,
+    bring_up_the_cards,
+    bring_up_the_switch,
     card_registers,
 )
 from socpuppet.boards.accelerator_card import engine_base
@@ -45,6 +58,7 @@ ABORTED = accelerator_response.STATUS_ABORTED
 BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
 MEMORY_ERROR = accelerator_response.STATUS_MEMORY_ERROR
 NO_ENGINE = accelerator_response.STATUS_NO_ENGINE
+LINK_DOWN = accelerator_response.STATUS_LINK_DOWN
 #: The runtime has the first half of the host's memory, and the data channels
 #: the second.
 RUNTIMES_MEMORY = RAM_SIZE // 2
@@ -55,6 +69,10 @@ LONG_ENOUGH = sp.ms(1)
 #: When, after a run has started, the host does what the firmware may hear at
 #: any place in its loop: over longer than the loop takes to go round.
 MOMENTS_OF_A_ROUND = [sp.us(moment) for moment in range(0, 400, 20)]
+#: When, after a run was sent, a link goes down: from before a firmware that
+#: takes a microsecond over each thing it does has heard of the run until after
+#: it has started it.
+MOMENTS_OF_A_START = [sp.us(moment) for moment in range(0, 120, 2)]
 #: The IDs of a few runs in a row, on a channel that has sent a few requests.
 A_FEW_TRIES = range(10, 30)
 
@@ -126,14 +144,7 @@ def on_a_card(request, firmware):
             card = yield from bring_up_the_card(
                 images=images, memory_size=RUNTIMES_MEMORY
             )
-            channels = [
-                ChannelHost(
-                    number,
-                    registers=card_registers(0),
-                    memory=CHANNELS_AT + number * CHANNELS_SHARE,
-                )
-                for number in (1, 2, 3)
-            ]
+            channels = the_channels_of(card_registers(0))
             for channel in channels:
                 yield from channel.enable()
             rig = Rig(card, *channels, board.card, board.platform)
@@ -152,13 +163,73 @@ def on_a_card(request, firmware):
             board.platform.quantum = quantum
         board.platform.build()
         programs.load(board.platform, board.card)
-        # A second is far more than any firmware needs, and still ends a run
-        # that would never finish.
-        board.platform.run_until(lambda: bool(returned), timeout=sp.s(1))
-        assert returned, "The host's script did not get to its end."
+        play_until(board.platform, returned)
         return returned[0], board.platform
 
     return run
+
+
+@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST])
+def on_a_linked_card(request, firmware):
+    """Runs `steps(rig, fabric)` as the host of two cards on a switch, once
+    their links are up. The rig is the second card's, on the switch's port 1,
+    and has two engines. `fabric` can hold its link down. Returns what the
+    steps return. 🎭 The stand-in takes some time over what it does."""
+
+    def run(steps):
+        returned = []
+        programs = programs_of(request.param, firmware)
+        images = programs.images()
+
+        def host():
+            cards = yield from bring_up_the_cards(
+                images=images, memory_size=RUNTIMES_MEMORY
+            )
+            fabric = sp.FabricManager((yield from bring_up_the_switch()), cards)
+            while not (yield from cards[1].identify()).link_up:
+                yield sp.wait(sp.us(1))
+            channels = the_channels_of(card_registers(1))
+            for channel in channels:
+                yield from channel.enable()
+            rig = Rig(cards[1], *channels, board.cards[1], board.platform)
+            returned.append((yield from steps(rig, fabric)))
+
+        board = accelerator(
+            host=host,
+            firmware=[taking_its_time(programs.script) for _ in range(2)],
+            boot=programs.boot,
+            cards=2,
+            channels=3,
+            engines=2,
+            scale_up=True,
+        )
+        board.platform.build()
+        for card in board.cards:
+            programs.load(board.platform, card)
+        play_until(board.platform, returned)
+        return returned[0]
+
+    return run
+
+
+def the_channels_of(registers):
+    """The three data channels of the card at `registers`."""
+    return [
+        ChannelHost(
+            number,
+            registers=registers,
+            memory=CHANNELS_AT + number * CHANNELS_SHARE,
+        )
+        for number in (1, 2, 3)
+    ]
+
+
+def play_until(platform, returned):
+    """Run `platform` until the host's script has `returned` something."""
+    # A second is far more than any firmware needs, and still ends a run that
+    # would never finish.
+    platform.run_until(lambda: bool(returned), timeout=sp.s(1))
+    assert returned, "The host's script did not get to its end."
 
 
 def a_float(number):
@@ -1152,3 +1223,46 @@ class TestWhenAProgramsMemoryGoesBad:
         output, _ = on_a_card(steps, engines=1, errors=True)
 
         assert output == 1.5
+
+
+class TestWhenTheCardsLinkGoesDown:
+    def test_a_run_that_waits_is_told_though_another_is_started_just_then(
+        self, on_a_linked_card
+    ):
+        def steps(rig, fabric):
+            waits = yield from loaded(rig.one, waiting_for_nobody())
+            adds = yield from loaded(rig.other, adding(1))
+            statuses = []
+            for id_, moment in enumerate(MOMENTS_OF_A_START, start=2):
+                yield from rig.one.start(waits, bytes(16), id_=id_)
+                yield sp.wait(LONG_ENOUGH)
+                yield from rig.other.start(adds, a_float(0.5), id_=id_)
+                yield sp.wait(moment)
+                yield from fabric.hold_down(1)
+                statuses += [
+                    status for _, status in (yield from answers(rig.one))
+                ]
+                yield from fabric.let_up(1)
+                yield from answers(rig.other)
+            return statuses
+
+        statuses = on_a_linked_card(steps)
+
+        assert statuses == [LINK_DOWN] * len(MOMENTS_OF_A_START)
+
+    def test_every_run_that_waits_is_told(self, on_a_linked_card):
+        def steps(rig, fabric):
+            for channel in (rig.one, rig.other):
+                yield from start_to_wait(rig, channel, id_=2)
+            before = rig.running()
+            yield from fabric.hold_down(1)
+            return (
+                before,
+                (yield from answers(rig.one)),
+                (yield from answers(rig.other)),
+            )
+
+        before, ones, others = on_a_linked_card(steps)
+
+        assert before == {0, 1}
+        assert (ones, others) == ([(2, LINK_DOWN)], [(2, LINK_DOWN)])
