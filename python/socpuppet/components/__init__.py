@@ -19,6 +19,7 @@ its ports are a tuple of `PortSpec`:
 
 from socpuppet.components.accelerator import (
     AcceleratorFrontend,
+    EngineFailure,
     TensorEngine,
     TensorOperation,
 )
@@ -113,6 +114,7 @@ __all__ = [
     "DmaEngine",
     "DspCore",
     "DspEngine",
+    "EngineFailure",
     "FlashController",
     "Gpio",
     "I2cController",

@@ -27,6 +27,7 @@ from card_with_an_engine import (
     CardWithAnEngine,
     Step,
     refused,
+    reset_it_alone,
 )
 from socpuppet.regs import tensor_descriptor, tensor_engine
 from socpuppet.tensor_operations import (
@@ -888,12 +889,6 @@ class TestAResetInTheMiddleOfAList:
 
 
 HELD = tensor_engine.RESET_HELD
-
-
-def reset_it_alone(card):
-    """The CPU's part that resets the engine and not the card."""
-    yield from card.write(tensor_engine.RESET, HELD)
-    yield from card.write(tensor_engine.RESET, 0)
 
 
 @pytest.mark.engine_needs(OWN_RESET)

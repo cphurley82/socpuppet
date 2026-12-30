@@ -118,6 +118,8 @@ class Ended(NamedTuple):
 
 #: How a list ends that was carried out whole.
 DONE = Ended(tensor_engine.STATUS_DONE, 0, tensor_engine.FAULT_NONE)
+#: What they say while it goes on.
+STILL_BUSY = Ended(tensor_engine.STATUS_BUSY, 0, tensor_engine.FAULT_NONE)
 
 
 def refused(fault=tensor_engine.FAULT_STEP, *, at=0):
@@ -411,6 +413,12 @@ class CardBench:
         rest, was = bytearray(after), bytearray(before)
         del rest[around], was[around]
         return Answer(ended, found, rest == was)
+
+
+def reset_it_alone(card):
+    """The CPU's part that resets the engine and not the card."""
+    yield from card.write(tensor_engine.RESET, tensor_engine.RESET_HELD)
+    yield from card.write(tensor_engine.RESET, 0)
 
 
 class CardWithAnEngine(CardBench):

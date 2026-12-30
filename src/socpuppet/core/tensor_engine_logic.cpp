@@ -18,6 +18,12 @@ namespace {
 // (regs/tensor_engine.rdl, regs/tensor_descriptor.rdl), which the driver,
 // the firmware and the docs go by as well.
 constexpr std::size_t kWordBytes = 4;
+// 🎭 What an engine that talks nonsense says: a status that is all of its bits
+// at once, and in the registers that say how a list goes, all ones.
+constexpr std::uint32_t kEveryStatus = TENSOR_ENGINE_STATUS_BUSY |
+                                       TENSOR_ENGINE_STATUS_DONE |
+                                       TENSOR_ENGINE_STATUS_ERROR;
+constexpr std::uint32_t kAllOnes = 0xFFFF'FFFF;
 // The most operands a step may have: as many as a descriptor has room for.
 constexpr std::uint32_t kMostOperands =
     TENSOR_DESCRIPTOR_OPERAND_ADDRESS_SIZE / kWordBytes;
@@ -74,12 +80,13 @@ TensorEngineLogic::TensorEngineLogic(MemoryPort& memory, PeerMemory& peers,
 bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
                                      std::span<std::uint8_t> out) const {
   if (out.size() != kWordBytes) return false;
+  const bool nonsense = Is(EngineFailure::kNonsense);
   switch (offset) {
     case TENSOR_ENGINE_COMMAND:
       StoreLittleEndian(std::uint32_t{0}, out);
       break;
     case TENSOR_ENGINE_STATUS:
-      StoreLittleEndian(status_.Status(), out);
+      StoreLittleEndian(nonsense ? kEveryStatus : status_.Status(), out);
       break;
     case TENSOR_ENGINE_INTERRUPT_ENABLE:
       StoreLittleEndian(status_.InterruptEnable(), out);
@@ -91,13 +98,13 @@ bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
       StoreLittleEndian(list_length_, out);
       break;
     case TENSOR_ENGINE_FAILED_AT:
-      StoreLittleEndian(failed_at_, out);
+      StoreLittleEndian(nonsense ? kAllOnes : failed_at_, out);
       break;
     case TENSOR_ENGINE_FAULT:
-      StoreLittleEndian(fault_, out);
+      StoreLittleEndian(nonsense ? kAllOnes : fault_, out);
       break;
     case TENSOR_ENGINE_PROGRESS:
-      StoreLittleEndian(Progress(), out);
+      StoreLittleEndian(nonsense ? kAllOnes : Progress(), out);
       break;
     case TENSOR_ENGINE_RESET:
       StoreLittleEndian(
@@ -129,7 +136,9 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
         abort_asked_ = status_.Busy();
         break;
       }
-      if (status_.Busy() || value != TENSOR_ENGINE_COMMAND_RUN) return false;
+      if (status_.Busy() || failure_ || value != TENSOR_ENGINE_COMMAND_RUN) {
+        return false;
+      }
       job_ = Job{.list_address = list_address_, .list_length = list_length_};
       abort_asked_ = false;
       status_.Start();
@@ -152,6 +161,12 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
   return true;
 }
 
+bool TensorEngineLogic::Interrupting() const {
+  // Nonsense says both that its list is done and that it is not, for good.
+  return Is(EngineFailure::kNonsense) ? status_.InterruptEnable() != 0
+                                      : status_.Interrupting();
+}
+
 // 💡 The beat is the milliseconds that the list's steps have waited. It costs
 // a wait one more number to count, and an engine with no list nothing.
 std::uint32_t TensorEngineLogic::Progress() const {
@@ -162,12 +177,14 @@ std::uint32_t TensorEngineLogic::Progress() const {
 }
 
 bool TensorEngineLogic::CarryOut() {
-  if (!status_.Busy()) return false;
+  if (!status_.Busy() || failure_) return false;
   do {
     reset_since_begun_ = false;
     const bool carried_out = Run(job_);
     if (!reset_since_begun_) {
-      status_.Finish(carried_out);
+      // One that hangs is BUSY for good, and no process of the simulator's
+      // has anything to do for it.
+      if (!Is(EngineFailure::kHung)) status_.Finish(carried_out);
       return true;
     }
     failed_at_ = 0;
@@ -188,6 +205,7 @@ void TensorEngineLogic::Reset() {
   fault_ = TENSOR_ENGINE_FAULT_NONE;
   abort_asked_ = false;
   held_in_reset_ = false;
+  failure_.reset();
 }
 
 bool TensorEngineLogic::Run(Job job) {
@@ -213,8 +231,22 @@ bool TensorEngineLogic::Run(Job job) {
       failed_at_ = step_;
       return false;
     }
+    if (failure_) return false;
   }
   return true;
+}
+
+std::uint32_t TensorEngineLogic::Fail(EngineFailure failure) {
+  if (failure == EngineFailure::kDeaf) {
+    while (!reset_since_begun_) {
+      pause_.Awhile();
+      ++pauses_;
+    }
+    return TENSOR_ENGINE_FAULT_ABORTED;
+  }
+  failure_ = failure;
+  return failure == EngineFailure::kTrapped ? TENSOR_ENGINE_FAULT_TRAPPED
+                                            : TENSOR_ENGINE_FAULT_NONE;
 }
 
 std::uint32_t TensorEngineLogic::Read(const Place& place,
@@ -295,8 +327,12 @@ std::uint32_t TensorEngineLogic::Step(std::uint64_t descriptor) {
     parameters[index] =
         WordAt(words, TENSOR_DESCRIPTOR_PARAMETER + (index * kWordBytes));
   }
+  // The operands may be another card's, and a reset have come meanwhile: what
+  // the operation does to the engine would be done to one that is well.
+  if (reset_since_begun_) return TENSOR_ENGINE_FAULT_ABORTED;
   const auto answer = operations_.Perform(
       WordAt(words, TENSOR_DESCRIPTOR_OPERATION), handed, parameters);
+  if (const auto failure = operations_.Failure()) return Fail(*failure);
   if (!answer || answer->size() != result_length) {
     return TENSOR_ENGINE_FAULT_STEP;
   }

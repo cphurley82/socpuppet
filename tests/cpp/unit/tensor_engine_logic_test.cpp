@@ -38,6 +38,7 @@ constexpr std::size_t kWordBytes = 4;
 // is easy to work out by hand.
 constexpr std::uint32_t kAdd = 1;     // byte by byte, the two operands
 constexpr std::uint32_t kEcho = 2;    // the parameters, as bytes
+constexpr std::uint32_t kFail = 3;    // the engine itself, as it is told
 constexpr std::uint32_t kAbsent = 9;  // nobody's
 
 // The operations, in the place of Python's.
@@ -45,11 +46,14 @@ class SomeOperations : public TensorOperations {
  public:
   // Where the bytes of each operand of the last step were.
   std::vector<const std::uint8_t*> operands_were_at;
+  // How kFail has the engine fail.
+  EngineFailure fails_as = EngineFailure::kHung;
 
   std::optional<std::vector<std::uint8_t>> Perform(
       std::uint32_t operation,
       std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) override {
+    failure_ = operation == kFail ? std::optional{fails_as} : std::nullopt;
     operands_were_at.clear();
     for (const std::span<const std::uint8_t> operand : operands) {
       operands_were_at.push_back(operand.data());
@@ -71,6 +75,11 @@ class SomeOperations : public TensorOperations {
     }
     return std::nullopt;
   }
+
+  std::optional<EngineFailure> Failure() const override { return failure_; }
+
+ private:
+  std::optional<EngineFailure> failure_;
 };
 
 // The card's memory, which says where each read of it began, and may have a
@@ -936,6 +945,25 @@ TEST(WhenTheEngineIsResetAsAStepWritesToAPeer, TheNextIsNotEvenLookedAt) {
 
   EXPECT_THAT(rig.memory.reads_began_at,
               Not(Contains(kList + TENSOR_DESCRIPTOR_SIZE)));
+}
+
+TEST(WhenTheEngineIsResetBeforeAnOperationMakesItFail, ItIsWell) {
+  Rig rig;
+  rig.operations.fails_as = EngineFailure::kTrapped;
+  Step fails;
+  fails.operation = kFail;
+  fails.operands = {kInPeer};
+  fails.result = kB;
+  fails.remote = Remote(kPeer, 0b1);
+  rig.peers.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+    rig.Write32(TENSOR_ENGINE_RESET, 0);
+  };
+  rig.Run({fails});
+
+  rig.Run({Add(kA, kA, kC)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_DONE);
 }
 
 TEST(WhenTheEngineIsResetBeforeAnAtomicHasGoneToAPeer, TheWordIsAsItWas) {

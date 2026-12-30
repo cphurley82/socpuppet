@@ -25,7 +25,8 @@ namespace socpuppet {
 // parameters a tuple of ints. It returns its result as anything with the
 // buffer protocol (bytes, a numpy array), whose bytes are the result, or
 // None to say the step cannot be carried out: operands that are not the
-// shapes its parameters say, say.
+// shapes its parameters say, say. Or it returns a member of `failures`, the
+// package's EngineFailure, to have the engine itself fail in that way.
 //
 // An operand is lent (python_lent_bytes.h): the view is of the bytes where
 // the engine has them, with no copy made, and an operation that still has
@@ -41,13 +42,16 @@ class PythonTensorOperations : public TensorOperations {
  public:
   // Dropped by whoever holds this, with the GIL held.
   PythonTensorOperations(std::map<std::uint32_t, pybind11::object> table,
-                         PythonExecutor& executor)
-      : table_(std::move(table)), executor_(executor) {}
+                         pybind11::object failures, PythonExecutor& executor)
+      : table_(std::move(table)),
+        failures_(std::move(failures)),
+        executor_(executor) {}
 
   std::optional<std::vector<std::uint8_t>> Perform(
       std::uint32_t operation,
       std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) override {
+    failure_.reset();
     const auto found = table_.find(operation);
     if (found == table_.end()) return std::nullopt;
     std::optional<std::vector<std::uint8_t>> result;
@@ -66,7 +70,10 @@ class PythonTensorOperations : public TensorOperations {
           told[index] = parameters[index];
         }
         if (const py::object answered = found->second(given, told);
-            !answered.is_none()) {
+            py::isinstance(answered, failures_)) {
+          failure_ = static_cast<EngineFailure>(
+              answered.attr("value").cast<std::uint8_t>());
+        } else if (!answered.is_none()) {
           // Through a memoryview, which lays out any buffer's bytes in
           // order, a numpy array's that is not contiguous among them.
           const py::bytes bytes = py::memoryview(answered).attr("tobytes")();
@@ -87,9 +94,14 @@ class PythonTensorOperations : public TensorOperations {
     return result;
   }
 
+  std::optional<EngineFailure> Failure() const override { return failure_; }
+
  private:
   std::map<std::uint32_t, pybind11::object> table_;
+  pybind11::object failures_;
   PythonExecutor& executor_;
+  // What the last operation returned, if it was one of `failures_`.
+  std::optional<EngineFailure> failure_;
 };
 
 }  // namespace socpuppet

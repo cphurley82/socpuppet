@@ -8,6 +8,7 @@ how it keeps time (docs/models/tensor-engine.md). A script stands in for the
 card's CPU (card_with_an_engine.py).
 """
 
+import itertools
 import pickle
 
 import numpy as np
@@ -16,14 +17,18 @@ import pytest
 import socpuppet as sp
 from card_with_an_engine import (
     DONE,
+    LIST,
+    STILL_BUSY,
     TENSORS,
     At,
     CardWithAnEngine,
     Step,
     refused,
+    reset_it_alone,
 )
-from socpuppet.regs import tensor_descriptor
-from socpuppet.tensor_operations import COPY
+from card_with_engines import CardWithEngines
+from socpuppet.regs import tensor_descriptor, tensor_engine
+from socpuppet.tensor_operations import COPY, OPERATIONS
 from tensor_engines import STAND_IN, EngineUnderContract
 
 
@@ -204,6 +209,212 @@ class TestWhenAnOperationRaises:
             result_of_one_step({7: broken}, 7, [b"spam"], 4)
 
 
+#: What a register reads as whose engine talks nonsense.
+ALL_ONES = 0xFFFF_FFFF
+#: Where the tensors of these are: each a word.
+SPAM, EGGS = At(TENSORS), At(TENSORS + 0x100)
+
+HUNG, DEAF, TRAPPED, NONSENSE = sp.EngineFailure
+
+
+def every_failure(test):
+    """Runs a test for each way that an engine can fail."""
+    return pytest.mark.parametrize(
+        "failure", sp.EngineFailure, ids=lambda failure: failure.name
+    )(test)
+
+
+def card_whose_engine_fails(failure):
+    """A card with an operation 7 that has its engine fail."""
+    return CardWithAnEngine(
+        stand_in_with({COPY: OPERATIONS[COPY], 7: lambda *_: failure})
+    )
+
+
+def its_engine_fails(card):
+    """The CPU's part that has it fail, at step 1 of a list of three. A word
+    of ones is in the place of the first step's result, SPAM, and of the
+    others', EGGS."""
+    yield sp.write(SPAM.address, b"\xff" * SPAM.length)
+    yield sp.write(EGGS.address, b"\xff" * EGGS.length)
+    yield from card.start(
+        [
+            Step(COPY, [At(TENSORS + 0x200)], SPAM),
+            Step(7, [SPAM], EGGS),
+            Step(COPY, [SPAM], EGGS),
+        ]
+    )
+    yield sp.wait(sp.us(1))
+
+
+def looks(card, times=30):
+    """What PROGRESS says, every 10 ms."""
+    found = []
+    for _ in range(times):
+        found.append(card.play(card.read(tensor_engine.PROGRESS)))
+        card.platform.run(sp.ms(10))
+    return found
+
+
+@pytest.mark.platform
+class TestWhenAnOperationHasTheEngineFail:
+    @every_failure
+    def test_the_step_writes_nothing_and_no_other_is_begun(self, failure):
+        card = card_whose_engine_fails(failure)
+
+        def part():
+            yield from its_engine_fails(card)
+            return (
+                (yield sp.read(SPAM.address, 4)),
+                (yield sp.read(EGGS.address, 4)),
+            )
+
+        assert card.play(part()) == (bytes(4), b"\xff" * 4)
+
+    def test_one_that_hangs_is_busy_and_shows_no_sign_of_life(self):
+        card = card_whose_engine_fails(HUNG)
+        card.play(its_engine_fails(card))
+
+        assert set(looks(card)) == {1}
+        assert card.play(card.how_it_ended()) == STILL_BUSY
+
+    def test_one_that_is_deaf_is_busy_and_shows_that_it_is_alive(self):
+        card = card_whose_engine_fails(DEAF)
+        card.play(its_engine_fails(card))
+
+        seen = looks(card)
+
+        assert all(a != b for a, b in itertools.pairwise(seen))
+        assert card.play(card.how_it_ended()) == STILL_BUSY
+
+    @pytest.mark.parametrize(
+        "failure", [HUNG, DEAF], ids=lambda failure: failure.name
+    )
+    def test_one_that_hangs_or_is_deaf_does_not_heed_an_abort(self, failure):
+        card = card_whose_engine_fails(failure)
+
+        def part():
+            yield from its_engine_fails(card)
+            yield from card.abort()
+            yield from card.a_while()
+            return (yield from card.how_it_ended())
+
+        assert card.play(part()) == STILL_BUSY
+
+    def test_one_that_traps_says_so_and_at_which_step(self):
+        card = card_whose_engine_fails(TRAPPED)
+
+        def part():
+            yield from its_engine_fails(card)
+            return (yield from card.how_it_ended())
+
+        assert card.play(part()) == refused(tensor_engine.FAULT_TRAPPED, at=1)
+
+    def test_one_that_talks_nonsense_says_what_cannot_be(self):
+        card = card_whose_engine_fails(NONSENSE)
+
+        def part():
+            yield from its_engine_fails(card)
+            # Nor does it take back what it said.
+            yield from card.write(tensor_engine.STATUS, ALL_ONES)
+            return (
+                (yield from card.how_it_ended()),
+                (yield from card.read(tensor_engine.PROGRESS)),
+            )
+
+        all_at_once = (
+            tensor_engine.STATUS_BUSY
+            | tensor_engine.STATUS_DONE
+            | tensor_engine.STATUS_ERROR
+        )
+        assert card.play(part()) == (
+            (all_at_once, ALL_ONES, ALL_ONES),
+            ALL_ONES,
+        )
+
+    @pytest.mark.parametrize(
+        ("failure", "interrupts"),
+        [(HUNG, False), (DEAF, False), (TRAPPED, True), (NONSENSE, True)],
+        ids=lambda value: getattr(value, "name", ""),
+    )
+    def test_only_one_that_says_its_list_is_over_interrupts(
+        self, failure, interrupts
+    ):
+        card = card_whose_engine_fails(failure)
+
+        def part():
+            yield from card.write(
+                tensor_engine.INTERRUPT_ENABLE,
+                tensor_engine.INTERRUPT_ENABLE_ERROR,
+            )
+            yield from its_engine_fails(card)
+            return (yield from card.is_interrupted())
+
+        assert card.play(part()) == interrupts
+
+    def test_one_that_talks_nonsense_does_not_stop_interrupting(self):
+        card = card_whose_engine_fails(NONSENSE)
+
+        def part():
+            yield from card.write(
+                tensor_engine.INTERRUPT_ENABLE,
+                tensor_engine.INTERRUPT_ENABLE_ERROR,
+            )
+            yield from its_engine_fails(card)
+            yield from card.write(tensor_engine.STATUS, ALL_ONES)
+            return (yield from card.is_interrupted())
+
+        assert card.play(part())
+
+    @every_failure
+    def test_it_takes_no_other_list(self, failure):
+        card = card_whose_engine_fails(failure)
+
+        def part():
+            yield from its_engine_fails(card)
+            # What the firmware does with a list that has ended.
+            yield from card.write(tensor_engine.STATUS, ALL_ONES)
+            yield from card.start([Step(COPY, [SPAM], EGGS)])
+
+        with pytest.raises(sp.BusError):
+            card.play(part())
+
+    @every_failure
+    @pytest.mark.parametrize("whose", ["its own", "the card's"])
+    def test_a_reset_mends_it(self, failure, whose):
+        card = card_whose_engine_fails(failure)
+
+        def part():
+            yield from its_engine_fails(card)
+            if whose == "its own":
+                yield from reset_it_alone(card)
+            else:
+                yield from card.reset()
+            said = yield from card.how_it_ended()
+            yield sp.write(SPAM.address, b"spam")
+            ended = yield from card.carry_out([Step(COPY, [SPAM], EGGS)])
+            return said, ended, (yield sp.read(EGGS.address, 4))
+
+        assert card.play(part()) == ((0, 0, 0), DONE, b"spam")
+
+    @every_failure
+    def test_the_cards_other_engines_work_on(self, failure):
+        card = CardWithEngines(
+            2, operations={COPY: OPERATIONS[COPY], 7: lambda *_: failure}
+        )
+        other = card.of(1)
+
+        def part():
+            yield from its_engine_fails(card)
+            yield sp.write(SPAM.address, b"spam")
+            ended = yield from other.carry_out(
+                [Step(COPY, [SPAM], EGGS)], at=LIST + 0x1000
+            )
+            return ended, (yield sp.read(EGGS.address, 4))
+
+        assert card.play(part()) == (DONE, b"spam")
+
+
 @pytest.mark.platform
 class TestAnEngineWhoseWayToTheMemoryIsTraced:
     def test_is_seen_to_read_its_operand(self):
@@ -250,20 +461,24 @@ class TestHowTheStandInKeepsTime:
         assert card.play(part()) == DONE
 
 
-def result_of_one_step(
-    operations, operation, operands, result_length, parameters=(0, 0, 0, 0)
-):
-    """Builds a card whose engine has `operations`, runs one step of
-    `operation` on `operands`, and returns its result, or None if the engine
-    refused the step."""
-    engine = EngineUnderContract(
+def stand_in_with(operations):
+    """The stand-in, with a table of the test's."""
+    return EngineUnderContract(
         name="the stand-in, with a table of the test's",
         add=lambda platform: platform.add(
             "engine", sp.TensorEngine(operations=operations)
         ),
         operations=frozenset(operations),
     )
-    answer = CardWithAnEngine(engine).answer(
+
+
+def result_of_one_step(
+    operations, operation, operands, result_length, parameters=(0, 0, 0, 0)
+):
+    """Builds a card whose engine has `operations`, runs one step of
+    `operation` on `operands`, and returns its result, or None if the engine
+    refused the step."""
+    answer = CardWithAnEngine(stand_in_with(operations)).answer(
         operation, operands, parameters, result_length
     )
     if answer.ended == refused():

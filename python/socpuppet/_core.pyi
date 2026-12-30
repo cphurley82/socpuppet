@@ -6,7 +6,7 @@ describes it to type checkers, which cannot read a compiled extension.
 
 from collections.abc import Callable
 
-from socpuppet.components import Script, TensorOperation
+from socpuppet.components import EngineFailure, Script, TensorOperation
 from socpuppet.i2c import I2cDevice
 from socpuppet.pump import FarEnds
 from socpuppet.spi import SpiDevice
@@ -54,7 +54,10 @@ class Platform:
         self, path: str, address: int, device: I2cDevice
     ) -> None: ...
     def tensor_engine_operations(
-        self, path: str, table: dict[int, TensorOperation]
+        self,
+        path: str,
+        table: dict[int, TensorOperation],
+        failures: type[EngineFailure],
     ) -> None: ...
     # Only in a build with the DSP core (has_dsp_core).
     def dsp_engine_load(self, path: str, firmware: str) -> None: ...

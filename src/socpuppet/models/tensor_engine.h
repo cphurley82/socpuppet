@@ -74,6 +74,9 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
       if (operations == nullptr) return std::nullopt;
       return operations->Perform(operation, operands, parameters);
     }
+    std::optional<EngineFailure> Failure() const override {
+      return operations == nullptr ? std::nullopt : operations->Failure();
+    }
     TensorOperations* operations = nullptr;
   };
 

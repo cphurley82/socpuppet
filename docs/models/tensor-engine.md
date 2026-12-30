@@ -129,6 +129,28 @@ The engine stops at the first step that cannot be, sets `ERROR`, and says in `FA
 
 An operation that raises is a bug in the arithmetic, not something for the firmware to hear about: the run stops with its exception, as it does when a script raises.
 
+### An engine that fails itself
+
+A step that cannot be carried out is no trouble to the engine, which takes the next list. A worse thing is an engine that has itself gone wrong, and that only a reset mends. 🎭 This one never does so by accident, so an operation can ask for it: it returns an `sp.EngineFailure` in place of a result.
+
+```python
+def cursed(operands, parameters):
+    return sp.EngineFailure.HUNG
+
+engine = card.add("engine", sp.TensorEngine(operations={**OPERATIONS, 0x100: cursed}))
+```
+
+Of that step nothing is written, and no step after it is begun. What the registers say is all that the card's firmware has to go by:
+
+| `sp.EngineFailure` | `STATUS` | `PROGRESS` | `FAILED_AT` and `FAULT` | Interrupts | `ABORT` |
+|---|---|---|---|---|---|
+| `HUNG` | `BUSY` | stands still | 0 | no | does nothing |
+| `DEAF` | `BUSY` | the step, and a beat that goes on | 0 | no | does nothing |
+| `TRAPPED` | `ERROR` | 0 | the step, and `TRAPPED` | as for any error | does nothing: no list is under way |
+| `NONSENSE` | `BUSY`, `DONE` and `ERROR`, whatever is written to it | all ones | all ones | for as long as any interrupt is enabled | does nothing |
+
+In each of them the engine refuses a `RUN` on the bus. A reset mends it, by its own `RESET` or the card's, and it is as at power-on. [What a card is to make of it](card-crashes.md#what-a-crash-is) is another page's. 🚧 No firmware does yet.
+
 ### The registers
 
 <!-- regs:tensor_engine start -->
@@ -141,7 +163,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 | `0x0C` | `LIST_ADDRESS` | read, write | Where in the card's memory the list of descriptors starts. Each is 64 bytes, laid out as `tensor_descriptor` says, and the next follows at once. |
 | `0x10` | `LIST_LENGTH` | read, write | How many descriptors the list has. |
 | `0x14` | `FAILED_AT` | read | Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too. |
-| `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. 5 `ABORTED`: The CPU stopped the list at this step, with the command `ABORT`. |
+| `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. 5 `ABORTED`: The CPU stopped the list at this step, with the command `ABORT`. 6 `TRAPPED`: The engine itself has crashed, at this step, and takes nothing more until it is reset. |
 | `0x1C` | `PROGRESS` | read | That the engine is alive, while it has a list: one of the two fields changes at least every 10 ms, whether a step works or waits. 0 with no list. Bits 23 to 0 `STEP`: The step it is at, counted from 0. Bits 31 to 24 `BEAT`: The engine's sign of life within a step: a number that changes, and takes at least 200 ms to come round to where it was. |
 | `0x20` | `RESET` | read, write | Resets this engine and no other part of the card. It is no part of what it resets, so an engine that hears nothing else obeys it. Bit 0 `HELD`: The engine is held in reset: every other register reads as at power-on, and a write to one is refused. A list it was carrying out has stopped, saying nothing of how it went. Write a zero to let the engine go. The card's own reset clears it. |
 
@@ -184,6 +206,7 @@ Beside what is above, it says:
 - **An engine looks for an `ABORT` as often**: a wait ends at once, and a list of short steps before its next one.
 - **The CPU can reset the engine and nothing else**, with `RESET`: the engine is held in reset from a write of 1 to a write of 0, which may follow at once. Meanwhile every other register reads as at power-on, and a write to one is refused. The register is no part of what it resets. 🎓 On a chip it is a bit in the block that holds the reset lines, so an engine whose own logic is stuck cannot fail to obey it.
 - **Nothing of a list is begun once a reset has come**: no step, no write to the card's memory, and no access to another card. ⚠️ An access to another card that was asked for before the reset cannot be called back. It arrives, whole, perhaps after the engine has been let go, and what it brings back is dropped. A new list waits for it. The card's other engines get their turn at the port as they would have.
+- **An engine that has crashed, and still can, says so**: its list ends with `ERROR`, with the `FAULT` `TRAPPED`, and it refuses a `RUN` until it is reset. 🎓 That is a processor's last resort, and most of what goes wrong in one ends there. An engine that cannot say it has crashed is found out by its beat.
 - **After a reset the engine takes a `RUN`**, whatever it was doing before. One written while the card's `reset` line is still high is not lost: its list is carried out once the reset is over, if not before.
 - **With no scale-up port, a step for another card is refused** as `OUTSIDE_WINDOW`. An engine that cannot reach other cards yet does the same, and never takes the address for one of its own memory's.
 - **What an operation only moves or compares is exact**, to the last bit. A float it works out is within the engine's **tolerance** of numpy's: a share, which the engine states, of the largest number in the step's answer. The stand-in's is 0. 🎓 Floats added in another order round differently, and a vector unit adds in an order of its own.
@@ -191,7 +214,7 @@ Beside what is above, it says:
 
 How long a list takes is no part of it.
 
-🚧 The DSP engine has neither `PROGRESS` nor `RESET` yet, and an access to one is refused on the bus.
+🚧 The DSP engine has neither `PROGRESS` nor `RESET` yet, and an access to one is refused on the bus. Nor does it ever say `TRAPPED`.
 
 ### Each operation's shapes
 

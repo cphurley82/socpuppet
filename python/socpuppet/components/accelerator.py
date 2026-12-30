@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Buffer, Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, override
@@ -28,16 +29,39 @@ if TYPE_CHECKING:
     from socpuppet import _core
     from socpuppet.address_map import Reached
 
+
+class EngineFailure(enum.Enum):
+    """🎭 A way for a tensor engine itself to fail, until it is reset.
+
+    🧵 An operation that returns one, in place of a result, has the engine
+    that carries it out fail in that way. What the engine's registers say
+    then is all that a card's firmware has to tell them apart by
+    (docs/models/card-crashes.md).
+    """
+
+    #: It stops at the step: `BUSY`, and `PROGRESS` no longer changes.
+    HUNG = 1
+    #: It goes on with the step for ever: `BUSY`, with a beat, and it takes no
+    #: notice of `ABORT`.
+    DEAF = 2
+    #: It says that it has crashed: `ERROR`, with the `FAULT` `TRAPPED`.
+    TRAPPED = 3
+    #: Its registers say what cannot be: done, failed and still busy, at a
+    #: step and with a fault that there are not.
+    NONSENSE = 4
+
+
 #: 🧵 One of the tensor engine's operations: a Python callable that takes a
 #: step's operands, each a read-only view of its bytes, and its four
 #: parameters, and returns its result as anything with the buffer protocol,
 #: such as a numpy array, or None to fail the step (operands of shapes its
-#: parameters do not say, say). One that raises stops the run with its
-#: exception. ⚠️ An operand is lent, with no copy made, and is good only
-#: while the operation runs: one that keeps it, or a numpy array of its
-#: bytes, past its return stops the run. Keep `bytes(operand)` instead.
+#: parameters do not say, say), or an `EngineFailure` to have the engine
+#: itself fail. One that raises stops the run with its exception. ⚠️ An
+#: operand is lent, with no copy made, and is good only while the operation
+#: runs: one that keeps it, or a numpy array of its bytes, past its return
+#: stops the run. Keep `bytes(operand)` instead.
 type TensorOperation = Callable[
-    [Sequence[memoryview], tuple[int, ...]], Buffer | None
+    [Sequence[memoryview], tuple[int, ...]], Buffer | EngineFailure | None
 ]
 
 
@@ -243,7 +267,9 @@ class TensorEngine(Component):
 
     @override
     def configure(self, native: _core.Platform, path: str) -> None:
-        native.tensor_engine_operations(path, dict(self.operations))
+        native.tensor_engine_operations(
+            path, dict(self.operations), EngineFailure
+        )
 
     @override
     def device_node(

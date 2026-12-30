@@ -93,6 +93,11 @@
 #define TENSOR_ENGINE_FAULT_LINK_DOWN      4U
 /* The CPU stopped the list at this step, with the command `ABORT`. */
 #define TENSOR_ENGINE_FAULT_ABORTED        5U
+/*
+ * The engine itself has crashed, at this step, and takes nothing more until
+ * it is reset.
+ */
+#define TENSOR_ENGINE_FAULT_TRAPPED        6U
 
 /*
  * That the engine is alive, while it has a list: one of the two fields

@@ -8,6 +8,16 @@
 
 namespace socpuppet {
 
+// 🎭 How an engine can fail in a way that only a reset mends, for an
+// operation to have it do. The firmware of a card has to tell each by what the
+// engine's registers say (docs/models/card-crashes.md).
+enum class EngineFailure : std::uint8_t {
+  kHung = 1,      // it stops, without a word
+  kDeaf = 2,      // it goes on for ever, and heeds no ABORT
+  kTrapped = 3,   // it says that it has crashed
+  kNonsense = 4,  // its registers say what cannot be
+};
+
 // The arithmetic of the tensor engine, apart from everything else it
 // models: a table of operations by number. The engine knows a tensor only
 // as bytes in memory, and what the bytes mean (their type, their shape) is
@@ -27,6 +37,10 @@ class TensorOperations {
       std::uint32_t operation,
       std::span<const std::span<const std::uint8_t>> operands,
       std::span<const std::uint32_t> parameters) = 0;
+
+  // How the operation just performed has the engine itself fail, if it does:
+  // there is no result then.
+  virtual std::optional<EngineFailure> Failure() const { return std::nullopt; }
 };
 
 }  // namespace socpuppet

@@ -34,6 +34,9 @@ enum tensor_engine_fault_e {
     ABORTED = 5 {
         desc = "The CPU stopped the list at this step, with the command `ABORT`.";
     };
+    TRAPPED = 6 {
+        desc = "The engine itself has crashed, at this step, and takes nothing more until it is reset.";
+    };
 };
 
 addrmap tensor_engine {

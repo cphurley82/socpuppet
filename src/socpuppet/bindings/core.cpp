@@ -343,13 +343,13 @@ PYBIND11_MODULE(_core, m) {
            })
       // Has `table`, Python callables by number, be the operations of the
       // tensor engine at `path` (python_tensor_operations.h says how each
-      // is called).
+      // is called, and what `failures` is).
       .def(
           "tensor_engine_operations",
           [](NativePlatform& self, const std::string& path,
-             std::map<std::uint32_t, py::object> table) {
+             std::map<std::uint32_t, py::object> table, py::object failures) {
             auto& wrapped = self.python_tensor_operations.emplace_back(
-                std::move(table), self.python_executor);
+                std::move(table), std::move(failures), self.python_executor);
             self.platform.ModuleAt<socpuppet::TensorEngine>(path).SetOperations(
                 wrapped);
           })

@@ -70,7 +70,7 @@ class TensorEngineLogic {
   bool CarryOut();
 
   // Whether the engine is asking for its CPU's attention.
-  bool Interrupting() const { return status_.Interrupting(); }
+  bool Interrupting() const;
 
   // The card has been reset: the registers are as at power-on. A list being
   // carried out stops, saying nothing of how it went: at the next look of a
@@ -91,6 +91,13 @@ class TensorEngineLogic {
     std::optional<std::uint16_t> peer;
     std::uint32_t address;
   };
+
+  // Whether the engine has failed as `failure` says, and not been reset since.
+  bool Is(EngineFailure failure) const { return failure_ == failure; }
+
+  // Fails as an operation asked. Returns the step's fault, which is NONE for
+  // a failure that says nothing of the step.
+  std::uint32_t Fail(EngineFailure failure);
 
   // What the engine says of being alive: where it is in its list.
   std::uint32_t Progress() const;
@@ -132,6 +139,9 @@ class TensorEngineLogic {
   bool reset_since_begun_ = false;
   // Whether the CPU holds the engine in reset.
   bool held_in_reset_ = false;
+  // How the engine has failed, until it is reset. One that is deaf is not
+  // here: it is still at its step.
+  std::optional<EngineFailure> failure_;
 };
 
 }  // namespace socpuppet

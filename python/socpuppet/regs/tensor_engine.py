@@ -69,6 +69,9 @@ FAULT_NO_ROUTE = 3
 FAULT_LINK_DOWN = 4
 #: The CPU stopped the list at this step, with the command `ABORT`.
 FAULT_ABORTED = 5
+#: The engine itself has crashed, at this step, and takes nothing more until
+#: it is reset.
+FAULT_TRAPPED = 6
 
 #: That the engine is alive, while it has a list: one of the two fields
 #: changes at least every 10 ms, whether a step works or waits. 0 with no
