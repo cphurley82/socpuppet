@@ -1102,7 +1102,9 @@ class AcceleratorFirmware:
         if refused_for:
             return Response(request.id, refused_for)
         engine = its_own or self._an_idle_engine()
-        if engine is None and all(each.activation for each in self._engines):
+        if engine is None and all(
+            each.activation is not None for each in self._engines
+        ):
             return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
         if engine is None or engine.run is not None:
             return _NotYet.HAS_TO_WAIT
