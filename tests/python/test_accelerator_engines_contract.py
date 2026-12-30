@@ -1311,6 +1311,22 @@ class TestWhenAChannelWithActivationsIsDisabled:
         assert not any(were_running)
 
 
+class TestWhenAChannelIsDisabledWhileARunOfItsWaitsForAnEngine:
+    def test_the_run_is_gone_when_the_channel_is_enabled_again(self, on_a_card):
+        def steps(rig):
+            yield from start_to_wait(rig, rig.other, id_=2)
+            adds = yield from loaded(rig.one, adding(1))
+            yield from start(rig, rig.one, adds, id_=2)
+            yield from rig.one.disable()
+            yield from rig.one.enable()
+            yield from rig.one.send(a_question(3))
+            return (yield from answers(rig.one))
+
+        answered, _ = on_a_card(steps, engines=1)
+
+        assert answered == [(3, BAD_HANDLE)]
+
+
 class TestWhenTheWholeCardIsDisabled:
     def test_every_channels_activations_go_with_it(self, on_a_card):
         def steps(rig):
