@@ -30,6 +30,7 @@ from bring_up_the_blade import the_blade_opened
 from drive_the_cards import X, Y, matrices
 from drive_the_cards_by_their_driver import function_of
 from share_a_card import (
+    DRIVER,
     HOST,
     SOON,
     UNDER_WAY,
@@ -93,6 +94,12 @@ class Ask(enum.IntEnum):
     #: slot, until it is asked to mend that.
     A_BAD_TAIL = 0x9EED_0009
     A_MENDED_TAIL = 0x9EED_000A
+    #: One that it cannot correct, in memory that no program has.
+    A_CONTAINED_ERROR = 0x9EED_000B
+    #: Four that it writes no record of, and then `A_CORRECTED_ERROR`.
+    SOME_WITH_NO_RECORD = 0x9EED_000C
+    #: The card dies the next time it has been reset, and not been enabled.
+    A_DEATH_WITH_NO_DRIVER = 0x9EED_000D
 
 
 #: Tells two of the same from each other: the board does each once.
@@ -173,6 +180,16 @@ def one_corrected() -> None:
         say("one corrected, spam's job", spam.job())
 
 
+def some_with_no_record() -> None:
+    """Have errors that the card has no record of, and then one that it has."""
+    with users(1) as (spam,):
+        before = the_log()
+        ask_the_board(Ask.SOME_WITH_NO_RECORD)
+        say("some with no record", *new_in_the_log(before, at_least=2))
+        errors = HOST.carry_out(spam.card.errors())
+        say("some with no record, counted", str(errors.events_lost))
+
+
 def a_bad_program() -> None:
     """Have the memory of one user's program go bad, beside another's."""
     with users(2) as (spam, eggs):
@@ -231,6 +248,15 @@ def a_storm() -> None:
         all_counted = wait_until(
             lambda: count("memory_corrected") >= had + A_STORM, 10 * SOON
         )
+        # Once the storm's last records have been read.
+        time.sleep(UNDER_WAY)
+        ask_the_board(Ask.A_CONTAINED_ERROR)
+        is_logged = wait_until(
+            lambda: any(
+                "MEMORY CONTAINED" in line for line in the_log()[len(before) :]
+            )
+        )
+        say("after a storm, one worse", "logged" if is_logged else "left out")
         # The kernel says how many lines it left out with the next that it
         # does not.
         time.sleep(LEAVES_OUT_FOR)
@@ -262,6 +288,27 @@ def a_reset() -> None:
         had = the_log()
         ask_the_board(Ask.A_CORRECTED_ERROR)
         say("after a reset", *new_in_the_log(had))
+
+
+def a_reset_beneath() -> None:
+    """Reset the card beneath its driver, which nobody tells of it."""
+    with users(1) as (spam,):
+        had = the_log()
+        ask_the_board(Ask.A_CORRECTED_ERROR)
+        new_in_the_log(had)
+        before = HOST.carry_out(spam.card.errors())
+        with SysfsFunction(ADDRESS) as card:
+            card.write32(accelerator_rings.RESET, accelerator_rings.RESET_CARD)
+        HOST.carry_out(spam.card.recover())
+        had = the_log()
+        ask_the_board(Ask.A_CORRECTED_ERROR)
+        say("after a reset beneath", *new_in_the_log(had))
+        after = HOST.carry_out(spam.card.errors())
+        say(
+            "after a reset beneath, counted",
+            f"since the reset {after.counts.total}, "
+            f"in all {after.totals.total - before.totals.total} more",
+        )
 
 
 def a_bad_tail() -> None:
@@ -387,6 +434,32 @@ def a_hang() -> None:
     dies_as_a_user_leaves("a hang", Ask.A_HANG)
 
 
+def a_late_record() -> None:
+    """Have the card die, and write the record of that a while after."""
+    with users(1) as (spam,):
+        before = the_log()
+        ask_the_board(Ask.A_DEATH)
+        what_it_died_of(spam)
+        say("a late record", *the_log()[len(before) :])
+
+
+def dead_when_found() -> None:
+    """Have the card die while no driver has it, and give it one."""
+    with users(1) as (spam,):
+        spam.job()
+    ask_the_board(Ask.A_DEATH_WITH_NO_DRIVER)
+    time.sleep(UNDER_WAY)
+    (DRIVER / "unbind").write_text(ADDRESS)
+    with SysfsFunction(ADDRESS) as card:
+        wait_until(lambda: card.read32(accelerator_rings.FATAL) != 0)
+    before = the_log()
+    (DRIVER / "bind").write_text(ADDRESS)
+    # Nobody has opened the card.
+    say("dead when found", *new_in_the_log(before))
+    with users(1) as (newcomer,):
+        say("dead when found, and then", newcomer.job())
+
+
 def deaths_running() -> None:
     """Have the card die, and again each time that the driver mends it."""
 
@@ -476,6 +549,12 @@ def through_vfio() -> None:
         host.carry_out(card.close())
 
 
+def no_vector() -> None:
+    """Use a card whose host has no interrupt for its errors."""
+    say("no vector", *(line for line in the_log() if "no interrupt" in line))
+    unreported()
+
+
 def unreported() -> None:
     """Ask a card that does not report its errors for them."""
     with users(1) as (spam,):
@@ -492,19 +571,24 @@ def unreported() -> None:
 #: played if none is.
 SCENES: dict[str, Callable[[], None]] = {
     "one_corrected": one_corrected,
+    "some_with_no_record": some_with_no_record,
     "a_bad_program": a_bad_program,
     "a_bad_step": a_bad_step,
     "a_storm": a_storm,
     "a_reset": a_reset,
+    "a_reset_beneath": a_reset_beneath,
     "a_bad_tail": a_bad_tail,
     "a_death": a_death,
     "a_crash": a_crash,
     "a_hang": a_hang,
+    "a_late_record": a_late_record,
+    "dead_when_found": dead_when_found,
     "deaths_running": deaths_running,
     "a_death_alone": a_death_alone,
     "a_death_in_a_boot": a_death_in_a_boot,
     "a_link_down": a_link_down,
     "through_vfio": through_vfio,
+    "no_vector": no_vector,
     "unreported": unreported,
 }
 

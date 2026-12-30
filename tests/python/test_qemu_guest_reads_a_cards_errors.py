@@ -13,6 +13,7 @@ They run where test_qemu_guest.py's do.
 from __future__ import annotations
 
 import re
+import time
 from collections import defaultdict
 from functools import partial
 
@@ -22,15 +23,25 @@ import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
 from elf_files import symbol_in
 from riscv_program import SPIN, machine_code
+from scripts import with_a_say
 from socpuppet.boards.accelerator_card import (
+    ACCELERATOR_CLASS,
+    DEVICE_ID,
     ENGINE_BASE,
     FRONTEND_BASE,
     MEMORY_BASE,
+    VENDOR_ID,
+    add_accelerator_function,
+    card_group,
+    interrupt_lines,
     scripted_firmware,
 )
 from socpuppet.boards.boot import from_host, from_rom
 from socpuppet.boards.cpu_kit import load_firmware
-from socpuppet.boards.guest_accelerator import guest_accelerator
+from socpuppet.boards.guest_accelerator import (
+    GuestAcceleratorBoard,
+    guest_accelerator,
+)
 from socpuppet.regs import accelerator_frontend, tensor_engine
 from test_qemu_guest import IMAGE, KERNEL_ARGUMENTS, REPO, booted, pytestmark
 from test_qemu_guest_boots_cards import built_with_no_flash, the_files
@@ -59,6 +70,14 @@ DEATHS_RUNNING = ASKS + 7
 A_DEATH_IN_A_BOOT = ASKS + 8
 A_BAD_TAIL = ASKS + 9
 A_MENDED_TAIL = ASKS + 10
+A_CONTAINED_ERROR = ASKS + 11
+SOME_WITH_NO_RECORD = ASKS + 12
+A_DEATH_WITH_NO_DRIVER = ASKS + 13
+#: How many those are.
+HOW_MANY_WITH_NO_RECORD = 4
+#: How late a card is with its last record, in seconds of the guest's: far more
+#: than its driver takes to come, and less than the second that it waits.
+LATE = 0.3
 HOW_MANY_IN_A_STORM = 1000
 #: An address in the card's memory that no program has.
 NOBODYS = 0x80_0000
@@ -84,6 +103,31 @@ ZEPHYR_FROM_HOST = "Zephyr, which the driver boots"
 def a_corrected_error(card):
     card.memory_errors.inject(NOBODYS, corrected=True)
     yield from ()
+
+
+def a_contained_error(card):
+    card.memory_errors.inject(NOBODYS + 4, corrected=False)
+    yield from ()
+
+
+def some_with_no_record(card):
+    """As firmware has it whose event ring is full, and then is not."""
+    for _ in range(HOW_MANY_WITH_NO_RECORD):
+        yield from reports(accelerator_frontend.REPORT_SEVERITY_CORRECTED)
+    yield from a_corrected_error(card)
+
+
+def reports(severity):
+    """The card's CPU reports an error of its firmware's, for reason 7, and
+    that there is no record of it."""
+    yield sp.write32(FRONTEND_BASE + accelerator_frontend.ERROR_WHERE, 7)
+    yield sp.write32(
+        FRONTEND_BASE + accelerator_frontend.REPORT,
+        accelerator_frontend.REPORT_SOURCE_FIRMWARE
+        << accelerator_frontend.REPORT_SOURCE_SHIFT
+        | severity << accelerator_frontend.REPORT_SEVERITY_SHIFT,
+    )
+    yield sp.write32(FRONTEND_BASE + accelerator_frontend.EVENTS_LOST, 1)
 
 
 def a_storm(card):
@@ -118,15 +162,15 @@ def a_death_in_a_boot(card):
         if stage == accelerator_frontend.BOOT_STAGE_LOADER:
             break
         yield sp.wait(sp.us(10))
-    fatal = (
-        accelerator_frontend.REPORT_SOURCE_FIRMWARE
-        << accelerator_frontend.REPORT_SOURCE_SHIFT
-        | accelerator_frontend.REPORT_SEVERITY_FATAL
-        << accelerator_frontend.REPORT_SEVERITY_SHIFT
-    )
-    yield sp.write32(FRONTEND_BASE + accelerator_frontend.ERROR_WHERE, 7)
-    yield sp.write32(FRONTEND_BASE + accelerator_frontend.REPORT, fatal)
-    yield sp.write32(FRONTEND_BASE + accelerator_frontend.EVENTS_LOST, 1)
+    yield from reports(accelerator_frontend.REPORT_SEVERITY_FATAL)
+
+
+def a_death_with_no_driver(card):
+    """The card's next reset is its driver's last, as it lets the card go."""
+    yield from until_the_card_is(ready=False)
+    # Time for the reset to be over.
+    yield sp.wait(sp.ms(1))
+    yield from reports(accelerator_frontend.REPORT_SEVERITY_FATAL)
 
 
 def a_bad_tail(card):
@@ -158,6 +202,9 @@ DOES = {
     DEATHS_RUNNING: deaths_running,
     A_DEATH_IN_A_BOOT: a_death_in_a_boot,
     A_BAD_TAIL: a_bad_tail,
+    A_CONTAINED_ERROR: a_contained_error,
+    SOME_WITH_NO_RECORD: some_with_no_record,
+    A_DEATH_WITH_NO_DRIVER: a_death_with_no_driver,
 }
 
 
@@ -190,18 +237,76 @@ def as_it_is_asked(card, does):
         yield sp.wait(sp.us(100))
 
 
+def late_with_its_records():
+    """🎭 A script for a card's CPU: the stand-in's, that is `LATE` with the
+    record of an error that it has reported."""
+
+    def say(operation, answer):
+        if operation.kind == "write32" and operation.operands[0] == (
+            FRONTEND_BASE + accelerator_frontend.REPORT
+        ):
+            # By the guest's clock: the simulation's says nothing of how far
+            # the driver has got.
+            until = time.monotonic() + LATE
+            while time.monotonic() < until:
+                yield sp.wait(sp.us(100))
+        return answer
+
+    return with_a_say(scripted_firmware().script, say)
+
+
+def with_no_vector_for_its_errors():
+    """A guest's board, built, whose card reports its errors by an interrupt
+    that its host has no vector for."""
+    platform = sp.Platform()
+    group = card_group(platform, 0)
+    card = add_accelerator_function(
+        platform,
+        group=group,
+        firmware=scripted_firmware().script,
+        channels=CHANNELS,
+        errors=True,
+    )
+    # The last is the errors'.
+    lines = interrupt_lines(card)[:-1]
+    host = group.add(
+        "host",
+        sp.VfioUserHost(
+            vendor_id=VENDOR_ID,
+            device_id=DEVICE_ID,
+            class_code=ACCELERATOR_CLASS,
+            function_size=card.bar0_size,
+            vectors=len(lines),
+        ),
+    )
+    platform.connect(host.bar0, card.bar0)
+    platform.connect(card.dma.host, host.dma)
+    for vector, line in enumerate(lines):
+        platform.connect(line, getattr(host, f"irq{vector}"))
+    platform.build()
+    return GuestAcceleratorBoard(platform, card, (card,), (host,))
+
+
 def a_card_that_fails(
-    cards_run, firmware, *, errors=True, channels=CHANNELS, scale_up=False
+    cards_run,
+    firmware,
+    *,
+    errors=True,
+    channels=CHANNELS,
+    scale_up=False,
+    script=None,
 ):
     """A guest's board, built, with a card that fails as its host asks.
 
     It runs `cards_run`, and has data `channels`. With `scale_up`, it is on a
-    switch. ⚠️ Zephyr's starts from its
-    ROM, as a card that is reset needs.
+    switch. `script` is the stand-in's, unless it is to be the ordinary one.
+    ⚠️ Zephyr's starts from its ROM, as a card that is reset needs.
     """
     board = guest_accelerator(
         firmware=(
-            [scripted_firmware().script] if cards_run == THE_STAND_IN else None
+            [script or scripted_firmware().script]
+            if cards_run == THE_STAND_IN
+            else None
         ),
         boot={ZEPHYR: from_rom, ZEPHYR_FROM_HOST: from_host}.get(cards_run),
         channels=channels,
@@ -260,9 +365,11 @@ def scenes(request, firmware, the_files):
     return the_scenes(
         a_card_that_fails(request.param, firmware),
         "one_corrected",
+        "some_with_no_record",
         "a_bad_program",
         "a_bad_step",
         "a_reset",
+        "a_reset_beneath",
         "a_bad_tail",
         "a_storm",
         files=the_files,
@@ -285,6 +392,22 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
 
     def test_nobody_is_the_worse_for_it(self, scenes):
         assert scenes["one corrected, spam's job"] == ["right"]
+
+    def test_those_with_no_record_are_a_number_in_the_log_and_a_gap(
+        self, scenes
+    ):
+        record, lost = sorted(scenes["some with no record"])
+
+        assert re.fullmatch(
+            r"error \d+: MEMORY CORRECTED, at 0x800000 "
+            r"\(4 before it have no record\)",
+            record,
+        )
+        assert lost == (
+            "errors with no record since the card was last reset: 4. They are "
+            "counted all the same"
+        )
+        assert scenes["some with no record, counted"] == ["4"]
 
     def test_one_in_a_program_is_said_to_have_hit_its_users_channel(
         self, scenes
@@ -328,6 +451,14 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
             "error 1: MEMORY CORRECTED, at 0x800000"
         ]
 
+    def test_a_reset_that_the_driver_is_not_told_of_is_noticed(self, scenes):
+        assert scenes["after a reset beneath"] == [
+            "error 1: MEMORY CORRECTED, at 0x800000"
+        ]
+        assert scenes["after a reset beneath, counted"] == [
+            "since the reset 1, in all 1 more"
+        ]
+
     def test_a_record_where_the_ring_has_no_slot_is_said_once_and_not_read(
         self, scenes
     ):
@@ -351,6 +482,11 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
         assert scenes["a storm"] == [
             "all counted, a few lines, and how many more; spam's job right"
         ]
+
+    def test_one_that_is_worse_is_logged_though_a_storm_is_left_out(
+        self, scenes
+    ):
+        assert scenes["after a storm, one worse"] == ["logged"]
 
 
 @pytest.fixture(scope="class", params=[THE_STAND_IN, ZEPHYR, ZEPHYR_FROM_HOST])
@@ -457,6 +593,41 @@ class TestWhenACardOfTheGuestsDiesInTheMiddleOfABoot:
 
 
 @pytest.mark.platform
+class TestWhenACardOfTheGuestsIsLateWithTheRecordOfItsDeath:
+    def test_its_driver_waits_for_it_before_the_reset(
+        self, firmware, the_files
+    ):
+        scenes = the_scenes(
+            a_card_that_fails(
+                THE_STAND_IN, firmware, script=late_with_its_records()
+            ),
+            "a_late_record",
+            files=the_files,
+        )
+
+        assert "error 1: MEMORY FATAL, at 0x10" in scenes["a late record"]
+
+
+@pytest.mark.platform
+class TestWhenACardOfTheGuestsDiedBeforeItsDriverCame:
+    @pytest.mark.parametrize("cards_run", [THE_STAND_IN, ZEPHYR])
+    def test_the_driver_mends_it_before_anybody_opens_it(
+        self, cards_run, firmware, the_files
+    ):
+        scenes = the_scenes(
+            a_card_that_fails(cards_run, firmware),
+            "dead_when_found",
+            files=the_files,
+        )
+
+        assert (
+            "the card died: FIRMWARE, its reason 7. It is reset, and its "
+            "users' programs are gone"
+        ) in scenes["dead when found"]
+        assert scenes["dead when found, and then"] == ["right"]
+
+
+@pytest.mark.platform
 class TestWhenACardOfTheGuestsWithOneUserDies:
     def test_that_user_is_told_and_can_go_on(self, firmware, the_files):
         scenes = the_scenes(
@@ -525,6 +696,22 @@ class TestWhenACardOfTheGuestsDoesNotReportItsErrors:
             files=the_files,
         )
 
+        assert scenes["unreported"] == [
+            "NoErrorReports, files []; spam's job right"
+        ]
+
+
+@pytest.mark.platform
+class TestWhenTheHostOfACardOfTheGuestsHasNoVectorForItsErrors:
+    def test_the_log_says_so_and_the_card_works_without(self, the_files):
+        scenes = the_scenes(
+            with_no_vector_for_its_errors(), "no_vector", files=the_files
+        )
+
+        assert scenes["no vector"] == [
+            "there is no interrupt for the card's errors: they are not looked "
+            "at"
+        ]
         assert scenes["unreported"] == [
             "NoErrorReports, files []; spam's job right"
         ]
