@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import pathlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import CardImages
@@ -70,12 +70,19 @@ PORT_SOURCE = 4
 #: number.
 WATCHDOG_SOURCE = 5
 MEMORY_ERRORS_SOURCE = 6
+#: Engine 1's, on a card with more than one. Those of the engines after it
+#: follow, up to 21.
+SECOND_ENGINE_SOURCE = 7
 #: The registers of the frontend, the DMA engine, the tensor engine and the
 #: scale-up port.
 FRONTEND_BASE = 0x1001_0000
 DMA_BASE = 0x1002_0000
 ENGINE_BASE = 0x1003_0000
 PORT_BASE = 0x1004_0000
+#: How far each tensor engine's registers are from the last one's, and the
+#: most engines there is room for before the scale-up port's: 16.
+ENGINE_STRIDE = 0x1000
+MOST_ENGINES = (PORT_BASE - ENGINE_BASE) // ENGINE_STRIDE
 #: The log of its memory's errors, on a card that reports its errors.
 #: 0x1005_0000 is free.
 MEMORY_ERRORS_BASE = 0x1006_0000
@@ -97,7 +104,8 @@ class AcceleratorCard(NamedTuple):
     bus: PlacedRouter
     frontend: Placed
     dma: Placed
-    engine: Placed
+    #: Its tensor engines, all of one kind.
+    engines: tuple[Placed, ...]
     memory: Placed
     #: Its end of the scale-up link to other cards, which a board joins to
     #: a switch (`socpuppet.boards.scale_up`), or leaves alone. On a card
@@ -125,6 +133,21 @@ class AcceleratorCard(NamedTuple):
     #: 🎭 The log of its memory's errors, on a card that reports them: 🧵
     #: `memory_errors.inject(address, corrected=...)` is how it has one.
     memory_errors: PlacedMemoryErrorLog | None = None
+
+    @property
+    def engine(self) -> Placed:
+        """Its first tensor engine: the only one, unless it has more."""
+        return self.engines[0]
+
+
+def engine_base(number: int) -> int:
+    """Where the card's CPU finds the registers of engine `number`."""
+    return ENGINE_BASE + number * ENGINE_STRIDE
+
+
+def engine_source(number: int) -> int:
+    """Which of the interrupt controller's sources engine `number`'s line is."""
+    return SECOND_ENGINE_SOURCE + number - 1 if number else ENGINE_SOURCE
 
 
 def scripted_firmware() -> AcceleratorFirmware:
@@ -251,6 +274,7 @@ def add_accelerator_function(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
 
@@ -259,7 +283,7 @@ def add_accelerator_function(
     way to the host's memory), and its `interrupt_lines`: `connect_the_card`.
 
     The card's parts go in `group`, or at the top of the platform if there
-    is none. `operations` is its tensor engine's table: numpy's standard
+    is none. `operations` is its tensor engines' table: numpy's standard
     ones unless it says otherwise.
 
     With no `firmware`, the card has its own CPU, and real firmware is
@@ -293,7 +317,18 @@ def add_accelerator_function(
     memory is 🎭 a log of that memory's errors, which 🧵 Python injects:
     `card.memory_errors.inject(0x1000, corrected=True)`. The card's firmware
     reports them, and so does 🎭 the stand-in for it.
+
+    `engines` is how many tensor engines the card has, 1 to `MOST_ENGINES`,
+    all on its one memory and its one scale-up port. The frontend tells its
+    firmware how many. 🚧 No firmware uses any but the first yet
+    (docs/models/card-engines.md).
     """
+    if not 1 <= engines <= MOST_ENGINES:
+        raise ValueError(
+            f"A card with {engines} engines was asked for, and a card has 1 "
+            f"to {MOST_ENGINES}: that is how many its CPU's address map has "
+            "room for."
+        )
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(
             f"The card was given {memory_size:#x} bytes of memory, and its "
@@ -326,10 +361,14 @@ def add_accelerator_function(
             boots_from_host=boot is from_host,
             channels=channels,
             errors=errors,
+            engines=engines,
         ),
     )
     dma = place.add("dma", DmaEngine())
-    engine = place.add("engine", TensorEngine(operations=operations))
+    placed_engines = tuple(
+        place.add(f"engine{number or ''}", TensorEngine(operations=operations))
+        for number in range(engines)
+    )
     memory = place.add("memory", Memory(size=memory_size))
     port = place.add("port", ScaleUpPort())
     memory_errors = (
@@ -345,9 +384,10 @@ def add_accelerator_function(
         sources = {
             FRONTEND_SOURCE: frontend.cpu_irq,
             DMA_SOURCE: dma.irq,
-            ENGINE_SOURCE: engine.irq,
             PORT_SOURCE: port.irq,
         }
+        for number, engine in enumerate(placed_engines):
+            sources[engine_source(number)] = engine.irq
         if memory_errors is not None:
             sources[MEMORY_ERRORS_SOURCE] = memory_errors.irq
         cpu, cpu_kit = add_cpu_kit(
@@ -367,7 +407,7 @@ def add_accelerator_function(
         cpu = place.add("cpu", ScriptedBusMaster(script=firmware))
         platform.connect(frontend.cpu_irq, cpu.irq)
     # The host's reset of the card starts its CPU again, from the top of
-    # its firmware, and its engine and port as at power-on, and its
+    # its firmware, and its engines and port as at power-on, and its
     # interrupt controller: a claim the CPU had not completed would hold
     # that interrupt back for ever.
     platform.connect(
@@ -378,25 +418,27 @@ def add_accelerator_function(
         platform.connect(frontend.card_reset, cpu_kit.plic.reset)
         if errors:
             platform.connect(cpu_kit.wdt.bite, frontend.bite)
-    platform.connect(frontend.card_reset, engine.reset)
+    for engine in placed_engines:
+        platform.connect(frontend.card_reset, engine.reset)
     platform.connect(frontend.card_reset, port.reset)
     if memory_errors is not None:
         platform.connect(frontend.card_reset, memory_errors.reset)
         bus.map(memory_errors.cpu, base=MEMORY_ERRORS_BASE)
-    # What the CPU sees: the four devices' registers, and the memory.
+    # What the CPU sees: the devices' registers, and the memory.
     platform.connect(cpu.socket, bus.target)
     bus.map(frontend.cpu, base=FRONTEND_BASE)
     bus.map(dma.cpu, base=DMA_BASE)
-    bus.map(engine.cpu, base=ENGINE_BASE)
+    for number, engine in enumerate(placed_engines):
+        bus.map(engine.cpu, base=engine_base(number))
     bus.map(port.cpu, base=PORT_BASE)
     bus.map(memory.socket, base=MEMORY_BASE)
     # The devices that move data reach the memory over the same bus: a
     # peer's access, through the port, among them.
     platform.connect(dma.local, bus.add_input())
-    platform.connect(engine.local, bus.add_input())
+    for engine in placed_engines:
+        platform.connect(engine.local, bus.add_input())
     platform.connect(port.local, bus.add_input())
-    # The engine reaches other cards through the port.
-    platform.connect(engine.remote, port.engine)
+    _connect_engines_to_the_port(platform, place, placed_engines, port)
     forwarder = None
     bar0, bar0_size = frontend.bar0, AcceleratorFrontend.BAR0_SIZE
     if neighbours:
@@ -417,7 +459,7 @@ def add_accelerator_function(
         bus=bus,
         frontend=frontend,
         dma=dma,
-        engine=engine,
+        engines=placed_engines,
         memory=memory,
         port=port,
         bar0=bar0,
@@ -429,6 +471,31 @@ def add_accelerator_function(
         errors=errors,
         memory_errors=memory_errors,
     )
+
+
+def _connect_engines_to_the_port(
+    platform: Platform,
+    place: Platform | Group,
+    engines: Sequence[Placed],
+    port: Placed,
+) -> None:
+    """Let a card's engines reach other cards, through its one port.
+
+    The port takes the accesses of one, so an only engine is wired to it.
+    Several meet at a router with nothing to choose between, which sends each
+    access on as it is, one at a time.
+    """
+    if len(engines) == 1:
+        platform.connect(engines[0].remote, port.engine)
+        return
+    to_the_port = place.add("engines_to_port", Router())
+    # An address there counts from the start of the peer's window, and the
+    # peer's port says whether it is in it.
+    to_the_port.map(port.engine, base=0, size=1 << 32)
+    first, *others = engines
+    platform.connect(first.remote, to_the_port.target)
+    for engine in others:
+        platform.connect(engine.remote, to_the_port.add_input())
 
 
 def interrupt_lines(card: AcceleratorCard) -> list[Port]:
@@ -477,6 +544,7 @@ def add_accelerator_behind_an_endpoint(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
 
@@ -497,6 +565,7 @@ def add_accelerator_behind_an_endpoint(
         neighbours=neighbours,
         channels=channels,
         errors=errors,
+        engines=engines,
     )
     place = platform if group is None else group
     endpoint = place.add(
@@ -527,6 +596,7 @@ def add_accelerator(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
 
@@ -549,6 +619,7 @@ def add_accelerator(
         neighbours=neighbours,
         channels=channels,
         errors=errors,
+        engines=engines,
     )
     assert card.endpoint is not None
     connect_the_link(platform, root_complex, card.endpoint, device=device)

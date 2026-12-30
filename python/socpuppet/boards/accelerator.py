@@ -61,6 +61,7 @@ from socpuppet.boards.accelerator_card import (
     MEMORY_ERRORS_BASE,
     MEMORY_ERRORS_SOURCE,
     MEMORY_SIZE,
+    MOST_ENGINES,
     MOST_MEMORY,
     PORT_BASE,
     PORT_SOURCE,
@@ -119,6 +120,7 @@ __all__ = [
     "MEMORY_ERRORS_SOURCE",
     "MEMORY_SIZE",
     "MOST_CARDS",
+    "MOST_ENGINES",
     "MOST_MEMORY",
     "PORT_BASE",
     "PORT_SOURCE",
@@ -177,6 +179,7 @@ def accelerator(
     scale_up: bool = False,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> AcceleratorBoard:
     """Describe the cards and a 🎭 scripted host in front of them.
 
@@ -193,8 +196,9 @@ def accelerator(
     for each card, since each keeps what it knows of its own card. `boot`
     is what the CPUs start in, `from_host` for cards with no flash, which
     the host boots, `memory_size` how much memory each card has, and
-    `channels` how many data channels, and with `errors` they report their
-    errors (see `add_accelerator_function`). With `trace`, everything the
+    `channels` how many data channels, with `errors` they report their
+    errors, and `engines` is how many tensor engines each has (see
+    `add_accelerator_function`). With `trace`, everything the
     cards send up to the host is recorded in `platform.trace`.
 
     With `scale_up`, the cards' scale-up ports meet at 🎭 a switch, card n
@@ -263,6 +267,7 @@ def accelerator(
             device=device,
             channels=channels,
             errors=errors,
+            engines=engines,
         )
         for device, script in enumerate(scripts)
     )

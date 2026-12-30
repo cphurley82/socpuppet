@@ -1,6 +1,6 @@
 # The accelerator card's engines
 
-🚧 **None of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today a card's firmware runs everything on one engine, as [the card's own page](accelerator-card.md) says.
+🚧 **Only [the hardware](#what-the-hardware-has-to-do) of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today a card can be made with several engines, and its firmware runs everything on the first, as [the card's own page](accelerator-card.md) says.
 
 ## What it stands for
 
@@ -84,7 +84,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 
 ### The new words and numbers
 
-🚧 For `regs/`, once this is agreed. Each takes a number or a word that nothing uses yet, so no message changes its size.
+🚧 For `regs/`, once this is agreed, but for the frontend's, which is there. Each takes a number or a word that nothing uses yet, so no message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
@@ -95,7 +95,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 | A response | `ENGINES` | the word at `0x10`: a bit for each engine an activation has |
 | The identity | `ENGINES` | the word at `0x3C`, as above |
 | The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
-| The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
+| ✅ The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
 | An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`: [which engine](#when-something-goes-wrong) |
 
 ## Runs that name no activation
@@ -198,17 +198,21 @@ yield from spam.deactivate(running)
 
 ## What the hardware has to do
 
+✅ This much is built: `accelerator(host=..., engines=4)`, and `tests/python/test_accelerator_engines.py` holds a card to it.
+
 A card is made with 1 to 16 engines, all of one kind.
 
 - **Each is a tensor engine as it is today**, with the same registers and [the same contract](tensor-engine.md#the-contract). Nothing in it knows of the others.
 - **Engine n's registers are at `0x1003_0000` plus n times `0x1000`**, so engine 0 is where the one engine is now. Its interrupt stays source 3, and engine n's, from 1 up, is source 6 + n.
 - **They share the card's memory through its bus**, each with an input of its own. Nothing keeps one out of another's program but the firmware's check of each step at the `LOAD`.
-- **They share the one [scale-up port](scale-up-port.md)**, whose accesses go one at a time. Each access is whole, and an atomic is still done in one go.
+- **They share the one [scale-up port](scale-up-port.md)**, whose accesses go one at a time, through a router with nothing to choose between. Each access is whole, an atomic is still done in one go, and a refusal is heard by the engine that asked.
 - **The port still has one window**, so one program at a time exports memory. ⚠️ Two workloads that both need other cards do not fit on one card yet.
 - **The [frontend](accelerator-frontend.md#the-cards-straps) says how many there are**, in read-only bits of its `CONTROL` for the card's CPU, 20 to 16, beside `ERRORS`. One firmware image runs on every card, and touches no engine that is not there.
 - **A reset of the card reaches them all.**
 
 ## What the firmware has to do
+
+🚧 Not built.
 
 The firmware has one loop already, in which a run is a note it keeps: which request, on which channel, and whether it has been told to stop. With several engines there is a note for each, which says the engine too, and an answer may have to wait for room. Each time round:
 

@@ -42,6 +42,8 @@ platform.connect(engine.local, bus.add_input())         # its way into the card'
 platform.connect(engine.irq, plic.source3)              # its interrupt to the CPU
 ```
 
+A card may have [several](card-engines.md#what-the-hardware-has-to-do), each like this one and knowing nothing of the others.
+
 | Port | What it is |
 |---|---|
 | `cpu` | Its register block, 32 bytes. |

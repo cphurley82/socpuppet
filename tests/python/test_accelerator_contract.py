@@ -80,7 +80,14 @@ def a_card_runs(request, firmware):
     `from_rom` is `programs_of`'s: a test that resets the card needs it.
     """
 
-    def run(steps, *, trace=False, memory_size=MEMORY_SIZE, from_rom=False):
+    def run(
+        steps,
+        *,
+        trace=False,
+        memory_size=MEMORY_SIZE,
+        from_rom=False,
+        engines=1,
+    ):
         returned = []
         programs = programs_of(request.param, firmware, from_rom=from_rom)
         images = programs.images()
@@ -96,6 +103,7 @@ def a_card_runs(request, firmware):
             trace=trace,
             memory_size=memory_size,
             boot=programs.boot,
+            engines=engines,
         )
         board.platform.build()
         programs.load(board.platform, board.card)
@@ -260,6 +268,14 @@ class TestWhenTheHostExecutesAProgram:
         x = an_input(seed=1)
 
         (output,) = what_the_host_gets(executing(mlp, [x]))
+
+        np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
+
+    def test_a_card_with_several_engines_works_it_out_too(self, a_card_runs):
+        mlp = a_small_mlp()
+        x = an_input(seed=1)
+
+        (output,), _ = a_card_runs(executing(mlp, [x]), engines=3)
 
         np.testing.assert_array_equal(from_floats(output), mlp.numpy(x))
 
