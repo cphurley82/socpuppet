@@ -26,13 +26,22 @@ enum sp_severity {
 	SP_SEVERITIES,
 };
 
+/* What a card died of: an error it could not go on from. */
+struct sp_death {
+	/* The card's own FATAL, which is not 0, or 0 for no death. */
+	u32 source;
+	/* And its FATAL_WHERE. */
+	u32 where;
+};
+
 /* The card has a count for each severity of each source. */
 #define SP_ERROR_COUNTS		(ACCELERATOR_RINGS_ERRORS_COUNT * SP_SEVERITIES)
 
 /*
- * What the driver knows of a card's errors. All of it is errors.c's, and of a
- * card that does not report them nothing but @reported is ever looked at:
- * every function here does nothing then.
+ * What the driver knows of a card's errors. All of it is errors.c's, but for the
+ * lock, which card.c holds as it resets the card, and @death and @given_up,
+ * which it reads then. Of a card that does not report them nothing but @reported
+ * is ever looked at: every function here does nothing then.
  */
 struct sp_errors {
 	struct device *dev;
@@ -64,6 +73,14 @@ struct sp_errors {
 	 * log. One a severity: the many do not hide the few.
 	 */
 	struct ratelimit_state logged[SP_SEVERITIES];
+	/* The card's last death, how many times it has died with no request
+	 * answered in between, and how many it had answered by then.
+	 */
+	struct sp_death death;
+	unsigned int deaths;
+	unsigned long answers;
+	/* It has died so too often: it is not brought up any more. */
+	bool given_up;
 };
 
 /* Get ready for the errors of the card whose registers are at @registers, if
@@ -97,6 +114,24 @@ bool sp_errors_let_go(struct sp_errors *errors);
  * meanwhile, which the card does not interrupt for. Called with the lock held.
  */
 bool sp_errors_read_records(struct sp_errors *errors);
+
+/*
+ * Whether the card has died, and is worth a reset: @errors->death says what it
+ * died of then, and the log. The card has answered @answers requests in all.
+ * After too many deaths with none in between it is given up, for which it is
+ * worth one more, and none after that. Called with the lock held.
+ */
+bool sp_errors_find_a_death(struct sp_errors *errors, unsigned long answers);
+
+/*
+ * Forget @death, a channel's, which is about to be enabled again. The channel
+ * of a card that was given up is not to be: -ENOTRECOVERABLE, and @death is the
+ * card's last.
+ */
+int sp_errors_forget_a_death(struct sp_errors *errors, struct sp_death *death);
+
+/* Try a card that was given up again: somebody asks for it. */
+void sp_errors_hope_again(struct sp_errors *errors);
 
 /* Read what a reset of the card wipes. Called with the lock held, which is not
  * let go of until the card has been reset.

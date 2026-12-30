@@ -88,7 +88,9 @@ struct sp_card {
 	void __iomem *registers;
 	struct sp_boot boot;
 	struct sp_errors errors;
-	/* Held while the card itself is reset or enabled. */
+	/* Held while the card itself is enabled, or reset for a program. A boot,
+	 * and a death, reset it whoever holds this.
+	 */
 	struct mutex starting;
 	/* Held while the driver has a question of its own for the card, on the
 	 * control channel of one with data channels: one is asked at a time.
@@ -211,6 +213,52 @@ static void sp_wake_everyone(struct sp_card *card)
 		wake_up_all(&card->channels[i].answered);
 }
 
+/*
+ * Reset the card if it has died, and tell the user of each channel what of. It
+ * is reset at once, and not when somebody next needs it: what its requests hold
+ * is let go of once their files are enabled again, and the card must not reach
+ * it any more. Returns whether it had died.
+ */
+static bool sp_bury_the_dead(struct sp_card *card)
+{
+	unsigned long answers = 0;
+	unsigned int i;
+
+	lockdep_assert_held(&card->errors.lock);
+	for (i = 0; i <= card->data_channels; i++)
+		answers += READ_ONCE(card->channels[i].answers);
+	if (!sp_errors_find_a_death(&card->errors, answers))
+		return false;
+	/* First, so that whoever finds their channel disabled finds out why. */
+	for (i = 0; i <= card->data_channels; i++) {
+		card->channels[i].death.where = card->errors.death.where;
+		/* Whether there is one is looked at without the lock. */
+		WRITE_ONCE(card->channels[i].death.source,
+			   card->errors.death.source);
+	}
+	sp_errors_keep(&card->errors);
+	sp_boot_reset_card(&card->boot);
+	sp_boot_after_a_death(&card->boot, !card->errors.given_up);
+	return true;
+}
+
+/* See to what the card says of its errors, until it has no more to say. */
+static void sp_see_to_the_errors(struct sp_card *card)
+{
+	bool more, died;
+
+	do {
+		scoped_guard(mutex, &card->errors.lock) {
+			more = sp_errors_read_records(&card->errors);
+			died = sp_bury_the_dead(card);
+		}
+		if (died)
+			sp_wake_everyone(card);
+		/* A storm of them is not to have the CPU to itself. */
+		cond_resched();
+	} while (more);
+}
+
 /* Reset the card, as at power-on, once what that wipes has been read. */
 static void sp_reset_now(struct sp_card *card)
 {
@@ -250,8 +298,14 @@ static int sp_enable_control(struct sp_card *card)
 
 	if (ret)
 		return ret;
-	if (!sp_channel_is_ready(control))
-		ret = sp_channel_enable(control);
+	/* A death in the middle of the last enabling can have left it ready, by
+	 * half of what it was told.
+	 */
+	if (!sp_channel_is_ready(control) || control->death.source) {
+		ret = sp_errors_forget_a_death(&card->errors, &control->death);
+		if (!ret)
+			ret = sp_channel_enable(control);
+	}
 	if (!ret)
 		sp_errors_enable(&card->errors);
 	mutex_unlock(&card->starting);
@@ -262,18 +316,23 @@ static int sp_enable_control(struct sp_card *card)
  * Enable @channel, once the card's firmware is there to answer. Every other
  * channel goes on as it was, unless with @reset: then the card is reset before
  * that, and with it every channel. A card that boots from its host is reset by
- * its boot, which this waits for.
+ * its boot, which this waits for. One that was given up, having died too often,
+ * is tried again with @reset alone.
  */
 static int sp_start(struct sp_channel *channel, bool reset)
 {
 	struct sp_card *card = to_sp_card(channel->drm);
 	int ret;
 
+	if (reset)
+		sp_errors_hope_again(&card->errors);
 	if (reset && card->boot.from_host)
 		sp_boot_begin(&card->boot);
 	ret = sp_boot_wait(&card->boot);
 	if (!ret && reset && !card->boot.from_host)
 		ret = sp_reset_the_card(card);
+	if (!ret)
+		ret = sp_errors_forget_a_death(&card->errors, &channel->death);
 	if (!ret && channel->number)
 		ret = sp_enable_control(card);
 	/* Not under the card's lock: it waits for the card's firmware, and if
@@ -284,6 +343,11 @@ static int sp_start(struct sp_channel *channel, bool reset)
 	/* The card's own channel was enabled by this, and not above. */
 	if (!ret && !channel->number)
 		sp_errors_enable(&card->errors);
+	/* If it is a death that took the channel, the program is to find that
+	 * out from STATE, and the card's interrupt may not have been seen to.
+	 */
+	if (ret == -EIO)
+		sp_see_to_the_errors(card);
 	return ret;
 }
 
@@ -305,18 +369,23 @@ static int sp_state_ioctl(struct drm_device *drm, void *data,
 	struct drm_socpuppet_state *args = data;
 	struct sp_card *card = to_sp_card(drm);
 	struct sp_boot_end end = sp_boot_last(&card->boot);
+	struct sp_death death;
 	int idx;
 
 	if (!drm_dev_enter(drm, &idx))
 		return -ENODEV;
+	scoped_guard(mutex, &card->errors.lock)
+		death = sp_channel_of(file)->death;
 	*args = (struct drm_socpuppet_state){
 		.boot_error = -end.error,
 		.boot_image = end.image,
 		.boot_result = end.result,
 		.boot_stage = end.stage,
 		.channels = card->data_channels,
+		.fatal = death.source,
+		.fatal_where = death.where,
 	};
-	if (sp_channel_is_enabled(sp_channel_of(file)))
+	if (!death.source && sp_channel_is_enabled(sp_channel_of(file)))
 		args->flags |= DRM_SOCPUPPET_STATE_ENABLED;
 	if (card->boot.from_host)
 		args->flags |= DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST;
@@ -564,6 +633,9 @@ static int sp_open(struct drm_device *drm, struct drm_file *file)
 			if (channel->user != SP_CHANNEL_FREE)
 				continue;
 			channel->user = SP_CHANNEL_TAKEN;
+			/* What was before is no news to this file. */
+			sp_errors_forget_a_death(&card->errors,
+						 &channel->death);
 			file->driver_priv = channel;
 			ret = 0;
 			break;
@@ -598,7 +670,7 @@ static enum sp_channel_user sp_leave_the_card(struct sp_channel *channel)
 
 	if (!xa_empty(&channel->unanswered))
 		sp_channel_abort(channel, channel->last_id);
-	while (!sp_drained(channel)) {
+	while (!sp_drained(channel) && !sp_channel_is_lost(channel)) {
 		long left = (long)(deadline - jiffies);
 
 		if (left <= 0)
@@ -787,19 +859,6 @@ struct sp_errors *sp_errors_of(struct device *dev)
 	return &card->errors;
 }
 
-/* See to what the card says of its errors, until it has no more to say. */
-static void sp_see_to_the_errors(struct sp_card *card)
-{
-	bool more;
-
-	do {
-		scoped_guard(mutex, &card->errors.lock)
-			more = sp_errors_read_records(&card->errors);
-		/* A storm of them is not to have the CPU to itself. */
-		cond_resched();
-	} while (more);
-}
-
 /* The card's events have a vector, and the handler, which waits, a thread. */
 static irqreturn_t sp_errors_interrupt(int irq, void *data)
 {
@@ -921,6 +980,8 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (ret)
 		return ret;
 	sp_boot_take_over(&card->boot);
+	/* It may have died with nobody there to hear its interrupt. */
+	sp_see_to_the_errors(card);
 	/* Its users can do without. */
 	if (card->data_channels &&
 	    device_create_file(dev, &dev_attr_accelerator_id))

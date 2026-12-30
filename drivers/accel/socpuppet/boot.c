@@ -140,7 +140,8 @@ static bool sp_boot_firmware_runs(struct sp_boot *boot)
 static void sp_boot_again_locked(struct sp_boot *boot, const char *who)
 {
 	lockdep_assert_held(&boot->lock);
-	if (boot->under_way || boot->stopped || boot->end.error ||
+	if (boot->under_way || boot->stopped || boot->left_down ||
+	    boot->end.error ||
 	    sp_boot_firmware_runs(boot))
 		return;
 	dev_warn(boot->dev, "the card started again by %s: booting it\n", who);
@@ -368,19 +369,20 @@ static int sp_boot_answer(struct sp_booting *booting)
 }
 
 /* Wait for the card to do something. Returns what: BOOT_STATUS bits, or none
- * if it did nothing for too long or the driver is letting go of it.
+ * if it did nothing for too long, or died, or the driver is letting go of it.
  */
 static u32 sp_boot_wait_for_news(struct sp_boot *boot)
 {
 	u32 news;
 
 	wait_event_timeout(boot->happened,
-			   READ_ONCE(boot->news) || READ_ONCE(boot->stopped),
+			   READ_ONCE(boot->news) || READ_ONCE(boot->stopped) ||
+			   READ_ONCE(boot->cut_short),
 			   msecs_to_jiffies(SP_BOOT_SILENCE_MS));
 	guard(spinlock_irq)(&boot->lock);
 	news = boot->news;
 	boot->news = 0;
-	return boot->stopped ? 0 : news;
+	return boot->stopped || boot->cut_short ? 0 : news;
 }
 
 /* Say where a card that says nothing stopped. */
@@ -405,9 +407,12 @@ static int sp_boot_see_the_card_through(struct sp_booting *booting)
 	while (!ret) {
 		u32 news = sp_boot_wait_for_news(boot);
 
+		if (READ_ONCE(boot->stopped))
+			return -ENODEV;
+		if (READ_ONCE(boot->cut_short))
+			return -ECANCELED;
 		if (!news)
-			return READ_ONCE(boot->stopped) ?
-			       -ENODEV : sp_boot_give_up(booting);
+			return sp_boot_give_up(booting);
 		/* The log first: what explains the rest is in it by now. */
 		if (news & ACCELERATOR_RINGS_BOOT_STATUS_LOG)
 			sp_boot_read_the_log(booting);
@@ -468,14 +473,39 @@ static int sp_boot_the_card(struct sp_booting *booting)
 	return sp_boot_see_the_card_through(booting);
 }
 
+/* Say how the boot ended, unless the card is to be booted once more: whether it
+ * is.
+ */
+static bool sp_boot_end_locked(struct sp_boot *boot, struct sp_boot_end end)
+{
+	lockdep_assert_held(&boot->lock);
+	/* A card that died has not failed to boot. */
+	if (boot->cut_short) {
+		if (!boot->left_down && !boot->stopped) {
+			queue_work(system_unbound_wq, &boot->work);
+			return true;
+		}
+		end = (struct sp_boot_end){ };
+	}
+	boot->end = end;
+	boot->under_way = false;
+	/* It may have started again as this boot ended, which was no news. */
+	sp_boot_again_locked(boot, "itself");
+	return boot->under_way;
+}
+
 static void sp_boot_work(struct work_struct *work)
 {
 	struct sp_boot *boot = container_of(work, struct sp_boot, work);
 	struct sp_booting booting = { .boot = boot };
 	unsigned int i;
+	bool again;
 
 	/* Whatever the card was in the middle of, it starts from its ROM. */
 	boot->reset(boot);
+	/* What it died of before that is over. */
+	scoped_guard(spinlock_irq, &boot->lock)
+		boot->cut_short = false;
 	scoped_guard(mutex, &boot->log_lock)
 		boot->log_length = 0;
 	booting.end.error = sp_boot_the_card(&booting);
@@ -495,13 +525,10 @@ static void sp_boot_work(struct work_struct *work)
 	sp_boot_take_the_logs_room_back(&booting);
 	for (i = 0; i < ARRAY_SIZE(booting.files); i++)
 		release_firmware(booting.files[i]);
-	scoped_guard(spinlock_irq, &boot->lock) {
-		boot->end = booting.end;
-		boot->under_way = false;
-		/* It may have as this boot ended, which was no news then. */
-		sp_boot_again_locked(boot, "itself");
-	}
-	wake_up_all(&boot->happened);
+	scoped_guard(spinlock_irq, &boot->lock)
+		again = sp_boot_end_locked(boot, booting.end);
+	if (!again)
+		wake_up_all(&boot->happened);
 }
 
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
@@ -557,7 +584,22 @@ void sp_boot_take_over(struct sp_boot *boot)
 void sp_boot_begin(struct sp_boot *boot)
 {
 	guard(spinlock_irqsave)(&boot->lock);
+	boot->left_down = false;
 	sp_boot_begin_locked(boot);
+}
+
+void sp_boot_after_a_death(struct sp_boot *boot, bool again)
+{
+	if (!boot->from_host)
+		return;
+	scoped_guard(spinlock_irqsave, &boot->lock) {
+		boot->left_down = !again;
+		if (boot->under_way)
+			boot->cut_short = true;
+		else if (again)
+			sp_boot_begin_locked(boot);
+	}
+	wake_up_all(&boot->happened);
 }
 
 int sp_boot_wait(struct sp_boot *boot)

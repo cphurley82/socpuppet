@@ -43,13 +43,19 @@ from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
-from socpuppet.accelerator_errors import CardErrors, ErrorCounts, SourceCounts
+from socpuppet.accelerator_errors import (
+    CardDeath,
+    CardErrors,
+    ErrorCounts,
+    SourceCounts,
+)
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.errors import (
     CardBootError,
     CardBootRefused,
     CardBootStalled,
+    CardKeepsDying,
     CardWasReset,
     NoChannel,
     NoErrorReports,
@@ -68,7 +74,7 @@ _READ = 2
 _DRM_COMMAND_BASE = 0x40
 #: The structs each passes, in the machine's own byte order.
 _CREATE_BO = struct.Struct("=QIIQ")
-_STATE = struct.Struct("=IIIIIII")
+_STATE = struct.Struct("=IIIIIIIII")
 _SEND = struct.Struct("=QII")
 _RECEIVE = struct.Struct("=QII")
 _ABORT = struct.Struct("=II")
@@ -149,6 +155,10 @@ class CardState(NamedTuple):
     boot_stage: int = 0
     #: How many data channels the card has.
     channels: int = 0
+    #: What the card died of, if that is why the file's channel is not enabled,
+    #: and where: the card's own `FATAL` and `FATAL_WHERE`.
+    fatal: int = 0
+    fatal_where: int = 0
 
 
 class _CardFile:
@@ -167,6 +177,24 @@ class _CardFile:
         #: Each buffer's BO, by the address the program names it by: its
         #: handle, and its mapping.
         self._buffers: dict[int, tuple[int, mmap.mmap]] = {}
+
+    @property
+    def boot_log(self) -> str:
+        """What the card said as it last booted: this file cannot tell."""
+        return ""
+
+    @property
+    def death(self) -> CardDeath | None:
+        """What the card died of, if this file lost its channel by that.
+
+        None once it is enabled again.
+        """
+        if self.is_closed:
+            return None
+        state = self._state()
+        return (
+            CardDeath(state.fatal, state.fatal_where) if state.fatal else None
+        )
 
     def enabled(self) -> Steps[bool]:
         """Whether the file's channel is enabled.
@@ -311,6 +339,33 @@ class _CardFile:
             raise
         return room.raw
 
+    def _have_enabled(self, request: int) -> None:
+        """Have the driver enable the file's channel, by its ioctl `request`.
+
+        If the card dies meanwhile it is enabled again, until the driver gives
+        the card up: then this raises CardKeepsDying.
+        """
+        while True:
+            try:
+                fcntl.ioctl(self._device, request)
+                return
+            except OSError as error:
+                death = self.death
+                if death is not None and error.errno == errno.ENOTRECOVERABLE:
+                    raise CardKeepsDying(
+                        "The accelerator card has died time and again without "
+                        "answering a request in between, the last time of an "
+                        f"error of its {death}. The kernel's driver has reset "
+                        "it each time, and will not try again by itself. The "
+                        "kernel's log has each error (dmesg), the card's "
+                        "errors() the counts, and its reset() tries again.",
+                        death=death,
+                        boot_log=self.boot_log,
+                    ) from error
+                if death is None or error.errno != errno.EIO:
+                    raise
+            request = DRM_IOCTL_SOCPUPPET_ENABLE
+
     def _state(self) -> CardState:
         """What the driver says of the card, and of the file's channel."""
         state = bytearray(_STATE.size)
@@ -329,10 +384,14 @@ class AccelChannelDriver(_CardFile):
         """Enable the file's channel, and wait for the card to take to it.
 
         Raises TimeoutError if the card does not look at it in time. If it
-        cannot be enabled the file is closed, and its channel with it.
+        cannot be enabled the file is closed, and its channel with it. One whose
+        card died too often to be tried again raises CardKeepsDying.
         """
         try:
-            fcntl.ioctl(self._device, DRM_IOCTL_SOCPUPPET_ENABLE)
+            self._have_enabled(DRM_IOCTL_SOCPUPPET_ENABLE)
+        except CardKeepsDying:
+            yield from self.close()
+            raise
         except OSError as error:
             yield from self.close()
             if error.errno != errno.ETIMEDOUT:
@@ -357,13 +416,10 @@ class AccelCardDriver(_CardFile):
     A card that boots from its host the kernel's driver boots, with files of
     this machine's, so there are no images to give it here.
 
-    🚧 The kernel's driver does not read the card's errors yet
-    (docs/models/card-errors.md): `errors` says so, and a card that has died
-    of one is a card that does not answer.
+    A card that dies of an error (docs/models/card-errors.md) the kernel's
+    driver resets, and boots again if it is one that it boots: `death` is what
+    it died of, and `enable` has the use of it again.
     """
-
-    #: What the card died of. 🚧 The kernel's driver does not know.
-    death = None
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         super().__init__(path)
@@ -407,7 +463,9 @@ class AccelCardDriver(_CardFile):
         """Enable the card, and wait for its firmware to say it is ready.
 
         A card that boots from its host is waited for while the driver boots
-        it. Raises CardBootError, or one of its kinds, if the boot fails.
+        it. Raises CardBootError, or one of its kinds, if the boot fails, and
+        CardKeepsDying if the card has died too often for the driver to try it
+        again.
         """
         yield from ()
         # The driver does not try a boot that failed again until a reset,
@@ -555,10 +613,11 @@ class AccelCardDriver(_CardFile):
     def _bring_up(self, request: int) -> None:
         """Have the driver enable or reset the card, by its ioctl `request`.
 
-        Raises CardBootError, or one of its kinds, if what failed is a boot.
+        Raises CardBootError, or one of its kinds, if what failed is a boot,
+        and CardKeepsDying as `_have_enabled` does.
         """
         try:
-            fcntl.ioctl(self._device, request)
+            self._have_enabled(request)
         except OSError as error:
             end = self.last_boot()
             if error.errno != end.error:

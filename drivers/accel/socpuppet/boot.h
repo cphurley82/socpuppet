@@ -32,8 +32,8 @@ struct sp_boot_end {
 };
 
 /*
- * A card's boots. All of it is boot.c's, and for a card that boots itself
- * nothing but @from_host is ever looked at.
+ * A card's boots. All of it is boot.c's. A card that boots itself is only ever
+ * reset here, and has none.
  */
 struct sp_boot {
 	struct device *dev;
@@ -54,6 +54,10 @@ struct sp_boot {
 	u32 news;
 	/* Whether a boot is under way, or about to be. */
 	bool under_way;
+	/* The card died in the middle of it, and has been reset. */
+	bool cut_short;
+	/* The card is not to be booted until somebody asks for that. */
+	bool left_down;
 	/* The driver is letting go of the card: no more boots. */
 	bool stopped;
 	/* How the last boot ended. */
@@ -89,6 +93,11 @@ void sp_boot_take_over(struct sp_boot *boot);
 
 /* Boot the card from the start, unless that is under way already. */
 void sp_boot_begin(struct sp_boot *boot);
+
+/* The card has died and been reset: boot it @again, from the start if it was in
+ * the middle of a boot, or leave it down until sp_boot_begin().
+ */
+void sp_boot_after_a_death(struct sp_boot *boot, bool again);
 
 /* Wait until the card's firmware runs, booting the card if nothing has since
  * it was reset. Returns 0, or why its last boot failed, or -ERESTARTSYS.

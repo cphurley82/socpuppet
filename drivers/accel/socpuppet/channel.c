@@ -213,14 +213,10 @@ int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us)
 				 SP_LOOK_US, timeout_us, false, channel);
 }
 
-/*
- * Whether the channel's user has lost it, or has not enabled it yet. A card
- * that was reset, or disabled, has disabled every one, and only a data
- * channel's own file enables that again.
- */
-static bool sp_channel_is_lost(struct sp_channel *channel)
+bool sp_channel_is_lost(struct sp_channel *channel)
 {
-	return channel->ends_with_a_reset && !sp_channel_is_enabled(channel);
+	return READ_ONCE(channel->death.source) ||
+	       (channel->ends_with_a_reset && !sp_channel_is_enabled(channel));
 }
 
 static bool sp_channel_is_ready_or_lost(struct sp_channel *channel)
@@ -364,6 +360,7 @@ int sp_channel_receive(struct sp_channel *channel, __le32 *response)
 	WRITE_ONCE(channel->response_head, (head + 1) % SP_SLOTS);
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_RESPONSE_HEAD,
 			 channel->response_head);
+	WRITE_ONCE(channel->answers, channel->answers + 1);
 	id = le32_to_cpu(response[ACCELERATOR_RESPONSE_ID / sizeof(__le32)]);
 	sent = xa_erase(&channel->unanswered, id);
 	sp_channel_note(channel, sent, response);

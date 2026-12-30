@@ -29,6 +29,13 @@
  * behind the driver's back that did it: then it waits until its timeout, as
  * any does on a card with no data channels. ENABLE starts the file again,
  * with no programs.
+ *
+ * A card that reports its errors can have one it cannot go on from: it has
+ * died. The driver resets it, and boots it if it boots from its host, and every
+ * file has lost its channel as after any reset, on a card with no data channels
+ * too. STATE says what the card died of, until the file is enabled again. A
+ * card that dies time and again, with no request answered in between, is left
+ * down: ENABLE fails with ENOTRECOVERABLE until a RESET.
  */
 
 #ifndef SOCPUPPET_ACCEL_H_
@@ -94,10 +101,14 @@ struct drm_socpuppet_create_bo {
  *	by itself: the card's own BOOT_STAGE
  * @channels: out: how many data channels the card has, and so how many files
  *	can be open on it. 0 is a card with none, on which one can
+ * @fatal: out: what the card died of, if that is why the file's channel is
+ *	not enabled: the card's own FATAL, and otherwise 0
+ * @fatal_where: out: where that was: its own FATAL_WHERE
  *
  * It ends at @pad for a program built before a card could boot from its
- * host, and at @boot_stage for one built before a card had channels: each is
- * given that much.
+ * host, at @boot_stage for one built before a card had channels, and at
+ * @channels for one built before a card could say what it died of: each is given
+ * that much.
  */
 struct drm_socpuppet_state {
 	__u32 flags;
@@ -107,6 +118,8 @@ struct drm_socpuppet_state {
 	__u32 boot_result;
 	__u32 boot_stage;
 	__u32 channels;
+	__u32 fatal;
+	__u32 fatal_where;
 };
 
 /**
@@ -150,7 +163,9 @@ struct drm_socpuppet_abort {
 		 struct drm_socpuppet_create_bo)
 /* Set the file's rings up and enable its channel, and the card if it is not;
  * return once its firmware is ready, whatever run of another file's is under
- * way. ETIMEDOUT if that takes too long, as when the firmware has hung.
+ * way. ETIMEDOUT if that takes too long, as when the firmware has hung. EIO if
+ * the card was reset, or died, meanwhile: STATE says which, and it may be tried
+ * again. ENOTRECOVERABLE for a card that has died too often to try again.
  */
 #define DRM_IOCTL_SOCPUPPET_ENABLE \
 	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_ENABLE)

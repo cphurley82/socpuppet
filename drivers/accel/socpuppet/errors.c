@@ -40,6 +40,10 @@
  */
 #define SP_EVENT_PATIENCE_US	(1 * USEC_PER_SEC)
 #define SP_EVENT_LOOK_US	100
+/* How many times a card may die, with no request answered in between, before
+ * it is left alone.
+ */
+#define SP_MOST_DEATHS		3
 /* Room for a line about a record. */
 #define SP_LINE			160
 
@@ -79,6 +83,19 @@ static u32 sp_errors_get(struct sp_errors *errors, unsigned int reg)
 static void sp_errors_set(struct sp_errors *errors, unsigned int reg, u32 value)
 {
 	iowrite32(value, errors->registers + reg);
+}
+
+static bool sp_errors_is_enabled(struct sp_errors *errors)
+{
+	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_CONTROL) &
+	       ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE;
+}
+
+/* An error from here on has a record to be read, or is lost. */
+static void sp_errors_start_from_here(struct sp_errors *errors)
+{
+	errors->seen_to = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE) -
+			  sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
 }
 
 /* Go on with a card whose counts and numbers start from nothing. */
@@ -138,10 +155,19 @@ static int sp_errors_say_where(char *line, size_t size, u32 source, u32 where)
 	case ACCELERATOR_EVENT_SOURCE_ENGINE:
 		return scnprintf(line, size, "step %u", where);
 	case ACCELERATOR_EVENT_SOURCE_FIRMWARE:
+		if (!where)
+			return scnprintf(line, size,
+					 "which hung, and its watchdog bit");
 		return scnprintf(line, size, "its reason %u", where);
 	default:
 		return scnprintf(line, size, "at %u", where);
 	}
+}
+
+static const char *sp_errors_source(u32 source)
+{
+	return source < ARRAY_SIZE(sp_sources) ? sp_sources[source] :
+						 "an unknown source";
 }
 
 /* Give the kernel's log a line about the error that @record is of. */
@@ -176,9 +202,7 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 			  " (%u before it have no record)", missed);
 	dev_printk(sp_severities[severity].level, errors->dev,
 		   "error %u: %s %s, %s\n", sequence,
-		   source < ARRAY_SIZE(sp_sources) ? sp_sources[source] :
-						     "an unknown source",
-		   sp_severities[severity].name, line);
+		   sp_errors_source(source), sp_severities[severity].name, line);
 }
 
 /* Say so if there are errors with no record that there were not. */
@@ -226,6 +250,64 @@ bool sp_errors_read_records(struct sp_errors *errors)
 	       sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_TAIL) != errors->head;
 }
 
+/* Whether each error the card has had has been seen to, or has no record. */
+static bool sp_errors_are_all_seen_to(struct sp_errors *errors)
+{
+	sp_errors_read_records(errors);
+	return errors->seen_to + errors->lost >=
+	       sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE);
+}
+
+bool sp_errors_find_a_death(struct sp_errors *errors, unsigned long answers)
+{
+	char where[SP_LINE];
+	bool is_so;
+
+	lockdep_assert_held(&errors->lock);
+	if (!errors->reported || errors->given_up)
+		return false;
+	errors->death.source = sp_errors_get(errors, ACCELERATOR_RINGS_FATAL);
+	if (!errors->death.source)
+		return false;
+	errors->death.where = sp_errors_get(errors, ACCELERATOR_RINGS_FATAL_WHERE);
+	/* The card says that it has died a moment before its last record, if
+	 * it has a ring to write one in.
+	 */
+	if (sp_errors_is_enabled(errors))
+		read_poll_timeout(sp_errors_are_all_seen_to, is_so, is_so,
+				  SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
+				  errors);
+	if (answers != errors->answers)
+		errors->deaths = 0;
+	errors->answers = answers;
+	errors->deaths++;
+	errors->given_up = errors->deaths == SP_MOST_DEATHS;
+	sp_errors_say_where(where, sizeof(where), errors->death.source,
+			    errors->death.where);
+	dev_crit(errors->dev,
+		 "the card died: %s, %s. It is reset, and its users' programs are gone\n",
+		 sp_errors_source(errors->death.source), where);
+	if (errors->given_up)
+		dev_crit(errors->dev,
+			 "it has died %u times running without answering a request: it stays down until its RESET is asked for\n",
+			 errors->deaths);
+	return true;
+}
+
+int sp_errors_forget_a_death(struct sp_errors *errors, struct sp_death *death)
+{
+	guard(mutex)(&errors->lock);
+	*death = errors->given_up ? errors->death : (struct sp_death){ };
+	return errors->given_up ? -ENOTRECOVERABLE : 0;
+}
+
+void sp_errors_hope_again(struct sp_errors *errors)
+{
+	guard(mutex)(&errors->lock);
+	errors->deaths = 0;
+	errors->given_up = false;
+}
+
 void sp_errors_keep(struct sp_errors *errors)
 {
 	lockdep_assert_held(&errors->lock);
@@ -236,11 +318,12 @@ void sp_errors_keep(struct sp_errors *errors)
 	sp_errors_start_again(errors);
 }
 
-/* Whether the card is done with what it was told of the ring before. */
-static bool sp_errors_is_let_go(struct sp_errors *errors)
+/* Whether the card is done with the ring, or never will be, having died. */
+static bool sp_errors_is_let_go_or_dead(struct sp_errors *errors)
 {
 	return !(sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_STATUS) &
-		 ACCELERATOR_RINGS_EVENT_STATUS_RELEASING);
+		 ACCELERATOR_RINGS_EVENT_STATUS_RELEASING) ||
+	       sp_errors_get(errors, ACCELERATOR_RINGS_FATAL);
 }
 
 /* Whether the card writes records, or never will, having died. */
@@ -249,12 +332,6 @@ static bool sp_errors_is_ready_or_dead(struct sp_errors *errors)
 	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_STATUS) &
 		       ACCELERATOR_RINGS_EVENT_STATUS_READY ||
 	       sp_errors_get(errors, ACCELERATOR_RINGS_FATAL);
-}
-
-static bool sp_errors_is_enabled(struct sp_errors *errors)
-{
-	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_CONTROL) &
-	       ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE;
 }
 
 void sp_errors_enable(struct sp_errors *errors)
@@ -268,18 +345,9 @@ void sp_errors_enable(struct sp_errors *errors)
 	sp_errors_read_records(errors);
 	if (sp_errors_is_enabled(errors))
 		return;
-	/* The card drops the enabling of a ring that it has not let go of. */
-	if (read_poll_timeout(sp_errors_is_let_go, is_so, is_so,
-			      SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
-			      errors)) {
-		dev_warn(errors->dev,
-			 "the card has not let go of its event ring: its errors are counted, and there are no records of them\n");
-		return;
-	}
+	/* The card has let go of the ring before: it was not ready otherwise. */
 	errors->head = 0;
-	/* An error from here on has a record in this ring, or is lost. */
-	errors->seen_to = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE) -
-			  sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
+	sp_errors_start_from_here(errors);
 	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_BASE_LOW,
 		      lower_32_bits(errors->ring_dma));
 	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_BASE_HIGH,
@@ -311,9 +379,10 @@ bool sp_errors_let_go(struct sp_errors *errors)
 	if (!errors->reported)
 		return true;
 	sp_errors_disable(errors);
-	return !read_poll_timeout(sp_errors_is_let_go, is_so, is_so,
+	return !read_poll_timeout(sp_errors_is_let_go_or_dead, is_so, is_so,
 				  SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
-				  errors);
+				  errors) &&
+	       !sp_errors_get(errors, ACCELERATOR_RINGS_FATAL);
 }
 
 unsigned int sp_errors_vector(struct sp_errors *errors)
@@ -348,6 +417,7 @@ int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
 	/* Whoever had the card before was told of what it has had. */
 	errors->last = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE);
 	errors->lost = sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
+	sp_errors_start_from_here(errors);
 	errors->ring = dmam_alloc_coherent(drm->dev,
 					   SP_EVENT_SLOTS * ACCELERATOR_EVENT_SIZE,
 					   &errors->ring_dma, GFP_KERNEL);

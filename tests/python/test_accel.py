@@ -19,7 +19,7 @@ import pytest
 import socpuppet as sp
 from scripts import nothing_on_the_bus, play
 from socpuppet import accel
-from socpuppet.regs import accelerator_response
+from socpuppet.regs import accelerator_response, accelerator_rings
 
 REPO = Path(__file__).resolve().parents[2]
 UAPI = REPO / "drivers" / "accel" / "socpuppet" / "uapi"
@@ -124,6 +124,57 @@ class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
             play(card.errors(), nothing_on_the_bus)
 
 
+#: What the kernel's driver says of a file whose card died: of its firmware,
+#: for the firmware's reason 3.
+DIED = {"fatal": accelerator_rings.FATAL_FIRMWARE, "fatal_where": 3}
+ITS_DEATH = sp.CardDeath(accelerator_rings.FATAL_FIRMWARE, 3)
+
+
+class TestWhenTheCardDiedUnderTheKernelsDriver:
+    def test_its_user_can_ask_what_of(self, driver_over):
+        assert driver_over(**DIED).death == ITS_DEATH
+
+    def test_there_is_nothing_to_tell_of_one_that_did_not(self, driver_over):
+        assert driver_over().death is None
+
+    def test_as_it_was_enabled_it_is_enabled_again_until_it_is_up(
+        self, driver_over
+    ):
+        driver = driver_over(deaths=2, **DIED)
+
+        play(driver.enable(), nothing_on_the_bus)
+
+        assert play(driver.enabled(), nothing_on_the_bus)
+
+    def test_too_often_whoever_enables_it_is_told_and_what_of(
+        self, driver_over
+    ):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_ENABLE: errno.ENOTRECOVERABLE},
+            **DIED,
+        )
+
+        with pytest.raises(sp.CardKeepsDying, match="reset") as refusal:
+            play(driver.enable(), nothing_on_the_bus)
+
+        assert refusal.value.death == ITS_DEATH
+
+    def test_too_often_whoever_asks_for_a_channel_is_told_so_too(
+        self, driver_over
+    ):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_ENABLE: errno.ENOTRECOVERABLE},
+            channels=2,
+            **DIED,
+        )
+        channel = play(driver.open_channel(), nothing_on_the_bus)
+
+        with pytest.raises(sp.CardKeepsDying):
+            play(channel.enable(), nothing_on_the_bus)
+
+        assert channel.is_closed
+
+
 def put_counts(folder, **counts):
     """Have `folder` the files the driver has of its counts: each is 0, but
     for `counts`."""
@@ -153,16 +204,24 @@ class TestWhenAProgramClosesACardsFileTwice:
 class AKernel:
     """🎭 The card's driver in the kernel, to a program: it says the `state`
     it is given, and refuses each ioctl of `refused` with its errno. Its card
-    never answers."""
+    never answers, and dies `deaths` times as it is enabled."""
 
-    def __init__(self, *, refused=None, **state):
+    def __init__(self, *, refused=None, deaths=0, **state):
         self._refused = refused or {}
+        self._deaths = deaths
         self._state = accel.CardState(**state)
 
     def ioctl(self, device, request, passed=None):
         if request in self._refused:
             error = self._refused[request]
             raise OSError(error, os.strerror(error))
+        if request == accel.DRM_IOCTL_SOCPUPPET_ENABLE:
+            if self._deaths:
+                self._deaths -= 1
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            self._state = self._state._replace(
+                flags=accel.DRM_SOCPUPPET_STATE_ENABLED, fatal=0, fatal_where=0
+            )
         if request == accel.DRM_IOCTL_SOCPUPPET_STATE:
             passed[:] = b"".join(
                 field.to_bytes(4, "little") for field in self._state

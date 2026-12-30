@@ -22,14 +22,31 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
+from contextlib import suppress
 
+from bring_up_the_blade import the_blade_opened
 from drive_the_cards import X, Y, matrices
 from drive_the_cards_by_their_driver import function_of
-from share_a_card import HOST, SOON, users, verdict
+from share_a_card import (
+    HOST,
+    SOON,
+    UNDER_WAY,
+    User,
+    failure,
+    users,
+    verdict,
+)
 
 from socpuppet.accelerator_errors import CardErrors
+from socpuppet.accelerator_host import Job
 from socpuppet.accelerator_program import Program
-from socpuppet.errors import AcceleratorError, NoErrorReports
+from socpuppet.errors import (
+    AcceleratorError,
+    CardKeepsDying,
+    CardWasReset,
+    NoErrorReports,
+)
+from socpuppet.fabric_manager import FabricManager, hold_port_down
 from socpuppet.regs import accelerator_rings
 from socpuppet.sysfs import DEVICES, SysfsFunction
 
@@ -57,6 +74,16 @@ class Ask(enum.IntEnum):
     A_BAD_PROGRAM = 0x9EED_0002
     #: `A_STORM` of the first kind.
     A_STORM = 0x9EED_0003
+    #: One that it cannot correct, where the card's firmware keeps its own
+    #: notes: the card dies of it.
+    A_DEATH = 0x9EED_0004
+    #: The firmware crashes, or hangs, once a user next closes their file.
+    A_CRASH = 0x9EED_0005
+    A_HANG = 0x9EED_0006
+    #: `A_DEATH`, and again as soon as the card is up, three times in all.
+    DEATHS_RUNNING = 0x9EED_0007
+    #: The card dies the next time it boots, as its loader runs.
+    A_DEATH_IN_A_BOOT = 0x9EED_0008
 
 
 #: Tells two of the same from each other: the board does each once.
@@ -75,7 +102,9 @@ def the_log() -> list[str]:
     return [
         line.partition(OF_THE_CARD)[2] or line
         for line in said.stdout.splitlines()
-        if OF_THE_CARD in line or LEFT_OUT in line
+        if (OF_THE_CARD in line or LEFT_OUT in line)
+        # What it says as it boots, and of its boot.
+        and "the card says: " not in line
     ]
 
 
@@ -226,6 +255,157 @@ def a_reset() -> None:
         say("after a reset", *new_in_the_log(had))
 
 
+def what_it_died_of(user: User) -> str:
+    """What the driver tells a user that the card died of, once it does."""
+    wait_until(lambda: user.driver.death is not None)
+    return str(user.driver.death)
+
+
+def how_it_was_lost(user: User, job: Job) -> str:
+    """How a run of the user's ended that the card cannot answer any more."""
+    try:
+        user.output(job)
+    except CardWasReset as error:
+        return f"{type(error).__name__}, {error.death}"
+    return "right"
+
+
+def all_goes_on(*those: User) -> str:
+    """Whether each user can go on: enable their channel, and run a job."""
+    went = []
+    for user in those:
+        HOST.carry_out(user.card.recover())
+        went.append(user.job())
+    return " and ".join(went)
+
+
+def a_death() -> None:
+    """Have the card die in the middle of one user's run, beside another."""
+    with users(2) as (spam, eggs):
+        eggs.job()
+        job = spam.waits()
+        before = the_log()
+        ask_the_board(Ask.A_DEATH)
+        say("a death, spam's run", how_it_was_lost(spam, job))
+        say("a death, eggs is told", what_it_died_of(eggs))
+        say("a death", *new_in_the_log(before, at_least=2))
+        say("a death, and then", all_goes_on(spam, eggs))
+        say(
+            "a death, counted",
+            nonzero(HOST.carry_out(spam.card.errors())),
+        )
+
+
+def a_death_alone() -> None:
+    """Have a card that is one program's die in the middle of its run."""
+    with users(1) as (spam,):
+        # Asleep in the kernel, and not looking at the card now and then as the
+        # runtime does. It has taken no response yet, so its ring looks the same
+        # after the reset: empty.
+        ask_the_board(Ask.A_DEATH)
+        asleep = failure(lambda: HOST.carry_out(spam.driver.receive()))
+        say("a death alone, asleep", asleep)
+        HOST.carry_out(spam.card.recover())
+        job = spam.waits()
+        ask_the_board(Ask.A_DEATH)
+        say("a death alone", how_it_was_lost(spam, job))
+        say("a death alone, and then", all_goes_on(spam))
+
+
+def dies_as_a_user_leaves(scene: str, what: Ask) -> None:
+    """Have the card's firmware fail as it lets go of a user's channel."""
+    with users(2) as (spam, eggs):
+        before = the_log()
+        ask_the_board(what)
+        # The board looks ten thousand times a second, and says nothing.
+        time.sleep(UNDER_WAY)
+        eggs.close()
+        say(f"{scene}, spam is told", what_it_died_of(spam))
+        say(scene, *new_in_the_log(before))
+        say(f"{scene}, and then", all_goes_on(spam))
+
+
+def a_crash() -> None:
+    """Have the firmware come to an instruction that there is not."""
+    dies_as_a_user_leaves("a crash", Ask.A_CRASH)
+
+
+def a_hang() -> None:
+    """Have the firmware go round and round, until the watchdog bites."""
+    dies_as_a_user_leaves("a hang", Ask.A_HANG)
+
+
+def deaths_running() -> None:
+    """Have the card die, and again each time that the driver mends it."""
+
+    def the_next() -> str:
+        try:
+            return all_goes_on(spam)
+        except CardKeepsDying as error:
+            return f"CardKeepsDying, {error.death}"
+
+    with users(1) as (spam,):
+        before = the_log()
+        ask_the_board(Ask.DEATHS_RUNNING)
+        # No job in between: a card that answers one is well.
+        until = time.monotonic() + DEATHS_TAKE
+        while time.monotonic() < until and not has_given_up(before):
+            with suppress(CardKeepsDying):
+                HOST.carry_out(spam.card.recover())
+            time.sleep(0.05)
+        lines = the_log()[len(before) :]
+        died = sum("the card died" in line for line in lines)
+        say(
+            "deaths running",
+            f"{died} deaths",
+            *(line for line in lines if "it stays down" in line),
+        )
+        say("deaths running, and then", the_next())
+        say("deaths running, asked again", the_next())
+        HOST.carry_out(spam.card.reset())
+        say("deaths running, after a reset", the_next())
+
+
+#: How long, in seconds, three deaths and the boots between them may take.
+DEATHS_TAKE = 60.0
+
+
+def has_given_up(before: list[str]) -> bool:
+    """Whether the driver has said, since `before`, that it tries no more."""
+    return any("it stays down" in line for line in the_log()[len(before) :])
+
+
+def a_death_in_a_boot() -> None:
+    """Have the card die once in the middle of a boot by its driver."""
+    with users(1) as (spam,):
+        before = the_log()
+        ask_the_board(Ask.A_DEATH_IN_A_BOOT)
+        time.sleep(UNDER_WAY)
+        began = time.monotonic()
+        HOST.carry_out(spam.card.reset())
+        soon = time.monotonic() - began < SOON
+        died = sum("the card died" in line for line in the_log()[len(before) :])
+        say(
+            "a death in a boot",
+            f"{died} death, booted again {'at once' if soon else 'late'}, "
+            f"spam's job {spam.job()}",
+        )
+
+
+def a_link_down() -> None:
+    """Have the switch hold the card's port down, which it had up."""
+    with the_blade_opened(HOST) as (cards, switch, ids):
+        manager = FabricManager(switch, cards, interrupt=HOST.interrupt)
+        HOST.carry_out(manager.bring_up(ids))
+        before = the_log()
+        HOST.carry_out(hold_port_down(switch, 0))
+        say("a link down", *new_in_the_log(before))
+        say(
+            "a link down, counted",
+            nonzero(HOST.carry_out(cards[0].errors())),
+        )
+
+
 def unreported() -> None:
     """Ask a card that does not report its errors for them."""
     with users(1) as (spam,):
@@ -246,6 +426,13 @@ SCENES: dict[str, Callable[[], None]] = {
     "a_bad_step": a_bad_step,
     "a_storm": a_storm,
     "a_reset": a_reset,
+    "a_death": a_death,
+    "a_crash": a_crash,
+    "a_hang": a_hang,
+    "deaths_running": deaths_running,
+    "a_death_alone": a_death_alone,
+    "a_death_in_a_boot": a_death_in_a_boot,
+    "a_link_down": a_link_down,
     "unreported": unreported,
 }
 

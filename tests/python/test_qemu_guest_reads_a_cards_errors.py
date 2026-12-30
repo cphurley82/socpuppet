@@ -20,6 +20,8 @@ import pytest
 
 import socpuppet as sp
 from cast import ROM_FOR_A_32_BIT_CPU
+from elf_files import symbol_in
+from riscv_program import SPIN, machine_code
 from socpuppet.boards.accelerator_card import (
     ENGINE_BASE,
     FRONTEND_BASE,
@@ -50,9 +52,25 @@ WHAT = 0xFFFF_00FF
 A_CORRECTED_ERROR = ASKS + 1
 A_BAD_PROGRAM = ASKS + 2
 A_STORM = ASKS + 3
+A_DEATH = ASKS + 4
+A_CRASH = ASKS + 5
+A_HANG = ASKS + 6
+DEATHS_RUNNING = ASKS + 7
+A_DEATH_IN_A_BOOT = ASKS + 8
 HOW_MANY_IN_A_STORM = 1000
 #: An address in the card's memory that no program has.
 NOBODYS = 0x80_0000
+#: An address in what the card's firmware keeps for itself.
+THE_FIRMWARES = 0x10
+#: What Zephyr's firmware calls as a user's channel is disabled, and not
+#: before.
+LETS_GO_OF_A_CHANNEL = "programs_forget"
+#: RISC-V keeps this one for an instruction there is not.
+CRASH = bytes(4)
+HANG = machine_code([SPIN])
+#: How many times a card that keeps dying does: as many as its driver puts up
+#: with (docs/models/card-linux-driver.md).
+DEATHS = 3
 #: What a card runs, and who starts it.
 THE_STAND_IN = "the stand-in"
 ZEPHYR = "Zephyr"
@@ -76,31 +94,91 @@ def a_bad_program(card):
     card.memory_errors.inject(steps - MEMORY_BASE, corrected=False)
 
 
+def a_death(card):
+    card.memory_errors.inject(THE_FIRMWARES, corrected=False)
+    yield from ()
+
+
+def deaths_running(card):
+    """A death each time that the card's firmware is ready."""
+    for _ in range(DEATHS):
+        yield from until_the_card_is(ready=True)
+        yield from a_death(card)
+        yield from until_the_card_is(ready=False)
+
+
+def a_death_in_a_boot(card):
+    """The card's next loader is its death: as from its CPU, a report."""
+    while True:
+        stage = yield sp.read32(FRONTEND_BASE + accelerator_frontend.BOOT_STAGE)
+        if stage == accelerator_frontend.BOOT_STAGE_LOADER:
+            break
+        yield sp.wait(sp.us(10))
+    fatal = (
+        accelerator_frontend.REPORT_SOURCE_FIRMWARE
+        << accelerator_frontend.REPORT_SOURCE_SHIFT
+        | accelerator_frontend.REPORT_SEVERITY_FATAL
+        << accelerator_frontend.REPORT_SEVERITY_SHIFT
+    )
+    yield sp.write32(FRONTEND_BASE + accelerator_frontend.ERROR_WHERE, 7)
+    yield sp.write32(FRONTEND_BASE + accelerator_frontend.REPORT, fatal)
+    yield sp.write32(FRONTEND_BASE + accelerator_frontend.EVENTS_LOST, 1)
+
+
+def until_the_card_is(*, ready):
+    while True:
+        control = yield sp.read32(FRONTEND_BASE + accelerator_frontend.CONTROL)
+        if bool(control & accelerator_frontend.CONTROL_READY) == ready:
+            return
+        yield sp.wait(sp.us(100))
+
+
 DOES = {
     A_CORRECTED_ERROR: a_corrected_error,
     A_STORM: a_storm,
     A_BAD_PROGRAM: a_bad_program,
+    A_DEATH: a_death,
+    DEATHS_RUNNING: deaths_running,
+    A_DEATH_IN_A_BOOT: a_death_in_a_boot,
 }
 
 
-def as_it_is_asked(card):
+def bugs_for(board, firmware):
+    """What gives Zephyr's firmware, on the board, each bug it is asked for."""
+    at = symbol_in(firmware(IMAGE), LETS_GO_OF_A_CHANNEL)
+
+    def with_the_bug(bug, card):
+        board.platform.poke(at, bug, via=card.cpu.socket)
+        yield from ()
+
+    return {
+        A_CRASH: partial(with_the_bug, CRASH),
+        A_HANG: partial(with_the_bug, HANG),
+    }
+
+
+def as_it_is_asked(card, does):
     """Have things go wrong in `card` as its host asks, by its `ABORT`.
 
-    A script for a master on the card's own bus.
+    `does` has what to do for each number. A script for a master on the card's
+    own bus.
     """
     last = 0
     while True:
         asked = yield sp.read32(FRONTEND_BASE + accelerator_frontend.ABORT)
-        if asked != last and asked & WHAT in DOES:
+        if asked != last and asked & WHAT in does:
             last = asked
-            yield from DOES[asked & WHAT](card)
+            yield from does[asked & WHAT](card)
         yield sp.wait(sp.us(100))
 
 
-def a_card_that_fails(cards_run, firmware, *, errors=True):
+def a_card_that_fails(
+    cards_run, firmware, *, errors=True, channels=CHANNELS, scale_up=False
+):
     """A guest's board, built, with a card that fails as its host asks.
 
-    It runs `cards_run`, and has data channels. ⚠️ Zephyr's starts from its
+    It runs `cards_run`, and has data `channels`. With `scale_up`, it is on a
+    switch. ⚠️ Zephyr's starts from its
     ROM, as a card that is reset needs.
     """
     board = guest_accelerator(
@@ -108,12 +186,16 @@ def a_card_that_fails(cards_run, firmware, *, errors=True):
             [scripted_firmware().script] if cards_run == THE_STAND_IN else None
         ),
         boot={ZEPHYR: from_rom, ZEPHYR_FROM_HOST: from_host}.get(cards_run),
-        channels=CHANNELS,
+        channels=channels,
         errors=errors,
+        scale_up=scale_up,
+    )
+    does = DOES | (
+        {} if cards_run == THE_STAND_IN else bugs_for(board, firmware)
     )
     saboteur = board.platform.add(
         "saboteur",
-        sp.ScriptedBusMaster(partial(as_it_is_asked, board.card)),
+        sp.ScriptedBusMaster(partial(as_it_is_asked, board.card, does)),
     )
     board.platform.connect(saboteur.socket, board.card.bus.add_input())
     if cards_run == ZEPHYR_FROM_HOST:
@@ -232,6 +314,143 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
     ):
         assert scenes["a storm"] == [
             "all counted, a few lines, and how many more; spam's job right"
+        ]
+
+
+@pytest.fixture(scope="class", params=[THE_STAND_IN, ZEPHYR, ZEPHYR_FROM_HOST])
+def deaths(request, firmware, the_files):
+    """The scenes of a card that dies, and dies again."""
+    return the_scenes(
+        a_card_that_fails(request.param, firmware),
+        "a_death",
+        "deaths_running",
+        files=the_files,
+    )
+
+
+#: What a card died of whose firmware's own memory went bad.
+OF_ITS_MEMORY = "MEMORY, at 0x10"
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenACardOfTheGuestsDies:
+    def test_a_run_under_way_ends_with_what_the_card_died_of(self, deaths):
+        assert deaths["a death, spam's run"] == [
+            f"CardWasReset, {OF_ITS_MEMORY}"
+        ]
+
+    def test_every_other_user_can_find_that_out(self, deaths):
+        assert deaths["a death, eggs is told"] == [OF_ITS_MEMORY]
+
+    def test_the_kernels_log_has_the_error_and_the_death(self, deaths):
+        assert "error 1: MEMORY FATAL, at 0x10" in deaths["a death"]
+        assert (
+            f"the card died: {OF_ITS_MEMORY}. It is reset, and its users' "
+            "programs are gone"
+        ) in deaths["a death"]
+
+    def test_the_driver_has_mended_it_for_all_who_go_on(self, deaths):
+        assert deaths["a death, and then"] == ["right and right"]
+
+    def test_the_drivers_counts_have_the_error_that_the_reset_wiped(
+        self, deaths
+    ):
+        assert deaths["a death, counted"] == [
+            "since the reset none; in all memory fatal 1"
+        ]
+
+    def test_one_that_dies_time_and_again_is_left_down(self, deaths):
+        assert deaths["deaths running"] == [
+            f"{DEATHS} deaths",
+            f"it has died {DEATHS} times running without answering a request: "
+            "it stays down until its RESET is asked for",
+        ]
+        assert deaths["deaths running, and then"] == [
+            f"CardKeepsDying, {OF_ITS_MEMORY}"
+        ]
+        assert deaths["deaths running, asked again"] == [
+            f"CardKeepsDying, {OF_ITS_MEMORY}"
+        ]
+
+    def test_a_reset_by_hand_has_it_tried_again(self, deaths):
+        assert deaths["deaths running, after a reset"] == ["right"]
+
+
+@pytest.fixture(scope="class", params=[ZEPHYR, ZEPHYR_FROM_HOST])
+def bugs(request, firmware, the_files):
+    """The scenes of a card whose real firmware has a bug, until a reset."""
+    return the_scenes(
+        a_card_that_fails(request.param, firmware),
+        "a_crash",
+        "a_hang",
+        files=the_files,
+    )
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenTheFirmwareOfACardOfTheGuestsFails:
+    def test_by_a_crash_its_users_are_told_and_can_go_on(self, bugs):
+        assert bugs["a crash, spam is told"] == ["FIRMWARE, its reason 1"]
+        assert bugs["a crash, and then"] == ["right"]
+
+    def test_by_a_hang_its_users_are_told_and_can_go_on(self, bugs):
+        assert bugs["a hang, spam is told"] == [
+            "FIRMWARE, which hung, and its watchdog bit"
+        ]
+        assert bugs["a hang, and then"] == ["right"]
+
+    def test_a_hang_leaves_no_record_and_the_log_says_that(self, bugs):
+        assert (
+            "errors with no record since the card was last reset: 1. They are "
+            "counted all the same"
+        ) in bugs["a hang"]
+
+
+@pytest.mark.platform
+class TestWhenACardOfTheGuestsDiesInTheMiddleOfABoot:
+    def test_its_driver_boots_it_again_at_once(self, firmware, the_files):
+        scenes = the_scenes(
+            a_card_that_fails(ZEPHYR_FROM_HOST, firmware),
+            "a_death_in_a_boot",
+            files=the_files,
+        )
+
+        assert scenes["a death in a boot"] == [
+            "1 death, booted again at once, spam's job right"
+        ]
+
+
+@pytest.mark.platform
+class TestWhenACardOfTheGuestsWithOneUserDies:
+    def test_that_user_is_told_and_can_go_on(self, firmware, the_files):
+        scenes = the_scenes(
+            a_card_that_fails(THE_STAND_IN, firmware, channels=0),
+            "a_death_alone",
+            files=the_files,
+        )
+
+        assert scenes["a death alone, asleep"] == ["EIO"]
+        assert scenes["a death alone"] == [f"CardWasReset, {OF_ITS_MEMORY}"]
+        assert scenes["a death alone, and then"] == ["right"]
+
+
+@pytest.mark.platform
+class TestWhenTheLinkOfACardOfTheGuestsGoesDown:
+    @pytest.mark.parametrize("cards_run", [THE_STAND_IN, ZEPHYR])
+    def test_it_is_logged_with_the_switchs_port_and_counted(
+        self, cards_run, firmware, the_files
+    ):
+        scenes = the_scenes(
+            a_card_that_fails(cards_run, firmware, scale_up=True),
+            "a_link_down",
+            files=the_files,
+        )
+
+        assert scenes["a link down"] == [
+            "error 1: LINK CONTAINED, the switch's port 0"
+        ]
+        assert scenes["a link down, counted"] == [
+            "since the reset link contained 1; in all link contained 1"
         ]
 
 

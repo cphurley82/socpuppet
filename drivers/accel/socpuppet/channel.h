@@ -22,6 +22,8 @@
 #include <socpuppet/regs/accelerator_request.h>
 #include <socpuppet/regs/accelerator_response.h>
 
+#include "errors.h"
+
 /* Words of a request and of a response. */
 #define SP_REQUEST_WORDS	(ACCELERATOR_REQUEST_SIZE / sizeof(__le32))
 #define SP_RESPONSE_WORDS	(ACCELERATOR_RESPONSE_SIZE / sizeof(__le32))
@@ -49,6 +51,13 @@ struct sp_channel {
 	 * of a card with none is not: a wait on it goes on until its timeout.
 	 */
 	bool ends_with_a_reset;
+	/* What the card died of, if that is why the channel is lost, which it is
+	 * then whatever its registers say, until it is enabled again. card.c's,
+	 * under the lock of the card's errors.
+	 */
+	struct sp_death death;
+	/* How many requests of its own the card has answered. */
+	unsigned long answers;
 	/* Woken by the card's interrupt, and when the card goes away. */
 	wait_queue_head_t answered;
 	/* The request ring, its tail, and the last request's ID. */
@@ -114,6 +123,14 @@ void sp_channel_disable(struct sp_channel *channel);
 /* Whether the host has the channel enabled: a reset of the card disables it. */
 bool sp_channel_is_enabled(struct sp_channel *channel);
 
+/*
+ * Whether the channel's user has lost it, or has not enabled it yet. A card
+ * that was reset, or disabled, has disabled every one, and only a data
+ * channel's own file enables that again. One that died has lost its user every
+ * channel, the control channel of a card with no others too.
+ */
+bool sp_channel_is_lost(struct sp_channel *channel);
+
 /* Whether the card takes requests from the channel. */
 bool sp_channel_is_ready(struct sp_channel *channel);
 
@@ -133,7 +150,8 @@ int sp_channel_wait_until_let_go(struct sp_channel *channel, u64 timeout_us);
  * ring. The channel keeps @sent until the card has answered, unless this fails.
  *
  * This fails with -EIO on a channel that is not enabled, as after a reset of
- * the card, if it is one that ends with a reset. So do sp_channel_receive(),
+ * the card, if it is one that ends with a reset, and on any once the card has
+ * died. So do sp_channel_receive(),
  * sp_channel_ask() and sp_channel_abort().
  */
 int sp_channel_send(struct sp_channel *channel, const __le32 *request, u32 id,
