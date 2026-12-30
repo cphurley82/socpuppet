@@ -163,6 +163,7 @@ def guest_accelerator(
     scale_up: bool = False,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
 
@@ -188,6 +189,10 @@ def guest_accelerator(
     With `channels`, each card has so many data channels, one for each of
     several users (docs/models/accelerator-frontend.md#channels): in the
     guest, for each program that has the card's device open.
+
+    With `errors`, each card reports its errors to its host
+    (docs/models/card-errors.md), and has `memory_errors` for 🧵 Python to give
+    it some by.
     """
     _refuse_cards_a_guest_has_no_room_for(cards)
     scripts: Sequence[Script | None] = (
@@ -211,6 +216,7 @@ def guest_accelerator(
             memory_size=memory_size,
             neighbours=neighbours,
             channels=channels,
+            errors=errors,
         )
         placed.append(card)
         hosts.append(host)
@@ -415,11 +421,12 @@ def _add_a_card_and_its_host(
     memory_size: int,
     neighbours: int = 0,
     channels: int = 0,
+    errors: bool = False,
 ) -> tuple[AcceleratorCard, PlacedVfioUserHost]:
     """Card `number`, and the host that serves it to the guest.
 
     With `neighbours`, it has a forwarder with a port for each of so many, and
-    with `channels` so many data channels.
+    with `channels` so many data channels. With `errors` it reports them.
     """
     group = card_group(platform, number)
     card = add_accelerator_function(
@@ -432,6 +439,7 @@ def _add_a_card_and_its_host(
         serial_number=number,
         neighbours=neighbours,
         channels=channels,
+        errors=errors,
     )
     host = group.add(
         "host",

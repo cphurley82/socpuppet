@@ -107,6 +107,15 @@ class TestAGuestAcceleratorBoardOfCardsWithDataChannels:
         ] * 2
 
 
+class TestAGuestAcceleratorBoardOfCardsThatReportTheirErrors:
+    def test_has_one_more_vector_in_front_of_each_for_its_events(self):
+        board = guest_accelerator(cards=2, channels=3, errors=True)
+
+        assert [host.component.vectors for host in board.hosts] == [
+            1 + 3 + 1
+        ] * 2
+
+
 class TestAGuestAcceleratorBoardWithTheScaleUpLink:
     def test_serves_the_switchs_management_function_from_a_host_of_its_own(
         self,
