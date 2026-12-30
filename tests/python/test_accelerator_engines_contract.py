@@ -57,6 +57,9 @@ pytestmark = pytest.mark.platform
 OK = accelerator_response.STATUS_OK
 ABORTED = accelerator_response.STATUS_ABORTED
 BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
+BAD_ENTRY = accelerator_response.STATUS_BAD_ENTRY
+BAD_LENGTH = accelerator_response.STATUS_BAD_LENGTH
+ACTIVATED = accelerator_response.STATUS_ACTIVATED
 MEMORY_ERROR = accelerator_response.STATUS_MEMORY_ERROR
 NO_ENGINE = accelerator_response.STATUS_NO_ENGINE
 LINK_DOWN = accelerator_response.STATUS_LINK_DOWN
@@ -283,6 +286,20 @@ def a_question(id_):
     return Request(opcode=accelerator_request.OPCODE_UNLOAD, id=id_)
 
 
+def a_run(channel, id_, *, of, length=FLOAT, entry=0):
+    """A request on `channel` for a run of what the handle `of` names, with
+    an input and an output of `length` bytes."""
+    buffer = channel.buffer._replace(length=length)
+    return Request(
+        opcode=accelerator_request.OPCODE_EXECUTE,
+        id=id_,
+        handle=of,
+        from_host=buffer,
+        to_host=buffer,
+        entry=entry,
+    )
+
+
 def answer_to(channel, id_):
     """The output of run `id_`, which the next response has to be to."""
     response = yield from channel.next_response()
@@ -479,6 +496,92 @@ class TestAnActivate:
         assert status == BAD_HANDLE
 
 
+class TestARunThatIsToBeRefusedForTwoReasons:
+    # Which of the two a host is told is the same on every card, and each here
+    # goes before the other. A handle that names no program leaves the program
+    # nothing to be refused for, so it has no pair with most of the others.
+    @pytest.mark.parametrize(
+        ("of", "how", "is_aborted", "told"),
+        [
+            pytest.param(
+                "nothing",
+                {},
+                True,
+                ABORTED,
+                id="aborted, before that there is no such program",
+            ),
+            pytest.param(
+                "the activated program",
+                {},
+                True,
+                ABORTED,
+                id="aborted, before that the program is activated",
+            ),
+            pytest.param(
+                "nothing",
+                {},
+                False,
+                BAD_HANDLE,
+                id="no such program, before that there is no engine",
+            ),
+            pytest.param(
+                "the activated program",
+                {},
+                False,
+                ACTIVATED,
+                id="the program is activated, before that it has gone bad",
+            ),
+            pytest.param(
+                "the activation",
+                {"entry": 1},
+                False,
+                MEMORY_ERROR,
+                id="the program has gone bad, before that it has no such entry",
+            ),
+            pytest.param(
+                "the other program",
+                {"entry": 1, "length": 2 * FLOAT},
+                False,
+                BAD_ENTRY,
+                id="no such entry, before that the input is too long",
+            ),
+            pytest.param(
+                "the other program",
+                {"length": 2 * FLOAT},
+                False,
+                BAD_LENGTH,
+                id="the input is too long, before that there is no engine",
+            ),
+        ],
+    )
+    def test_is_refused_for_the_first(
+        self, on_a_card, of, how, is_aborted, told
+    ):
+        # The card's one engine belongs to an activation, whose program has
+        # gone bad. Another program is loaded beside it.
+        def steps(rig):
+            other = yield from loaded(rig.one, adding(1))
+            program = yield from loaded(rig.one, waiting_for_a_word(1), id_=2)
+            activation = (yield from activated(rig.one, program, id_=3)).handle
+            engine = yield from start(rig, rig.one, activation, id_=4)
+            rig.spoil_what_runs_on(engine)
+            yield from rig.one.next_response()
+            handle = {
+                "nothing": 0,
+                "the activated program": program,
+                "the activation": activation,
+                "the other program": other,
+            }[of]
+            if is_aborted:
+                yield from rig.one.abort(5)
+            answer = yield from rig.one.ask(a_run(rig.one, 5, of=handle, **how))
+            return answer.status
+
+        status, _ = on_a_card(steps, engines=1, errors=True)
+
+        assert status == told
+
+
 class TestARunOnAnActivation:
     def test_gives_its_programs_output(self, on_a_card):
         def steps(rig):
@@ -553,7 +656,7 @@ class TestWhileAProgramIsActivated:
 
         status, _ = on_a_card(steps, engines=2)
 
-        assert status == accelerator_response.STATUS_ACTIVATED
+        assert status == ACTIVATED
 
     def test_its_activation_is_no_program_to_unload(self, on_a_card):
         def steps(rig):

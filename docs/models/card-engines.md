@@ -76,6 +76,8 @@ What a host can rely on:
 | `BAD_HANDLE` | An `ACTIVATE` named no program of the channel's, or a `DEACTIVATE` no activation of its. |
 | `MEMORY_ERROR` | An `ACTIVATE` named a program whose memory [has gone bad](card-errors.md#what-the-firmware-has-to-do). |
 
+An `EXECUTE` can be wrong in more ways than one, and is refused for the first of these that holds: `ABORTED`, `BAD_HANDLE`, `ACTIVATED`, `MEMORY_ERROR`, `BAD_ENTRY`, `BAD_LENGTH`, `NO_ENGINE`. 💡 So `NO_ENGINE` says that everything else about the run was in order, and that the same request may do another time.
+
 The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last one may never give it back, and only the host knows whom to ask. ⚠️ An engine that is on a run of a program that is not activated is not idle, though it may be a moment later. So `NO_ENGINE` can mean "ask again".
 
 ### How many engines there are
