@@ -17,7 +17,7 @@ enum accelerator_response_status_e {
     BAD_HANDLE = 2 { desc = "No program the card holds has the request's handle, or the one that has it was loaded on another channel: a program belongs to the channel its `LOAD` came by. An activation is no program, and a program no activation: only an `EXECUTE` takes either."; };
     BAD_LENGTH = 3 { desc = "A buffer is not the length the request needs: a `LOAD`'s is its image's `IMAGE_LENGTH`, an `EXECUTE`'s input and output are the lengths its program's entry says, and an `IDENTIFY`'s has room for the card's identity."; };
     BAD_PROGRAM = 4 { desc = "What a `LOAD` was given is not a program the card can run: its header is not one, or it names memory outside its own."; };
-    NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window."; };
+    NO_ROOM = 5 { desc = "The card has no room for the program: not enough of its memory is free, it holds as many programs as it can, or the program exports memory while another program it holds does: the scale-up port has one window. `DETAIL` says which."; };
     HOST_MEMORY = 6 { desc = "The card could not read or write a buffer in the host's memory."; };
     ENGINE_FAULT = 7 { desc = "The tensor engine could not carry out a step of the program. `DETAIL` says which, counted from 0."; };
     OUTSIDE_WINDOW = 8 { desc = "Another card refused a step's access across the scale-up link: it reached outside the window that card's program exported, or that card exports none. `DETAIL` says which step."; };
@@ -30,6 +30,12 @@ enum accelerator_response_status_e {
     MEMORY_ERROR = 15 { desc = "The card's memory had an error it could not correct in the memory of the program an `EXECUTE` or an `ACTIVATE` names, before the request or during the run. No run of that program will do better: `UNLOAD` it, and `LOAD` it again."; };
     NO_ENGINE = 16 { desc = "An `ACTIVATE` found no idle engine, or an `EXECUTE` named a program that is not activated and every engine belongs to an activation. The card keeps neither waiting."; };
     ACTIVATED = 17 { desc = "The request named a program that is activated. Runs go to its activation, and it is unloaded or activated again once that is deactivated."; };
+};
+
+enum accelerator_response_detail_e {
+    NO_ROOM_IN_MEMORY = 1 { desc = "Of a `NO_ROOM`: the card has no free piece of its memory as big as the program needs."; };
+    NO_ROOM_FOR_PROGRAMS = 2 { desc = "Of a `NO_ROOM`: the card holds as many programs as it can."; };
+    NO_ROOM_IN_WINDOW = 3 { desc = "Of a `NO_ROOM`: the program exports memory, and the scale-up port's one window is another program's."; };
 };
 
 addrmap accelerator_response {
@@ -54,8 +60,8 @@ addrmap accelerator_response {
     } HANDLE @ 0x08;
 
     reg {
-        desc = "More about a failure, where `STATUS` says what.";
-        field { sw = rw; } VALUE[31:0] = 0;
+        desc = "More about a failure, where `STATUS` says what: the number of a step, or, of a `NO_ROOM`, one of these reasons. Firmware from before them says 0.";
+        field { sw = rw; encode = accelerator_response_detail_e; } VALUE[31:0] = 0;
     } DETAIL @ 0x0C;
 
     reg {

@@ -498,14 +498,22 @@ static struct response load(uint32_t channel, const struct request *request)
 	if (program.export_length != 0 && exporter != 0) {
 		/* The port has one window, and another program's memory is in it. */
 		response.status = ACCELERATOR_RESPONSE_STATUS_NO_ROOM;
+		response.detail = ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_IN_WINDOW;
 		return response;
 	}
 	struct program *slot = a_free_slot();
+
+	if (slot == NULL) {
+		response.status = ACCELERATOR_RESPONSE_STATUS_NO_ROOM;
+		response.detail = ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_FOR_PROGRAMS;
+		return response;
+	}
 	uint64_t rounded = ((uint64_t)program.memory + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
 
-	program.at = slot != NULL ? room_for(rounded) : 0;
+	program.at = room_for(rounded);
 	if (program.at == 0) {
 		response.status = ACCELERATOR_RESPONSE_STATUS_NO_ROOM;
+		response.detail = ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_IN_MEMORY;
 		return response;
 	}
 	if (dma_engine_copy_from_host(card_dma, image->address, (void *)program.at,

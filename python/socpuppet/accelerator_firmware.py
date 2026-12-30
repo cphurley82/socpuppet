@@ -716,8 +716,10 @@ class AcceleratorFirmware:
             status = yield from self._identify(request.to_host)
             return Response(request.id, status)
         if request.opcode == accelerator_request.OPCODE_LOAD:
-            status, handle = yield from self._load(channel, request.from_host)
-            return Response(request.id, status, handle=handle)
+            status, answer = yield from self._load(channel, request.from_host)
+            if status == accelerator_response.STATUS_OK:
+                return Response(request.id, status, handle=answer)
+            return Response(request.id, status, detail=answer)
         if request.opcode == accelerator_request.OPCODE_UNLOAD:
             status = yield from self._unload(channel, request.handle)
             return Response(request.id, status)
@@ -790,7 +792,10 @@ class AcceleratorFirmware:
     def _load(
         self, channel: _Channel, image: HostBuffer
     ) -> Steps[tuple[int, int]]:
-        """Copy a program in. Returns the status, and the program's handle."""
+        """Copy a program in. Returns the status, and what goes with it.
+
+        That is the program's handle, or more about why there is none, or 0.
+        """
         if image.length < accelerator_program.SIZE:
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         header_at = self._own + _HEADER_AT
@@ -880,14 +885,21 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_BAD_PROGRAM, 0
         if program.export_length and self._exporter is not None:
             # The port has one window, and another program's memory is in it.
-            return accelerator_response.STATUS_NO_ROOM, 0
-        at = (
-            self._arena.allocate(memory)
-            if len(self._programs) < _MOST_PROGRAMS
-            else None
-        )
+            return (
+                accelerator_response.STATUS_NO_ROOM,
+                accelerator_response.DETAIL_NO_ROOM_IN_WINDOW,
+            )
+        if len(self._programs) >= _MOST_PROGRAMS:
+            return (
+                accelerator_response.STATUS_NO_ROOM,
+                accelerator_response.DETAIL_NO_ROOM_FOR_PROGRAMS,
+            )
+        at = self._arena.allocate(memory)
         if at is None:
-            return accelerator_response.STATUS_NO_ROOM, 0
+            return (
+                accelerator_response.STATUS_NO_ROOM,
+                accelerator_response.DETAIL_NO_ROOM_IN_MEMORY,
+            )
         program = program._replace(at=at)
         if not (yield from self._copy(dma_engine.COMMAND_FROM_HOST, image, at)):
             self._arena.release(at)

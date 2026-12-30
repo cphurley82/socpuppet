@@ -438,7 +438,7 @@ class TestWhenALoadsBufferIsNotTheLengthOfItsImage:
 
 @pytest.mark.platform
 class TestWhenAProgramIsBiggerThanTheCardsMemory:
-    def test_the_card_says_it_has_no_room(self, what_the_host_gets):
+    def test_the_card_says_its_memory_has_no_room(self, what_the_host_gets):
         def steps(card):
             identity = yield from card.identify()
             program = Program()
@@ -451,6 +451,7 @@ class TestWhenAProgramIsBiggerThanTheCardsMemory:
         failure = what_the_host_gets(steps)
 
         assert failure.status == accelerator_response.STATUS_NO_ROOM
+        assert failure.detail == accelerator_response.DETAIL_NO_ROOM_IN_MEMORY
 
 
 @pytest.mark.platform
@@ -467,6 +468,9 @@ class TestWhenTheCardHoldsAsManyProgramsAsItCan:
         failure = what_the_host_gets(steps)
 
         assert failure.status == accelerator_response.STATUS_NO_ROOM
+        assert (
+            failure.detail == accelerator_response.DETAIL_NO_ROOM_FOR_PROGRAMS
+        )
 
     def test_a_program_that_is_wrong_is_still_refused_as_one(
         self, what_the_host_gets
@@ -560,7 +564,7 @@ class TestTheScaleUpLinkOfACardWithNoSwitch:
 
         assert failure.status == accelerator_response.STATUS_BAD_ID
 
-    def test_a_second_program_that_exports_is_refused_with_no_room(
+    def test_a_second_program_that_exports_has_no_room_in_the_window(
         self, what_the_host_gets
     ):
         def steps(card):
@@ -570,6 +574,7 @@ class TestTheScaleUpLinkOfACardWithNoSwitch:
         failure = what_the_host_gets(steps)
 
         assert failure.status == accelerator_response.STATUS_NO_ROOM
+        assert failure.detail == accelerator_response.DETAIL_NO_ROOM_IN_WINDOW
 
     def test_once_the_exporting_program_is_unloaded_another_may_export(
         self, what_the_host_gets

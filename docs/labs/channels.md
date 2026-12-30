@@ -142,7 +142,7 @@ eggs loads a program as big as the card's whole memory:
 | `status NO_ROOM`, the first time | A card has one **export window**: one stretch of its memory that other cards may reach, for one program at a time. spam's program has it, and eggs's wants it. This program is tiny, so memory is not the matter |
 | `now eggs's is loaded` | The same program, and nothing changed but that spam unloaded its own |
 | `status NO_ROOM`, the second time | Now it is memory: the program asks for all that the card has, and the firmware keeps a little for itself |
-| The end of the first message, which the second does not have | ⚠️ The card says `NO_ROOM` for either reason, and does not say which. The runtime knows whether the program exports memory, so it names the window only when that can be the reason |
+| The end of the first message, which the second does not have | ⚠️ The card says `NO_ROOM` for either reason, and which it was in a number beside it, `DETAIL`, which this message leaves out. The runtime knows whether the program exports memory, so it names the window only when that can be the reason |
 
 One thing to try: take the line `yield from spam.unload(spams)` out, and see where eggs's second try gets to.
 

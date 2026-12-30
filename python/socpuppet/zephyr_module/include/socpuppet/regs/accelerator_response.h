@@ -44,7 +44,8 @@
 /*
  * The card has no room for the program: not enough of its memory is free, it
  * holds as many programs as it can, or the program exports memory while
- * another program it holds does: the scale-up port has one window.
+ * another program it holds does: the scale-up port has one window. `DETAIL`
+ * says which.
  */
 #define ACCELERATOR_RESPONSE_STATUS_NO_ROOM              5U
 /* The card could not read or write a buffer in the host's memory. */
@@ -114,8 +115,23 @@
  */
 #define ACCELERATOR_RESPONSE_HANDLE 0x08U
 
-/* More about a failure, where `STATUS` says what. */
-#define ACCELERATOR_RESPONSE_DETAIL 0x0CU
+/*
+ * More about a failure, where `STATUS` says what: the number of a step, or,
+ * of a `NO_ROOM`, one of these reasons. Firmware from before them says 0.
+ */
+#define ACCELERATOR_RESPONSE_DETAIL                      0x0CU
+/*
+ * Of a `NO_ROOM`: the card has no free piece of its memory as big as the
+ * program needs.
+ */
+#define ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_IN_MEMORY    1U
+/* Of a `NO_ROOM`: the card holds as many programs as it can. */
+#define ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_FOR_PROGRAMS 2U
+/*
+ * Of a `NO_ROOM`: the program exports memory, and the scale-up port's one
+ * window is another program's.
+ */
+#define ACCELERATOR_RESPONSE_DETAIL_NO_ROOM_IN_WINDOW    3U
 
 /*
  * An `ACTIVATE`'s answer: which engines the activation has, a bit for each,

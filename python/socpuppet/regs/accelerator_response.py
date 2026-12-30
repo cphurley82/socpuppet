@@ -33,7 +33,8 @@ STATUS_BAD_LENGTH = 3
 STATUS_BAD_PROGRAM = 4
 #: The card has no room for the program: not enough of its memory is free, it
 #: holds as many programs as it can, or the program exports memory while
-#: another program it holds does: the scale-up port has one window.
+#: another program it holds does: the scale-up port has one window. `DETAIL`
+#: says which.
 STATUS_NO_ROOM = 5
 #: The card could not read or write a buffer in the host's memory.
 STATUS_HOST_MEMORY = 6
@@ -80,8 +81,17 @@ STATUS_ACTIVATED = 17
 #: either.
 HANDLE = 0x08
 
-#: More about a failure, where `STATUS` says what.
+#: More about a failure, where `STATUS` says what: the number of a step, or,
+#: of a `NO_ROOM`, one of these reasons. Firmware from before them says 0.
 DETAIL = 0x0C
+#: Of a `NO_ROOM`: the card has no free piece of its memory as big as the
+#: program needs.
+DETAIL_NO_ROOM_IN_MEMORY = 1
+#: Of a `NO_ROOM`: the card holds as many programs as it can.
+DETAIL_NO_ROOM_FOR_PROGRAMS = 2
+#: Of a `NO_ROOM`: the program exports memory, and the scale-up port's one
+#: window is another program's.
+DETAIL_NO_ROOM_IN_WINDOW = 3
 
 #: An `ACTIVATE`'s answer: which engines the activation has, a bit for each,
 #: engine 0 lowest.
