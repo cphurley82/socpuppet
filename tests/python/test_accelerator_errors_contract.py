@@ -534,8 +534,9 @@ class TestAnErrorInTheMemoryOfAProgramWhoseRunIsStopped:
 
 
 class TestAnErrorInAProgramsMemoryAsARunOfItEnds:
-    #: From before the card has the run until after it has answered it.
-    MOMENTS = tuple(sp.us(moment) for moment in range(0, 200, 2))
+    #: From before the card has the run until well after it has answered it,
+    #: which takes the real firmware 0.2 ms, and longer the more engines it has.
+    MOMENTS = tuple(sp.us(moment) for moment in range(0, 400, 2))
     #: The trace has when a write was over, and a CPU runs a little ahead of
     #: the host: what was sent this soon after an error was sent as it came.
     AS_IT_CAME = sp.us(2)

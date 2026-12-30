@@ -72,10 +72,11 @@ def a_card_with_two_channels_runs(request, firmware):
     engine has a run. With a `quantum`, no CPU runs further ahead of the host
     than that (`Platform.quantum`). 🎭 The stand-in takes no
     time over what it does, so what it does first does not show: with
-    `takes_its_time` it takes some, as the real firmware does.
+    `takes_its_time` it takes some, as the real firmware does. Whatever else
+    a test needs of its card, such as how many `engines`, goes to the board.
     """
 
-    def run(steps, *, quantum=None, takes_its_time=False):
+    def run(steps, *, quantum=None, takes_its_time=False, **card):
         returned = []
         programs = programs_of(request.param, firmware)
         script = programs.script
@@ -105,6 +106,7 @@ def a_card_with_two_channels_runs(request, firmware):
             boot=programs.boot,
             channels=2,
             trace=True,
+            **card,
         )
         if quantum is not None:
             board.platform.quantum = quantum
@@ -685,7 +687,8 @@ class TestWhileARunOfOneChannelNeverEnds:
             status = (yield from other.next_response()).status
             return meanwhile, status, run.is_running()
 
-        (meanwhile, status, is_running), _ = run(steps)
+        # With another engine it would not wait.
+        (meanwhile, status, is_running), _ = run(steps, engines=1)
 
         assert meanwhile == []
         assert status == ABORTED
