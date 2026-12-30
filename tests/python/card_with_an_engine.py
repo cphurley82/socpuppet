@@ -136,62 +136,39 @@ class Answer(NamedTuple):
     rest_untouched: bool
 
 
-class CardWithAnEngine:
-    """The card, built, and what its CPU does: `play` runs a part for it."""
+class CardBench:
+    """A card, and what its CPU does: `play` runs a part for it.
 
-    def __init__(
-        self,
-        engine: EngineUnderContract,
-        *,
-        joined: bool = False,
-        traced: bool = False,
-        memory_size: int = MEMORY_SIZE,
-    ) -> None:
-        """With `joined`, the card has a scale-up port, and there is another
-        card across the link, once `join` has been played. With `traced`, what
-        the engine does to the card's memory is recorded."""
+    What the card is made of is for the class that builds it to say.
+    """
+
+    def __init__(self, engine: EngineUnderContract) -> None:
         self.engine = engine
-        self.platform = platform = sp.Platform()
+        self.platform = sp.Platform()
         self._parts: list[Any] = []
-        self._cpu = platform.add("cpu", sp.ScriptedBusMaster(self._script))
-        bus = platform.add("bus", sp.Router())
-        memory = platform.add("memory", sp.Memory(size=memory_size))
-        # 💡 What resets a card is its frontend, as its host asks.
-        frontend = platform.add("frontend", sp.AcceleratorFrontend())
-        self.placed_engine = placed = engine.add(platform)
-        platform.connect(self._cpu.socket, bus.target)
-        bus.map(memory.socket, base=MEMORY_BASE)
-        bus.map(placed.cpu, base=ENGINE_BASE)
-        bus.map(frontend.cpu, base=FRONTEND_BASE)
-        bus.map(frontend.bar0, base=BAR0)
-        platform.connect(placed.local, bus.add_input(), trace=traced)
-        platform.connect(placed.irq, self._cpu.irq)
-        platform.connect(frontend.card_reset, placed.reset)
-        if joined:
-            self._add_another_card(platform, bus, placed)
-        platform.build()
-        engine.load(platform, placed)
+        #: Where the engine is that the CPU's parts drive.
+        self._registers = ENGINE_BASE
 
-    def _add_another_card(self, platform, bus, placed):
-        switch = platform.add("switch", sp.ScaleUpSwitch(port_count=2))
-        bus.map(switch.host, base=SWITCH)
+    def _add_another_card(self, bus, port):
+        """Adds the other card, on `bus` too, and a switch that joins its port
+        to `port`."""
+        platform = self.platform
         # Its atomics are an engine's own, so it needs no operations.
         other = platform.add("other_engine", sp.TensorEngine())
-        for number, (name, base, engine) in enumerate(
-            (("port", PORT_BASE, placed), ("other_port", OTHER_PORT, other))
-        ):
-            port = platform.add(name, sp.ScaleUpPort())
-            bus.map(port.cpu, base=base)
-            platform.connect(port.local, bus.add_input())
-            if engine is other or REMOTE in self.engine.has:
-                platform.connect(engine.remote, port.engine)
-            down, up = sp.ScaleUpSwitch.link_ports(number)
-            platform.connect(port.link, getattr(switch, up))
-            platform.connect(getattr(switch, down), port.from_link)
-        platform.connect(other.local, bus.add_input())
         bus.map(other.cpu, base=OTHER_ENGINE)
+        platform.connect(other.local, bus.add_input())
+        other_port = platform.add("other_port", sp.ScaleUpPort())
+        bus.map(other_port.cpu, base=OTHER_PORT)
+        platform.connect(other_port.local, bus.add_input())
+        platform.connect(other.remote, other_port.engine)
         memory = platform.add("other_memory", sp.Memory(size=OTHER_MEMORY_SIZE))
         bus.map(memory.socket, base=OTHER_MEMORY)
+        switch = platform.add("switch", sp.ScaleUpSwitch(port_count=2))
+        bus.map(switch.host, base=SWITCH)
+        for number, each in enumerate((port, other_port)):
+            down, up = sp.ScaleUpSwitch.link_ports(number)
+            platform.connect(each.link, getattr(switch, up))
+            platform.connect(getattr(switch, down), each.from_link)
 
     def _script(self):
         while True:
@@ -219,15 +196,13 @@ class CardWithAnEngine:
 
     # ---- What the CPU does, as parts for `play`.
 
-    @staticmethod
-    def read(register):
+    def read(self, register):
         """Reads one of the engine's registers."""
-        return (yield sp.read32(ENGINE_BASE + register))
+        return (yield sp.read32(self._registers + register))
 
-    @staticmethod
-    def write(register, value):
+    def write(self, register, value):
         """Writes one of the engine's registers."""
-        yield sp.write32(ENGINE_BASE + register, value)
+        yield sp.write32(self._registers + register, value)
 
     def start(self, steps, *, at=LIST):
         """Puts a list of steps in memory, and has the engine start on it."""
@@ -436,3 +411,44 @@ class CardWithAnEngine:
         rest, was = bytearray(after), bytearray(before)
         del rest[around], was[around]
         return Answer(ended, found, rest == was)
+
+
+class CardWithAnEngine(CardBench):
+    """A card built around one engine, which may be any of the contract's."""
+
+    def __init__(
+        self,
+        engine: EngineUnderContract,
+        *,
+        joined: bool = False,
+        traced: bool = False,
+        memory_size: int = MEMORY_SIZE,
+    ) -> None:
+        """With `joined`, the card has a scale-up port, and there is another
+        card across the link, once `join` has been played. With `traced`, what
+        the engine does to the card's memory is recorded."""
+        super().__init__(engine)
+        platform = self.platform
+        cpu = platform.add("cpu", sp.ScriptedBusMaster(self._script))
+        bus = platform.add("bus", sp.Router())
+        memory = platform.add("memory", sp.Memory(size=memory_size))
+        # 💡 What resets a card is its frontend, as its host asks.
+        frontend = platform.add("frontend", sp.AcceleratorFrontend())
+        self.placed_engine = placed = engine.add(platform)
+        platform.connect(cpu.socket, bus.target)
+        bus.map(memory.socket, base=MEMORY_BASE)
+        bus.map(placed.cpu, base=ENGINE_BASE)
+        bus.map(frontend.cpu, base=FRONTEND_BASE)
+        bus.map(frontend.bar0, base=BAR0)
+        platform.connect(placed.local, bus.add_input(), trace=traced)
+        platform.connect(placed.irq, cpu.irq)
+        platform.connect(frontend.card_reset, placed.reset)
+        if joined:
+            port = platform.add("port", sp.ScaleUpPort())
+            bus.map(port.cpu, base=PORT_BASE)
+            platform.connect(port.local, bus.add_input())
+            if REMOTE in engine.has:
+                platform.connect(placed.remote, port.engine)
+            self._add_another_card(bus, port)
+        platform.build()
+        engine.load(platform, placed)
