@@ -102,7 +102,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 | The identity | `ENGINES` | the word at `0x3C`, as above |
 | The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
 | The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
-| 🚧 An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`: [which engine](#when-something-goes-wrong) |
+| 🚧 An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`. Bits 7 to 0 `NUMBER`: [which engine](#when-something-goes-wrong). Bits 15 to 8 are 0 until an engine can [crash](card-crashes.md#what-the-card-says). |
 
 ## Runs that name no activation
 
@@ -176,7 +176,7 @@ The rule of [the card's errors](card-errors.md) holds for each engine alone: wha
 
 🚧 Not all built: the record does not name the engine yet, and when the card's link goes down every run under way ends `LINK_DOWN`, whether its program uses the link or not.
 
-- **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next. The error's record names the engine, in a word that has been zero until now: `ENGINE`, at `0x18`, counted from 0. It says something only when `SOURCE` is `ENGINE`.
+- **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next. The error's record names the engine, in a word that has been zero until now: `ENGINE`, at `0x18`, whose bits 7 to 0 are its number, counted from 0. The bits above them are written as 0, and are [for a crash](card-crashes.md#what-the-card-says). The word says something only when `SOURCE` is `ENGINE`.
 - **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
 - **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, and if it failed several runs, `REQUEST` is that of the lowest-numbered engine's.
 - **A `FATAL` error**: the whole card, as ever.
@@ -242,5 +242,5 @@ What has to hold, whichever firmware it is:
 - **One run spread over several engines.** 🎓 A real compiler cuts a big network into a piece for each of a number of engines, which work on one input together. Here a program is one list of steps. `ENGINES` in the answer to an `ACTIVATE` is a bit for each engine, so that an activation can have more than one some day.
 - **Weights shared by two copies of a model.** Each `LOAD` has its own.
 - **Who goes first.** No priorities, no queue for engines, and nobody's engine is taken away to give to somebody else.
-- **An engine that hangs or crashes.** The firmware counts on `ABORT` being heard. Resetting one engine by itself, and starting its workload again, comes next.
+- **An engine that hangs or crashes.** The firmware counts on `ABORT` being heard. Resetting one engine by itself, and starting its workload again, [comes next](card-crashes.md).
 - **Time**, as [everywhere on the card](accelerator-card.md#what-it-leaves-out).
