@@ -227,7 +227,7 @@ uv run pytest tests/python/test_accelerator_channels_contract.py -q
 uv run pytest tests/python/test_blade.py -k "Two" -q
 ```
 
-- The first is the runtime's side: every step of this lab, and what happens when the card is slow to let go.
+- The first is the runtime's side: every step of this lab, and users who come, load and go while another's run never ends.
 - The second is what any firmware owes its users, asked of 🎭 the stand-in and of the real Zephyr firmware. The real half is skipped, and says so, where that firmware is neither built nor to be fetched.
 - The third is step 6, on one core and on more, with both firmwares.
 
@@ -260,7 +260,7 @@ eggs: I have a run on the card, and it never ends.
 0000:00:01.0-channel1 2
 0000:00:01.0-channel2 1
 >>> ham = open_card("/dev/accel/accel0")
-NoChannel: Every channel of the card at /dev/accel/accel0 is in use: whoever opens its device has one until they close it, and a card made with no data channels can be open only once. Close one first, or make the card with more data channels (channels=, where its board is made). One that was closed in the middle of another user's run is free once the run has ended.
+NoChannel: Every channel of the card at /dev/accel/accel0 is in use: whoever opens its device has one until they close it, and a card made with no data channels can be open only once. Close one first, or make the card with more data channels (channels=, where its board is made). One that was closed just now is free once the card has let go of it.
 >>> job = host.carry_out(spam.execute(handle, half, 4))
 # kill -9 $(cat /eggs.pid)
 >>> struct.unpack("<f", host.carry_out(spam.wait(job)))

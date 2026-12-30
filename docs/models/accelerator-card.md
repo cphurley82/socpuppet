@@ -727,15 +727,17 @@ sequenceDiagram
     Note over spam: goes on as if nothing had happened
 ```
 
-How to read it: time runs down the page. The card has one tensor engine, so the runs are one after the other, taking a request from each channel in turn; what is at once is the asking. At the bottom one user leaves, and only once the card has let go of its channel is its memory anybody else's.
+How to read it: time runs down the page. The card has one tensor engine, so the runs are one after the other, each channel with a run waiting having its turn. All else goes on beside them: the card answers, opens and closes a channel while another's run is under way. At the bottom one user leaves, and only once the card has let go of its channel is its memory anybody else's.
 
 What a user can rely on, and what it is told when it cannot:
 
 - **What it was given is its own.** A program belongs to the channel it was loaded on, and the card refuses its handle on any other. The runtime refuses it sooner: another user's handle or `Job` is a `ValueError`, with nothing sent. 💡 Each channel counts its requests from 1, so another's run would most likely pass for one of your own.
-- **With no channel to give**, `open_channel()` raises `sp.NoChannel`, at once when all are in use, whatever run the card is in. It says why and what to do: all are in use, the card was made with none, or its firmware is from before there were any.
+- **Nobody waits for another's run, but for the engine.** A user comes and goes, loads a program and asks what the card is while another's program runs, however long it does. The firmware starts a run and goes on with everything else, looking at how the run does now and then. What does wait is another run, until the engine is free. 💡 A user's own requests are done in the order they were sent, so its `load()` after its own `execute()` waits for that run.
+- **With no channel to give**, `open_channel()` raises `sp.NoChannel`, at once when all are in use. It says why and what to do: all are in use, the card was made with none, or its firmware is from before there were any.
 - **After `close()`** the card has forgotten the user's programs and stopped its runs, and using the channel is a `ValueError`.
 - **When the card is reset or closed**, every channel goes with it. A user's next use of its own, or its wait for a run, raises `sp.ChannelLost`, which is a kind of `sp.CardWasReset`. An output it had not fetched yet is lost too, with the buffer it was in. Open another once the card is up again, and load the programs again.
-- ⚠️ **The card opens and closes a channel between one run and the next**, except that closing stops that user's own run. So both wait for another user's run, for up to a second of simulated time, and then raise `TimeoutError`. The first `open_channel()` after a card starts that finds a channel also asks the card which version it speaks, and waits for that as long as the run takes. A `close()` that did so can be called again, and until one has returned the memory stays the channel's.
+- **A card that does not open or close a channel within a second** of simulated time makes `open_channel()` and `close()` raise `TimeoutError`. No other user's run is the reason: its firmware is at something else that takes long, a very big `LOAD` say, or has hung. `close()` can be called again, and until one has returned the memory stays the channel's.
+- ⚠️ **The first `open_channel()` after a card starts asks the card which version it speaks**, if there is a channel to give. It asks on the card's own channel, so a run started on the `Card` itself, with `card.execute()`, is in the way of the question until it has ended.
 
 `card.with_channel(use)` opens a channel, does the steps `use(channel)`, and closes it however they end. 💡 It is there because a Python `with` block cannot be: closing a channel takes steps on the bus, and the end of a `with` block has no way to `yield` them.
 

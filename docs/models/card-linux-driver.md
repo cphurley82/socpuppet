@@ -160,11 +160,11 @@ How to read it: each program's arrows meet no other's until they reach the card.
 - **An `open` gets the lowest channel that is free.** With each in use it fails with `EBUSY`, and works again once a file is closed. 💡 It is `EBUSY` as on a card with no data channels, whose one file is in use: the device is busy, and trying again later is what to do.
 - **What a file has is its own.** Its requests count their IDs for themselves, its `ABORT` stops its own runs, and `poll` wakes for its own answers. A program it loaded can be run and unloaded by it alone: the driver refuses the handle on any other file with `ENOENT`, before the card is asked, and does not say whether there is such a program.
 - **What is the whole card's is not a user's.** `ASSIGN_ID` gets `EPERM`, since [a card's ID has a file of its own](#the-cards-id-beside-its-users), and so does `RESET` for a program without `CAP_SYS_ADMIN`. `IDENTIFY` is answered to anyone.
-- **`ENABLE` may have to wait.** The card looks at its channels between one run and the next, so a user that comes in the middle of another's long run waits for it, for up to 10 s, and then gets `ETIMEDOUT`. It may try again. A card that is reset meanwhile is `EIO`. The wait holds nobody else up: a reset goes ahead, and a program that is killed in it ends.
+- **`ENABLE` returns once the card is ready for the file**, and another user's run, however long, is not in the way. A card that has not said so in 10 s is at something else that takes long, or its firmware has hung, and it is `ETIMEDOUT`. The program may try again. A card that is reset meanwhile is `EIO`. The wait holds nobody else up: a reset goes ahead, and a program that is killed in it ends.
 - **A card reset, or disabled, beneath its users** takes every channel. `SEND`, `RECEIVE` and `ABORT` fail with `EIO`, and `STATE` says the file is not enabled. A `RECEIVE` that was asleep fails at once if it was a `RESET` through this driver, or a boot, that did it. After a write to a register behind the driver's back it sleeps to its timeout, [as below](#a-card-reset-behind-its-back). `ENABLE` starts the same file again, with no programs, and a file opened afterwards works.
 - **When the driver lets go of the card**, every call fails with `ENODEV`, a sleeping one too. The driver resets a card that has data channels as it goes, because its memory goes too, and only a reset says that the card has let go of its control channel's rings.
 
-⚠️ **A close waits for the card, for a second.** Until the card says that it has let go of the channel (`RELEASING` in the channel's `STATUS`), it may still be reading and writing the rings and buffers. So the driver stops the file's runs, waits, and only then gives the memory back. That is soon, unless another user's long run is in the way. Then the close returns all the same, the memory stays where it is, nobody is given the channel, and the kernel's log says so, and says when it is over:
+⚠️ **A close waits for the card, for a second.** Until the card says that it has let go of the channel (`RELEASING` in the channel's `STATUS`), it may still be reading and writing the rings and buffers. So the driver stops the file's runs, waits, and only then gives the memory back. That is soon, whatever another user runs. If the second goes by, most likely because the firmware has hung, the close returns all the same, the memory stays where it is, nobody is given the channel, and the kernel's log says so, and says when it is over:
 
 ```text
 the card has not let go of channel 1 in 1000 ms: its memory is kept until it has, or is reset
@@ -205,7 +205,7 @@ echo 0x3c > /sys/bus/pci/devices/0000:00:01.0/accelerator_id
 
 - **It takes no channel**, so it works with every one in use, and the users' channels, programs and runs go on as they were. A card that is not enabled yet is enabled first, and booted if this driver boots it.
 - **Root may write it, and nobody may read it.** Root can give another user the right, as with any file, so a fabric manager need not be root for this. What ID a card has it tells anyone who sends it an `IDENTIFY`.
-- **The write returns once the card has answered.** The card takes requests between one run and the next, so a user's long run holds it up, for up to 10 s, and then it is `ETIMEDOUT`. ⚠️ The card has the request still, and nothing can take it back: it does as it was asked once the run has ended, though nobody is told. Write the ID again to be sure. Two writes are taken in their order, so the last one stands.
+- **The write returns once the card has answered.** That is soon, whatever its users run. If the card has not answered in 10 s it is `ETIMEDOUT`. ⚠️ The card has the request still, and nothing but a reset can take it back: it does as it was asked when it gets to it, though nobody is told. Write the ID again to be sure. Two writes are taken in their order, so the last one stands.
 - **Two programs at once take turns**, each waiting for its own answer, and each for up to its own 10 s once its turn has come. An answer that came too late for one write is dropped by the next, and never taken for its own.
 - ⚠️ **A reset takes the ID**, as it takes everything the card held, and so does the driver's going, since it resets the card. A fabric manager gives it again: `fabric.mend()` asks each card whether it has its ID, and does. One user's closing or another's coming leaves it.
 
@@ -214,7 +214,7 @@ echo 0x3c > /sys/bus/pci/devices/0000:00:01.0/accelerator_id
 | `EACCES` | The program may not write the file: `open` fails |
 | `ENOENT` | The card has no data channels, and no such file: `open` fails. Also a card whose boot failed because a file of its images is missing: then it is the write that fails |
 | `EINVAL`, `ERANGE` | What was written is not a number, or does not fit in ten bits; or not in 32 |
-| `ETIMEDOUT` | A run is in the way, or the firmware does not say it is ready |
+| `ETIMEDOUT` | The firmware does not answer, or does not say it is ready: it may have hung |
 | `EIO` | The card was reset, or disabled, while the write waited |
 | `ENODEV` | The driver let go of the card while it waited |
 | `EREMOTEIO` | The card refused for a reason the driver does not know |
@@ -226,7 +226,7 @@ echo 0x3c > /sys/bus/pci/devices/0000:00:01.0/accelerator_id
 
 A card with no data channels has no such file. Its one file has the control channel, and sends `ASSIGN_ID` itself. ⚠️ On a card that has them, the file comes a moment after `/dev/accel/accel0` does: a program that Linux starts for a new device should wait for the PCI function's `bind` event, by which it is there.
 
-**From Python** it is `card.assign_id(0x3c)` on any card: the runtime uses whichever way the card has, so `sp.FabricManager` brings up both kinds. For a program that has the card's device not open, `socpuppet.accel.assign_id("/dev/accel/accel0", 0x3c)` does it by itself. A program that may not is told what to do by a `PermissionError`, one with a run in its way by a `TimeoutError`, and one whose card was reset by `sp.CardWasReset`.
+**From Python** it is `card.assign_id(0x3c)` on any card: the runtime uses whichever way the card has, so `sp.FabricManager` brings up both kinds. For a program that has the card's device not open, `socpuppet.accel.assign_id("/dev/accel/accel0", 0x3c)` does it by itself. A program that may not is told what to do by a `PermissionError`, one whose card does not answer in time by a `TimeoutError`, and one whose card was reset by `sp.CardWasReset`.
 
 ⚠️ A fabric manager also asks each card who it is, with `IDENTIFY`, and for that its `Card` has the device open: it takes one data channel for as long as it has the cards. `fabric.let_the_cards_go()` and closing them gives those back. [vLLM's operator](../vllm-plugin.md#when-the-operator-keeps-its-cards) keeps them on cards that have a channel to spare, and gives a card that was reset its ID while the card's other users are at work.
 
@@ -236,6 +236,16 @@ A card with no data channels has no such file. Its one file has the control chan
 guest: id: with every channel in use: nothing fails, the ID 7; a program loaded before it right
 guest: id: one that is no ID: EINVAL, EINVAL, the ID 7
 guest: id: by nobody: EACCES
+guest: id: in a long run: nothing fails, the ID 8, the run goes on; after a reset the ID None, given again nothing fails, the ID 12
+guest: shared blade: beside spam's run: ready, and the run goes on
+guest: shared blade: spam's: run ends ABORTED as spam has it, the job behind it right, the same program again right
+guest: shared blade: the cards: IDs as given
+guest: shared blade: their all-reduce: right
+```
+
+The rest of `give_a_card_its_id.py`'s scenes need a card that is slow to hear its users, which none of socpuppet's firmwares is. For them the test puts a fault into the stand-in: it looks at nothing else while a run is under way (`tests/python/slow_card.py`). Then the driver has something to be patient with, and says:
+
+```text
 guest: id: a long run in the way: ETIMEDOUT, and with the run over the ID 8; one that is no ID then EINVAL, another nothing, the ID 9
 guest: id: many at once: nothing, EINVAL, nothing, EINVAL, nothing, EINVAL; the ID one of theirs
 guest: id: given up on: each killed at once, the ring full; a reset done at once
@@ -247,10 +257,6 @@ guest: id: a card that is not up: nothing fails, the ID 15, eggs's job right
 guest: id: the driver goes: at once, the calls ENODEV, ENODEV
 guest: id: its file then: gone
 guest: id: the driver is back: the ID None, given again nothing fails, the ID 17
-guest: shared blade: beside spam's run: waits for it, then ready
-guest: shared blade: spam's: run ends ABORTED as spam has it, the job behind it right, the same program again right
-guest: shared blade: the cards: IDs as given
-guest: shared blade: their all-reduce: right
 ```
 
 ### A card reset behind its back
