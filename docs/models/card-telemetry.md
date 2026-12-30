@@ -1,0 +1,317 @@
+# The accelerator card's telemetry
+
+🚧 **None of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+
+## What it stands for
+
+**Telemetry** is what a machine measures about itself and sends to whoever looks after it. A card in a data centre turns some hundreds of watts into heat in a slot where the air may be bad, and nobody is there to touch it. So it has **sensors**, small parts that measure a temperature or a power, and software far away draws the graphs, sends the alarms and moves the work elsewhere. That software is what a card with telemetry lets you try, and here you can have a card overheat with no smell of burning.
+
+🎓 On a real card three things are kept apart, and so they are here. The sensors measure. The card's own firmware looks at them all the time, since it has to save the card whether or not a host is awake. The host's driver only passes the readings on, in Linux through **hwmon**, the kernel's one interface for temperatures, fans and power, which every monitoring tool can read. The words and numbers on this page are socpuppet's own, and the card claims to be compatible with nobody's.
+
+## The words
+
+- A **reading** is a number a sensor gave: thousandths of a degree Celsius, or thousandths of a watt (milliwatts).
+- A **look** is the firmware reading every sensor once. It has one ten times a second.
+- The **warning limit** is where somebody should be told. The host can set it.
+- The **critical limit** is where the card stops working to save itself. It is the card's own, and nobody can move it.
+- The **hysteresis** is how far a reading has to fall below a limit before it counts as back. Without it, a card that sits right at a limit would cross it at every look.
+
+```mermaid
+flowchart LR
+    python["🧵 Python sets<br/>how hot it is"]
+    subgraph card["the card"]
+        sensors["🎭 the sensors,<br/>on an I2C bus"]
+        fw["the firmware:<br/>a look, ten times a second"]
+        page["the telemetry page:<br/>readings, limits, states"]
+        ring["the frontend's<br/>errors"]
+    end
+    subgraph host["the host"]
+        driver["the driver"]
+        files["hwmon's files<br/>temp1_input, …"]
+        log["the kernel's log"]
+    end
+    python --> sensors --> fw --> page --> driver --> files
+    fw -- "past a limit" --> ring -- "an interrupt" --> driver --> log
+    files -. "a new warning limit" .-> driver -.-> page -.-> fw
+    classDef standin fill:#fde68a,stroke:#b45309,color:#000
+    classDef memory fill:#bbf7d0,stroke:#15803d,color:#000
+    class sensors standin
+    class page memory
+```
+
+How to read it: from left to right. The way through the green telemetry page is an ordinary day: a number goes from a sensor to a file, and nobody has to be asked for it. The way through the frontend's errors is a bad day: a limit is crossed, and that is [an error like any other](card-errors.md), with a record, an interrupt and a line in the log. The dotted arrows go the other way, and are the only thing the host has a say in.
+
+## What is measured
+
+| Number | Sensor | What it measures | Warning limit, unless the host sets it | Critical limit |
+|---|---|---|---|---|
+| 0 | `BOARD` | The temperature of the circuit board: the air the card gets, more or less | 70 °C | 85 °C |
+| 1 | `ENGINES` | The temperature of the chip, where its engines are | 90 °C | 100 °C |
+| 2 | `MEMORY` | The temperature of the memory chips | 85 °C | 95 °C |
+| 3 | `POWER` | The power the whole card draws | 75 W | none |
+
+- **One temperature for all the engines**, and not one for each. An engine cannot be cooled or slowed alone here, so sixteen readings would be sixteen ways to say one thing. There is room for eight sensors, so more can come. *Turned down*: one for each engine; and none but the board's, which on a real card can be cool while the memory cooks.
+- **The numbers are ours**, picked to be believable and not taken from any card.
+- **A temperature is a slow thing.** Real ones move by a few degrees a second, so ten looks a second miss nothing. Power moves in microseconds. A real power meter averages it, and a reading here stands for that average.
+
+### What does the measuring
+
+The card has an **I2C** bus, the two wires on which boards have their small slow chips, and a sensor is a chip on it. The [controller](i2c-controller.md) is in the build already. 🎭 The sensors are stand-ins written in 🧵 Python, which the controller takes today (`sp.I2cController(devices={address: device})`), and each has a number that you set:
+
+```text
+board.card.sensors.engines.celsius = 96.0       # 🧵 and now it is hot
+board.card.sensors.power.watts = 80.0
+board.card.sensors.memory.answers = False       # its solder joint has cracked
+```
+
+What was looked for, before proposing to write anything:
+
+| Where | What there is |
+|---|---|
+| The build's own projects: SCC, VPV-Peripherals, DBT-RISE | No sensor and no power meter |
+| QEMU, which QBox brings along | Models of a few temperature sensors and power controllers (`hw/sensor`), written against QEMU's own device framework and under the GPL. The default wheel takes no GPL code |
+| Renode, an open emulator | Many sensors, the TMP108 for temperature and the INA228 for power among them, under the MIT licence, in C# against its own framework. They show what such a model needs: a few registers, and a number set from outside |
+| RISC-V VP, an open SystemC platform | A "simple sensor" that makes up data to show interrupts with |
+| Zephyr, which the card's firmware is built on | **Drivers**, under Apache-2.0, for the chips themselves: `lm75` for a temperature sensor that several makers have sold for decades, and `ina2xx` for a family of power meters |
+
+So the controller, the bus and the drivers can all be borrowed. What is left to write is two small Python classes that answer as such chips do, from their public datasheets, as `socpuppet.i2c.Ram` answers as a memory chip does. A sensor that does not answer comes for free: the bus has a word for that.
+
+*Turned down*, and worth a second opinion: **a register block of our own**, like the [memory error log](memory-error-log.md), with a word for each sensor. It is less to build, it is quick to read, and a real chip has its own temperature in a register. But it would need a driver of ours in Zephyr, and it would teach nobody anything about sensors.
+
+⚠️ **What the bus costs.** One reading is five bytes on the wire, 0.45 ms at the 100 kHz the controller is set to, so a look at four sensors takes 1.8 ms. Zephyr's driver for the controller spends that time in a loop that asks "done yet?", with no limit on how often. So [the firmware must not wait for it](#what-the-firmware-has-to-do).
+
+## How the host reads it
+
+**In registers, with no request.** The host finds a second page of the [frontend](accelerator-frontend.md)'s registers in the card's BAR0, the window through which it reaches the card: the **telemetry page**. The firmware writes each reading there as it takes it, and the host reads it whenever it likes.
+
+Why not a request on the control channel, which would need no new hardware?
+
+- **The driver does not always have that channel.** On a card with no data channels, the program that has the card open has the control channel, and the driver could ask nothing for as long as it runs.
+- **A request waits its turn.** A big `LOAD` holds up every answer, and a tool that reads thirty cards once a second should not wait for one.
+- **A dead card answers nothing**, and that is when one most wants to know how hot it was. A register still has the last reading, until the reset.
+
+*Turned down* for those reasons: a request, `TELEMETRY`; and both ways at once, which is two things to keep true. What the registers cost is that second page, since the frontend's 4 KiB are full, and that a reading can be as old as the last look.
+
+**Who may read.** Whoever has the card's registers: the driver, or 🧵 the runtime where it works the card itself. A user of a data channel has no registers but that channel's. Under Linux the driver gives the readings to everybody, in files.
+
+### The new registers
+
+🚧 For `regs/`, once this is agreed. The host finds the page as it finds a [forwarder](scale-up-forwarder.md): one register says where it is, or that there is none.
+
+| Where in BAR0 | Name | The host may | What it is |
+|---|---|---|---|
+| `0x0BC` | `TELEMETRY` | read | Where the telemetry page is, in bytes from the start of BAR0. 0 on a card that has none. |
+| page `+0x00` | `LOOKS` | read | How many looks the firmware has had since the reset. One that stands still is a firmware that does. |
+| page `+0x04` | `LOOK_EVERY` | read | How many milliseconds there are between two. |
+| page `+0x10` | `SENSOR_ERRORS` | read | Three words, the counts of the errors whose source is [`SENSOR`](#past-the-warning-limit): `CORRECTED`, `CONTAINED`, `FATAL`. |
+| page `+0x100`, and on by `0x20` | `SENSOR[8]` | | Eight words for each sensor, as follows. |
+
+| Word | Name | The host may | What it is |
+|---|---|---|---|
+| `+0x00` | `KIND` | read | What it measures: 0 `NONE`, no such sensor; 1 `TEMPERATURE`; 2 `POWER`. |
+| `+0x04` | `STATE` | read | Bit 0 `VALID`: there is a reading. Bit 1 `WARNING`: it is past the warning limit. Bit 2 `CRITICAL`: it is past the critical one. Bit 3 `FAULT`: the sensor does not answer. |
+| `+0x08` | `READING` | read | The last reading, a signed number. |
+| `+0x0C` | `WARNING_ASKED` | read, write | The warning limit the host wants. 0, as after every reset, asks for the card's own. |
+| `+0x10` | `WARNING` | read | The warning limit in force. |
+| `+0x14` | `WARNING_HIGHEST` | read | The highest it can be set to. |
+| `+0x18` | `CRITICAL` | read | The critical limit, or 0 if it has none. |
+| `+0x1C` | `HYSTERESIS` | read | How far below a limit is back. |
+
+The card's CPU has the same page on its own side of the frontend, where it writes what the host only reads. The frontend keeps the words and understands only one: a write of `WARNING_ASKED` interrupts the card's CPU, so that a new limit does not wait for the next look. A reset of the card clears the page. After a `FATAL` it stays as it was, since the frontend drops what a dead card's CPU writes.
+
+*Turned down*: a bit in `STATUS` beside `ERRORS`. `TELEMETRY` says the same, and where to look as well.
+
+### The new words in the messages
+
+None changes a message's size. The numbers follow those of [the card's engines](card-engines.md#the-new-words-and-numbers), which come first.
+
+| Where | Name | Value |
+|---|---|---|
+| A response's `STATUS` | `TOO_HOT` | 18: the card is past a critical limit, and does no runs |
+| An error's source | `SENSOR` | 5 |
+| An [error's record](card-errors.md#what-a-record-says) | `WHERE` | for a `SENSOR`, the sensor's number |
+| | `READING` | the word at `0x1C`: what the sensor said, or `0x80000000` if it said nothing |
+| The identity's `INTERFACE_VERSION` | `EIGHTH` | 8 |
+
+`EIGHTH` says that the firmware knows these words, and it says so on every card. Whether the card has sensors is for `TELEMETRY` to say. Firmware from before leaves every `KIND` at `NONE` and the host sees no sensors, which is the truth: nobody is looking at them.
+
+💡 A card with telemetry always [reports its errors](card-errors.md) too. Asking for `telemetry=True` without `errors=True` is refused with a sentence that says so. *Turned down*: letting one go without the other, for a fourth kind of card to test everything on and no use for it.
+
+## Limits
+
+- **The host can set the warning limit of each sensor**, by writing `WARNING_ASKED`. It is the host's, because how early to worry depends on the room the machine is in.
+- **The critical limits are the card's**, fixed in its firmware. Software on the host that has gone wrong must not be able to let the card burn.
+- **A limit that makes no sense becomes the nearest one that does.** The highest is a hysteresis below the critical limit, so that a warning always comes first, and for power it is what the card is built for, 100 W. The lowest is 1 °C or 1 W. The host reads in `WARNING` what it got. This is what hwmon asks of a driver for a limit like this. *Turned down*: refusing it, which a register has no way to say.
+- **A reset forgets them**, as it forgets everything the host has set, and the card is back at its own. Whoever set them sets them again: the driver, or the runtime. *Turned down*: keeping them through a reset. Then a card could come up with a limit from a host that is long gone.
+- **The hysteresis is the card's**: 5 °C for a temperature, and 5 W for the power.
+
+⚠️ **A limit on power is a warning and not a cap.** A power cap is a promise that the card will not draw more, and a real card keeps it by running slower. Work takes no simulated time on this card, so there is nothing to slow down. Linux is strict about the difference: its `power1_cap` file may be there only if the hardware enforces the cap. So this card has a highest power, `power1_max`, and says when it is passed.
+
+*Turned down*: holding runs back while the card draws too much. The power here is what Python says it is, and does not fall when runs stop, so they might wait for ever. A gentler form, one run at a time, can lock up two models that are split over the same two cards: each card may pick a different one to go first, and each waits for its other half.
+
+## What the card does past a limit
+
+A reading has crossed a limit once it has reached it, and is back once it has fallen below the limit by the hysteresis.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Well
+    Well --> Warm: reaches the warning limit<br/>a CORRECTED error
+    Warm --> Well: 5 °C below it
+    Warm --> TooHot: reaches the critical limit<br/>a CONTAINED error
+    TooHot --> Warm: 5 °C below it
+    Warm: Warm<br/>works as ever
+    TooHot: Too hot<br/>no runs
+```
+
+How to read it: the life of one temperature. Going right, each arrow is one error with one record. Going left is quiet: only the sensor's `STATE` changes. A card that jumps from well to too hot between two looks has both errors.
+
+### Past the warning limit
+
+**The card goes on as before, and says so once**: an error whose source is `SENSOR` and whose severity is `CORRECTED`.
+
+- **`SENSOR` is a new source.** The four there are name the part an error arose in, and none of them is right: a hot chip is not a fault of its engine's, nor of its firmware's. *Turned down*: two new sources, `THERMAL` and `POWER`. The record says which sensor, so the source need not. ⚠️ The [counts in the frontend's first page](card-errors.md#from-the-card-to-the-hosts-log) have no room for a fifth source, which is why this one's are in the telemetry page.
+- **`CORRECTED` answers the question the severities are for**: who has to stop? Nobody. It is not quite the word, since nothing has been put right. *Turned down*: a fourth severity, which every driver and tool would have to learn for one case.
+- **One record for each crossing.** *Turned down*: one at each look, ten a second for as long as the card is warm; and one more when it is back, which would count good news as an error.
+
+💡 **What keeps this from being a storm** is the hysteresis. A card that sits at the limit has crossed it once. A sensor that has gone mad, and jumps across at every other look, makes five records a second, and the driver's [rate limit](card-linux-driver.md#the-cards-errors) sees to those.
+
+### Past a critical limit
+
+**The card stops its runs and takes no more until it has cooled.** Programs and activations stay in its memory, and everything but an `EXECUTE` is answered as ever.
+
+- **Runs under way are stopped**, as an `ABORT` stops them, and end with `TOO_HOT`. `DETAIL` is the step they had got to.
+- **An `EXECUTE` that comes meanwhile is refused** with `TOO_HOT`, before anything of it is done.
+- **It is one `CONTAINED` error with one record**, before any of those answers. As with [a link that goes down](card-engines.md#when-something-goes-wrong), if it stopped several runs the record names that of the lowest-numbered engine's, and if it stopped none, the record names no run. The refusals after it are not errors of their own.
+- **It takes runs again once every temperature is back** below its critical limit by the hysteresis. The user sends the run again, and nothing has to be loaded again.
+
+🎓 A real card has more steps than this. It first runs slower, which is called throttling, then a lot slower, and in the end it switches itself off, and only taking its power away and giving it back brings it round. Here time does not pass for arithmetic, so slower would look like nothing at all, and stopping is the first step that software can see.
+
+*Turned down*:
+
+- **Dying with `FATAL`.** The driver would do what it does for every dead card: reset it at once and boot it again. A reset does not cool anything. The card would come up as hot as before, die twice more, and be left down with every user's programs gone, when all it needed was a minute's rest.
+- **Holding runs back instead of refusing them.** The user would see a run that takes very long, and could not tell why.
+
+⚠️ **A model split over several cards stops everywhere.** The other cards' runs wait for this one's, which will not come. Their host stops them, as it does when any card of a group fails.
+
+### A sensor that does not answer
+
+It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FAULT` and not `VALID`, its limits count as not crossed, and the card goes on. Once it answers again, `FAULT` clears and nothing is said. *Turned down*: stopping the card, as if a silent sensor were a hot one. That is safer for silicon and there is none here, and one bad joint would take a healthy card out of service. It is a fair thing to argue about.
+
+## What the firmware has to do
+
+Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one suite of tests, as they are to the errors.
+
+1. **Say it can**: `INTERFACE_VERSION` is `EIGHTH`. On a card whose frontend has no telemetry page, touch neither the page nor the bus.
+2. **Fill the page in before it says it is ready**: each sensor's `KIND` and its limits, with `VALID` clear until there is a reading.
+3. **Look at every sensor ten times a second**, whether or not runs are under way and whether or not a host has enabled the card.
+4. **Never wait for the bus.** The one loop that answers requests, stops runs and feeds the [watchdog](watchdog.md) takes the readings that are there and goes on. Zephyr's firmware has them fetched by a thread of its own, of lower priority than the loop, so the loop interrupts it and not the other way round. The stand-in, a single script, sends one byte each time round.
+5. **Give up on a sensor after three looks without an answer.** It then has a `FAULT`. ⚠️ So has every sensor on the bus, if the bus itself is stuck.
+6. **In each look, and in this order**: write `READING`, then `STATE`, then report what was crossed, then stop the runs if a critical limit was, and last add one to `LOOKS`. So a host that has heard of an error finds the page saying the same.
+7. **Take a new `WARNING_ASKED` at its interrupt**: work out the nearest limit that makes sense, write it to `WARNING`, and compare the last reading with it at once. A reading that is past the new limit and was not past the old one has crossed it, and is reported.
+8. **Look before the first run.** A card that is reset while it is too hot must not start work because it has not looked yet: an `EXECUTE` that comes before the first look is over waits for it.
+
+💡 The watchdog is fed by the loop, as before, and knows nothing of sensors. A stuck bus is a `FAULT` and no hang.
+
+## What the kernel's driver has to do
+
+The driver registers the card with hwmon, and hwmon makes the files, in `/sys/class/hwmon/hwmon0` or whichever number is free. They have the kernel's own names and units, so `sensors`, the command most Linux systems have for this, shows the card without having heard of it.
+
+| File | What it is | Where it comes from |
+|---|---|---|
+| `name` | `socpuppet_accel` | the driver |
+| `temp1_label`, `temp2_label`, `temp3_label` | `board`, `engines`, `memory` | the sensor's number |
+| `temp1_input` | the temperature, in thousandths of a degree | `READING` |
+| `temp1_max` | the warning limit, which root may write | `WARNING` |
+| `temp1_max_hyst` | the temperature at which it is back, which is what hwmon wants here and not the distance | `WARNING` less `HYSTERESIS` |
+| `temp1_crit`, `temp1_crit_hyst` | the critical limit, read only, and where that is back | `CRITICAL`, `HYSTERESIS` |
+| `temp1_max_alarm`, `temp1_crit_alarm` | 1 while the reading is past the limit | `STATE` |
+| `temp1_fault` | 1 while the sensor does not answer | `STATE` |
+| `power1_label` | `card` | |
+| `power1_input` | the power, in millionths of a watt | `READING` times 1000 |
+| `power1_max`, `power1_max_alarm` | the warning limit, which root may write, and whether it is passed | as above |
+| `update_interval` | 100, in milliseconds, read only | `LOOK_EVERY` |
+
+⚠️ hwmon counts from 1 and the card from 0, so `temp1` is sensor 0.
+
+- **Reading a file reads one register**, and the driver keeps no copy. A reading is at most as old as the last look, a tenth of a second. *Turned down*: a value the driver keeps and refreshes, which is what a driver needs when each reading is a request or a slow bus. Here the firmware's look is that already.
+- **The driver compares nothing itself.** The alarms are the card's word, as hwmon's rules ask. A comparison in the driver would miss what happens between two reads.
+- **Writing a limit** has the driver bring it into range, write `WARNING_ASKED` and wait until `WARNING` says the same, which takes an interrupt and a few instructions of the card's CPU. So a limit read back is the one that is in force. If the card does not take it in a second, the write fails with `ETIMEDOUT`.
+- **While the card is down or being booted**, a reading fails with `ENODATA`, "no data available", and so do the alarms. It never says 0, which is a temperature. The limits can still be read and written: the driver says what it will set.
+- **After every reset, the driver sets the limits again**: its own, a user's, or the one that mends a dead card. It writes each `WARNING_ASKED` before it enables the card, so no run starts without them. They last as long as the driver has the card, and no longer.
+- **An error whose source is `SENSOR`** is a line in the log like the others, and the driver tells hwmon, which wakes any program that is waiting on that alarm's file (`hwmon_notify_event`). When a reading is back nobody is told: a program that waits for that has to look. The counts are three more files in `errors/` and three in `errors_total/`: `sensor_corrected`, `sensor_contained`, `sensor_fatal`.
+
+```text
+socpuppet_accel 0000:00:04.0: error 1: SENSOR CORRECTED, engines at 91.5 C, its warning limit is 90.0 C
+socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7
+```
+
+🎓 hwmon can also make each temperature a **thermal zone**, the kernel's own way to turn fans up or slow a processor down by it. This driver does not ask for that: the card saves itself, and the host has no fan of the card's to turn.
+
+## 🧵 From Python
+
+🚧 A sketch, of names that do not exist yet:
+
+```text
+board = accelerator(host=host, firmware=..., errors=True, telemetry=True)
+board.card.sensors.engines.celsius = 91.5             # 🎭 what the sensor will say
+
+now = yield from card.telemetry()                     # an sp.CardTelemetry; sp.NoTelemetry if it has none
+now.engines.celsius                                   # 91.5, or None if the sensor does not answer
+now.engines.past_warning                              # True
+now.engines.warning, now.engines.critical             # 90.0, 100.0
+now.power.watts                                       # 41.0
+
+in_force = yield from card.set_warning("engines", 80.0)   # what the card made of it: 80.0
+
+try:
+    output = yield from card.run(handle, x, 4)
+except sp.CardTooHot:                                 # an sp.AcceleratorError
+    ...                                               # nothing is lost: wait, and run it again
+```
+
+- **`card.errors()`** has the errors, with a fifth source: `counts.sensor.corrected`. A record prints as the driver's line does.
+- **The runtime does the driver's part** where it works the card's registers itself, and sets the limits again after each reset of its own.
+- **Under Linux** `card.telemetry()` reads hwmon's files, so it works for any user. `card.set_warning()` takes root there, and says so.
+- **The runtime does not run a job again by itself** once the card has cooled. How long to wait is the user's to say.
+
+## What it leaves out
+
+- **Heat.** There is no thermal model: the card is as hot as Python says, and work neither warms it nor cools it by stopping. A program can set the sensors by what the engines do, and that would be an example and not a part of the card.
+- **Slowing down**, and with it a power cap that is kept. Both want a card on which work takes time.
+- **Switching itself off.** Past a third, still higher limit a real card cuts its own power. A card here can only refuse to work.
+- **Fans.** Cards for data centres often have none, and the server blows the air. Nobody here turns one up.
+- **Voltages, currents, clocks and energy.** hwmon has files for most of them, and each would be one more sensor of the same kind.
+- **Who used how much.** The power is the whole card's, and no user is told a share.
+- **The way round the host.** On a real server a small management computer on the main board reads the card's temperature over wires of its own, even with the host switched off. Here the only way in is PCIe.
+
+## How it is cut up
+
+Each piece builds and is tested without the next.
+
+| | What | What its tests can say |
+|---|---|---|
+| 1 | **The contract, the words and the hardware**: this page agreed, the registers in `regs/`, the frontend's second page, and the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True` | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
+| 2 | **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
+| 3 | **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
+| 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |
+| 5 | **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
+| 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
+
+It needs [the card's errors](card-errors.md), which are in, and the numbers above assume that the firmware's half of [the card's engines](card-engines.md) lands first.
+
+## Questions for the maintainer
+
+1. **Sensors on an I2C bus, or a register block of our own?** The page recommends the bus: the controller and Zephyr's drivers are there to be borrowed, and only two small Python classes are ours. What the borrowed parts lack is a limit on how long Zephyr's driver waits, and speed. A block of our own is less work and closer to a chip's own temperature sensor.
+2. **Too hot: stop and refuse, or die?** The page recommends `TOO_HOT`, with programs kept. Dying with `FATAL` would try the reset and the boot again, which M73's tests do already.
+3. **Is a power limit that only warns enough for this milestone?** The roadmap's row says "its limits set". A cap that is kept has to wait for work that takes time, and `power1_cap` with it.
+4. **Should a silent sensor stop the card?** The page says no.
+5. **Is a second page of registers in the frontend all right?** The first is full. It moves a grid card's forwarder further up BAR0, which software finds by a register and so does not notice.
+6. **Is a third limit wanted**, past which the card is dead until its power is taken away? There is no way to do that to a card here yet, and the machine's software would have to learn it.
+
+## Where this comes from
+
+- [hwmon's interface](https://docs.kernel.org/hwmon/sysfs-interface.html), and [the kernel's list of its files](https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-class-hwmon), have the names, the units, who may write, that a limit out of range is brought into it, that a driver compares nothing itself, and when a `cap` file may be there.
+- [hwmon's interface for drivers](https://docs.kernel.org/hwmon/hwmon-kernel-api.html) has how a driver registers and how it says that an alarm has changed.
+- That a card slows down first and shuts itself down later, and that its power limit has a lowest and a highest, is what the public manuals of data-centre cards say, [nvidia-smi's](https://docs.nvidia.com/deploy/nvidia-smi/index.html) for one. Nothing of any vendor's is copied.
