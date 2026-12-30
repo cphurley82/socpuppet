@@ -39,7 +39,7 @@ class TensorEngine : public CommandDevice<TensorEngineLogic>, private Pause {
   // How long a step that waits for a word lets pass before it looks at the
   // word again: long enough that looking costs little, and short beside
   // anything a card's firmware waits for.
-  static constexpr double kLookAgainNs = 1000;
+  static constexpr double kLookAgainNs = 1e6 / kToAMillisecond;
 
   explicit TensorEngine(const sc_core::sc_module_name& name)
       : CommandDevice(name, logic_) {

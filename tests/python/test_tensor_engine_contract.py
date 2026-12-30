@@ -36,7 +36,7 @@ from socpuppet.tensor_operations import (
     OPERATIONS,
     SELECT,
 )
-from tensor_engines import ATOMICS, REMOTE, WAIT
+from tensor_engines import ATOMICS, REMOTE, SIGNS_OF_LIFE, WAIT
 
 pytest_plugins = ["tensor_engine_fixtures"]
 
@@ -690,6 +690,54 @@ class TestWhileAListIsBeingCarriedOut:
             card.play(
                 card.write(tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
             )
+
+
+@pytest.mark.engine_needs(SIGNS_OF_LIFE)
+class TestAnEnginesSignsOfLife:
+    """PROGRESS: the step it is at, and a beat."""
+
+    def look(self, card):
+        return card.play(card.read(tensor_engine.PROGRESS))
+
+    def test_read_as_zero_with_no_list(self, card):
+        before = self.look(card)
+        card.play(card.carry_out([copy(A, B), copy(B, C)]))
+
+        assert (before, self.look(card)) == (0, 0)
+
+    def test_cannot_be_written(self, card):
+        with pytest.raises(sp.BusError):
+            card.play(card.write(tensor_engine.PROGRESS, 0))
+
+    @pytest.mark.engine_needs(WAIT)
+    def test_say_which_step_it_is_at(self, card):
+        # The wait is the second step.
+        card.play(a_wait_begins(card))
+
+        assert self.look(card) & tensor_engine.PROGRESS_STEP_MASK == 1
+
+    @pytest.mark.engine_needs(WAIT)
+    def test_change_every_10_ms_for_as_long_as_a_step_waits(self, card):
+        card.play(a_wait_begins(card))
+        # A look each millisecond, for longer than the beat has numbers for.
+        seen = []
+        for _ in range(600):
+            seen.append(self.look(card))
+            card.platform.run(sp.ms(1))
+
+        assert all(a != b for a, b in zip(seen, seen[10:], strict=False))
+        # Nor does what they were come round again in less than 200 ms.
+        said = [value for value, _ in itertools.groupby(seen[:200])]
+        assert len(said) == len(set(said))
+
+    @pytest.mark.engine_needs(WAIT)
+    def test_read_as_zero_once_a_list_that_waited_has_ended(self, card):
+        card.play(a_wait_begins(card))
+        card.platform.run(sp.ms(10))
+        card.play(card.abort())
+        card.play(card.until_ended())
+
+        assert self.look(card) == 0
 
 
 @pytest.mark.engine_needs(WAIT)

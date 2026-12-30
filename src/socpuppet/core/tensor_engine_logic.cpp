@@ -96,6 +96,9 @@ bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
     case TENSOR_ENGINE_FAULT:
       StoreLittleEndian(fault_, out);
       break;
+    case TENSOR_ENGINE_PROGRESS:
+      StoreLittleEndian(Progress(), out);
+      break;
     default:
       return false;
   }
@@ -137,6 +140,15 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
   return true;
 }
 
+// 💡 The beat is the milliseconds that the list's steps have waited. It costs
+// a wait one more number to count, and an engine with no list nothing.
+std::uint32_t TensorEngineLogic::Progress() const {
+  if (!status_.Busy()) return 0;
+  const std::uint32_t beat = pauses_ / Pause::kToAMillisecond;
+  return (step_ & TENSOR_ENGINE_PROGRESS_STEP_MASK) |
+         (beat << TENSOR_ENGINE_PROGRESS_BEAT_SHIFT);
+}
+
 bool TensorEngineLogic::CarryOut() {
   if (!status_.Busy()) return false;
   do {
@@ -168,19 +180,23 @@ void TensorEngineLogic::Reset() {
 bool TensorEngineLogic::Run(const Job& job) {
   failed_at_ = 0;
   fault_ = TENSOR_ENGINE_FAULT_NONE;
+  step_ = 0;
+  pauses_ = 0;
   // An empty list is more likely a mistake in the firmware than something
   // it meant, as a copy of nothing is to the DMA engine.
   if (job.list_length == 0) {
     fault_ = TENSOR_ENGINE_FAULT_STEP;
     return false;
   }
-  for (std::uint32_t step = 0; step < job.list_length; ++step) {
-    // In 64 bits: past the end of the 32-bit map is nowhere, and not its
-    // start.
-    fault_ =
-        Step(job.list_address + (std::uint64_t{step} * TENSOR_DESCRIPTOR_SIZE));
+  for (; step_ < job.list_length; ++step_) {
+    // An access to another card can take time, and the CPU ask for an abort
+    // meanwhile. In 64 bits: past the end of the 32-bit map is nowhere, and
+    // not its start.
+    fault_ = abort_asked_ ? TENSOR_ENGINE_FAULT_ABORTED
+                          : Step(job.list_address + (std::uint64_t{step_} *
+                                                     TENSOR_DESCRIPTOR_SIZE));
     if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
-      failed_at_ = step;
+      failed_at_ = step_;
       return false;
     }
   }
@@ -324,8 +340,9 @@ std::uint32_t TensorEngineLogic::WaitFor(
     if (!memory_.Read(word.address, seen)) return TENSOR_ENGINE_FAULT_STEP;
     if (LoadLittleEndian<std::uint32_t>(seen) >= at_least) break;
     pause_.Awhile();
-    // Only a wait lets the CPU in while a list is carried out, so only a
-    // wait can be stopped.
+    ++pauses_;
+    // A wait can last for ever, so it is the one step that is stopped in
+    // the middle.
     if (abort_asked_ || reset_since_begun_) {
       return TENSOR_ENGINE_FAULT_ABORTED;
     }

@@ -26,7 +26,8 @@
 #define TENSOR_ENGINE_COMMAND_RUN   1U
 /*
  * Stop the list being carried out: a step that waits stops waiting, and the
- * list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`,
+ * list ends there with `ERROR`, its `FAULT` `ABORTED`. One that does not wait
+ * may end first, and then the list ends at the next. Taken while `BUSY`,
  * unlike `RUN`. With no list being carried out it does nothing, so that it
  * cannot stop the next.
  */
@@ -92,5 +93,21 @@
 #define TENSOR_ENGINE_FAULT_LINK_DOWN      4U
 /* The CPU stopped the list at this step, with the command `ABORT`. */
 #define TENSOR_ENGINE_FAULT_ABORTED        5U
+
+/*
+ * That the engine is alive, while it has a list: one of the two fields
+ * changes at least every 10 ms, whether a step works or waits. 0 with no
+ * list.
+ */
+#define TENSOR_ENGINE_PROGRESS            0x1CU
+/* The step it is at, counted from 0. */
+#define TENSOR_ENGINE_PROGRESS_STEP_MASK  0x00FFFFFFU
+#define TENSOR_ENGINE_PROGRESS_STEP_SHIFT 0U
+/*
+ * The engine's sign of life within a step: a number that changes, and takes
+ * at least 200 ms to come round to where it was.
+ */
+#define TENSOR_ENGINE_PROGRESS_BEAT_MASK  0xFF000000U
+#define TENSOR_ENGINE_PROGRESS_BEAT_SHIFT 24U
 
 #endif /* SOCPUPPET_REGS_TENSOR_ENGINE_H_ */

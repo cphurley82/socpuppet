@@ -18,6 +18,9 @@ namespace socpuppet {
 // time.
 class Pause {
  public:
+  // How many pauses there are to a millisecond: one takes a microsecond.
+  static constexpr std::uint32_t kToAMillisecond = 1000;
+
   virtual ~Pause() = default;
   virtual void Awhile() = 0;
 };
@@ -87,6 +90,9 @@ class TensorEngineLogic {
     std::uint32_t address;
   };
 
+  // What the engine says of being alive: where it is in its list.
+  std::uint32_t Progress() const;
+
   // Carries out a list's steps, one after the other, until one cannot be.
   // Returns whether every one was.
   bool Run(const Job& job);
@@ -113,6 +119,10 @@ class TensorEngineLogic {
   // Which step of the last list failed, if one did, and why.
   std::uint32_t failed_at_ = 0;
   std::uint32_t fault_ = 0;
+  // Which step of the list under way the engine is at, and how many pauses
+  // the list has had.
+  std::uint32_t step_ = 0;
+  std::uint32_t pauses_ = 0;
   // Whether the CPU has asked for the list under way to be stopped.
   bool abort_asked_ = false;
   // Whether the card has been reset since the last list was begun.

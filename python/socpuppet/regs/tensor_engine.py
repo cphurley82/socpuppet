@@ -17,7 +17,8 @@ COMMAND = 0x00
 #: say, one after the other.
 COMMAND_RUN = 1
 #: Stop the list being carried out: a step that waits stops waiting, and the
-#: list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`,
+#: list ends there with `ERROR`, its `FAULT` `ABORTED`. One that does not wait
+#: may end first, and then the list ends at the next. Taken while `BUSY`,
 #: unlike `RUN`. With no list being carried out it does nothing, so that it
 #: cannot stop the next.
 COMMAND_ABORT = 2
@@ -68,3 +69,15 @@ FAULT_NO_ROUTE = 3
 FAULT_LINK_DOWN = 4
 #: The CPU stopped the list at this step, with the command `ABORT`.
 FAULT_ABORTED = 5
+
+#: That the engine is alive, while it has a list: one of the two fields
+#: changes at least every 10 ms, whether a step works or waits. 0 with no
+#: list.
+PROGRESS = 0x1C
+#: The step it is at, counted from 0.
+PROGRESS_STEP_MASK = 0x00FFFFFF
+PROGRESS_STEP_SHIFT = 0
+#: The engine's sign of life within a step: a number that changes, and takes
+#: at least 200 ms to come round to where it was.
+PROGRESS_BEAT_MASK = 0xFF000000
+PROGRESS_BEAT_SHIFT = 24

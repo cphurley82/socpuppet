@@ -11,7 +11,7 @@ enum tensor_engine_command_e {
         desc = "Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other.";
     };
     ABORT = 2 {
-        desc = "Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next.";
+        desc = "Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. One that does not wait may end first, and then the list ends at the next. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next.";
     };
 };
 
@@ -39,7 +39,7 @@ enum tensor_engine_fault_e {
 addrmap tensor_engine {
     name = "Tensor engine";
     desc = "Carries out a list of operations on tensors in the card's memory, one list for each command.";
-    // Seven registers, and room for one more.
+    // Eight registers.
     block_size = 0x20;
     default regwidth = 32;
 
@@ -70,4 +70,10 @@ addrmap tensor_engine {
         desc = "Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise.";
         field { sw = r; encode = tensor_engine_fault_e; } VALUE[31:0] = 0;
     } FAULT @ 0x18;
+
+    reg {
+        desc = "That the engine is alive, while it has a list: one of the two fields changes at least every 10 ms, whether a step works or waits. 0 with no list.";
+        field { sw = r; desc = "The step it is at, counted from 0."; } STEP[23:0] = 0;
+        field { sw = r; desc = "The engine's sign of life within a step: a number that changes, and takes at least 200 ms to come round to where it was."; } BEAT[31:24] = 0;
+    } PROGRESS @ 0x1C;
 };

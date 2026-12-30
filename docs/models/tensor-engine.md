@@ -123,7 +123,7 @@ The engine stops at the first step that cannot be, sets `ERROR`, and says in `FA
 - an atomic or a wait has other than one operand, or its operand or result is not one word;
 - a wait's word is another card's: a card waits on its own memory;
 - another card's port, or the switch between, refuses an access across the scale-up link;
-- the CPU stops it, with the command `ABORT`, while it waits.
+- the CPU stops the list, with the command `ABORT`, while the step waits or before it begins.
 
 `FAULT` says which: `STEP` for the step itself, the link's refusal (`OUTSIDE_WINDOW`, `NO_ROUTE` or `LINK_DOWN`), or `ABORTED`, so that the firmware and then the host can tell a refusal from a bug.
 
@@ -135,13 +135,14 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x00` | `COMMAND` | write | Write a command to have the list the other registers say carried out, or stopped. Reads as zero. 1 `RUN`: Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other. 2 `ABORT`: Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next. |
+| `0x00` | `COMMAND` | write | Write a command to have the list the other registers say carried out, or stopped. Reads as zero. 1 `RUN`: Carry out the list of descriptors that `LIST_ADDRESS` and `LIST_LENGTH` say, one after the other. 2 `ABORT`: Stop the list being carried out: a step that waits stops waiting, and the list ends there with `ERROR`, its `FAULT` `ABORTED`. One that does not wait may end first, and then the list ends at the next. Taken while `BUSY`, unlike `RUN`. With no list being carried out it does nothing, so that it cannot stop the next. |
 | `0x04` | `STATUS` | read, write | How the last command went. Giving the next command forgets it. Bit 0 `DONE` (write one to clear): The command was carried out. Bit 1 `ERROR` (write one to clear): The command was not carried out, or not all of it. Bit 2 `BUSY` (read only): A command has been given and is not yet carried out. No other is taken meanwhile. |
 | `0x08` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise the interrupt line while they are set. Bit 0 `DONE`. Bit 1 `ERROR`. |
 | `0x0C` | `LIST_ADDRESS` | read, write | Where in the card's memory the list of descriptors starts. Each is 64 bytes, laid out as `tensor_descriptor` says, and the next follows at once. |
 | `0x10` | `LIST_LENGTH` | read, write | How many descriptors the list has. |
 | `0x14` | `FAILED_AT` | read | Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too. |
 | `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. 5 `ABORTED`: The CPU stopped the list at this step, with the command `ABORT`. |
+| `0x1C` | `PROGRESS` | read | That the engine is alive, while it has a list: one of the two fields changes at least every 10 ms, whether a step works or waits. 0 with no list. Bits 23 to 0 `STEP`: The step it is at, counted from 0. Bits 31 to 24 `BEAT`: The engine's sign of life within a step: a number that changes, and takes at least 200 ms to come round to where it was. |
 
 <!-- regs:tensor_engine end -->
 
@@ -178,12 +179,16 @@ Beside what is above, it says:
 - **A result may take the place of an operand**: `ADD`'s of either one it is as long as, `RELU`'s of its operand, and `SCATTER`'s of its matrix. 🎓 Programs add to their activations and keep a cache in place. An engine need not allow it of any other step.
 - **A write that means nothing is refused on the bus**: a command there is not, a `RUN` while `BUSY`, a register that is only read. A debugger reads the registers and cannot write them.
 - **`WAIT` compares numbers that are never negative.** How often it looks at its word is the engine's own.
+- **While it has a list the engine shows that it is alive.** `PROGRESS` has the step it is at and a **beat**, a number that is there only to change. One of the two changes at least every 10 ms, whether a step works or waits, and a beat takes at least 200 ms to come round to where it was. 🎓 A run may wait for another card for ever, and a long multiplication may take a real core seconds, so no clock tells either from an engine that hangs. A sign of life does.
+- **An engine looks for an `ABORT` as often**: a wait ends at once, and a list of short steps before its next one.
 - **After a reset the engine takes a `RUN`**, whatever it was doing before. One written while the reset is still held is not lost: its list is carried out once the reset is over, if not before.
 - **With no scale-up port, a step for another card is refused** as `OUTSIDE_WINDOW`. An engine that cannot reach other cards yet does the same, and never takes the address for one of its own memory's.
 - **What an operation only moves or compares is exact**, to the last bit. A float it works out is within the engine's **tolerance** of numpy's: a share, which the engine states, of the largest number in the step's answer. The stand-in's is 0. 🎓 Floats added in another order round differently, and a vector unit adds in an order of its own.
 - **`ATTENTION` answers for a head the same whatever heads are beside it**, to the last bit, on every engine: a model whose heads are split across cards rests on it.
 
 How long a list takes is no part of it.
+
+🚧 The DSP engine has no `PROGRESS` yet, and a read of it is refused on the bus.
 
 ### Each operation's shapes
 
@@ -223,7 +228,7 @@ EngineUnderContract(
     add=add_the_engine,        # adds it to a platform; what it returns has its ports
     load=load_its_firmware,    # once the platform is built
     operations=frozenset({COPY, ADD, MATMUL}),
-    has=frozenset({WAIT}),     # of REMOTE, ATOMICS and WAIT
+    has=frozenset({WAIT}),     # of what EVERYTHING there names
     tolerance=1e-5,
     patience=sp.ms(50),        # how much simulated time a list may take
     missing=why_it_is_not_here,  # for an engine this build may not have
@@ -234,6 +239,7 @@ The [DSP engine](dsp-engine.md)'s is there to copy from. What the engine does no
 
 ## What it leaves out
 
+- **A sign of life in its arithmetic.** 🎭 Only a step that waits has a beat here, a new one each millisecond. A step that works is over at the instant it begins, so nobody can look at it meanwhile. ⚠️ The exception is a step whose tensors are on another card, across a link that takes time: the beat stands still while such an access is under way.
 - **Time.** A list is carried out in no simulated time at all, however big its tensors, but for the time a `WAIT` waits. 🚧 A timing model comes later.
 - **Its own memory.** A real NPU has on-chip SRAM it fills and drains with DMA of its own, and tiles a big matrix to fit. This one reads its operands straight from the card's memory, whole.
 - **Data types.** The engine knows bytes; what they mean is the operation's. The standard operations know 32-bit floats, and 32-bit integers where one takes indices or works on whole numbers (`GATHER`, `REARRANGE`, `INTEGER`, `SELECT`, `SCATTER`, `CACHED_ATTENTION`'s position).

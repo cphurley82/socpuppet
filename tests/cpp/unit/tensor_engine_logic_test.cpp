@@ -101,6 +101,9 @@ class SomePeers : public PeerMemory {
   MemoryAt& Window(std::uint16_t id) {
     return windows_.try_emplace(id, 0, kWindowSize).first->second;
   }
+  // What the card's CPU does while an access is under way, if anything.
+  std::function<void()> meanwhile;
+
   // From now on, every access to peer `id` is refused as `refusal` says.
   void Refuse(std::uint16_t id, ScaleUpOutcome refusal) {
     refusals_[id] = refusal;
@@ -108,6 +111,7 @@ class SomePeers : public PeerMemory {
 
   ScaleUpOutcome Read(std::uint16_t peer, std::uint64_t address,
                       std::span<std::uint8_t> out) override {
+    if (meanwhile) meanwhile();
     return Refusal(peer).value_or(Window(peer).Read(address, out)
                                       ? ScaleUpOutcome::kDone
                                       : ScaleUpOutcome::kOutsideWindow);
@@ -825,6 +829,36 @@ TEST(WhenTheCpuAbortsAListWhileAStepWaits,
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAILED_AT), 1U);
   EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_ABORTED);
+}
+
+TEST(WhenTheCpuAbortsAListDuringAnAccessToAPeer, ItEndsAtTheNextStep) {
+  Rig rig;
+  rig.Put(kA, {1, 2, 3, 4});
+  Step from_peer = Add(kInPeer, kInPeer, kB);
+  from_peer.remote = Remote(kPeer, 0b11);
+  rig.peers.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_ABORT);
+  };
+
+  rig.Run({from_peer, Add(kA, kA, kC)});
+
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_STATUS), TENSOR_ENGINE_STATUS_ERROR);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_ABORTED);
+  EXPECT_EQ(rig.Read32(TENSOR_ENGINE_FAILED_AT), 1U);
+  EXPECT_THAT(rig.At(kC, 4), ElementsAre(0, 0, 0, 0));
+}
+
+TEST(WhileAStepOfAListIsWaiting, ProgressSaysWhichStepItIs) {
+  Rig rig;
+  rig.time.word = kD;
+  rig.time.adds = 1;
+  std::uint32_t during = 0;
+  rig.time.meanwhile = [&] { during = rig.Read32(TENSOR_ENGINE_PROGRESS); };
+
+  rig.Run(
+      {Add(kA, kB, kC), Atomic(TENSOR_DESCRIPTOR_OPERATION_WAIT, kD, 1, kC)});
+
+  EXPECT_EQ(during & TENSOR_ENGINE_PROGRESS_STEP_MASK, 1U);
 }
 
 TEST(WhenTheCpuAbortsWhileTheEngineIsIdle, TheNextListIsCarriedOutWhole) {

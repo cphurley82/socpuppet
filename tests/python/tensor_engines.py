@@ -32,7 +32,8 @@ from socpuppet.boards.accelerator_card import MEMORY_BASE
 REMOTE = "reaching another card's memory (REMOTE)"
 ATOMICS = "the atomics (ATOMIC_ADD, COMPARE_AND_SWAP)"
 WAIT = "waiting for a word (WAIT)"
-EVERYTHING = frozenset({REMOTE, ATOMICS, WAIT})
+SIGNS_OF_LIFE = "a sign that it is alive (PROGRESS)"
+EVERYTHING = frozenset({REMOTE, ATOMICS, WAIT, SIGNS_OF_LIFE})
 
 #: Each standard operation's name, by its number.
 OPERATION_NAMES = {
@@ -132,6 +133,7 @@ DSP_ENGINE = EngineUnderContract(
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
     operations=frozenset(tensor_operations.OPERATIONS),
+    # 🚧 Its signs of life come with M80 (docs/roadmap.md).
     has=frozenset(),
     # The most any answer has been seen to be off is under a tenth of it.
     tolerance=1e-5,

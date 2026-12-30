@@ -6,7 +6,7 @@
 
 The engine of an AI accelerator card, made as a real one is: a processor that runs firmware of its own. 🎓 An **engine** is the part of the card that does the arithmetic. The card's main CPU writes a list of steps into the card's memory ("multiply these two matrices, put the answer there"), tells the engine where the list is, and gets on with something else until the engine interrupts it.
 
-socpuppet has two engines for that part. The 🎭 [tensor engine](tensor-engine.md) is the stand-in: a simplified model that hands each step to Python and is done at once. This one has a [DSP core](dsp-core.md) inside (🎓 a DSP, a digital signal processor, is a processor made for arithmetic on long rows of numbers), and what carries the steps out is a program in C, `firmware/dsp/engine`. The card's CPU cannot tell which it has by its registers: they are the same, and both engines are held to [one contract](tensor-engine.md#the-contract).
+socpuppet has two engines for that part. The 🎭 [tensor engine](tensor-engine.md) is the stand-in: a simplified model that hands each step to Python and is done at once. This one has a [DSP core](dsp-core.md) inside (🎓 a DSP, a digital signal processor, is a processor made for arithmetic on long rows of numbers), and what carries the steps out is a program in C, `firmware/dsp/engine`. The card's CPU cannot tell which it has by how it gives it work: the registers for that are the same, and both engines are held to [one contract](tensor-engine.md#the-contract).
 
 Choose the stand-in to run a model. Choose this one to see what a real core brings with it: firmware to load, arithmetic that rounds in an order of its own, steps that take time, and a program that can crash.
 
@@ -156,6 +156,7 @@ uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which e
 - **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.6 ms, and attention over 256 positions, in 8 heads of 32 numbers, 36 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
 - **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
 - **The atomics, `WAIT` and other cards**, above. 🚧
+- **A sign of life.** 🚧 The registers of [the contract](tensor-engine.md#the-contract) that say how the engine itself is, `PROGRESS`, are the stand-in's alone so far, and refused on the bus here. They come with M80 ([the roadmap](../roadmap.md)).
 - **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
 
 ## Under the hood
