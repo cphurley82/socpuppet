@@ -258,7 +258,7 @@ def check_that_it_was_busy(programs, was_busy_for):
 
 
 class TestACardThatReportsItsErrors:
-    def test_says_so_in_its_identity(self, on_a_card):
+    def test_speaks_a_version_of_the_interface_that_has_them(self, on_a_card):
         def steps(rig):
             return (yield from rig.card.identify())
 
@@ -266,7 +266,7 @@ class TestACardThatReportsItsErrors:
 
         assert (
             identity.interface_version
-            == accelerator_identity.INTERFACE_VERSION_SIXTH
+            >= accelerator_identity.INTERFACE_VERSION_SIXTH
         )
 
     def test_has_had_none_while_all_goes_well_or_only_the_host_is_wrong(

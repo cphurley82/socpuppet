@@ -45,6 +45,7 @@ from socpuppet.boards.accelerator import (
 from socpuppet.boards.accelerator_card import engine_base
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
+    accelerator_identity,
     accelerator_request,
     accelerator_response,
     tensor_descriptor,
@@ -824,6 +825,20 @@ class TestWhatTheCardSaysOfItsEngines:
             "and the other over": 2,
             "nothing": 3,
         }
+
+    @pytest.mark.parametrize("errors", [False, True])
+    def test_comes_with_the_interface_that_has_activations(
+        self, on_a_card, errors
+    ):
+        def steps(rig):
+            return (yield from rig.card.identify())
+
+        identity, _ = on_a_card(steps, engines=1, errors=errors)
+
+        assert (
+            identity.interface_version
+            == accelerator_identity.INTERFACE_VERSION_SEVENTH
+        )
 
 
 class TestWhatIsSentAfterARunOnAnActivation:

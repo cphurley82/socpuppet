@@ -141,7 +141,7 @@ FIRMWARE_NAMES = {
 }
 #: Which version of the host interface each firmware speaks, by its name.
 INTERFACE_VERSIONS = {
-    "socpuppet script": accelerator_identity.INTERFACE_VERSION_FIFTH,
+    "socpuppet script": accelerator_identity.INTERFACE_VERSION_SEVENTH,
     "socpuppet zephyr": accelerator_identity.INTERFACE_VERSION_FIFTH,
 }
 #: Which step of waiting_for_nobody() waits.

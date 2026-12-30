@@ -296,7 +296,7 @@ class TestWhenAHostAsksWhatTheCardIsOnADataChannel:
 
         assert (
             identity.interface_version
-            == accelerator_identity.INTERFACE_VERSION_FIFTH
+            >= accelerator_identity.INTERFACE_VERSION_FIFTH
         )
 
 

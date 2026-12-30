@@ -763,11 +763,7 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=(
-                accelerator_identity.INTERFACE_VERSION_FIFTH
-                if self._reports is None
-                else accelerator_identity.INTERFACE_VERSION_SIXTH
-            ),
+            interface_version=accelerator_identity.INTERFACE_VERSION_SEVENTH,
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
