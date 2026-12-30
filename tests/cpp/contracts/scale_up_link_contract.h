@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -36,6 +37,7 @@
 //                                ├─ kPortBase ───▶ <card>.port.cpu
 //                                └─ kPeers ──────▶ <card>.port.engine
 //   <card>.port.local ─▶ <card>.bus
+//   a.second_engine ─▶ a.bus, in a test of a card with two engines
 //   <card>.port ══ the rig's link ══ the switch's port (a is 0, b is 1)
 //   manager ─▶ the switch's host registers
 //
@@ -152,12 +154,23 @@ class ScaleUpLinkContract : public ::testing::Test {
         });
   }
 
+  // Card a has two engines, which share its port: `first` is what one does,
+  // on the driver that is the card's CPU too, and `second` the other, on a
+  // driver of its own, both at once.
+  void RunTwoEnginesOnA(CardScript first, CardScript second) {
+    second_engine_ = [this, second = std::move(second)](BusDriver& bus) {
+      while (!fabric_.ready) bus.WaitFor(AMoment());
+      second(bus);
+    };
+    Run(std::move(first), [](BusDriver&) {});
+  }
+
   // Each script as it is, with nothing brought up first.
   void RunRaw(CardScript on_a, CardScript on_b, CardScript manager) {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
     socpuppet::ProcessBridges bridges;
     Rig::Register(registry, bridges);
-    int still_running = 3;
+    int still_running = second_engine_ ? 4 : 3;
     const auto then_done = [&](CardScript script) {
       return [&still_running, script = std::move(script)](BusDriver& bus) {
         script(bus);
@@ -167,6 +180,9 @@ class ScaleUpLinkContract : public ::testing::Test {
     AddBusDriver(registry, "driver_on_a", then_done(std::move(on_a)));
     AddBusDriver(registry, "driver_on_b", then_done(std::move(on_b)));
     AddBusDriver(registry, "manager", then_done(std::move(manager)));
+    if (second_engine_) {
+      AddBusDriver(registry, "second_engine", then_done(second_engine_));
+    }
     AddLineWatcher(registry, "line_watcher");
     platform_ = std::make_unique<socpuppet::Platform>(std::move(registry));
     platform_->Add("fabric.switch", "scale_up_switch", {{"port_count", 2}});
@@ -176,6 +192,10 @@ class ScaleUpLinkContract : public ::testing::Test {
     platform_->Bind("fabric.switch.irq0", "fabric.irq0.line");
     AddCard("a", "driver_on_a");
     AddCard("b", "driver_on_b");
+    if (second_engine_) {
+      platform_->Add("a.second_engine", "second_engine");
+      platform_->Bind("a.second_engine.socket", "a.bus.in2");
+    }
     Rig::Join(*platform_, "a", kPortOfA);
     Rig::Join(*platform_, "b", kPortOfB);
     platform_->Elaborate();
@@ -213,7 +233,7 @@ class ScaleUpLinkContract : public ::testing::Test {
     platform_->Add(card + ".driver", driver);
     platform_->Add(card + ".bus", "router",
                    {
-                       {"inputs", 2},
+                       {"inputs", second_engine_ && card == "a" ? 3 : 2},
                        {"outputs", 3},
                        {"out0.base", kMemoryBase},
                        {"out0.size", kMemorySize},
@@ -230,6 +250,9 @@ class ScaleUpLinkContract : public ::testing::Test {
     platform_->Bind(card + ".bus.out2", card + ".port.engine");
     platform_->Bind(card + ".port.local", card + ".bus.in1");
   }
+
+  // What card a's second engine does, in a test that gives it one.
+  CardScript second_engine_;
 };
 
 TYPED_TEST_SUITE_P(ScaleUpLinkContract);
@@ -472,6 +495,61 @@ TYPED_TEST_P(ScaleUpLinkContract, TwoCardsAddingToOneWordLoseNoUpdate) {
   EXPECT_EQ(this->WordInMemoryOf("b", kWindowBase + 0x30), 2 * kAdds);
 }
 
+// ---- What two engines of one card may rely on, which share its port.
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             TwoEnginesOfOneCardAddingToOneWordLoseNoUpdate) {
+  constexpr std::uint32_t kAdds = 20;
+  std::set<std::uint32_t> olds_of_first;
+  std::set<std::uint32_t> olds_of_second;
+  const auto add_often = [](std::set<std::uint32_t>& olds) {
+    return [&olds](BusDriver& engine) {
+      for (std::uint32_t add = 0; add < kAdds; ++add) {
+        std::uint32_t old = 0;
+        PeerAtomic(engine, kIdOfB, 0x30,
+                   socpuppet::ScaleUpAtomicOperation::kAdd, 1, 0, old);
+        olds.insert(old);
+        engine.WaitFor(AMoment());
+      }
+    };
+  };
+
+  this->RunTwoEnginesOnA(add_often(olds_of_first), add_often(olds_of_second));
+
+  std::set<std::uint32_t> every_old = olds_of_first;
+  every_old.insert(olds_of_second.begin(), olds_of_second.end());
+  EXPECT_EQ(every_old.size(), 2 * kAdds);
+  EXPECT_GT(*olds_of_first.rbegin() - *olds_of_first.begin(), kAdds)
+      << "one engine's adds all came before or after the other's: they never "
+         "met";
+  EXPECT_EQ(this->WordInMemoryOf("b", kWindowBase + 0x30), 2 * kAdds);
+}
+
+TYPED_TEST_P(ScaleUpLinkContract,
+             TwoEnginesOfOneCardEachHearWhatBecameOfTheirOwnAccesses) {
+  constexpr std::size_t kAccesses = 20;
+  const std::array<std::uint8_t, 4> sent{0x11, 0x22, 0x33, 0x44};
+  std::vector<ScaleUpOutcome> for_b;
+  std::vector<ScaleUpOutcome> for_nobody;
+
+  this->RunTwoEnginesOnA(
+      [&](BusDriver& engine) {
+        for (std::size_t access = 0; access < kAccesses; ++access) {
+          for_b.push_back(PeerWrite(engine, kIdOfB, access * 4, sent));
+          engine.WaitFor(AMoment());
+        }
+      },
+      [&](BusDriver& engine) {
+        for (std::size_t access = 0; access < kAccesses; ++access) {
+          for_nobody.push_back(PeerWrite(engine, kNobody, access * 4, sent));
+          engine.WaitFor(AMoment());
+        }
+      });
+
+  EXPECT_EQ(for_b, std::vector(kAccesses, ScaleUpOutcome::kDone));
+  EXPECT_EQ(for_nobody, std::vector(kAccesses, ScaleUpOutcome::kNoRoute));
+}
+
 // ---- What the switch's manager may rely on of its interrupt.
 
 TYPED_TEST_P(ScaleUpLinkContract,
@@ -601,6 +679,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     WhenTheSwitchLetsAPortUpAgainItsLinkTrainsAgainByItself,
     ACardWithNoIdCanSendNothing, AnAtomicAddAnswersTheOldValueAndAdds,
     ACompareAndSwapSwapsOnlyWhatItExpected, TwoCardsAddingToOneWordLoseNoUpdate,
+    TwoEnginesOfOneCardAddingToOneWordLoseNoUpdate,
+    TwoEnginesOfOneCardEachHearWhatBecameOfTheirOwnAccesses,
     ALinkThatGoesDownInterruptsAManagerThatEnabledItsPort,
     ALinkThatChangedWhileItsPortWasMaskedInterruptsOnceItIsEnabled,
     TwoLinksThatChangeBeforeTheManagerLooksInterruptOnceAndBothSaySo,
