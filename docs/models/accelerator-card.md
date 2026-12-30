@@ -772,6 +772,10 @@ A host may **activate** a loaded program: have the card set an idle engine aside
 
 🚧 Not built yet: a card that notices an engine which hangs or crashes, saves what may explain it, resets that engine alone, and tells the one user it concerns. Today an engine that hangs stays so until the whole card is reset. [The card's crashes](card-crashes.md) is a draft of the contract, to be argued with first.
 
+### Telemetry
+
+🚧 Not built yet: a card that says how hot it is and how much power it draws, warns its host past a limit, and stops work before it burns. [The card's telemetry](card-telemetry.md) is a draft of the contract, to be argued with first.
+
 ## Test it
 
 | To see | Run | It needs |
