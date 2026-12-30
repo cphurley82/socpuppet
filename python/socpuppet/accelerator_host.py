@@ -405,6 +405,10 @@ class CardUser(abc.ABC):
         #: How many times the card has been reset: the handles it gave
         #: before the last are stale.
         self._life = 0
+        #: Which version of the host interface the card's firmware speaks,
+        #: once it has been asked. 💡 It is asked once, because it answers only
+        #: when the user's run before the question has ended.
+        self._speaks: int | None = None
 
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID."""
@@ -424,10 +428,21 @@ class CardUser(abc.ABC):
         return (yield from self.response_to((yield from self.send(request))))
 
     def identify(self) -> Steps[Identity]:
-        """What the card has: its memory, and the programs it holds."""
+        """What the card has: its memory, and the programs it holds.
+
+        And its engines: how many there are, and how many were idle when it
+        looked. ⚠️ The next moment that may be otherwise, so to find out
+        whether there is one to have, `activate`.
+        """
+        return (yield from self._identity(self._ask_expecting_ok))
+
+    def _identity(
+        self, ask: Callable[[Request], Steps[Response]]
+    ) -> Steps[Identity]:
+        """What the card says it has, asked in the way of `ask`."""
         buffer = self._driver.allocate(accelerator_identity.SIZE)
         try:
-            yield from self._ask_expecting_ok(
+            yield from ask(
                 Request(
                     opcode=accelerator_request.OPCODE_IDENTIFY,
                     to_host=buffer,
@@ -533,10 +548,17 @@ class CardUser(abc.ABC):
         a run of a program that is not activated is not. A program is
         activated once at a time, and until it is deactivated its own handle
         cannot be run or unloaded.
+
+        Raises NoEngine if none is idle. ⚠️ Firmware from before there were
+        activations is asked nothing, and the AcceleratorError has the status
+        it would have answered, UNKNOWN_OPCODE. The first time, the card is
+        asked which version it speaks, behind what this user asked before,
+        unless opening the user's channel has asked already.
         """
         yield from self.check(handle)
-        response = yield from self._ask_about(
-            accelerator_request.OPCODE_ACTIVATE, handle
+        yield from self._refuse_firmware_with_no_activations()
+        response = yield from self._ask_unless_lost(
+            Request(opcode=accelerator_request.OPCODE_ACTIVATE, handle=handle)
         )
         return Activation(
             response.handle,
@@ -557,8 +579,11 @@ class CardUser(abc.ABC):
         so does this. For a run that may never end, `abort` it first.
         """
         yield from self.check(activation)
-        yield from self._ask_about(
-            accelerator_request.OPCODE_DEACTIVATE, activation
+        yield from self._ask_unless_lost(
+            Request(
+                opcode=accelerator_request.OPCODE_DEACTIVATE,
+                handle=activation,
+            )
         )
 
     def execute(
@@ -745,17 +770,35 @@ class CardUser(abc.ABC):
             "use the handle that load gives."
         )
 
-    def _ask_about(self, opcode: int, handle: int) -> Steps[Response]:
-        """Ask for `opcode` of what `handle` names, and wait for the answer.
+    def _refuse_firmware_with_no_activations(self) -> Steps[None]:
+        """Raise AcceleratorError if the firmware cannot activate a program."""
+        if self._speaks is None:
+            identity = yield from self._identity(self._ask_unless_lost)
+            self._speaks = identity.interface_version
+        if self._speaks < accelerator_identity.INTERFACE_VERSION_SEVENTH:
+            raise AcceleratorError(
+                "The card's firmware is from before there were activations: "
+                f"it speaks version {self._speaks} of the host interface, and "
+                "they came with version "
+                f"{accelerator_identity.INTERFACE_VERSION_SEVENTH}. A run can "
+                "still name the program itself, by the handle that load() "
+                "gave. Or give the card newer firmware.",
+                status=accelerator_response.STATUS_UNKNOWN_OPCODE,
+                detail=0,
+            )
 
-        Raises AcceleratorError unless the card did as asked. 💡 The answer
-        may have to wait for a run, so whoever waits hears of a reset too.
+    def _ask_unless_lost(self, request: Request) -> Steps[Response]:
+        """`_ask_expecting_ok`, for one who hears of a reset meanwhile too.
+
+        💡 The answer may stand behind a run, and a run may last for ever: a
+        `Card` that only waited for the card's answer would do so too, once
+        somebody else had reset it.
         """
-        id_ = yield from self.send(Request(opcode=opcode, handle=handle))
+        id_ = yield from self.send(request)
         response = yield from self._answer_to(
             _Asked(id_, self._life, self._channel)
         )
-        _check(opcode, response)
+        _check(request.opcode, response)
         return response
 
     def _answer_to(self, sent: Job | _Asked) -> Steps[Response]:
@@ -793,10 +836,6 @@ class Card(CardUser):
         #: Whether someone other than this runtime has reset the card since
         #: it was last enabled: `recover` enables it again.
         self._disabled_by_a_reset = False
-        #: Which version of the host interface the card's firmware speaks,
-        #: once it has been asked. 💡 It is asked once, because it answers only
-        #: when the run it is in the middle of has ended.
-        self._speaks: int | None = None
         #: What the card died of at the end of each life that ended so.
         self._deaths: dict[int, CardDeath] = {}
 
@@ -891,7 +930,7 @@ class Card(CardUser):
             yield from channel.close()
             return (yield from self.open_channel())
         yield from channel.enable()
-        return CardChannel(self, channel)
+        return CardChannel(self, channel, speaks=self._speaks)
 
     def _refuse_firmware_with_no_channels(self) -> Steps[None]:
         """Raise NoChannel if the firmware is from before there were channels.
@@ -1053,8 +1092,11 @@ class CardChannel(CardUser):
 
     _driver: ChannelDriver
 
-    def __init__(self, card: Card, driver: ChannelDriver) -> None:
+    def __init__(
+        self, card: Card, driver: ChannelDriver, *, speaks: int | None = None
+    ) -> None:
         super().__init__(driver)
+        self._speaks = speaks
         self._card = card
         self._is_closed = False
         #: The card's life the channel is of, which it ends with.

@@ -16,11 +16,12 @@ from socpuppet.accelerator_messages import (
     Request,
     Response,
 )
-from socpuppet.regs import accelerator_response
+from socpuppet.regs import accelerator_request, accelerator_response
 from socpuppet.regs import accelerator_rings as rings
 from socpuppet.regs.accelerator_identity import (
     INTERFACE_VERSION_FIFTH,
     INTERFACE_VERSION_FOURTH,
+    INTERFACE_VERSION_SIXTH,
 )
 
 #: Where the card's registers, the driver's memory and the host's MSI
@@ -141,6 +142,34 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
         assert driver.channels_in_use == []
 
 
+class TestWhenACardsFirmwareIsFromBeforeThereWereActivations:
+    def test_an_activate_is_refused_unsent_and_says_what_works(self):
+        driver = DriverOfACardThatSpeaks(INTERFACE_VERSION_SIXTH)
+
+        with pytest.raises(sp.AcceleratorError, match="version 6") as refusal:
+            play(sp.Card(driver).activate(1), nothing_on_the_bus)
+
+        # What the card would have answered.
+        assert (
+            refusal.value.status == accelerator_response.STATUS_UNKNOWN_OPCODE
+        )
+        assert "can still name the program" in str(refusal.value)
+        assert driver.opcodes == [accelerator_request.OPCODE_IDENTIFY]
+
+    def test_so_it_is_on_a_channel_with_nothing_asked_on_it(self):
+        driver = DriverOfACardThatSpeaks(INTERFACE_VERSION_SIXTH)
+
+        def steps():
+            channel = yield from sp.Card(driver).open_channel()
+            asked = list(driver.opcodes)
+            # 🎭 The channel's driver cannot send: a request fails the test.
+            with pytest.raises(sp.AcceleratorError, match="version 6"):
+                yield from channel.activate(1)
+            return asked
+
+        assert play(steps(), nothing_on_the_bus) == driver.opcodes
+
+
 class TestWhenEachOfTheCardsChannelsIsAnothers:
     def test_a_user_is_told_there_is_none_with_nothing_asked_of_the_card(self):
         # Its firmware answers nobody while another user's run goes on.
@@ -206,7 +235,8 @@ class DriverOfACardThatSpeaks:
     """🎭 The driver of a card whose identity says it speaks one `version` of
     the host interface, until it is told that it speaks another. It answers
     every request with that, and has a channel for whoever asks.
-    `channels_in_use` has those that have not been given back."""
+    `channels_in_use` has those that have not been given back, and `opcodes`
+    what it was asked, in order."""
 
     boots_from_host = False
     death = None
@@ -215,6 +245,7 @@ class DriverOfACardThatSpeaks:
         self._asked = 0
         self._channels_given = 0
         self.channels_in_use = []
+        self.opcodes = []
         self.speaks(version)
 
     def speaks(self, version):
@@ -254,11 +285,16 @@ class DriverOfACardThatSpeaks:
 
     def send(self, request):
         yield from ()
-        self._asked = Request.from_bytes(request).id
+        sent = Request.from_bytes(request)
+        self._asked = sent.id
+        self.opcodes.append(sent.opcode)
 
     def receive(self):
         yield from ()
         return Response(self._asked, accelerator_response.STATUS_OK).to_bytes()
+
+    def poll(self):
+        return (yield from self.receive())
 
     def contents(self, buffer):
         yield from ()
@@ -304,6 +340,10 @@ class AChannel:
     def enable(self):
         yield from ()
         self.is_enabled = True
+
+    def enabled(self):
+        yield from ()
+        return self.is_enabled
 
     def close(self):
         yield from ()
