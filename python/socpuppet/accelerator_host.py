@@ -26,7 +26,7 @@ from __future__ import annotations
 import abc
 import contextlib
 from collections.abc import Callable, Iterator
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, Self
 
 from socpuppet.accelerator_boot import CardBoot, CardImages, ImageSource
 from socpuppet.accelerator_errors import (
@@ -312,11 +312,36 @@ class Handle(int):
 
     def __new__(
         cls, handle: int, life: int, channel: CardChannel | None = None
-    ) -> Handle:
+    ) -> Self:
         """The card's `handle`, given in its `life` on `channel`."""
         made = super().__new__(cls, handle)
         made.life = life
         made.channel = channel
+        return made
+
+
+class Activation(Handle):
+    """A handle the card gave for a program with an engine of its own.
+
+    A run names it where it would name the program (`CardUser.activate`). It
+    is the user's who activated the program, and of one life of the card's,
+    as a program's handle is. `engines` has the number of each engine it has,
+    counted from 0.
+    """
+
+    engines: tuple[int, ...]
+
+    def __new__(
+        cls,
+        handle: int,
+        life: int,
+        channel: CardChannel | None = None,
+        *,
+        engines: tuple[int, ...] = (),
+    ) -> Self:
+        """The card's `handle`, given in its `life` on `channel`."""
+        made = super().__new__(cls, handle, life, channel)
+        made.engines = engines
         return made
 
 
@@ -350,6 +375,17 @@ class Job(NamedTuple):
     output: HostBuffer
     life: int
     channel: CardChannel | None = None
+
+
+class _Asked(NamedTuple):
+    """A request the card has been sent: its ID, and when and where it was.
+
+    `life` and `channel` are as a `Job`'s.
+    """
+
+    id: int
+    life: int
+    channel: CardChannel | None
 
 
 class CardUser(abc.ABC):
@@ -484,11 +520,52 @@ class CardUser(abc.ABC):
             Request(opcode=accelerator_request.OPCODE_UNLOAD, handle=handle)
         )
 
+    def activate(self, handle: int) -> Steps[Activation]:
+        """Set an idle engine aside for a program, and return its activation.
+
+        Runs name the activation in the program's place, and need not wait
+        for any other's: each activation has an engine of its own, which does
+        its runs one at a time. So runs on two activations of one user's may
+        end in either order. Whoever activates a program deactivates it.
+
+        The card does not wait for an engine to be idle, and one that is on
+        a run of a program that is not activated is not. A program is
+        activated once at a time, and until it is deactivated its own handle
+        cannot be run or unloaded.
+        """
+        yield from self.check(handle)
+        response = yield from self._ask_about(
+            accelerator_request.OPCODE_ACTIVATE, handle
+        )
+        return Activation(
+            response.handle,
+            self._life,
+            self._channel,
+            engines=tuple(
+                number
+                for number in range(response.engines.bit_length())
+                if response.engines >> number & 1
+            ),
+        )
+
+    def deactivate(self, activation: int) -> Steps[None]:
+        """Give an activation's engine back. The program stays loaded.
+
+        ⚠️ It stops nothing. The card waits for the runs that were sent to
+        the activation before it, whose outputs can still be waited for, and
+        so does this. For a run that may never end, `abort` it first.
+        """
+        yield from self.check(activation)
+        yield from self._ask_about(
+            accelerator_request.OPCODE_DEACTIVATE, activation
+        )
+
     def execute(
         self, handle: int, input_: bytes, output_length: int, *, entry: int = 0
     ) -> Steps[Job]:
         """Start a run of a program on `input_`. `wait` for its output.
 
+        `handle` is the program's, or its activation's (`activate`).
         `entry` is which of the program's entries to run
         (`sp.Program.entry`): its first, unless told. Runs can be started
         one after another and waited for later.
@@ -519,7 +596,7 @@ class CardUser(abc.ABC):
             raise
         return Job(id_, input_buffer, output, self._life, self._channel)
 
-    def finished(self, job: Job) -> Steps[bool]:
+    def finished(self, job: Job | _Asked) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
 
         If it has, `wait` for it gives its output, or raises, at once. A
@@ -559,13 +636,7 @@ class CardUser(abc.ABC):
         """
         self._refuse_anothers(job)
         try:
-            while not (yield from self.finished(job)):
-                yield from self.interrupted()
-            if job.id not in self._early:
-                lost = yield from self._loss_of(job)
-                assert lost is not None, "It has finished, or is lost."
-                raise lost
-            response = self._early.pop(job.id)
+            response = yield from self._answer_to(job)
             _check(accelerator_request.OPCODE_EXECUTE, response)
             return (yield from self._driver.contents(job.output))
         finally:
@@ -574,6 +645,9 @@ class CardUser(abc.ABC):
 
     def abort(self, job: Job) -> Steps[None]:
         """Have the card stop `job`, and every run started before it.
+
+        That is every run of this user's, whichever activation it is on. The
+        activations stay.
 
         Each ends with the status ABORTED, which its `wait` raises as an
         AcceleratorError, whether it had started or not: its `DETAIL` says
@@ -614,7 +688,7 @@ class CardUser(abc.ABC):
         """The channel this user has, or None for the card itself."""
         return None
 
-    def _refuse_anothers(self, given: Handle | Loading | Job) -> None:
+    def _refuse_anothers(self, given: Handle | Loading | Job | _Asked) -> None:
         """Raise ValueError if `given` came of another user of the card.
 
         💡 A run's ID says too little: each channel counts its own from 1, so
@@ -637,7 +711,7 @@ class CardUser(abc.ABC):
         """Look for a reset of the card, and forget what it held then."""
 
     @abc.abstractmethod
-    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+    def _loss_of(self, sent: Job | Loading | _Asked) -> Steps[Exception | None]:
         """Why `sent` will never be answered, as the error to say so with.
 
         None if it may yet be.
@@ -654,13 +728,44 @@ class CardUser(abc.ABC):
         A plain number, not a Handle, is sent as it is: it says nothing of
         when it was given.
         """
-        if isinstance(handle, Handle) and handle.life != self._life:
+        if not isinstance(handle, Handle) or handle.life == self._life:
+            return
+        if isinstance(handle, Activation):
             raise StaleHandle(
-                f"Handle {int(handle)} was given before the card was last "
-                "reset, and the card has forgotten that program: the same "
-                "number may now be another's. Load the program again, and "
-                "use the handle that load gives."
+                f"Activation {int(handle)} was given before the card was last "
+                "reset, and the card has forgotten it and its program: the "
+                "same number may now be another's. Load the program again, "
+                "and activate it."
             )
+        raise StaleHandle(
+            f"Handle {int(handle)} was given before the card was last "
+            "reset, and the card has forgotten that program: the same "
+            "number may now be another's. Load the program again, and "
+            "use the handle that load gives."
+        )
+
+    def _ask_about(self, opcode: int, handle: int) -> Steps[Response]:
+        """Ask for `opcode` of what `handle` names, and wait for the answer.
+
+        Raises AcceleratorError unless the card did as asked. 💡 The answer
+        may have to wait for a run, so whoever waits hears of a reset too.
+        """
+        id_ = yield from self.send(Request(opcode=opcode, handle=handle))
+        response = yield from self._answer_to(
+            _Asked(id_, self._life, self._channel)
+        )
+        _check(opcode, response)
+        return response
+
+    def _answer_to(self, sent: Job | _Asked) -> Steps[Response]:
+        """Wait for the answer to `sent`, or raise why there will be none."""
+        while not (yield from self.finished(sent)):
+            yield from self.interrupted()
+        if sent.id not in self._early:
+            lost = yield from self._loss_of(sent)
+            assert lost is not None, "It has finished, or is lost."
+            raise lost
+        return self._early.pop(sent.id)
 
     def _ask_expecting_ok(self, request: Request) -> Steps[Response]:
         """`ask`, and raise AcceleratorError unless the card did as asked."""
@@ -889,7 +994,7 @@ class Card(CardUser):
             self._disabled_by_a_reset = True
             self._started_again(self._driver.death)
 
-    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+    def _loss_of(self, sent: Job | Loading | _Asked) -> Steps[Exception | None]:
         """Why `sent` will never be answered: the card was reset since."""
         yield from self._look_for_a_reset()
         if sent.life == self._life:
@@ -967,7 +1072,7 @@ class CardChannel(CardUser):
             else:
                 self._keep(response)
 
-    def finished(self, job: Job) -> Steps[bool]:
+    def finished(self, job: Job | _Asked) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
 
         As `Card.finished`. ⚠️ A run whose output has not been fetched when
@@ -1012,7 +1117,7 @@ class CardChannel(CardUser):
         if end is not None:
             raise end
 
-    def _loss_of(self, sent: Job | Loading) -> Steps[Exception | None]:
+    def _loss_of(self, sent: Job | Loading | _Asked) -> Steps[Exception | None]:
         """Why `sent` will never be answered: the channel is no more."""
         return (yield from self._why_it_ended())
 
