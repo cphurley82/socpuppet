@@ -125,8 +125,8 @@ What it checks, since a program is not trusted with the card's DMA:
 | Ioctl | Takes, gives | Does |
 |---|---|---|
 | `DRM_IOCTL_SOCPUPPET_CREATE_BO` | `size` in; `handle`, `address` out | Makes a buffer object (BO) of DMA memory, which the program maps with `mmap` at `address`; a request names a buffer by that address. |
-| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Sets the file's rings up, both empty, and enables its channel, and the card first if it is not enabled: returns once the firmware says it is ready, or `ETIMEDOUT` after 10 s. Every request of the file's not yet answered is forgotten, and its programs with them; other files go on as they were. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. |
-| `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage`, `channels` out | Whether the file's channel is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): with a card reset behind the program's back it is not. How many data channels the card has (`channels`). Whether this driver boots it (`DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`), which is so of [a card with no flash](#a-card-that-boots-from-its-host), whatever that card is doing. And how its last boot ended: [the errors](#when-a-boot-fails). A program built before a field was there passes a shorter struct, and gets those it knows. |
+| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Sets the file's rings up, both empty, and enables its channel, and the card first if it is not enabled: returns once the firmware says it is ready, or `ETIMEDOUT` after 10 s. Every request of the file's not yet answered is forgotten, and its programs with them; other files go on as they were. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. `ENOTRECOVERABLE` for [a card that keeps dying](#a-card-that-dies). |
+| `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage`, `channels`, `fatal`, `fatal_where` out | Whether the file's channel is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): with a card reset behind the program's back it is not. How many data channels the card has (`channels`). Whether this driver boots it (`DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`), which is so of [a card with no flash](#a-card-that-boots-from-its-host), whatever that card is doing. And how its last boot ended: [the errors](#when-a-boot-fails). And what the card died of (`fatal`, `fatal_where`), if [that](#a-card-that-dies) is why the file has no channel. A program built before a field was there passes a shorter struct, and gets those it knows. |
 | `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight, `ETIMEDOUT` if the ring has no room for 10 s. On a data channel, `EPERM` for an `ASSIGN_ID` and `ENOENT` for a program that is not the file's. |
 | `DRM_IOCTL_SOCPUPPET_RECEIVE` | `response`, `length`, `timeout_ms` in | Takes the next response, sleeping on the card's interrupt for up to `timeout_ms`: `EAGAIN` if none waits and `timeout_ms` is 0, `ETIMEDOUT` if none came. |
 | `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the file's run of request `id` and every run of its own before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
@@ -221,6 +221,7 @@ echo 0x3c > /sys/bus/pci/devices/0000:00:01.0/accelerator_id
 | `EINTR` | The program was killed |
 | `ENOMEM` | The kernel has no memory for the request |
 | a boot's own | The card boots from its host, and its boot failed: [the errors](#when-a-boot-fails) |
+| `ENOTRECOVERABLE` | The card [died too often](#a-card-that-dies) for the driver to try it again |
 
 💡 **Why a file, and not an ioctl.** An ioctl is made on an open file, and on such a card an open file has a data channel. A manager would hold one that a user could have, and could not come in at all with each in use. debugfs would not do either: it is for looking into a driver, and a machine may be without it. The driver does wait like `ENABLE`, looking at the card every millisecond instead of sleeping until its interrupt, because a card reset behind its back interrupts nobody.
 
@@ -267,7 +268,7 @@ A card can be reset by something other than its driver: a crash, or a write to i
 - **`DRM_IOCTL_SOCPUPPET_RECEIVE` fails with `EIO`** if the driver had taken responses from the ring: the card's end of the ring is back at slot 0, the two no longer agree, and what is in the slots is not an answer. ⚠️ If both happen to be at slot 0, the ring looks empty, and it is `EAGAIN` or `ETIMEDOUT` as if the card were slow. And a program already asleep in it sleeps until its timeout, since no interrupt comes.
 - **`DRM_IOCTL_SOCPUPPET_ENABLE` starts again**: a card that boots from its host is booted, the rings are set up afresh, and the buffers of the requests the card never answered are let go.
 
-🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus.
+🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus. This one has a card's own word when it stops, if the card [reports its errors](#the-cards-errors).
 
 ### A card that boots from its host
 
@@ -379,6 +380,62 @@ except sp.CardBootRefused as refusal:
 - **`boot_log`**, the error's and the card's, is the file in debugfs. ⚠️ Root alone may read it, so for another user, or with debugfs not mounted, it is empty, and the kernel's log is where to look.
 - **Opening the card again boots it again** after a failure, as over any host: the runtime asks for a `RESET` where it finds that the last boot failed. So mend the file and open the card.
 - 🎓 **A missing file is where the two hosts differ.** The runtime with no firmware to give is asked for it by the card's loader, and says so, which is a refusal. The driver looks for both files before it starts, and the card never hears of it.
+
+### The card's errors
+
+A card made to report its errors says when something went wrong inside it: how bad it was, **corrected** (nobody noticed), **contained** (one user's run is lost) or **fatal** (the card has died), and which part of the card it arose in, its **source**. [The card's errors](card-errors.md) is the page about that. This driver is the one the card tells. It takes the card's event interrupt, and does [the seven things a host's driver has to](card-errors.md#what-the-hosts-driver-has-to-do), whether a program has the card open or not. A card that does not report errors is as it was: no interrupt for them, and none of the files below.
+
+**Each error is a line in the kernel's log**, which `dmesg` shows. One of each kind:
+
+```text
+socpuppet_accel 0000:00:04.0: error 1: MEMORY CORRECTED, at 0x800000
+socpuppet_accel 0000:00:04.0: error 2: MEMORY CONTAINED, at 0x1c0, hit channel 1
+socpuppet_accel 0000:00:04.0: error 3: ENGINE CONTAINED, step 0, hit channel 2, failed request 3
+socpuppet_accel 0000:00:04.0: error 4: LINK CONTAINED, the switch's port 0
+socpuppet_accel 0000:00:04.0: error 5: MEMORY FATAL, at 0x10
+```
+
+The number is the card's own, from 1 at each reset. A corrected error is a warning to the kernel, a contained one an error and a fatal one critical, so `dmesg --level crit,err` leaves out what nobody has to act on. Errors that the card had no room to write a record of are a gap in the numbers, `(4 before it have no record)`, and a line that says how many there are.
+
+💡 **A storm does not fill the log.** A memory chip on its way out corrects errors by the thousand. The driver uses the kernel's own rate limit: ten lines in five seconds, and then the kernel says how many it left out (`callbacks suppressed`). Each severity has a limit of its own, so a thousand corrected errors do not hide the one that was not. The counts have them all.
+
+**The counts are files in sysfs**, in the card's folder there, a number in each, for anyone to read:
+
+```text
+$ cd /sys/class/accel/accel0/device
+$ grep . errors/memory_* errors_total/memory_*
+errors/memory_contained:0
+errors/memory_corrected:1000
+errors/memory_fatal:0
+errors_total/memory_contained:1
+errors_total/memory_corrected:1002
+errors_total/memory_fatal:0
+```
+
+| Folder | Has |
+|---|---|
+| `errors/` | How many since the card was last reset, from its registers: a file for each source (`memory`, `link`, `engine`, `firmware`) and severity (`corrected`, `contained`, `fatal`), and `without_record`, how many of them no record was written of |
+| `errors_total/` | The same twelve, for as long as this driver has had the card: it reads the counts just before each reset of its own. ⚠️ What a card had just before somebody else's reset is lost |
+
+🎓 PCI Express has the same in Linux, for a link's errors: `aer_dev_correctable` and its two siblings, in the same folder. Those have a line for each kind of error. Here it is one number a file, which is sysfs's own rule, and what a program that collects such counts likes best.
+
+**From Python**, `card.errors()` gives these counts as an [`sp.CardErrors`](card-errors.md#reading-them-from-python), whoever the program runs as. ⚠️ Its `records` are empty here. A card has one event ring and may have many users, and a record that one of them took would be lost to the rest, so the log is where they go.
+
+#### A card that dies
+
+A card that has had a fatal error has stopped, and only a reset mends it. The driver does that by itself, at once:
+
+1. It logs the error, and the death, on a line that no rate limit holds back: `the card died: MEMORY, at 0x10. It is reset, and its users' programs are gone`. A firmware that hangs has nothing to say, so the card's watchdog says it: `the card died: FIRMWARE, which hung, and its watchdog bit`.
+2. It ends every request in flight. `SEND`, `RECEIVE` and `ABORT` fail with `EIO` and `poll` wakes, as after [any reset](#several-users-of-one-card), on a card with no data channels too. What is different is that `STATE` says why: `fatal` and `fatal_where` are what the card died of, until the file is enabled again.
+3. It adds the counts to the totals, resets the card, and [boots it](#a-card-that-boots-from-its-host) if it boots from its host. One that dies in the middle of a boot is booted from the start.
+
+A program sees what it sees [over any host](card-errors.md#reading-them-from-python): its run raises `sp.CardWasReset`, or `sp.ChannelLost` on a channel, whose `death` says what of. `card.recover()`, or the next request, has the use of the card again, and its programs have to be loaded again.
+
+**A card that keeps dying is left down.** After three deaths running, with no request answered in between, the driver says so and brings it up no more: `ENABLE` fails with `ENOTRECOVERABLE`, which the runtime raises as `sp.CardKeepsDying`. A `RESET`, `card.reset()`, tries again. On a card with data channels that takes root.
+
+🚧 **Not here yet**: a tracepoint for each error, which is how the kernel's RAS (reliability, availability and serviceability) tools, such as `rasdaemon`, collect errors as data and not as lines of text. 🎓 The kernel's EDAC subsystem counts memory errors too, but those of the host's own memory controllers, which a card's memory is not behind.
+
+`tools/guest/read_a_cards_errors.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_reads_a_cards_errors.py`.
 
 ### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 
@@ -538,7 +595,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
   - **In the QEMU guest** the kernel sets aside 128 MiB of its 512 for the contiguous memory allocator (CMA) at boot, so its BOs can be that big, and `tools/guest/load_a_big_program.py` loads a program of 32 MiB. A model of hundreds of megabytes, such as SmolLM2-135M's 538 MB, needs a guest with more memory and a bigger CMA.
   - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module and UIO's are built beside it, so a BO there is 4 MiB at most.
   - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
-- 🚧 **The card's errors.** A [card that reports them](card-errors.md) keeps its counts and its records to itself here: `card.errors()` raises `sp.NoErrorReports`, and a card that has died is one that does not answer.
+- 🚧 **A tracepoint for each of the card's errors**, and with it the kernel's RAS tools, [as above](#a-card-that-dies).
 - **Fairness between users, and walls.** Each has a turn at the card, and [no more](accelerator-card.md#what-it-leaves-out): a user with long runs holds the others up, and one can fill the card's memory.
 - **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
@@ -547,7 +604,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 
 ## Under the hood
 
-- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `errors.c` its errors, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
-- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, `tests/python/test_qemu_guest_gives_a_card_its_id.py` with one that is given its ID beside them, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.
+- `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, `tests/python/test_qemu_guest_gives_a_card_its_id.py` with one that is given its ID beside them, `tests/python/test_qemu_guest_reads_a_cards_errors.py` with one that has errors and dies, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.

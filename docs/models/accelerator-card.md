@@ -751,7 +751,7 @@ A card described with `errors=True` can tell its host what goes wrong inside it:
 - A run of a program whose memory went bad raises `sp.CardMemoryError`: load the program again.
 - A card that had an error it cannot go on from has **died**. The runtime resets it and brings it back at its next use, and a run that was waiting raises `sp.CardWasReset`, or `sp.ChannelLost` on a channel, whose `death` says what of.
 
-The card's firmware reports errors, and so does 🎭 the stand-in for it; the runtime reads them, and 🚧 the Linux driver does not yet. [The card's errors](card-errors.md) is the page, with an example.
+The card's firmware reports errors, and so does 🎭 the stand-in for it; the runtime reads them, and under Linux [the driver](card-linux-driver.md#the-cards-errors) logs and counts them. [The card's errors](card-errors.md) is the page, with an example.
 
 ## Test it
 

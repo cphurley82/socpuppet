@@ -11,7 +11,7 @@ board.platform.run(sp.us(500))
 board.card.memory_errors.inject(0x20_0000, corrected=True)    # 🧵 and now its memory has one
 ```
 
-The hardware's side is built, and 🧵 the runtime reads what a card reports. The card's real firmware, the Zephyr application in [`firmware/accelerator`](../../firmware/accelerator/README.md), reports errors, and so does 🎭 the stand-in for it (`scripted_firmware()`). 🚧 The Linux driver does not read them.
+The hardware's side is built, and 🧵 the runtime reads what a card reports. The card's real firmware, the Zephyr application in [`firmware/accelerator`](../../firmware/accelerator/README.md), reports errors, and so does 🎭 the stand-in for it (`scripted_firmware()`). [The Linux driver](card-linux-driver.md#the-cards-errors) logs them, counts them in sysfs, and mends a card that has died.
 
 ## What an error is
 
@@ -189,7 +189,7 @@ How to read it: the first error stopped nobody. The second killed the card, so t
 | `events_lost` | How many of `counts` have no record. |
 | `records` | Every record the runtime has read, as `sp.ErrorRecord`s, the oldest first. `event` is what the card wrote, and `missed` how many errors just before it have no record: the gap in the numbers. Printed, one is a line for a log. |
 
-A card that does not report errors, or whose driver does not read them, raises `sp.NoErrorReports`, which says which it is.
+Under Linux, [through the card's driver](card-linux-driver.md#the-cards-errors), the counts and the totals are the driver's, and `records` is empty: each record is a line in the kernel's log instead. A card that does not report errors raises `sp.NoErrorReports`.
 
 **What each error does to a program of yours:**
 
@@ -245,6 +245,8 @@ The contract leaves some of it to the firmware. This is what `firmware/accelerat
 ⚠️ **A `FATAL` can be left with no record and not counted as lost**, if the host disables the event ring in the same few instructions. After `FATAL` the frontend takes one more word from the firmware, `EVENT_TAIL` or `EVENTS_LOST`. If the ring is disabled between the firmware's last look at it and its write of `EVENT_TAIL`, the frontend drops that write, and it was the one. The error itself is not lost: `FATAL`, `FATAL_WHERE` and the counts have it. So a host that has disabled the ring believes those, and does not wait for `EVENTS_LOST` to account for the last error.
 
 ## What the host's driver has to do
+
+There are two of them: 🧵 the runtime (`python/socpuppet/accelerator_errors.py`), where it works the card's registers itself, and 🐧 [the Linux driver](card-linux-driver.md#the-cards-errors) (`drivers/accel/socpuppet/errors.c`).
 
 1. **Look before it uses any of this**: `STATUS.ERRORS` says whether the card has it.
 2. **Set the event ring up once the card is ready**, after every enable and every reset, with a handler on vector `EVENT_VECTOR`.
