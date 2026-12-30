@@ -760,6 +760,10 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 🚧 The hardware is all there is of them so far: the firmware runs everything on the first engine and leaves the others alone. When it uses them, a host will **activate** a loaded program: set an idle engine aside for it, so that two programs run at once and neither waits for the other. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
+### A workload that crashes
+
+🚧 Not built yet: a card that notices an engine which hangs or crashes, saves what may explain it, resets that engine alone, and tells the one user it concerns. Today an engine that hangs stays so until the whole card is reset. [The card's crashes](card-crashes.md) is a draft of the contract, to be argued with first.
+
 ## Test it
 
 | To see | Run | It needs |
