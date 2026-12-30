@@ -397,6 +397,8 @@ socpuppet_accel 0000:00:04.0: error 5: MEMORY FATAL, at 0x10
 
 The number is the card's own, from 1 at each reset. A corrected error is a warning to the kernel, a contained one an error and a fatal one critical, so `dmesg --level crit,err` leaves out what nobody has to act on. Errors that the card had no room to write a record of are a gap in the numbers, `(4 before it have no record)`, and a line that says how many there are.
 
+⚠️ The card's word for where its last record is, `EVENT_TAIL`, is not trusted. If the ring has no such slot, the driver says so once, reads no record until the tail is one that it has, and shows the counts as before.
+
 💡 **A storm does not fill the log.** A memory chip on its way out corrects errors by the thousand. The driver uses the kernel's own rate limit: ten lines in five seconds, and then the kernel says how many it left out (`callbacks suppressed`). Each severity has a limit of its own, so a thousand corrected errors do not hide the one that was not. The counts have them all.
 
 **The counts are files in sysfs**, in the card's folder there, a number in each, for anyone to read:

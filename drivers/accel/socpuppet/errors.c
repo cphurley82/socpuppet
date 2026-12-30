@@ -219,6 +219,21 @@ static void sp_errors_log_the_lost(struct sp_errors *errors)
 			 lost);
 }
 
+/* Whether the ring has a slot @tail: a card's word is not taken for where to
+ * read. Say so in the log if it has not, once until it has.
+ */
+static bool sp_errors_is_a_slot(struct sp_errors *errors, u32 tail)
+{
+	bool is_a_slot = tail < SP_EVENT_SLOTS;
+
+	if (!is_a_slot && !errors->has_a_bad_tail)
+		dev_err(errors->dev,
+			"the card has its event ring's tail at %u, and the ring has %u slots: no record is read until the tail is one of them\n",
+			tail, SP_EVENT_SLOTS);
+	errors->has_a_bad_tail = !is_a_slot;
+	return is_a_slot;
+}
+
 bool sp_errors_read_records(struct sp_errors *errors)
 {
 	bool is_a_slot;
@@ -227,8 +242,7 @@ bool sp_errors_read_records(struct sp_errors *errors)
 	if (!errors->reported)
 		return false;
 	tail = sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_TAIL);
-	/* A card's word is not taken for where to read. */
-	is_a_slot = tail < SP_EVENT_SLOTS;
+	is_a_slot = sp_errors_is_a_slot(errors, tail);
 	/* After the tail, which would be a new card's otherwise, and the ring's
 	 * old records news.
 	 */

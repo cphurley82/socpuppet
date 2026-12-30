@@ -57,6 +57,8 @@ A_CRASH = ASKS + 5
 A_HANG = ASKS + 6
 DEATHS_RUNNING = ASKS + 7
 A_DEATH_IN_A_BOOT = ASKS + 8
+A_BAD_TAIL = ASKS + 9
+A_MENDED_TAIL = ASKS + 10
 HOW_MANY_IN_A_STORM = 1000
 #: An address in the card's memory that no program has.
 NOBODYS = 0x80_0000
@@ -71,6 +73,8 @@ HANG = machine_code([SPIN])
 #: How many times a card that keeps dying does: as many as its driver puts up
 #: with (docs/models/card-linux-driver.md).
 DEATHS = 3
+#: Not a slot of the event ring that the card's driver makes, which has 32.
+NO_SLOT = 40
 #: What a card runs, and who starts it.
 THE_STAND_IN = "the stand-in"
 ZEPHYR = "Zephyr"
@@ -125,6 +129,19 @@ def a_death_in_a_boot(card):
     yield sp.write32(FRONTEND_BASE + accelerator_frontend.EVENTS_LOST, 1)
 
 
+def a_bad_tail(card):
+    """The card's word for where its last record is is wrong, for a while."""
+    tail = FRONTEND_BASE + accelerator_frontend.EVENT_TAIL
+    was = yield sp.read32(tail)
+    yield sp.write32(tail, NO_SLOT)
+    while True:
+        asked = yield sp.read32(FRONTEND_BASE + accelerator_frontend.ABORT)
+        if asked & WHAT == A_MENDED_TAIL:
+            break
+        yield sp.wait(sp.us(100))
+    yield sp.write32(tail, was)
+
+
 def until_the_card_is(*, ready):
     while True:
         control = yield sp.read32(FRONTEND_BASE + accelerator_frontend.CONTROL)
@@ -140,6 +157,7 @@ DOES = {
     A_DEATH: a_death,
     DEATHS_RUNNING: deaths_running,
     A_DEATH_IN_A_BOOT: a_death_in_a_boot,
+    A_BAD_TAIL: a_bad_tail,
 }
 
 
@@ -245,6 +263,7 @@ def scenes(request, firmware, the_files):
         "a_bad_program",
         "a_bad_step",
         "a_reset",
+        "a_bad_tail",
         "a_storm",
         files=the_files,
     )
@@ -308,6 +327,23 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
         assert scenes["after a reset"] == [
             "error 1: MEMORY CORRECTED, at 0x800000"
         ]
+
+    def test_a_record_where_the_ring_has_no_slot_is_said_once_and_not_read(
+        self, scenes
+    ):
+        assert scenes["a bad tail"] == [
+            "the card has its event ring's tail at 40, and the ring has 32 "
+            "slots: no record is read until the tail is one of them"
+        ]
+        assert scenes["a bad tail, the driver"] == ["waits"]
+
+    def test_once_the_card_has_mended_that_its_records_are_read_again(
+        self, scenes
+    ):
+        [line] = scenes["a bad tail, mended"]
+
+        assert re.fullmatch(r"error \d+: MEMORY CORRECTED, at 0x800000", line)
+        assert scenes["a bad tail, spam's job"] == ["right"]
 
     def test_a_storm_of_them_is_all_counted_and_does_not_flood_the_log(
         self, scenes

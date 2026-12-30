@@ -59,6 +59,8 @@ struct sp_errors {
 	bool set_up;
 	/* The slot of the next record. */
 	u32 head;
+	/* The card has the tail where the ring has no slot, and the log says so. */
+	bool has_a_bad_tail;
 	/* The number of the last error there is a record of. */
 	u32 last;
 	/* How many errors since the reset are seen to: their records are read, or

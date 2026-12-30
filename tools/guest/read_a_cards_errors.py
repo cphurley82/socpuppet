@@ -19,10 +19,12 @@ behind the IDs of the card's runs, so the card has none to stop.
 import enum
 import itertools
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
 
 from bring_up_the_blade import the_blade_opened
 from drive_the_cards import X, Y, matrices
@@ -87,6 +89,10 @@ class Ask(enum.IntEnum):
     DEATHS_RUNNING = 0x9EED_0007
     #: The card dies the next time it boots, as its loader runs.
     A_DEATH_IN_A_BOOT = 0x9EED_0008
+    #: The card says that its event ring's last record is where the ring has no
+    #: slot, until it is asked to mend that.
+    A_BAD_TAIL = 0x9EED_0009
+    A_MENDED_TAIL = 0x9EED_000A
 
 
 #: Tells two of the same from each other: the board does each once.
@@ -256,6 +262,49 @@ def a_reset() -> None:
         had = the_log()
         ask_the_board(Ask.A_CORRECTED_ERROR)
         say("after a reset", *new_in_the_log(had))
+
+
+def a_bad_tail() -> None:
+    """Have the card name a slot that its event ring has not got."""
+    with users(1) as (spam,):
+        before = the_log()
+        ask_the_board(Ask.A_BAD_TAIL)
+        new_in_the_log(before)
+        # The driver looks again as another user comes.
+        with users(1):
+            say("a bad tail", *the_log()[len(before) :])
+        say("a bad tail, the driver", how_its_thread_is())
+        ask_the_board(Ask.A_MENDED_TAIL)
+        time.sleep(UNDER_WAY)
+        before = the_log()
+        ask_the_board(Ask.A_CORRECTED_ERROR)
+        say("a bad tail, mended", *new_in_the_log(before))
+        say("a bad tail, spam's job", spam.job())
+
+
+def how_its_thread_is() -> str:
+    """Whether the driver's thread for the card's errors waits for one.
+
+    If not, it is at work all the time, with nothing to do. The kernel names
+    an interrupt's thread for the interrupt and as much as it has room for of
+    its name, which is the card's address and more.
+    """
+    [thread] = (
+        each.parent
+        for each in Path("/proc").glob("[0-9]*/comm")
+        if re.match(rf"irq/\d+-{ADDRESS[:4]}", each.read_text())
+    )
+
+    def ran_for() -> int:
+        # What follows the name, which may have spaces: the state, and after 10
+        # more fields the time it ran for, the kernel's part being the second.
+        fields = (thread / "stat").read_text().rpartition(")")[2].split()
+        return int(fields[12])
+
+    ran = ran_for()
+    time.sleep(UNDER_WAY)
+    hundredths = ran_for() - ran
+    return "waits" if hundredths < 100 * UNDER_WAY / 10 else "goes round"
 
 
 def what_it_died_of(user: User) -> str:
@@ -447,6 +496,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "a_bad_step": a_bad_step,
     "a_storm": a_storm,
     "a_reset": a_reset,
+    "a_bad_tail": a_bad_tail,
     "a_death": a_death,
     "a_crash": a_crash,
     "a_hang": a_hang,
