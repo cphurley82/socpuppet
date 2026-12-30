@@ -5,7 +5,8 @@ This page is the contract for an [accelerator card](accelerator-card.md) with se
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other, but for the one in an error's record.
 - ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
-- 🚧 **The 🧵 runtime and the kernel's driver** have no way to ask for an activation yet.
+- ✅ **The 🧵 runtime** [activates and deactivates](#-from-python).
+- 🚧 **The kernel's driver** has no way to ask for an activation yet.
 
 ## What it stands for
 
@@ -195,17 +196,68 @@ The rule of [the card's errors](card-errors.md) holds for each engine alone: wha
 
 ## 🧵 From Python
 
-🚧 A sketch, of names that do not exist yet:
+✅ A user of a card, the `sp.Card` itself or [an `sp.CardChannel`](accelerator-card.md#several-users-of-one-card), activates what it has loaded, and gives the activation wherever a program's handle went before:
 
-```text
-board = accelerator(host=host, firmware=..., channels=2, engines=2)
+```python
+import struct
+import socpuppet as sp
+from socpuppet import tensor_operations as ops
+from socpuppet.boards.accelerator import (
+    accelerator,
+    bring_up_the_card,
+    scripted_firmware,
+)
 
-spam = yield from card.open_channel()
-handle = yield from spam.load(image)
-running = yield from spam.activate(handle)      # sp.NoEngine if there is none
-output = yield from spam.run(running, x, 4)     # wherever a handle went before
-yield from spam.deactivate(running)
+def adding(number):
+    """A program that adds `number` to the float it is given."""
+    program = sp.Program()
+    x = program.input(4)
+    more = program.constant(struct.pack("<f", number))
+    y = program.scratch(4)
+    program.step(ops.ADD, [x, more], y, parameters=(1, 1))
+    program.output(y)
+    return program.image()
+
+answers = []
+
+def host():
+    card = yield from bring_up_the_card()
+    spam = yield from card.open_channel()
+    handle = yield from spam.load(adding(1))
+    running = yield from spam.activate(handle)        # sp.NoEngine if none is idle
+    print("engine", *running.engines)
+    output = yield from spam.run(running, struct.pack("<f", 0.5), 4)
+    yield from spam.deactivate(running)               # the program stays loaded
+    yield from card.close()
+    answers.append(output)
+
+board = accelerator(host=host, firmware=scripted_firmware().script, channels=2, engines=2)
+board.platform.build()
+board.platform.run_until(lambda: answers, timeout=sp.ms(100))
+print(*struct.unpack("<f", answers[0]))
 ```
+
+It prints `engine 0` and `1.5`. For two workloads that do run at once there is `examples/card_engines.py`, which says when each run starts and ends.
+
+- **An activation is a handle like a program's.** It belongs to the user that asked for it, and to the card's life: another user's is a `ValueError`, and one from before a reset is `sp.StaleHandle`, with nothing sent. On a channel, which goes with the reset, that is `sp.ChannelLost`. `activation.engines` has the numbers of its engines, and today that is one. Which one is the firmware's to choose.
+- **Several runs of one user's can be under way at once**, one on each activation. `execute` starts each, and `wait` gives each its own output, in whichever order they end and you ask. A second run on the same activation waits behind the first, unless it is refused, which it hears at once.
+- **How many engines there are** is in `card.identify()`, or a channel's: `engines` is how many the card has, and `idle_engines` how many of them were idle when it looked. ⚠️ That is a look and no promise: another user may have the last one a moment later. So do not ask first whether there is one; `activate`, and be ready for `sp.NoEngine`. Both are 0 from firmware that has no activations.
+- **`deactivate` stops nothing.** It waits for the runs sent before it, whose outputs are there to `wait` for afterwards. For a run that may never end, `abort` it first. `abort` stops every run of yours sent before that one as well, on any activation.
+- **Closing a channel gives everything back**: its runs are stopped, its engines idle and its programs gone, with no `deactivate` needed.
+
+When the card says no, the runtime raises an `sp.AcceleratorError` whose `status` is the card's, and whose message says what to do:
+
+| `status` | When | What to do |
+|---|---|---|
+| `NO_ENGINE`, which is an `sp.NoEngine` | From `activate`: no engine is idle | Ask again if one was only on a borrowed run, or deactivate something |
+| `NO_ENGINE`, again an `sp.NoEngine` | From a run that named a program: activations have every engine | Deactivate something, then run it again or activate it |
+| `ACTIVATED` | A run, an `unload` or an `activate` named a program that is activated | Name its activation, or deactivate it first |
+| `BAD_HANDLE` | It is no longer there, or it is the other kind of handle | Use what `load()` or `activate()` gave |
+| `UNKNOWN_OPCODE` | From `activate`: the firmware is from before activations, which the runtime finds out before it sends anything | Name the program itself in the run, or give the card newer firmware |
+
+💡 Which version the firmware speaks is asked once in a card's life. Opening a channel asks it already; a `Card` that never opened one asks at its first `activate`, behind whatever it has under way.
+
+🚧 This is for a host that works the card's registers itself: the scripted one, and a program that reaches the card through VFIO or vfio-user. The kernel's driver has no way to ask for an activation yet.
 
 ## What the hardware has to do
 

@@ -115,10 +115,12 @@ set_tests_properties(example_boot_from_flash
 
 # The labs of the blade (docs/labs/blade.md), of a card's boot
 # (docs/labs/card-boot.md), of its users (docs/labs/channels.md), of its
-# errors (docs/labs/card-errors.md) and of the grid (docs/labs/grid.md): each
-# runs on 🎭 the stand-in for the cards' firmware, so it needs no image.
+# errors (docs/labs/card-errors.md) and of the grid (docs/labs/grid.md), and
+# 🚧 one that has no lab yet, card_engines: each runs on 🎭 the stand-in for
+# the cards' firmware, so it needs no image.
 foreach(example blade_boot blade_fabric blade_mend blade_show card_boot
-                card_errors card_users grid_answers grid_mend grid_show)
+                card_engines card_errors card_users grid_answers grid_mend
+                grid_show)
   add_test(NAME example_${example}
     COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${PROJECT_SOURCE_DIR}/python
             ${SOCPUPPET_TEST_PYTHON} examples/${example}.py
@@ -133,7 +135,8 @@ set_tests_properties(
   example_host_and_ssd_hello example_chiplet_host_hello
   example_shell_from_python example_full_bootchain example_boot_from_flash
   example_blade_boot example_blade_fabric example_blade_mend example_blade_show
-  example_card_boot example_card_errors example_card_users
+  example_card_boot example_card_engines example_card_errors
+  example_card_users
   example_grid_answers example_grid_mend example_grid_show
   PROPERTIES LABELS example)
 
