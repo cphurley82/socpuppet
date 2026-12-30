@@ -154,10 +154,7 @@ static void sp_boot_listen_for_a_restart(struct sp_boot *boot)
 		      ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE_STAGE);
 }
 
-/* Reset the card. What it did before that is no news, and it interrupts for
- * nothing until it is told to.
- */
-static void sp_boot_reset_card(struct sp_boot *boot)
+void sp_boot_reset_card(struct sp_boot *boot)
 {
 	guard(spinlock_irqsave)(&boot->lock);
 	sp_boot_write(boot, ACCELERATOR_RINGS_RESET,
@@ -478,8 +475,7 @@ static void sp_boot_work(struct work_struct *work)
 	unsigned int i;
 
 	/* Whatever the card was in the middle of, it starts from its ROM. */
-	sp_boot_reset_card(boot);
-	boot->was_reset(boot);
+	boot->reset(boot);
 	scoped_guard(mutex, &boot->log_lock)
 		boot->log_length = 0;
 	booting.end.error = sp_boot_the_card(&booting);
@@ -488,7 +484,7 @@ static void sp_boot_work(struct work_struct *work)
 	 */
 	if (booting.end.error) {
 		sp_boot_repeat_its_last_words(boot);
-		sp_boot_reset_card(boot);
+		boot->reset(boot);
 	} else {
 		sp_boot_write(boot, ACCELERATOR_RINGS_BOOT_LOG_SIZE, 0);
 		sp_boot_listen_for_a_restart(boot);
@@ -510,9 +506,9 @@ static void sp_boot_work(struct work_struct *work)
 
 void sp_boot_init(struct sp_boot *boot, struct device *dev,
 		  void __iomem *registers, struct dentry *debugfs,
-		  void (*was_reset)(struct sp_boot *boot))
+		  void (*reset)(struct sp_boot *boot))
 {
-	boot->was_reset = was_reset;
+	boot->reset = reset;
 	boot->dev = dev;
 	boot->registers = registers;
 	INIT_WORK(&boot->work, sp_boot_work);

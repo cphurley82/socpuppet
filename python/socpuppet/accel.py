@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
-from socpuppet.accelerator_errors import CardErrors
+from socpuppet.accelerator_errors import CardErrors, ErrorCounts, SourceCounts
 from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_messages import HostBuffer
 from socpuppet.errors import (
@@ -105,6 +105,13 @@ DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST = 0x2
 _CHARACTER_DEVICES = Path("/sys/dev/char")
 #: The driver's file for a card's accelerator ID, among its PCI function's.
 _ID_FILE = "accelerator_id"
+#: Where the driver has how many errors a card has had, among its PCI
+#: function's: since it was last reset, and for as long as the driver has had
+#: it. Each is a folder with a file for each source and severity. The first has
+#: one more: how many of them have no record.
+_ERRORS = "errors"
+_ERRORS_TOTAL = "errors_total"
+_WITHOUT_RECORD = "without_record"
 #: Where the driver keeps each card's boot log, by its PCI address.
 _DEBUGFS = Path("/sys/kernel/debug/accel")
 
@@ -499,14 +506,29 @@ class AccelCardDriver(_CardFile):
         self._channels = kept
 
     def errors(self) -> Steps[CardErrors]:
-        """Raise NoErrorReports: 🚧 the kernel's driver reads none yet."""
+        """The counts that the kernel's driver has of the card's errors.
+
+        ⚠️ There are no `records` among them: the driver reads those, whoever
+        has the card open, and each is a line in the kernel's log. The totals
+        are for as long as the driver has had the card, which may be longer
+        than this program has.
+        """
         yield from ()
-        raise NoErrorReports(
-            "The card's Linux driver does not read the card's errors yet, so "
-            "there is no telling here whether it has had any, or has died of "
-            "one. Reach the card through VFIO, where the runtime works its "
-            "registers and reads them."
-        )
+        function = _function_of(os.fstat(self._device))
+        try:
+            return CardErrors(
+                counts=_counts_in(function / _ERRORS),
+                totals=_counts_in(function / _ERRORS_TOTAL),
+                events_lost=_count_in(function / _ERRORS / _WITHOUT_RECORD),
+                records=(),
+            )
+        except FileNotFoundError as error:
+            raise NoErrorReports(
+                "The card's Linux driver has no counts of its errors: this "
+                "card does not report them. Describe it so that it does, with "
+                "errors=True where its board is made. "
+                "docs/models/card-errors.md says what it will tell you."
+            ) from error
 
     def close(self) -> Steps[None]:
         """Let go of the card, and of every channel opened by this.
@@ -641,6 +663,26 @@ def _function_of(device: os.stat_result) -> Path:
     """Where sysfs has the PCI function whose device file has the status."""
     number = f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}"
     return (_CHARACTER_DEVICES / number / "device").resolve()
+
+
+def _counts_in(folder: Path) -> ErrorCounts:
+    """The counts the driver has in `folder`, a file for each."""
+    return ErrorCounts(
+        *(
+            SourceCounts(
+                *(
+                    _count_in(folder / f"{source}_{severity}")
+                    for severity in SourceCounts._fields
+                )
+            )
+            for source in ErrorCounts._fields
+        )
+    )
+
+
+def _count_in(file: Path) -> int:
+    """The number that is all there is in `file`."""
+    return int(file.read_text())
 
 
 def open_card(path: str | os.PathLike[str]) -> Card:

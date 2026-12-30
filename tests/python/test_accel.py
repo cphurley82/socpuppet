@@ -90,12 +90,51 @@ class TestWhenTheRuntimeWaitsForTheCardsInterrupt:
 
 
 class TestWhenAUserAsksTheKernelsDriverForItsCardsErrors:
-    def test_it_is_told_that_nobody_reads_them_yet(self, tmp_path):
+    @pytest.fixture
+    def card(self, tmp_path, monkeypatch):
+        """A card, a FIFO whose number is 0:0, in a sysfs of the test's own."""
         os.mkfifo(tmp_path / "accel0")
-        card = sp.Card(accel.AccelCardDriver(tmp_path / "accel0"))
+        (tmp_path / "0:0" / "device").mkdir(parents=True)
+        monkeypatch.setattr(accel, "_CHARACTER_DEVICES", tmp_path)
+        return sp.Card(accel.AccelCardDriver(tmp_path / "accel0"))
 
-        with pytest.raises(sp.NoErrorReports, match="Linux driver"):
-            list(card.errors())
+    def test_it_is_told_the_counts_that_the_driver_has_in_sysfs(
+        self, card, tmp_path
+    ):
+        function = tmp_path / "0:0" / "device"
+        put_counts(function / "errors", memory_corrected=2, without_record=1)
+        put_counts(
+            function / "errors_total", memory_corrected=5, engine_contained=7
+        )
+
+        errors = play(card.errors(), nothing_on_the_bus)
+
+        assert errors == sp.CardErrors(
+            counts=sp.ErrorCounts(memory=sp.SourceCounts(corrected=2)),
+            totals=sp.ErrorCounts(
+                memory=sp.SourceCounts(corrected=5),
+                engine=sp.SourceCounts(contained=7),
+            ),
+            events_lost=1,
+            records=(),
+        )
+
+    def test_it_is_told_so_if_the_card_does_not_report_any(self, card):
+        with pytest.raises(sp.NoErrorReports, match="errors=True"):
+            play(card.errors(), nothing_on_the_bus)
+
+
+def put_counts(folder, **counts):
+    """Have `folder` the files the driver has of its counts: each is 0, but
+    for `counts`."""
+    folder.mkdir()
+    names = [
+        f"{source}_{severity}"
+        for source in sp.ErrorCounts._fields
+        for severity in sp.SourceCounts._fields
+    ]
+    for name, count in (dict.fromkeys(names, 0) | counts).items():
+        (folder / name).write_text(f"{count}\n")
 
 
 class TestWhenAProgramClosesACardsFileTwice:

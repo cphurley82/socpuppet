@@ -14,7 +14,8 @@
  * Each channel has an MSI-X vector, which the card interrupts on when the
  * channel's response ring goes from empty to not. After those is the vector
  * of the card's forwarder, if it is joined to its neighbours, which links.c
- * hands to a fabric manager.
+ * hands to a fabric manager. The last is for the errors of a card that reports
+ * them, which errors.c logs and has the counts of.
  *
  * This driver owns what a host's kernel owns: the BAR, the vectors, the
  * rings and the memory the card's DMA reaches, the card's enable and its
@@ -64,6 +65,7 @@
 
 #include "boot.h"
 #include "channel.h"
+#include "errors.h"
 #include "socpuppet.h"
 #include "uapi/drm/socpuppet_accel.h"
 
@@ -85,6 +87,7 @@ struct sp_card {
 	struct drm_device drm;
 	void __iomem *registers;
 	struct sp_boot boot;
+	struct sp_errors errors;
 	/* Held while the card itself is reset or enabled. */
 	struct mutex starting;
 	/* Held while the driver has a question of its own for the card, on the
@@ -208,23 +211,31 @@ static void sp_wake_everyone(struct sp_card *card)
 		wake_up_all(&card->channels[i].answered);
 }
 
-/* A boot has reset the card, and nothing else tells the channels' files. */
-static void sp_boot_was_reset(struct sp_boot *boot)
+/* Reset the card, as at power-on, once what that wipes has been read. */
+static void sp_reset_now(struct sp_card *card)
 {
-	sp_wake_everyone(container_of(boot, struct sp_card, boot));
+	scoped_guard(mutex, &card->errors.lock) {
+		sp_errors_keep(&card->errors);
+		sp_boot_reset_card(&card->boot);
+	}
+	/* Every channel has gone, and nothing else tells their files. */
+	sp_wake_everyone(card);
 }
 
-/* Reset the card, as at power-on. */
+static void sp_reset_for_a_boot(struct sp_boot *boot)
+{
+	sp_reset_now(container_of(boot, struct sp_card, boot));
+}
+
+/* Reset a card that boots itself, once no program is in the middle of enabling it. */
 static int sp_reset_the_card(struct sp_card *card)
 {
 	int ret = mutex_lock_killable(&card->starting);
 
 	if (ret)
 		return ret;
-	sp_write(card, ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+	sp_reset_now(card);
 	mutex_unlock(&card->starting);
-	/* Every channel has gone, and nothing else tells their files. */
-	sp_wake_everyone(card);
 	return 0;
 }
 
@@ -241,6 +252,8 @@ static int sp_enable_control(struct sp_card *card)
 		return ret;
 	if (!sp_channel_is_ready(control))
 		ret = sp_channel_enable(control);
+	if (!ret)
+		sp_errors_enable(&card->errors);
 	mutex_unlock(&card->starting);
 	return ret;
 }
@@ -266,7 +279,12 @@ static int sp_start(struct sp_channel *channel, bool reset)
 	/* Not under the card's lock: it waits for the card's firmware, and if
 	 * that has hung it is a reset, which takes the lock, that mends it.
 	 */
-	return ret ? ret : sp_channel_enable(channel);
+	if (!ret)
+		ret = sp_channel_enable(channel);
+	/* The card's own channel was enabled by this, and not above. */
+	if (!ret && !channel->number)
+		sp_errors_enable(&card->errors);
+	return ret;
 }
 
 static int sp_enable_ioctl(struct drm_device *drm, void *data,
@@ -588,6 +606,8 @@ static enum sp_channel_user sp_leave_the_card(struct sp_channel *channel)
 		wait_event_timeout(channel->answered,
 				   sp_channel_has_answered(channel), left);
 	}
+	/* The card's event ring goes with it. */
+	sp_errors_disable(&to_sp_card(channel->drm)->errors);
 	sp_channel_disable(channel);
 	return SP_CHANNEL_FREE;
 }
@@ -760,21 +780,59 @@ static irqreturn_t sp_channel_interrupt(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+struct sp_errors *sp_errors_of(struct device *dev)
+{
+	struct sp_card *card = dev_get_drvdata(dev);
+
+	return &card->errors;
+}
+
+/* See to what the card says of its errors, until it has no more to say. */
+static void sp_see_to_the_errors(struct sp_card *card)
+{
+	bool more;
+
+	do {
+		scoped_guard(mutex, &card->errors.lock)
+			more = sp_errors_read_records(&card->errors);
+		/* A storm of them is not to have the CPU to itself. */
+		cond_resched();
+	} while (more);
+}
+
+/* The card's events have a vector, and the handler, which waits, a thread. */
+static irqreturn_t sp_errors_interrupt(int irq, void *data)
+{
+	struct sp_card *card = data;
+	int idx;
+
+	if (drm_dev_enter(&card->drm, &idx)) {
+		sp_see_to_the_errors(card);
+		drm_dev_exit(idx);
+	}
+	return IRQ_HANDLED;
+}
+
 /*
- * Take the card's vectors: one for each channel, by its number, and the next
- * for its forwarder's links, if it has a forwarder. A card that has more keeps
- * them to itself.
+ * Take the card's vectors: one for each channel, by its number, the next for
+ * its forwarder's links, if it has a forwarder, and the last for its errors,
+ * if it reports them. A card that has more keeps them to itself.
  */
 static int sp_take_the_vectors(struct sp_card *card, struct pci_dev *pdev)
 {
 	unsigned int links = 1 + card->data_channels;
 	struct device *dev = &pdev->dev;
 	bool has_links = sp_read(card, ACCELERATOR_RINGS_FORWARDER);
-	unsigned int i;
+	unsigned int wanted = links + has_links;
+	const char *name;
+	unsigned int events, i;
 	int vectors, ret;
 
-	vectors = pci_alloc_irq_vectors(pdev, links, links + has_links,
-					PCI_IRQ_MSIX);
+	if (card->errors.reported) {
+		events = sp_errors_vector(&card->errors);
+		wanted = max(wanted, events + 1);
+	}
+	vectors = pci_alloc_irq_vectors(pdev, links, wanted, PCI_IRQ_MSIX);
 	if (vectors < 0)
 		return vectors;
 	ret = devm_request_irq(dev, pci_irq_vector(pdev, SP_CONTROL_CHANNEL),
@@ -782,10 +840,8 @@ static int sp_take_the_vectors(struct sp_card *card, struct pci_dev *pdev)
 	if (ret)
 		return ret;
 	for (i = 1; i <= card->data_channels; i++) {
-		const char *name = devm_kasprintf(dev, GFP_KERNEL,
-						  "%s-channel%u",
-						  dev_name(dev), i);
-
+		name = devm_kasprintf(dev, GFP_KERNEL, "%s-channel%u",
+				      dev_name(dev), i);
 		if (!name)
 			return -ENOMEM;
 		ret = devm_request_irq(dev, pci_irq_vector(pdev, i),
@@ -794,7 +850,23 @@ static int sp_take_the_vectors(struct sp_card *card, struct pci_dev *pdev)
 		if (ret)
 			return ret;
 	}
-	return vectors > links ? devm_sp_links_register(pdev, links) : 0;
+	if (has_links && vectors > links) {
+		ret = devm_sp_links_register(pdev, links);
+		if (ret)
+			return ret;
+	}
+	if (!card->errors.reported)
+		return 0;
+	if (vectors <= events) {
+		sp_errors_do_without(&card->errors);
+		return 0;
+	}
+	name = devm_kasprintf(dev, GFP_KERNEL, "%s-errors", dev_name(dev));
+	if (!name)
+		return -ENOMEM;
+	return devm_request_threaded_irq(dev, pci_irq_vector(pdev, events),
+					 NULL, sp_errors_interrupt,
+					 IRQF_ONESHOT, name, card);
 }
 
 static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -826,7 +898,10 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(card->registers))
 		return PTR_ERR(card->registers);
 	sp_boot_init(&card->boot, dev, card->registers,
-		     card->drm.debugfs_root, sp_boot_was_reset);
+		     card->drm.debugfs_root, sp_reset_for_a_boot);
+	ret = sp_errors_init(&card->errors, &card->drm, card->registers);
+	if (ret)
+		return ret;
 	card->data_channels = FIELD_GET(ACCELERATOR_RINGS_STATUS_CHANNELS_MASK,
 					sp_read(card, ACCELERATOR_RINGS_STATUS));
 	for (i = 0; i <= card->data_channels; i++) {
@@ -877,9 +952,10 @@ static void sp_remove(struct pci_dev *pdev)
 	 * Only a reset says that the card has let go of its control channel's
 	 * rings, which are freed after this. A card that has answered all it
 	 * was asked, and has no other channels, has nothing under way to touch
-	 * them with, and its firmware goes on running for the next driver.
+	 * them with, and its firmware goes on running for the next driver. Its
+	 * event ring it says it has let go of.
 	 */
-	if (card->data_channels ||
+	if (!sp_errors_let_go(&card->errors) || card->data_channels ||
 	    !xa_empty(&card->channels[SP_CONTROL_CHANNEL].unanswered))
 		sp_write(card, ACCELERATOR_RINGS_RESET,
 			 ACCELERATOR_RINGS_RESET_CARD);
@@ -902,6 +978,7 @@ static struct pci_driver sp_card_driver = {
 	.id_table = sp_ids,
 	.probe = sp_probe,
 	.remove = sp_remove,
+	.dev_groups = sp_errors_groups,
 };
 
 static int __init sp_init(void)

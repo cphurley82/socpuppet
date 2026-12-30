@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * The errors of a card that reports them: something went wrong inside it, and
+ * it noticed.
+ *
+ * The card counts each error in its registers, by its source, the part of the
+ * card it arose in, and by how bad it was. It writes a record of each too, in
+ * a ring in the host's memory, the event ring, and interrupts. The driver
+ * says each record in the kernel's log, and has the counts in sysfs. The rules
+ * are socpuppet's docs/models/card-errors.md, "What the host's driver has to
+ * do".
+ *
+ * The count is the truth, and the record is the story: a card that has more
+ * errors than the ring has room for goes on, and counts those it has no record
+ * of. So nothing here is ever counted by adding records up.
+ *
+ * All that waits here waits for the card, so the interrupt's handler is a
+ * thread, and what it shares with the others is guarded by a mutex.
+ */
+
+#include <linux/bitfield.h>
+#include <linux/build_bug.h>
+#include <linux/cleanup.h>
+#include <linux/dma-mapping.h>
+#include <linux/iopoll.h>
+#include <linux/kernel.h>
+#include <linux/ratelimit.h>
+
+#include <drm/drm_managed.h>
+
+#include <socpuppet/regs/accelerator_event.h>
+
+#include "errors.h"
+
+/* How many records the ring has slots for: one is always empty. */
+#define SP_EVENT_SLOTS		32
+#define SP_EVENT_WORDS		(ACCELERATOR_EVENT_SIZE / sizeof(__le32))
+/* How long the driver waits for a card that has nothing else to do to take to
+ * the ring, or let go of it, and how often it looks.
+ */
+#define SP_EVENT_PATIENCE_US	(1 * USEC_PER_SEC)
+#define SP_EVENT_LOOK_US	100
+/* Room for a line about a record. */
+#define SP_LINE			160
+
+/* The card's own names. */
+static const char * const sp_sources[] = {
+	[ACCELERATOR_EVENT_SOURCE_NONE] = "NONE",
+	[ACCELERATOR_EVENT_SOURCE_MEMORY] = "MEMORY",
+	[ACCELERATOR_EVENT_SOURCE_LINK] = "LINK",
+	[ACCELERATOR_EVENT_SOURCE_ENGINE] = "ENGINE",
+	[ACCELERATOR_EVENT_SOURCE_FIRMWARE] = "FIRMWARE",
+};
+
+/* What each severity is called, and how loudly the log says it. */
+static const struct {
+	const char *name;
+	const char *level;
+} sp_severities[SP_SEVERITIES] = {
+	[SP_CORRECTED] = { "CORRECTED", KERN_WARNING },
+	[SP_CONTAINED] = { "CONTAINED", KERN_ERR },
+	[SP_FATAL] = { "FATAL", KERN_CRIT },
+};
+
+/* A record numbers the severities from 1, in the same order. */
+static_assert(SP_CORRECTED + 1 == ACCELERATOR_EVENT_SEVERITY_CORRECTED);
+static_assert(SP_CONTAINED + 1 == ACCELERATOR_EVENT_SEVERITY_CONTAINED);
+static_assert(SP_FATAL + 1 == ACCELERATOR_EVENT_SEVERITY_FATAL);
+/* And so does a source's block of counts, a word for each. */
+static_assert(SP_CORRECTED * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_CORRECTED);
+static_assert(SP_CONTAINED * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_CONTAINED);
+static_assert(SP_FATAL * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_FATAL);
+
+static u32 sp_errors_get(struct sp_errors *errors, unsigned int reg)
+{
+	return ioread32(errors->registers + reg);
+}
+
+static void sp_errors_set(struct sp_errors *errors, unsigned int reg, u32 value)
+{
+	iowrite32(value, errors->registers + reg);
+}
+
+/* Go on with a card whose counts and numbers start from nothing. */
+static void sp_errors_start_again(struct sp_errors *errors)
+{
+	unsigned int i;
+
+	for (i = 0; i < SP_ERROR_COUNTS; i++) {
+		errors->before[i] += errors->counts[i];
+		errors->counts[i] = 0;
+	}
+	errors->set_up = false;
+	errors->head = 0;
+	errors->last = 0;
+	errors->seen_to = 0;
+	errors->lost = 0;
+}
+
+/*
+ * Look whether somebody else has reset the card, which nothing tells the
+ * driver: then the card has forgotten the ring, or its numbers are lower than
+ * they were. Disabling it forgets nothing. What the card had since the driver
+ * last looked is lost.
+ */
+static void sp_errors_notice_a_reset(struct sp_errors *errors)
+{
+	lockdep_assert_held(&errors->lock);
+	if (errors->set_up ?
+	    sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_SLOTS) != SP_EVENT_SLOTS :
+	    sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE) < errors->last)
+		sp_errors_start_again(errors);
+}
+
+static void sp_errors_read_counts(struct sp_errors *errors)
+{
+	unsigned int i;
+
+	sp_errors_notice_a_reset(errors);
+	for (i = 0; i < SP_ERROR_COUNTS; i++)
+		errors->counts[i] =
+			sp_errors_get(errors,
+				      ACCELERATOR_RINGS_ERRORS +
+				      i / SP_SEVERITIES * ACCELERATOR_RINGS_ERRORS_STRIDE +
+				      i % SP_SEVERITIES * sizeof(u32));
+}
+
+/* Say in @line where in @source an error was, in the source's own terms. */
+static int sp_errors_say_where(char *line, size_t size, u32 source, u32 where)
+{
+	if (where == ACCELERATOR_EVENT_WHERE_UNKNOWN)
+		return scnprintf(line, size, "nobody knows where");
+	switch (source) {
+	case ACCELERATOR_EVENT_SOURCE_MEMORY:
+		return scnprintf(line, size, "at %#x", where);
+	case ACCELERATOR_EVENT_SOURCE_LINK:
+		return scnprintf(line, size, "the switch's port %u", where);
+	case ACCELERATOR_EVENT_SOURCE_ENGINE:
+		return scnprintf(line, size, "step %u", where);
+	case ACCELERATOR_EVENT_SOURCE_FIRMWARE:
+		return scnprintf(line, size, "its reason %u", where);
+	default:
+		return scnprintf(line, size, "at %u", where);
+	}
+}
+
+/* Give the kernel's log a line about the error that @record is of. */
+static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
+{
+	u32 sequence = le32_to_cpu(record[ACCELERATOR_EVENT_SEQUENCE / sizeof(__le32)]);
+	u32 source = le32_to_cpu(record[ACCELERATOR_EVENT_SOURCE / sizeof(__le32)]);
+	u32 severity = le32_to_cpu(record[ACCELERATOR_EVENT_SEVERITY / sizeof(__le32)]) - 1;
+	u32 where = le32_to_cpu(record[ACCELERATOR_EVENT_WHERE / sizeof(__le32)]);
+	u32 channel = le32_to_cpu(record[ACCELERATOR_EVENT_CHANNEL / sizeof(__le32)]);
+	u32 request = le32_to_cpu(record[ACCELERATOR_EVENT_REQUEST / sizeof(__le32)]);
+	u32 missed = sequence - errors->last - 1;
+	char line[SP_LINE];
+	int n;
+
+	errors->last = sequence;
+	/* A severity of a card's that the driver does not know is the worst. */
+	if (severity >= SP_SEVERITIES)
+		severity = SP_FATAL;
+	if (!__ratelimit(&errors->logged[severity]))
+		return;
+	n = sp_errors_say_where(line, sizeof(line), source, where);
+	if (channel & ACCELERATOR_EVENT_CHANNEL_HIT)
+		n += scnprintf(line + n, sizeof(line) - n, ", hit channel %u",
+			       FIELD_GET(ACCELERATOR_EVENT_CHANNEL_NUMBER_MASK,
+					 channel));
+	if (request)
+		n += scnprintf(line + n, sizeof(line) - n,
+			       ", failed request %u", request);
+	if (missed)
+		scnprintf(line + n, sizeof(line) - n,
+			  " (%u before it have no record)", missed);
+	dev_printk(sp_severities[severity].level, errors->dev,
+		   "error %u: %s %s, %s\n", sequence,
+		   source < ARRAY_SIZE(sp_sources) ? sp_sources[source] :
+						     "an unknown source",
+		   sp_severities[severity].name, line);
+}
+
+/* Say so if there are errors with no record that there were not. */
+static void sp_errors_log_the_lost(struct sp_errors *errors)
+{
+	u32 lost = sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
+
+	if (lost == errors->lost)
+		return;
+	errors->lost = lost;
+	if (__ratelimit(&errors->logged[SP_CORRECTED]))
+		dev_warn(errors->dev,
+			 "errors with no record since the card was last reset: %u. They are counted all the same\n",
+			 lost);
+}
+
+bool sp_errors_read_records(struct sp_errors *errors)
+{
+	bool is_a_slot;
+	u32 tail;
+
+	if (!errors->reported)
+		return false;
+	tail = sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_TAIL);
+	/* A card's word is not taken for where to read. */
+	is_a_slot = tail < SP_EVENT_SLOTS;
+	/* After the tail, which would be a new card's otherwise, and the ring's
+	 * old records news.
+	 */
+	sp_errors_notice_a_reset(errors);
+	if (errors->set_up && is_a_slot) {
+		while (errors->head != tail) {
+			sp_errors_log(errors,
+				      errors->ring + errors->head * SP_EVENT_WORDS);
+			errors->seen_to++;
+			errors->head = (errors->head + 1) % SP_EVENT_SLOTS;
+		}
+	}
+	/* Even if there was none: a card that died without a record waits for
+	 * this, which acknowledges its interrupt.
+	 */
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_HEAD, errors->head);
+	sp_errors_log_the_lost(errors);
+	return errors->set_up && is_a_slot &&
+	       sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_TAIL) != errors->head;
+}
+
+void sp_errors_keep(struct sp_errors *errors)
+{
+	lockdep_assert_held(&errors->lock);
+	if (!errors->reported)
+		return;
+	sp_errors_read_records(errors);
+	sp_errors_read_counts(errors);
+	sp_errors_start_again(errors);
+}
+
+/* Whether the card is done with what it was told of the ring before. */
+static bool sp_errors_is_let_go(struct sp_errors *errors)
+{
+	return !(sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_STATUS) &
+		 ACCELERATOR_RINGS_EVENT_STATUS_RELEASING);
+}
+
+/* Whether the card writes records, or never will, having died. */
+static bool sp_errors_is_ready_or_dead(struct sp_errors *errors)
+{
+	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_STATUS) &
+		       ACCELERATOR_RINGS_EVENT_STATUS_READY ||
+	       sp_errors_get(errors, ACCELERATOR_RINGS_FATAL);
+}
+
+static bool sp_errors_is_enabled(struct sp_errors *errors)
+{
+	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_CONTROL) &
+	       ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE;
+}
+
+void sp_errors_enable(struct sp_errors *errors)
+{
+	bool is_so;
+
+	if (!errors->reported)
+		return;
+	guard(mutex)(&errors->lock);
+	/* The last of the ring before, if there was one. */
+	sp_errors_read_records(errors);
+	if (sp_errors_is_enabled(errors))
+		return;
+	/* The card drops the enabling of a ring that it has not let go of. */
+	if (read_poll_timeout(sp_errors_is_let_go, is_so, is_so,
+			      SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
+			      errors)) {
+		dev_warn(errors->dev,
+			 "the card has not let go of its event ring: its errors are counted, and there are no records of them\n");
+		return;
+	}
+	errors->head = 0;
+	/* An error from here on has a record in this ring, or is lost. */
+	errors->seen_to = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE) -
+			  sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_BASE_LOW,
+		      lower_32_bits(errors->ring_dma));
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_BASE_HIGH,
+		      upper_32_bits(errors->ring_dma));
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_SLOTS, SP_EVENT_SLOTS);
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_CONTROL,
+		      ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+	errors->set_up = true;
+	if (read_poll_timeout(sp_errors_is_ready_or_dead, is_so, is_so,
+			      SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
+			      errors))
+		dev_warn(errors->dev,
+			 "the card has not taken to its event ring yet: until it does, there are no records of its errors\n");
+}
+
+void sp_errors_disable(struct sp_errors *errors)
+{
+	if (!errors->reported)
+		return;
+	guard(mutex)(&errors->lock);
+	sp_errors_read_records(errors);
+	sp_errors_set(errors, ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+}
+
+bool sp_errors_let_go(struct sp_errors *errors)
+{
+	bool is_so;
+
+	if (!errors->reported)
+		return true;
+	sp_errors_disable(errors);
+	return !read_poll_timeout(sp_errors_is_let_go, is_so, is_so,
+				  SP_EVENT_LOOK_US, SP_EVENT_PATIENCE_US, false,
+				  errors);
+}
+
+unsigned int sp_errors_vector(struct sp_errors *errors)
+{
+	return sp_errors_get(errors, ACCELERATOR_RINGS_EVENT_VECTOR);
+}
+
+void sp_errors_do_without(struct sp_errors *errors)
+{
+	dev_warn(errors->dev,
+		 "there is no interrupt for the card's errors: they are not looked at\n");
+	errors->reported = false;
+}
+
+int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
+		   void __iomem *registers)
+{
+	unsigned int i;
+	int ret;
+
+	errors->dev = drm->dev;
+	errors->registers = registers;
+	ret = drmm_mutex_init(drm, &errors->lock);
+	if (ret)
+		return ret;
+	errors->reported = sp_errors_get(errors, ACCELERATOR_RINGS_STATUS) &
+			   ACCELERATOR_RINGS_STATUS_ERRORS;
+	if (!errors->reported)
+		return 0;
+	for (i = 0; i < SP_SEVERITIES; i++)
+		ratelimit_default_init(&errors->logged[i]);
+	/* Whoever had the card before was told of what it has had. */
+	errors->last = sp_errors_get(errors, ACCELERATOR_RINGS_ERROR_SEQUENCE);
+	errors->lost = sp_errors_get(errors, ACCELERATOR_RINGS_EVENTS_LOST);
+	errors->ring = dmam_alloc_coherent(drm->dev,
+					   SP_EVENT_SLOTS * ACCELERATOR_EVENT_SIZE,
+					   &errors->ring_dma, GFP_KERNEL);
+	return errors->ring ? 0 : -ENOMEM;
+}
+
+/*
+ * The counts, in sysfs: a file for each, with one number in it. `errors` has
+ * them since the card was last reset, as its registers do, and `errors_total`
+ * for as long as this driver has had the card.
+ */
+static unsigned int sp_errors_count_of(struct device_attribute *attr)
+{
+	struct dev_ext_attribute *file =
+		container_of(attr, struct dev_ext_attribute, attr);
+
+	return (unsigned long)file->var;
+}
+
+static ssize_t sp_errors_count_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct sp_errors *errors = sp_errors_of(dev);
+
+	guard(mutex)(&errors->lock);
+	sp_errors_read_counts(errors);
+	return sysfs_emit(buf, "%u\n", errors->counts[sp_errors_count_of(attr)]);
+}
+
+static ssize_t sp_errors_total_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct sp_errors *errors = sp_errors_of(dev);
+	unsigned int which = sp_errors_count_of(attr);
+
+	guard(mutex)(&errors->lock);
+	sp_errors_read_counts(errors);
+	return sysfs_emit(buf, "%llu\n",
+			  errors->before[which] + errors->counts[which]);
+}
+
+static ssize_t without_record_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n",
+			  sp_errors_get(sp_errors_of(dev),
+					ACCELERATOR_RINGS_EVENTS_LOST));
+}
+static DEVICE_ATTR_RO(without_record);
+
+/* The file @_name of a count, which @_show gives. */
+#define SP_COUNT_FILE(_prefix, _name, _show, _source, _severity)	\
+	static struct dev_ext_attribute _prefix##_name = {		\
+		.attr = __ATTR(_name, 0444, _show, NULL),		\
+		.var = (void *)(unsigned long)				\
+			((ACCELERATOR_EVENT_SOURCE_##_source - 1) *	\
+				 SP_SEVERITIES + SP_##_severity),	\
+	}
+
+#define SP_COUNT(_name, _source, _severity) \
+	SP_COUNT_FILE(sp_count_, _name, sp_errors_count_show, _source, _severity)
+SP_COUNT(memory_corrected, MEMORY, CORRECTED);
+SP_COUNT(memory_contained, MEMORY, CONTAINED);
+SP_COUNT(memory_fatal, MEMORY, FATAL);
+SP_COUNT(link_corrected, LINK, CORRECTED);
+SP_COUNT(link_contained, LINK, CONTAINED);
+SP_COUNT(link_fatal, LINK, FATAL);
+SP_COUNT(engine_corrected, ENGINE, CORRECTED);
+SP_COUNT(engine_contained, ENGINE, CONTAINED);
+SP_COUNT(engine_fatal, ENGINE, FATAL);
+SP_COUNT(firmware_corrected, FIRMWARE, CORRECTED);
+SP_COUNT(firmware_contained, FIRMWARE, CONTAINED);
+SP_COUNT(firmware_fatal, FIRMWARE, FATAL);
+
+#define SP_TOTAL(_name, _source, _severity) \
+	SP_COUNT_FILE(sp_total_, _name, sp_errors_total_show, _source, _severity)
+SP_TOTAL(memory_corrected, MEMORY, CORRECTED);
+SP_TOTAL(memory_contained, MEMORY, CONTAINED);
+SP_TOTAL(memory_fatal, MEMORY, FATAL);
+SP_TOTAL(link_corrected, LINK, CORRECTED);
+SP_TOTAL(link_contained, LINK, CONTAINED);
+SP_TOTAL(link_fatal, LINK, FATAL);
+SP_TOTAL(engine_corrected, ENGINE, CORRECTED);
+SP_TOTAL(engine_contained, ENGINE, CONTAINED);
+SP_TOTAL(engine_fatal, ENGINE, FATAL);
+SP_TOTAL(firmware_corrected, FIRMWARE, CORRECTED);
+SP_TOTAL(firmware_contained, FIRMWARE, CONTAINED);
+SP_TOTAL(firmware_fatal, FIRMWARE, FATAL);
+
+static struct attribute *sp_count_files[] = {
+	&sp_count_memory_corrected.attr.attr,
+	&sp_count_memory_contained.attr.attr,
+	&sp_count_memory_fatal.attr.attr,
+	&sp_count_link_corrected.attr.attr,
+	&sp_count_link_contained.attr.attr,
+	&sp_count_link_fatal.attr.attr,
+	&sp_count_engine_corrected.attr.attr,
+	&sp_count_engine_contained.attr.attr,
+	&sp_count_engine_fatal.attr.attr,
+	&sp_count_firmware_corrected.attr.attr,
+	&sp_count_firmware_contained.attr.attr,
+	&sp_count_firmware_fatal.attr.attr,
+	&dev_attr_without_record.attr,
+	NULL,
+};
+
+static struct attribute *sp_total_files[] = {
+	&sp_total_memory_corrected.attr.attr,
+	&sp_total_memory_contained.attr.attr,
+	&sp_total_memory_fatal.attr.attr,
+	&sp_total_link_corrected.attr.attr,
+	&sp_total_link_contained.attr.attr,
+	&sp_total_link_fatal.attr.attr,
+	&sp_total_engine_corrected.attr.attr,
+	&sp_total_engine_contained.attr.attr,
+	&sp_total_engine_fatal.attr.attr,
+	&sp_total_firmware_corrected.attr.attr,
+	&sp_total_firmware_contained.attr.attr,
+	&sp_total_firmware_fatal.attr.attr,
+	NULL,
+};
+
+/* A card that does not report its errors has neither directory. */
+static bool sp_errors_group_visible(struct kobject *kobj)
+{
+	return sp_errors_of(kobj_to_dev(kobj))->reported;
+}
+
+DEFINE_SIMPLE_SYSFS_GROUP_VISIBLE(sp_errors);
+
+static const struct attribute_group sp_count_group = {
+	.name = "errors",
+	.attrs = sp_count_files,
+	.is_visible = SYSFS_GROUP_VISIBLE(sp_errors),
+};
+
+static const struct attribute_group sp_total_group = {
+	.name = "errors_total",
+	.attrs = sp_total_files,
+	.is_visible = SYSFS_GROUP_VISIBLE(sp_errors),
+};
+
+const struct attribute_group *sp_errors_groups[] = {
+	&sp_count_group,
+	&sp_total_group,
+	NULL,
+};

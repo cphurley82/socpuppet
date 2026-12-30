@@ -1,0 +1,112 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
+/*
+ * The errors a card has had, as it reports them (errors.c), for the card's
+ * driver (card.c).
+ */
+
+#ifndef SOCPUPPET_ERRORS_H_
+#define SOCPUPPET_ERRORS_H_
+
+#include <linux/device.h>
+#include <linux/io.h>
+#include <linux/mutex.h>
+#include <linux/ratelimit_types.h>
+#include <linux/sysfs.h>
+#include <linux/types.h>
+
+#include <drm/drm_device.h>
+
+#include <socpuppet/regs/accelerator_rings.h>
+
+/* How bad an error is, in the order the card counts them by. */
+enum sp_severity {
+	SP_CORRECTED,
+	SP_CONTAINED,
+	SP_FATAL,
+	SP_SEVERITIES,
+};
+
+/* The card has a count for each severity of each source. */
+#define SP_ERROR_COUNTS		(ACCELERATOR_RINGS_ERRORS_COUNT * SP_SEVERITIES)
+
+/*
+ * What the driver knows of a card's errors. All of it is errors.c's, and of a
+ * card that does not report them nothing but @reported is ever looked at:
+ * every function here does nothing then.
+ */
+struct sp_errors {
+	struct device *dev;
+	void __iomem *registers;
+	/* Whether the card reports its errors, and interrupts for them. */
+	bool reported;
+	/* The event ring, where the card writes a record of each. */
+	__le32 *ring;
+	dma_addr_t ring_dma;
+	/* Guards what follows, and the card's reset. */
+	struct mutex lock;
+	/* Whether the card has been told where the ring is, and not been reset
+	 * since. The ring may be disabled all the same.
+	 */
+	bool set_up;
+	/* The slot of the next record. */
+	u32 head;
+	/* The number of the last error there is a record of. */
+	u32 last;
+	/* How many errors since the reset are seen to: their records are read, or
+	 * were somebody else's to read. And how many have none, as last read.
+	 */
+	u32 seen_to;
+	u32 lost;
+	/* The counts since the reset, as last read, and those of before it. */
+	u32 counts[SP_ERROR_COUNTS];
+	u64 before[SP_ERROR_COUNTS];
+	/* Keep a card that has errors by the thousand from filling the kernel's
+	 * log. One a severity: the many do not hide the few.
+	 */
+	struct ratelimit_state logged[SP_SEVERITIES];
+};
+
+/* Get ready for the errors of the card whose registers are at @registers, if
+ * it reports any. Nothing is asked of the card yet.
+ */
+int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
+		   void __iomem *registers);
+
+/* The number of the card's vector for its errors, if it reports them. */
+unsigned int sp_errors_vector(struct sp_errors *errors);
+
+/* Do without the errors of a card whose interrupt for them is not to be had. */
+void sp_errors_do_without(struct sp_errors *errors);
+
+/* Have the card write a record of each error in the ring from now on, once its
+ * firmware is ready. It is no matter if it does already. A card that does not
+ * take to the ring is said so of in the log, and counts its errors all the
+ * same.
+ */
+void sp_errors_enable(struct sp_errors *errors);
+
+/* Read the last records, and have the card write no more. */
+void sp_errors_disable(struct sp_errors *errors);
+
+/* Disable the ring, and wait for the card to let go of its memory: false if
+ * it does not, and then only a reset has it.
+ */
+bool sp_errors_let_go(struct sp_errors *errors);
+
+/* Log the errors that there are records of. Returns whether more have come
+ * meanwhile, which the card does not interrupt for. Called with the lock held.
+ */
+bool sp_errors_read_records(struct sp_errors *errors);
+
+/* Read what a reset of the card wipes. Called with the lock held, which is not
+ * let go of until the card has been reset.
+ */
+void sp_errors_keep(struct sp_errors *errors);
+
+/* The files in sysfs that have the counts. */
+extern const struct attribute_group *sp_errors_groups[];
+
+/* The errors of the card that is @dev: card.c's to say. */
+struct sp_errors *sp_errors_of(struct device *dev);
+
+#endif /* SOCPUPPET_ERRORS_H_ */
