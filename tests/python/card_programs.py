@@ -65,3 +65,19 @@ def waiting_for_nobody(*, at_step=0):
     )
     program.output(x)
     return program.image()
+
+
+def waiting_for_a_word(number):
+    """The image of a program that answers a float with `number` more, once a
+    word of its own is 1, which its first step waits for. It exports nothing,
+    so a card can hold several, and no other card can write the word: a test
+    does, as a debugger."""
+    program = sp.Program()
+    x = program.input(FLOAT)
+    word = program.constant(bytes(4))
+    more = program.constant(struct.pack("<f", number))
+    y = program.scratch(FLOAT)
+    program.wait_for(word, at_least=1, seen=program.scratch(4))
+    program.step(tensor_operations.ADD, [x, more], y, parameters=(1, 1))
+    program.output(y)
+    return program.image()

@@ -16,11 +16,11 @@ read how the card answers its host:
    Disabling the control channel disables the card, and every channel.
 3. If the host has enabled it, find out where its rings are, and say the
    channel is ready.
-4. If a run is under way, look at how it goes. Answer it if it has ended, and
-   have the tensor engine stop it if there is a reason to.
+4. Look at each of the card's tensor engines that has a run. Answer the run if
+   it has ended, and have the engine stop it if there is a reason to.
 5. Take one request from each channel that has one, in turn, do what it
    asks, and put a response in that channel's other ring. A run is only
-   started, if the engine is free.
+   started, if an engine is idle.
 6. When there is nothing to do, wait for the frontend to interrupt.
 
 💡 That is one loop, and nothing in it waits for a run, which may take as long
@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from socpuppet import command_device
@@ -177,7 +178,7 @@ class _Program(NamedTuple):
 
 @dataclasses.dataclass
 class _Run:
-    """The run that is under way: whose it is, and how it stands."""
+    """A run that is under way: whose it is, and how it stands."""
 
     channel: int
     request: Request
@@ -188,6 +189,15 @@ class _Run:
     stopped_for: int = 0
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
+
+
+@dataclasses.dataclass
+class _Engine:
+    """One of the card's tensor engines: where it is, and its run."""
+
+    at: int
+    #: The run that is under way on it, or None if it is idle.
+    run: _Run | None = None
 
 
 class _Ring(NamedTuple):
@@ -217,13 +227,14 @@ class _Disabled(Exception):
 class AcceleratorFirmware:
     """🎭 Stand-in for the accelerator card's firmware.
 
-    `frontend`, `dma`, `engine` and `port` are where the four devices'
-    register blocks are on the card's bus, and `memory` where the card's
-    own memory starts: how big it is, the firmware reads from the
-    frontend's straps as it starts. `memory_errors` is where the log of that
-    memory's errors would be: the firmware reads it only on a card whose
-    frontend says it reports its errors. `script` is the generator function
-    to hand to a `ScriptedBusMaster`.
+    `frontend`, `dma` and `port` are where those devices' register blocks are
+    on the card's bus, `engines` where each tensor engine's would be on a card
+    with as many as there can be, and `memory` where the card's own memory
+    starts: how big it is, and how many engines there are, the firmware reads
+    from the frontend's straps as it starts. `memory_errors` is where the log
+    of that memory's errors would be: the firmware reads it only on a card
+    whose frontend says it reports its errors. `script` is the generator
+    function to hand to a `ScriptedBusMaster`.
     """
 
     def __init__(
@@ -231,14 +242,14 @@ class AcceleratorFirmware:
         *,
         frontend: int,
         dma: int,
-        engine: int,
+        engines: Sequence[int],
         port: int,
         memory: int,
         memory_errors: int,
     ) -> None:
         self._frontend = frontend
         self._dma = dma
-        self._engine = engine
+        self._engines_at = tuple(engines)
         self._port = port
         self._own = memory
         self._memory_errors_at = memory_errors
@@ -291,8 +302,8 @@ class AcceleratorFirmware:
         self._enabled: set[int] = set()
         #: The first channel whose turn it is to be answered.
         self._first_in_turn = _CONTROL_CHANNEL
-        #: The run that is under way, if one is.
-        self._run: _Run | None = None
+        #: The card's tensor engines: none until the script has read how many.
+        self._engines: list[_Engine] = []
         #: How it reports the card's errors, on a card that does.
         self._reports: ErrorReports | None = None
         self._memory_errors = MemoryErrors(self._memory_errors_at)
@@ -311,6 +322,13 @@ class AcceleratorFirmware:
         """
         self._power_on()
         control = yield from self._get(accelerator_frontend.CONTROL)
+        # The frontend of a board that does not say has 0 there.
+        engines = max(
+            1,
+            (control & accelerator_frontend.CONTROL_ENGINES_MASK)
+            >> accelerator_frontend.CONTROL_ENGINES_SHIFT,
+        )
+        self._engines = [_Engine(at) for at in self._engines_at[:engines]]
         if control & accelerator_frontend.CONTROL_ERRORS:
             self._reports = ErrorReports(
                 frontend=self._frontend,
@@ -375,11 +393,12 @@ class AcceleratorFirmware:
                 if interrupting & accelerator_frontend.INTERRUPTING_EVENTS:
                     yield from self._reports.hear()
                 yield from self._look_at_the_memory(self._reports)
-                if self._run is None:
+                if not self._runs():
                     yield from self._report_the_link()
             got_on = False
-            if self._run is not None:
-                got_on = yield from self._look_at(self._run)
+            for engine in self._engines:
+                if engine.run is not None:
+                    got_on |= yield from self._look_at(engine, engine.run)
             for channel in self._in_turn():
                 # If the host disables the channel meanwhile, the next time
                 # round sees to that.
@@ -388,11 +407,17 @@ class AcceleratorFirmware:
             if not got_on:
                 yield from self._sleep()
 
+    def _runs(self) -> list[_Run]:
+        """The runs that are under way."""
+        return [
+            engine.run for engine in self._engines if engine.run is not None
+        ]
+
     def _in_turn(self) -> list[_Channel]:
         """The channels, the one whose turn it is first.
 
-        💡 The turn goes to the channel after the one that had the engine last,
-        so that of several with runs waiting for it none waits for ever.
+        💡 The turn goes to the channel after the one that was given an engine
+        last, so that of several with runs waiting for one none waits for ever.
         """
         return sorted(
             self._channels.values(),
@@ -404,7 +429,7 @@ class AcceleratorFirmware:
 
     def _sleep(self) -> Steps[None]:
         """Wait until there may be something to do."""
-        run = self._run
+        runs = self._runs()
         looks = []
         # The frontend is not asked to say that the host has made room in
         # a full response ring, so one that was full is looked at again.
@@ -414,12 +439,12 @@ class AcceleratorFirmware:
             looks.append(_A_MOMENT)
         if self._reports is not None:
             looks.append(_BETWEEN_LOOKS)
-        if run is not None:
+        for run in runs:
             looks.append(run.next_look)
             run.next_look = min(2 * run.next_look, _LONGEST_LOOK)
-        if run is not None and run.stopped_for:
-            # What the host did to a channel may have to wait until the run has
-            # stopped, and interrupts all the while.
+        if any(run.stopped_for for run in runs):
+            # What the host did to a channel may have to wait until its runs
+            # have stopped, and interrupts all the while.
             yield wait(min(looks))
         elif looks:
             yield wait_irq(timeout=min(looks))
@@ -450,12 +475,13 @@ class AcceleratorFirmware:
     def _the_host_disabled(self, number: int) -> Steps[bool]:
         """Let go of channel `number`, and say so. Whether it could be yet.
 
-        ⚠️ Not while a run of its own is under way, which the engine is told to
+        ⚠️ Not while a run of its own is under way, which its engine is told to
         stop (`_look_at`). Until then the frontend goes on saying that the
         channel was disabled, so the next time round hears it again.
         """
-        run = self._run
-        if run is not None and number in (_CONTROL_CHANNEL, run.channel):
+        if any(
+            number in (_CONTROL_CHANNEL, run.channel) for run in self._runs()
+        ):
             return False
         if number == _CONTROL_CHANNEL:
             # The card is disabled, and every channel with it. ⚠️ The one
@@ -544,11 +570,11 @@ class AcceleratorFirmware:
         """Do the next request of `channel`, and answer it. Whether it got on.
 
         ⚠️ A channel is held up, and no other is, while a run of its own is
-        under way or waits for the engine, and while its host leaves its
+        under way or waits for an engine, and while its host leaves its
         responses unread until their ring is full: the next is then kept until
         there is room.
         """
-        if self._has_the_engine(channel):
+        if self._has_a_run(channel):
             return False
         # A ring of no slots, or of one, can hold no requests.
         if channel.requests.slots < 2 or channel.responses.slots < 2:
@@ -574,12 +600,12 @@ class AcceleratorFirmware:
         if channel.unposted is None:
             channel.unposted = yield from self._answer(channel, channel.taken)
         if channel.unposted is None:
-            return self._has_the_engine(channel)
+            return self._has_a_run(channel)
         return (yield from self._hand_over(channel, channel.unposted))
 
-    def _has_the_engine(self, channel: _Channel) -> bool:
-        """Whether the run that is under way is `channel`'s."""
-        return self._run is not None and self._run.channel == channel.number
+    def _has_a_run(self, channel: _Channel) -> bool:
+        """Whether a run of `channel`'s is under way."""
+        return any(run.channel == channel.number for run in self._runs())
 
     def _hand_over(self, channel: _Channel, response: Response) -> Steps[bool]:
         """Answer the request at the head of the ring of `channel`.
@@ -626,7 +652,7 @@ class AcceleratorFirmware:
         """Do what `request` asks, which came by `channel`: the response.
 
         None if there is none yet: it is a run, which is under way now or waits
-        for the engine.
+        for an engine.
         """
         if self._reports is not None:
             # What is found now was there before the request.
@@ -925,16 +951,21 @@ class AcceleratorFirmware:
         """Start a run of one entry of a program, once.
 
         The response if it is not to run, or None: the run is under way, or
-        the engine has another, and this one is to be asked for again.
+        no engine is idle, and this one is to be asked for again.
         """
         refused_for = yield from self._why_refuse(channel, request)
         if refused_for:
             return Response(request.id, refused_for)
-        if self._run is not None:
+        engine = next(
+            (each for each in self._engines if each.run is None), None
+        )
+        if engine is None:
             return None
+        # The turn goes to the channel after this one (`_in_turn`).
+        self._first_in_turn = channel.number + 1
         program = self._programs[request.handle]
         entry = program.entries[request.entry]
-        run = self._run = _Run(channel.number, request, entry)
+        run = engine.run = _Run(channel.number, request, entry)
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_FROM_HOST,
@@ -944,20 +975,21 @@ class AcceleratorFirmware:
         ):
             return (
                 yield from self._end(
-                    run, accelerator_response.STATUS_HOST_MEMORY
+                    engine, run, accelerator_response.STATUS_HOST_MEMORY
                 )
             )
-        engine = self._engine
         yield write32(
-            engine + tensor_engine.LIST_ADDRESS,
+            engine.at + tensor_engine.LIST_ADDRESS,
             program.at
             + program.steps_offset
             + entry.first_step * tensor_descriptor.SIZE,
         )
-        yield write32(engine + tensor_engine.LIST_LENGTH, entry.steps)
+        yield write32(engine.at + tensor_engine.LIST_LENGTH, entry.steps)
         # What the link did before the run is not the run's.
         yield from self._report_the_link()
-        yield write32(engine + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
+        yield write32(
+            engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
+        )
         return None
 
     def _why_refuse(self, channel: _Channel, request: Request) -> Steps[int]:
@@ -979,51 +1011,52 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_BAD_LENGTH
         return 0
 
-    def _look_at(self, run: _Run) -> Steps[bool]:
-        """See how `run` goes, and answer it if it has ended. Whether it has.
+    def _look_at(self, engine: _Engine, run: _Run) -> Steps[bool]:
+        """See how `run` goes on `engine`, and answer it if it has ended.
+
+        Whether it has.
 
         💡 A step that waits waits as long as its peers take, so the firmware
         has no patience of its own: it has the engine stop only if there is a
         reason to (`_why_stop`), and finds it stopped another time round.
         """
-        status = yield read32(self._engine + tensor_engine.STATUS)
+        status = yield read32(engine.at + tensor_engine.STATUS)
         if status & tensor_engine.STATUS_BUSY:
             if not run.stopped_for:
                 run.stopped_for = yield from self._why_stop(run)
                 if run.stopped_for:
                     yield write32(
-                        self._engine + tensor_engine.COMMAND,
+                        engine.at + tensor_engine.COMMAND,
                         tensor_engine.COMMAND_ABORT,
                     )
             return False
         if status & tensor_engine.STATUS_ERROR:
-            response = yield from self._end_by_a_fault(run)
+            response = yield from self._end_by_a_fault(engine, run)
         else:
-            response = yield from self._end_with_its_output(run)
+            response = yield from self._end_with_its_output(engine, run)
         channel = self._channels[run.channel]
         channel.unposted = response
         # If the host has disabled the channel nobody reads the answer.
         with contextlib.suppress(_Disabled):
             yield from self._hand_over(channel, response)
-        # The turn goes to the channel after the one that had the engine last,
-        # so that of several with runs waiting for it none waits for ever.
-        self._first_in_turn = run.channel + 1
         return True
 
-    def _end_by_a_fault(self, run: _Run) -> Steps[Response]:
-        """End `run`, whose last step the engine did not carry out."""
-        failed_at = yield read32(self._engine + tensor_engine.FAILED_AT)
-        fault = yield read32(self._engine + tensor_engine.FAULT)
+    def _end_by_a_fault(self, engine: _Engine, run: _Run) -> Steps[Response]:
+        """End `run`, whose last step `engine` did not carry out."""
+        failed_at = yield read32(engine.at + tensor_engine.FAILED_AT)
+        fault = yield read32(engine.at + tensor_engine.FAULT)
         if fault == tensor_engine.FAULT_ABORTED and run.stopped_for:
             status = run.stopped_for
         else:
             status = _STATUS_OF_FAULT.get(
                 fault, accelerator_response.STATUS_ENGINE_FAULT
             )
-        return (yield from self._end(run, status, failed_at))
+        return (yield from self._end(engine, run, status, failed_at))
 
-    def _end_with_its_output(self, run: _Run) -> Steps[Response]:
-        """End `run`, whose every step was carried out."""
+    def _end_with_its_output(
+        self, engine: _Engine, run: _Run
+    ) -> Steps[Response]:
+        """End `run`, whose every step `engine` carried out."""
         if (
             yield from self._copy(
                 dma_engine.COMMAND_TO_HOST,
@@ -1034,15 +1067,20 @@ class AcceleratorFirmware:
             status = accelerator_response.STATUS_OK
         else:
             status = accelerator_response.STATUS_HOST_MEMORY
-        return (yield from self._end(run, status))
+        return (yield from self._end(engine, run, status))
 
-    def _end(self, run: _Run, status: int, detail: int = 0) -> Steps[Response]:
-        """Forget `run`, which has ended with `status`. The response to it."""
+    def _end(
+        self, engine: _Engine, run: _Run, status: int, detail: int = 0
+    ) -> Steps[Response]:
+        """Forget `run`, which has ended with `status`: `engine` is idle.
+
+        Returns the response to it.
+        """
         if self._reports is not None:
             status = yield from self._look_after_the_run(
                 self._reports, run, status, detail
             )
-        self._run = None
+        engine.run = None
         return Response(run.request.id, status, detail=detail)
 
     def _why_stop(self, run: _Run) -> Steps[int]:
@@ -1152,9 +1190,9 @@ class AcceleratorFirmware:
                 continue
             self._programs[handle] = program._replace(is_spoiled=True)
             channel = program.channel
-            run = self._run
-            if run is not None and run.request.handle == handle:
-                request = run.request.id
+            for run in self._runs():
+                if run.request.handle == handle:
+                    request = run.request.id
             if handle == self._exporter:
                 # Before it is reported, so that whoever hears of it can count
                 # on no other card reading what is bad.

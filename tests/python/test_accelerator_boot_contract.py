@@ -71,7 +71,7 @@ def the_stand_in():
     return AcceleratorFirmware(
         frontend=FRONTEND,
         dma=DMA,
-        engine=NO_ENGINE,
+        engines=[NO_ENGINE],
         port=PORT,
         memory=MEMORY_BASE,
         memory_errors=NO_MEMORY_ERRORS,

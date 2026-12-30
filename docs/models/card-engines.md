@@ -1,6 +1,6 @@
 # The accelerator card's engines
 
-🚧 **Only [the hardware](#what-the-hardware-has-to-do) of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today a card can be made with several engines, and its firmware runs everything on the first, as [the card's own page](accelerator-card.md) says.
+🚧 **Only [the hardware](#what-the-hardware-has-to-do) of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. Today a card can be made with several engines. The card's real firmware runs everything on the first, as [the card's own page](accelerator-card.md) says, and 🎭 the stand-in for it uses them all.
 
 ## What it stands for
 

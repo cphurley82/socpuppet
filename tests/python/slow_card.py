@@ -25,7 +25,7 @@ def slow_firmware():
     return _SlowFirmware(
         frontend=FRONTEND_BASE,
         dma=DMA_BASE,
-        engine=ENGINE_BASE,
+        engines=[ENGINE_BASE],
         port=PORT_BASE,
         memory=MEMORY_BASE,
         memory_errors=MEMORY_ERRORS_BASE,
@@ -37,7 +37,8 @@ class _SlowFirmware(AcceleratorFirmware):
 
     def _get_on_with(self, channel):
         got_on = yield from super()._get_on_with(channel)
-        while self._run is not None:
-            if not (yield from self._look_at(self._run)):
+        [engine] = self._engines
+        while engine.run is not None:
+            if not (yield from self._look_at(engine, engine.run)):
                 yield sp.wait(sp.us(1))
         return got_on

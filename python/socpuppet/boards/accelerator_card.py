@@ -159,7 +159,7 @@ def scripted_firmware() -> AcceleratorFirmware:
     return AcceleratorFirmware(
         frontend=FRONTEND_BASE,
         dma=DMA_BASE,
-        engine=ENGINE_BASE,
+        engines=[engine_base(number) for number in range(MOST_ENGINES)],
         port=PORT_BASE,
         memory=MEMORY_BASE,
         memory_errors=MEMORY_ERRORS_BASE,
