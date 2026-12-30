@@ -119,6 +119,7 @@ add_executable(kernel_tests
   platform/tracer_test.cpp
   platform/virtio_console_test.cpp
   platform/virtio_net_test.cpp
+  platform/tensor_engine_test.cpp
   platform/transport_test.cpp
   platform/vfio_user_host_test.cpp)
 target_link_libraries(kernel_tests PRIVATE

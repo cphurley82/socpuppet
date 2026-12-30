@@ -36,7 +36,13 @@ from socpuppet.tensor_operations import (
     OPERATIONS,
     SELECT,
 )
-from tensor_engines import ATOMICS, REMOTE, SIGNS_OF_LIFE, WAIT
+from tensor_engines import (
+    ATOMICS,
+    OWN_RESET,
+    REMOTE,
+    SIGNS_OF_LIFE,
+    WAIT,
+)
 
 pytest_plugins = ["tensor_engine_fixtures"]
 
@@ -879,6 +885,139 @@ class TestAResetInTheMiddleOfAList:
             return ended, (yield from look_at(C))
 
         assert card.play(part()) == (DONE, [EGGS])
+
+
+HELD = tensor_engine.RESET_HELD
+
+
+def reset_it_alone(card):
+    """The CPU's part that resets the engine and not the card."""
+    yield from card.write(tensor_engine.RESET, HELD)
+    yield from card.write(tensor_engine.RESET, 0)
+
+
+@pytest.mark.engine_needs(OWN_RESET)
+class TestAnEnginesOwnReset:
+    def test_reads_as_what_was_written_to_it(self, card):
+        def part():
+            found = [(yield from card.read(tensor_engine.RESET))]
+            for value in (ALL_ONES, 0):
+                yield from card.write(tensor_engine.RESET, value)
+                found.append((yield from card.read(tensor_engine.RESET)))
+            return found
+
+        assert card.play(part()) == [0, HELD, 0]
+
+    @pytest.mark.parametrize("let_go", [False, True], ids=["held", "let go"])
+    def test_puts_every_other_register_back_as_at_power_on(self, card, let_go):
+        def part():
+            yield from card.write(tensor_engine.INTERRUPT_ENABLE, ERROR_BIT)
+            yield from card.carry_out([copy(A, B), one_that_fails()])
+            yield from card.write(tensor_engine.RESET, HELD)
+            if let_go:
+                yield from card.write(tensor_engine.RESET, 0)
+            values = []
+            for register in range(
+                tensor_engine.COMMAND, tensor_engine.RESET, 4
+            ):
+                values.append((yield from card.read(register)))
+            return values, (yield from card.is_interrupted())
+
+        values, interrupted = card.play(part())
+
+        assert set(values) == {0}
+        assert not interrupted
+
+    @pytest.mark.parametrize(
+        ("register", "value"),
+        [
+            (tensor_engine.COMMAND, tensor_engine.COMMAND_RUN),
+            (tensor_engine.COMMAND, tensor_engine.COMMAND_ABORT),
+            (tensor_engine.STATUS, ALL_ONES),
+            (tensor_engine.INTERRUPT_ENABLE, ERROR_BIT),
+            (tensor_engine.LIST_ADDRESS, LIST),
+            (tensor_engine.LIST_LENGTH, 1),
+        ],
+    )
+    def test_has_a_write_to_another_register_refused_while_it_is_held(
+        self, card, register, value
+    ):
+        card.play(card.write(tensor_engine.RESET, HELD))
+
+        with pytest.raises(sp.BusError):
+            card.play(card.write(register, value))
+
+    def test_lets_go_of_an_engine_that_takes_the_next_list(self, card):
+        def part():
+            yield from card.carry_out([one_that_fails()])
+            yield from reset_it_alone(card)
+            yield sp.write32(A.address, SPAM)
+            ended = yield from card.carry_out([copy(A, B)])
+            return ended, (yield from look_at(B))
+
+        assert card.play(part()) == (DONE, [SPAM])
+
+    def test_lets_go_of_an_engine_that_refuses_an_empty_list(self, card):
+        # What the firmware asks an engine, to hear whether it is well.
+        def part():
+            yield from reset_it_alone(card)
+            return (yield from card.carry_out([]))
+
+        assert card.play(part()) == refused(at=0)
+
+    def test_is_cleared_by_the_cards_reset(self, card):
+        def part():
+            yield from card.write(tensor_engine.RESET, HELD)
+            yield from card.reset()
+            held = yield from card.read(tensor_engine.RESET)
+            return held, (yield from card.carry_out([copy(A, B)]))
+
+        assert card.play(part()) == (0, DONE)
+
+
+@pytest.mark.engine_needs(OWN_RESET, WAIT)
+class TestAnEnginesOwnResetInTheMiddleOfAList:
+    def test_that_is_let_go_and_was_not_held_does_nothing(self, card):
+        def part():
+            yield from a_wait_begins(card)
+            yield from card.write(tensor_engine.RESET, 0)
+            yield sp.write32(FLAG.address, 1)
+            return (yield from card.until_ended())
+
+        assert card.play(part()) == DONE
+
+    def test_stops_it_and_says_nothing_of_how_it_went(self, card):
+        def part():
+            yield from a_wait_begins(card)
+            yield from card.write(tensor_engine.RESET, HELD)
+            yield from card.a_while()
+            held = yield from card.how_it_ended()
+            yield from card.write(tensor_engine.RESET, 0)
+            yield from card.a_while()
+            return held, (yield from card.how_it_ended())
+
+        assert card.play(part()) == ((0, 0, 0), (0, 0, 0))
+
+    def test_leaves_the_steps_that_were_not_done_undone(self, card):
+        def part():
+            yield from a_wait_begins(card)
+            yield from reset_it_alone(card)
+            yield sp.write32(FLAG.address, 1)
+            yield from card.a_while()
+            return (yield from look_at(B, SEEN, D))
+
+        assert card.play(part()) == [SPAM, 0, 0]
+
+    def test_loses_no_list_that_the_cpu_gives_it_at_once(self, card):
+        # The step that waited has not looked at its word since.
+        def part():
+            yield from a_wait_begins(card)
+            yield from reset_it_alone(card)
+            yield sp.write32(A.address, EGGS)
+            ended = yield from card.carry_out([copy(A, C)])
+            return ended, (yield from look_at(C, D))
+
+        assert card.play(part()) == (DONE, [EGGS, 0])
 
 
 @pytest.mark.parametrize(

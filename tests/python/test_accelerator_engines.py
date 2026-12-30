@@ -183,6 +183,33 @@ class TestEachEngine:
         assert before == [BUSY] * engines
         assert card.play(statuses()) == [0] * engines
 
+    def test_is_reset_alone_while_the_others_work_on(self):
+        card = CardWithEngines(3)
+        sick, others = card.of(1), (card.of(0), card.of(2))
+
+        def part():
+            for number in range(3):
+                yield from card.of(number).start(
+                    [wait_for(FLAG, word_of(number))], at=list_of(number)
+                )
+            yield from sick.write(tensor_engine.RESET, tensor_engine.RESET_HELD)
+            held = []
+            for number in range(3):
+                held.append(
+                    (yield from card.of(number).read(tensor_engine.STATUS))
+                )
+            yield sp.write32(FLAG.address, 1)
+            ended = []
+            for each in others:
+                ended.append((yield from each.until_ended()))
+            yield from sick.write(tensor_engine.RESET, 0)
+            sicks = yield from sick.carry_out(
+                [copy(FLAG, word_of(1, 1))], at=list_of(1)
+            )
+            return held, ended, sicks
+
+        assert card.play(part()) == ([BUSY, 0, BUSY], [DONE, DONE], DONE)
+
 
 @pytest.mark.platform
 class TestTheEnginesThatShareACardsPort:

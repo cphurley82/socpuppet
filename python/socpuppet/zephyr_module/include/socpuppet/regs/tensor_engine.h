@@ -12,7 +12,7 @@
 #define SOCPUPPET_REGS_TENSOR_ENGINE_H_
 
 /* How many bytes of address space the block takes. */
-#define TENSOR_ENGINE_SIZE 0x20U
+#define TENSOR_ENGINE_SIZE 0x40U
 
 /*
  * Write a command to have the list the other registers say carried out, or
@@ -109,5 +109,18 @@
  */
 #define TENSOR_ENGINE_PROGRESS_BEAT_MASK  0xFF000000U
 #define TENSOR_ENGINE_PROGRESS_BEAT_SHIFT 24U
+
+/*
+ * Resets this engine and no other part of the card. It is no part of what it
+ * resets, so an engine that hears nothing else obeys it.
+ */
+#define TENSOR_ENGINE_RESET      0x20U
+/*
+ * The engine is held in reset: every other register reads as at power-on, and
+ * a write to one is refused. A list it was carrying out has stopped, saying
+ * nothing of how it went. Write a zero to let the engine go. The card's own
+ * reset clears it.
+ */
+#define TENSOR_ENGINE_RESET_HELD (1U << 0U)
 
 #endif /* SOCPUPPET_REGS_TENSOR_ENGINE_H_ */

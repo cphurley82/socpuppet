@@ -102,7 +102,7 @@
 
 		card_engine: tensor-engine@10030000 {
 			compatible = "socpuppet,tensor-engine";
-			reg = <0x0 0x10030000 0x0 0x20>;
+			reg = <0x0 0x10030000 0x0 0x40>;
 			interrupts-extended = <&card_plic 3 1>;
 		};
 

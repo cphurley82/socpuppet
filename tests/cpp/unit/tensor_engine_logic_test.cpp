@@ -101,7 +101,8 @@ class SomePeers : public PeerMemory {
   MemoryAt& Window(std::uint16_t id) {
     return windows_.try_emplace(id, 0, kWindowSize).first->second;
   }
-  // What the card's CPU does while an access is under way, if anything.
+  // What the card's CPU does while a read or a write is under way, if
+  // anything.
   std::function<void()> meanwhile;
 
   // From now on, every access to peer `id` is refused as `refusal` says.
@@ -118,6 +119,7 @@ class SomePeers : public PeerMemory {
   }
   ScaleUpOutcome Write(std::uint16_t peer, std::uint64_t address,
                        std::span<const std::uint8_t> in) override {
+    if (meanwhile) meanwhile();
     return Refusal(peer).value_or(Window(peer).Write(address, in)
                                       ? ScaleUpOutcome::kDone
                                       : ScaleUpOutcome::kOutsideWindow);
@@ -902,6 +904,60 @@ TEST(WhenTheEngineIsResetWhileAStepWaits, TheListStopsAndTheEngineIsIdle) {
 
 // The step that waits hears of the reset at its next look, and the CPU may
 // be quicker.
+// An access to another card can take time, and a reset come meanwhile. What
+// the engine does with what it read, and the steps after, are of a list that
+// is no more.
+TEST(WhenTheEngineIsResetDuringAnAccessToAPeer, NothingIsWrittenAfterIt) {
+  Rig rig;
+  rig.Put(kA, {1, 2, 3, 4});
+  rig.peers.Window(kPeer).Write(kInPeer,
+                                std::array<std::uint8_t, 4>{5, 6, 7, 8});
+  Step from_peer = Add(kInPeer, kInPeer, kB);
+  from_peer.remote = Remote(kPeer, 0b11);
+  rig.peers.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+  };
+
+  rig.Run({from_peer, Add(kA, kA, kC)});
+
+  EXPECT_THAT(rig.At(kB, 4), ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(rig.At(kC, 4), ElementsAre(0, 0, 0, 0));
+}
+
+TEST(WhenTheEngineIsResetAsAStepWritesToAPeer, TheNextIsNotEvenLookedAt) {
+  Rig rig;
+  Step to_peer = Add(kA, kA, kInPeer);
+  to_peer.remote = Remote(kPeer, 0, true);
+  rig.peers.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+  };
+
+  rig.Run({to_peer, Add(kA, kA, kB)});
+
+  EXPECT_THAT(rig.memory.reads_began_at,
+              Not(Contains(kList + TENSOR_DESCRIPTOR_SIZE)));
+}
+
+TEST(WhenTheEngineIsResetBeforeAnAtomicHasGoneToAPeer, TheWordIsAsItWas) {
+  Rig rig;
+  rig.peers.Window(kPeer).Write(kInPeer,
+                                std::array<std::uint8_t, 4>{5, 0, 0, 0});
+  // Its result's place is read first, which is where the reset comes.
+  Step add =
+      Atomic(TENSOR_DESCRIPTOR_OPERATION_ATOMIC_ADD, kInPeer, 1, kAlsoInPeer);
+  add.remote = Remote(kPeer, 0b1, true);
+  rig.peers.meanwhile = [&rig] {
+    rig.Write32(TENSOR_ENGINE_RESET, TENSOR_ENGINE_RESET_HELD);
+  };
+
+  rig.Run({add});
+
+  rig.peers.meanwhile = nullptr;
+  std::array<std::uint8_t, 4> word{};
+  rig.peers.Read(kPeer, kInPeer, word);
+  EXPECT_THAT(word, ElementsAre(5, 0, 0, 0));
+}
+
 TEST(WhenTheCpuGivesAListBeforeAWaitHasHeardOfAReset, TheListIsCarriedOut) {
   Rig rig;
   rig.Put(kA, {0, 0, 0, 0});

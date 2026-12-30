@@ -156,7 +156,7 @@ uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which e
 - **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.6 ms, and attention over 256 positions, in 8 heads of 32 numbers, 36 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
 - **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
 - **The atomics, `WAIT` and other cards**, above. 🚧
-- **A sign of life.** 🚧 The registers of [the contract](tensor-engine.md#the-contract) that say how the engine itself is, `PROGRESS`, are the stand-in's alone so far, and refused on the bus here. They come with M80 ([the roadmap](../roadmap.md)).
+- **A sign of life, and a reset of its own.** 🚧 Two registers of [the contract](tensor-engine.md#the-contract), `PROGRESS` and `RESET`, are the stand-in's alone so far, and refused on the bus here. They come with M80 ([the roadmap](../roadmap.md)).
 - **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
 
 ## Under the hood

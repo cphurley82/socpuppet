@@ -99,6 +99,10 @@ bool TensorEngineLogic::ReadRegister(std::uint64_t offset,
     case TENSOR_ENGINE_PROGRESS:
       StoreLittleEndian(Progress(), out);
       break;
+    case TENSOR_ENGINE_RESET:
+      StoreLittleEndian(
+          std::uint32_t{held_in_reset_ ? TENSOR_ENGINE_RESET_HELD : 0}, out);
+      break;
     default:
       return false;
   }
@@ -109,6 +113,14 @@ bool TensorEngineLogic::WriteRegister(std::uint64_t offset,
                                       std::span<const std::uint8_t> in) {
   if (in.size() != kWordBytes) return false;
   const auto value = LoadLittleEndian<std::uint32_t>(in);
+  if (offset == TENSOR_ENGINE_RESET) {
+    const bool hold = (value & TENSOR_ENGINE_RESET_HELD) != 0;
+    if (hold) Reset();
+    held_in_reset_ = hold;
+    return true;
+  }
+  // The other registers read as Reset() left them for as long as it lasts.
+  if (held_in_reset_) return false;
   switch (offset) {
     case TENSOR_ENGINE_COMMAND:
       if (value == TENSOR_ENGINE_COMMAND_ABORT) {
@@ -175,9 +187,10 @@ void TensorEngineLogic::Reset() {
   failed_at_ = 0;
   fault_ = TENSOR_ENGINE_FAULT_NONE;
   abort_asked_ = false;
+  held_in_reset_ = false;
 }
 
-bool TensorEngineLogic::Run(const Job& job) {
+bool TensorEngineLogic::Run(Job job) {
   failed_at_ = 0;
   fault_ = TENSOR_ENGINE_FAULT_NONE;
   step_ = 0;
@@ -190,11 +203,12 @@ bool TensorEngineLogic::Run(const Job& job) {
   }
   for (; step_ < job.list_length; ++step_) {
     // An access to another card can take time, and the CPU ask for an abort
-    // meanwhile. In 64 bits: past the end of the 32-bit map is nowhere, and
-    // not its start.
-    fault_ = abort_asked_ ? TENSOR_ENGINE_FAULT_ABORTED
-                          : Step(job.list_address + (std::uint64_t{step_} *
-                                                     TENSOR_DESCRIPTOR_SIZE));
+    // or a reset meanwhile. In 64 bits: past the end of the 32-bit map is
+    // nowhere, and not its start.
+    fault_ = abort_asked_ || reset_since_begun_
+                 ? TENSOR_ENGINE_FAULT_ABORTED
+                 : Step(job.list_address +
+                        (std::uint64_t{step_} * TENSOR_DESCRIPTOR_SIZE));
     if (fault_ != TENSOR_ENGINE_FAULT_NONE) {
       failed_at_ = step_;
       return false;
@@ -205,6 +219,8 @@ bool TensorEngineLogic::Run(const Job& job) {
 
 std::uint32_t TensorEngineLogic::Read(const Place& place,
                                       std::span<std::uint8_t> out) {
+  // A step has several operands, and a reset may come as one is read.
+  if (reset_since_begun_) return TENSOR_ENGINE_FAULT_ABORTED;
   if (place.peer) return FaultOf(peers_.Read(*place.peer, place.address, out));
   return memory_.Read(place.address, out) ? TENSOR_ENGINE_FAULT_NONE
                                           : TENSOR_ENGINE_FAULT_STEP;
@@ -212,6 +228,9 @@ std::uint32_t TensorEngineLogic::Read(const Place& place,
 
 std::uint32_t TensorEngineLogic::Write(const Place& place,
                                        std::span<const std::uint8_t> in) {
+  // What the list read before a reset is no more to be written than its next
+  // step is to be begun.
+  if (reset_since_begun_) return TENSOR_ENGINE_FAULT_ABORTED;
   if (place.peer) return FaultOf(peers_.Write(*place.peer, place.address, in));
   return memory_.Write(place.address, in) ? TENSOR_ENGINE_FAULT_NONE
                                           : TENSOR_ENGINE_FAULT_STEP;
@@ -305,6 +324,8 @@ std::uint32_t TensorEngineLogic::Atomically(
     fault = Write(result, was_there);
   }
   if (fault != TENSOR_ENGINE_FAULT_NONE) return fault;
+  // The place may be another card's, and a reset have come meanwhile.
+  if (reset_since_begun_) return TENSOR_ENGINE_FAULT_ABORTED;
   std::uint32_t old = 0;
   if (word.peer) {
     const ScaleUpOutcome outcome = peers_.Atomic(

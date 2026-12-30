@@ -46,11 +46,11 @@ A card may have [several](card-engines.md#what-the-hardware-has-to-do), each lik
 
 | Port | What it is |
 |---|---|
-| `cpu` | Its register block, 32 bytes. |
+| `cpu` | Its register block, 64 bytes. |
 | `local` | How it reads descriptors and operands from the card's memory and writes results to it. |
 | `remote` | How it reaches other cards' memory, through the card's [scale-up port](scale-up-port.md). A card with no port leaves it unconnected, and a step for a peer is refused (`FAULT` says `OUTSIDE_WINDOW`, the answer of nothing at all). |
 | `irq` | High while a bit of `STATUS` that `INTERRUPT_ENABLE` names is set. Firmware that polls can leave it unconnected. |
-| `reset` | The card's reset: as it rises, the registers are as at power-on, and a list being carried out stops at its next wait, saying nothing of how it went. Left unconnected, it never rises. |
+| `reset` | The card's reset: as it rises, the registers are as at power-on, and a list being carried out stops, saying nothing of how it went. Left unconnected, it never rises. |
 
 `operations` is the table: a mapping from an operation's number, 32 bits, to a `TensorOperation`, which is called as `operation(operands, parameters)`. `operands` is a list of read-only `memoryview`s, one for each operand, and `parameters` is the step's four numbers, which say whatever the operation wants them to, such as a matrix's shape. It returns its result as anything with the buffer protocol (`bytes`, a numpy array, even a view whose elements are not side by side, which is taken in order), or `None` to say the step cannot be carried out. A table whose key is not a number, is one of the engine's own (its atomics, below), or whose operation cannot be called is refused when the engine is described, with what to do about it.
 
@@ -143,6 +143,7 @@ An operation that raises is a bug in the arithmetic, not something for the firmw
 | `0x14` | `FAILED_AT` | read | Which descriptor of the last list could not be carried out, counted from 0, when `STATUS` says `ERROR`. The ones before it were. 0 for an empty list, which is an error too. |
 | `0x18` | `FAULT` | read | Why the descriptor `FAILED_AT` names could not be carried out, when `STATUS` says `ERROR`: a refusal across the scale-up link says which. `NONE` otherwise. 0 `NONE`: Nothing failed: the last list was carried out whole. 1 `STEP`: The step itself could not be carried out: its descriptor, its operation, or the card's own memory. 2 `OUTSIDE_WINDOW`: A peer refused the step's access across the scale-up link: it reached outside the window the peer opened, or the peer's window is closed. 3 `NO_ROUTE`: The scale-up link has no route to the peer the step named, or this card has no accelerator ID yet. 4 `LINK_DOWN`: A link on the way to the peer is down. 5 `ABORTED`: The CPU stopped the list at this step, with the command `ABORT`. |
 | `0x1C` | `PROGRESS` | read | That the engine is alive, while it has a list: one of the two fields changes at least every 10 ms, whether a step works or waits. 0 with no list. Bits 23 to 0 `STEP`: The step it is at, counted from 0. Bits 31 to 24 `BEAT`: The engine's sign of life within a step: a number that changes, and takes at least 200 ms to come round to where it was. |
+| `0x20` | `RESET` | read, write | Resets this engine and no other part of the card. It is no part of what it resets, so an engine that hears nothing else obeys it. Bit 0 `HELD`: The engine is held in reset: every other register reads as at power-on, and a write to one is refused. A list it was carrying out has stopped, saying nothing of how it went. Write a zero to let the engine go. The card's own reset clears it. |
 
 <!-- regs:tensor_engine end -->
 
@@ -181,14 +182,16 @@ Beside what is above, it says:
 - **`WAIT` compares numbers that are never negative.** How often it looks at its word is the engine's own.
 - **While it has a list the engine shows that it is alive.** `PROGRESS` has the step it is at and a **beat**, a number that is there only to change. One of the two changes at least every 10 ms, whether a step works or waits, and a beat takes at least 200 ms to come round to where it was. 🎓 A run may wait for another card for ever, and a long multiplication may take a real core seconds, so no clock tells either from an engine that hangs. A sign of life does.
 - **An engine looks for an `ABORT` as often**: a wait ends at once, and a list of short steps before its next one.
-- **After a reset the engine takes a `RUN`**, whatever it was doing before. One written while the reset is still held is not lost: its list is carried out once the reset is over, if not before.
+- **The CPU can reset the engine and nothing else**, with `RESET`: the engine is held in reset from a write of 1 to a write of 0, which may follow at once. Meanwhile every other register reads as at power-on, and a write to one is refused. The register is no part of what it resets. 🎓 On a chip it is a bit in the block that holds the reset lines, so an engine whose own logic is stuck cannot fail to obey it.
+- **Nothing of a list is begun once a reset has come**: no step, no write to the card's memory, and no access to another card. ⚠️ An access to another card that was asked for before the reset cannot be called back. It arrives, whole, perhaps after the engine has been let go, and what it brings back is dropped. A new list waits for it. The card's other engines get their turn at the port as they would have.
+- **After a reset the engine takes a `RUN`**, whatever it was doing before. One written while the card's `reset` line is still high is not lost: its list is carried out once the reset is over, if not before.
 - **With no scale-up port, a step for another card is refused** as `OUTSIDE_WINDOW`. An engine that cannot reach other cards yet does the same, and never takes the address for one of its own memory's.
 - **What an operation only moves or compares is exact**, to the last bit. A float it works out is within the engine's **tolerance** of numpy's: a share, which the engine states, of the largest number in the step's answer. The stand-in's is 0. 🎓 Floats added in another order round differently, and a vector unit adds in an order of its own.
 - **`ATTENTION` answers for a head the same whatever heads are beside it**, to the last bit, on every engine: a model whose heads are split across cards rests on it.
 
 How long a list takes is no part of it.
 
-🚧 The DSP engine has no `PROGRESS` yet, and a read of it is refused on the bus.
+🚧 The DSP engine has neither `PROGRESS` nor `RESET` yet, and an access to one is refused on the bus.
 
 ### Each operation's shapes
 

@@ -8,7 +8,7 @@ the register map and run `uv run python tools/lint.py --fix`.
 """
 
 #: How many bytes of address space the block takes.
-SIZE = 0x20
+SIZE = 0x40
 
 #: Write a command to have the list the other registers say carried out, or
 #: stopped. Reads as zero.
@@ -81,3 +81,12 @@ PROGRESS_STEP_SHIFT = 0
 #: at least 200 ms to come round to where it was.
 PROGRESS_BEAT_MASK = 0xFF000000
 PROGRESS_BEAT_SHIFT = 24
+
+#: Resets this engine and no other part of the card. It is no part of what it
+#: resets, so an engine that hears nothing else obeys it.
+RESET = 0x20
+#: The engine is held in reset: every other register reads as at power-on, and
+#: a write to one is refused. A list it was carrying out has stopped, saying
+#: nothing of how it went. Write a zero to let the engine go. The card's own
+#: reset clears it.
+RESET_HELD = 1 << 0

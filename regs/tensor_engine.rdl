@@ -39,8 +39,8 @@ enum tensor_engine_fault_e {
 addrmap tensor_engine {
     name = "Tensor engine";
     desc = "Carries out a list of operations on tensors in the card's memory, one list for each command.";
-    // Eight registers.
-    block_size = 0x20;
+    // Nine registers, and room for seven more.
+    block_size = 0x40;
     default regwidth = 32;
 
     // The three registers of a command device, with what this one's
@@ -76,4 +76,9 @@ addrmap tensor_engine {
         field { sw = r; desc = "The step it is at, counted from 0."; } STEP[23:0] = 0;
         field { sw = r; desc = "The engine's sign of life within a step: a number that changes, and takes at least 200 ms to come round to where it was."; } BEAT[31:24] = 0;
     } PROGRESS @ 0x1C;
+
+    reg {
+        desc = "Resets this engine and no other part of the card. It is no part of what it resets, so an engine that hears nothing else obeys it.";
+        field { sw = rw; desc = "The engine is held in reset: every other register reads as at power-on, and a write to one is refused. A list it was carrying out has stopped, saying nothing of how it went. Write a zero to let the engine go. The card's own reset clears it."; } HELD[0:0] = 0;
+    } RESET @ 0x20;
 };

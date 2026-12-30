@@ -72,9 +72,11 @@ class TensorEngineLogic {
   // Whether the engine is asking for its CPU's attention.
   bool Interrupting() const { return status_.Interrupting(); }
 
-  // The card has been reset: the registers are as at power-on, and a list
-  // being carried out stops at its next wait, saying nothing of how it
-  // went.
+  // The card has been reset: the registers are as at power-on. A list being
+  // carried out stops, saying nothing of how it went: at the next look of a
+  // step that waits, or once an access under way to another card is over,
+  // and it writes nothing more. The CPU resets the engine alone in the same
+  // way, and holds it so, with the RESET register.
   void Reset();
 
  private:
@@ -94,8 +96,9 @@ class TensorEngineLogic {
   std::uint32_t Progress() const;
 
   // Carries out a list's steps, one after the other, until one cannot be.
-  // Returns whether every one was.
-  bool Run(const Job& job);
+  // Returns whether every one was. It has a job of its own: the registers may
+  // hold the next one, once a reset has come.
+  bool Run(Job job);
 
   // Carries out the step whose descriptor is at `descriptor`. Each returns
   // why it could not be (TENSOR_ENGINE_FAULT_*), or NONE.
@@ -125,8 +128,10 @@ class TensorEngineLogic {
   std::uint32_t pauses_ = 0;
   // Whether the CPU has asked for the list under way to be stopped.
   bool abort_asked_ = false;
-  // Whether the card has been reset since the last list was begun.
+  // Whether the engine has been reset since the last list was begun.
   bool reset_since_begun_ = false;
+  // Whether the CPU holds the engine in reset.
+  bool held_in_reset_ = false;
 };
 
 }  // namespace socpuppet
