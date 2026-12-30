@@ -97,10 +97,20 @@ static inline void put_word(uintptr_t at, uint32_t offset, uint32_t value)
 /* programs.c: the requests, and the programs the card holds. */
 /* Sets the programs' memory up on a card of `memory_size` bytes. */
 void programs_start(uint32_t memory_size);
-/* What the card does with `request`, which came by channel `channel`. */
-struct response programs_answer(uint32_t channel, const struct request *request);
-/* The host has disabled channel `channel`: every program loaded on it is
- * gone, and their memory is free. */
+/*
+ * Does what `request` asks, which came by channel `channel`. Returns whether
+ * there is a `response` already. If not it is a run: either it is under way
+ * now, and programs_look_at_the_run() has its response one day, or another is,
+ * and it is to be asked for again.
+ */
+bool programs_answer(uint32_t channel, const struct request *request, struct response *response);
+/* Whose the run is that is under way, or NULL if there is none. */
+const struct work *programs_running(void);
+/* Looks at the run that is under way, and has it stopped if there is a reason
+ * to. Returns whether it has ended, and then `response` is the answer to it. */
+bool programs_look_at_the_run(struct response *response);
+/* The host has disabled channel `channel`, and no run of it is under way: every
+ * program loaded on it is gone, and their memory is free. */
 void programs_forget(uint32_t channel);
 /* How many bytes of memory there are for programs. */
 uint32_t programs_memory_size(void);

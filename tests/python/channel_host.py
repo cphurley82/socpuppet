@@ -39,6 +39,11 @@ def enable_the_card(registers):
         yield sp.wait(sp.us(1))
 
 
+def disable_the_card(registers):
+    """Disable the card at `registers`, and wait for nobody."""
+    yield sp.write32(registers + accelerator_rings.CONTROL, 0)
+
+
 class ChannelHost:
     """🎭 What one user of the card at `registers` has: channel `number`.
 

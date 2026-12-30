@@ -18,14 +18,20 @@ import pytest
 import socpuppet as sp
 from card_kinds import CARD_KINDS, programs_of, taking_its_time
 from card_programs import FLOAT, adding, exporting, taking, waiting_for_nobody
-from channel_host import MEMORY_SIZE, SLOTS, ChannelHost, enable_the_card
+from channel_host import (
+    MEMORY_SIZE,
+    SLOTS,
+    ChannelHost,
+    disable_the_card,
+    enable_the_card,
+)
 from socpuppet.accelerator_messages import Identity, Request
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import PORT_BASE
+from socpuppet.boards.accelerator_card import ENGINE_BASE, PORT_BASE
 from socpuppet.boards.scripted_host import MSI_BASE, RAM_BASE, RAM_SIZE
 from socpuppet.msi_host import MsiHost
 from socpuppet.regs import (
@@ -33,6 +39,7 @@ from socpuppet.regs import (
     accelerator_request,
     accelerator_response,
     scale_up_port,
+    tensor_engine,
 )
 
 pytestmark = pytest.mark.platform
@@ -48,6 +55,9 @@ RUNTIMES_MEMORY = RAM_SIZE // 2
 #: or to end one that it is to stop.
 LONG_ENOUGH = sp.ms(1)
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
+#: When, after a run has started, the host does what the firmware may hear at
+#: any place in its loop: over longer than the loop takes to go round.
+MOMENTS_OF_A_ROUND = [sp.us(moment) for moment in range(0, 400, 20)]
 
 
 @pytest.fixture(params=CARD_KINDS)
@@ -58,8 +68,9 @@ def a_card_with_two_channels_runs(request, firmware):
     enabled, each a `ChannelHost`. Returns what the steps return, and the
     platform, which has recorded all that the card sent the host. The steps may
     ask `lets_other_cards_in()`: whether the card's scale-up port has its
-    window on a program's memory open. With a `quantum`, no CPU runs further
-    ahead of the host than that (`Platform.quantum`). 🎭 The stand-in takes no
+    window on a program's memory open, and `is_running()`: whether its tensor
+    engine has a run. With a `quantum`, no CPU runs further ahead of the host
+    than that (`Platform.quantum`). 🎭 The stand-in takes no
     time over what it does, so what it does first does not show: with
     `takes_its_time` it takes some, as the real firmware does.
     """
@@ -102,6 +113,12 @@ def a_card_with_two_channels_runs(request, firmware):
                 PORT_BASE + scale_up_port.WINDOW_CONTROL,
                 via=board.card.cpu.socket,
             )
+        )
+        run.is_running = lambda: bool(
+            board.platform.peek32(
+                ENGINE_BASE + tensor_engine.STATUS, via=board.card.cpu.socket
+            )
+            & tensor_engine.STATUS_BUSY
         )
         board.platform.build()
         programs.load(board.platform, board.card)
@@ -170,6 +187,12 @@ def identity_by_way_of(channel):
     return Identity.from_bytes(
         (yield sp.read(channel.buffer.address, accelerator_identity.SIZE))
     )
+
+
+def slot_of(responses, number):
+    """Where slot `number` of the ring `responses` is in the host's memory."""
+    start = responses.start + number * accelerator_response.SIZE
+    return range(start, start + accelerator_response.SIZE)
 
 
 def writes_to(platform, addresses):
@@ -561,6 +584,182 @@ class TestWhenAChannelIsDisabledInTheMiddleOfARunOfItsOwn:
 
         assert after == before
 
+    def test_it_is_let_go_of_only_once_the_run_has_stopped(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+
+        def steps(card, one, other):
+            were_running = []
+            for moment in MOMENTS_OF_A_ROUND:
+                yield from start_a_run_that_never_ends(one, id_=2)
+                yield sp.wait(moment)
+                assert run.is_running()
+                yield from one.start_to_disable()
+                while (yield from one.is_releasing()):
+                    yield sp.wait(sp.ns(10))
+                were_running.append(run.is_running())
+                yield from one.enable()
+            return were_running
+
+        were_running, _ = run(steps, quantum=sp.ns(10))
+
+        assert not any(were_running)
+
+    def test_another_enabled_after_it_is_ready_only_once_it_is_let_go(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from one.disable()
+            yield from start_a_run_that_never_ends(other, id_=2)
+            yield from other.start_to_disable()
+            yield from one.start_to_enable()
+            while not (yield from one.is_ready()):
+                yield sp.wait(sp.ns(10))
+            return (yield from other.is_releasing())
+
+        # A firmware that takes no time has stopped the run before the host
+        # has enabled the other.
+        is_releasing, _ = a_card_with_two_channels_runs(
+            steps, quantum=sp.ns(10), takes_its_time=True
+        )
+
+        assert not is_releasing
+
+
+class TestWhileARunOfOneChannelNeverEnds:
+    def test_the_requests_of_another_are_answered(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            identified = yield from other.ask(identify(other, 1))
+            loaded = yield from other.load(adding(1), id_=2)
+            unloaded = yield from other.ask(unloading(loaded.handle, id_=3))
+            return [each.status for each in (identified, loaded, unloaded)]
+
+        statuses, _ = a_card_with_two_channels_runs(steps)
+
+        assert statuses == [OK, OK, OK]
+
+    def test_another_can_be_enabled_and_is_answered(
+        self, a_card_with_two_channels_runs
+    ):
+        def steps(card, one, other):
+            yield from other.disable()
+            yield from start_a_run_that_never_ends(one, id_=2)
+            yield from other.enable()
+            return (yield from other.ask(identify(other, 1))).status
+
+        status, _ = a_card_with_two_channels_runs(steps)
+
+        assert status == OK
+
+    def test_another_can_be_disabled_and_the_run_goes_on(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            yield from other.disable()
+            yield sp.wait(LONG_ENOUGH)
+            return run.is_running()
+
+        is_running, _ = run(steps)
+
+        assert is_running
+
+    def test_a_run_of_another_that_waits_behind_it_can_be_aborted(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+
+        def steps(card, one, other):
+            yield from start_a_run_that_never_ends(one, id_=2)
+            adds = yield from other.load(adding(1), id_=1)
+            yield from other.start(adds.handle, a_float(0.5), id_=2)
+            yield sp.wait(LONG_ENOUGH)
+            meanwhile = yield from other.take_responses()
+            yield from other.abort(2)
+            status = (yield from other.next_response()).status
+            return meanwhile, status, run.is_running()
+
+        (meanwhile, status, is_running), _ = run(steps)
+
+        assert meanwhile == []
+        assert status == ABORTED
+        assert is_running
+
+
+class TestWhenRunsOfTwoChannelsWaitForTheEngine:
+    @pytest.mark.parametrize("busy", [0, 1])
+    def test_they_take_turns(self, a_card_with_two_channels_runs, busy):
+        def steps(card, *channels):
+            many, single = channels[busy], channels[1 - busy]
+            waits = yield from many.load(waiting_for_nobody(), id_=1)
+            adds = yield from many.load(adding(1), id_=2)
+            others = yield from single.load(adding(1), id_=1)
+            yield from many.start(waits.handle, bytes(16), id_=3)
+            yield from many.start(adds.handle, a_float(0.5), id_=4)
+            yield from many.start(adds.handle, a_float(0.5), id_=5)
+            yield from single.start(others.handle, a_float(0.5), id_=2)
+            yield sp.wait(LONG_ENOUGH)
+            yield from many.abort(3)
+            yield from many.until_it_has(3)
+            yield from single.until_it_has(1)
+            return many.responses, single.responses
+
+        (of_many, of_single), platform = a_card_with_two_channels_runs(steps)
+
+        # Its first came after two loads and the run that never ends.
+        second_of_many = slot_of(of_many, 4)
+        # The one with many may go first, and not twice.
+        assert (
+            writes_to(platform, of_single)[-1]
+            < writes_to(platform, second_of_many)[0]
+        )
+
+
+class TestWhenTheAnswerToARunHasNoRoomInItsRing:
+    def test_a_run_of_another_channel_is_done_meanwhile(
+        self, a_card_with_two_channels_runs
+    ):
+        # The answers to these leave the ring no room for the run's.
+        sent = list(range(2, SLOTS + 1))
+
+        def steps(card, one, other):
+            adds = yield from one.load(adding(1), id_=1)
+            others = yield from other.load(adding(1), id_=1)
+            yield from one.send(*(identify(one, n) for n in sent))
+            yield from one.until_it_has(SLOTS - 1)
+            yield from one.start(adds.handle, a_float(0.5), id_=SLOTS + 1)
+            yield sp.wait(LONG_ENOUGH)
+            yield from other.start(others.handle, a_float(0.5), id_=2)
+            status = (yield from other.next_response()).status
+            return status, (yield from ids_answered(one, SLOTS))
+
+        (status, answered), _ = a_card_with_two_channels_runs(steps)
+
+        assert status == OK
+        assert answered == [*sent, SLOTS + 1]
+
+    def test_the_run_is_not_done_again(self, a_card_with_two_channels_runs):
+        sent = list(range(2, SLOTS + 1))
+
+        def steps(card, one, other):
+            adds = yield from one.load(adding(1), id_=1)
+            yield from one.send(*(identify(one, n) for n in sent))
+            yield from one.until_it_has(SLOTS - 1)
+            yield from one.start(adds.handle, a_float(0.5), id_=SLOTS + 1)
+            yield sp.wait(LONG_ENOUGH)
+            yield from ids_answered(one, SLOTS)
+            return one.outputs
+
+        outputs, platform = a_card_with_two_channels_runs(steps)
+
+        assert len(writes_to(platform, outputs)) == 1
+
 
 class TestWhenAChannelAbortsRuns:
     def test_the_others_run_goes_on_until_its_own_channel_aborts_it(
@@ -620,15 +819,11 @@ class TestWhenOneChannelIsDisabledAndThenAnotherIsEnabled:
     ):
         def steps(card, one, other):
             yield from one.disable()
-            waits = yield from card.load(waiting_for_nobody())
-            job = yield from card.execute(waits, bytes(16), 16)
-            yield sp.wait(LONG_ENOUGH)
-            # The card hears of both at once, when the run has ended, and one
-            # that takes its channels in order comes to the enabling first.
+            # The card may hear of both at once, and one that takes its
+            # channels in order comes to the enabling first.
             yield from other.start_to_disable()
             yield from one.start_to_enable()
             had_not_heard = yield from other.is_releasing()
-            yield from card.abort(job)
             while not (yield from one.is_ready()):
                 yield sp.wait(self.A_LOOK)
             return had_not_heard, not (yield from other.is_releasing())
@@ -661,6 +856,27 @@ class TestWhenTheWholeCardIsDisabledInTheMiddleOfARun:
         answered, _ = a_card_with_two_channels_runs(steps)
 
         assert answered == [21]
+
+    def test_it_is_ready_again_only_once_the_run_has_stopped(
+        self, a_card_with_two_channels_runs
+    ):
+        run = a_card_with_two_channels_runs
+
+        def steps(card, one, other):
+            were_running = []
+            for moment in MOMENTS_OF_A_ROUND:
+                yield from start_a_run_that_never_ends(one, id_=2)
+                yield sp.wait(moment)
+                assert run.is_running()
+                yield from disable_the_card(card_registers(0))
+                yield from enable_the_card(card_registers(0))
+                were_running.append(run.is_running())
+                yield from one.enable()
+            return were_running
+
+        were_running, _ = run(steps)
+
+        assert not any(were_running)
 
 
 class TestWhenTheWholeCardIsDisabledAndEnabledAgain:

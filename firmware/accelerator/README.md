@@ -4,8 +4,8 @@ A Zephyr application for the board `socpuppet_accelerator`: what runs on the RIS
 
 | File | What is in it |
 |---|---|
-| `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend to say which of the card's [channels](../../docs/models/accelerator-frontend.md#channels) (a pair of rings each, for one user of the card) has something to say, see to a disable or an enable, take one request from each channel that has one, in turn, and put its response in that channel's other ring. |
-| `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD, EXECUTE and ASSIGN_ID, and the programs the card holds, each of which belongs to the channel it was loaded by. |
+| `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend to say which of the card's [channels](../../docs/models/accelerator-frontend.md#channels) (a pair of rings each, for one user of the card) has something to say, see to a disable or an enable, look at the run that is under way, take one request from each channel that has one, in turn, and put its response in that channel's other ring. |
+| `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD, EXECUTE and ASSIGN_ID, the programs the card holds, each of which belongs to the channel it was loaded by, and the run that is under way. |
 | `src/errors.c` | What goes wrong inside the card, on one that [reports its errors](../../docs/models/card-errors.md): sorting what the memory's log and the scale-up link say, counting each error, putting a record of it in the host's event ring, and the end of the card when it cannot go on, a crash of this firmware included. |
 | `src/watchdog.c` | The watchdog, which ends the card if this firmware hangs: starting it, feeding it, and leaving it be. |
 | `src/card.h` | The card's hardware as the firmware reaches it, and the parts of the firmware as they call each other. |
@@ -14,7 +14,9 @@ It reaches the hardware through five drivers in socpuppet's Zephyr module, whose
 
 💡 One image runs on every card. The board's devicetree has the memory's error log, which only a card that reports its errors has, so the firmware asks the frontend first and leaves the log alone on any other.
 
-⚠️ Whatever is added here that can take long has to call `watchdog_feed()` as it gets on. The watchdog waits one second of the card's time, about ten million instructions, and then the card is dead until its host resets it.
+💡 There is one loop, and nothing in it waits for the tensor engine. An EXECUTE starts the engine and is a note from then on, which the loop looks at each time round, so a run that waits for another card keeps no other user of this one waiting. While there is a run the loop sleeps no longer than a tick of the kernel's, 100 µs, since a host's `ABORT` raises no interrupt. So it needs none from the engine to find that the run has ended.
+
+⚠️ Whatever is added here that can take long has to call `watchdog_feed()` as it gets on, and keeps every user waiting while it does. The watchdog waits one second of the card's time, about ten million instructions, and then the card is dead until its host resets it.
 
 💡 `python/socpuppet/accelerator_firmware.py` is the same firmware as a Python script, section for section, but for the watchdog: a script has no crashes of its own to declare. It stands in for this one where there is no CPU, and the two are held to the same tests, `tests/python/test_accelerator_contract.py` for the control channel, which every card has, and `test_accelerator_channels_contract.py` beside it for the data channels. `test_accelerator_errors_contract.py` is the one for errors, and what only this firmware can be asked is in `test_accelerator_firmware_fails.py` and `test_accelerator_watchdog.py`.
 

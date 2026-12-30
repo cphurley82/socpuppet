@@ -25,9 +25,6 @@ NOT_HERE = {
     "test_steps_that_fail_leave_no_channel_open_either": (
         "it counts the card's channels, and the runtime's Card has one here"
     ),
-    "test_opening_and_closing_say_so_and_work_once_the_run_has_ended": (
-        "the kernel waits for the card in the runtime's place"
-    ),
     "test_a_card_that_is_closed_has_let_go_of_them_before_it_returns": (
         "the kernel waits for the card in the runtime's place"
     ),

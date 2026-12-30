@@ -50,8 +50,6 @@ def play(request, firmware):
         )
         board.platform.build()
         programs.load(board.platform, board.card)
-        # The runtime gives a card a second to let go of a channel, and no
-        # test has it wait so long more than twice.
         board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
         assert returned, "The host's script did not get to its end."
         return returned[0]

@@ -21,7 +21,12 @@ from socpuppet.boards.guest_accelerator import guest_accelerator
 from socpuppet.regs import accelerator_response
 from test_qemu_guest import IMAGE, REPO, pytestmark
 from test_qemu_guest_boots_cards import the_files
-from test_qemu_guest_shares_a_card import CHANNELS, a_shared_card, the_scenes
+from test_qemu_guest_shares_a_card import (
+    CHANNELS,
+    a_shared_card,
+    a_slow_card,
+    the_scenes,
+)
 
 __all__ = ["pytestmark", "the_files"]
 
@@ -58,58 +63,89 @@ class TestWhenAProgramGivesACardWithDataChannelsItsIdByItsDriver:
     def test_one_with_no_privileges_may_not(self, scenes):
         assert scenes["by nobody"] == "EACCES"
 
-    def test_an_answer_too_late_for_one_call_is_not_taken_for_the_nexts(
+    def test_it_need_not_wait_for_a_run_and_is_to_be_given_after_a_reset(
         self, scenes
     ):
-        assert scenes["a long run in the way"] == (
+        assert scenes["in a long run"] == (
+            "nothing fails, the ID 8, the run goes on; "
+            "after a reset the ID None, given again nothing fails, the ID 12"
+        )
+
+
+@pytest.fixture(scope="class")
+def slow_scenes() -> dict[str, str]:
+    """How each of the scenes went that are of a card that is slow to hear its
+    users, by its name."""
+    return the_scenes_of_the_id(
+        a_slow_card(),
+        "held_up",
+        "many_at_once",
+        "given_up",
+        "reset_by_a_user",
+        "reset_beneath",
+        "unbound",
+    )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenACardThatIsSlowToHearItsUsersIsGivenItsId:
+    def test_an_answer_too_late_for_one_call_is_not_taken_for_the_nexts(
+        self, slow_scenes
+    ):
+        assert slow_scenes["a long run in the way"] == (
             "ETIMEDOUT, and with the run over the ID 8; "
             "one that is no ID then EINVAL, another nothing, the ID 9"
         )
 
-    def test_many_at_once_are_each_told_of_their_own(self, scenes):
-        assert scenes["many at once"] == (
+    def test_many_at_once_are_each_told_of_their_own(self, slow_scenes):
+        assert slow_scenes["many at once"] == (
             "nothing, EINVAL, nothing, EINVAL, nothing, EINVAL; "
             "the ID one of theirs"
         )
 
     def test_those_that_are_killed_go_at_once_and_hold_up_no_reset(
-        self, scenes
+        self, slow_scenes
     ):
-        assert scenes["given up on"] == (
+        assert slow_scenes["given up on"] == (
             "each killed at once, the ring full; a reset done at once"
         )
 
-    def test_a_reset_ends_a_call_that_waits_for_room(self, scenes):
-        assert scenes["one more, which waits for room"] == "EIO"
+    def test_a_reset_ends_a_call_that_waits_for_room(self, slow_scenes):
+        assert slow_scenes["one more, which waits for room"] == "EIO"
 
-    def test_a_reset_takes_the_id_and_it_can_be_given_again(self, scenes):
-        assert scenes["after that reset"] == (
+    def test_a_reset_takes_the_id_and_it_can_be_given_again(self, slow_scenes):
+        assert slow_scenes["after that reset"] == (
             "the ID None, given again nothing fails, the ID 12"
         )
 
     def test_a_users_reset_ends_a_call_though_the_card_is_soon_back(
-        self, scenes
+        self, slow_scenes
     ):
-        assert scenes["a reset by a user"] == "EIO"
+        assert slow_scenes["a reset by a user"] == "EIO"
 
-    def test_a_reset_behind_the_drivers_back_ends_a_call(self, scenes):
-        assert scenes["a reset beneath"] == "EIO"
+    def test_a_reset_behind_the_drivers_back_ends_a_call(self, slow_scenes):
+        assert slow_scenes["a reset beneath"] == "EIO"
 
-    def test_a_card_that_nobody_has_open_is_brought_up_for_it(self, scenes):
-        assert scenes["a card that is not up"] == (
+    def test_a_card_that_nobody_has_open_is_brought_up_for_it(
+        self, slow_scenes
+    ):
+        assert slow_scenes["a card that is not up"] == (
             "nothing fails, the ID 15, eggs's job right"
         )
 
-    def test_a_driver_that_goes_ends_a_call_and_the_one_behind_it(self, scenes):
-        assert scenes["the driver goes"] == (
+    def test_a_driver_that_goes_ends_a_call_and_the_one_behind_it(
+        self, slow_scenes
+    ):
+        assert slow_scenes["the driver goes"] == (
             "at once, the calls ENODEV, ENODEV"
         )
 
-    def test_a_driver_that_goes_takes_its_file_with_it(self, scenes):
-        assert scenes["its file then"] == "gone"
+    def test_a_driver_that_goes_takes_its_file_with_it(self, slow_scenes):
+        assert slow_scenes["its file then"] == "gone"
 
-    def test_a_driver_that_is_back_can_give_it_again(self, scenes):
-        assert scenes["the driver is back"] == (
+    def test_a_driver_that_is_back_can_give_it_again(self, slow_scenes):
+        assert slow_scenes["the driver is back"] == (
             "the ID None, given again nothing fails, the ID 17"
         )
 
@@ -174,8 +210,10 @@ def shared_blade(request, firmware) -> dict[str, str]:
 @pytest.mark.long
 @pytest.mark.platform(scope="class")
 class TestWhenAFabricManagerBringsCardsWithDataChannelsUpByTheirDriver:
-    def test_the_fabric_is_ready_once_a_users_run_has_ended(self, shared_blade):
-        assert shared_blade["beside spam's run"] == "waits for it, then ready"
+    def test_the_fabric_is_ready_while_a_users_run_goes_on(self, shared_blade):
+        assert shared_blade["beside spam's run"] == (
+            "ready, and the run goes on"
+        )
 
     def test_the_user_has_its_answers_and_its_programs_still(
         self, shared_blade

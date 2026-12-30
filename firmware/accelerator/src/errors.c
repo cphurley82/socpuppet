@@ -7,8 +7,8 @@
  * touches them. The link is every card's.
  *
  * What goes wrong comes from four places. The memory's log and the scale-up
- * link are looked at here. The tensor engine's faults are found by whoever
- * ran it, in programs.c. And the firmware's own are its crashes.
+ * link are looked at here. The tensor engine's faults are found where its runs
+ * are looked at, in programs.c. And the firmware's own are its crashes.
  *
  * Wherever it comes from, report() has the frontend count it, and
  * then puts a record of it in the event ring, which is the host's, in the

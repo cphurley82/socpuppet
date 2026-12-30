@@ -8,9 +8,10 @@
  *
  * Whoever feeds it promises that the firmware still does its work. So a timer's
  * interrupt does not, which would tick on while the loop that answers requests
- * is stuck. That loop does, each time round, and so does each piece of work
- * that may take longer than the watchdog waits, as long as it gets on: a run
- * that waits for another card, and the loading of a big program.
+ * is stuck. That loop does, each time round, and so does the one piece of work
+ * in it that may take longer than the watchdog waits, as long as it gets on:
+ * the loading of a big program. A run that waits for another card is no such
+ * piece, as the loop does not wait for it.
  *
  * Only a card that reports its errors has it on.
  */

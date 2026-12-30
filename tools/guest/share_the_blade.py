@@ -12,12 +12,11 @@ Then the two cards add up a tensor together. It says how each went:
 """
 
 import threading
-import time
 
 from bring_up_the_blade import all_reduced, the_blade_opened
 from drive_the_cards import X, Y, matrices
 from drive_the_cards_by_their_driver import DEVICES
-from share_a_card import SOON, UNDER_WAY, verdict
+from share_a_card import SOON, verdict
 from stop_and_reset_a_card import waiting_for_nobody
 
 from socpuppet.accel import open_card
@@ -33,7 +32,7 @@ def say(scene: str, what: str) -> None:
 
 
 def main() -> None:
-    """Bring the fabric up with spam's run in the way, and see to both."""
+    """Bring the fabric up while a run of spam's goes on, and see to both."""
     host, spams_host = UserSpaceHost(), UserSpaceHost()
     with the_blade_opened(host) as (cards, switch, ids):
         spam = open_card(DEVICES / "accel1")
@@ -47,8 +46,14 @@ def main() -> None:
             target=lambda: host.carry_out(manager.bring_up(ids))
         )
         up.start()
-        time.sleep(UNDER_WAY)
-        waited = up.is_alive()
+        up.join(SOON)
+        ready = not up.is_alive() and host.carry_out(manager.ready())
+        goes_on = not spams_host.carry_out(spam.finished(run))
+        say(
+            "beside spam's run",
+            f"{'ready' if ready else 'not ready'}, and the run "
+            f"{'goes on' if goes_on else 'has ended'}",
+        )
         spams_host.carry_out(spam.abort(run))
         try:
             spams_host.carry_out(spam.wait(run))
@@ -56,13 +61,6 @@ def main() -> None:
         except AcceleratorError as error:
             ended = status_name(error.status)
         answer = spams_host.carry_out(spam.wait(job))
-        up.join(SOON)
-        ready = not up.is_alive() and host.carry_out(manager.ready())
-        say(
-            "beside spam's run",
-            f"{'waits for it' if waited else 'does not wait'}, "
-            f"then {'ready' if ready else 'not ready'}",
-        )
         again = spams_host.carry_out(spam.run(multiplies, X, len(Y)))
         say(
             "spam's",

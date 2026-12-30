@@ -331,28 +331,35 @@ class TestWhenAUserUsesAChannelItHasClosed:
             assert "closed" in str(error)
 
 
-class TestWhenTheCardIsSlowToLetGoOfAChannel:
-    # 🎓 It looks at one user at a time: while a run of one goes on, no other's
-    # channel is opened or let go of.
-    def test_opening_and_closing_say_so_and_work_once_the_run_has_ended(
-        self, play
-    ):
+class TestWhileARunOfOneUserNeverEnds:
+    def test_another_comes_loads_a_program_and_goes(self, play):
         def steps(card):
-            spam = yield from card.open_channel()
-            waits = yield from card.load(waiting_for_nobody())
-            job = yield from card.execute(waits, bytes(16), 16)
+            eggs = yield from card.open_channel()
+            waits = yield from eggs.load(waiting_for_nobody())
+            job = yield from eggs.execute(waits, bytes(16), 16)
             yield sp.wait(users_play.LONG_ENOUGH)
-            yield from failure_of(card.open_channel(), TimeoutError)
-            yield from failure_of(spam.close(), TimeoutError)
-            yield from card.abort(job)
-            yield from failure_of(card.wait(job), sp.AcceleratorError)
+            spam = yield from card.open_channel()
+            yield from spam.load(adding(1))
             yield from spam.close()
+            return (yield from eggs.finished(job))
 
-            yield from card.open_channel()
-            yield from card.open_channel()
-            return (yield from enabled_channels(2))
+        has_ended = play(steps)
 
-        assert play(steps) == [1, 2]
+        assert not has_ended
+
+    def test_the_run_of_another_is_done_once_it_is_stopped(self, play):
+        def steps(card):
+            eggs = yield from card.open_channel()
+            waits = yield from eggs.load(waiting_for_nobody())
+            job = yield from eggs.execute(waits, bytes(16), 16)
+            yield sp.wait(users_play.LONG_ENOUGH)
+            spam = yield from card.open_channel()
+            adds_ten = yield from spam.load(adding(10))
+            spams = yield from spam.execute(adds_ten, a_float(0.5), FLOAT)
+            yield from eggs.abort(job)
+            return (yield from spam.wait(spams))
+
+        assert play(steps) == a_float(10.5)
 
 
 #: What ends a card's every channel, whoever does it: steps, given the card.

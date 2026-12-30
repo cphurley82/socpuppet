@@ -267,7 +267,7 @@ def one_too_many() -> None:
 def abort() -> None:
     """Stop one user's run, while another's by the same ID is behind it."""
     with users(2) as (spam, eggs):
-        # Both programs are loaded first: a load waits for a run to end.
+        # Loaded first, so that the runs' IDs are the same.
         waits = HOST.carry_out(spam.card.load(waiting_for_nobody()))
         adds = HOST.carry_out(eggs.card.load(adding_ten()))
         spams = HOST.carry_out(spam.card.execute(waits, bytes(16), 16))
@@ -364,6 +364,35 @@ def killed() -> None:
     with users(CHANNELS) as everyone:
         jobs = [user.job() for user in everyone]
     say("spam is killed", f"channels {before}, then jobs {jobs}")
+
+
+def in_a_long_run() -> None:
+    """Have others come and go in the middle of eggs's long run."""
+    the_kernels_log()
+    with users(2) as (eggs, spam):
+        run = eggs.waits()
+        time.sleep(UNDER_WAY)
+        started = time.monotonic()
+        with users(1) as (ham,):
+            HOST.carry_out(ham.card.load(adding_ten()))
+            channels = enabled_channels()
+        big_and_unanswered(spam)
+        spam.close()
+        in_time = time.monotonic() - started < SOON
+        given_back = all_is_free(eggs.driver)
+        goes_on = not HOST.carry_out(eggs.card.finished(run))
+        say(
+            "in a long run",
+            f"ham comes and loads, channels {channels}; ham and spam go, "
+            f"{'in time' if in_time else 'late'}, memory "
+            f"{'given back' if given_back else 'kept'}, "
+            f"the log says {the_kernels_log() or 'nothing'}; "
+            f"eggs's run {'goes on' if goes_on else 'has ended'}",
+        )
+
+
+# The scenes from here to `full_and_busy` are of a card that is slow to hear its
+# users: it hears nobody while a run goes on.
 
 
 def held_up() -> None:
@@ -693,8 +722,8 @@ def by_the_runtime() -> None:
 def full_and_busy() -> None:
     """Ask a card for a channel when each is taken and a run never ends.
 
-    By the runtime, both ways it has. The card's firmware answers nobody
-    meanwhile, so neither may wait for it.
+    By the runtime, both ways it has. The card answers nobody meanwhile, so
+    neither may wait for it.
     """
     card = open_card(DEVICE)
     with users(CHANNELS - 1) as (spam, *_):
@@ -730,10 +759,8 @@ SCENES: dict[str, Callable[[], None]] = {
     "anothers_program": anothers_program,
     "the_whole_cards": the_whole_cards,
     "killed": killed,
-    "held_up": held_up,
+    "in_a_long_run": in_a_long_run,
     "come_and_go": come_and_go,
-    "comes_late": comes_late,
-    "in_the_way": in_the_way,
     "reset_by_a_user": reset_by_a_user,
     "reset_beneath": partial(
         written_beneath,
@@ -746,7 +773,6 @@ SCENES: dict[str, Callable[[], None]] = {
     ),
     "unbound": unbound,
     "by_the_runtime": by_the_runtime,
-    "full_and_busy": full_and_busy,
 }
 
 
@@ -754,6 +780,10 @@ SCENES: dict[str, Callable[[], None]] = {
 OTHERS: dict[str, Callable[[], None]] = {
     "reset_with_no_loader": reset_with_no_loader,
     "unbound_from_its_one_user": unbound_from_its_one_user,
+    "held_up": held_up,
+    "comes_late": comes_late,
+    "in_the_way": in_the_way,
+    "full_and_busy": full_and_busy,
 }
 
 

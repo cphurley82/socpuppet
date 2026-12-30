@@ -17,9 +17,14 @@
  *      the channel is ready.
  *   4. On a card that reports its errors, see to its event ring in the same
  *      way, and look for errors (errors.c).
- *   5. Take one request from each channel that has one, in turn, do what it
- *      asks, and put a response in that channel's other ring. Go on until
- *      none has any.
+ *   5. If a run is under way, look at how it goes. Answer it if it has ended,
+ *      and have the tensor engine stop it if there is a reason to.
+ *   6. Take one request from each channel that has one, in turn, do what it
+ *      asks, and put a response in that channel's other ring. A run is only
+ *      started, if the engine is free.
+ *
+ * That is one loop, and nothing in it waits for a run, which may take as long
+ * as other cards make it. So whatever one user runs, the card hears the others.
  *
  * python/socpuppet/accelerator_firmware.py in socpuppet is the same
  * firmware as a Python script, which stands in for this one where there
@@ -44,8 +49,10 @@ const struct device *const card_dma = DEVICE_DT_GET_ONE(socpuppet_dma_engine);
 const struct device *const card_engine = DEVICE_DT_GET_ONE(socpuppet_tensor_engine);
 const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port);
 
-/* How long the firmware waits for a host to make room in a full
- * response ring before it looks again. */
+/* How long it sleeps at most while it waits for what nothing interrupts it for:
+ * a host that makes room in a full response ring or that aborts a run, a run
+ * that ends, and on a card that does not report its errors a link that goes
+ * down under one. The kernel makes at least a tick of it. */
 #define A_MOMENT            K_USEC(1)
 /* How long it sleeps at most on a card whose watchdog is on. */
 #define UNTIL_THE_NEXT_FEED K_MSEC(WATCHDOG_WAITS_MS / 4)
@@ -58,14 +65,23 @@ struct channel {
 	bool is_ready;
 	struct accelerator_ring requests;
 	struct accelerator_ring responses;
-	/* Whether the request at the head of its ring has been done and its
-	 * response waits for the host to make room, and that response. */
+	/* Whether the firmware has read the request at the head of its ring,
+	 * and that request. */
+	bool has_taken;
+	struct request taken;
+	/* Whether that has been done and its response waits for the host to
+	 * make room, and that response. */
 	bool has_unposted;
 	struct response unposted;
 };
 
 /* Every channel a card could have, by number. */
 static struct channel channels[ACCELERATOR_FRONTEND_MOST_CHANNELS];
+/* Those the host has enabled that it has not been told are ready, a bit for
+ * each. */
+static uint32_t enabled;
+/* The first channel whose turn it is to be answered. */
+static uint32_t first_in_turn;
 
 /*
  * Takes the request in `slot` of the ring into `request`. Returns false if
@@ -122,19 +138,57 @@ static bool post(uint32_t number, const struct response *response)
 	return true;
 }
 
+/* Gives the slot at the head of the ring of channel `number` back. */
+static void pass(uint32_t number)
+{
+	uint32_t head = accelerator_frontend_request_head(card_frontend, number);
+
+	accelerator_frontend_set_request_head(card_frontend, number,
+					      (head + 1) % channels[number].requests.slots);
+}
+
 /*
- * Answers the next request of channel `number`, and returns whether it did.
- *
- * A host may leave its responses unread until their ring is full. The next
- * one is kept until there is room, and the other channels are answered
- * meanwhile.
+ * Answers the request at the head of the ring of channel `number`, which has
+ * been done. Returns false if the host has left no room for the response, or
+ * has disabled the channel: the next time round sees to that.
  */
-static bool answer_one_from(uint32_t number)
+static bool hand_over(uint32_t number)
+{
+	struct channel *channel = &channels[number];
+
+	if (accelerator_frontend_disabled(card_frontend, number) ||
+	    !post(number, &channel->unposted)) {
+		return false;
+	}
+	channel->has_taken = false;
+	channel->has_unposted = false;
+	pass(number);
+	return true;
+}
+
+/* Whether the run that is under way is channel `number`'s. */
+static bool has_the_engine(uint32_t number)
+{
+	const struct work *run = programs_running();
+
+	return run != NULL && run->channel == number;
+}
+
+/*
+ * Does the next request of channel `number`, and answers it. Returns whether
+ * it got on.
+ *
+ * A channel is held up, and no other is, while a run of its own is under way or
+ * waits for the engine, and while its host leaves its responses unread until
+ * their ring is full: the next is then kept until there is room.
+ */
+static bool get_on_with(uint32_t number)
 {
 	struct channel *channel = &channels[number];
 
 	/* A ring of no slots, or of one, can hold no requests. */
-	if (!channel->is_ready || channel->requests.slots < 2 || channel->responses.slots < 2) {
+	if (!channel->is_ready || channel->requests.slots < 2 || channel->responses.slots < 2 ||
+	    has_the_engine(number)) {
 		return false;
 	}
 	uint32_t head = accelerator_frontend_request_head(card_frontend, number);
@@ -145,29 +199,42 @@ static bool answer_one_from(uint32_t number)
 	    accelerator_frontend_disabled(card_frontend, number)) {
 		return false;
 	}
+	if (!channel->has_taken) {
+		if (!take(&channel->requests, head, &channel->taken)) {
+			/* A request the card could not read is nobody's: there
+			 * is no ID to answer it with, so it is passed over. */
+			pass(number);
+			return true;
+		}
+		channel->has_taken = true;
+	}
 	if (!channel->has_unposted) {
-		struct request request;
+		channel->has_unposted =
+			programs_answer(number, &channel->taken, &channel->unposted);
+	}
+	return channel->has_unposted ? hand_over(number) : has_the_engine(number);
+}
 
-		/*
-		 * A request the card could not read is nobody's: there is no
-		 * ID to answer it with, so it is passed over.
-		 */
-		if (take(&channel->requests, head, &request)) {
-			channel->unposted = programs_answer(number, &request);
-			channel->has_unposted = true;
-		}
-		if (accelerator_frontend_disabled(card_frontend, number)) {
-			return false;
-		}
+/* Looks at the run that is under way, if one is, and answers it if it has
+ * ended. Returns whether it has. */
+static bool look_at_the_run(void)
+{
+	const struct work *run = programs_running();
+
+	if (run == NULL) {
+		return false;
 	}
-	if (channel->has_unposted) {
-		if (!post(number, &channel->unposted)) {
-			return false;
-		}
-		channel->has_unposted = false;
+	uint32_t number = run->channel;
+	struct channel *channel = &channels[number];
+
+	if (!programs_look_at_the_run(&channel->unposted)) {
+		return false;
 	}
-	accelerator_frontend_set_request_head(card_frontend, number,
-					      (head + 1) % channel->requests.slots);
+	channel->has_unposted = true;
+	(void)hand_over(number);
+	/* The turn goes to the channel after the one that had the engine last,
+	 * so that of several with runs waiting for it none waits for ever. */
+	first_in_turn = number + 1;
 	return true;
 }
 
@@ -178,8 +245,18 @@ static void let_go_of(uint32_t number)
 	channels[number] = (struct channel){0};
 }
 
-static void the_host_disabled(uint32_t number)
+/*
+ * Lets go of channel `number`, and says so. Returns false if that has to wait
+ * for a run of its own to stop, which look_at_the_run() has the engine do.
+ * Until then the frontend goes on saying that the channel was disabled, so the
+ * next time round hears it again.
+ */
+static bool the_host_disabled(uint32_t number)
 {
+	if (has_the_engine(number) ||
+	    (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL && programs_running() != NULL)) {
+		return false;
+	}
 	if (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
 		/* The card is disabled, and every channel with it, and the
 		 * event ring. The one acknowledgement says that they have all
@@ -195,40 +272,48 @@ static void the_host_disabled(uint32_t number)
 	 * here on the host may use the channel's memory for something else. */
 	accelerator_frontend_acknowledge(card_frontend, number,
 					 ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED);
+	return true;
 }
 
-/* Lets go of every channel whose host has disabled it by now. */
-static void let_go_of_the_disabled(void)
+/* Lets go of every channel whose host has disabled it by now. Returns whether
+ * each could be yet. */
+static bool let_go_of_the_disabled(void)
 {
 	uint32_t count = 1 + accelerator_frontend_channels(card_frontend);
+	bool all_are = true;
 
 	for (uint32_t number = 0; number < count; number++) {
 		if (accelerator_frontend_disabled(card_frontend, number)) {
-			the_host_disabled(number);
+			all_are &= the_host_disabled(number);
 		}
 	}
+	return all_are;
 }
 
-static void the_host_enabled(uint32_t number)
+/*
+ * Says that each channel the host has enabled is ready, if it may be.
+ *
+ * A host that sees one ready may count on the card having let go of every one
+ * that it disabled before it enabled this.
+ *
+ * This one may be among them: the host may have disabled the card and enabled
+ * it again just before the ENABLED was acknowledged, which then acknowledged
+ * both enablings. No second ENABLED will come, so the channel stays noted until
+ * it can be opened.
+ */
+static void open_the_enabled(void)
 {
-	struct channel *channel = &channels[number];
+	if (enabled == 0 || !let_go_of_the_disabled()) {
+		return;
+	}
+	for (; enabled != 0; enabled &= enabled - 1) {
+		uint32_t number = find_lsb_set(enabled) - 1;
+		struct channel *channel = &channels[number];
 
-	accelerator_frontend_acknowledge(card_frontend, number,
-					 ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
-	/*
-	 * A host that sees this channel ready may count on the card having let
-	 * go of every one that it disabled before it enabled this.
-	 *
-	 * This one may be among them: the host may have disabled the card and
-	 * enabled it again just before that write, which then acknowledged both
-	 * enablings. No second ENABLED will come, and the next time round the
-	 * disabling would let go of the card with nothing to take it as enabled
-	 * again.
-	 */
-	let_go_of_the_disabled();
-	accelerator_frontend_get_rings(card_frontend, number, &channel->requests,
-				       &channel->responses);
-	channel->is_ready = accelerator_frontend_say_ready(card_frontend, number);
+		accelerator_frontend_get_rings(card_frontend, number, &channel->requests,
+					       &channel->responses);
+		channel->is_ready = accelerator_frontend_say_ready(card_frontend, number);
+	}
 }
 
 /* Does what the host has done to channel `number` asks for. */
@@ -239,10 +324,12 @@ static void hear(uint32_t number)
 	/* The disabling first: what the host enabled is the channel as it is
 	 * after it. */
 	if ((happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_DISABLED) != 0) {
-		the_host_disabled(number);
+		(void)the_host_disabled(number);
 	}
 	if ((happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED) != 0) {
-		the_host_enabled(number);
+		accelerator_frontend_acknowledge(card_frontend, number,
+						 ACCELERATOR_FRONTEND_CHANNEL_STATUS_ENABLED);
+		enabled |= BIT(number);
 	}
 	if ((happened & ACCELERATOR_FRONTEND_CHANNEL_STATUS_DOORBELL) != 0) {
 		/*
@@ -286,24 +373,29 @@ int main(void)
 				hear(number);
 			}
 		}
+		open_the_enabled();
 		if ((heard & ACCELERATOR_FRONTEND_EVENT_RING) != 0) {
 			errors_hear();
 		}
 		errors_look_at_the_memory();
-		errors_report_the_link(NULL);
+		if (programs_running() == NULL) {
+			errors_report_the_link(NULL);
+		}
 
-		bool answered = false;
+		bool got_on = look_at_the_run();
 
-		for (uint32_t number = 0; number < count; number++) {
-			answered |= answer_one_from(number);
-			/* The frontend is not asked to say that the host has
-			 * made room in a full response ring, so one that was
-			 * full is looked at again. */
+		for (uint32_t turn = 0; turn < count; turn++) {
+			uint32_t number = (first_in_turn + turn) % count;
+
+			got_on |= get_on_with(number);
 			if (channels[number].has_unposted) {
 				patience = A_MOMENT;
 			}
 		}
-		if (answered) {
+		if (programs_running() != NULL) {
+			patience = A_MOMENT;
+		}
+		if (got_on) {
 			patience = K_NO_WAIT;
 		}
 	}

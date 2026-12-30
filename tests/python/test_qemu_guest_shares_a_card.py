@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
+from slow_card import slow_firmware
 from socpuppet.boards.accelerator_card import scripted_firmware
 from socpuppet.boards.boot import from_host, from_rom
 from socpuppet.boards.cpu_kit import load_firmware
@@ -75,6 +76,16 @@ def a_shared_card(cards_run, firmware, *, channels):
             via=board.card.cpu.socket,
             rom=firmware(ROM_FOR_A_32_BIT_CPU),
         )
+    return board
+
+
+def a_slow_card():
+    """A guest's board, built, whose one card hears no user while another's run
+    goes on (slow_card.py)."""
+    board = guest_accelerator(
+        firmware=[slow_firmware().script], channels=CHANNELS
+    )
+    board.platform.build()
     return board
 
 
@@ -157,40 +168,15 @@ class TestWhenProgramsInTheGuestShareACardByItsDriver:
             "channels [1], then jobs ['right', 'right', 'right']"
         )
 
-    def test_a_long_run_that_holds_one_up_holds_up_no_kill_and_no_reset(
-        self, scenes
-    ):
-        assert scenes["held up"] == (
-            "one that is killed goes at once; a reset is done at once, "
-            "the other's ENABLE ['EIO'], spam's job right"
+    def test_others_come_and_go_while_a_run_goes_on(self, scenes):
+        assert scenes["in a long run"] == (
+            "ham comes and loads, channels [1, 2, 3]; ham and spam go, in "
+            "time, memory given back, the log says nothing; eggs's run goes on"
         )
 
     def test_each_that_closes_gives_its_memory_back(self, scenes):
         assert scenes["they come and go"] == (
             "nothing fails, memory given back"
-        )
-
-    def test_one_that_comes_in_a_long_run_is_told_and_can_try_again(
-        self, scenes
-    ):
-        assert scenes["ham comes late"] == (
-            "ETIMEDOUT, and is not enabled later; asking again, ham's job right"
-        )
-
-    def test_a_long_run_in_the_way_of_a_close_keeps_what_the_card_may_use(
-        self, scenes
-    ):
-        assert scenes["in the way"] == (
-            "spam goes in time, its memory kept, another file EBUSY"
-        )
-        assert scenes["the log says"].startswith(
-            "the card has not let go of channel 1"
-        )
-
-    def test_once_the_run_has_ended_all_of_it_is_given_back(self, scenes):
-        assert scenes["then it says"] == "the card has let go of channel 1"
-        assert scenes["out of the way"] == (
-            "memory given back, channels [1, 2, 3], the newcomer's job right"
         )
 
     def test_a_reset_by_one_user_ends_the_others_wait(self, scenes):
@@ -241,10 +227,54 @@ class TestWhenProgramsInTheGuestShareACardByItsDriver:
             "channels [1, 2, 3], and with the card closed []"
         )
 
-    def test_with_each_channel_taken_the_runtime_says_so_in_a_long_run_too(
-        self, scenes
+
+@pytest.fixture(scope="class")
+def slow_scenes() -> dict[str, str]:
+    """How each of the scenes went that are of a card that is slow to hear its
+    users, by its name."""
+    return the_scenes(
+        a_slow_card(), "held_up", "comes_late", "in_the_way", "full_and_busy"
+    )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenProgramsInTheGuestShareACardThatIsSlowToHearThem:
+    def test_a_long_run_that_holds_one_up_holds_up_no_kill_and_no_reset(
+        self, slow_scenes
     ):
-        assert scenes["full and busy"] == (
+        assert slow_scenes["held up"] == (
+            "one that is killed goes at once; a reset is done at once, "
+            "the other's ENABLE ['EIO'], spam's job right"
+        )
+
+    def test_one_that_comes_in_a_long_run_is_told_and_can_try_again(
+        self, slow_scenes
+    ):
+        assert slow_scenes["ham comes late"] == (
+            "ETIMEDOUT, and is not enabled later; asking again, ham's job right"
+        )
+
+    def test_a_long_run_in_the_way_of_a_close_keeps_what_the_card_may_use(
+        self, slow_scenes
+    ):
+        assert slow_scenes["in the way"] == (
+            "spam goes in time, its memory kept, another file EBUSY"
+        )
+        assert slow_scenes["the log says"].startswith(
+            "the card has not let go of channel 1"
+        )
+
+    def test_once_the_run_has_ended_all_of_it_is_given_back(self, slow_scenes):
+        assert slow_scenes["then it says"] == "the card has let go of channel 1"
+        assert slow_scenes["out of the way"] == (
+            "memory given back, channels [1, 2, 3], the newcomer's job right"
+        )
+
+    def test_with_each_channel_taken_the_runtime_says_so_in_a_long_run_too(
+        self, slow_scenes
+    ):
+        assert slow_scenes["full and busy"] == (
             "open_channel NoChannel at once, open_card NoChannel at once"
         )
 

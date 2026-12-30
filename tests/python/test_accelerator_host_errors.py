@@ -623,7 +623,7 @@ class TestWhenACardDies:
             channel = yield from rig.card.open_channel()
             yield from start_a_run_that_never_ends(channel)
             rig.waiting.append("for the card to finish that run")
-            return (yield from failure_of(rig.card.identify(), sp.CardWasReset))
+            return (yield from failure_of(channel.identify(), sp.CardWasReset))
 
         error = on_a_card(
             steps, meanwhile=lambda rig: rig.inject(THE_FIRMWARES)
