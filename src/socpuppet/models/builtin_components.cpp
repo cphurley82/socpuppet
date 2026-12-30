@@ -544,6 +544,9 @@ Registry BuiltinComponents() {
                 "channels", 0,
                 {.most = AcceleratorFrontendLogic::kMostChannels})),
             .reports_errors = reports_errors,
+            .engines = static_cast<std::uint32_t>(parameters.Optional(
+                "engines", 0,
+                {.most = AcceleratorFrontendLogic::kMostEngines})),
         });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),

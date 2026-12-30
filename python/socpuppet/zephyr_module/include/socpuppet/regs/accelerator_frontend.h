@@ -16,18 +16,24 @@
 #define ACCELERATOR_FRONTEND_SIZE 0x1000U
 
 /* What the firmware says of itself. */
-#define ACCELERATOR_FRONTEND_CONTROL        0x000U
+#define ACCELERATOR_FRONTEND_CONTROL               0x000U
 /*
  * The firmware takes requests. The host sees it as `READY` while it has the
  * card enabled; disabling the card clears it.
  */
-#define ACCELERATOR_FRONTEND_CONTROL_READY  (1U << 0U)
+#define ACCELERATOR_FRONTEND_CONTROL_READY         (1U << 0U)
 /*
  * The card reports its errors, as the board made it: it has the registers
  * that are about errors and events. On a card that does not, an access to one
  * of those is refused.
  */
-#define ACCELERATOR_FRONTEND_CONTROL_ERRORS (1U << 8U)
+#define ACCELERATOR_FRONTEND_CONTROL_ERRORS        (1U << 8U)
+/*
+ * How many tensor engines the card has, as the board made it: the same from
+ * power-on, and through a reset. 0 if the board does not say.
+ */
+#define ACCELERATOR_FRONTEND_CONTROL_ENGINES_MASK  0x001F0000U
+#define ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT 16U
 
 /* What the host has done. */
 #define ACCELERATOR_FRONTEND_STATUS                0x004U

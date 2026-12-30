@@ -162,6 +162,33 @@ TEST(WhenTheCardWasMadeWithItsStraps, TheCpuReadsTheCardsSerialAndMemory) {
   EXPECT_EQ(LoadLittleEndian<std::uint32_t>(memory), 0x4000'0000U);
 }
 
+TEST(WhenTheCardWasMadeWithEngines, TheCpuReadsHowManyBesideWhetherItIsReady) {
+  for (const std::uint32_t engines : {1U, 2U, 16U}) {
+    SCOPED_TRACE(engines);
+    Rig rig({.engines = engines});
+    const std::uint32_t strap = engines
+                                << ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT;
+
+    EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL), strap);
+
+    rig.HostSetsUp();
+    rig.FirmwareGetsReady();
+
+    EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL),
+              strap | ACCELERATOR_FRONTEND_CONTROL_READY);
+  }
+}
+
+TEST(WhenTheCpuWritesAnotherNumberOfEngines, TheStrapKeepsItsValue) {
+  Rig rig({.engines = 2});
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_CONTROL,
+               16U << ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT);
+
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL),
+            2U << ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT);
+}
+
 TEST(WhenTheCpuWritesAStrap, TheWriteIsRefusedAndTheStrapKeepsItsValue) {
   AcceleratorFrontendLogic frontend({.serial_number = 3, .memory_size = 64});
 
@@ -309,14 +336,15 @@ TEST(WhenTheHostResetsTheCard, TheCardsResetIsAskedOnce) {
 }
 
 TEST(WhenTheHostResetsTheCard, TheFrontendIsAsAtPowerOnButForItsStraps) {
-  Rig with_the_reset({.serial_number = 7, .memory_size = 0x10'0000});
+  Rig with_the_reset(
+      {.serial_number = 7, .memory_size = 0x10'0000, .engines = 2});
   with_the_reset.HostSetsUp();
   with_the_reset.FirmwareGetsReady();
   with_the_reset.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
                           ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL);
   with_the_reset.HostWrite(ACCELERATOR_RINGS_REQUEST_TAIL, 1);
   with_the_reset.HostWrite(ACCELERATOR_RINGS_ABORT, 41);
-  Rig at_power_on({.serial_number = 7, .memory_size = 0x10'0000});
+  Rig at_power_on({.serial_number = 7, .memory_size = 0x10'0000, .engines = 2});
 
   with_the_reset.HostWrite(ACCELERATOR_RINGS_RESET,
                            ACCELERATOR_RINGS_RESET_CARD);

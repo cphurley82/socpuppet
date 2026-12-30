@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "socpuppet/core/interrupt_requests.h"
+#include "socpuppet/regs/accelerator_frontend.h"
 #include "socpuppet/regs/accelerator_rings.h"
 
 namespace socpuppet {
@@ -60,6 +61,10 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // The most data channels the register blocks have room for.
   static constexpr std::uint32_t kMostChannels =
       ACCELERATOR_RINGS_CHANNEL_COUNT;
+  // The most engines the CPU's `CONTROL` has the bits to say.
+  static constexpr std::uint32_t kMostEngines =
+      ACCELERATOR_FRONTEND_CONTROL_ENGINES_MASK >>
+      ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT;
 
   // What the board says of the card.
   struct Straps {
@@ -77,6 +82,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     // Whether the card reports its errors: it counts them, and tells its
     // host of them.
     bool reports_errors = false;
+    // How many tensor engines the card has: 0 if the board does not say.
+    std::uint32_t engines = 0;
   };
 
   AcceleratorFrontendLogic() = default;

@@ -76,15 +76,15 @@ class AcceleratorFrontend(Component):
     it goes to everything on the card that a reset starts again, and the
     frontend resets itself.
 
-    It also holds the card's straps, what the board says of the card for
-    its firmware to read: its `serial_number`, which no other card on the
-    host may share, and its `memory_size`, how many bytes of memory it
-    has. A third is for its host: `forwarder_offset`, where in the card's
-    BAR0 its scale-up forwarder's registers are, or 0 if it has none. And
-    one is for both: `boots_from_host`, for a card with no flash, whose
-    host boots it through the boot registers that both blocks have. Unless
-    it is given, the card says it boots itself. 🎓 A real card's firmware
-    learns these from fuses and pins set when the card is made.
+    It also holds the card's straps, what the board says of the card for its
+    firmware to read: its `serial_number`, which no other card on the host
+    may share, its `memory_size`, how many bytes of memory it has, and how
+    many tensor `engines`. Another is for its host: `forwarder_offset`,
+    where in the card's BAR0 its scale-up forwarder's registers are, or 0 if
+    it has none. And one is for both: `boots_from_host`, for a card with no
+    flash, whose host boots it through the boot registers that both blocks
+    have. Unless it is given, the card says it boots itself. 🎓 A real card's
+    firmware learns these from fuses and pins set when the card is made.
     """
 
     implementation = "accelerator_frontend"
@@ -95,6 +95,8 @@ class AcceleratorFrontend(Component):
     boots_from_host: bool = False
     channels: int = 0
     errors: bool = False
+    #: How many tensor engines the card has: 0 if the board does not say.
+    engines: int = 0
     #: The host's register block, as big as its register map says.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
     #: The most data channels its registers have room for.

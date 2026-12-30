@@ -20,6 +20,10 @@ CONTROL_READY = 1 << 0
 #: that are about errors and events. On a card that does not, an access to one
 #: of those is refused.
 CONTROL_ERRORS = 1 << 8
+#: How many tensor engines the card has, as the board made it: the same from
+#: power-on, and through a reset. 0 if the board does not say.
+CONTROL_ENGINES_MASK = 0x001F0000
+CONTROL_ENGINES_SHIFT = 16
 
 #: What the host has done.
 STATUS = 0x004

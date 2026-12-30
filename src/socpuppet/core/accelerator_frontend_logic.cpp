@@ -592,7 +592,8 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
     case ACCELERATOR_FRONTEND_CONTROL:
       return (Control().ready ? ACCELERATOR_FRONTEND_CONTROL_READY : 0U) |
              (straps_.reports_errors ? ACCELERATOR_FRONTEND_CONTROL_ERRORS
-                                     : 0U);
+                                     : 0U) |
+             (straps_.engines << ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT);
     case ACCELERATOR_FRONTEND_SERIAL_NUMBER:
       return straps_.serial_number;
     case ACCELERATOR_FRONTEND_MEMORY_SIZE:

@@ -27,6 +27,10 @@ addrmap accelerator_frontend {
             sw = r;
             desc = "The card reports its errors, as the board made it: it has the registers that are about errors and events. On a card that does not, an access to one of those is refused.";
         } ERRORS[8:8] = 0;
+        field {
+            sw = r;
+            desc = "How many tensor engines the card has, as the board made it: the same from power-on, and through a reset. 0 if the board does not say.";
+        } ENGINES[20:16] = 0;
     } CONTROL @ 0x00;
 
     reg {
