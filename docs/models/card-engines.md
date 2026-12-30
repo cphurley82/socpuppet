@@ -129,6 +129,7 @@ How to read it: the life of one engine. Whichever way it is taken, it comes back
 - **A channel's requests are begun in the order they were sent**, as ever.
 - **A run on an activation is answered when it ends**, and the channel's later requests are begun meanwhile: its slot in the request ring is free from when it is begun. So two activations on one channel may be answered in either order: go by the response's `ID`.
 - **A request waits if it needs what a run still has**: a second run on the same activation, or its `DEACTIVATE`. What was sent after it on that channel waits too.
+- **A run that is to be refused is refused at once**, since a refusal needs no engine: a run of the wrong length is answered `BAD_LENGTH` while the one before it is still under way on the same activation. So the answers to runs on one activation come in the order they were sent only if none of them is refused.
 - **A run that names a program holds up its own channel**, and nothing after it is begun until it is answered. That is the order there was before, so software that never activates anything sees no difference.
 - **Channels wait for each other only for an engine to borrow.** A run that lasts for ever on one keeps the card from neither answering, opening nor closing another, as on every card.
 

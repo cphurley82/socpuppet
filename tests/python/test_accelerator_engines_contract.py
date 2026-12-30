@@ -984,6 +984,26 @@ class TestWhatIsSentAfterARunOnAnActivation:
         assert after == [(3, OK), (5, BAD_HANDLE)]
         assert running == {0}
 
+    def test_is_refused_at_once_though_it_is_a_run_on_the_same_activation(
+        self, on_a_card
+    ):
+        def steps(rig):
+            waits = yield from loaded_and_activated(
+                rig.one, waiting_for_a_word(1)
+            )
+            engine = yield from start(rig, rig.one, waits, id_=3)
+            yield from rig.one.send(
+                a_run(rig.one, 4, of=waits, length=2 * FLOAT)
+            )
+            meanwhile = yield from answers(rig.one)
+            yield from rig.let_go_on(engine)
+            return meanwhile, (yield from answers(rig.one))
+
+        (meanwhile, after), _ = on_a_card(steps, engines=1)
+
+        assert meanwhile == [(4, BAD_LENGTH)]
+        assert after == [(3, OK)]
+
     def test_waits_behind_the_activations_deactivate_which_stops_nothing(
         self, on_a_card
     ):
