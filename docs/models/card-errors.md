@@ -119,7 +119,7 @@ Real errors are rare, and never come while anyone is watching. Here 🧵 Python 
 
 ## Reading them from Python
 
-🧵 The runtime, `sp.Card`, does all that [the host's driver has to do](#what-the-hosts-driver-has-to-do), wherever it works the card's registers itself: on the scripted host, where the tests have it, and [through VFIO](accelerator-card.md#one-runtime-on-every-host), with the same code and 🚧 no test yet. Here a card's memory corrects one error, and has another in the middle of the firmware's own notes, just as a run is asked for:
+🧵 The runtime, `sp.Card`, does all that [the host's driver has to do](#what-the-hosts-driver-has-to-do), wherever it works the card's registers itself: on the scripted host, where the tests have it, and [through VFIO](accelerator-card.md#one-runtime-on-every-host), with the same code. Here a card's memory corrects one error, and has another in the middle of the firmware's own notes, just as a run is asked for:
 
 ```python
 import socpuppet as sp

@@ -33,6 +33,7 @@ from share_a_card import (
     UNDER_WAY,
     User,
     failure,
+    matrix_multiply,
     users,
     verdict,
 )
@@ -49,6 +50,8 @@ from socpuppet.errors import (
 from socpuppet.fabric_manager import FabricManager, hold_port_down
 from socpuppet.regs import accelerator_rings
 from socpuppet.sysfs import DEVICES, SysfsFunction
+from socpuppet.user_space import UserSpaceHost
+from socpuppet.vfio import HugePage, VfioFunction
 
 ADDRESS = function_of("accel0")
 #: Where the driver has the counts, a file for each: since the card was last
@@ -406,6 +409,24 @@ def a_link_down() -> None:
         )
 
 
+def through_vfio() -> None:
+    """Take the card from its driver, and have the runtime read its errors."""
+    with VfioFunction(ADDRESS) as function, HugePage() as memory:
+        host = UserSpaceHost(memory)
+        card = host.open_card(function, memory_size=len(memory.view))
+        ask_the_board(Ask.A_CORRECTED_ERROR)
+        wait_until(lambda: host.carry_out(card.errors()).counts.total == 1)
+        for record in host.carry_out(card.errors()).records:
+            say("through VFIO", str(record))
+        ask_the_board(Ask.A_DEATH)
+        wait_until(lambda: host.carry_out(card.errors()).totals.total == 2)
+        host.carry_out(card.recover())
+        say("through VFIO, counted", nonzero(host.carry_out(card.errors())))
+        answer = host.carry_out(matrix_multiply(card))
+        say("through VFIO, and then", verdict(answer, Y))
+        host.carry_out(card.close())
+
+
 def unreported() -> None:
     """Ask a card that does not report its errors for them."""
     with users(1) as (spam,):
@@ -433,6 +454,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "a_death_alone": a_death_alone,
     "a_death_in_a_boot": a_death_in_a_boot,
     "a_link_down": a_link_down,
+    "through_vfio": through_vfio,
     "unreported": unreported,
 }
 

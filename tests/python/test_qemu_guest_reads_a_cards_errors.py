@@ -454,6 +454,32 @@ class TestWhenTheLinkOfACardOfTheGuestsGoesDown:
         ]
 
 
+@pytest.fixture(scope="class", params=[THE_STAND_IN, ZEPHYR])
+def through_vfio(request, firmware, the_files):
+    """The scene of a card that the runtime works by itself, from user space."""
+    return the_scenes(
+        a_card_that_fails(request.param, firmware),
+        "through_vfio",
+        files=the_files,
+    )
+
+
+@pytest.mark.platform(scope="class")
+class TestWhenAProgramInTheGuestHasACardThroughVfio:
+    def test_the_runtime_has_the_record_of_an_error(self, through_vfio):
+        assert through_vfio["through VFIO"] == [
+            "error 1: MEMORY CORRECTED, at 0x800000"
+        ]
+
+    def test_its_totals_have_what_the_card_died_of(self, through_vfio):
+        assert through_vfio["through VFIO, counted"] == [
+            "since the reset none; in all memory corrected 1, memory fatal 1"
+        ]
+
+    def test_a_card_that_died_is_mended_and_answers(self, through_vfio):
+        assert through_vfio["through VFIO, and then"] == ["right"]
+
+
 @pytest.mark.platform
 class TestWhenACardOfTheGuestsDoesNotReportItsErrors:
     def test_it_has_no_counts_and_works_as_it_did(self, firmware, the_files):
