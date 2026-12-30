@@ -134,6 +134,9 @@ void accelerator_frontend_say_running(const struct device *dev);
 /* How many data channels the card has beside its control channel. */
 uint32_t accelerator_frontend_channels(const struct device *dev);
 
+/* How many tensor engines the card has: 1 or more. */
+uint32_t accelerator_frontend_engines(const struct device *dev);
+
 /*
  * Sleeps until the host has enabled or disabled a channel, or rung its
  * doorbell, and returns which channels, bit n for channel n. The event ring,

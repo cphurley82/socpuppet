@@ -5,7 +5,7 @@ This page is the contract for an [accelerator card](accelerator-card.md) with se
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other, but for the one in an error's record.
 - ✅ 🎭 **The stand-in for the card's firmware** keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
-- 🚧 **The card's real firmware**, the Zephyr application, runs everything on the first engine, and answers an `ACTIVATE` with `UNKNOWN_OPCODE`. It does not say that it speaks `SEVENTH`.
+- 🚧 **The card's real firmware**, the Zephyr application, has each run borrow an idle engine, so runs of several channels are under way at once. It has no activations yet: it answers an `ACTIVATE` with `UNKNOWN_OPCODE`. It does not say that it speaks `SEVENTH`.
 - 🚧 **The 🧵 runtime and the kernel's driver** have no way to ask for an activation yet.
 
 ## What it stands for

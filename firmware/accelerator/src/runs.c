@@ -4,13 +4,17 @@
  * To start one its input is copied in, and the tensor engine is told where the
  * steps are. When the engine has carried them out the output is copied back.
  *
- * Nothing here waits for the engine, which takes as long as other cards make
- * it. The run that is under way is a note, and the loop in main.c has it
- * looked at each time round.
+ * Nothing here waits for an engine, which takes as long as other cards make
+ * it. A run that is under way is a note of its engine's, and the loop in main.c
+ * has it looked at each time round. A run borrows an idle engine, so there are
+ * as many under way at once as the card has engines.
  */
 
 #include <errno.h>
 #include <stdbool.h>
+
+#include <zephyr/devicetree.h>
+#include <zephyr/sys/util.h>
 
 #include <socpuppet/drivers/accelerator_frontend.h>
 #include <socpuppet/drivers/dma_engine.h>
@@ -21,9 +25,9 @@
 
 #include "card.h"
 
-/* The run that is under way. */
-static struct {
-	/* The program it is of, or NULL if there is none, and which of its
+/* A run that is under way. */
+struct run {
+	/* The program it is of, or NULL if there is no run, and which of its
 	 * entries. */
 	const struct program *program;
 	const struct entry *entry;
@@ -33,7 +37,42 @@ static struct {
 	/* Why the firmware has told the engine to stop it, as the status to
 	 * answer with, or OK if it has not. */
 	uint32_t stopped_for;
-} running;
+	/* Whether the card's link has gone down since it began. It may be up
+	 * again. */
+	bool link_went_down;
+};
+
+/* One of the card's tensor engines, and the run that it has. */
+struct engine {
+	const struct device *device;
+	struct run run;
+};
+
+/* The most engines a card has. The board has them all, and a card may have
+ * fewer: none is touched that this one has not got. */
+#define MOST_ENGINES DT_NUM_INST_STATUS_OKAY(socpuppet_tensor_engine)
+/* Engine n + 1, by its label. The first is card_engine, with no number. */
+#define ENGINE_AFTER(n, _)                                                                         \
+	{                                                                                          \
+		.device = DEVICE_DT_GET(DT_NODELABEL(UTIL_CAT(card_engine, UTIL_INC(n)))),         \
+	}
+
+/* The engines, by number, and how many of them the card has. */
+static struct engine engines[MOST_ENGINES] = {
+	{.device = DEVICE_DT_GET(DT_NODELABEL(card_engine))},
+	LISTIFY(UTIL_DEC(MOST_ENGINES), ENGINE_AFTER, (, )),
+};
+static uint32_t engine_count;
+
+void runs_start(uint32_t count)
+{
+	engine_count = MIN(count, MOST_ENGINES);
+}
+
+uint32_t runs_engines(void)
+{
+	return engine_count;
+}
 
 /* What the engine's fault says, as the status the host is answered with. */
 static uint32_t status_of_fault(uint32_t fault)
@@ -51,8 +90,8 @@ static uint32_t status_of_fault(uint32_t fault)
 }
 
 /*
- * Has the engine stop the run that is under way, if there is a reason to. A
- * later look finds it stopped.
+ * Has `engine` stop its run, if there is a reason to. A later look finds it
+ * stopped.
  *
  * A step that waits waits as long as its peers take, so the firmware has
  * no patience of its own. The reasons are that the host asks, by aborting the
@@ -61,87 +100,133 @@ static uint32_t status_of_fault(uint32_t fault)
  * right. A channel that was disabled has its run aborted, and nobody reads
  * the answer.
  */
-static void stop_the_run_if_it_is_to(void)
+static void stop_the_run_if_it_is_to(struct engine *engine)
 {
-	const struct work *work = &running.work;
+	struct run *run = &engine->run;
+	const struct work *work = &run->work;
 
-	if (running.stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
+	if (run->stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 		return;
 	}
 	if (accelerator_frontend_disabled(card_frontend, work->channel) ||
 	    accelerator_frontend_aborts(card_frontend, work->channel, work->request)) {
-		running.stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
-	} else if (errors_watch_the_link()) {
-		running.stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
-	} else if (running.program->is_condemned) {
-		running.stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
+	} else if (!errors_watch_the_link() && run->link_went_down) {
+		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+	} else if (run->program->is_condemned) {
+		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 	} else {
 		return;
 	}
-	tensor_engine_abort(card_engine);
+	tensor_engine_abort(engine->device);
 }
 
 /*
- * Forgets the run that was under way, which ended with `status`, at step
- * `failed_at` if a step failed. Returns the response to it.
+ * Forgets the run of `engine`, which ended with `status`, at step `failed_at`
+ * if a step failed. Returns the response to it.
  *
  * What went wrong inside the card is reported first, so that the host never
  * knows less than the user of the run does.
  */
-static struct response end_the_run(uint32_t status, uint32_t failed_at)
+static struct response end_the_run(struct engine *engine, uint32_t status, uint32_t failed_at)
 {
-	const struct work *work = &running.work;
+	struct run *run = &engine->run;
+	const struct work *work = &run->work;
 
 	errors_look_at_the_memory();
 	errors_report_the_link(status == ACCELERATOR_RESPONSE_STATUS_LINK_DOWN ? work : NULL);
 	if (status == ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT) {
 		errors_report_the_engine(failed_at, work);
 	}
-	if (running.program->is_condemned) {
+	if (run->program->is_condemned) {
 		status = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 	}
-	running.program = NULL;
+	run->program = NULL;
 	return (struct response){.id = work->request, .status = status, .detail = failed_at};
 }
 
-const struct work *runs_under_way(void)
+bool runs_are_under_way(void)
 {
-	return running.program != NULL ? &running.work : NULL;
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (engines[i].run.program != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool runs_include_one_of(uint32_t channel)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (engines[i].run.program != NULL && engines[i].run.work.channel == channel) {
+			return true;
+		}
+	}
+	return false;
 }
 
 uint32_t runs_request_on(const struct program *program)
 {
-	return program == running.program ? running.work.request : 0;
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (engines[i].run.program == program) {
+			return engines[i].run.work.request;
+		}
+	}
+	return 0;
 }
 
-bool runs_look(struct response *response)
+void runs_note_that_the_link_went_down(void)
 {
+	for (uint32_t i = 0; i < engine_count; i++) {
+		engines[i].run.link_went_down = true;
+	}
+}
+
+bool runs_look(uint32_t number, uint32_t *channel, struct response *response)
+{
+	struct engine *engine = &engines[number];
+	const struct run *run = &engine->run;
 	uint32_t failed_at = 0;
 	uint32_t status = ACCELERATOR_RESPONSE_STATUS_OK;
 
-	switch (tensor_engine_finished(card_engine, &failed_at)) {
+	if (run->program == NULL) {
+		return false;
+	}
+	switch (tensor_engine_finished(engine->device, &failed_at)) {
 	case -EBUSY:
-		stop_the_run_if_it_is_to();
+		stop_the_run_if_it_is_to(engine);
 		return false;
 	case 0:
 		if (dma_engine_copy_to_host(
-			    card_dma, running.to_host.address,
-			    (const void *)(running.program->at + running.entry->output_offset),
-			    running.entry->output_length) != 0) {
+			    card_dma, run->to_host.address,
+			    (const void *)(run->program->at + run->entry->output_offset),
+			    run->entry->output_length) != 0) {
 			status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		}
 		break;
 	default: {
-		uint32_t fault = tensor_engine_fault(card_engine);
+		uint32_t fault = tensor_engine_fault(engine->device);
 
 		status = fault == TENSOR_ENGINE_FAULT_ABORTED &&
-					 running.stopped_for != ACCELERATOR_RESPONSE_STATUS_OK
-				 ? running.stopped_for
+					 run->stopped_for != ACCELERATOR_RESPONSE_STATUS_OK
+				 ? run->stopped_for
 				 : status_of_fault(fault);
 	}
 	}
-	*response = end_the_run(status, failed_at);
+	*channel = run->work.channel;
+	*response = end_the_run(engine, status, failed_at);
 	return true;
+}
+
+/* The first engine that has no run, or NULL if each has one. */
+static struct engine *an_idle_engine(void)
+{
+	for (uint32_t i = 0; i < engine_count; i++) {
+		if (engines[i].run.program == NULL) {
+			return &engines[i];
+		}
+	}
+	return NULL;
 }
 
 /* Why the run that `request` of channel `channel` asks for, of `program` or of
@@ -173,36 +258,50 @@ static uint32_t why_refuse(uint32_t channel, const struct request *request,
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
-bool runs_execute(uint32_t channel, const struct request *request, struct response *response)
+/* Copies the input of `run` in, and has `engine` start on its steps. */
+static enum answer begin(struct engine *engine, const struct run *run,
+			 const struct host_buffer *input, struct response *response)
 {
-	const struct program *program = programs_find(channel, request->handle);
+	const struct program *program = run->program;
+	const struct entry *entry = run->entry;
 
-	*response = (struct response){.id = request->id,
-				      .status = why_refuse(channel, request, program)};
-	if (response->status != ACCELERATOR_RESPONSE_STATUS_OK) {
-		return true;
-	}
-	if (running.program != NULL) {
-		return false;
-	}
-	const struct entry *entry = &program->entry[request->entry];
-
-	running.program = program;
-	running.entry = entry;
-	running.work = (struct work){.channel = channel, .request = request->id};
-	running.to_host = request->to_host;
-	running.stopped_for = ACCELERATOR_RESPONSE_STATUS_OK;
-	if (dma_engine_copy_from_host(card_dma, request->from_host.address,
+	engine->run = *run;
+	if (dma_engine_copy_from_host(card_dma, input->address,
 				      (void *)(program->at + entry->input_offset),
 				      entry->input_length) != 0) {
-		*response = end_the_run(ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY, 0);
-		return true;
+		*response = end_the_run(engine, ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY, 0);
+		return ANSWERED;
 	}
-	/* What the link did before the run is not the run's. */
+	/* What the link did before the run is not the run's, though it may be that
+	 * of others that are under way. */
 	errors_report_the_link(NULL);
-	tensor_engine_start(card_engine,
+	engine->run.link_went_down = false;
+	tensor_engine_start(engine->device,
 			    (const void *)(program->at + program->steps_offset +
 					   (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE),
 			    entry->steps);
-	return false;
+	return UNDER_WAY;
+}
+
+enum answer runs_execute(uint32_t channel, const struct request *request, struct response *response)
+{
+	const struct program *program = programs_find(channel, request->handle);
+
+	response->status = why_refuse(channel, request, program);
+	if (response->status != ACCELERATOR_RESPONSE_STATUS_OK) {
+		return ANSWERED;
+	}
+	struct engine *engine = an_idle_engine();
+
+	if (engine == NULL) {
+		return HAS_TO_WAIT;
+	}
+	const struct run run = {
+		.program = program,
+		.entry = &program->entry[request->entry],
+		.work = {.channel = channel, .request = request->id},
+		.to_host = request->to_host,
+	};
+
+	return begin(engine, &run, &request->from_host, response);
 }

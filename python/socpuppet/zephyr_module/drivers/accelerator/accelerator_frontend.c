@@ -92,6 +92,16 @@ uint32_t accelerator_frontend_channels(const struct device *dev)
 	return get(dev, ACCELERATOR_FRONTEND_CHANNELS);
 }
 
+uint32_t accelerator_frontend_engines(const struct device *dev)
+{
+	uint32_t engines = (get(dev, ACCELERATOR_FRONTEND_CONTROL) &
+			    ACCELERATOR_FRONTEND_CONTROL_ENGINES_MASK) >>
+			   ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT;
+
+	/* The frontend of a board that does not say has 0 there. */
+	return MAX(engines, 1);
+}
+
 /* Has each of `who`, a bit for each, interrupt for `what` of its status and
  * nothing else. */
 static void interrupt_for(const struct device *dev, uint32_t who, uint32_t what)

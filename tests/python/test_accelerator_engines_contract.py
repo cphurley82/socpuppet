@@ -8,8 +8,10 @@ card's control channel, and a `ChannelHost` each of its data channels.
 test wants under way is of a program that waits for a word, and 🧵 Python,
 which can write to the card's memory, has it go on.
 
-Every test runs with each kind of card whose firmware uses several engines
-(card_kinds.py): so far the two that 🎭 the stand-in for the firmware plays.
+Every test runs with each kind of card (card_kinds.py): with 🎭 the stand-in
+for a card's firmware (python/socpuppet/accelerator_firmware.py) and with the
+real thing, the Zephyr application in firmware/accelerator. 🚧 That one has no
+activations yet, and is held to the tests without them.
 """
 
 import struct
@@ -19,8 +21,9 @@ import pytest
 
 import socpuppet as sp
 from card_kinds import (
-    STAND_IN,
-    STAND_IN_FROM_HOST,
+    CARD_KINDS,
+    ZEPHYR,
+    ZEPHYR_FROM_HOST,
     programs_of,
     taking_its_time,
 )
@@ -131,13 +134,14 @@ class Rig(NamedTuple):
         )
 
 
-@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST])
+@pytest.fixture(params=CARD_KINDS)
 def on_a_card(request, firmware):
     """Runs `steps(rig)` as the host of a card with so many `engines` that is
     up. Returns what they return, and the platform, which has recorded all
     that the card sent the host. The card reports its `errors` if told, and
     with a `quantum` no CPU runs further ahead of the host than that
     (`Platform.quantum`)."""
+    skip_what_zephyr_does_not_do_yet(request)
 
     def run(steps, *, engines, errors=False, quantum=None):
         returned = []
@@ -173,17 +177,19 @@ def on_a_card(request, firmware):
     return run
 
 
-@pytest.fixture(params=[STAND_IN, STAND_IN_FROM_HOST])
+@pytest.fixture(params=CARD_KINDS)
 def on_a_linked_card(request, firmware):
     """Runs `steps(rig, fabric)` as the host of two cards on a switch, once
     their links are up. The rig is the second card's, on the switch's port 1,
     and has two engines. `fabric` can hold its link down. Returns what the
     steps return. 🎭 The stand-in takes some time over what it does."""
+    skip_what_zephyr_does_not_do_yet(request)
 
     def run(steps):
         returned = []
         programs = programs_of(request.param, firmware)
         images = programs.images()
+        script = programs.script and taking_its_time(programs.script)
 
         def host():
             cards = yield from bring_up_the_cards(
@@ -200,7 +206,7 @@ def on_a_linked_card(request, firmware):
 
         board = accelerator(
             host=host,
-            firmware=[taking_its_time(programs.script) for _ in range(2)],
+            firmware=script and [script, script],
             boot=programs.boot,
             cards=2,
             channels=3,
@@ -214,6 +220,20 @@ def on_a_linked_card(request, firmware):
         return returned[0]
 
     return run
+
+
+def skip_what_zephyr_does_not_do_yet(request):
+    """Skip a test of activations on the kinds of card that have none."""
+    without_activations = {
+        "TestRunsOfProgramsOnTwoChannels",
+        "TestARunOfAProgramWhenNoEngineIsIdle",
+        "TestWhenTheCardsLinkGoesDown",
+    }
+    if (
+        request.param in (ZEPHYR, ZEPHYR_FROM_HOST)
+        and request.cls.__name__ not in without_activations
+    ):
+        pytest.skip("🚧 The Zephyr firmware has no activations yet.")
 
 
 def the_channels_of(registers):

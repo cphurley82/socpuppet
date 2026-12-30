@@ -17,11 +17,11 @@
  *      the channel is ready.
  *   4. On a card that reports its errors, see to its event ring in the same
  *      way, and look for errors (errors.c).
- *   5. If a run is under way, look at how it goes. Answer it if it has ended,
- *      and have the tensor engine stop it if there is a reason to.
+ *   5. Look at how each run that is under way goes. Answer it if it has ended,
+ *      and have its tensor engine stop it if there is a reason to.
  *   6. Take one request from each channel that has one, in turn, do what it
  *      asks, and put a response in that channel's other ring. A run is only
- *      started, if the engine is free.
+ *      started, if an engine is idle.
  *
  * That is one loop, and nothing in it waits for a run, which may take as long
  * as other cards make it. So whatever one user runs, the card hears the others.
@@ -46,9 +46,6 @@
 
 const struct device *const card_frontend = DEVICE_DT_GET_ONE(socpuppet_accelerator_frontend);
 const struct device *const card_dma = DEVICE_DT_GET_ONE(socpuppet_dma_engine);
-/* The first of the engines that the board has. A card has it, whichever of the
- * others it has not got. */
-const struct device *const card_engine = DEVICE_DT_GET(DT_NODELABEL(card_engine));
 const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port);
 
 /* How long it sleeps at most while it waits for what nothing interrupts it for:
@@ -168,20 +165,12 @@ static bool hand_over(uint32_t number)
 	return true;
 }
 
-/* Whether the run that is under way is channel `number`'s. */
-static bool has_the_engine(uint32_t number)
-{
-	const struct work *run = runs_under_way();
-
-	return run != NULL && run->channel == number;
-}
-
 /*
  * Does the next request of channel `number`, and answers it. Returns whether
  * it got on.
  *
  * A channel is held up, and no other is, while a run of its own is under way or
- * waits for the engine, and while its host leaves its responses unread until
+ * waits for an engine, and while its host leaves its responses unread until
  * their ring is full: the next is then kept until there is room.
  */
 static bool get_on_with(uint32_t number)
@@ -190,7 +179,7 @@ static bool get_on_with(uint32_t number)
 
 	/* A ring of no slots, or of one, can hold no requests. */
 	if (!channel->is_ready || channel->requests.slots < 2 || channel->responses.slots < 2 ||
-	    has_the_engine(number)) {
+	    runs_include_one_of(number)) {
 		return false;
 	}
 	uint32_t head = accelerator_frontend_request_head(card_frontend, number);
@@ -211,33 +200,39 @@ static bool get_on_with(uint32_t number)
 		channel->has_taken = true;
 	}
 	if (!channel->has_unposted) {
-		channel->has_unposted =
-			programs_answer(number, &channel->taken, &channel->unposted);
+		switch (programs_answer(number, &channel->taken, &channel->unposted)) {
+		case HAS_TO_WAIT:
+			return false;
+		case UNDER_WAY:
+			/* The turn goes to the channel after the one that was
+			 * given an engine last, so that of several with runs
+			 * waiting for one none waits for ever. */
+			first_in_turn = number + 1;
+			return true;
+		case ANSWERED:
+			channel->has_unposted = true;
+		}
 	}
-	return channel->has_unposted ? hand_over(number) : has_the_engine(number);
+	return hand_over(number);
 }
 
-/* Looks at the run that is under way, if one is, and answers it if it has
- * ended. Returns whether it has. */
-static bool look_at_the_run(void)
+/* Looks at each run that is under way, and answers those that have ended.
+ * Returns whether any has. */
+static bool look_at_the_runs(void)
 {
-	const struct work *run = runs_under_way();
+	uint32_t number;
+	struct response response;
+	bool any_has = false;
 
-	if (run == NULL) {
-		return false;
+	for (uint32_t engine = 0; engine < runs_engines(); engine++) {
+		if (runs_look(engine, &number, &response)) {
+			channels[number].unposted = response;
+			channels[number].has_unposted = true;
+			(void)hand_over(number);
+			any_has = true;
+		}
 	}
-	uint32_t number = run->channel;
-	struct channel *channel = &channels[number];
-
-	if (!runs_look(&channel->unposted)) {
-		return false;
-	}
-	channel->has_unposted = true;
-	(void)hand_over(number);
-	/* The turn goes to the channel after the one that had the engine last,
-	 * so that of several with runs waiting for it none waits for ever. */
-	first_in_turn = number + 1;
-	return true;
+	return any_has;
 }
 
 /* Forgets channel `number`, and unloads the programs it holds. */
@@ -249,14 +244,14 @@ static void let_go_of(uint32_t number)
 
 /*
  * Lets go of channel `number`, and says so. Returns false if that has to wait
- * for a run of its own to stop, which look_at_the_run() has the engine do.
+ * for a run of its own to stop, which look_at_the_runs() has its engine do.
  * Until then the frontend goes on saying that the channel was disabled, so the
  * next time round hears it again.
  */
 static bool the_host_disabled(uint32_t number)
 {
-	if (has_the_engine(number) ||
-	    (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL && runs_under_way() != NULL)) {
+	if (runs_include_one_of(number) ||
+	    (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL && runs_are_under_way())) {
 		return false;
 	}
 	if (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
@@ -356,6 +351,7 @@ int main(void)
 
 	accelerator_frontend_say_running(card_frontend);
 	programs_start(accelerator_frontend_memory_size(card_frontend));
+	runs_start(accelerator_frontend_engines(card_frontend));
 	printk("socpuppet accelerator firmware: %u bytes for programs\n", programs_memory_size());
 	/* The scale-up link comes up as the card does, saying which card
 	 * this is. */
@@ -380,21 +376,24 @@ int main(void)
 			errors_hear();
 		}
 		errors_look_at_the_memory();
-		if (runs_under_way() == NULL) {
+		if (!runs_are_under_way()) {
 			errors_report_the_link(NULL);
 		}
 
-		bool got_on = look_at_the_run();
+		bool got_on = look_at_the_runs();
+		/* It moves as engines are given out, and each channel has one
+		 * turn a round. */
+		uint32_t first = first_in_turn;
 
 		for (uint32_t turn = 0; turn < count; turn++) {
-			uint32_t number = (first_in_turn + turn) % count;
+			uint32_t number = (first + turn) % count;
 
 			got_on |= get_on_with(number);
 			if (channels[number].has_unposted) {
 				patience = A_MOMENT;
 			}
 		}
-		if (runs_under_way() != NULL) {
+		if (runs_are_under_way()) {
 			patience = A_MOMENT;
 		}
 		if (got_on) {

@@ -520,7 +520,8 @@ static uint32_t assign_id(uint32_t channel, uint32_t accelerator_id)
 	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
-bool programs_answer(uint32_t channel, const struct request *request, struct response *response)
+enum answer programs_answer(uint32_t channel, const struct request *request,
+			    struct response *response)
 {
 	*response = (struct response){.id = request->id};
 	switch (request->opcode) {
@@ -541,5 +542,5 @@ bool programs_answer(uint32_t channel, const struct request *request, struct res
 	default:
 		response->status = ACCELERATOR_RESPONSE_STATUS_UNKNOWN_OPCODE;
 	}
-	return true;
+	return ANSWERED;
 }

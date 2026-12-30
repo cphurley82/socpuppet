@@ -57,7 +57,7 @@ How to read it: the host is at the top and the card's own computer beneath it. T
 - The [accelerator frontend](accelerator-frontend.md) is what the host's registers are: where the rings are, and the slot at each end of them.
 - The [DMA engine](dma-engine.md) is the SSD's, borrowed whole: the firmware copies each request in with it, and each response, each program and each input and output across.
 - 🎭 The [tensor engine](tensor-engine.md) is a stand-in for an NPU (a neural processing unit, the part of a real card that does the arithmetic): a simplified model that carries out a list of steps on tensors in the card's memory, with Python doing the arithmetic.
-- A card described with `engines=n`, up to 16, has so many tensor engines, all on the one memory and the one port. The picture has one, and the Zephyr firmware uses only the first yet ([several engines](#several-engines)).
+- A card described with `engines=n`, up to 16, has so many tensor engines, all on the one memory and the one port. The picture has one ([several engines](#several-engines)).
 - The [scale-up port](scale-up-port.md) is the card's end of a [scale-up link](scale-up-link.md) to other cards: the tensor engine reaches their memory through it, and they a window of this card's. It is on every card, and joined to a switch only on a board that asks for one (`scale_up=True`). A **board** is the description of a whole machine to simulate, which SoCs it has and how they are joined, and a Python function writes one: here `accelerator`.
 - The [scale-up forwarder](scale-up-forwarder.md) is only on a card described with `neighbours=n`: links straight to n other cards, with no switch, and what arrives for another card sent on in hardware. The picture leaves it out. The host reaches its registers, and the firmware does not know of it.
 - The card's memory is RAM the host never sees. Its BAR0 is registers alone, 4 KiB of them (and 2 KiB more on a card with a forwarder), and everything the host sends crosses by DMA.
@@ -762,7 +762,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 `accelerator(host=..., engines=4)` is a card with four tensor engines, each with registers and an interrupt of its own, and a card may have up to 16.
 
-A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🚧 So far this is what 🎭 the stand-in for the firmware does. The Zephyr firmware runs everything on the first engine and leaves the others alone. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
+A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🚧 So far only 🎭 the stand-in for the firmware takes an `ACTIVATE`. With the Zephyr firmware every run borrows its engine. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
 ### A workload that crashes
 

@@ -252,11 +252,12 @@ bool errors_watch_the_link(void)
 		 * up again. One that was down may only have failed to train. */
 		if (link.up) {
 			link_went_down = true;
+			runs_note_that_the_link_went_down();
 			link_was_on = link.far_end;
 		}
 		link = now;
 	}
-	return link_went_down && !link.up;
+	return link.up;
 }
 
 void errors_report_the_link(const struct work *failed)

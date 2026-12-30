@@ -17,14 +17,12 @@
 
 /*
  * The devices: the frontend, which keeps the host's rings, the DMA engine,
- * which copies to and from the host's memory, the tensor engine, which
- * carries out a program's steps, the scale-up port, which joins the card to
- * other cards' memory. errors.c and watchdog.c each have one more that nobody
- * else uses.
+ * which copies to and from the host's memory, and the scale-up port, which joins
+ * the card to other cards' memory. runs.c has the tensor engines, and errors.c
+ * and watchdog.c each have one more that nobody else uses.
  */
 extern const struct device *const card_frontend;
 extern const struct device *const card_dma;
-extern const struct device *const card_engine;
 extern const struct device *const card_port;
 
 /*
@@ -102,6 +100,17 @@ struct program {
 	bool is_condemned;
 };
 
+/* How the card answers a request. */
+enum answer {
+	/* It is done, or refused, and there is a response. */
+	ANSWERED,
+	/* It is a run, and it is under way. The response comes when it ends. */
+	UNDER_WAY,
+	/* It is a run, and there is no engine for it. It is to be asked for
+	 * again. */
+	HAS_TO_WAIT,
+};
+
 /* Whose work an error hit: a channel's, and its request that failed by it,
  * or 0 if none was running. */
 struct work {
@@ -131,13 +140,10 @@ static inline void put_word(uintptr_t at, uint32_t offset, uint32_t value)
 /* programs.c: the requests, and the programs the card holds. */
 /* Sets the programs' memory up on a card of `memory_size` bytes. */
 void programs_start(uint32_t memory_size);
-/*
- * Does what `request` asks, which came by channel `channel`. Returns whether
- * there is a `response` already. If not it is a run: either it is under way
- * now, and runs_look() has its response one day, or another is, and it is to be
- * asked for again.
- */
-bool programs_answer(uint32_t channel, const struct request *request, struct response *response);
+/* Does what `request` asks, which came by channel `channel`. Only if it is
+ * ANSWERED is `response` the answer. */
+enum answer programs_answer(uint32_t channel, const struct request *request,
+			    struct response *response);
 /* The program `handle` names on channel `channel`, or NULL if none does: one
  * loaded on another channel is no program on this one. */
 struct program *programs_find(uint32_t channel, uint32_t handle);
@@ -154,19 +160,27 @@ uint32_t programs_memory_size(void);
  */
 bool programs_condemn(uint32_t address, struct work *hit);
 
-/* runs.c: the programs' runs, on the tensor engine. */
-/* Starts the run that `request` of channel `channel` asks for, unless it is not
- * to be or the engine has another. Returns whether there is a `response`
- * already. */
-bool runs_execute(uint32_t channel, const struct request *request, struct response *response);
-/* Whose the run is that is under way, or NULL if there is none. */
-const struct work *runs_under_way(void);
+/* runs.c: the programs' runs, each on a tensor engine. */
+/* Sets the runs up on a card of `count` tensor engines. */
+void runs_start(uint32_t count);
+/* How many engines the card has. */
+uint32_t runs_engines(void);
+/* Starts the run that `request` of channel `channel` asks for on an idle engine,
+ * unless it is not to be or there is none. */
+enum answer runs_execute(uint32_t channel, const struct request *request,
+			 struct response *response);
+/* Whether any run is under way, and whether one of channel `channel`'s is. */
+bool runs_are_under_way(void);
+bool runs_include_one_of(uint32_t channel);
 /* The request that the run of `program` that is under way is of, or 0 if none
  * is. */
 uint32_t runs_request_on(const struct program *program);
-/* Looks at the run that is under way, and has it stopped if there is a reason
- * to. Returns whether it has ended, and then `response` is the answer to it. */
-bool runs_look(struct response *response);
+/* Marks every run that is under way: the card's link has gone down. */
+void runs_note_that_the_link_went_down(void);
+/* Looks at the run on engine `number`, if it has one, and has it stopped if
+ * there is a reason to. Returns whether it has ended, and then `response` is the
+ * answer to it, for channel `channel`. */
+bool runs_look(uint32_t number, uint32_t *channel, struct response *response);
 
 /* errors.c: what goes wrong inside the card, and telling the host. */
 /* Finds out whether this card reports its errors, and if it does, starts its
@@ -185,8 +199,9 @@ void errors_forget_the_ring(void);
 /* Reports every error that the card's memory has had since the last look.
  * Returns only if the card can go on. */
 void errors_look_at_the_memory(void);
-/* Whether the scale-up link is down, and has gone down since
- * errors_report_the_link() was last called. This works on every card. */
+/* Looks at what the scale-up link has done, and if it has gone down has each run
+ * that is under way marked. Returns whether it is up. This works on every
+ * card. */
 bool errors_watch_the_link(void);
 /* Reports the link if it has gone down since this was last called, though it
  * may be up again. `failed` is the run that failed by it, or NULL if none

@@ -431,7 +431,7 @@ The fourth board is `socpuppet_accelerator`: the control CPU of an AI accelerato
 | [Accelerator frontend](models/accelerator-frontend.md) | `0x1001_0000`, PLIC source 1 | `socpuppet,accelerator-frontend` |
 | [DMA engine](models/dma-engine.md) | `0x1002_0000`, PLIC source 2 | `socpuppet,dma-engine` |
 | 🎭 [Tensor engine](models/tensor-engine.md) | `0x1003_0000`, PLIC source 3 | `socpuppet,tensor-engine` |
-| 🎭 Its other tensor engines, on a card described with `engines=n`: engine 1 and up | engine n at `0x1003_0000` plus n times `0x1000`, PLIC source 6 + n | (🚧 [none uses them yet](models/card-engines.md)) |
+| 🎭 Its other tensor engines, on a card described with `engines=n`: engine 1 and up | engine n at `0x1003_0000` plus n times `0x1000`, PLIC source 6 + n | `socpuppet,tensor-engine` |
 | [Scale-up port](models/scale-up-port.md) | `0x1004_0000`, PLIC source 4 | `socpuppet,scale-up-port` |
 | 🎭 [Memory error log](models/memory-error-log.md), on a card described with `errors=True` | `0x1006_0000`, PLIC source 6 | `socpuppet,memory-error-log` |
 

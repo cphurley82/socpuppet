@@ -4,18 +4,18 @@ A Zephyr application for the board `socpuppet_accelerator`: what runs on the RIS
 
 | File | What is in it |
 |---|---|
-| `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend to say which of the card's [channels](../../docs/models/accelerator-frontend.md#channels) (a pair of rings each, for one user of the card) has something to say, see to a disable or an enable, look at the run that is under way, take one request from each channel that has one, in turn, and put its response in that channel's other ring. |
+| `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend to say which of the card's [channels](../../docs/models/accelerator-frontend.md#channels) (a pair of rings each, for one user of the card) has something to say, see to a disable or an enable, look at the runs that are under way, take one request from each channel that has one, in turn, and put its response in that channel's other ring. |
 | `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD, EXECUTE and ASSIGN_ID, and the programs the card holds, each of which belongs to the channel it was loaded by. |
-| `src/runs.c` | The runs: starting the tensor engine on an EXECUTE, looking at how it goes, having it stopped if there is a reason to, and what to answer. |
+| `src/runs.c` | The runs, each on one of the card's [tensor engines](../../docs/models/card-engines.md): finding an idle engine for an EXECUTE and starting it, looking at how the run goes, having it stopped if there is a reason to, and what to answer. |
 | `src/errors.c` | What goes wrong inside the card, on one that [reports its errors](../../docs/models/card-errors.md): sorting what the memory's log and the scale-up link say, counting each error, putting a record of it in the host's event ring, and the end of the card when it cannot go on, a crash of this firmware included. |
 | `src/watchdog.c` | The watchdog, which ends the card if this firmware hangs: starting it, feeding it, and leaving it be. |
 | `src/card.h` | The card's hardware as the firmware reaches it, and the parts of the firmware as they call each other. |
 
 It reaches the hardware through five drivers in socpuppet's Zephyr module, whose headers are in `<socpuppet/drivers/>`: the frontend, the tensor engine, the scale-up port and the log of the memory's errors (`python/socpuppet/zephyr_module/drivers/accelerator/`), and the SSD's DMA engine. The watchdog has Zephyr's own.
 
-💡 One image runs on every card. The board's devicetree has the memory's error log, which only a card that reports its errors has, so the firmware asks the frontend first and leaves the log alone on any other.
+💡 One image runs on every card. The board's devicetree is the biggest card's. It has the memory's error log, which only a card that reports its errors has, and sixteen tensor engines. So the firmware asks the frontend first, and leaves alone what this card has not got.
 
-💡 There is one loop, and nothing in it waits for the tensor engine. An EXECUTE starts the engine and is a note from then on, which the loop looks at each time round, so a run that waits for another card keeps no other user of this one waiting. While there is a run the loop sleeps no longer than a tick of the kernel's, 100 µs, since a host's `ABORT` raises no interrupt. So it needs none from the engine to find that the run has ended.
+💡 There is one loop, and nothing in it waits for a tensor engine. An EXECUTE starts an engine and is a note of that engine's from then on, which the loop looks at each time round, so a run that waits for another card keeps no other user of this one waiting. While there is a run the loop sleeps no longer than a tick of the kernel's, 100 µs, since a host's `ABORT` raises no interrupt. So it needs none from an engine to find that its run has ended.
 
 ⚠️ Whatever is added here that can take long has to call `watchdog_feed()` as it gets on, and keeps every user waiting while it does. The watchdog waits one second of the card's time, about ten million instructions, and then the card is dead until its host resets it.
 
