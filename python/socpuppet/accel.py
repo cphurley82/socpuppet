@@ -332,9 +332,10 @@ class AccelChannelDriver(_CardFile):
                 raise
             raise TimeoutError(
                 errno.ETIMEDOUT,
-                "The card did not open the channel in time: it does so "
-                "between one run and the next, and another user's run is "
-                "under way. Stop that run, or wait for it, and ask again",
+                "The card did not open the channel in time. It does so "
+                "whatever another user runs, so its firmware is at something "
+                "else that takes long, or has hung. Wait and ask again, and "
+                "if that does not help, reset the card",
             ) from error
 
 
@@ -620,10 +621,10 @@ def assign_id(path: str | os.PathLike[str], accelerator_id: int) -> None:
     except TimeoutError as error:
         raise TimeoutError(
             error.errno,
-            "The card did not take its accelerator ID in time. Most likely a "
-            "user's run is under way, as it answers between one run and the "
-            "next. It may take the ID yet. Give it again once the run has "
-            "ended",
+            "The card did not take its accelerator ID in time. It does so "
+            "whatever its users run, so its firmware is at something else "
+            "that takes long, or has hung. It may take the ID yet. Wait and "
+            "give it again, and if that does not help, reset the card",
         ) from error
     except OSError as error:
         if error.errno != errno.EIO:
@@ -670,8 +671,7 @@ def _told_if_it_is_full(path: str | os.PathLike[str]) -> Iterator[None]:
             "device has one until they close it, and a card made with no data "
             "channels can be open only once. Close one first, or make the card "
             "with more data channels (channels=, where its board is made). One "
-            "that was closed in the middle of another user's run is free once "
-            "the run has ended."
+            "that was closed just now is free once the card has let go of it."
         ) from error
 
 

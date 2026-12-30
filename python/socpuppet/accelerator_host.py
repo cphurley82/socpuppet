@@ -752,15 +752,15 @@ class Card(CardUser):
 
         The user has the lowest data channel that is free, with rings and
         buffers of its own in the host's memory, and closes it when it is
-        done (`CardChannel.close`). A channel is ready once the run the card
-        is in the middle of, whosever it is, has ended.
+        done (`CardChannel.close`). It is there at once, whatever another user
+        runs meanwhile.
 
         Raises NoChannel if there is none to give: all are in use, the card
         was made with none or is closed, or its firmware is from before there
-        were any. That all are in use it says at once, whatever run the card
-        is in. Raises TimeoutError if the run does not end in time. ⚠️ The
-        first time there is one to give, the card is asked its version on its
-        own channel, and that waits for the run for as long as it takes.
+        were any. Raises TimeoutError if the card does not open it in time.
+        ⚠️ The first time there is one to give, the card is asked its version
+        on its own channel, behind what this `Card` itself has asked of it: a
+        run of its own that never ends is in the way.
         """
         if not self.is_open:
             raise NoChannel(
@@ -989,8 +989,8 @@ class CardChannel(CardUser):
     def close(self) -> Steps[None]:
         """Give the channel back: the card forgets its programs and its runs.
 
-        ⚠️ The card looks at its channels between one run and the next, so
-        this waits for a run of another user's that is under way. Raises
+        It waits until the card has let go, which it does as soon as it has
+        stopped this user's run, whatever another user runs. ⚠️ Raises
         TimeoutError if that takes too long: call it again then, because
         until the card has let go it may still use this user's memory.
         """
@@ -1338,8 +1338,9 @@ class _PcieChannelDriver(_PcieRings):
         raise TimeoutError(
             "The accelerator card did not say that a channel was ready "
             f"within {_READY_TIMEOUT // ms(1)} ms. Its firmware opens one "
-            "between one run and the next: abort the run that is under way, "
-            "or wait for it, and ask again."
+            "whatever another user runs, so it is at something else that "
+            "takes long, or has hung. Wait and ask again, and if that does "
+            "not help, reset the card."
         )
 
     def enabled(self) -> Steps[bool]:
@@ -1363,9 +1364,10 @@ class _PcieChannelDriver(_PcieRings):
             raise TimeoutError(
                 "The accelerator card did not let go of a channel within "
                 f"{_READY_TIMEOUT // ms(1)} ms, so the memory of its rings and "
-                "buffers is not free yet. Its firmware lets go between one "
-                "run and the next: abort the run that is under way, or wait "
-                "for it, and close the channel again."
+                "buffers is not free yet. Its firmware lets go of one "
+                "whatever another user runs, so it is at something else that "
+                "takes long, or has hung. Wait and close the channel again, "
+                "and if that does not help, reset the card."
             )
 
     def has_let_go(self) -> Steps[bool]:

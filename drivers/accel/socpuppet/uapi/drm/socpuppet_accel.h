@@ -149,8 +149,8 @@ struct drm_socpuppet_abort {
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_SOCPUPPET_CREATE_BO, \
 		 struct drm_socpuppet_create_bo)
 /* Set the file's rings up and enable its channel, and the card if it is not;
- * return once its firmware is ready. ETIMEDOUT if that takes too long, as it
- * may in the middle of another file's run.
+ * return once its firmware is ready, whatever run of another file's is under
+ * way. ETIMEDOUT if that takes too long, as when the firmware has hung.
  */
 #define DRM_IOCTL_SOCPUPPET_ENABLE \
 	DRM_IO(DRM_COMMAND_BASE + DRM_SOCPUPPET_ENABLE)

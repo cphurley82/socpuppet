@@ -100,11 +100,11 @@ int sp_channel_init(struct sp_channel *channel, struct drm_device *drm,
 
 /*
  * Set the channel's rings up, both empty, enable it, and wait for the card to
- * say it is ready: -ETIMEDOUT if it does not in time. It may take a while: the
- * card looks at its channels between one run and the next. A data channel can
- * be enabled only while the control channel is ready, and it is -EIO if the
- * card is reset meanwhile. A program that is killed waits no longer, and nor
- * does one whose card has gone.
+ * say it is ready: -ETIMEDOUT if it does not in time, as when its firmware has
+ * hung. No run of another channel's is in the way. A data channel can be
+ * enabled only while the control channel is ready, and it is -EIO if the card
+ * is reset meanwhile. A program that is killed waits no longer, and nor does
+ * one whose card has gone.
  */
 int sp_channel_enable(struct sp_channel *channel);
 

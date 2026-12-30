@@ -195,7 +195,7 @@ class TestWhenTheCardIsTooBusyToEnableAUsersChannel:
     def test_the_user_is_told_what_holds_it_up(self, driver):
         channel = play(driver.open_channel(), nothing_on_the_bus)
 
-        with pytest.raises(TimeoutError, match="another user's run"):
+        with pytest.raises(TimeoutError, match="Wait and ask again"):
             list(channel.enable())
 
 
@@ -308,7 +308,7 @@ class TestWhenTheKernelsDriverDoesNotGiveACardItsId:
     @pytest.mark.parametrize(
         ("error", "raised", "told"),
         [
-            (errno.ETIMEDOUT, TimeoutError, "run is under way"),
+            (errno.ETIMEDOUT, TimeoutError, "give it again"),
             (errno.EIO, sp.CardWasReset, "give it its ID again"),
             (errno.ENODEV, OSError, "No such device"),
         ],

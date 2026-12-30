@@ -263,8 +263,8 @@ static int sp_start(struct sp_channel *channel, bool reset)
 		ret = sp_reset_the_card(card);
 	if (!ret && channel->number)
 		ret = sp_enable_control(card);
-	/* Not under the card's lock: it waits for whatever run is in the way,
-	 * and another file's is no concern of whoever resets the card.
+	/* Not under the card's lock: it waits for the card's firmware, and if
+	 * that has hung it is a reset, which takes the lock, that mends it.
 	 */
 	return ret ? ret : sp_channel_enable(channel);
 }
@@ -594,10 +594,10 @@ static enum sp_channel_user sp_leave_the_card(struct sp_channel *channel)
 
 /*
  * Disable a data channel, whose file has closed. The card stops its runs and
- * unloads its programs, once it hears of it. That is between one request and
- * the next, or in the middle of a run of the channel's own, so another user's
- * long run may be in the way: then the channel is nobody's for now, and what
- * the card may still read or write stays where it is.
+ * unloads its programs, once it hears of it. That is soon, whatever another
+ * user runs. If it is not, the firmware may have hung: then the channel is
+ * nobody's for now, and what the card may still read or write stays where it
+ * is.
  */
 static enum sp_channel_user sp_leave_a_channel(struct sp_channel *channel)
 {
