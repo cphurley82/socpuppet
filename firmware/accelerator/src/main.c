@@ -171,7 +171,7 @@ static bool hand_over(uint32_t number)
 /* Whether the run that is under way is channel `number`'s. */
 static bool has_the_engine(uint32_t number)
 {
-	const struct work *run = programs_running();
+	const struct work *run = runs_under_way();
 
 	return run != NULL && run->channel == number;
 }
@@ -221,7 +221,7 @@ static bool get_on_with(uint32_t number)
  * ended. Returns whether it has. */
 static bool look_at_the_run(void)
 {
-	const struct work *run = programs_running();
+	const struct work *run = runs_under_way();
 
 	if (run == NULL) {
 		return false;
@@ -229,7 +229,7 @@ static bool look_at_the_run(void)
 	uint32_t number = run->channel;
 	struct channel *channel = &channels[number];
 
-	if (!programs_look_at_the_run(&channel->unposted)) {
+	if (!runs_look(&channel->unposted)) {
 		return false;
 	}
 	channel->has_unposted = true;
@@ -256,7 +256,7 @@ static void let_go_of(uint32_t number)
 static bool the_host_disabled(uint32_t number)
 {
 	if (has_the_engine(number) ||
-	    (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL && programs_running() != NULL)) {
+	    (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL && runs_under_way() != NULL)) {
 		return false;
 	}
 	if (number == ACCELERATOR_FRONTEND_CONTROL_CHANNEL) {
@@ -380,7 +380,7 @@ int main(void)
 			errors_hear();
 		}
 		errors_look_at_the_memory();
-		if (programs_running() == NULL) {
+		if (runs_under_way() == NULL) {
 			errors_report_the_link(NULL);
 		}
 
@@ -394,7 +394,7 @@ int main(void)
 				patience = A_MOMENT;
 			}
 		}
-		if (programs_running() != NULL) {
+		if (runs_under_way() != NULL) {
 			patience = A_MOMENT;
 		}
 		if (got_on) {

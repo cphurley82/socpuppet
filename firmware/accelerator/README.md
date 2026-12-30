@@ -5,7 +5,8 @@ A Zephyr application for the board `socpuppet_accelerator`: what runs on the RIS
 | File | What is in it |
 |---|---|
 | `src/main.c` | A word to the host that the firmware runs, and the loop: wait for the frontend to say which of the card's [channels](../../docs/models/accelerator-frontend.md#channels) (a pair of rings each, for one user of the card) has something to say, see to a disable or an enable, look at the run that is under way, take one request from each channel that has one, in turn, and put its response in that channel's other ring. |
-| `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD, EXECUTE and ASSIGN_ID, the programs the card holds, each of which belongs to the channel it was loaded by, and the run that is under way. |
+| `src/programs.c` | The requests: IDENTIFY, LOAD, UNLOAD, EXECUTE and ASSIGN_ID, and the programs the card holds, each of which belongs to the channel it was loaded by. |
+| `src/runs.c` | The runs: starting the tensor engine on an EXECUTE, looking at how it goes, having it stopped if there is a reason to, and what to answer. |
 | `src/errors.c` | What goes wrong inside the card, on one that [reports its errors](../../docs/models/card-errors.md): sorting what the memory's log and the scale-up link say, counting each error, putting a record of it in the host's event ring, and the end of the card when it cannot go on, a crash of this firmware included. |
 | `src/watchdog.c` | The watchdog, which ends the card if this firmware hangs: starting it, feeding it, and leaving it be. |
 | `src/card.h` | The card's hardware as the firmware reaches it, and the parts of the firmware as they call each other. |

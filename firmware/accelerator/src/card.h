@@ -13,6 +13,8 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 
+#include <socpuppet/regs/accelerator_program.h>
+
 /*
  * The devices: the frontend, which keeps the host's rings, the DMA engine,
  * which copies to and from the host's memory, the tensor engine, which
@@ -68,6 +70,38 @@ struct response {
 	uint32_t detail;
 };
 
+/* One way into a program, as regs/accelerator_entry.rdl lays it out. */
+struct entry {
+	uint32_t first_step;
+	uint32_t steps;
+	uint32_t input_offset;
+	uint32_t input_length;
+	uint32_t output_offset;
+	uint32_t output_length;
+};
+
+struct program {
+	/* The handle the host knows it by: 0 for a slot with no program. */
+	uint32_t handle;
+	/* The channel its LOAD came by: nobody else's to name. */
+	uint32_t channel;
+	/* Where its image is, and how much memory it has from there: the
+	 * header's MEMORY, and that rounded up to the next program's start. */
+	uintptr_t at;
+	uint32_t memory;
+	uint32_t allocated;
+	uint32_t steps_offset;
+	uint32_t steps;
+	/* Its entries: one, all its steps, unless its image has a table. */
+	uint32_t entries;
+	struct entry entry[ACCELERATOR_PROGRAM_ENTRIES_MOST];
+	/* The piece of its memory other cards may reach: none if 0 long. */
+	uint32_t export_offset;
+	uint32_t export_length;
+	/* Whether its memory has an error that could not be put right. */
+	bool is_condemned;
+};
+
 /* Whose work an error hit: a channel's, and its request that failed by it,
  * or 0 if none was running. */
 struct work {
@@ -100,15 +134,13 @@ void programs_start(uint32_t memory_size);
 /*
  * Does what `request` asks, which came by channel `channel`. Returns whether
  * there is a `response` already. If not it is a run: either it is under way
- * now, and programs_look_at_the_run() has its response one day, or another is,
- * and it is to be asked for again.
+ * now, and runs_look() has its response one day, or another is, and it is to be
+ * asked for again.
  */
 bool programs_answer(uint32_t channel, const struct request *request, struct response *response);
-/* Whose the run is that is under way, or NULL if there is none. */
-const struct work *programs_running(void);
-/* Looks at the run that is under way, and has it stopped if there is a reason
- * to. Returns whether it has ended, and then `response` is the answer to it. */
-bool programs_look_at_the_run(struct response *response);
+/* The program `handle` names on channel `channel`, or NULL if none does: one
+ * loaded on another channel is no program on this one. */
+struct program *programs_find(uint32_t channel, uint32_t handle);
 /* The host has disabled channel `channel`, and no run of it is under way: every
  * program loaded on it is gone, and their memory is free. */
 void programs_forget(uint32_t channel);
@@ -121,6 +153,20 @@ uint32_t programs_memory_size(void);
  * it is, and this returns true.
  */
 bool programs_condemn(uint32_t address, struct work *hit);
+
+/* runs.c: the programs' runs, on the tensor engine. */
+/* Starts the run that `request` of channel `channel` asks for, unless it is not
+ * to be or the engine has another. Returns whether there is a `response`
+ * already. */
+bool runs_execute(uint32_t channel, const struct request *request, struct response *response);
+/* Whose the run is that is under way, or NULL if there is none. */
+const struct work *runs_under_way(void);
+/* The request that the run of `program` that is under way is of, or 0 if none
+ * is. */
+uint32_t runs_request_on(const struct program *program);
+/* Looks at the run that is under way, and has it stopped if there is a reason
+ * to. Returns whether it has ended, and then `response` is the answer to it. */
+bool runs_look(struct response *response);
 
 /* errors.c: what goes wrong inside the card, and telling the host. */
 /* Finds out whether this card reports its errors, and if it does, starts its

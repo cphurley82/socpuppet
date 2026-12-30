@@ -9,4 +9,5 @@ target_sources(app PRIVATE
   src/errors.c
   src/main.c
   src/programs.c
+  src/runs.c
   src/watchdog.c)
