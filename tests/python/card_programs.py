@@ -19,6 +19,17 @@ def adding(number):
     return program.image()
 
 
+def adding_up():
+    """The image of a program that answers with the sum of every float that
+    its runs were given since it was loaded, which it keeps in its memory."""
+    program = sp.Program()
+    x = program.input(FLOAT)
+    total = program.constant(bytes(FLOAT))
+    program.step(tensor_operations.ADD, [total, x], total, parameters=(1, 1))
+    program.output(total)
+    return program.image()
+
+
 def taking(memory):
     """The image of a program that takes `memory` bytes of the card's, and a
     little for itself."""

@@ -7,8 +7,14 @@ host's script. A test keeps to a ring's worth of requests.
 """
 
 import socpuppet as sp
-from socpuppet.accelerator_messages import HostBuffer, Request, Response
+from socpuppet.accelerator_messages import (
+    HostBuffer,
+    Identity,
+    Request,
+    Response,
+)
 from socpuppet.regs import (
+    accelerator_identity,
     accelerator_request,
     accelerator_response,
     accelerator_rings,
@@ -125,6 +131,58 @@ class ChannelHost:
                     self.buffer.address + _OUTPUT_AT, len(input_)
                 ),
             )
+        )
+
+    def unload(self, handle, *, id_):
+        """Have the card forget the program `handle`. Returns the response."""
+        return (
+            yield from self.ask(
+                Request(
+                    opcode=accelerator_request.OPCODE_UNLOAD,
+                    id=id_,
+                    handle=handle,
+                )
+            )
+        )
+
+    def activate(self, handle, *, id_):
+        """Have the card set an engine aside for the program `handle`.
+        Returns the response."""
+        return (
+            yield from self.ask(
+                Request(
+                    opcode=accelerator_request.OPCODE_ACTIVATE,
+                    id=id_,
+                    handle=handle,
+                )
+            )
+        )
+
+    def deactivate(self, handle, *, id_):
+        """Have the card take back the engine of the activation `handle`.
+        Returns the response."""
+        return (
+            yield from self.ask(
+                Request(
+                    opcode=accelerator_request.OPCODE_DEACTIVATE,
+                    id=id_,
+                    handle=handle,
+                )
+            )
+        )
+
+    def identify(self, *, id_):
+        """What the card says that it is and has."""
+        response = yield from self.ask(
+            Request(
+                opcode=accelerator_request.OPCODE_IDENTIFY,
+                id=id_,
+                to_host=self.buffer._replace(length=accelerator_identity.SIZE),
+            )
+        )
+        assert response.status == accelerator_response.STATUS_OK
+        return Identity.from_bytes(
+            (yield sp.read(self.buffer.address, accelerator_identity.SIZE))
         )
 
     @property

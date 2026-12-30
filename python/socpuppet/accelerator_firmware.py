@@ -20,8 +20,13 @@ read how the card answers its host:
    it has ended, and have the engine stop it if there is a reason to.
 5. Take one request from each channel that has one, in turn, do what it
    asks, and put a response in that channel's other ring. A run is only
-   started, if an engine is idle.
+   started, if the engine it is to have is free.
 6. When there is nothing to do, wait for the frontend to interrupt.
+
+A run on an activation has an engine that was set aside for its program, and one
+that names a program borrows an idle one (docs/models/card-engines.md). So
+several may be under way, and there is a note of each: which request, on which
+engine, and whether it has been told to stop.
 
 💡 That is one loop, and nothing in it waits for a run, which may take as long
 as other cards make it. So whatever one user runs, the card hears the others.
@@ -40,6 +45,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import enum
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -182,7 +188,9 @@ class _Run:
 
     channel: int
     request: Request
-    #: The entry of its program that it is of.
+    #: The handle of the program it is of, which is not the request's if that
+    #: names an activation, and the entry of the program.
+    program: int
     entry: _Entry
     #: Why the firmware has told the engine to stop it, as the status to
     #: answer with, or 0 if it has not.
@@ -191,13 +199,42 @@ class _Run:
     next_look: int = _FIRST_LOOK
 
 
+class _Activation(NamedTuple):
+    """A program with an engine set aside for it, and whose it is."""
+
+    handle: int
+    #: The channel its ACTIVATE came by, by number, as a program's LOAD.
+    channel: int
+    #: The program's handle.
+    program: int
+
+
 @dataclasses.dataclass
 class _Engine:
-    """One of the card's tensor engines: where it is, and its run."""
+    """One of the card's tensor engines: where it is, and who has it."""
 
+    number: int
+    #: Where its registers are.
     at: int
-    #: The run that is under way on it, or None if it is idle.
+    #: The activation it is set aside for, if it is. A run on an engine that
+    #: is not has borrowed it.
+    activation: _Activation | None = None
+    #: The run that is under way on it, if one is.
     run: _Run | None = None
+
+    @property
+    def is_idle(self) -> bool:
+        """Whether no activation has it, and no run is on it."""
+        return self.activation is None and self.run is None
+
+
+class _NotYet(enum.Enum):
+    """What the card has to say of a request that it does not answer yet."""
+
+    #: It is a run, and it is under way: the channel's next may be begun.
+    UNDER_WAY = enum.auto()
+    #: It needs what a run still has: it is to be asked for again.
+    HAS_TO_WAIT = enum.auto()
 
 
 class _Ring(NamedTuple):
@@ -216,8 +253,8 @@ class _Channel:
     responses: _Ring
     #: The request at the head of its ring, once the card has read it.
     taken: Request | None = None
-    #: The response to that one, if the host has left no room for it yet.
-    unposted: Response | None = None
+    #: The responses that the host has left no room for yet, oldest first.
+    unposted: list[Response] = dataclasses.field(default_factory=list)
 
 
 class _Disabled(Exception):
@@ -295,6 +332,8 @@ class AcceleratorFirmware:
         # No room until the script has read how much memory the card has.
         self._arena = Arena(self._own + _OWN, 0)
         self._programs: dict[int, _Program] = {}
+        #: Programs and activations are counted together, so that no handle is
+        #: ever both.
         self._last_handle = 0
         #: The channels the host has enabled, by number.
         self._channels: dict[int, _Channel] = {}
@@ -328,7 +367,10 @@ class AcceleratorFirmware:
             (control & accelerator_frontend.CONTROL_ENGINES_MASK)
             >> accelerator_frontend.CONTROL_ENGINES_SHIFT,
         )
-        self._engines = [_Engine(at) for at in self._engines_at[:engines]]
+        self._engines = [
+            _Engine(number, at)
+            for number, at in enumerate(self._engines_at[:engines])
+        ]
         if control & accelerator_frontend.CONTROL_ERRORS:
             self._reports = ErrorReports(
                 frontend=self._frontend,
@@ -433,9 +475,7 @@ class AcceleratorFirmware:
         looks = []
         # The frontend is not asked to say that the host has made room in
         # a full response ring, so one that was full is looked at again.
-        if any(
-            channel.unposted is not None for channel in self._channels.values()
-        ):
+        if any(channel.unposted for channel in self._channels.values()):
             looks.append(_A_MOMENT)
         if self._reports is not None:
             looks.append(_BETWEEN_LOOKS)
@@ -498,8 +538,12 @@ class AcceleratorFirmware:
         return True
 
     def _let_go_of(self, number: int) -> Steps[None]:
-        """Forget channel `number`, and unload the programs it holds."""
+        """Forget channel `number`, its activations and its programs."""
         self._channels.pop(number, None)
+        for engine in self._engines:
+            activation = engine.activation
+            if activation is not None and activation.channel == number:
+                engine.activation = None
         for handle, program in tuple(self._programs.items()):
             if program.channel == number:
                 yield from self._forget(handle)
@@ -569,12 +613,19 @@ class AcceleratorFirmware:
     def _get_on_with(self, channel: _Channel) -> Steps[bool]:
         """Do the next request of `channel`, and answer it. Whether it got on.
 
-        ⚠️ A channel is held up, and no other is, while a run of its own is
-        under way or waits for an engine, and while its host leaves its
-        responses unread until their ring is full: the next is then kept until
-        there is room.
+        ⚠️ A channel is held up, and no other is, while a run of its own that
+        named a program is under way, while its next request needs what a run
+        still has, and while its host leaves its responses unread until their
+        ring is full: the next are then kept until there is room.
         """
-        if self._has_a_run(channel):
+        if channel.unposted:
+            return (yield from self._post_what_there_is_room_for(channel))
+        if any(
+            engine.activation is None
+            and engine.run is not None
+            and engine.run.channel == channel.number
+            for engine in self._engines
+        ):
             return False
         # A ring of no slots, or of one, can hold no requests.
         if channel.requests.slots < 2 or channel.responses.slots < 2:
@@ -597,27 +648,30 @@ class AcceleratorFirmware:
                 # ID to answer it with, so it is passed over.
                 yield from self._pass(channel)
                 return True
-        if channel.unposted is None:
-            channel.unposted = yield from self._answer(channel, channel.taken)
-        if channel.unposted is None:
-            return self._has_a_run(channel)
-        return (yield from self._hand_over(channel, channel.unposted))
-
-    def _has_a_run(self, channel: _Channel) -> bool:
-        """Whether a run of `channel`'s is under way."""
-        return any(run.channel == channel.number for run in self._runs())
-
-    def _hand_over(self, channel: _Channel, response: Response) -> Steps[bool]:
-        """Answer the request at the head of the ring of `channel`.
-
-        False if the host has left no room for the response.
-        """
-        yield from self._still_enabled(channel)
-        if not (yield from self._post(channel, response)):
+        answer = yield from self._answer(channel, channel.taken)
+        if answer is _NotYet.HAS_TO_WAIT:
             return False
-        channel.taken = channel.unposted = None
+        channel.taken = None
+        yield from self._still_enabled(channel)
         yield from self._pass(channel)
+        if isinstance(answer, Response):
+            channel.unposted.append(answer)
+            yield from self._post_what_there_is_room_for(channel)
         return True
+
+    def _post_what_there_is_room_for(self, channel: _Channel) -> Steps[bool]:
+        """Put the responses that `channel` is owed in its ring, in order.
+
+        Whether it put any: the host may have left no room.
+        """
+        posted = False
+        while channel.unposted:
+            yield from self._still_enabled(channel)
+            if not (yield from self._post(channel, channel.unposted[0])):
+                break
+            del channel.unposted[0]
+            posted = True
+        return posted
 
     def _pass(self, channel: _Channel) -> Steps[None]:
         """Give the slot at the head of the ring of `channel` back."""
@@ -648,11 +702,10 @@ class AcceleratorFirmware:
 
     def _answer(
         self, channel: _Channel, request: Request
-    ) -> Steps[Response | None]:
-        """Do what `request` asks, which came by `channel`: the response.
+    ) -> Steps[Response | _NotYet]:
+        """Do what `request` asks, which came by `channel`.
 
-        None if there is none yet: it is a run, which is under way now or waits
-        for an engine.
+        Returns the response, or why there is none yet.
         """
         if self._reports is not None:
             # What is found now was there before the request.
@@ -671,6 +724,10 @@ class AcceleratorFirmware:
         if request.opcode == accelerator_request.OPCODE_ASSIGN_ID:
             status = yield from self._assign_id(channel, request.accelerator_id)
             return Response(request.id, status)
+        if request.opcode == accelerator_request.OPCODE_ACTIVATE:
+            return self._activate(channel, request)
+        if request.opcode == accelerator_request.OPCODE_DEACTIVATE:
+            return self._deactivate(channel, request)
         return Response(request.id, accelerator_response.STATUS_UNKNOWN_OPCODE)
 
     # ---- The requests.
@@ -718,6 +775,8 @@ class AcceleratorFirmware:
             ),
             link_up=bool(link & scale_up_port.STATUS_UP),
             switch_port=(yield read32(self._port + scale_up_port.FAR_END)),
+            engines=len(self._engines),
+            idle_engines=sum(engine.is_idle for engine in self._engines),
         )
         yield write(at, identity.to_bytes())
         if not (
@@ -852,8 +911,8 @@ class AcceleratorFirmware:
         ) or not (yield from self._relocate(program, memory)):
             self._arena.release(at)
             return accelerator_response.STATUS_BAD_PROGRAM, 0
-        self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
-        self._programs[self._last_handle] = program
+        handle = self._next_handle()
+        self._programs[handle] = program
         if program.export_length:
             # What another card may reach starts as zeros, not as whatever
             # the memory held before: a program's flags start unset.
@@ -862,8 +921,8 @@ class AcceleratorFirmware:
                 bytes(program.export_length),
             )
             yield from self._open_the_window(program)
-            self._exporter = self._last_handle
-        return accelerator_response.STATUS_OK, self._last_handle
+            self._exporter = handle
+        return accelerator_response.STATUS_OK, handle
 
     def _open_the_window(self, program: _Program) -> Steps[None]:
         """Let other cards reach what `program` exports, and nothing else."""
@@ -923,6 +982,8 @@ class AcceleratorFirmware:
     def _unload(self, channel: _Channel, handle: int) -> Steps[int]:
         if self._held_by(channel, handle) is None:
             return accelerator_response.STATUS_BAD_HANDLE
+        if self._is_activated(handle):
+            return accelerator_response.STATUS_ACTIVATED
         yield from self._forget(handle)
         return accelerator_response.STATUS_OK
 
@@ -945,32 +1006,117 @@ class AcceleratorFirmware:
             self._exporter = None
         self._arena.release(program.at)
 
+    def _activate(self, channel: _Channel, request: Request) -> Response:
+        """Set an idle engine aside for a program, if there is one.
+
+        ⚠️ An ACTIVATE never waits for one: whoever has the last may never give
+        it back, and only the host knows whom to ask.
+        """
+        program = self._held_by(channel, request.handle)
+        if program is None:
+            return Response(request.id, accelerator_response.STATUS_BAD_HANDLE)
+        if self._is_activated(request.handle):
+            return Response(request.id, accelerator_response.STATUS_ACTIVATED)
+        if program.is_spoiled:
+            return Response(
+                request.id, accelerator_response.STATUS_MEMORY_ERROR
+            )
+        engine = self._an_idle_engine()
+        if engine is None:
+            return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
+        handle = self._next_handle()
+        engine.activation = _Activation(handle, channel.number, request.handle)
+        return Response(
+            request.id,
+            accelerator_response.STATUS_OK,
+            handle=handle,
+            engines=1 << engine.number,
+        )
+
+    def _deactivate(
+        self, channel: _Channel, request: Request
+    ) -> Response | _NotYet:
+        """Give an activation's engine back, once the run on it is over."""
+        engine = self._engine_of(channel, request.handle)
+        if engine is None:
+            return Response(request.id, accelerator_response.STATUS_BAD_HANDLE)
+        if engine.run is not None:
+            return _NotYet.HAS_TO_WAIT
+        engine.activation = None
+        return Response(request.id, accelerator_response.STATUS_OK)
+
+    def _engine_of(self, channel: _Channel, handle: int) -> _Engine | None:
+        """The engine of the activation `handle` names on `channel`.
+
+        None if it names none there.
+        """
+        for engine in self._engines:
+            activation = engine.activation
+            if (
+                activation is not None
+                and activation.handle == handle
+                and activation.channel == channel.number
+            ):
+                return engine
+        return None
+
+    def _is_activated(self, program: int) -> bool:
+        """Whether the program with the handle `program` is activated."""
+        return any(
+            engine.activation is not None
+            and engine.activation.program == program
+            for engine in self._engines
+        )
+
+    def _an_idle_engine(self) -> _Engine | None:
+        """The first engine that nobody has, or None if there is none."""
+        return next((each for each in self._engines if each.is_idle), None)
+
+    def _next_handle(self) -> int:
+        """A handle for a program or an activation, which is never 0."""
+        self._last_handle = self._last_handle % 0xFFFF_FFFF + 1
+        return self._last_handle
+
     def _execute(
         self, channel: _Channel, request: Request
-    ) -> Steps[Response | None]:
+    ) -> Steps[Response | _NotYet]:
         """Start a run of one entry of a program, once.
 
-        The response if it is not to run, or None: the run is under way, or
-        no engine is idle, and this one is to be asked for again.
+        It goes to the engine of the activation the request names. If that names
+        a program it borrows an idle one, and waits for one to be, unless
+        activations have them all: they may never give one back.
         """
-        refused_for = yield from self._why_refuse(channel, request)
+        its_own = self._engine_of(channel, request.handle)
+        activation = None if its_own is None else its_own.activation
+        refused_for = yield from self._why_refuse(channel, request, activation)
         if refused_for:
             return Response(request.id, refused_for)
-        engine = next(
-            (each for each in self._engines if each.run is None), None
+        engine = its_own or self._an_idle_engine()
+        if engine is None and all(each.activation for each in self._engines):
+            return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
+        if engine is None or engine.run is not None:
+            return _NotYet.HAS_TO_WAIT
+        if activation is None:
+            # The turn goes to the channel after this one (`_in_turn`).
+            self._first_in_turn = channel.number + 1
+        program = request.handle if activation is None else activation.program
+        run = _Run(
+            channel.number,
+            request,
+            program,
+            self._programs[program].entries[request.entry],
         )
-        if engine is None:
-            return None
-        # The turn goes to the channel after this one (`_in_turn`).
-        self._first_in_turn = channel.number + 1
-        program = self._programs[request.handle]
-        entry = program.entries[request.entry]
-        run = engine.run = _Run(channel.number, request, entry)
+        return (yield from self._begin(run, engine))
+
+    def _begin(self, run: _Run, engine: _Engine) -> Steps[Response | _NotYet]:
+        """Copy the input of `run` in, and have `engine` start on its steps."""
+        program = self._programs[run.program]
+        engine.run = run
         if not (
             yield from self._copy(
                 dma_engine.COMMAND_FROM_HOST,
-                request.from_host,
-                program.at + entry.input_offset,
+                run.request.from_host,
+                program.at + run.entry.input_offset,
             )
         ):
             return (
@@ -982,23 +1128,34 @@ class AcceleratorFirmware:
             engine.at + tensor_engine.LIST_ADDRESS,
             program.at
             + program.steps_offset
-            + entry.first_step * tensor_descriptor.SIZE,
+            + run.entry.first_step * tensor_descriptor.SIZE,
         )
-        yield write32(engine.at + tensor_engine.LIST_LENGTH, entry.steps)
+        yield write32(engine.at + tensor_engine.LIST_LENGTH, run.entry.steps)
         # What the link did before the run is not the run's.
         yield from self._report_the_link()
         yield write32(
             engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
         )
-        return None
+        return _NotYet.UNDER_WAY
 
-    def _why_refuse(self, channel: _Channel, request: Request) -> Steps[int]:
-        """Why the run `request` asks for is not to be, as a status, or 0."""
+    def _why_refuse(
+        self,
+        channel: _Channel,
+        request: Request,
+        activation: _Activation | None,
+    ) -> Steps[int]:
+        """Why the run `request` asks for is not to be, as a status, or 0.
+
+        `activation` is the one that it names, or None if it names a program.
+        """
         if (yield from self._host_stops(channel.number, request.id)):
             return accelerator_response.STATUS_ABORTED
-        program = self._held_by(channel, request.handle)
+        handle = request.handle if activation is None else activation.program
+        program = self._held_by(channel, handle)
         if program is None:
             return accelerator_response.STATUS_BAD_HANDLE
+        if activation is None and self._is_activated(handle):
+            return accelerator_response.STATUS_ACTIVATED
         if program.is_spoiled:
             return accelerator_response.STATUS_MEMORY_ERROR
         if request.entry >= len(program.entries):
@@ -1035,10 +1192,10 @@ class AcceleratorFirmware:
         else:
             response = yield from self._end_with_its_output(engine, run)
         channel = self._channels[run.channel]
-        channel.unposted = response
+        channel.unposted.append(response)
         # If the host has disabled the channel nobody reads the answer.
         with contextlib.suppress(_Disabled):
-            yield from self._hand_over(channel, response)
+            yield from self._post_what_there_is_room_for(channel)
         return True
 
     def _end_by_a_fault(self, engine: _Engine, run: _Run) -> Steps[Response]:
@@ -1061,7 +1218,7 @@ class AcceleratorFirmware:
             yield from self._copy(
                 dma_engine.COMMAND_TO_HOST,
                 run.request.to_host,
-                self._programs[run.request.handle].at + run.entry.output_offset,
+                self._programs[run.program].at + run.entry.output_offset,
             )
         ):
             status = accelerator_response.STATUS_OK
@@ -1191,7 +1348,7 @@ class AcceleratorFirmware:
             self._programs[handle] = program._replace(is_spoiled=True)
             channel = program.channel
             for run in self._runs():
-                if run.request.handle == handle:
+                if run.program == handle:
                     request = run.request.id
             if handle == self._exporter:
                 # Before it is reported, so that whoever hears of it can count
@@ -1234,7 +1391,7 @@ class AcceleratorFirmware:
 
     def _is_spoiled(self, run: _Run) -> bool:
         """Whether the program that `run` is of is not to run again."""
-        return self._programs[run.request.handle].is_spoiled
+        return self._programs[run.program].is_spoiled
 
     # ---- The rings.
 
