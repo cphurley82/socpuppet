@@ -21,6 +21,7 @@ from socpuppet.boards.accelerator import (
     MEMORY_ERRORS_BASE,
     MEMORY_ERRORS_SOURCE,
     MEMORY_SIZE,
+    MOST_ENGINES,
     VENDOR_ID,
     accelerator,
     add_accelerator_behind_an_endpoint,
@@ -327,6 +328,12 @@ class TestTheZephyrBoardForTheCard:
     ):
         # One image runs on a card with any number of them.
         assert bytes_of_registers("card_frontend") == accelerator_frontend.SIZE
+
+    def test_it_has_as_many_engines_as_the_biggest_card(self):
+        # One image runs on a card with any number of them, too.
+        written = (ACCELERATOR_BOARD / "socpuppet_accelerator.dts").read_text()
+
+        assert written.count("socpuppet,tensor-engine") == MOST_ENGINES
 
     def test_its_clock_rate_is_the_rate_the_cards_timer_counts_at(self):
         timer = accelerator(host=idle_host).card.cpu_kit.timer.component

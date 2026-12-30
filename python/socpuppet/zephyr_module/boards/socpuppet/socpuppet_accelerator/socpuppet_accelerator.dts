@@ -106,6 +106,96 @@
 			interrupts-extended = <&card_plic 3 1>;
 		};
 
+		card_engine1: tensor-engine@10031000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10031000 0x0 0x40>;
+			interrupts-extended = <&card_plic 7 1>;
+		};
+
+		card_engine2: tensor-engine@10032000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10032000 0x0 0x40>;
+			interrupts-extended = <&card_plic 8 1>;
+		};
+
+		card_engine3: tensor-engine@10033000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10033000 0x0 0x40>;
+			interrupts-extended = <&card_plic 9 1>;
+		};
+
+		card_engine4: tensor-engine@10034000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10034000 0x0 0x40>;
+			interrupts-extended = <&card_plic 10 1>;
+		};
+
+		card_engine5: tensor-engine@10035000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10035000 0x0 0x40>;
+			interrupts-extended = <&card_plic 11 1>;
+		};
+
+		card_engine6: tensor-engine@10036000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10036000 0x0 0x40>;
+			interrupts-extended = <&card_plic 12 1>;
+		};
+
+		card_engine7: tensor-engine@10037000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10037000 0x0 0x40>;
+			interrupts-extended = <&card_plic 13 1>;
+		};
+
+		card_engine8: tensor-engine@10038000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10038000 0x0 0x40>;
+			interrupts-extended = <&card_plic 14 1>;
+		};
+
+		card_engine9: tensor-engine@10039000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x10039000 0x0 0x40>;
+			interrupts-extended = <&card_plic 15 1>;
+		};
+
+		card_engine10: tensor-engine@1003a000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003a000 0x0 0x40>;
+			interrupts-extended = <&card_plic 16 1>;
+		};
+
+		card_engine11: tensor-engine@1003b000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003b000 0x0 0x40>;
+			interrupts-extended = <&card_plic 17 1>;
+		};
+
+		card_engine12: tensor-engine@1003c000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003c000 0x0 0x40>;
+			interrupts-extended = <&card_plic 18 1>;
+		};
+
+		card_engine13: tensor-engine@1003d000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003d000 0x0 0x40>;
+			interrupts-extended = <&card_plic 19 1>;
+		};
+
+		card_engine14: tensor-engine@1003e000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003e000 0x0 0x40>;
+			interrupts-extended = <&card_plic 20 1>;
+		};
+
+		card_engine15: tensor-engine@1003f000 {
+			compatible = "socpuppet,tensor-engine";
+			reg = <0x0 0x1003f000 0x0 0x40>;
+			interrupts-extended = <&card_plic 21 1>;
+		};
+
 		card_port: scale-up-port@10040000 {
 			compatible = "socpuppet,scale-up-port";
 			reg = <0x0 0x10040000 0x0 0x40>;

@@ -46,7 +46,9 @@
 
 const struct device *const card_frontend = DEVICE_DT_GET_ONE(socpuppet_accelerator_frontend);
 const struct device *const card_dma = DEVICE_DT_GET_ONE(socpuppet_dma_engine);
-const struct device *const card_engine = DEVICE_DT_GET_ONE(socpuppet_tensor_engine);
+/* The first of the engines that the board has. A card has it, whichever of the
+ * others it has not got. */
+const struct device *const card_engine = DEVICE_DT_GET(DT_NODELABEL(card_engine));
 const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port);
 
 /* How long it sleeps at most while it waits for what nothing interrupts it for:
