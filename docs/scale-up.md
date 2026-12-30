@@ -2,7 +2,7 @@
 
 This page is where to begin if you want to learn how the accelerators in one AI server share a model, or to test the software that makes them do it. It says what scale-up is, shows the whole cast in one picture, defines every word the other pages use, gives an order to read them in, and lists what you can test, with the command for each.
 
-🧪 If you would rather do than read, there are two labs, each half an hour of commands that need nothing but the build: [the blade's](labs/blade.md), four cards joined by a switch, and then [the grid's](labs/grid.md), chips joined to each other with no switch. Two more are about one card: [how it boots from its host](labs/card-boot.md), and [how several users share it](labs/channels.md).
+🧪 If you would rather do than read, there are two labs, each half an hour of commands that need nothing but the build: [the blade's](labs/blade.md), four cards joined by a switch, and then [the grid's](labs/grid.md), chips joined to each other with no switch. Three more are about one card: [how it boots from its host](labs/card-boot.md), [how several users share it](labs/channels.md), and [what it says when something inside it goes wrong](labs/card-errors.md).
 
 ## What scale-up is
 
@@ -204,6 +204,7 @@ Each word is used with one meaning on every page. ⚠️ **Switch** alone is alw
 | 2 | [Accelerator card](models/accelerator-card.md) | What a card is, how the host talks to it, a run from request to response, and what a reset forgets |
 | | 🧪 [The card boot lab](labs/card-boot.md), if your cards have no flash and boot from their host | One card handed its loader and its firmware, and then the boot broken on purpose: what each failure looks like |
 | | 🧪 [The channels lab](labs/channels.md), if several programs share your cards | Two users of one card at once: one leaves, one is refused, the card is reset under both, and what each is told |
+| | 🧪 [The card errors lab](labs/card-errors.md), if you look after cards that fail | A card's memory goes bad, its firmware hangs, its link goes down: what the card says, what its host does, and what its users are told |
 | 3 | [Scale-up link](models/scale-up-link.md) | The mechanism: bring-up, an access end to end, the refusals, and `mend` |
 | 4 | [Scale-up port](models/scale-up-port.md), then [scale-up switch](models/scale-up-switch.md) | The two ends, register by register |
 | | [Scale-up forwarder](models/scale-up-forwarder.md), if your chips are joined with no switch | Three cards in an L, and an access that crosses the one between |

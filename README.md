@@ -140,7 +140,7 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 | `examples/grid_answers.py` | The grid at work: its chips share a small transformer and answer a prompt, adding their parts up along each row and then down each column |
 | `examples/grid_mend.py` | A link of the grid goes down, or a chip is reset, and the head node's fabric manager has everything go round it and says what it saw and did |
 
-🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 three labs walk through the examples, [the blade's](docs/labs/blade.md), [the grid's](docs/labs/grid.md) and [a shared card's](docs/labs/channels.md). From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
+🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 four labs walk through the examples, [the blade's](docs/labs/blade.md), [the grid's](docs/labs/grid.md), [a shared card's](docs/labs/channels.md) and [a failing card's](docs/labs/card-errors.md). From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
 
 ## Try it
 

@@ -89,6 +89,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
 | `share_a_card.py` | Has [several users share a card](#several-users-of-one-card), who come, go and get in each other's way |
 | `look_at_the_users.py` | Shows two programs sharing a card at the console, as [the lab](../labs/channels.md#8-two-programs-under-linux-) has it; the second is `hold_a_card.py` |
+| `look_at_the_errors.py` | Shows [a card's errors](#the-cards-errors) at the console, and a card that dies, as [the lab](../labs/card-errors.md#10-linux-sees-to-it-) has it |
 | `give_a_card_its_id.py` | Gives a card [its ID beside its users](#the-cards-id-beside-its-users), and everything that can be in the way of that |
 | `share_the_blade.py` | Has a fabric manager bring two cards up while a user of one has a run under way |
 | `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |

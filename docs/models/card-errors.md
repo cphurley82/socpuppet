@@ -108,6 +108,8 @@ What if the firmware just stops, and declares nothing? Then its [watchdog](watch
 
 ## Making one happen
 
+🧪 [The card errors lab](../labs/card-errors.md) makes most of these happen, a command at a time, and shows what comes of each.
+
 Real errors are rare, and never come while anyone is watching. Here 🧵 Python says when, to the nanosecond.
 
 | Source | How | What it stands for |

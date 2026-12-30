@@ -312,4 +312,5 @@ The guest runs `tools/vllm_guest/serve_a_prompt.py --reset-card 2 --mid-request 
 - [Several users of one card](../models/accelerator-card.md#several-users-of-one-card) has what a user can rely on, with a program of your own to start from.
 - [The frontend's channels](../models/accelerator-frontend.md#channels) are the mechanism: the registers, how a channel is opened and closed, and what a driver and a firmware each owe the other.
 - [When the operator keeps its cards](../vllm-plugin.md#when-the-operator-keeps-its-cards) is who does what beside vLLM.
+- 🧪 [A card says what went wrong inside it](card-errors.md) is the same two users when the card itself fails.
 - 🧪 [A card boots from its host](card-boot.md) is what happens before any of this can.

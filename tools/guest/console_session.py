@@ -1,8 +1,9 @@
 """🐧 A session at the guest's console: each line shown, and then run.
 
 For the programs in the QEMU guest that a lab walks through
-(look_at_a_boot.py and look_at_the_users.py), so that what the reader sees is
-what they would have typed: `#` at a root shell and `>>>` in Python.
+(look_at_a_boot.py, look_at_the_users.py and look_at_the_errors.py), so that
+what the reader sees is what they would have typed: `#` at a root shell and
+`>>>` in Python.
 """
 
 import subprocess

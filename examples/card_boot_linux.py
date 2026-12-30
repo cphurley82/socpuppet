@@ -16,7 +16,8 @@ tools/guest/look_at_a_boot.py, a program in the guest, shows the kernel's
 log of it, and what it looks like when the firmware's file is missing.
 
 docs/labs/card-boot.md, step 8, walks through what this prints. What boots
-the guest here boots it for examples/card_users_linux.py too.
+the guest here boots it for examples/card_users_linux.py and
+examples/card_errors_linux.py too.
 
 Run it:                    python examples/card_boot_linux.py
 
@@ -142,13 +143,26 @@ def show(qemu, said):
         print(said[-1], flush=True)
 
 
-def run_in_a_guest(kernel, root, board, files):
+def run_in_a_guest(kernel, root, board, files, *, cues=None):
     """Boot Linux with the board's card in a slot, and print what it says.
 
     `files` are the guest's besides its root's, by path, the program its
-    init runs among them. Stops if the program does not get to its end.
+    init runs among them. `cues` has what to do, between two moments of the
+    simulation, once the guest has said a line: by that line. Stops if the
+    program does not get to its end.
     """
     said = []
+    cues = cues or {}
+    answered = 0
+
+    def answer():
+        """Do what the guest has said a cue for since the last time."""
+        nonlocal answered
+        for line in said[answered:]:
+            answered += 1
+            if line in cues:
+                cues[line]()
+
     with tempfile.TemporaryDirectory(prefix="sp-") as directory:
         # Linux unpacks archives that come one after the other as one.
         whole = pathlib.Path(directory, "root.cpio")
@@ -164,7 +178,8 @@ def run_in_a_guest(kernel, root, board, files):
                 board.platform,
                 far_ends=board.far_ends,
                 until=lambda: (
-                    qemu.poll() is not None
+                    answer()
+                    or qemu.poll() is not None
                     or time.monotonic() - started > PATIENCE
                 ),
             )
