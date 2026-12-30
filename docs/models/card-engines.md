@@ -64,6 +64,7 @@ What a host can rely on:
 - **An activation has one engine, and does one run at a time.** A program is one list of steps, and one engine carries out one list. An `EXECUTE` sent while the activation is busy waits its turn.
 - **A program is activated once at a time.** Its input, its output and what it keeps from run to run are in one piece of memory, and two runs in there at once would write over each other. To run a model twice at once, load it twice.
 - **While a program is activated, runs go to its activation.** An `EXECUTE` or an `UNLOAD` that names the program itself is refused with `ACTIVATED`, and so is another `ACTIVATE` of it.
+- **Which engine it is, is not promised**, for an activation or for a run that borrows one: any that is idle. The firmware may choose as it likes, and the only way to know which it chose is `ENGINES` in the answer to the `ACTIVATE`.
 - **Deactivating loses nothing but the engine.** The program is loaded still, with what it kept, and can be activated again. That is another activation, with another handle, and the old one is `BAD_HANDLE` from then on.
 - **An activation belongs to the channel it was asked for on**, as [a program does](accelerator-card.md#several-users-of-one-card), and on any other its handle is `BAD_HANDLE`.
 
