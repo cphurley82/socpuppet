@@ -63,6 +63,8 @@ SOON = 5.0
 #: Long enough, in seconds, for a run that was sent to be under way, or for a
 #: thread to be asleep in the kernel: each takes far less than a tenth of it.
 UNDER_WAY = 1.0
+#: How many times a card starts whose firmware is older or newer each time.
+LIVES = 3
 #: An ID for the requests that go round the runtime, whose own go from 1.
 OUR_OWN_ID = 1000
 #: What a card is given for its ID on its scale-up link, if it can be.
@@ -318,7 +320,78 @@ def anothers_program() -> None:
     )
 
 
-def ask(user: User, opcode: int, handle: int = 0) -> None:
+def from_before_activations() -> None:
+    """Ask a card to activate and deactivate, in the card's own words.
+
+    Its firmware is from before there were any, until a reset brings newer, and
+    from before again after another. The runtime would find that out by itself,
+    so this goes round it.
+    """
+    said: list[str] = []
+    with users(1) as (spam,):
+        while True:
+            adds = HOST.carry_out(spam.card.load(adding_ten()))
+            asked = [
+                failure(
+                    partial(ask, spam, opcode, adds, id_=OUR_OWN_ID + opcode)
+                )
+                for opcode in (
+                    accelerator_request.OPCODE_ACTIVATE,
+                    accelerator_request.OPCODE_DEACTIVATE,
+                )
+            ]
+            said.append(" and ".join(asked))
+            # So that the card has got to what was sent.
+            spam.memory_free()
+            if len(said) == LIVES:
+                break
+            HOST.carry_out(spam.card.reset())
+        with SysfsFunction(ADDRESS) as card:
+            card.write32(accelerator_rings.RESET, accelerator_rings.RESET_CARD)
+        # What it said before may be so no longer.
+        lost = failure(
+            partial(ask, spam, accelerator_request.OPCODE_ACTIVATE, adds)
+        )
+    say(
+        "from before activations",
+        f"{', then '.join(said)}; with the card reset beneath it {lost}",
+    )
+
+
+def from_before_with_one_user() -> None:
+    """Ask such a card that has no data channels: it answers for itself.
+
+    By the runtime, which finds out first, and then round that.
+    """
+    with users(1) as (spam,):
+        adds = HOST.carry_out(spam.card.load(adding_ten()))
+        try:
+            HOST.carry_out(spam.card.activate(adds))
+            by_the_runtime = "OK"
+        except AcceleratorError as error:
+            by_the_runtime = status_name(error.status)
+        answers = [
+            status_name(
+                HOST.carry_out(
+                    spam.card.ask(Request(opcode=opcode, handle=adds))
+                ).status
+            )
+            for opcode in (
+                accelerator_request.OPCODE_ACTIVATE,
+                accelerator_request.OPCODE_DEACTIVATE,
+            )
+        ]
+        output = HOST.carry_out(spam.card.run(adds, FOUR, len(FOUR)))
+    say(
+        "from before, with one user",
+        f"the runtime {by_the_runtime}, the card {' and '.join(answers)}; "
+        f"by the program's handle {verdict(output, FOURTEEN)}",
+    )
+
+
+def ask(
+    user: User, opcode: int, handle: int = 0, *, id_: int = OUR_OWN_ID
+) -> None:
     """Send the card a request from `user`'s file, as it is.
 
     What the driver refuses is raised as the kernel's error, which the runtime
@@ -326,7 +399,7 @@ def ask(user: User, opcode: int, handle: int = 0) -> None:
     """
     request = Request(
         opcode=opcode,
-        id=OUR_OWN_ID,
+        id=id_,
         handle=handle,
         accelerator_id=AN_ACCELERATOR_ID,
     )
@@ -897,6 +970,8 @@ OTHERS: dict[str, Callable[[], None]] = {
     "comes_late": comes_late,
     "in_the_way": in_the_way,
     "full_and_busy": full_and_busy,
+    "from_before_activations": from_before_activations,
+    "from_before_with_one_user": from_before_with_one_user,
     "an_engine_each": an_engine_each,
     "anothers_activation": anothers_activation,
     "killed_with_activations": killed_with_activations,

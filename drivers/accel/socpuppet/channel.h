@@ -56,6 +56,10 @@ struct sp_channel {
 	 * under the lock of the card's errors.
 	 */
 	struct sp_death death;
+	/* How many times it has been enabled: what the card said before the last
+	 * may be otherwise now, since a reset may have brought other firmware.
+	 */
+	unsigned long enablings;
 	/* How many requests of its own the card has answered. */
 	unsigned long answers;
 	/* Woken by the card's interrupt, and when the card goes away. */

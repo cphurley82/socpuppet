@@ -52,6 +52,7 @@ from socpuppet.accelerator_errors import (
 from socpuppet.accelerator_host import Card, refusal_of
 from socpuppet.accelerator_messages import HostBuffer, Request, Response
 from socpuppet.errors import (
+    AcceleratorError,
     CardBootError,
     CardBootRefused,
     CardBootStalled,
@@ -61,7 +62,7 @@ from socpuppet.errors import (
     NoErrorReports,
 )
 from socpuppet.ops import Steps
-from socpuppet.regs import accelerator_response
+from socpuppet.regs import accelerator_request, accelerator_response
 from socpuppet.time import s
 
 # 🎓 The driver's ioctls, from drivers/accel/socpuppet's
@@ -236,6 +237,22 @@ class _CardFile:
                 error.errno,
                 "This is for the whole card to be asked, as giving it its "
                 "accelerator ID is, and a program has one of its data channels",
+            ) from error
+        except OSError as error:
+            opcode = Request.from_bytes(request).opcode
+            if (
+                error.errno != errno.EINVAL
+                or opcode != accelerator_request.OPCODE_ACTIVATE
+            ):
+                raise
+            raise AcceleratorError(
+                "The card's Linux driver knows of no activations on this "
+                "card. Either the card's firmware is from before there were "
+                "any, or the driver itself is. A run can still name the "
+                "program itself, by the handle that load() gave. Or give the "
+                "card newer firmware, or Linux a newer driver.",
+                status=accelerator_response.STATUS_UNKNOWN_OPCODE,
+                detail=0,
             ) from error
 
     def poll(self) -> Steps[bytes | None]:

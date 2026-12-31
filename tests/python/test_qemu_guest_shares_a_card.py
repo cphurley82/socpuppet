@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
+from old_card import OF_ACTIVATIONS, firmware_that_speaks
 from slow_card import slow_firmware
 from socpuppet.boards.accelerator_card import scripted_firmware
 from socpuppet.boards.boot import from_host, from_rom
@@ -25,6 +26,7 @@ from socpuppet.boards.guest_accelerator import (
     guest_accelerator,
     guest_grid,
 )
+from socpuppet.regs import accelerator_request
 from test_qemu_guest import IMAGE, KERNEL_ARGUMENTS, REPO, booted, pytestmark
 from test_qemu_guest_boots_cards import built_with_no_flash, the_files
 
@@ -53,6 +55,8 @@ CHANNELS_FOR_THE_USERS = 3
 PYTEST = ["pytest", "pluggy", "iniconfig", "packaging", "pygments"]
 #: How many data channels the program's card has.
 CHANNELS = 3
+#: The number of the card's control channel, which its driver keeps to itself.
+THE_DRIVERS = 0
 
 
 def a_shared_card(cards_run, firmware, *, channels, engines=1):
@@ -374,6 +378,54 @@ class TestWhenProgramsInTheGuestActivateOnACardByItsDriver:
         assert scenes_of_activations["spam is killed with both engines"] == (
             "idle 0, then 2, the card's memory given back"
         )
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenTheFirmwareOfACardIsFromBeforeThereWereActivations:
+    def test_the_driver_asks_it_once_and_sends_it_none_until_a_reset(self):
+        firmware = firmware_that_speaks(6, 7, 6, 7)
+        board = guest_accelerator(firmware=[firmware.script], channels=CHANNELS)
+        board.platform.build()
+
+        said = the_scenes(board, "from_before_activations")
+
+        assert said["from before activations"] == (
+            "EINVAL and EINVAL, then nothing and nothing, "
+            "then EINVAL and EINVAL; with the card reset beneath it EIO"
+        )
+        # A life of the card's to each: what its driver asked for itself, and
+        # what it sent of the user's.
+        lives = firmware.heard[:3]
+        assert [life[THE_DRIVERS] for life in lives] == [
+            [accelerator_request.OPCODE_IDENTIFY]
+        ] * 3
+        assert [
+            [opcode for opcode in life[1] if opcode in OF_ACTIVATIONS]
+            for life in lives
+        ] == [[], [*OF_ACTIVATIONS], []]
+
+    # Its one pair of rings is the user's, and the driver has none to ask by.
+    def test_with_no_data_channels_it_is_asked_and_says_so_itself(self):
+        firmware = firmware_that_speaks(6)
+        board = guest_accelerator(firmware=[firmware.script])
+        board.platform.build()
+
+        said = the_scenes(board, "from_before_with_one_user")
+
+        assert said["from before, with one user"] == (
+            "the runtime UNKNOWN_OPCODE, "
+            "the card UNKNOWN_OPCODE and UNKNOWN_OPCODE; "
+            "by the program's handle right"
+        )
+        [life] = firmware.heard
+        assert life[0] == [
+            accelerator_request.OPCODE_LOAD,
+            # The runtime's question, and none of the driver's.
+            accelerator_request.OPCODE_IDENTIFY,
+            *OF_ACTIVATIONS,
+            accelerator_request.OPCODE_EXECUTE,
+        ]
 
 
 @pytest.mark.long

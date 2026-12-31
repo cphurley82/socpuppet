@@ -177,7 +177,10 @@ struct drm_socpuppet_abort {
 /* Put a request in the ring, waiting for room, and ring the doorbell. On a data
  * channel, EPERM for an ASSIGN_ID, which is about the whole card, and ENOENT
  * for a program or an activation that this file was not given the handle of, or
- * has unloaded or deactivated.
+ * has unloaded or deactivated. EINVAL for a request that the driver does not
+ * know, and for an ACTIVATE or a DEACTIVATE if the card's firmware does not,
+ * which the driver asks the card once after each reset. A card with no data
+ * channels is not asked, and answers such a request itself.
  */
 #define DRM_IOCTL_SOCPUPPET_SEND \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \

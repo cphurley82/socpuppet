@@ -363,6 +363,42 @@ class TestWhenTheKernelsDriverRefusesARequest:
         assert refused.value.status == accelerator_response.STATUS_BAD_HANDLE
         assert f"Use {what_to_use}" in str(refused.value)
 
+    def test_an_activate_that_it_does_not_know_is_as_firmware_that_has_none(
+        self, driver_over
+    ):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_SEND: errno.EINVAL}
+        )
+        request = Request(opcode=accelerator_request.OPCODE_ACTIVATE, id=9)
+
+        with pytest.raises(
+            sp.AcceleratorError, match="can still name the program"
+        ) as refused:
+            list(driver.send(request.to_bytes()))
+
+        assert (
+            refused.value.status == accelerator_response.STATUS_UNKNOWN_OPCODE
+        )
+
+    @pytest.mark.parametrize(
+        ("opcode", "error"),
+        [
+            pytest.param(0, errno.EINVAL, id="an opcode of nobody's"),
+            pytest.param(
+                accelerator_request.OPCODE_ACTIVATE,
+                errno.EIO,
+                id="an activate on a channel that was lost",
+            ),
+        ],
+    )
+    def test_what_else_it_refuses_is_the_kernels_own_error(
+        self, driver_over, opcode, error
+    ):
+        driver = driver_over(refused={accel.DRM_IOCTL_SOCPUPPET_SEND: error})
+
+        with pytest.raises(OSError, match=os.strerror(error)):
+            list(driver.send(Request(opcode=opcode, id=9).to_bytes()))
+
 
 @pytest.fixture
 def a_file_for_the_id(tmp_path, monkeypatch):

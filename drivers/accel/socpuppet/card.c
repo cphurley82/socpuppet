@@ -32,7 +32,9 @@
  *
  * What is the whole card's to be asked no file of a card with data channels
  * can send, so the driver sends it, on the control channel. That is the card's
- * accelerator ID, which a fabric manager writes to a file in sysfs.
+ * accelerator ID, which a fabric manager writes to a file in sysfs. The driver
+ * has a question of its own there too: whether the firmware can activate a
+ * program.
  */
 
 #include <linux/bitfield.h>
@@ -59,6 +61,7 @@
 #include <drm/drm_print.h>
 #include <drm/drm_vma_manager.h>
 
+#include <socpuppet/regs/accelerator_identity.h>
 #include <socpuppet/regs/accelerator_request.h>
 #include <socpuppet/regs/accelerator_response.h>
 #include <socpuppet/regs/accelerator_rings.h>
@@ -96,6 +99,15 @@ struct sp_card {
 	 * control channel of one with data channels: one is asked at a time.
 	 */
 	struct mutex asking;
+	/* Where a card with data channels says what it is, when asked that. The
+	 * version of the host interface that its firmware speaks is kept, with
+	 * how many times the control channel had been enabled when it said so.
+	 * @asking guards them.
+	 */
+	__le32 *identity;
+	dma_addr_t identity_dma;
+	u32 speaks;
+	unsigned long spoke_at;
 	/* Its channels, by number: the control channel, and @data_channels
 	 * after it.
 	 */
@@ -466,6 +478,83 @@ static bool sp_is_the_whole_cards(u32 opcode)
 	return opcode == ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID;
 }
 
+/* Whether the request is one that not every card's firmware knows. */
+static bool sp_is_of_activations(u32 opcode)
+{
+	return opcode == ACCELERATOR_REQUEST_OPCODE_ACTIVATE ||
+	       opcode == ACCELERATOR_REQUEST_OPCODE_DEACTIVATE;
+}
+
+/*
+ * Ask the card which version of the host interface its firmware speaks, on the
+ * control channel, unless it has said since that was last enabled.
+ */
+static int sp_ask_what_it_speaks(struct sp_card *card)
+{
+	struct sp_channel *control = &card->channels[SP_CONTROL_CHANNEL];
+	__le32 request[SP_REQUEST_WORDS] = {
+		[ACCELERATOR_REQUEST_OPCODE / sizeof(__le32)] =
+			cpu_to_le32(ACCELERATOR_REQUEST_OPCODE_IDENTIFY),
+		[ACCELERATOR_REQUEST_TO_HOST_LOW / sizeof(__le32)] =
+			cpu_to_le32(lower_32_bits(card->identity_dma)),
+		[ACCELERATOR_REQUEST_TO_HOST_HIGH / sizeof(__le32)] =
+			cpu_to_le32(upper_32_bits(card->identity_dma)),
+		[ACCELERATOR_REQUEST_TO_HOST_LENGTH / sizeof(__le32)] =
+			cpu_to_le32(ACCELERATOR_IDENTITY_SIZE),
+	};
+	__le32 response[SP_RESPONSE_WORDS];
+	unsigned long enablings;
+	int ret;
+
+	lockdep_assert_held(&card->asking);
+	/* Before it is asked: it may be reset, and enabled, once it has said. */
+	enablings = READ_ONCE(control->enablings);
+	if (card->spoke_at == enablings)
+		return 0;
+	ret = sp_channel_ask(control, request, response);
+	if (ret)
+		return ret;
+	if (le32_to_cpu(response[ACCELERATOR_RESPONSE_STATUS /
+				 sizeof(__le32)]) !=
+	    ACCELERATOR_RESPONSE_STATUS_OK)
+		return -EREMOTEIO;
+	card->speaks = le32_to_cpu(card->identity[ACCELERATOR_IDENTITY_INTERFACE_VERSION /
+						  sizeof(__le32)]);
+	card->spoke_at = enablings;
+	return 0;
+}
+
+/*
+ * Whether the card's firmware knows of activations, for a file whose channel is
+ * @channel to ask for one: -EINVAL, as for any opcode that is not known, if it
+ * is from before there were any. A card with no data channels is not asked,
+ * because its one pair of rings is the file's: what the file sends goes to it,
+ * and it answers for itself.
+ */
+static int sp_look_for_activations(struct sp_channel *channel)
+{
+	struct sp_card *card = to_sp_card(channel->drm);
+	int idx, ret;
+
+	if (!channel->number)
+		return 0;
+	ret = mutex_lock_killable(&card->asking);
+	if (ret)
+		return ret;
+	if (!drm_dev_enter(&card->drm, &idx)) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	/* A channel that is not lost has the control channel enabled. */
+	ret = sp_channel_is_lost(channel) ? -EIO : sp_ask_what_it_speaks(card);
+	if (!ret && card->speaks < ACCELERATOR_IDENTITY_INTERFACE_VERSION_SEVENTH)
+		ret = -EINVAL;
+	drm_dev_exit(idx);
+unlock:
+	mutex_unlock(&card->asking);
+	return ret;
+}
+
 static int sp_send_ioctl(struct drm_device *drm, void *data,
 			 struct drm_file *file)
 {
@@ -486,6 +575,11 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 		return -EINVAL;
 	if (sp_channel_of(file)->number && sp_is_the_whole_cards(opcode))
 		return -EPERM;
+	if (sp_is_of_activations(opcode)) {
+		ret = sp_look_for_activations(sp_channel_of(file));
+		if (ret)
+			return ret;
+	}
 	sent = kzalloc(sizeof(*sent), GFP_KERNEL);
 	if (!sent)
 		return -ENOMEM;
@@ -972,6 +1066,14 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		if (ret)
 			return ret;
 		INIT_DELAYED_WORK(&card->channels[i].letting_go, sp_letting_go);
+	}
+	if (card->data_channels) {
+		card->identity = dmam_alloc_coherent(dev,
+						     ACCELERATOR_IDENTITY_SIZE,
+						     &card->identity_dma,
+						     GFP_KERNEL);
+		if (!card->identity)
+			return -ENOMEM;
 	}
 	ret = sp_take_the_vectors(card, pdev);
 	if (ret)

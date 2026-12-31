@@ -293,6 +293,7 @@ int sp_channel_enable(struct sp_channel *channel)
 			 SP_SLOTS);
 	channel->request_tail = 0;
 	WRITE_ONCE(channel->response_head, 0);
+	WRITE_ONCE(channel->enablings, channel->enablings + 1);
 	sp_channel_write(channel, ACCELERATOR_RINGS_CHANNEL_CONTROL,
 			 ACCELERATOR_RINGS_CHANNEL_CONTROL_ENABLE);
 	ret = sp_channel_wait(channel, sp_channel_is_ready_or_lost, deadline);
