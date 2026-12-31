@@ -154,6 +154,25 @@ How the cards are reached is in `socpuppet_vllm.cards`, told by `SOCPUPPET_CARDS
 
 **Why the operator lets the cards go, and when it need not.** A card reached over vfio-user is a socket that takes one client, and the worker has to be it, so here the operator keeps the switch alone. That is so however many **data channels** the cards have, which are a pair of rings each for one user of a card ([several users of one card](models/accelerator-card.md#several-users-of-one-card)): the channels are in the card, and the socket in front of it is still one client's. 🐧 On Linux the card's driver gives a channel to each program that opens the card, and there an operator [keeps the cards](#when-the-operator-keeps-its-cards), beside the workers.
 
+## An engine of its own
+
+A card may have several [engines](models/card-engines.md), for several programs at once, and vLLM is seldom a server's only tenant. On such a card the plugin **activates** its program: the card sets an engine aside for it, from vLLM's start to its end, and other programs share the rest. You ask for nothing. A program without an engine of its own borrows an idle one for each run, and waits, with the request it is answering, whenever a neighbour has them all.
+
+On a card with one engine nothing changes: vLLM borrows it for each run, since to keep the only one would shut every other program out.
+
+- **A card with no idle engine refuses the program, as vLLM starts.** Every rank needs one, so one card without is enough. The worker compiles its model as it warms up, and `torch.compile` wraps what the card said:
+
+  ```text
+  torch._dynamo.exc.BackendCompilerFailed: backend='<socpuppet.torch_backend.CardBackend object at 0x…>' raised:
+  NoEngine: The accelerator card has no idle engine to set aside for the program (NO_ENGINE): …
+  ```
+
+  Nothing waits for one. Start vLLM again once a neighbour has let its engine go, or give the cards more. 🚧 A test holds the program to that, and not yet a whole vLLM: over vfio-user no neighbour can be there first, as the end of this section says.
+- **A mended program asks again.** A card that is reset forgets the activation with the program, and the rank activates it as it loads it. If a neighbour was quicker, the step is tried again as after any fault, and in the end its requests fail with `NO_ENGINE`. The next request asks anew.
+- **vLLM of one rank passes nothing to other cards.** With `tensor_parallel_size=1` its graph has no collective in it, and its program exports none of the card's memory. So it leaves the card's [one window](models/card-engines.md) to a split model's program beside it.
+
+`socpuppet_vllm.generate` says what each rank's program is, as `programs`: its entries, the numbers of its engines, whether it exports memory, and the room its collectives want for a peer. The tests are in `tests/python/test_vllm_on_cards.py` and `test_vllm_program.py`. 🚧 A vLLM of fewer ranks than the fabric has cards serves, and is not mended after a fault: the operator waits for a word from every card's worker before it calls the fabric ready again, and some cards have none. 🚧 Two vLLMs on one card need two programs to have it open, and over vfio-user a card's socket takes one client at a time, and one that closes the card on its way out leaves every engine idle: that is for [a Linux of the cards' own](vllm-in-the-guest.md).
+
 ## On a grid of sixteen
 
 [The grid](grid.md) is the other way to join cards: in rows and columns, each joined straight to every card of its row and of its column, with no switch. vLLM serves from a 4 by 4 grid as it does from the blade, with `tensor_parallel_size=16`: sixteen workers, each with a sixteenth of every layer on its own card.

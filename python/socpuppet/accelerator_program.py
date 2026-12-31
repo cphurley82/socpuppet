@@ -237,6 +237,11 @@ class Program:
         self._uncarried.append(tensor)
         return tensor
 
+    @property
+    def exports(self) -> bool:
+        """Whether it lets other cards reach some of its memory (`export`)."""
+        return self._export is not None
+
     def export(self, length: int) -> Tensor:
         """A tensor of `length` bytes that other cards may reach.
 

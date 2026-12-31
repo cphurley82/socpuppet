@@ -15,7 +15,11 @@ did again (`ran_again`): runs whose keys and values its card had, and
 lost to a fault's mending (`socpuppet_vllm.rank`), and how many times vLLM
 started a request over (`started_over`): one it had stopped to give its
 blocks of the cache to another, which --cache-blocks makes it do, with
-fewer blocks than the requests want between them. For a model
+fewer blocks than the requests want between them. And it says what each
+rank's program on its card is (`programs`): how many entries it has, which
+of the card's engines are its own, whether other cards may reach its
+memory, and what room its collectives want there
+(`socpuppet_vllm.program.described`). For a model
 with no tokenizer, give the prompt's tokens instead (--prompt-tokens 1,2,3).
 With --prompt -, it answers each line of its standard input in turn, until
 the input ends, so whoever writes the lines has it wait between two.
@@ -119,6 +123,7 @@ def main(arguments: Sequence[str]) -> int:
             before, ran_again = ran_again, llm.collective_rpc("ran_again")
             ran_before, ran = ran, _runs_of_the_first_rank(llm)
             over_before, started_over = started_over, _started_over(llm)
+            programs = llm.collective_rpc("program")
         for answer in answers:
             said = {
                 "prompt": list(answer.prompt_token_ids or []),
@@ -140,6 +145,7 @@ def main(arguments: Sequence[str]) -> int:
                     )
                 ]
                 said["started_over"] = started_over - over_before
+                said["programs"] = programs
             print(json.dumps(said), flush=True)
     return 0
 

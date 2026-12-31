@@ -14,8 +14,9 @@ its all-reduces carried out by the cards. It must answer with plain
 vLLM's tokens on the CPU: stories42M's (`vllm_serving.REFERENCE`), on 🎭
 the stand-in for the cards' firmware and on their Zephyr firmware, with
 its tokens, its times on the wall and what crossed the scale-up link in
-the test report; and a seeded tiny Llama's, on the stand-in. They need
-vLLM and a build with libvfio-user.
+the test report; and a seeded tiny Llama's, on the stand-in. On cards with
+several engines each rank's program has one of its own. They need vLLM and
+a build with libvfio-user.
 
 Then a card is reset, or its link goes down, between two requests or in
 the middle of one, with the operator tending the fabric: every request
@@ -94,14 +95,21 @@ A_SHORT_PATIENCE = 20.0
 
 
 @contextlib.contextmanager
-def the_blade(firmware, cards_run="the stand-in", *, booted_with=None):
+def the_blade(
+    firmware,
+    cards_run="the stand-in",
+    *,
+    booted_with=None,
+    engines=1,
+):
     """🧵 The blade's cards served, the fabric up, and how vLLM finds them.
 
     `told` is what vLLM's environment needs to be told, `fabric` the
     operator's, and `served` the simulation's process. Zephyr's cards boot
     from their ROMs, as a card that is reset needs. Or `booted_with` is
     a directory of images: the cards have no flash, and the operator and
-    vLLM's workers boot them with those.
+    vLLM's workers boot them with those. Each card has so many tensor
+    `engines`.
     """
     zephyr = cards_run == "Zephyr"
     programs = {
@@ -120,6 +128,7 @@ def the_blade(firmware, cards_run="the stand-in", *, booted_with=None):
             cards=CARDS,
             scale_up=True,
             memory_size=CARD_MEMORY,
+            engines=engines,
             **programs,
         ) as served,
         the_fabric_up(served.sockets, IDS, images=images) as fabric,
@@ -144,6 +153,7 @@ def crossed(sent):
 
 
 EACH_STEP = pytest.mark.parametrize("step", STEPS)
+FIRMWARES = pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 
 
 @EACH_STEP
@@ -222,6 +232,45 @@ def test_vllm_serves_five_prompts_asked_at_once_from_four_cards_in_fewer_runs_th
     }
 
 
+@FIRMWARES
+def test_vllm_on_cards_of_two_engines_has_one_of_each_and_again_after_a_reset(
+    firmware, cards_run
+):
+    with (
+        the_blade(firmware, cards_run, engines=2) as blade,
+        blade.fabric.tended() as said,
+        vllm_on(blade) as vllm,
+    ):
+        vllm.ask(PROMPT)
+        first = vllm.answer()
+        reset_the_card(blade)
+        vllm.ask(PROMPT)
+        second = vllm.answer()
+
+    assert [first["tokens"], second["tokens"]] == [REFERENCE, REFERENCE]
+    assert_it_was_mended(said)
+    for answered in (first, second):
+        engines = [each["engines"] for each in answered["programs"]]
+        assert [len(each) for each in engines] == [1] * CARDS
+
+
+@FIRMWARES
+def test_vllm_of_one_rank_exports_nothing_and_answers_as_on_the_cpu(
+    tmp_path, firmware, cards_run
+):
+    model = seeded_tiny_llama(tmp_path / "tiny")
+    prompt = [1, 2, 3, 4, 5]
+    on_the_cpu = generate_on_the_cpu(model, prompt_tokens=prompt)
+
+    with the_blade(firmware, cards_run) as blade:
+        answered = generate(model, environment=blade.told, prompt_tokens=prompt)
+
+    assert answered["tokens"] == on_the_cpu["tokens"]
+    # 💡 vLLM put no collective in its graph, so it wants no room for one.
+    (program,) = answered["programs"]
+    assert (program["exports"], program["capacity"]) == (False, 0)
+
+
 def reset_the_card(blade):
     """Card `UNLUCKY` is reset, and its worker is not told."""
     blade.served.tell(f"reset {UNLUCKY}")
@@ -233,7 +282,6 @@ def take_the_link_down(blade):
 
 
 FAULTS = pytest.mark.parametrize("fault", [reset_the_card, take_the_link_down])
-FIRMWARES = pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
 
 
 @pytest.fixture

@@ -47,11 +47,12 @@ from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
 from bad_images import with_a_damaged_firmware
+from card_programs import take_an_engine_of
 from socpuppet.accelerator_program import Program
 from socpuppet.boards.accelerator import scripted_images
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.collectives import Communicator
-from socpuppet.errors import FabricNotReady, StaleHandle
+from socpuppet.errors import FabricNotReady, NoEngine, StaleHandle
 
 pytestmark = pytest.mark.skipif(
     not _core.has_vfio_user,
@@ -111,6 +112,20 @@ def flashless_blade():
             images=images,
             newest=newest,
         )
+
+
+@pytest.fixture
+def busy_blade():
+    """As `blade`, each card with a channel for a user beside the rank's
+    worker, and one engine between them."""
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory, cards=len(IDS), scale_up=True, channels=1
+        ) as served,
+        the_fabric_up(served.sockets, IDS) as fabric,
+    ):
+        yield SimpleNamespace(directory=directory, fabric=fabric, served=served)
 
 
 def reset_the_card(blade):
@@ -318,6 +333,29 @@ class TestWhenTheProgramItselfFails:
             group.adds_up(1, 2)
 
 
+class TestWhenARankIsRefusedAnEngineAsItLoadsItsProgramAgain:
+    def test_the_step_fails_on_every_rank_and_a_later_one_is_done(
+        self, busy_blade
+    ):
+        with (
+            busy_blade.fabric.tended(),
+            a_group(busy_blade, activates=True) as group,
+        ):
+            group.adds_up(1, 2)
+            reset_the_card(busy_blade)
+            group.wait_for_the_reset()
+            group.as_the_unlucky_program_is_loaded(
+                group.another_user_takes_the_unlucky_engine
+            )
+            with pytest.raises(StepFailed, match="NO_ENGINE"):
+                group.adds_up(3, 4)
+            assert group.ended == ["StepFailed"] * len(IDS)
+
+            group.another_user_goes()
+
+            assert group.adds_up(5, 6) == [11, 11]
+
+
 class TestWhenAnErrorThatIsNoFaultEndsOneRanksRun:
     def test_the_step_ends_on_every_rank_and_is_not_tried_again(self, blade):
         with blade.fabric.tended(), a_group(blade) as group:
@@ -456,6 +494,8 @@ class Group:
         self._opened = opened
         self._backends = backends
         self._threads = threads
+        #: Another user of the unlucky rank's card, once there is one.
+        self._another = None
         #: How each rank's last step ended, by rank.
         self.ended = []
         #: The number each card was given at each run it started, and the
@@ -561,6 +601,27 @@ class Group:
 
         card.execute = execute_after
 
+    def as_the_unlucky_program_is_loaded(self, happens):
+        """Have `happens` called as the unlucky rank next loads, once."""
+        card = self._opened[UNLUCKY].card
+        load = card.load
+
+        def load_after(image):
+            card.load = load
+            happens()
+            return load(image)
+
+        card.load = load_after
+
+    def another_user_takes_the_unlucky_engine(self):
+        """Another user of the unlucky rank's card activates a program."""
+        rank = self._opened[UNLUCKY]
+        self._another = rank.host.carry_out(rank.card.open_channel())
+        rank.host.carry_out(take_an_engine_of(self._another))
+
+    def another_user_goes(self):
+        self._opened[UNLUCKY].host.carry_out(self._another.close())
+
 
 def _four_of(number):
     """A run's input: `number`, four times."""
@@ -589,8 +650,9 @@ class Backend:
     `TWICE` all-reduces twice its input.
     """
 
-    def __init__(self, host, card, *, rank, ids, columns):
+    def __init__(self, host, card, *, rank, ids, columns, activates=False):
         self._host, self._card = host, card
+        self._activates = activates
         self._program = Program()
         communicator = Communicator(
             self._program, rank=rank, ids=ids, columns=columns, capacity=LENGTH
@@ -605,29 +667,51 @@ class Backend:
             tensor_operations.ADD, [part, part], doubled, parameters=(1, 4)
         )
         self._program.output(communicator.all_reduce(doubled))
-        self._handle = None
+        self._loaded = self._activation = None
         self.load_again()
 
     def loaded(self):
-        return self._handle, None
+        return self._activation or self._loaded, None
 
     def load_again(self):
-        if self._handle is not None:
-            with contextlib.suppress(StaleHandle):
-                self._host.carry_out(self._card.unload(self._handle))
-        self._handle = self._host.carry_out(
+        self._unload()
+        self._loaded = self._host.carry_out(
             self._card.load(self._program.image())
         )
+        if self._activates:
+            try:
+                self._activation = self._host.carry_out(
+                    self._card.activate(self._loaded)
+                )
+            except NoEngine:
+                self._unload()
+                raise
+
+    def _unload(self):
+        with contextlib.suppress(StaleHandle):
+            if self._activation is not None:
+                self._host.carry_out(self._card.deactivate(self._activation))
+            if self._loaded is not None:
+                self._host.carry_out(self._card.unload(self._loaded))
+        self._loaded = self._activation = None
 
 
 @contextlib.contextmanager
-def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None, images=None):
+def a_group(
+    blade,
+    *,
+    ids=IDS,
+    patience=PATIENCE,
+    columns=None,
+    images=None,
+    activates=False,
+):
     """The two ranks, their cards opened and their programs loaded.
 
     The programs name the cards by `ids`, and with `columns` add up as a
     grid's do, so many to a row. Each rank boots its card with `images`, if
-    it has no flash. What every rank says is pooled as vLLM's
-    group does it, each waiting for the other.
+    it has no flash, and `activates` its program if told. What every rank says
+    is pooled as vLLM's group does it, each waiting for the other.
     """
     said = [None] * len(IDS)
     met = threading.Barrier(len(IDS), timeout=PATIENCE)
@@ -650,7 +734,14 @@ def a_group(blade, *, ids=IDS, patience=PATIENCE, columns=None, images=None):
             for rank in RANKS
         ]
         backends = [
-            Backend(card.host, card.card, rank=rank, ids=ids, columns=columns)
+            Backend(
+                card.host,
+                card.card,
+                rank=rank,
+                ids=ids,
+                columns=columns,
+                activates=activates,
+            )
             for rank, card in zip(RANKS, cards, strict=True)
         ]
         ranks = [

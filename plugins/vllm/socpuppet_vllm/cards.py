@@ -74,11 +74,12 @@ class OpenCard(NamedTuple):
     host: UserSpaceHost
     #: The card.
     card: Card
-    #: The accelerator IDs of the group's cards, by rank.
+    #: The accelerator IDs of the fabric's cards. A group is the first of
+    #: them, one a rank, and may be fewer.
     ids: tuple[int, ...]
     #: Where the fabric's operator and the workers tell each other.
     record: FabricRecord
-    #: For a group that is a grid, row by row: how many cards are in a row.
+    #: For a fabric that is a grid, row by row: how many cards are in a row.
     columns: int | None = None
 
 

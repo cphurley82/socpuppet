@@ -18,8 +18,9 @@ it as a program on its card:
   (`socpuppet_vllm.operations`), and its all-reduces become the cards'
   (`sp.Communicator`), carried out across the scale-up link: every card
   to every other through a blade's switch, and by rows and then columns
-  on a grid, as the operator's record says the cards are. Every rank
-  loads its program before any runs.
+  on a grid, as the operator's record says the cards are. On cards with
+  several engines each rank's program has one of its own
+  (`socpuppet_vllm.program`). Every rank loads its program before any runs.
 - **A step.** What vLLM's scheduler hands out at once: tokens of one
   request or of several, and for each its blocks of the key-value cache
   (`socpuppet_vllm.scheduled`). The cards keep the cache, a **pool** of
@@ -79,6 +80,7 @@ from socpuppet_vllm.cards import (
     OpenCard,
     open_card,
 )
+from socpuppet_vllm.program import backend_for, described
 from socpuppet_vllm.rank import Rank, Run, StepFailed
 from socpuppet_vllm.requests import Requests
 from socpuppet_vllm.scheduled import scheduled
@@ -195,14 +197,8 @@ class CardWorker(WorkerBase):
         started = time.monotonic()
         group = get_tp_group()
         context = self.model_config.max_model_len
-        # 💡 Cards that are a grid add up along each row and then down each
-        # column, told how many are in a row.
-        self._backend = CardBackend(
-            self._opened.host,
-            self._opened.card,
-            rank=group.rank_in_group,
-            ids=self._opened.ids,
-            columns=self._opened.columns,
+        self._backend = backend_for(
+            self._opened, rank=group.rank_in_group, ranks=group.world_size
         )
         self._rank = Rank(
             self._opened,
@@ -354,6 +350,14 @@ class CardWorker(WorkerBase):
         """
         assert self._rank is not None
         return self._rank.ran_again
+
+    def program(self) -> dict[str, Any]:
+        """What this rank's program is: its entries, its engines and its room.
+
+        By the names `socpuppet_vllm.program.described` gives them.
+        """
+        assert self._backend is not None
+        return described(self._backend)
 
     # ---- Ending.
 
