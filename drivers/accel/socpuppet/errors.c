@@ -179,6 +179,7 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	u32 where = le32_to_cpu(record[ACCELERATOR_EVENT_WHERE / sizeof(__le32)]);
 	u32 channel = le32_to_cpu(record[ACCELERATOR_EVENT_CHANNEL / sizeof(__le32)]);
 	u32 request = le32_to_cpu(record[ACCELERATOR_EVENT_REQUEST / sizeof(__le32)]);
+	u32 engine = le32_to_cpu(record[ACCELERATOR_EVENT_ENGINE / sizeof(__le32)]);
 	u32 missed = sequence - errors->last - 1;
 	char line[SP_LINE];
 	int n;
@@ -197,6 +198,11 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	if (request)
 		n += scnprintf(line + n, sizeof(line) - n,
 			       ", failed request %u", request);
+	/* The word says nothing of any other error. */
+	if (source == ACCELERATOR_EVENT_SOURCE_ENGINE || request)
+		n += scnprintf(line + n, sizeof(line) - n, " on engine %u",
+			       FIELD_GET(ACCELERATOR_EVENT_ENGINE_NUMBER_MASK,
+					 engine));
 	if (missed)
 		scnprintf(line + n, sizeof(line) - n,
 			  " (%u before it have no record)", missed);

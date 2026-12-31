@@ -12,6 +12,7 @@ They run where test_qemu_guest.py's do.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from collections import defaultdict
@@ -42,7 +43,11 @@ from socpuppet.boards.guest_accelerator import (
     GuestAcceleratorBoard,
     guest_accelerator,
 )
-from socpuppet.regs import accelerator_frontend, tensor_engine
+from socpuppet.regs import (
+    accelerator_event,
+    accelerator_frontend,
+    tensor_engine,
+)
 from test_qemu_guest import IMAGE, KERNEL_ARGUMENTS, REPO, booted, pytestmark
 from test_qemu_guest_boots_cards import built_with_no_flash, the_files
 
@@ -53,8 +58,9 @@ pytestmark = [pytestmark, pytest.mark.long]
 READS_A_CARDS_ERRORS = REPO / "tools" / "guest" / "read_a_cards_errors.py"
 #: What the program says before the name of each scene.
 OF_THE_ERRORS = "guest: errors: "
-#: How many data channels the card has.
+#: How many data channels the card has, and how many engines.
 CHANNELS = 3
+ENGINES = 2
 #: The numbers the program asks for each thing to go wrong by, which are its
 #: `Ask`: these bits are what, and the byte above them tells two of the same
 #: from each other.
@@ -255,6 +261,33 @@ def late_with_its_records():
     return with_a_say(scripted_firmware().script, say)
 
 
+def with_words_in_its_records(*words):
+    """🎭 A script for a card's CPU: the stand-in's, whose first record of an
+    error has the first of `words` in place of its own, by where they go in it,
+    and so on."""
+
+    def script():
+        records = iter(words)
+        steps = scripted_firmware().script()
+        answer = None
+        while True:
+            operation = steps.send(answer)
+            if (
+                operation.kind == "write"
+                and len(operation.operands[1]) == accelerator_event.SIZE
+            ):
+                at, record = operation.operands
+                record = bytearray(record)
+                for where, word in next(records).items():
+                    record[where : where + 4] = word.to_bytes(4, "little")
+                operation = dataclasses.replace(
+                    operation, operands=(at, bytes(record))
+                )
+            answer = yield operation
+
+    return script
+
+
 def with_no_vector_for_its_errors():
     """A guest's board, built, whose card reports its errors by an interrupt
     that its host has no vector for."""
@@ -311,6 +344,7 @@ def a_card_that_fails(
         boot={ZEPHYR: from_rom, ZEPHYR_FROM_HOST: from_host}.get(cards_run),
         channels=channels,
         errors=errors,
+        engines=ENGINES,
         scale_up=scale_up,
     )
     does = DOES | (
@@ -425,16 +459,19 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
             "spam's CardMemoryError, eggs's right, loaded again right"
         ]
 
-    def test_an_engines_fault_names_the_step_and_the_request_it_failed(
+    def test_an_engines_fault_names_the_step_the_request_and_the_engine(
         self, scenes
     ):
         (line,) = scenes["a bad step"]
+        (engine,) = scenes["a bad step, its engine"]
 
         assert re.fullmatch(
             r"error \d+: ENGINE CONTAINED, step 0, hit channel 2, "
-            r"failed request \d+",
+            rf"failed request \d+ on engine {engine}",
             line,
         )
+        # Another has engine 0, which a line that knew nothing might say.
+        assert engine == "1"
 
     def test_its_user_is_told_and_their_next_job_is_right(self, scenes):
         assert scenes["a bad step, eggs's run"] == [
@@ -487,6 +524,44 @@ class TestWhenACardOfTheGuestsHasAnErrorItCanGoOnFrom:
         self, scenes
     ):
         assert scenes["after a storm, one worse"] == ["logged"]
+
+
+@pytest.mark.platform
+class TestWhenTheRecordOfAnErrorHasAWordForTheEngine:
+    # As the runtime takes it (`Event.engine`), and the bits above the number
+    # are for what they may say one day.
+    def test_the_log_says_it_of_an_engines_error_and_of_a_failed_run_alone(
+        self, firmware, the_files
+    ):
+        scenes = the_scenes(
+            a_card_that_fails(
+                THE_STAND_IN,
+                firmware,
+                script=with_words_in_its_records(
+                    {accelerator_event.ENGINE: 0x103},
+                    {
+                        accelerator_event.SOURCE: (
+                            accelerator_event.SOURCE_ENGINE
+                        ),
+                        accelerator_event.WHERE: 2,
+                        accelerator_event.ENGINE: 0x103,
+                    },
+                    {
+                        accelerator_event.REQUEST: 7,
+                        accelerator_event.ENGINE: 0x100,
+                    },
+                ),
+            ),
+            "engines_in_records",
+            files=the_files,
+        )
+
+        assert scenes["engines in records"] == [
+            "error 1: MEMORY CORRECTED, at 0x800000",
+            "error 2: ENGINE CORRECTED, step 2 on engine 3",
+            "error 3: MEMORY CORRECTED, at 0x800000, failed request 7 on "
+            "engine 0",
+        ]
 
 
 @pytest.fixture(scope="class", params=[THE_STAND_IN, ZEPHYR, ZEPHYR_FROM_HOST])

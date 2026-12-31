@@ -1,6 +1,6 @@
 # The accelerator card's engines
 
-This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. 🚧 Part of it is built:
+This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. ✅ It is all built:
 
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other.
@@ -197,7 +197,7 @@ Most of that is the firmware asleep between two rounds, for a tick or two of 100
 
 The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.
 
-✅ Both firmwares do this, and `tests/python/test_accelerator_engine_errors_contract.py` holds them to it. 🚧 The kernel's driver does not say the engine in its log yet.
+✅ Both firmwares do this, and `tests/python/test_accelerator_engine_errors_contract.py` holds them to it. 🐧 [The kernel's driver](card-linux-driver.md#the-cards-errors) says the engine in its log.
 
 **An error's record names the engine**, in a word that was zero before there were several: `ENGINE`, at `0x18`, whose bits 7 to 0 are its number, counted from 0. The bits above them are written as 0, and are [for a crash](card-crashes.md#what-the-card-says). The word says something in two cases, and is to be passed over in any other:
 

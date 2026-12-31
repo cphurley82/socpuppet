@@ -427,12 +427,12 @@ A card made to report its errors says when something went wrong inside it: how b
 ```text
 socpuppet_accel 0000:00:04.0: error 1: MEMORY CORRECTED, at 0x800000
 socpuppet_accel 0000:00:04.0: error 2: MEMORY CONTAINED, at 0x1c0, hit channel 1
-socpuppet_accel 0000:00:04.0: error 3: ENGINE CONTAINED, step 0, hit channel 2, failed request 3
+socpuppet_accel 0000:00:04.0: error 3: ENGINE CONTAINED, step 0, hit channel 2, failed request 3 on engine 1
 socpuppet_accel 0000:00:04.0: error 4: LINK CONTAINED, the switch's port 0
 socpuppet_accel 0000:00:04.0: error 5: MEMORY FATAL, at 0x10
 ```
 
-The number is the card's own, from 1 at each reset. A corrected error is a warning to the kernel, a contained one an error and a fatal one critical, so `dmesg --level crit,err` leaves out what nobody has to act on. Errors that the card had no room to write a record of are a gap in the numbers, `(4 before it have no record)`, and a line that says how many there are. 🚧 The card's record also says which of its [engines](card-engines.md#when-something-goes-wrong) a failed run was on, and the driver's line does not yet.
+The number is the card's own, from 1 at each reset. A corrected error is a warning to the kernel, a contained one an error and a fatal one critical, so `dmesg --level crit,err` leaves out what nobody has to act on. Errors that the card had no room to write a record of are a gap in the numbers, `(4 before it have no record)`, and a line that says how many there are. The line of a run that failed says which of the card's [engines](card-engines.md#when-something-goes-wrong) it was on, whatever its source, and so does that of any error of an engine's.
 
 ⚠️ The card's word for where its last record is, `EVENT_TAIL`, is not trusted. If the ring has no such slot, the driver says so once, reads no record until the tail is one that it has, and shows the counts as before.
 

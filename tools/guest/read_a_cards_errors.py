@@ -69,6 +69,8 @@ LEFT_OUT = "callbacks suppressed"
 LEAVES_OUT_FOR = 6.0
 #: How many errors a storm has.
 A_STORM = 1000
+#: How many records the board has something of its own to say in.
+RECORDS = 3
 
 
 class Ask(enum.IntEnum):
@@ -226,17 +228,29 @@ NO_SUCH_OPERATION = 0xFF
 
 
 def a_bad_step() -> None:
-    """Have the engine fail in the middle of one user's run."""
-    with users(2) as (_, eggs):
+    """Have one user's engine fail in the middle of a run, beside another's."""
+    with users(2) as (spam, eggs):
+        spam.activates(matrices().image())
+        eggss = eggs.activates(with_a_step_there_is_not())
         before = the_log()
-        handle = HOST.carry_out(eggs.card.load(with_a_step_there_is_not()))
         try:
-            HOST.carry_out(eggs.card.run(handle, bytes(16), 16))
+            HOST.carry_out(eggs.card.run(eggss, bytes(16), 16))
             how = "right"
         except AcceleratorError as error:
             how = type(error).__name__
         say("a bad step", *new_in_the_log(before))
+        say("a bad step, its engine", str(*eggss.engines))
+        HOST.carry_out(eggs.card.deactivate(eggss))
         say("a bad step, eggs's run", f"{how}, then {eggs.job()}")
+
+
+def engines_in_records() -> None:
+    """Have errors whose records the board says something of its own in."""
+    with users(1):
+        for _ in range(RECORDS):
+            before = the_log()
+            ask_the_board(Ask.A_CORRECTED_ERROR)
+            say("engines in records", *new_in_the_log(before))
 
 
 def a_storm() -> None:
@@ -574,6 +588,7 @@ SCENES: dict[str, Callable[[], None]] = {
     "some_with_no_record": some_with_no_record,
     "a_bad_program": a_bad_program,
     "a_bad_step": a_bad_step,
+    "engines_in_records": engines_in_records,
     "a_storm": a_storm,
     "a_reset": a_reset,
     "a_reset_beneath": a_reset_beneath,
