@@ -865,6 +865,16 @@ Two more things read in the same file and not acted on:
 - **Kind**: bug.
 - **When it lands**: drop the patch.
 
+### The PLIC does not hear a source that asks during its reset
+
+- **Where**: `rvi/plic.h`, `reset_cb`.
+- **What is wrong**: the PLIC notices a line only as it rises. One that rises while `rst_i` is high is marked pending and waiting for its handler. The end of the reset clears the pending bit with the other registers and leaves the source waiting, so it never interrupts again, however often its line rises. A line that was high before the reset and is still high after it is never noticed either, though the device is asking for as long as the line is high. 🎓 A level-sensitive source whose line is high is pending, and coming out of reset is no exception: a device that is not reset with the PLIC, or that is given work before the reset is over, asks exactly then. An accelerator card whose host enabled it in the instant of its reset waited for ever for its firmware to hear.
+- **How to see it**: hold a line high, pulse `rst_i`, give the source a priority and enable it. The output stays low. Then pulse the line while `rst_i` is high, enable the source after the reset and raise the line: it stays low again. In socpuppet these are `InterruptControllerContract.ASourceWhoseLineIsHighAsAResetEndsInterruptsOnceItIsEnabled` and `InterruptControllerContract.ASourceThatPulsedDuringAResetInterruptsWhenItsLineNextRises`, with the patch taken out.
+- **What we do**: `cmake/patches/vpv-peripherals-plic-reset-looks-at-lines.patch`, on top of `vpv-peripherals-plic-reset-forgets-claims.patch`. As the reset ends, every source is as at power-on, and the lines are looked at once: a source whose line is high is pending.
+- **Upstream fix**: the patch covers the build with `SC_SIGNAL_IF`. The build with TLM signal sockets is told of a line only as it changes, so it would have to keep each line's level to do the same.
+- **Kind**: bug.
+- **When it lands**: drop the patch.
+
 ### The PLIC, the ACLINT and the SiFive SPI write their interrupt outputs from whichever process is running
 
 - **Where**: `rvi/plic.h`, `write_irq`, reached from `source_irq_cb` (the model's own method) and from the claim/complete callbacks, which run in the thread of whoever is accessing the register (with `cmake/patches/vpv-peripherals-plic-look-again.patch`, the priority, enable and threshold writes reach it the same way). And `minres/aclint.cpp`, `update_mtime`, which writes `mtime_int_o` and is both a method of the model's own and what the `mtime` and `mtimecmp` write callbacks call. And `sifive/spi.cpp`, `update_irq`, which writes `irq_o`, a method of the model's own that the `rxdata` read callback also calls.

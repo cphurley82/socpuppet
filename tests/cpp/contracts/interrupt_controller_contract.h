@@ -278,6 +278,37 @@ TYPED_TEST_P(InterruptControllerContract,
 }
 
 TYPED_TEST_P(InterruptControllerContract,
+             ASourceWhoseLineIsHighAsAResetEndsInterruptsOnceItIsEnabled) {
+  // 🎓 The device was not reset, or asked again before the reset was over:
+  // its line says so for as long as nobody listens, and it will not rise.
+  this->OnTheBus([&](BusDriver& bus) {
+    this->Raise(bus, 3);
+    this->Reset(bus);
+
+    this->Enable(bus, 3, /*priority=*/1);
+  });
+
+  EXPECT_TRUE(this->interrupt_.read());
+}
+
+TYPED_TEST_P(InterruptControllerContract,
+             ASourceThatPulsedDuringAResetInterruptsWhenItsLineNextRises) {
+  this->OnTheBus([&](BusDriver& bus) {
+    this->reset_.write(true);
+    this->Settle(bus);
+    this->Pulse(bus, 3);
+    this->reset_.write(false);
+    this->Settle(bus);
+    this->Enable(bus, 3, /*priority=*/1);
+    ASSERT_FALSE(this->interrupt_.read());
+
+    this->Raise(bus, 3);
+  });
+
+  EXPECT_TRUE(this->interrupt_.read());
+}
+
+TYPED_TEST_P(InterruptControllerContract,
              AClaimedSourceDoesNotInterruptAgainUntilItIsCompleted) {
   this->OnTheBus([&](BusDriver& bus) {
     this->Enable(bus, 3, /*priority=*/1);
@@ -470,6 +501,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     APriorityIsSeenByADebugAccess, ADebugAccessToTheClaimRegisterDoesNotClaim,
     AResetForgetsEveryPriorityAndEnableAndTheInterruptFalls,
     ASourceClaimedAndNotCompletedBeforeAResetInterruptsAfterIt,
+    ASourceWhoseLineIsHighAsAResetEndsInterruptsOnceItIsEnabled,
+    ASourceThatPulsedDuringAResetInterruptsWhenItsLineNextRises,
     ARegisterForSourcesItDoesNotHaveReadsZeroAndIgnoresWrites);
 
 #endif  // TESTS_CPP_CONTRACTS_INTERRUPT_CONTROLLER_CONTRACT_H_

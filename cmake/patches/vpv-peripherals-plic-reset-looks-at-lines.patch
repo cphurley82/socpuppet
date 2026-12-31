@@ -1,0 +1,22 @@
+diff --git a/rvi/plic.h b/rvi/plic.h
+index be7ba88..8354f68 100644
+--- a/rvi/plic.h
++++ b/rvi/plic.h
+@@ -282,8 +282,16 @@ void plic<NUM_SOURCES, NUM_CONTEXTS>::reset_cb() {
+         src_irq_cleared.fill(true);
+         src_irq_rose_while_claimed.fill(false);
+         for (uint32_t ctx = 0; ctx < NUM_CONTEXTS; ++ctx) handle_pending_irq(ctx);
+-    } else
++    } else {
+         regs->reset_stop();
++#ifdef SC_SIGNAL_IF
++        // What a source asked during the reset went with the registers, so it is not waiting for its handler either. A
++        // source whose line is high as the reset ends is asking now, and may never raise its line again: look.
++        src_irq_cleared.fill(true);
++        src_irq_rose_while_claimed.fill(false);
++        source_irq_cb();
++#endif
++    }
+ }
+ 
+ #ifdef SC_SIGNAL_IF
