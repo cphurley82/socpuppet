@@ -73,9 +73,11 @@ struct sp_channel {
 	u32 response_head;
 	/* What each request the card has not answered holds, by its ID. */
 	struct xarray unanswered;
-	/* The programs loaded by the channel, and what guards them. */
-	spinlock_t programs_lock;
-	struct list_head programs;
+	/* The programs loaded by the channel, and their activations, by the
+	 * handles the card gave them, and what guards those.
+	 */
+	spinlock_t handles_lock;
+	struct list_head handles;
 	/* Whose it is, which card.c keeps, and the work that looks whether the
 	 * card has let go of one that was left.
 	 */
@@ -83,16 +85,16 @@ struct sp_channel {
 	struct delayed_work letting_go;
 };
 
-struct sp_program;
+struct sp_handle;
 
 /* What a request holds until the card has answered it: the BOs it names, and
- * for a LOAD, room to note its program.
+ * for a LOAD or an ACTIVATE, room to note the handle it is answered with.
  */
 struct sp_sent {
 	struct drm_gem_object *bos[2];
-	struct sp_program *loads;
-	/* Whether it is an UNLOAD, and whose handle. */
-	bool unloads;
+	struct sp_handle *gets;
+	/* Whether it is an UNLOAD or a DEACTIVATE, and of which handle. */
+	bool gives_back;
 	u32 handle;
 };
 
@@ -176,16 +178,18 @@ int sp_channel_ask(struct sp_channel *channel, __le32 *request,
 		   __le32 *response);
 
 /*
- * Look at the program that a request of a data channel's is about, before it
- * is sent with @sent: a LOAD needs room to note its own, and the others name
- * one by @handle, which has to be one the channel loaded and has not unloaded.
- * Any other is -ENOENT, whether it is another file's or nobody's: the card
- * would refuse it, but the driver keeps its files apart by itself, whatever
- * firmware the card runs, and does not say which it was. The control
- * channel's go to the card as they are, for its file has the card alone.
+ * Look at the handle that a request of a data channel's is about, before it is
+ * sent with @sent: a LOAD and an ACTIVATE need room to note the one they get,
+ * and all but a LOAD name one, @handle, which has to be one the channel was
+ * given and has not given back. Any other is -ENOENT, whether it is another
+ * file's or nobody's: the card would refuse it, but the driver keeps its files
+ * apart by itself, whatever firmware the card runs, and does not say which it
+ * was. Whether it is a program's or an activation's, and which of the two it
+ * should be, is for the card to say. The control channel's go to the card as
+ * they are, for its file has the card alone.
  */
-int sp_channel_look_at_program(struct sp_channel *channel, u32 opcode,
-			       u32 handle, struct sp_sent *sent);
+int sp_channel_look_at_handle(struct sp_channel *channel, u32 opcode,
+			      u32 handle, struct sp_sent *sent);
 
 /* Stop the run of request @id, and those before it. */
 int sp_channel_abort(struct sp_channel *channel, u32 id);
@@ -196,7 +200,7 @@ int sp_channel_abort(struct sp_channel *channel, u32 id);
  */
 bool sp_channel_has_answered(struct sp_channel *channel);
 
-/* Let go of what every unanswered request holds, and of every program: the
+/* Let go of what every unanswered request holds, and of every handle: the
  * card has forgotten them. Called with both rings' locks held, or once no ioctl can be in it.
  */
 void sp_channel_forget(struct sp_channel *channel);

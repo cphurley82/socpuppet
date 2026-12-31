@@ -1,10 +1,11 @@
 """🐧 A program in the QEMU guest that runs the runtime's tests of its users.
 
-They are tests/python/test_accelerator_users.py, the same tests that have a
-scripted host's users share a card. Here the users' channels are files opened
-on the card's device. tests/python/test_qemu_guest_shares_a_card.py puts them in
-the guest's /tests, with pytest. It says how pytest ended, by the
-name of its exit code:
+They are tests/python/test_accelerator_users.py and
+tests/python/test_accelerator_activations.py, the same tests that have a
+scripted host's users share a card, and activate programs on it. Here the
+users' channels are files opened on the card's device.
+tests/python/test_qemu_guest_shares_a_card.py puts them in the guest's /tests,
+with pytest. It says how pytest ended, by the name of its exit code:
 
     guest: the users' tests: OK
 """
@@ -36,6 +37,12 @@ NOT_HERE = {
     ),
     "test_made_with_none_it_says_how_to_make_one_with_some": (
         "the card here has data channels"
+    ),
+    "test_at_any_moment_of_a_run_or_an_activate_no_other_is_named": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_a_deactivate_behind_a_run_that_never_ends_does_not_wait_on": (
+        "it stops between the steps, and an ioctl has none"
     ),
 }
 

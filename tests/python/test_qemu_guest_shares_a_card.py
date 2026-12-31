@@ -34,13 +34,15 @@ SHARES_A_CARD = REPO / "tools" / "guest" / "share_a_card.py"
 #: What the program says before the name of each scene.
 OF_THE_SHARING = "guest: share: "
 HEARS_A_NEIGHBOUR = REPO / "tools" / "guest" / "hear_a_neighbour.py"
-#: The runtime's tests of a card's users, what runs them in the guest, and
-#: what they need there.
+#: The runtime's tests of a card's users and of their activations, what runs
+#: them in the guest, and what they need there.
 RUNS_THE_USERS_TESTS = REPO / "tools" / "guest" / "run_the_users_tests.py"
 TESTS = Path(__file__).parent
 THE_USERS_TESTS = {
     "tests/test_accelerator_users.py": "test_accelerator_users.py",
     "tests/users_play.py": "users_play_in_a_guest.py",
+    "tests/test_accelerator_activations.py": "test_accelerator_activations.py",
+    "tests/activations_play.py": "activations_play_in_a_guest.py",
     "tests/card_programs.py": "card_programs.py",
     "tests/fake_card.py": "fake_card.py",
 }
@@ -53,20 +55,24 @@ PYTEST = ["pytest", "pluggy", "iniconfig", "packaging", "pygments"]
 CHANNELS = 3
 
 
-def a_shared_card(cards_run, firmware, *, channels):
-    """A guest's board, built, whose one card has so many data channels. It
-    runs the firmware named. ⚠️ Zephyr's starts from its ROM, as a card that is
+def a_shared_card(cards_run, firmware, *, channels, engines=1):
+    """A guest's board, built, whose one card has so many data channels, and so
+    many engines. It runs the firmware named. ⚠️ Zephyr's starts from its ROM, as a card that is
     reset needs, or `the_files` in the guest are what its driver boots it with.
     """
     if cards_run == "Zephyr, which the driver boots":
         return built_with_no_flash(
-            guest_accelerator(boot=from_host, channels=channels), firmware
+            guest_accelerator(
+                boot=from_host, channels=channels, engines=engines
+            ),
+            firmware,
         )
     zephyr = cards_run == "Zephyr"
     board = guest_accelerator(
         firmware=None if zephyr else [scripted_firmware().script],
         boot=from_rom if zephyr else None,
         channels=channels,
+        engines=engines,
     )
     board.platform.build()
     if zephyr:
@@ -301,6 +307,22 @@ class TestWhenAUserResetsACardThatItsHostCannotBoot:
 
 @pytest.mark.long
 @pytest.mark.platform
+class TestWhenTheOneUserOfACardWithNoDataChannelsActivates:
+    def test_the_card_answers_for_itself_and_its_engine_is_idle_once_closed(
+        self, firmware
+    ):
+        said = the_scenes(
+            a_shared_card("the stand-in", firmware, channels=0, engines=2),
+            "activated_by_its_one_user",
+        )
+
+        assert said["its one user activates"] == (
+            "the job right, deactivated again BAD_HANDLE; once closed, idle 2"
+        )
+
+
+@pytest.mark.long
+@pytest.mark.platform
 class TestWhenTheDriverGoesFromACardWithNoDataChannels:
     def test_a_run_under_way_has_the_card_reset_before_its_memory_goes(
         self, firmware
@@ -315,16 +337,62 @@ class TestWhenTheDriverGoesFromACardWithNoDataChannels:
         )
 
 
+@pytest.fixture(scope="class", params=["the stand-in", "Zephyr"])
+def scenes_of_activations(request, firmware) -> dict[str, str]:
+    """How each of the scenes went that are of activations, by its name, on a
+    card with two engines."""
+    return the_scenes(
+        a_shared_card(request.param, firmware, channels=CHANNELS, engines=2),
+        "an_engine_each",
+        "anothers_activation",
+        "killed_with_activations",
+    )
+
+
+@pytest.mark.long
+@pytest.mark.platform(scope="class")
+class TestWhenProgramsInTheGuestActivateOnACardByItsDriver:
+    def test_ones_run_is_over_in_the_middle_of_anothers(
+        self, scenes_of_activations
+    ):
+        assert scenes_of_activations["an engine each"] == (
+            "engines [0, 1]; eggs's job right, spam's run goes on"
+        )
+
+    def test_an_activation_is_refused_to_all_but_the_file_that_has_it(
+        self, scenes_of_activations
+    ):
+        assert scenes_of_activations["spam's activation"] == (
+            "eggs runs it ENOENT, deactivates it ENOENT, activates its program "
+            "ENOENT; spam's job right, once deactivated ENOENT, and by the "
+            "program's handle right"
+        )
+
+    def test_a_program_that_is_killed_leaves_its_engines_idle(
+        self, scenes_of_activations
+    ):
+        assert scenes_of_activations["spam is killed with both engines"] == (
+            "idle 0, then 2, the card's memory given back"
+        )
+
+
 @pytest.mark.long
 @pytest.mark.platform
 class TestWhenTheRuntimesUsersShareACardByItsDriver:
-    # 🧵 They are the tests that have a scripted host's users share one.
+    # 🧵 They are the tests that have a scripted host's users share one. Those
+    # of a card with another number of engines are skipped in the guest.
     @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize("engines", [1, 2])
     def test_they_find_what_a_scripted_hosts_users_do(
-        self, firmware, cards_run
+        self, firmware, cards_run, engines
     ):
         said = booted(
-            a_shared_card(cards_run, firmware, channels=CHANNELS_FOR_THE_USERS),
+            a_shared_card(
+                cards_run,
+                firmware,
+                channels=CHANNELS_FOR_THE_USERS,
+                engines=engines,
+            ),
             program=RUNS_THE_USERS_TESTS,
             files={
                 name: (TESTS / source).read_bytes()

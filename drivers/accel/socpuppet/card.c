@@ -449,6 +449,8 @@ static bool sp_known_opcode(u32 opcode)
 	case ACCELERATOR_REQUEST_OPCODE_UNLOAD:
 	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
 	case ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID:
+	case ACCELERATOR_REQUEST_OPCODE_ACTIVATE:
+	case ACCELERATOR_REQUEST_OPCODE_DEACTIVATE:
 		return true;
 	default:
 		return false;
@@ -489,8 +491,8 @@ static int sp_send_ioctl(struct drm_device *drm, void *data,
 		return -ENOMEM;
 	handle = le32_to_cpu(request[ACCELERATOR_REQUEST_HANDLE /
 				     sizeof(__le32)]);
-	ret = sp_channel_look_at_program(sp_channel_of(file), opcode, handle,
-					 sent);
+	ret = sp_channel_look_at_handle(sp_channel_of(file), opcode, handle,
+					sent);
 	if (!ret)
 		ret = sp_translate(drm, file, request,
 				   ACCELERATOR_REQUEST_FROM_HOST_LOW,

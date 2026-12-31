@@ -9,88 +9,36 @@ a host that activates is the engines' contract
 it. A user is a `Card` or a `CardChannel`, and most of it is true of both.
 
 Every test runs with each kind of card (card_kinds.py): with 🎭 the stand-in
-for a card's firmware and with the real thing, the Zephyr application.
+for a card's firmware and with the real thing, the Zephyr application
+(activations_play.py). The same tests run in the QEMU guest, over the card's
+Linux driver (test_qemu_guest_shares_a_card.py).
 """
 
 import struct
-from typing import NamedTuple
 
 import pytest
 
+import activations_play
 import socpuppet as sp
-from card_kinds import CARD_KINDS, ZEPHYR, programs_of
 from card_programs import (
     FLOAT,
     adding,
     waiting_for_a_word,
     waiting_for_nobody,
 )
-from engines_at_work import EnginesAtWork
 from socpuppet.accelerator_host import reset_through_its_register
-from socpuppet.boards.accelerator import (
-    accelerator,
-    bring_up_the_card,
-    card_registers,
-)
 from socpuppet.regs import accelerator_response
 
 pytestmark = pytest.mark.platform
 
 NO_ENGINE = accelerator_response.STATUS_NO_ENGINE
 BAD_HANDLE = accelerator_response.STATUS_BAD_HANDLE
-#: Longer than any firmware takes to do a request it is sent, to start a run,
-#: or to end one.
-LONG_ENOUGH = sp.ms(1)
 #: The two kinds of user: the card itself, and one with a data channel.
 USERS = ("the card's", "a channel's")
 the_user = pytest.mark.parametrize("whose", USERS)
 
 
-class Rig(NamedTuple):
-    """What the steps of a test have to work with."""
-
-    card: sp.Card
-    engines: EnginesAtWork
-    #: Which of `CARD_KINDS` the card is.
-    kind: str
-
-    def user(self, whose):
-        """A user of the card, one of `USERS`."""
-        if whose == "the card's":
-            return self.card
-        return (yield from self.card.open_channel())
-
-
-@pytest.fixture(params=CARD_KINDS)
-def on_a_card(request, firmware):
-    """Runs `steps(rig)` as the host of a card that has two data channels and
-    so many `engines`. Returns what they return."""
-    programs = programs_of(request.param, firmware, from_rom=True)
-    images = programs.images()
-
-    def run(steps, *, engines=2):
-        returned = []
-
-        def host():
-            card = yield from bring_up_the_card(images=images)
-            engines_at_work = EnginesAtWork(board.card, board.platform)
-            rig = Rig(card, engines_at_work, request.param)
-            returned.append((yield from steps(rig)))
-
-        board = accelerator(
-            host=host,
-            firmware=programs.script,
-            boot=programs.boot,
-            channels=2,
-            engines=engines,
-        )
-        board.platform.build()
-        programs.load(board.platform, board.card)
-        board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
-        assert returned, "The host's script did not get to its end."
-        return returned[0]
-
-    return run
+on_a_card = activations_play.on_a_card
 
 
 class TestWhenAUserActivatesAProgram:
@@ -290,11 +238,11 @@ class TestWhenAUserHasRunsOnTwoActivations:
             eggss = yield from loaded_and_activated(card, waiting_for_a_word(1))
             first = yield from card.execute(spams, bytes(16), 16)
             later = yield from card.execute(eggss, a_float(0.5), FLOAT)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(activations_play.LONG_ENOUGH)
             yield from card.abort(later)
             stopped = yield from failures_of(card.wait(later), card.wait(first))
             again = yield from card.execute(eggss, a_float(0.5), FLOAT)
-            yield sp.wait(LONG_ENOUGH)
+            yield sp.wait(activations_play.LONG_ENOUGH)
             yield from rig.engines.let_go_on(*eggss.engines)
             return stopped, (yield from card.wait(again))
 
@@ -319,7 +267,7 @@ class TestWhenAUserHasTwoRunsOnOneActivation:
             first = yield from user.execute(running, a_float(0.5), FLOAT)
             second = yield from user.execute(running, a_float(20.5), FLOAT)
             for _ in range(2):
-                yield sp.wait(LONG_ENOUGH)
+                yield sp.wait(activations_play.LONG_ENOUGH)
                 assert not (yield from user.finished(second))
                 yield from rig.engines.let_go_on(*running.engines)
             seconds = yield from user.wait(second)
@@ -413,6 +361,8 @@ class TestWhenTheCardIsResetUnderAnActivation:
     def test_it_is_stale_whatever_the_number_names_now(self, on_a_card, by):
         def steps(rig):
             card = rig.card
+            # It counts its handles from 1 again, whoever had it before.
+            yield from card.reset()
             before = yield from loaded_and_activated(card, adding(1))
             yield from reset(card, by=by)
             after = yield from loaded_and_activated(card, adding(10))
@@ -435,7 +385,7 @@ class TestWhenTheCardIsResetUnderAnActivation:
         def steps(rig):
             card = rig.card
             lost = 0
-            moments = moments_of_a_reset(rig.kind)
+            moments = moments_of_a_reset(rig)
             for moment in moments:
                 handle = yield from card.load(adding(1))
                 for use in (
@@ -445,7 +395,9 @@ class TestWhenTheCardIsResetUnderAnActivation:
                     try:
                         answer = yield from with_in_the_middle(
                             use,
-                            reset_through_its_register(card_registers(0)),
+                            reset_through_its_register(
+                                activations_play.REGISTERS
+                            ),
                             after=moment,
                         )
                     except (sp.StaleHandle, sp.CardWasReset):
@@ -491,7 +443,7 @@ class TestWhenTheCardIsResetUnderAnActivation:
             yield from failure_of(
                 with_in_the_middle(
                     user.deactivate(running),
-                    reset_through_its_register(card_registers(0)),
+                    reset_through_its_register(activations_play.REGISTERS),
                     # Long after it was sent.
                     after=50,
                 ),
@@ -503,11 +455,11 @@ class TestWhenTheCardIsResetUnderAnActivation:
         assert on_a_card(steps)
 
 
-def moments_of_a_reset(kind):
+def moments_of_a_reset(rig):
     """How many of the host's operations come before a reset, of those that
-    `activated_and_run` is made of, for each reset that a card of `kind` is
+    `activated_and_run` is made of, for each reset that the card of `rig` is
     given. The operations are the same on every kind of card."""
-    if kind != ZEPHYR:
+    if not rig.slow_to_boot:
         return range(40)
     # Its boots, one for each reset, make this card many times slower than the
     # rest together. What the runtime does at each operation, the others have
@@ -550,7 +502,7 @@ def two_runs(rig, user):
     adds = yield from loaded_and_activated(user, adding(10))
     first = yield from user.execute(waits, a_float(0.5), FLOAT)
     later = yield from user.execute(adds, a_float(0.5), FLOAT)
-    yield sp.wait(LONG_ENOUGH)
+    yield sp.wait(activations_play.LONG_ENOUGH)
     assert rig.engines.running() == {*waits.engines}
     return first, later, *waits.engines
 
@@ -560,7 +512,7 @@ def reset(card, *, by):
     if by == "the runtime":
         yield from card.reset()
     else:
-        yield from reset_through_its_register(card_registers(0))
+        yield from reset_through_its_register(activations_play.REGISTERS)
 
 
 def with_in_the_middle(steps, others, *, after):

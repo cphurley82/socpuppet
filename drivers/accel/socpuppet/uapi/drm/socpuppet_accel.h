@@ -19,9 +19,10 @@
  *
  * Each file opened on a card is a user of its own. A card made with data
  * channels has room for as many files as it has channels: a file has one of
- * them from its open to its close, with its own requests, responses and
- * programs, and no other file can reach them. A card made with none has room
- * for one. With no room, open(2) fails with EBUSY.
+ * them from its open to its close, with its own requests, responses,
+ * programs and activations, and no other file can reach them. The close lets go
+ * of them all: there is nothing to unload or deactivate first. A card made with
+ * none has room for one. With no room, open(2) fails with EBUSY.
  *
  * A file's channel is lost if the card is reset or disabled, by whomever:
  * SEND, RECEIVE and ABORT fail with EIO, and poll(2) says there is something
@@ -175,7 +176,8 @@ struct drm_socpuppet_abort {
 		struct drm_socpuppet_state)
 /* Put a request in the ring, waiting for room, and ring the doorbell. On a data
  * channel, EPERM for an ASSIGN_ID, which is about the whole card, and ENOENT
- * for a program that this file has not loaded, or has unloaded.
+ * for a program or an activation that this file was not given the handle of, or
+ * has unloaded or deactivated.
  */
 #define DRM_IOCTL_SOCPUPPET_SEND \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \

@@ -17,9 +17,9 @@ from socpuppet.user_space import UserSpaceHost
 LONG_ENOUGH = sp.ms(300)
 
 (_ADDRESS,) = functions(device=DEVICE_ID)
-_HOST = UserSpaceHost()
+HOST = UserSpaceHost()
 #: Where the host has the card's registers, mapped until the guest is done.
-REGISTERS = _HOST.place(SysfsFunction(_ADDRESS))
+REGISTERS = HOST.place(SysfsFunction(_ADDRESS))
 
 
 @pytest.fixture
@@ -31,8 +31,8 @@ def play():
     def run(steps):
         card = open_card("/dev/accel/accel0")
         try:
-            return _HOST.carry_out(steps(card))
+            return HOST.carry_out(steps(card))
         finally:
-            _HOST.carry_out(card.close())
+            HOST.carry_out(card.close())
 
     return run

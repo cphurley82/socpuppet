@@ -32,7 +32,7 @@ from drive_the_cards_by_their_driver import function_of
 from stop_and_reset_a_card import waiting_for_nobody
 
 from socpuppet.accel import AccelCardDriver, open_card
-from socpuppet.accelerator_host import Card, Job, status_name
+from socpuppet.accelerator_host import Activation, Card, Job, status_name
 from socpuppet.accelerator_messages import HostBuffer, Request
 from socpuppet.accelerator_program import Program
 from socpuppet.errors import AcceleratorError, CardBootError, NoChannel
@@ -98,6 +98,15 @@ class User:
     def waits(self) -> Job:
         """Start a run that ends only if it is stopped."""
         return self.runs(waiting_for_nobody(), bytes(16), 16)
+
+    def activates(self, program: bytes) -> Activation:
+        """Load `program`, and set an engine aside for it."""
+        handle = HOST.carry_out(self.card.load(program))
+        return HOST.carry_out(self.card.activate(handle))
+
+    def idle_engines(self) -> int:
+        """How many of the card's engines are idle."""
+        return HOST.carry_out(self.card.identify()).idle_engines
 
     def output(self, job: Job) -> bytes:
         """The output of `job`, waiting for it."""
@@ -398,6 +407,101 @@ def in_a_long_run() -> None:
             f"the log says {the_kernels_log() or 'nothing'}; "
             f"eggs's run {'goes on' if goes_on else 'has ended'}",
         )
+
+
+# The scenes from here to `activated_by_its_one_user` are of activations, on a
+# card with two engines.
+
+
+def an_engine_each() -> None:
+    """Have one user's run on its engine over in the middle of another's."""
+    with users(2) as (spam, eggs):
+        waits = spam.activates(waiting_for_nobody())
+        run = HOST.carry_out(spam.card.execute(waits, bytes(16), 16))
+        adds = eggs.activates(adding_ten())
+        answer = HOST.carry_out(eggs.card.run(adds, FOUR, len(FOUR)))
+        goes_on = not HOST.carry_out(spam.card.finished(run))
+        say(
+            "an engine each",
+            f"engines {sorted([*waits.engines, *adds.engines])}; "
+            f"eggs's job {verdict(answer, FOURTEEN)}, "
+            f"spam's run {'goes on' if goes_on else 'has ended'}",
+        )
+
+
+def anothers_activation() -> None:
+    """Name one user's activation from another's file, in the card's words."""
+    with users(2) as (spam, eggs):
+        handle = HOST.carry_out(spam.card.load(adding_ten()))
+        running = HOST.carry_out(spam.card.activate(handle))
+        refused = [
+            failure(partial(ask, eggs, opcode, named))
+            for opcode, named in (
+                (accelerator_request.OPCODE_EXECUTE, running),
+                (accelerator_request.OPCODE_DEACTIVATE, running),
+                (accelerator_request.OPCODE_ACTIVATE, handle),
+            )
+        ]
+        answer = HOST.carry_out(spam.card.run(running, FOUR, len(FOUR)))
+        HOST.carry_out(spam.card.deactivate(running))
+        refused.append(
+            failure(
+                partial(ask, spam, accelerator_request.OPCODE_EXECUTE, running)
+            )
+        )
+        by_its_handle = HOST.carry_out(spam.card.run(handle, FOUR, len(FOUR)))
+    say(
+        "spam's activation",
+        f"eggs runs it {refused[0]}, deactivates it {refused[1]}, activates "
+        f"its program {refused[2]}; spam's job {verdict(answer, FOURTEEN)}, "
+        f"once deactivated {refused[3]}, and by the program's handle "
+        f"{verdict(by_its_handle, FOURTEEN)}",
+    )
+
+
+def killed_with_activations() -> None:
+    """Kill a program that has every engine, and a run on one."""
+
+    def takes_both() -> None:
+        spam = User()
+        waits = spam.activates(waiting_for_nobody())
+        spam.activates(adding_ten())
+        HOST.carry_out(spam.card.execute(waits, bytes(16), 16))
+
+    with users(1) as (eggs,):
+        free = eggs.memory_free()
+        pid = in_a_process(takes_both)
+        before = eggs.idle_engines()
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        given_back = eggs.memory_free() == free
+        say(
+            "spam is killed with both engines",
+            f"idle {before}, then {eggs.idle_engines()}, the card's memory "
+            f"{'given back' if given_back else 'kept'}",
+        )
+
+
+def activated_by_its_one_user() -> None:
+    """The same with the one user of a card with no data channels."""
+    with users(1) as (spam,):
+        handle = HOST.carry_out(spam.card.load(adding_ten()))
+        running = HOST.carry_out(spam.card.activate(handle))
+        answer = HOST.carry_out(spam.card.run(running, FOUR, len(FOUR)))
+        HOST.carry_out(spam.card.deactivate(running))
+        try:
+            HOST.carry_out(spam.card.deactivate(running))
+            again = "OK"
+        except AcceleratorError as error:
+            again = status_name(error.status)
+        HOST.carry_out(spam.card.activate(handle))
+    with users(1) as (newcomer,):
+        idle = newcomer.idle_engines()
+    say(
+        "its one user activates",
+        f"the job {verdict(answer, FOURTEEN)}, deactivated again {again}; "
+        f"once closed, idle {idle}",
+    )
 
 
 # The scenes from here to `full_and_busy` are of a card that is slow to hear its
@@ -793,6 +897,10 @@ OTHERS: dict[str, Callable[[], None]] = {
     "comes_late": comes_late,
     "in_the_way": in_the_way,
     "full_and_busy": full_and_busy,
+    "an_engine_each": an_engine_each,
+    "anothers_activation": anothers_activation,
+    "killed_with_activations": killed_with_activations,
+    "activated_by_its_one_user": activated_by_its_one_user,
 }
 
 
