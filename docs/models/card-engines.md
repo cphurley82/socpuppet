@@ -174,6 +174,17 @@ How to read it: time runs down the page. spam's run is under way for the whole o
 
 A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a workload at once, `ABORT` its last run first.
 
+**How long an `ABORT` takes: allow for no bound.** The card promises to stop the run, and not by when. The firmware does its work in rounds, looking at each engine and each channel in turn, and hears an `ABORT` the next time it comes to the engine that the run is on. So it takes up to one round. A round is longer the more runs are under way, and longer still if somebody's big `LOAD` falls in it, since the firmware copies the whole program before it goes on. The engine then stops at once if its step waits, and otherwise [before its next step at the latest](tensor-engine.md#the-contract). ⚠️ An engine that hangs does not heed an `ABORT` at all, so a host that waits for the answer needs a time limit of its own.
+
+🎓 To give an idea, and not as a promise, this is what the Zephyr firmware took in the simulation's time, over 48 `ABORT`s of runs that waited, with nothing else going on:
+
+| Runs under way, each on its own engine | Until the engine had stopped: median, longest | Until the host had the answer: median, longest |
+|---|---|---|
+| 1 | 187 µs, 302 µs | 515 µs, 630 µs |
+| 16 | 164 µs, 396 µs | 592 µs, 824 µs |
+
+Most of that is the firmware asleep between two rounds, for a tick or two of 100 µs, which is why sixteen runs cost so little more than one.
+
 **Several reasons at once.** A run that is under way is also stopped when [something goes wrong](#when-something-goes-wrong) in the card, and there may be two reasons to stop it at the same time. It ends with the first of these that was so before its engine had stopped, whichever the firmware heard of first:
 
 1. `MEMORY_ERROR`: its program's memory has gone bad.
