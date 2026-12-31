@@ -8,7 +8,7 @@ throughout.
 import pytest
 
 import socpuppet as sp
-from card_programs import adding
+from card_programs import adding, take_an_engine_of
 from socpuppet import transformer
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
@@ -17,8 +17,9 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
+from socpuppet.regs import accelerator_response
 from socpuppet.transformer import PROMPT, TOKENS
-from socpuppet.workloads import Instances
+from socpuppet.workloads import Group, Instances
 
 CARDS = 2
 
@@ -84,3 +85,150 @@ class TestInstancesOfAModel:
         notes = on_two_cards(steps)
 
         assert notes == ["It was the instance on card 1."]
+
+
+@pytest.mark.platform
+class TestAGroupThatSharesItsCards:
+    def test_has_an_engine_again_of_a_card_that_was_reset(self, on_two_cards):
+        def steps(cards):
+            whole = transformer.Transformer().one_card()
+            group = Group(cards, shares=True)
+            yield from group.load([whole] * CARDS)
+            yield from reset_through_its_register(card_registers(1))
+            yield from cards[1].recover()
+            after_the_reset = yield from cards[1].identify()
+            yield from group.load_one(1, whole)
+            loaded_again = yield from cards[1].identify()
+            return after_the_reset.idle_engines, loaded_again.idle_engines
+
+        after_the_reset, loaded_again = on_two_cards(steps)
+
+        assert (after_the_reset, loaded_again) == (1, 0)
+
+    def test_refused_an_engine_gives_its_programs_back_by_unloading(
+        self, on_two_cards
+    ):
+        def steps(cards):
+            group = Group(cards, shares=True)
+            yield from take_an_engine_of(cards[1])
+            before = yield from programs_and_engines(cards)
+            with pytest.raises(sp.NoEngine, match="Card 1"):
+                yield from group.load(whole_models())
+            yield from group.unload()
+            return before, (yield from programs_and_engines(cards))
+
+        before, after = on_two_cards(steps)
+
+        assert after == before
+
+    def test_refused_an_engine_it_once_had_gives_its_programs_back_too(
+        self, on_two_cards
+    ):
+        def steps(cards):
+            group = Group(cards, shares=True)
+            yield from group.load(whole_models())
+            yield from group.unload()
+            yield from take_an_engine_of(cards[1])
+            before = yield from programs_and_engines(cards)
+            with pytest.raises(sp.NoEngine):
+                yield from group.load(whole_models())
+            yield from group.unload()
+            return before, (yield from programs_and_engines(cards))
+
+        before, after = on_two_cards(steps)
+
+        assert after == before
+
+    def test_can_unload_and_load_again_after_a_card_would_not_load_its_program(
+        self, on_two_cards
+    ):
+        def steps(cards):
+            group = Group(cards, shares=True)
+            yield from group.load(whole_models())
+            yield from group.unload()
+            with pytest.raises(sp.AcceleratorError) as refusal:
+                yield from group.load([whole_models()[0], with_no_steps()])
+            yield from group.unload()
+            yield from group.load(whole_models())
+            return refusal.value.status, (
+                yield from programs_and_engines(cards)
+            )
+
+        status, after = on_two_cards(steps)
+
+        assert status == accelerator_response.STATUS_BAD_PROGRAM
+        assert [idle for _, idle in after] == [0, 0]
+
+    def test_refused_an_engine_does_not_load_one_cards_program_alone(
+        self, on_two_cards
+    ):
+        def steps(cards):
+            group = Group(cards, shares=True)
+            yield from take_an_engine_of(cards[1])
+            with pytest.raises(sp.NoEngine):
+                yield from group.load(whole_models())
+            before = yield from programs_and_engines(cards)
+            with pytest.raises(
+                ValueError, match="nothing to run on its other cards"
+            ):
+                yield from group.load_one(0, whole_models()[0])
+            return before, (yield from programs_and_engines(cards))
+
+        before, after = on_two_cards(steps)
+
+        assert after == before
+
+    def test_refused_an_engine_after_a_reset_does_not_load_one_alone_either(
+        self, on_two_cards
+    ):
+        def steps(cards):
+            group = Group(cards, shares=True)
+            yield from group.load(whole_models())
+            for number, card in enumerate(cards):
+                yield from reset_through_its_register(card_registers(number))
+                yield from card.recover()
+            yield from take_an_engine_of(cards[1])
+            with pytest.raises(sp.NoEngine):
+                yield from group.load(whole_models())
+            with pytest.raises(ValueError, match="nothing to run"):
+                yield from group.load_one(0, whole_models()[0])
+            return (yield from programs_and_engines(cards))
+
+        # Each card has the program that `load` left it, and card 1 its own
+        # user's.
+        assert on_two_cards(steps) == [(1, 1), (2, 0)]
+
+    @pytest.mark.parametrize("shares", [True, False])
+    def test_that_was_unloaded_does_not_load_one_cards_program_alone(
+        self, on_two_cards, shares
+    ):
+        def steps(cards):
+            group = Group(cards, shares=shares)
+            yield from group.load(whole_models())
+            yield from group.unload()
+            with pytest.raises(ValueError, match="nothing to run"):
+                yield from group.load_one(0, whole_models()[0])
+            return (yield from programs_and_engines(cards))
+
+        assert on_two_cards(steps) == [(0, 1)] * CARDS
+
+
+def whole_models():
+    """A program for each of the two cards."""
+    return [transformer.Transformer().one_card()] * CARDS
+
+
+def with_no_steps():
+    """A program that no card will load."""
+    program = sp.Program()
+    program.output(program.input(4))
+    return program
+
+
+def programs_and_engines(cards):
+    """How many programs each card holds, and how many engines are idle."""
+    found = []
+    for card in cards:
+        identity = yield from card.identify()
+        found.append((identity.programs, identity.idle_engines))
+    return found

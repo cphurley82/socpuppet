@@ -46,7 +46,8 @@ The host says what it does on its console, "host", a line each:
   manager reads while the first user's run waits.
 - `tokens ...`: the letters the cards answered the prompt with.
 - `beside ...`: with two users, the letters a card answered the second
-  with meanwhile, a line for each card it is on.
+  with meanwhile, a line for each card it is on; and in a scenario, what
+  it answers with before the mend and after.
 - `then ...`: with several engines and a third user, the letters that one
   is answered with, once it has an engine, and the second after it.
 - `engines idle again: ...`: with several engines and two users or more, how
@@ -64,7 +65,13 @@ from collections.abc import Sequence
 from socpuppet import transformer
 from socpuppet.accelerator_host import Card, CardUser
 from socpuppet.accelerator_program import Program
-from socpuppet.blade_scenarios import SCENARIOS, Faults, Scenario, play
+from socpuppet.blade_scenarios import (
+    SCENARIOS,
+    SHARED_SCENARIOS,
+    Faults,
+    Scenario,
+    play,
+)
 from socpuppet.boards.accelerator import (
     bring_up_the_cards,
     bring_up_the_switch,
@@ -139,19 +146,24 @@ def blade(
     the cache.
 
     With `channels`, each card has so many data channels, one for each of
-    several users of it. With two or more, and no `scenario`, the host has
-    two users beside its fabric manager, which keeps the cards: one answers
-    the prompt on a channel of every card, and the other answers it too, on
-    a channel of card `SHARED` alone.
+    several users of it. With two or more the host has two users beside its
+    fabric manager, which keeps the cards: one answers the prompt on a channel
+    of every card, and the other answers it too, on a channel of card `SHARED`
+    alone.
 
-    Each card has `engines` tensor engines. With two or more, and no
-    `scenario`, each user has its programs activated (`sp.Card.activate`), so
-    an engine of each card they are on is its own (docs/models/card-engines.md):
-    of two users, the second is answered while a run of the first's waits.
+    Each card has `engines` tensor engines. With two or more each user
+    has its programs activated (`sp.Card.activate`), so an engine of each card
+    they are on is its own (docs/models/card-engines.md): of two users, the
+    second is answered while a run of the first's waits.
     The second has `instances` of its model, each on a card of its own, from
     card `SHARED` on. With three channels or more a third user wants an engine
     of card `SHARED` afterwards: if there is none, the second leaves that card,
     and goes on with the instances it has elsewhere, if any.
+
+    That is with no `scenario`. In one the host is one user, and activates
+    nothing, but in one of `SHARED_SCENARIOS`, with two channels and two
+    engines or more: then the second user is there too, with its `instances`.
+    There is no third.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -167,6 +179,13 @@ def blade(
         raise ValueError(
             f"The blade was asked for {instances} instances of its second "
             f"user's model, and has a card for 1 to {CARDS}."
+        )
+    if instances > 1 and scenario not in (None, *SHARED_SCENARIOS):
+        raise ValueError(
+            f"The blade was asked for {instances} instances of its second "
+            f"user's model in the scenario {scenario!r}, which has one user. "
+            "A second can be there in "
+            f"{', '.join(repr(each) for each in SHARED_SCENARIOS)}."
         )
     if instances > 1 and (channels < 2 or engines < 2):
         raise ValueError(
@@ -243,7 +262,16 @@ def _the_host(
         )
         if scenario is None
         else functools.partial(
-            _play, scenario, card_programs, split=split, cache=cache
+            _play,
+            scenario,
+            card_programs,
+            split=split,
+            cache=cache,
+            beside=(
+                _cards_from_the_shared_one(instances)
+                if two_users and activates and scenario in SHARED_SCENARIOS
+                else ()
+            ),
         )
     )
     host = add_scripted_host(
@@ -421,8 +449,8 @@ def _answer_users_with_engines_of_their_own(
     )
     activations = yield from activate_together(spam, handles)
     eggs = Instances(cards, whole)
-    for number in range(SHARED, SHARED + instances):
-        yield from eggs.start(number % CARDS)
+    for number in _cards_from_the_shared_one(instances):
+        yield from eggs.start(number)
     yield from say(f"in use {(yield from _channels_in_use())}")
     yield from say(f"engines idle: {(yield from _idle_engines(cards))}")
     yield from _answer_beside_a_waiting_run(
@@ -466,6 +494,11 @@ def _answer_a_third_user(
             f"{(yield from _letters(eggs, number))}"
         )
     yield from ham.leave(SHARED)
+
+
+def _cards_from_the_shared_one(count: int) -> list[int]:
+    """The numbers of `count` cards: card `SHARED`, and those after it."""
+    return [(SHARED + n) % CARDS for n in range(count)]
 
 
 def _letters(instances: Instances, card: int) -> Steps[str]:
@@ -583,6 +616,7 @@ def _play(
     *,
     split: Split,
     cache: bool,
+    beside: Sequence[int],
 ) -> Steps[None]:
     """The host's script in a scenario: the cards and switch opened."""
     cards = yield from bring_up_the_cards(images=card_programs.images())
@@ -598,6 +632,7 @@ def _play(
         split=split,
         say=say,
         cache=cache,
+        beside=beside,
     )
 
 

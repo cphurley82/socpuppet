@@ -11,6 +11,10 @@ through a request, after `BEFORE_THE_FAULT` of its tokens, and what was
 lost with it is the cards' caches: so the host runs the tokens so far
 through the cards again before it goes on (`take_up_again`).
 
+In some (`SHARED_SCENARIOS`) the cards may have a second user, whose model is
+whole on each card it is on (`beside`): what goes wrong with the first's job is
+nothing to it.
+
 `play` is the host's steps in a scenario, and `Faults` is what goes wrong,
 done by the host as a person at its console would do it. The steps are the
 same on every host, which only carries them out: the blade's scripted host
@@ -21,13 +25,13 @@ simulator, which a program outside it need not have.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Literal
 
 from socpuppet import transformer
 from socpuppet.accelerator_host import (
     Card,
+    CardUser,
     Handle,
     reset_through_its_register,
 )
@@ -36,11 +40,10 @@ from socpuppet.collectives import (
     Communicator,
     finish_together,
     how_it_ended,
-    load_together,
     run_together,
     start_together,
 )
-from socpuppet.errors import CollectiveError, StaleHandle
+from socpuppet.errors import CardWasReset, CollectiveError, StaleHandle
 from socpuppet.fabric_manager import (
     LOOKS,
     FabricManager,
@@ -51,6 +54,7 @@ from socpuppet.fabric_manager import (
 )
 from socpuppet.ops import Steps
 from socpuppet.transformer import PROMPT, TOKENS, Split, programs
+from socpuppet.workloads import Group, OtherUser, Say
 
 #: What can go wrong on the blade, each a scenario of its own
 #: (docs/blade.md#when-things-go-wrong).
@@ -68,6 +72,12 @@ SCENARIOS: tuple[Scenario, ...] = (
     "route to nobody",
     "late card",
 )
+#: The ones that a second user of the cards can be there for.
+SHARED_SCENARIOS: tuple[Scenario, ...] = (
+    "link down",
+    "card reset",
+    "card reset mid-job",
+)
 #: The card each scenario goes wrong on, and the switch's port it is on.
 UNLUCKY = 2
 LATE = 3
@@ -76,10 +86,6 @@ NOBODY = 0x3FF
 #: With a cache on the cards, how many tokens of the answer the cards have
 #: given when the fault comes.
 BEFORE_THE_FAULT = TOKENS // 2
-
-#: How the host's software says a line: on the scripted host's console, or
-#: wherever a host outside the simulation keeps what it said.
-type Say = Callable[[str], Steps[None]]
 
 
 class Faults:
@@ -120,6 +126,7 @@ def play(
     split: Split,
     say: Say,
     cache: bool = False,
+    beside: Sequence[int] = (),
 ) -> Steps[None]:
     """🧵 The host's steps in `scenario`, on any host that carries them out.
 
@@ -127,9 +134,28 @@ def play(
     not yet up, and is given the cards' accelerator IDs `ids`, in their
     order. `faults` does what goes wrong, and `say` says each line of what
     the host saw and did. With `cache`, the cards keep a key-value cache.
+
+    `beside` is the cards that a second user has the whole model on, each an
+    instance (`socpuppet.workloads.Instances`), in one of `SHARED_SCENARIOS`.
+    Both users then have a channel of each card they are on and an engine of
+    their own there: those cards need two of each. What goes wrong with the
+    first's job is nothing to the second, but where its own card was reset.
     """
+    if beside and scenario not in SHARED_SCENARIOS:
+        raise ValueError(
+            f"The scenario {scenario!r} has one user of the cards. A second "
+            "can be beside it in "
+            f"{', '.join(repr(each) for each in SHARED_SCENARIOS)}."
+        )
     show = _Scenarios(
-        cards, fabric, faults, ids=ids, split=split, say=say, cache=cache
+        cards,
+        fabric,
+        faults,
+        ids=ids,
+        split=split,
+        say=say,
+        cache=cache,
+        beside=beside,
     )
     yield from {
         "link down": show.link_down,
@@ -142,7 +168,7 @@ def play(
 
 
 def break_mid_job(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     programs: Sequence[Program],
     handles: Sequence[int],
     fault: Steps[None],
@@ -184,7 +210,7 @@ def break_mid_job(
 
 
 def answer_before_the_fault(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     output_lengths: Sequence[int],
     *,
@@ -210,7 +236,7 @@ def answer_before_the_fault(
 
 
 def take_up_again(
-    cards: Sequence[Card],
+    cards: Sequence[CardUser],
     handles: Sequence[int],
     output_lengths: Sequence[int],
     before: Sequence[int],
@@ -272,8 +298,11 @@ class _Scenarios:
         split: Split,
         say: Say,
         cache: bool,
+        beside: Sequence[int],
     ) -> None:
         self._cards = list(cards)
+        self._group = Group(cards, shares=bool(beside))
+        self._other = OtherUser(cards, beside, say)
         self._fabric = fabric
         self._faults = faults
         self._ids = tuple(ids)
@@ -292,12 +321,16 @@ class _Scenarios:
         the moment, which in one kernel is the same every time.
         """
         yield from self._fabric.bring_up(self._ids)
+        yield from self._other.start()
         handles = yield from self._load(self._programs)
         before = yield from self._break_mid_job(
             handles, self._hold_down(UNLUCKY)
         )
-        handles = yield from self._mend_and_load_again(handles)
+        yield from self._other.go_on()
+        handles = yield from self._mend_and_load_again()
+        yield from self._other.come_back()
         yield from self._answer_with(handles, before)
+        yield from self._other.answer()
 
     def card_reset(self) -> Steps[None]:
         """A card is reset by someone other than the host's runtime.
@@ -311,11 +344,15 @@ class _Scenarios:
         where it was, for the card's cache went with its program.
         """
         yield from self._fabric.bring_up(self._ids)
+        yield from self._other.start()
         handles = yield from self._load(self._programs)
         before: list[int] = []
         if self._cache:
             before = yield from answer_before_the_fault(
-                self._cards, handles, self._output_lengths(), say=self._say
+                self._group.users,
+                handles,
+                self._output_lengths(),
+                say=self._say,
             )
         else:
             yield from self._answer_with(handles)
@@ -323,8 +360,11 @@ class _Scenarios:
         try:
             yield from self._answer_with(handles, before, lost=False)
         except StaleHandle:
+            yield from self._other.go_on()
             handles = yield from self._mend_and_load_the_stale(handles)
+            yield from self._other.come_back()
             yield from self._answer_with(handles, before)
+            yield from self._other.answer()
 
     def card_reset_mid_job(self) -> Steps[None]:
         """A card is reset while the four are in the middle of a collective.
@@ -337,12 +377,16 @@ class _Scenarios:
         `link_down`.
         """
         yield from self._fabric.bring_up(self._ids)
+        yield from self._other.start()
         handles = yield from self._load(self._programs)
         before = yield from self._break_mid_job(
             handles, self._reset(UNLUCKY, "mid-job")
         )
-        handles = yield from self._mend_and_load_again(handles)
+        yield from self._other.go_on()
+        handles = yield from self._mend_and_load_again()
+        yield from self._other.come_back()
         yield from self._answer_with(handles, before)
+        yield from self._other.answer()
 
     def route_to_nobody(self) -> Steps[None]:
         """A card's program names an accelerator ID that has no route.
@@ -367,7 +411,7 @@ class _Scenarios:
             yield from self._answer_with(handles)
         except CollectiveError as failure:
             yield from _say_how_each_ended(failure, self._say)
-            handles = yield from self._mend_and_load_again(handles)
+            handles = yield from self._mend_and_load_again()
         yield from self._answer_with(handles)
 
     def late_card(self) -> Steps[None]:
@@ -383,16 +427,15 @@ class _Scenarios:
         left_out = yield from self._fabric.bring_up(self._ids, degraded=True)
         for number in left_out:
             yield from self._say(f"saw card {number} left out of the fabric")
-        three = self._cards[:LATE]
+        three = Group(self._cards[:LATE])
         summing = [_summing(rank, self._ids[:LATE]) for rank in range(LATE)]
-        handles = yield from self._load(summing, three)
-        yield from self._all_reduce_on(three, handles)
+        handles = yield from three.load(summing)
+        yield from self._all_reduce_on(three.users, handles)
         yield from self._say(f"fault: card {LATE}'s link is in")
         yield from self._faults.let_up(LATE)
         yield from self._bring_the_late_card_in()
-        yield from self._all_reduce_on(three, handles)
-        for card, handle in zip(three, handles, strict=True):
-            yield from card.unload(handle)
+        yield from self._all_reduce_on(three.users, handles)
+        yield from three.unload()
         yield from self._answer_with((yield from self._load(self._programs)))
 
     def _break_mid_job(
@@ -406,7 +449,7 @@ class _Scenarios:
         """
         return (
             yield from break_mid_job(
-                self._cards,
+                self._group.users,
                 self._programs,
                 handles,
                 fault,
@@ -429,21 +472,9 @@ class _Scenarios:
         )
         yield from self._faults.reset_card(number)
 
-    def _load(
-        self,
-        loading: Sequence[Program],
-        cards: Sequence[Card] | None = None,
-    ) -> Steps[list[Handle]]:
-        """Load each card's program, by rank, and return the handles.
-
-        Onto `cards`, or every card.
-        """
-        return (
-            yield from load_together(
-                self._cards if cards is None else cards,
-                [program.image() for program in loading],
-            )
-        )
+    def _load(self, loading: Sequence[Program]) -> Steps[list[Handle]]:
+        """Load each card's program, by rank, and return what to run."""
+        return (yield from self._group.load(loading))
 
     def _answer_with(
         self,
@@ -458,7 +489,7 @@ class _Scenarios:
         whether the cards' caches went with it (`take_up_again`).
         """
         answer = yield from take_up_again(
-            self._cards,
+            self._group.users,
             handles,
             self._output_lengths(),
             before,
@@ -472,9 +503,7 @@ class _Scenarios:
         """How long each card's program's output is, by rank."""
         return [program.output_length for program in self._programs]
 
-    def _mend_and_load_again(
-        self, handles: Sequence[int]
-    ) -> Steps[list[Handle]]:
+    def _mend_and_load_again(self) -> Steps[list[Handle]]:
         """Mend the fabric, and load every card's program again.
 
         🎓 An aborted collective leaves its flags half counted, so every
@@ -482,10 +511,7 @@ class _Scenarios:
         made again after one is aborted.
         """
         yield from self._mend()
-        for card, handle in zip(self._cards, handles, strict=True):
-            # A card that was reset holds its program no more.
-            with contextlib.suppress(StaleHandle):
-                yield from card.unload(handle)
+        yield from self._group.unload()
         yield from self._say("did load every card's program again")
         return (yield from self._load(self._programs))
 
@@ -497,12 +523,12 @@ class _Scenarios:
         The other cards keep theirs.
         """
         stale = []
-        for number, (card, handle) in enumerate(
-            zip(self._cards, handles, strict=True)
+        for number, (user, handle) in enumerate(
+            zip(self._group.users, handles, strict=True)
         ):
             try:
-                yield from card.check(handle)
-            except StaleHandle:
+                yield from user.check(handle)
+            except (StaleHandle, CardWasReset):
                 yield from self._say(
                     f"saw card {number} was reset: its program's handle is "
                     "stale"
@@ -511,8 +537,8 @@ class _Scenarios:
         yield from self._mend()
         fresh = list(handles)
         for number in stale:
-            fresh[number] = yield from self._cards[number].load(
-                self._programs[number].image()
+            fresh[number] = yield from self._group.load_one(
+                number, self._programs[number]
             )
             yield from self._say(f"did load card {number}'s program again")
         return fresh
@@ -548,7 +574,7 @@ class _Scenarios:
             yield from self._say(str(event))
 
     def _all_reduce_on(
-        self, cards: Sequence[Card], handles: Sequence[int]
+        self, cards: Sequence[CardUser], handles: Sequence[int]
     ) -> Steps[None]:
         """All-reduce on `cards`, and say whether the sums are numpy's."""
         import numpy as np

@@ -75,6 +75,26 @@ A_WHILE = sp.ms(20)
 #: What the host says it did about a cache that was lost: the first words
 #: of each line.
 WITH_A_CACHE_LOST = ("answer with", "load", "run ")
+#: A card of the second user's that nothing happens to: the one after the card
+#: the users share, which is the unlucky one.
+ELSEWHERE = SHARED + 1
+#: What the blade is given for a second user in a scenario, with an instance
+#: on each of those two.
+SHARING = {"channels": 2, "engines": 2, "instances": 2}
+#: What the host says of the instance on the unlucky card once it was reset.
+INSTANCE_LOST = (
+    f"saw card {UNLUCKY}'s other user lose its channel, and its program and "
+    "its engine with it"
+)
+#: What it says, in such a scenario, of what each user lost and has.
+OF_THE_TWO_USERS = (
+    f"saw card {UNLUCKY}'s other user",
+    f"saw card {ELSEWHERE}'s other user",
+    "beside",
+    "did load",
+    "did start",
+    "tokens",
+)
 #: With a cache, how many times the cards' programs are run to answer the
 #: prompt: once for each of its tokens, and for each of the answer's but
 #: the last.
@@ -649,6 +669,116 @@ class TestTheBladeWhenThingsGoWrong:
 
 
 @pytest.mark.platform
+class TestWhatGoesWrongWithOneUserOfTheCardsIsNothingToTheOther:
+    """The second user has the whole model on card `UNLUCKY`, and on card
+    `ELSEWHERE`. Its answers are numpy's whatever becomes of the first's job, and
+    it loses only what a reset takes."""
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_link_that_goes_down_leaves_it_all_it_has(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario="link down",
+            **SHARING,
+            **cards(firmware, cards_run),
+        )
+
+        answers = [
+            f"beside card {number}'s other user: {numpy_s_answer}"
+            for number in (UNLUCKY, ELSEWHERE)
+        ]
+        assert the_host_s_lines(transcript, OF_THE_TWO_USERS) == [
+            # While the link is down,
+            *answers,
+            "did load every card's program again",
+            f"tokens {numpy_s_answer}",
+            # and once it is up.
+            *answers,
+        ]
+
+    @pytest.mark.parametrize("cache", [False, True])
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_card_reset_mid_job_takes_its_instance_there_alone(
+        self, the_blade, firmware, numpy_s_answer, cards_run, cache
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            scenario="card reset mid-job",
+            cache=cache,
+            **SHARING,
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        assert the_host_s_lines(transcript, OF_THE_TWO_USERS) == [
+            INSTANCE_LOST,
+            f"beside card {ELSEWHERE}'s other user: {numpy_s_answer}",
+            "did load every card's program again",
+            f"did start card {UNLUCKY}'s other user again",
+            f"tokens {numpy_s_answer}",
+            f"beside card {ELSEWHERE}'s other user: {numpy_s_answer}",
+            f"beside card {UNLUCKY}'s other user: {numpy_s_answer}",
+        ]
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_a_card_reset_between_jobs_costs_each_what_it_had_on_that_card(
+        self, the_blade, firmware, numpy_s_answer, cards_run, cores
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            cores,
+            scenario="card reset",
+            **SHARING,
+            **cards(firmware, cards_run, from_rom=True),
+        )
+
+        assert the_host_s_lines(transcript, OF_THE_TWO_USERS) == [
+            f"tokens {numpy_s_answer}",
+            INSTANCE_LOST,
+            f"beside card {ELSEWHERE}'s other user: {numpy_s_answer}",
+            f"did load card {UNLUCKY}'s program again",
+            f"did start card {UNLUCKY}'s other user again",
+            f"tokens {numpy_s_answer}",
+            f"beside card {ELSEWHERE}'s other user: {numpy_s_answer}",
+            f"beside card {UNLUCKY}'s other user: {numpy_s_answer}",
+        ]
+
+
+@pytest.mark.platform
+class TestAScenarioForOneUserOfTheCards:
+    @pytest.mark.parametrize("scenario", ["route to nobody", "late card"])
+    def test_has_one_on_cards_with_room_for_two(
+        self, the_blade, numpy_s_answer, scenario
+    ):
+        transcript = the_blade(
+            "tensor parallel", 1, scenario=scenario, channels=2, engines=2
+        )
+
+        assert the_host_s_lines(transcript, ("beside", "tokens")) == [
+            f"tokens {numpy_s_answer}"
+        ]
+
+    def test_is_not_played_with_a_second(self):
+        steps = play(
+            "late card",
+            cards=[],
+            fabric=None,
+            faults=None,
+            ids=IDS,
+            split="tensor parallel",
+            say=None,
+            beside=[SHARED],
+        )
+
+        with pytest.raises(ValueError, match="'late card' has one user"):
+            next(steps)
+
+
+@pytest.mark.platform
 class TestALateCardWhoseLinkTakesLongToComeUp:
     # As it may on a host outside the simulation, whose watch is timed by
     # the wall while the cards' simulation runs as fast as it can.
@@ -733,6 +863,17 @@ class TestTheBladeBoard:
                 channels=2,
                 engines=2,
                 instances=instances,
+            )
+
+    def test_asked_for_instances_in_a_scenario_for_one_user_is_refused(self):
+        with pytest.raises(ValueError, match="'late card', which has one"):
+            blade(
+                sp.Board(),
+                split="tensor parallel",
+                scenario="late card",
+                channels=2,
+                engines=2,
+                instances=2,
             )
 
     @pytest.mark.parametrize(("channels", "engines"), [(2, 1), (0, 2)])

@@ -351,6 +351,16 @@ flowchart LR
 
 How to read it: three pieces of the host's software take a turn each. The **runtime** (`sp.Card`, and `finish_together` over it) knows how runs ended; the **fabric manager** knows the links, the IDs and the routes; and the host's own script, the only one that knows what the programs are for, loads them again.
 
+**With a second user of the cards**, in the first three scenarios, the host shows what a fault costs a neighbour. `blade(..., scenario="card reset mid-job", channels=2, engines=2, instances=2)` puts [eggs](#an-engine-for-each-of-them), the whole model, on cards 2 and 3 beside spam's split one, each user with a channel and an engine of its own on every card it is on (`beside=` of `socpuppet.blade_scenarios.play`):
+
+| Scenario | What spam loses | What eggs loses |
+|---|---|---|
+| `"link down"` | Its runs. | Nothing: its model needs no link, so it answers on both cards while card 2's is down. |
+| `"card reset"` | Card 2's program, and its channel and engine there. | Its instance on card 2, the same way. The one on card 3 goes on answering. |
+| `"card reset mid-job"` | Its runs, and what it had on card 2. | The same instance, and no more. |
+
+💡 A reset is the whole card's: it ends every user's channel, whoever asked for it, and nobody's comes back with the card. So once the fabric manager has mended the fabric each user opens another channel of card 2, loads its program there and activates it. The host says `saw card 2's other user lose its channel, …` and `did start card 2's other user again`, and eggs's answers are on the `beside …` lines, before the mend and after.
+
 ### With a cache, a fault costs the cache
 
 Without a cache a card holds nothing between runs, so the cards answer again from the top and nobody can tell. With `cache=True` they hold the request's keys and values, and the scenarios are played harder: the fault comes **part way through a request**, after four of its eight tokens. The tests hold three of the five so: `"link down"`, `"card reset"` and `"card reset mid-job"`.
@@ -657,8 +667,8 @@ for line in run.transcript.lines:
 - **`cache=True`** has the cards keep a [key-value cache](#the-key-value-cache): a run a token.
 - **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
-- **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. A line before it, `in use …`, says which data channels of each card are enabled. With a `scenario` the cards have the channels, and the host is one program still.
-- **`engines=2`** gives each card two engines, and each user [an engine of its own](#an-engine-for-each-of-them) on every card it is on; with `channels=2` too, `beside …` then comes before `tokens …`. `engines idle: …` says how many of each card's are left. With those two, **`instances=n`** puts the second user's model on n of the cards, a `beside …` line for each, and `channels=3` brings a third user: `refused …` and `did …` say how it came by an engine, and `then …` what it and the second are answered with. `engines idle again: …` comes once all have gone. With a `scenario` the cards have the engines, and nothing is activated.
+- **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. A line before it, `in use …`, says which data channels of each card are enabled. With a `scenario` the cards have the channels, and the host is one program still, except in [the first three](#when-things-go-wrong) with `engines=2` too.
+- **`engines=2`** gives each card two engines, and each user [an engine of its own](#an-engine-for-each-of-them) on every card it is on; with `channels=2` too, `beside …` then comes before `tokens …`. `engines idle: …` says how many of each card's are left. With those two, **`instances=n`** puts the second user's model on n of the cards, a `beside …` line for each, and `channels=3` brings a third user: `refused …` and `did …` say how it came by an engine, and `then …` what it and the second are answered with. `engines idle again: …` comes once all have gone. With a `scenario` nothing is activated, unless there are two channels too: then [the first three](#when-things-go-wrong) have the second user in them.
 - **`boots_from_host=True`** makes them [cards with no flash](#cards-that-boot-from-the-host), on either, which the host boots.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 
