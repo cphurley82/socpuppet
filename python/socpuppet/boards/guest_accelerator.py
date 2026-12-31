@@ -164,6 +164,7 @@ def guest_accelerator(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> GuestAcceleratorBoard:
     """Describe the cards, each served to a QEMU guest by a host of its own.
 
@@ -193,6 +194,9 @@ def guest_accelerator(
     With `errors`, each card reports its errors to its host
     (docs/models/card-errors.md), and has `memory_errors` for 🧵 Python to give
     it some by.
+
+    `engines` is how many tensor engines each card has, 1 to 16, for as many
+    programs at once (docs/models/card-engines.md).
     """
     _refuse_cards_a_guest_has_no_room_for(cards)
     scripts: Sequence[Script | None] = (
@@ -217,6 +221,7 @@ def guest_accelerator(
             neighbours=neighbours,
             channels=channels,
             errors=errors,
+            engines=engines,
         )
         placed.append(card)
         hosts.append(host)
@@ -422,11 +427,13 @@ def _add_a_card_and_its_host(
     neighbours: int = 0,
     channels: int = 0,
     errors: bool = False,
+    engines: int = 1,
 ) -> tuple[AcceleratorCard, PlacedVfioUserHost]:
     """Card `number`, and the host that serves it to the guest.
 
     With `neighbours`, it has a forwarder with a port for each of so many, and
-    with `channels` so many data channels. With `errors` it reports them.
+    with `channels` so many data channels. With `errors` it reports them. It
+    has so many `engines`.
     """
     group = card_group(platform, number)
     card = add_accelerator_function(
@@ -440,6 +447,7 @@ def _add_a_card_and_its_host(
         neighbours=neighbours,
         channels=channels,
         errors=errors,
+        engines=engines,
     )
     host = group.add(
         "host",

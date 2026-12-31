@@ -110,6 +110,18 @@ class TestAGuestAcceleratorBoardOfCardsWithDataChannels:
         ] * 2
 
 
+class TestAGuestAcceleratorBoardOfCardsWithSeveralEngines:
+    def test_gives_each_card_so_many(self):
+        board = guest_accelerator(cards=2, engines=4)
+
+        assert [len(card.engines) for card in board.cards] == [4, 4]
+
+    def test_gives_each_card_one_unless_it_is_asked_for_more(self):
+        board = guest_accelerator(cards=2)
+
+        assert [len(card.engines) for card in board.cards] == [1, 1]
+
+
 class TestAGuestAcceleratorBoardOfCardsThatReportTheirErrors:
     def test_has_one_more_vector_in_front_of_each_for_its_events(self):
         board = guest_accelerator(cards=2, channels=3, errors=True)
