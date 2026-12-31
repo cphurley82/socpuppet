@@ -772,15 +772,29 @@ class CardUser(abc.ABC):
             "use the handle that load gives."
         )
 
+    def _version_spoken(
+        self, ask: Callable[[Request], Steps[object]]
+    ) -> Steps[int]:
+        """Which version of the host interface the card's firmware speaks.
+
+        If it has not said since it last started, it is asked in the way of
+        `ask`, and again if it was reset before its answer was here: it may
+        have other firmware since.
+        """
+        while self._speaks is None:
+            life = self._life
+            identity = yield from self._identity(ask)
+            if self._life == life:
+                self._speaks = identity.interface_version
+        return self._speaks
+
     def _refuse_firmware_with_no_activations(self) -> Steps[None]:
         """Raise AcceleratorError if the firmware cannot activate a program."""
-        if self._speaks is None:
-            identity = yield from self._identity(self._ask_unless_lost)
-            self._speaks = identity.interface_version
-        if self._speaks < accelerator_identity.INTERFACE_VERSION_SEVENTH:
+        speaks = yield from self._version_spoken(self._ask_unless_lost)
+        if speaks < accelerator_identity.INTERFACE_VERSION_SEVENTH:
             raise AcceleratorError(
                 "The card's firmware is from before there were activations: "
-                f"it speaks version {self._speaks} of the host interface, and "
+                f"it speaks version {speaks} of the host interface, and "
                 "they came with version "
                 f"{accelerator_identity.INTERFACE_VERSION_SEVENTH}. A run can "
                 "still name the program itself, by the handle that load() "
@@ -945,12 +959,11 @@ class Card(CardUser):
 
         It would leave a channel that is enabled unanswered.
         """
-        if self._speaks is None:
-            self._speaks = (yield from self.identify()).interface_version
-        if self._speaks < accelerator_identity.INTERFACE_VERSION_FIFTH:
+        speaks = yield from self._version_spoken(self._ask_expecting_ok)
+        if speaks < accelerator_identity.INTERFACE_VERSION_FIFTH:
             raise NoChannel(
                 "The card's firmware is from before cards had channels: it "
-                f"speaks version {self._speaks} of the host interface, and "
+                f"speaks version {speaks} of the host interface, and "
                 "channels came with version "
                 f"{accelerator_identity.INTERFACE_VERSION_FIFTH}. Give the "
                 "card newer firmware, or load and run on the card itself."
