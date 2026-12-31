@@ -604,6 +604,29 @@ inline Program CountStartsThen(bool sleep, std::uint64_t ask_at = 0) {
   return program;
 }
 
+// A program that, the first time it runs, writes ones to the word at
+// `address` for ever, and once it has been reset only sleeps (`address` is
+// as for StoreWordThenSleep). Nearly every instruction is a store, so at
+// whatever moment the CPU is stopped, it was about to make one.
+inline Program StoreForEverUntilResetThenSleep(std::uint64_t address) {
+  constexpr std::int32_t kStores = 32;
+  Program program;
+  program.push_back(Auipc(kT0, 0));
+  program.push_back(Lw(kT1, kT0, kResultOffset));
+  program.push_back(Li(kT2, 1));
+  program.push_back(Sw(kT2, kT0, kResultOffset));
+  program.push_back(Lui(kT0, static_cast<Word>(address >> 12U)));
+  // Not the first time: past the stores and the jump back to them.
+  program.push_back(Bne(kT1, kZero, (kStores + 2) * 4));
+  for (std::int32_t store = 0; store < kStores; ++store) {
+    program.push_back(
+        Sw(kT2, kT0, static_cast<std::int32_t>(address & 0xFFFU)));
+  }
+  program.push_back(Jal(kZero, -kStores * 4));
+  AppendSleepForEver(program);
+  return program;
+}
+
 // A program that switches floating point on, moves `value` into a
 // floating-point register and back out, stores what came out as its result
 // and sleeps. On a core with no floating point the move is an illegal

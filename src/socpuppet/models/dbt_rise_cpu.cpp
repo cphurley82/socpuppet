@@ -21,6 +21,7 @@
 #include "socpuppet/models/hart_registers.h"
 #include "socpuppet/models/tie_low.h"
 #include "socpuppet/platform/debugged_cpus.h"
+#include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
 
@@ -103,7 +104,7 @@ constexpr unsigned kTimehCsr = 0xC81;
 
 // DBT-RISE's CPU. It keeps to itself how far ahead of the simulation's
 // clock it has run, which an access it makes outside the bus has to carry
-// as a bus access does. This lets that out.
+// as a bus access does, and that it has been reset. This lets both out.
 struct CoreComplex : sysc::riscv::core_complex<> {
   using core_complex::core_complex;
 
@@ -125,6 +126,10 @@ struct CoreComplex : sysc::riscv::core_complex<> {
   }
 
   sc_core::sc_time Lead() { return quantum_keeper.get_local_time(); }
+
+  // Whether the core has been reset and has not started over since: its
+  // reset is high, or has been and the core has yet to find out.
+  bool HasAResetToTake() const { return reset_seen || rst_i.read(); }
 };
 
 }  // namespace
@@ -254,8 +259,17 @@ struct DbtRiseCpu::Core {
   // for "loosely timed", and only bind to their like.
   using FromCore = tlm_utils::simple_target_socket<Core, scc::LT>;
 
+  // 🎓 A reset stops a real CPU at once. This core waits for the clock in
+  // the middle of an instruction, a quantum at the most, and carries that
+  // one out before it finds out that it was reset. So what the instruction
+  // asks of the bus is dropped here. ⚠️ One that goes to memory directly
+  // (DMI, below) does not come this way, and lands.
   void b_transport(tlm::tlm_generic_payload& transaction,
                    sc_core::sc_time& delay) {
+    if (complex_.HasAResetToTake()) {
+      DropAccess(transaction);
+      return;
+    }
     cpu_.socket->b_transport(transaction, delay);
   }
   // Direct memory access (DMI): the core asks a memory for a pointer to

@@ -368,33 +368,45 @@ TEST(WhenAMemoryWithdrawsDirectAccess, TheCpuGoesBackToTheBus) {
 }
 
 // A CPU whose reset line a test drives, with a RAM for its program, which
-// it runs up to 100 us ahead of the clock unless told.
+// it runs up to 100 us ahead of the clock unless told, and a device that
+// writes down each access to it.
 struct CpuWithItsResetInATestsHands {
   static constexpr std::uint64_t kResetVector = 0x8000'0000;
+  static constexpr std::uint64_t kDeviceBase = 0x1000'0000;
 
   explicit CpuWithItsResetInATestsHands(
       const Drive& reset,
       sc_core::sc_time quantum = sc_core::sc_time{100, sc_core::SC_US})
-      : platform{WithALineDriver(reset)} {
+      : platform{WithALineDriverAndADevice(reset)} {
     platform.SetQuantum(quantum);
     AddTheCpu(platform, "cpu", {{"xlen", 64}, {"reset_vector", kResetVector}});
-    platform.Add(
-        "bus", "router",
-        {{"outputs", 1}, {"out0.base", kResetVector}, {"out0.size", 0x1000}});
+    platform.Add("bus", "router",
+                 {
+                     {"outputs", 2},
+                     {"out0.base", kResetVector},
+                     {"out0.size", 0x1000},
+                     {"out1.base", kDeviceBase},
+                     {"out1.size", 0x1000},
+                 });
     platform.Add("ram", "memory", {{"size", 0x1000}});
+    platform.Add("device", "recording_target");
     platform.Add("reset", "line_driver");
     platform.Bind("cpu.socket", "bus.target");
     platform.Bind("bus.out0", "ram.socket");
+    platform.Bind("bus.out1", "device.socket");
     platform.Bind("reset.line", "cpu.reset");
     platform.Elaborate();
   }
 
-  static socpuppet::Registry WithALineDriver(const Drive& reset) {
+  socpuppet::Registry WithALineDriverAndADevice(const Drive& reset) {
     socpuppet::Registry registry = socpuppet::BuiltinComponents();
     AddLineDriver(registry, "line_driver", reset);
+    AddRecordingTarget(registry, "recording_target", accesses);
     return registry;
   }
 
+  // Before the platform, whose device writes to it.
+  std::vector<RecordedAccess> accesses;
   socpuppet::Platform platform;
 };
 
@@ -420,6 +432,33 @@ TEST(WhenAResetPulseComesAndGoesWhileABusyCpuIsAheadOfTheClock,
   EXPECT_EQ(ResultWordOf(with_cpu.platform,
                          CpuWithItsResetInATestsHands::kResetVector, 0),
             2U);
+}
+
+// 🎓 A CPU model that is ahead of the clock lets it catch up in the middle
+// of an instruction, and finds out about a reset only after that one. By
+// then the reset may be long over, and whatever was reset with the CPU set
+// up afresh: an access by the program from before the reset would undo it.
+TEST(WhenABusyCpuIsResetWithAStoreWaitingForTheClockToCatchUp,
+     NothingOfItsOldProgramReachesADeviceAfterTheReset) {
+  constexpr sc_core::sc_time_unit kUs = sc_core::SC_US;
+  // In the middle of a quantum of 100 us, and over well before its end.
+  const sc_core::sc_time the_reset{350, kUs};
+  CpuWithItsResetInATestsHands with_cpu{[&](LineDriver& reset) {
+    reset.WaitFor(the_reset);
+    reset.Set(true);
+    reset.WaitFor(sc_core::sc_time{1, kUs});
+    reset.Set(false);
+  }};
+  const riscv::Program program = riscv::StoreForEverUntilResetThenSleep(
+      CpuWithItsResetInATestsHands::kDeviceBase);
+  with_cpu.platform.DebugWrite("cpu.socket",
+                               CpuWithItsResetInATestsHands::kResetVector,
+                               std::as_bytes(std::span{program}));
+
+  with_cpu.platform.Run(sc_core::sc_time{1, sc_core::SC_MS});
+
+  ASSERT_FALSE(with_cpu.accesses.empty());
+  EXPECT_LT(with_cpu.accesses.back().kernel_time, the_reset);
 }
 
 // 🎓 A CPU model that is ahead of the clock lets it catch up before it goes

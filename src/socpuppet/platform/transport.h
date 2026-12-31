@@ -1,6 +1,7 @@
 #ifndef SOCPUPPET_PLATFORM_TRANSPORT_H_
 #define SOCPUPPET_PLATFORM_TRANSPORT_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -50,6 +51,17 @@ class AtAddress {
   tlm::tlm_generic_payload& transaction_;
   std::uint64_t address_before_;
 };
+
+// Answers an access that goes no further, because whoever made it is being
+// reset and will never use the answer: a write goes nowhere, and a read is
+// all zeros. It is no error, which a CPU would take a trap for.
+inline void DropAccess(tlm::tlm_generic_payload& transaction) {
+  if (transaction.is_read()) {
+    std::fill_n(transaction.get_data_ptr(), transaction.get_data_length(),
+                std::uint8_t{0});
+  }
+  transaction.set_response_status(tlm::TLM_OK_RESPONSE);
+}
 
 // A blocking access through an initiator socket: sets a payload up, sends
 // it and returns the target's response. `delay` goes in as how far ahead of
