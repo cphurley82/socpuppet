@@ -1,5 +1,5 @@
-"""🎭 A card whose firmware is from before there were activations, for the
-tests of a host that asks for one.
+"""🎭 A card whose firmware is from before there were activations, or will not
+say which version it is, for the tests of a host that asks for one.
 
 It is the stand-in for the firmware, made to say and do as the version before
 did. A reset can bring newer firmware, or older, so it is given a version for
@@ -26,6 +26,9 @@ from socpuppet.regs import (
     dma_engine,
 )
 
+#: The number of the channel that a card with data channels keeps for its
+#: driver.
+CONTROL_CHANNEL = 0
 SEVENTH = accelerator_identity.INTERFACE_VERSION_SEVENTH
 OF_ACTIVATIONS = (
     accelerator_request.OPCODE_ACTIVATE,
@@ -33,19 +36,21 @@ OF_ACTIVATIONS = (
 )
 
 
-def firmware_that_speaks(*versions):
+def firmware_that_speaks(*versions, refusals=0):
     """The firmware of a card with one engine that speaks the first of
     `versions` of the host interface, the next once it has been reset, and so
-    on. As with `scripted_firmware`, its `script` goes in the card's CPU slot.
-    `heard` has the opcodes it was asked by each channel, in order, for each
-    time the card started."""
-    return _FirmwareThatSpeaks(versions)
+    on. The first `refusals` times that its control channel asks which, it does
+    not say: it answers that it could not reach the host's memory. As with
+    `scripted_firmware`, its `script` goes in the card's CPU slot. `heard` has
+    the opcodes it was asked by each channel, in order, for each time the card
+    started."""
+    return _FirmwareThatSpeaks(versions, refusals)
 
 
 class _FirmwareThatSpeaks(AcceleratorFirmware):
     """The stand-in, which speaks a version of its own each time it starts."""
 
-    def __init__(self, versions):
+    def __init__(self, versions, refusals):
         super().__init__(
             frontend=FRONTEND_BASE,
             dma=DMA_BASE,
@@ -55,6 +60,7 @@ class _FirmwareThatSpeaks(AcceleratorFirmware):
             memory_errors=MEMORY_ERRORS_BASE,
         )
         self._versions = versions
+        self._refusals = refusals
         self.heard = []
 
     def script(self):
@@ -87,4 +93,11 @@ class _FirmwareThatSpeaks(AcceleratorFirmware):
             return Response(
                 request.id, accelerator_response.STATUS_UNKNOWN_OPCODE
             )
+        if (
+            request.opcode == accelerator_request.OPCODE_IDENTIFY
+            and channel.number == CONTROL_CHANNEL
+            and self._refusals
+        ):
+            self._refusals -= 1
+            return Response(request.id, accelerator_response.STATUS_HOST_MEMORY)
         return (yield from super()._answer(channel, request))

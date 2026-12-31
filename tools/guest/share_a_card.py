@@ -389,6 +389,31 @@ def from_before_with_one_user() -> None:
     )
 
 
+def refuses_to_say() -> None:
+    """Ask a card to activate and deactivate that will not say if it can.
+
+    It refuses the driver's question twice, and then answers it.
+    """
+    with users(1) as (spam,):
+        adds = HOST.carry_out(spam.card.load(adding_ten()))
+        refused = [
+            failure(partial(ask, spam, opcode, adds))
+            for opcode in (
+                accelerator_request.OPCODE_ACTIVATE,
+                accelerator_request.OPCODE_DEACTIVATE,
+            )
+        ]
+        running = HOST.carry_out(spam.card.activate(adds))
+        output = HOST.carry_out(spam.card.run(running, FOUR, len(FOUR)))
+        HOST.carry_out(spam.card.deactivate(running))
+    say(
+        "refuses to say",
+        f"{' and '.join(refused)}; asked again, "
+        f"its engine {', '.join(map(str, running.engines))}; "
+        f"by the activation {verdict(output, FOURTEEN)}",
+    )
+
+
 def ask(
     user: User, opcode: int, handle: int = 0, *, id_: int = OUR_OWN_ID
 ) -> None:
@@ -972,6 +997,7 @@ OTHERS: dict[str, Callable[[], None]] = {
     "full_and_busy": full_and_busy,
     "from_before_activations": from_before_activations,
     "from_before_with_one_user": from_before_with_one_user,
+    "refuses_to_say": refuses_to_say,
     "an_engine_each": an_engine_each,
     "anothers_activation": anothers_activation,
     "killed_with_activations": killed_with_activations,

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from cast import ROM_FOR_A_32_BIT_CPU
-from old_card import OF_ACTIVATIONS, firmware_that_speaks
+from old_card import CONTROL_CHANNEL, OF_ACTIVATIONS, firmware_that_speaks
 from slow_card import slow_firmware
 from socpuppet.boards.accelerator_card import scripted_firmware
 from socpuppet.boards.boot import from_host, from_rom
@@ -55,8 +55,6 @@ CHANNELS_FOR_THE_USERS = 3
 PYTEST = ["pytest", "pluggy", "iniconfig", "packaging", "pygments"]
 #: How many data channels the program's card has.
 CHANNELS = 3
-#: The number of the card's control channel, which its driver keeps to itself.
-THE_DRIVERS = 0
 
 
 def a_shared_card(cards_run, firmware, *, channels, engines=1):
@@ -397,7 +395,7 @@ class TestWhenTheFirmwareOfACardIsFromBeforeThereWereActivations:
         # A life of the card's to each: what its driver asked for itself, and
         # what it sent of the user's.
         lives = firmware.heard[:3]
-        assert [life[THE_DRIVERS] for life in lives] == [
+        assert [life[CONTROL_CHANNEL] for life in lives] == [
             [accelerator_request.OPCODE_IDENTIFY]
         ] * 3
         assert [
@@ -425,6 +423,31 @@ class TestWhenTheFirmwareOfACardIsFromBeforeThereWereActivations:
             accelerator_request.OPCODE_IDENTIFY,
             *OF_ACTIVATIONS,
             accelerator_request.OPCODE_EXECUTE,
+        ]
+
+
+@pytest.mark.long
+@pytest.mark.platform
+class TestWhenACardRefusesToSayWhichVersionItsFirmwareSpeaks:
+    def test_each_request_that_needs_to_know_fails_until_it_has_said(self):
+        firmware = firmware_that_speaks(7, refusals=2)
+        board = guest_accelerator(firmware=[firmware.script], channels=CHANNELS)
+        board.platform.build()
+
+        said = the_scenes(board, "refuses_to_say")
+
+        assert said["refuses to say"] == (
+            "EREMOTEIO and EREMOTEIO; asked again, its engine 0; "
+            "by the activation right"
+        )
+        [life] = firmware.heard
+        # The driver asked for itself each time, and then knew.
+        assert life[CONTROL_CHANNEL] == [
+            accelerator_request.OPCODE_IDENTIFY
+        ] * (2 + 1)
+        # Of the user's that it could not tell of, it sent none.
+        assert [opcode for opcode in life[1] if opcode in OF_ACTIVATIONS] == [
+            *OF_ACTIVATIONS
         ]
 
 

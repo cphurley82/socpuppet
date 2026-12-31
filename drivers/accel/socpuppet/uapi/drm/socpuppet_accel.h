@@ -179,8 +179,9 @@ struct drm_socpuppet_abort {
  * for a program or an activation that this file was not given the handle of, or
  * has unloaded or deactivated. EINVAL for a request that the driver does not
  * know, and for an ACTIVATE or a DEACTIVATE if the card's firmware does not,
- * which the driver asks the card once after each reset. A card with no data
- * channels is not asked, and answers such a request itself.
+ * which the driver asks the card once after each reset. EREMOTEIO for one of
+ * those if the card refuses to say: the driver asks it again at the next. A card
+ * with no data channels is not asked, and answers such a request itself.
  */
 #define DRM_IOCTL_SOCPUPPET_SEND \
 	DRM_IOW(DRM_COMMAND_BASE + DRM_SOCPUPPET_SEND, \
