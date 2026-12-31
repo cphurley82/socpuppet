@@ -381,6 +381,25 @@ class TestWhenTheKernelsDriverRefusesARequest:
         )
 
     @pytest.mark.parametrize(
+        "opcode",
+        [
+            accelerator_request.OPCODE_ACTIVATE,
+            accelerator_request.OPCODE_DEACTIVATE,
+        ],
+    )
+    def test_one_that_the_card_would_not_say_if_it_knows_can_be_asked_again(
+        self, driver_over, opcode
+    ):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_SEND: errno.EREMOTEIO}
+        )
+
+        with pytest.raises(OSError, match="Ask for it again") as refused:
+            list(driver.send(Request(opcode=opcode, id=9).to_bytes()))
+
+        assert refused.value.errno == errno.EREMOTEIO
+
+    @pytest.mark.parametrize(
         ("opcode", "error"),
         [
             pytest.param(0, errno.EINVAL, id="an opcode of nobody's"),

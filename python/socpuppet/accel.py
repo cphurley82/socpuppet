@@ -213,7 +213,8 @@ class _CardFile:
 
         A handle that this file was not given, or has given back, the driver
         refuses in the card's place, and it is the AcceleratorError that the
-        card's own refusal is.
+        card's own refusal is. An activation that the driver could not find out
+        whether the card knows of is an OSError, and may be asked for again.
         """
         yield from ()
         sent = ctypes.create_string_buffer(request, len(request))
@@ -239,6 +240,17 @@ class _CardFile:
                 "accelerator ID is, and a program has one of its data channels",
             ) from error
         except OSError as error:
+            if error.errno == errno.EREMOTEIO:
+                raise OSError(
+                    error.errno,
+                    "The card would not say which version of the host "
+                    "interface its firmware speaks, so its Linux driver cannot "
+                    "tell whether it knows of activations, and has not sent "
+                    "it this request. Ask for it again: the driver asks the "
+                    "card again too. If it goes on, reset the card, which "
+                    "needs root. Until then a run can name the program "
+                    "itself, by the handle that load() gave",
+                ) from error
             opcode = Request.from_bytes(request).opcode
             if (
                 error.errno != errno.EINVAL
