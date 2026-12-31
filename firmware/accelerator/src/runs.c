@@ -40,12 +40,12 @@ struct run {
 	struct work work;
 	/* Where its output goes. */
 	struct host_buffer to_host;
-	/* Why the firmware has told the engine to stop it, as the status to
-	 * answer with, or OK if it has not. */
-	uint32_t stopped_for;
-	/* Whether the card's link has gone down since it began. It may be up
-	 * again. */
-	bool link_went_down;
+	/* Whether the engine has been told to start on it, and to stop. */
+	bool has_started;
+	bool is_to_stop;
+	/* Whether the card's link went down under it. It fails by that, though
+	 * the link may be up again. */
+	bool is_cut_off;
 };
 
 /* A program with an engine set aside for it. It is the program's channel's. */
@@ -232,9 +232,24 @@ static uint32_t status_of_fault(uint32_t fault)
 		return ACCELERATOR_RESPONSE_STATUS_NO_ROUTE;
 	case TENSOR_ENGINE_FAULT_LINK_DOWN:
 		return ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+	case TENSOR_ENGINE_FAULT_ABORTED:
+		return ACCELERATOR_RESPONSE_STATUS_ABORTED;
 	default:
 		return ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT;
 	}
+}
+
+/* What went wrong in the card under `run`, as the status to answer it with, or
+ * OK if nothing did. Of two it is the first that the contract has. */
+static uint32_t what_hit(const struct run *run)
+{
+	if (run->program->is_condemned) {
+		return ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+	}
+	if (run->is_cut_off) {
+		return ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
+	}
+	return ACCELERATOR_RESPONSE_STATUS_OK;
 }
 
 /*
@@ -245,28 +260,23 @@ static uint32_t status_of_fault(uint32_t fault)
  * no patience of its own. The reasons are that the program's memory has an
  * error that could not be put right, that the card's link goes down meanwhile,
  * and that the host asks, by aborting the channel's runs or by disabling the
- * channel. Of several the first counts, which is the contract's order. A
- * channel that was disabled has its run aborted, and nobody reads the answer.
+ * channel. A channel that was disabled has its run aborted, and nobody reads
+ * the answer.
  */
 static void stop_the_run_if_it_is_to(struct engine *engine)
 {
 	struct run *run = &engine->run;
 	const struct work *work = &run->work;
 
-	if (run->stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
+	if (run->is_to_stop) {
 		return;
 	}
-	if (run->program->is_condemned) {
-		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
-	} else if (!errors_watch_the_link() && run->link_went_down) {
-		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
-	} else if (accelerator_frontend_disabled(card_frontend, work->channel) ||
-		   accelerator_frontend_aborts(card_frontend, work->channel, work->request)) {
-		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
-	} else {
-		return;
+	run->is_to_stop = what_hit(run) != ACCELERATOR_RESPONSE_STATUS_OK ||
+			  accelerator_frontend_disabled(card_frontend, work->channel) ||
+			  accelerator_frontend_aborts(card_frontend, work->channel, work->request);
+	if (run->is_to_stop) {
+		tensor_engine_abort(engine->device);
 	}
-	tensor_engine_abort(engine->device);
 }
 
 /*
@@ -274,7 +284,8 @@ static void stop_the_run_if_it_is_to(struct engine *engine)
  * if a step failed. Returns the response to it.
  *
  * What went wrong inside the card is reported first, so that the host never
- * knows less than the user of the run does.
+ * knows less than the user of the run does. If it hit the run, that is what the
+ * run ended with, however the engine stopped.
  */
 static struct response end_the_run(struct engine *engine, uint32_t status, uint32_t failed_at)
 {
@@ -282,12 +293,14 @@ static struct response end_the_run(struct engine *engine, uint32_t status, uint3
 	const struct work *work = &run->work;
 
 	errors_look_at_the_memory();
-	errors_report_the_link(status == ACCELERATOR_RESPONSE_STATUS_LINK_DOWN ? work : NULL);
+	errors_look_at_the_link();
 	if (status == ACCELERATOR_RESPONSE_STATUS_ENGINE_FAULT) {
 		errors_report_the_engine(failed_at, work);
 	}
-	if (run->program->is_condemned) {
-		status = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+	uint32_t hit_by = what_hit(run);
+
+	if (hit_by != ACCELERATOR_RESPONSE_STATUS_OK) {
+		status = hit_by;
 	}
 	run->program = NULL;
 	return (struct response){.id = work->request, .status = status, .detail = failed_at};
@@ -334,11 +347,36 @@ const struct work *runs_work_on(const struct program *program)
 	return NULL;
 }
 
-void runs_note_that_the_link_went_down(void)
+/* Whether the run of `engine` fails by the card's link, which has gone down and
+ * `is_up` again or not. It does if the link refused a step of it, and if it is
+ * still on its steps with the link down. */
+static bool fails_by_the_link(const struct engine *engine, bool is_up)
 {
-	for (uint32_t i = 0; i < engine_count; i++) {
-		engines[i].run.link_went_down = true;
+	uint32_t failed_at;
+
+	if (tensor_engine_finished(engine->device, &failed_at) == -EBUSY) {
+		return !is_up;
 	}
+	return tensor_engine_fault(engine->device) == TENSOR_ENGINE_FAULT_LINK_DOWN;
+}
+
+const struct work *runs_cut_off(bool is_up)
+{
+	const struct work *lowest = NULL;
+
+	for (uint32_t i = 0; i < engine_count; i++) {
+		struct run *run = &engines[i].run;
+
+		if (!has_a_run(&engines[i]) || !run->has_started ||
+		    !fails_by_the_link(&engines[i], is_up)) {
+			continue;
+		}
+		run->is_cut_off = true;
+		if (lowest == NULL) {
+			lowest = &run->work;
+		}
+	}
+	return lowest;
 }
 
 bool runs_look(uint32_t number, uint32_t *channel, struct response *response)
@@ -363,14 +401,8 @@ bool runs_look(uint32_t number, uint32_t *channel, struct response *response)
 			status = ACCELERATOR_RESPONSE_STATUS_HOST_MEMORY;
 		}
 		break;
-	default: {
-		uint32_t fault = tensor_engine_fault(engine->device);
-
-		status = fault == TENSOR_ENGINE_FAULT_ABORTED &&
-					 run->stopped_for != ACCELERATOR_RESPONSE_STATUS_OK
-				 ? run->stopped_for
-				 : status_of_fault(fault);
-	}
+	default:
+		status = status_of_fault(tensor_engine_fault(engine->device));
 	}
 	*channel = run->work.channel;
 	*response = end_the_run(engine, status, failed_at);
@@ -424,8 +456,8 @@ static enum answer begin(struct engine *engine, const struct run *run,
 	}
 	/* What the link did before the run is not the run's, though it may be that
 	 * of others that are under way. */
-	errors_report_the_link(NULL);
-	engine->run.link_went_down = false;
+	errors_look_at_the_link();
+	engine->run.has_started = true;
 	tensor_engine_start(engine->device,
 			    (const void *)(program->at + program->steps_offset +
 					   (uintptr_t)entry->first_step * TENSOR_DESCRIPTOR_SIZE),

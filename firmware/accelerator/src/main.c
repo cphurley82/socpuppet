@@ -16,7 +16,7 @@
  *   3. If the host has enabled it, find out where its rings are, and say
  *      the channel is ready.
  *   4. On a card that reports its errors, see to its event ring in the same
- *      way, and look for errors (errors.c).
+ *      way, and look for errors. Look at the scale-up link on any (errors.c).
  *   5. Look at how each run that is under way goes. Answer it if it has ended,
  *      and have its tensor engine stop it if there is a reason to.
  *   6. Take one request from each channel that has one, in turn, do what it
@@ -417,9 +417,7 @@ int main(void)
 			errors_hear();
 		}
 		errors_look_at_the_memory();
-		if (!runs_are_under_way()) {
-			errors_report_the_link(NULL);
-		}
+		errors_look_at_the_link();
 
 		bool got_on = look_at_the_runs();
 		/* It moves as engines are given out, and each channel has one

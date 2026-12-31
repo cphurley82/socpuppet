@@ -41,7 +41,8 @@ void tensor_engine_abort(const struct device *dev);
 /*
  * Why the last step that could not be carried out could not: one of
  * TENSOR_ENGINE_FAULT_* in <socpuppet/regs/tensor_engine.h>, such as a
- * step for another card that the scale-up link refused.
+ * step for another card that the scale-up link refused. It is _NONE if the
+ * last list was carried out whole.
  */
 uint32_t tensor_engine_fault(const struct device *dev);
 

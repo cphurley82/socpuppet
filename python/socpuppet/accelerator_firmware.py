@@ -131,6 +131,7 @@ _STATUS_OF_FAULT = {
     ),
     tensor_engine.FAULT_NO_ROUTE: accelerator_response.STATUS_NO_ROUTE,
     tensor_engine.FAULT_LINK_DOWN: accelerator_response.STATUS_LINK_DOWN,
+    tensor_engine.FAULT_ABORTED: accelerator_response.STATUS_ABORTED,
 }
 #: The program layouts the firmware takes.
 _VERSIONS = (
@@ -195,11 +196,12 @@ class _Run:
     entry: _Entry
     #: The number of the engine it is on.
     engine: int
-    #: Why the firmware has told the engine to stop it, as the status to
-    #: answer with, or 0 if it has not.
-    stopped_for: int = 0
-    #: Whether the card's link has gone down since it began. It may be up again.
-    link_went_down: bool = False
+    #: Whether the engine has been told to start on it, and to stop.
+    has_started: bool = False
+    is_to_stop: bool = False
+    #: Whether the card's link went down under it. It fails by that, though the
+    #: link may be up again.
+    is_cut_off: bool = False
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
 
@@ -359,8 +361,6 @@ class AcceleratorFirmware:
         #: Which of the switch's ports the card's link was on when last
         #: looked at, or None if it was down.
         self._link_was_on: int | None = None
-        #: The one it was on when it went down, until that is reported.
-        self._link_went_down_on: int | None = None
 
     def script(self) -> Steps[None]:
         """What the firmware does, for ever: hand it to a ScriptedBusMaster.
@@ -413,8 +413,7 @@ class AcceleratorFirmware:
         self._arena = Arena(self._own + _OWN, max(memory_size - _OWN, 0))
         # The scale-up link comes up as the card does, saying which card
         # this is. The script leaves the port's interrupt off: it reads
-        # the link's state when an IDENTIFY asks, while a run goes on, and,
-        # on a card that reports its errors, each time round.
+        # the link's state when an IDENTIFY asks, and each time round.
         serial_number = yield from self._get(accelerator_frontend.SERIAL_NUMBER)
         yield write32(self._port + scale_up_port.SERIAL_NUMBER, serial_number)
         yield write32(
@@ -445,8 +444,7 @@ class AcceleratorFirmware:
                 if interrupting & accelerator_frontend.INTERRUPTING_EVENTS:
                     yield from self._reports.hear()
                 yield from self._look_at_the_memory(self._reports)
-                if not self._runs():
-                    yield from self._report_the_link()
+            yield from self._look_at_the_link()
             got_on = False
             for engine in self._engines:
                 if engine.run is not None:
@@ -492,7 +490,7 @@ class AcceleratorFirmware:
         for run in runs:
             looks.append(run.next_look)
             run.next_look = min(2 * run.next_look, _LONGEST_LOOK)
-        if any(run.stopped_for for run in runs):
+        if any(run.is_to_stop for run in runs):
             # What the host did to a channel may have to wait until its runs
             # have stopped, and interrupts all the while.
             yield wait(min(looks))
@@ -1154,8 +1152,8 @@ class AcceleratorFirmware:
         yield write32(engine.at + tensor_engine.LIST_LENGTH, run.entry.steps)
         # What the link did before the run is not the run's, though it may be
         # that of others that are under way.
-        yield from self._report_the_link()
-        run.link_went_down = False
+        yield from self._look_at_the_link()
+        run.has_started = True
         yield write32(
             engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
         )
@@ -1198,13 +1196,13 @@ class AcceleratorFirmware:
 
         💡 A step that waits waits as long as its peers take, so the firmware
         has no patience of its own: it has the engine stop only if there is a
-        reason to (`_why_stop`), and finds it stopped another time round.
+        reason to (`_has_to_stop`), and finds it stopped another time round.
         """
         status = yield read32(engine.at + tensor_engine.STATUS)
         if status & tensor_engine.STATUS_BUSY:
-            if not run.stopped_for:
-                run.stopped_for = yield from self._why_stop(run)
-                if run.stopped_for:
+            if not run.is_to_stop:
+                run.is_to_stop = yield from self._has_to_stop(run)
+                if run.is_to_stop:
                     yield write32(
                         engine.at + tensor_engine.COMMAND,
                         tensor_engine.COMMAND_ABORT,
@@ -1225,12 +1223,9 @@ class AcceleratorFirmware:
         """End `run`, whose last step `engine` did not carry out."""
         failed_at = yield read32(engine.at + tensor_engine.FAILED_AT)
         fault = yield read32(engine.at + tensor_engine.FAULT)
-        if fault == tensor_engine.FAULT_ABORTED and run.stopped_for:
-            status = run.stopped_for
-        else:
-            status = _STATUS_OF_FAULT.get(
-                fault, accelerator_response.STATUS_ENGINE_FAULT
-            )
+        status = _STATUS_OF_FAULT.get(
+            fault, accelerator_response.STATUS_ENGINE_FAULT
+        )
         return (yield from self._end(engine, run, status, failed_at))
 
     def _end_with_its_output(
@@ -1254,32 +1249,51 @@ class AcceleratorFirmware:
     ) -> Steps[Response]:
         """Forget `run`, which has ended with `status`: `engine` is idle.
 
-        Returns the response to it.
+        Returns the response to it. What went wrong inside the card is reported
+        first, and if it hit the run, that is what the run ended with, however
+        the engine stopped.
         """
         if self._reports is not None:
-            status = yield from self._look_after_the_run(
-                self._reports, run, status, detail
+            yield from self._look_at_the_memory(self._reports)
+        yield from self._look_at_the_link()
+        if (
+            self._reports is not None
+            and status == accelerator_response.STATUS_ENGINE_FAULT
+        ):
+            yield from self._reports.report(
+                accelerator_event.SOURCE_ENGINE,
+                accelerator_event.SEVERITY_CONTAINED,
+                where=detail,
+                hit=run.work,
             )
         engine.run = None
-        return Response(run.request.id, status, detail=detail)
+        return Response(
+            run.request.id, self._what_hit(run) or status, detail=detail
+        )
 
-    def _why_stop(self, run: _Run) -> Steps[int]:
-        """Why `run` is to stop, or 0.
+    def _what_hit(self, run: _Run) -> int:
+        """What went wrong in the card under `run`, or 0 if nothing did.
 
-        It is a status, the one to answer the request with: of several reasons
-        the first that the contract has. 💡 A channel that was disabled has its
-        run aborted, and nobody reads the answer.
+        It is a status, the one to answer the run with: of two the first that
+        the contract has.
         """
-        if self._is_spoiled(run):
+        if self._programs[run.program].is_spoiled:
             return accelerator_response.STATUS_MEMORY_ERROR
-        yield from self._watch_the_link()
-        if run.link_went_down and self._link_was_on is None:
+        if run.is_cut_off:
             return accelerator_response.STATUS_LINK_DOWN
-        if (yield from self._is_disabled(run.channel)):
-            return accelerator_response.STATUS_ABORTED
-        if (yield from self._host_stops(run.channel, run.request.id)):
-            return accelerator_response.STATUS_ABORTED
         return 0
+
+    def _has_to_stop(self, run: _Run) -> Steps[bool]:
+        """Whether something has hit `run`, or its host wants it no more.
+
+        💡 A channel that was disabled has its run aborted, and nobody reads the
+        answer.
+        """
+        return (
+            self._what_hit(run) != 0
+            or (yield from self._is_disabled(run.channel))
+            or (yield from self._host_stops(run.channel, run.request.id))
+        )
 
     def _host_stops(self, number: int, id_: int) -> Steps[bool]:
         """Whether the host has asked for request `id_`'s run to stop.
@@ -1294,51 +1308,71 @@ class AcceleratorFirmware:
 
     # ---- The card's link.
 
-    def _watch_the_link(self) -> Steps[None]:
-        """Note what the card's link has done since the last look.
+    def _look_at_the_link(self) -> Steps[None]:
+        """See what the card's link has done since the last look.
 
-        If it has gone down each run that is under way is marked, and it is
-        left for `_report_the_link` to say. A link that was not up has not gone
-        down when it changes: it may only have failed to train.
+        If it went down that is reported, though it may be up again, and if it
+        is down the runs that are under way fail by it. A link that was not up
+        has not gone down when it changes: it may only have failed to train.
         """
         port = self._port
         status = yield read32(port + scale_up_port.STATUS)
-        if status & scale_up_port.STATUS_CHANGED:
-            far_end = 0
-            # The change is cleared before the link is looked at, and again if
-            # there is another by then, so that none is cleared unseen.
-            while status & scale_up_port.STATUS_CHANGED:
-                yield write32(
-                    port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
-                )
-                far_end = yield read32(port + scale_up_port.FAR_END)
-                status = yield read32(port + scale_up_port.STATUS)
-            if self._link_was_on is not None:
-                self._link_went_down_on = self._link_was_on
-                for run in self._runs():
-                    run.link_went_down = True
-            is_up = status & scale_up_port.STATUS_UP
-            self._link_was_on = far_end if is_up else None
-
-    def _report_the_link(self, failed: _Run | None = None) -> Steps[None]:
-        """Report the card's link if it has gone down since this last did.
-
-        It may be up again by now. `failed` is the run that failed by a link,
-        if one just has: it may have been another card's, which is that
-        card's to report. On a card that reports no errors this only forgets
-        what the link did.
-        """
-        yield from self._watch_the_link()
-        went_down_on = self._link_went_down_on
-        self._link_went_down_on = None
-        if went_down_on is None or self._reports is None:
+        if not status & scale_up_port.STATUS_CHANGED:
             return
-        yield from self._reports.report(
-            accelerator_event.SOURCE_LINK,
-            accelerator_event.SEVERITY_CONTAINED,
-            where=went_down_on,
-            hit=None if failed is None else failed.work,
-        )
+        far_end = 0
+        # The change is cleared before the link is looked at, and again if
+        # there is another by then, so that none is cleared unseen.
+        while status & scale_up_port.STATUS_CHANGED:
+            yield write32(
+                port + scale_up_port.STATUS, scale_up_port.STATUS_CHANGED
+            )
+            far_end = yield read32(port + scale_up_port.FAR_END)
+            status = yield read32(port + scale_up_port.STATUS)
+        was_on = self._link_was_on
+        is_up = bool(status & scale_up_port.STATUS_UP)
+        self._link_was_on = far_end if is_up else None
+        if was_on is None:
+            return
+        hit = yield from self._cut_the_runs_off(is_up=is_up)
+        if self._reports is not None:
+            yield from self._reports.report(
+                accelerator_event.SOURCE_LINK,
+                accelerator_event.SEVERITY_CONTAINED,
+                where=was_on,
+                hit=hit,
+            )
+
+    def _cut_the_runs_off(self, *, is_up: bool) -> Steps[Work | None]:
+        """Have each run fail by the link that has to.
+
+        The link has gone down, and `is_up` again or not. Returns whose work
+        the one on the engine with the lowest number is, or None if none fails.
+        """
+        cut_off = []
+        for engine in self._engines:
+            run = engine.run
+            if (
+                run is not None
+                and run.has_started
+                and (yield from self._fails_by_the_link(engine, is_up=is_up))
+            ):
+                run.is_cut_off = True
+                cut_off.append(run.work)
+        return cut_off[0] if cut_off else None
+
+    def _fails_by_the_link(
+        self, engine: _Engine, *, is_up: bool
+    ) -> Steps[bool]:
+        """Whether the run of `engine` fails by the link, which went down.
+
+        It does if the link refused a step of it, and if it is still on its
+        steps with the link down.
+        """
+        status = yield read32(engine.at + tensor_engine.STATUS)
+        if status & tensor_engine.STATUS_BUSY:
+            return not is_up
+        fault = yield read32(engine.at + tensor_engine.FAULT)
+        return bool(fault == tensor_engine.FAULT_LINK_DOWN)
 
     # ---- The card's errors, on a card that reports them.
 
@@ -1386,35 +1420,6 @@ class AcceleratorFirmware:
             where=where,
             hit=hit,
         )
-
-    def _look_after_the_run(
-        self, reports: ErrorReports, run: _Run, status: int, detail: int
-    ) -> Steps[int]:
-        """Report what went wrong in `run`, which ended with `status`.
-
-        Returns the status to answer with, which is another if its program's
-        memory went bad under it.
-        """
-        yield from self._look_at_the_memory(reports)
-        yield from self._report_the_link(
-            failed=run
-            if status == accelerator_response.STATUS_LINK_DOWN
-            else None,
-        )
-        if status == accelerator_response.STATUS_ENGINE_FAULT:
-            yield from reports.report(
-                accelerator_event.SOURCE_ENGINE,
-                accelerator_event.SEVERITY_CONTAINED,
-                where=detail,
-                hit=run.work,
-            )
-        if self._is_spoiled(run):
-            return accelerator_response.STATUS_MEMORY_ERROR
-        return status
-
-    def _is_spoiled(self, run: _Run) -> bool:
-        """Whether the program that `run` is of is not to run again."""
-        return self._programs[run.program].is_spoiled
 
     # ---- The rings.
 

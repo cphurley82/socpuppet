@@ -174,7 +174,7 @@ How to read it: time runs down the page. spam's run is under way for the whole o
 
 A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a workload at once, `ABORT` its last run first.
 
-**Several reasons at once.** A run that is under way is also stopped when [something goes wrong](#when-something-goes-wrong) in the card, and there may be two reasons to stop it at the same time. It ends with the first of these that is so when the firmware looks at it:
+**Several reasons at once.** A run that is under way is also stopped when [something goes wrong](#when-something-goes-wrong) in the card, and there may be two reasons to stop it at the same time. It ends with the first of these that was so before its engine had stopped, whichever the firmware heard of first:
 
 1. `MEMORY_ERROR`: its program's memory has gone bad.
 2. `LINK_DOWN`: the card's link has gone down.
@@ -197,7 +197,7 @@ What each kind of error does:
 
 - **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next.
 - **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
-- **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, and if it failed several runs, `REQUEST` is that of the lowest-numbered engine's.
+- **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, however many runs it fails. The record names one of them, with its channel and its engine: the one on the engine with the lowest number. The others are told by their answers. It names none if it failed none. That may be so though a run was under way, if the link was up again before the firmware looked: such a run goes on, unless a step of it was refused meanwhile.
 - **A `FATAL` error**: the whole card, as ever.
 
 ## An old host, or an old card

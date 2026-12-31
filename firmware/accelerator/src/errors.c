@@ -53,12 +53,8 @@ static bool reporting;
 /* The host's event ring: of no slots while the host does not have it
  * enabled. */
 static struct accelerator_ring events;
-/* The link as it was last seen, down until it has come up, and whether it has
- * gone down since that was last reported, and from which of the switch's
- * ports. */
+/* The link as it was last seen, down until it has come up. */
 static struct scale_up_port_link link;
-static bool link_went_down;
-static uint32_t link_was_on;
 
 /* Has the loop in main.c look for errors. An interrupt handler calls it. */
 static void wake_the_loop(void)
@@ -244,31 +240,21 @@ void errors_look_at_the_memory(void)
 	}
 }
 
-bool errors_watch_the_link(void)
+void errors_look_at_the_link(void)
 {
-	struct scale_up_port_link now;
+	const struct scale_up_port_link was = link;
 
-	if (scale_up_port_take_change(card_port, &now)) {
-		/* One that was up, and has changed, went down, though it may be
-		 * up again. One that was down may only have failed to train. */
-		if (link.up) {
-			link_went_down = true;
-			runs_note_that_the_link_went_down();
-			link_was_on = link.far_end;
-		}
-		link = now;
+	/* One that was up, and has changed, went down, though it may be up again.
+	 * One that was down may only have failed to train. */
+	if (!scale_up_port_take_change(card_port, &link) || !was.up) {
+		return;
 	}
-	return link.up;
-}
+	const struct work *hit = runs_cut_off(link.up);
 
-void errors_report_the_link(const struct work *failed)
-{
-	(void)errors_watch_the_link();
-	if (link_went_down && reporting) {
+	if (reporting) {
 		report(ACCELERATOR_EVENT_SOURCE_LINK, ACCELERATOR_EVENT_SEVERITY_CONTAINED,
-		       link_was_on, failed);
+		       was.far_end, hit);
 	}
-	link_went_down = false;
 }
 
 void errors_report_the_engine(uint32_t step, const struct work *failed)

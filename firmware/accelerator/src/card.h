@@ -198,8 +198,11 @@ bool runs_have_borrowed_for(uint32_t channel);
 /* Whose work the run of `program` that is under way is, or NULL if none is. It
  * is good until that run ends. */
 const struct work *runs_work_on(const struct program *program);
-/* Marks every run that is under way: the card's link has gone down. */
-void runs_note_that_the_link_went_down(void);
+/* The card's link has gone down, and `is_up` again or not. Has each run that was
+ * under way fail by it that has to: every one if it is still down, and one that
+ * had a step refused in any case. Returns whose work the one on the engine with
+ * the lowest number is, or NULL if none fails. It is good until that run ends. */
+const struct work *runs_cut_off(bool is_up);
 /* Looks at the run on engine `number`, if it has one, and has it stopped if
  * there is a reason to. Returns whether it has ended, and then `response` is the
  * answer to it, for channel `channel`. */
@@ -222,14 +225,10 @@ void errors_forget_the_ring(void);
 /* Reports every error that the card's memory has had since the last look.
  * Returns only if the card can go on. */
 void errors_look_at_the_memory(void);
-/* Looks at what the scale-up link has done, and if it has gone down has each run
- * that is under way marked. Returns whether it is up. This works on every
- * card. */
-bool errors_watch_the_link(void);
-/* Reports the link if it has gone down since this was last called, though it
- * may be up again. `failed` is the run that failed by it, or NULL if none
- * did. */
-void errors_report_the_link(const struct work *failed);
+/* Looks at what the scale-up link has done since the last look. If it went down
+ * that is reported, though it may be up again, and if it is down the runs that
+ * are under way fail by it, on every card. */
+void errors_look_at_the_link(void);
 /* Reports that the tensor engine could not do step `step` of the run
  * `failed`. */
 void errors_report_the_engine(uint32_t step, const struct work *failed);
