@@ -163,6 +163,9 @@ class Event(NamedTuple):
     #: of the request there that failed by it, or 0.
     channel: int | None = None
     request: int = 0
+    #: The number of the engine that the error arose in, or that the request
+    #: was on, or None if it was neither.
+    engine: int | None = None
 
     def to_bytes(self) -> bytes:
         """The record as it goes in a slot of the event ring."""
@@ -179,6 +182,7 @@ class Event(NamedTuple):
                     else self.channel | accelerator_event.CHANNEL_HIT
                 ),
                 accelerator_event.REQUEST: self.request,
+                accelerator_event.ENGINE: self.engine or 0,
             },
         )
 
@@ -186,9 +190,11 @@ class Event(NamedTuple):
     def from_bytes(cls, data: bytes) -> Event:
         """A record from the bytes of its slot."""
         channel = word(data, accelerator_event.CHANNEL)
+        source = word(data, accelerator_event.SOURCE)
+        request = word(data, accelerator_event.REQUEST)
         return cls(
             sequence=word(data, accelerator_event.SEQUENCE),
-            source=word(data, accelerator_event.SOURCE),
+            source=source,
             severity=word(data, accelerator_event.SEVERITY),
             where=word(data, accelerator_event.WHERE),
             channel=(
@@ -196,7 +202,13 @@ class Event(NamedTuple):
                 if channel & accelerator_event.CHANNEL_HIT
                 else None
             ),
-            request=word(data, accelerator_event.REQUEST),
+            request=request,
+            engine=(
+                word(data, accelerator_event.ENGINE)
+                & accelerator_event.ENGINE_NUMBER_MASK
+                if source == accelerator_event.SOURCE_ENGINE or request
+                else None
+            ),
         )
 
 

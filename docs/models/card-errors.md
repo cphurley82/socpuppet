@@ -91,6 +91,7 @@ The card's other rings are for questions and answers, and nobody asks a memory t
 | `0x0C` | `WHERE` | read, write | Where exactly, in the source's own terms. For `MEMORY`, bytes from the start of the card's memory. For `LINK`, the switch's port the link was on. For `ENGINE`, the step that failed, counted from 0. For `FIRMWARE`, a number of the firmware's own that is not 0. 4294967295 `UNKNOWN`: It is not known where, as for an error the memory's log had no room for. |
 | `0x10` | `CHANNEL` | read, write | Whose work it hit, if it hit anybody's. Bits 3 to 0 `NUMBER`: The channel, 0 for the control channel. Bit 31 `HIT`: It hit the work of a channel: a run, or a program it had loaded. Clear if it was nobody's. |
 | `0x14` | `REQUEST` | read, write | The `ID`, on that channel, of the request that failed by it, or 0 if none was running. |
+| `0x18` | `ENGINE` | read, write | Which of the card's engines it has to do with. It says something only if `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if `REQUEST` is not 0, and then it is the engine that request's run was on. Bits 7 to 0 `NUMBER`: The engine, counted from 0. |
 
 <!-- regs:accelerator_event end -->
 
@@ -221,7 +222,9 @@ Under Linux, [through the card's driver](card-linux-driver.md#the-cards-errors),
    | uncorrected ones the log lost | not known | `FATAL`: it could have been anywhere |
 
 5. **Report the engine's faults.** A run answered `ENGINE_FAULT` is `ENGINE`, `CONTAINED`, with the step.
-6. **Report the card's own link going down**: `LINK`, `CONTAINED`, with the switch's port it was on, and the run it failed if it failed one. A link that has not come up yet has not gone down: training that ends without it is nobody's error, and stops no run. A run that starts once the link is down has not failed by it either: it waits, or its step that needs the link fails. So a link that came up and was down again before the firmware had looked is not reported either, since the port's registers say the same of both. Another card's link is that card's to report.
+
+   The record of any error that failed a run, whatever its source, has the number of [the engine it was on](card-engines.md#when-something-goes-wrong) in `ENGINE`.
+6. **Report the card's own link going down**: `LINK`, `CONTAINED`, with the switch's port it was on, and the run it failed if it failed one, with its engine. A link that has not come up yet has not gone down: training that ends without it is nobody's error, and stops no run. A run that starts once the link is down has not failed by it either: it waits, or its step that needs the link fails. So a link that came up and was down again before the firmware had looked is not reported either, since the port's registers say the same of both. Another card's link is that card's to report.
 7. **Declare what it cannot go on from.** An assertion or a crash of its own is `FATAL`, `FIRMWARE`, with a number that is not 0. After a `FATAL`, write its record and stop.
 8. **Switch the watchdog on, and feed it from the loop that answers requests**, not from a timer: a timer goes on ticking happily while the loop is stuck.
 

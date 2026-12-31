@@ -324,14 +324,14 @@ bool runs_have_borrowed_for(uint32_t channel)
 	return false;
 }
 
-uint32_t runs_request_on(const struct program *program)
+const struct work *runs_work_on(const struct program *program)
 {
 	for (uint32_t i = 0; i < engine_count; i++) {
 		if (engines[i].run.program == program) {
-			return engines[i].run.work.request;
+			return &engines[i].run.work;
 		}
 	}
-	return 0;
+	return NULL;
 }
 
 void runs_note_that_the_link_went_down(void)
@@ -456,7 +456,7 @@ enum answer runs_execute(uint32_t channel, const struct request *request, struct
 	const struct run run = {
 		.program = program,
 		.entry = &program->entry[request->entry],
-		.work = {.channel = channel, .request = request->id},
+		.work = {.channel = channel, .request = request->id, .engine = engine - engines},
 		.to_host = request->to_host,
 	};
 

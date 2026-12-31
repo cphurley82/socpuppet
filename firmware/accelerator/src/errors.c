@@ -195,6 +195,7 @@ static void report(uint32_t source, uint32_t severity, uint32_t where, const str
 		put_word(at, ACCELERATOR_EVENT_CHANNEL,
 			 ACCELERATOR_EVENT_CHANNEL_HIT | hit->channel);
 		put_word(at, ACCELERATOR_EVENT_REQUEST, hit->request);
+		put_word(at, ACCELERATOR_EVENT_ENGINE, hit->engine);
 	}
 	if (!post_the_record()) {
 		accelerator_frontend_say_unrecorded(card_frontend);

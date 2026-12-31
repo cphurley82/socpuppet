@@ -55,6 +55,7 @@ from socpuppet.accelerator_error_reports import (
     CardDied,
     ErrorReports,
     MemoryErrors,
+    Work,
 )
 from socpuppet.accelerator_messages import (
     WORD,
@@ -192,6 +193,8 @@ class _Run:
     #: names an activation, and the entry of the program.
     program: int
     entry: _Entry
+    #: The number of the engine it is on.
+    engine: int
     #: Why the firmware has told the engine to stop it, as the status to
     #: answer with, or 0 if it has not.
     stopped_for: int = 0
@@ -199,6 +202,11 @@ class _Run:
     link_went_down: bool = False
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
+
+    @property
+    def work(self) -> Work:
+        """Whose work it is, for the record of an error that it fails by."""
+        return Work(self.channel, self.request.id, self.engine)
 
 
 class _Activation(NamedTuple):
@@ -1117,6 +1125,7 @@ class AcceleratorFirmware:
             request,
             program,
             self._programs[program].entries[request.entry],
+            engine.number,
         )
         return (yield from self._begin(run, engine))
 
@@ -1327,8 +1336,7 @@ class AcceleratorFirmware:
             accelerator_event.SOURCE_LINK,
             accelerator_event.SEVERITY_CONTAINED,
             where=went_down_on,
-            channel=None if failed is None else failed.channel,
-            request=0 if failed is None else failed.request.id,
+            hit=None if failed is None else failed.work,
         )
 
     # ---- The card's errors, on a card that reports them.
@@ -1356,16 +1364,16 @@ class AcceleratorFirmware:
         self, reports: ErrorReports, where: int
     ) -> Steps[None]:
         """Have no program with the byte `where` in its memory run again."""
-        channel, request = None, 0
+        hit = None
         for handle, program in self._programs.items():
             start = program.at - self._own
             if not start <= where < start + program.memory:
                 continue
             self._programs[handle] = program._replace(is_spoiled=True)
-            channel = program.channel
+            hit = Work(program.channel)
             for run in self._runs():
                 if run.program == handle:
-                    request = run.request.id
+                    hit = run.work
             if handle == self._exporter:
                 # Before it is reported, so that whoever hears of it can count
                 # on no other card reading what is bad.
@@ -1375,8 +1383,7 @@ class AcceleratorFirmware:
             accelerator_event.SOURCE_MEMORY,
             accelerator_event.SEVERITY_CONTAINED,
             where=where,
-            channel=channel,
-            request=request,
+            hit=hit,
         )
 
     def _look_after_the_run(
@@ -1398,8 +1405,7 @@ class AcceleratorFirmware:
                 accelerator_event.SOURCE_ENGINE,
                 accelerator_event.SEVERITY_CONTAINED,
                 where=detail,
-                channel=run.channel,
-                request=run.request.id,
+                hit=run.work,
             )
         if self._is_spoiled(run):
             return accelerator_response.STATUS_MEMORY_ERROR

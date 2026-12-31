@@ -28,6 +28,16 @@ class CardDied(Exception):
     """The card has had an error it cannot go on from, and has said so."""
 
 
+class Work(NamedTuple):
+    """Whose work an error hit."""
+
+    channel: int
+    #: The ID of the request that failed by it, and the number of the engine
+    #: that its run was on, or 0 and None if none was running.
+    request: int = 0
+    engine: int | None = None
+
+
 class ErrorReports:
     """🎭 The card's errors, on their way to its host.
 
@@ -86,13 +96,12 @@ class ErrorReports:
         severity: int,
         *,
         where: int,
-        channel: int | None = None,
-        request: int = 0,
+        hit: Work | None = None,
     ) -> Steps[None]:
         """Have an error counted, and write the host a record of it.
 
-        What each says is as `Event` has it. Raises CardDied after one that
-        is `FATAL`.
+        What each says is as `Event` has it, and `hit` is whose work it hit,
+        or None if it was nobody's. Raises CardDied after one that is `FATAL`.
         """
         yield from self._count(source, severity, where)
         record = Event(
@@ -102,8 +111,9 @@ class ErrorReports:
             source=source,
             severity=severity,
             where=where,
-            channel=channel,
-            request=request,
+            channel=None if hit is None else hit.channel,
+            request=0 if hit is None else hit.request,
+            engine=None if hit is None else hit.engine,
         )
         try:
             is_written = yield from self._write(record)

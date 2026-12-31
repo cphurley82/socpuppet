@@ -371,7 +371,15 @@ class TestWhenAHostAsksForItsCardsErrors:
         assert [record.event for record in errors.records] == [
             Event(1, MEMORY, CORRECTED, where=NOBODYS),
             Event(2, MEMORY, CONTAINED, where=NOBODYS + 4),
-            Event(3, ENGINE, CONTAINED, where=0, channel=1, request=request),
+            Event(
+                3,
+                ENGINE,
+                CONTAINED,
+                where=0,
+                channel=1,
+                request=request,
+                engine=0,
+            ),
         ]
 
     def test_every_record_is_read_however_often_the_ring_goes_round(
@@ -1095,11 +1103,23 @@ class TestWhatARecordSays:
             ),
             (
                 sp.ErrorRecord(
-                    Event(9, ENGINE, CONTAINED, where=2, channel=1, request=7),
+                    Event(
+                        9,
+                        ENGINE,
+                        CONTAINED,
+                        where=2,
+                        channel=1,
+                        request=7,
+                        engine=3,
+                    ),
                     missed=4,
                 ),
                 "error 9: ENGINE CONTAINED, step 2, hit channel 1, failed "
-                "request 7 (4 before it have no record)",
+                "request 7 on engine 3 (4 before it have no record)",
+            ),
+            (
+                sp.ErrorRecord(Event(1, ENGINE, CONTAINED, where=2, engine=3)),
+                "error 1: ENGINE CONTAINED, step 2 on engine 3",
             ),
             (
                 sp.ErrorRecord(

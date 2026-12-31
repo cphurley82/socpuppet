@@ -254,7 +254,7 @@ spam's run waits for card 1, and card 0's cable is pulled out.
     docs/models/accelerator-card.md.
 Card 0:
 The card has said:
-  error 1: LINK CONTAINED, the switch's port 0, hit channel 1, failed request 2
+  error 1: LINK CONTAINED, the switch's port 0, hit channel 1, failed request 2 on engine 0
   counted since its last reset: 1
   counted in all: 1
 Card 1:
@@ -268,7 +268,7 @@ The card has said:
 |---|---|
 | `LINK_DOWN` | The run ends, where it would have waited for ever: what it waits for can no longer come |
 | `the switch's port 0` | The cards meet at a **switch**, and this says which cable to go and look at |
-| `hit channel 1, failed request 2` | Whose work it hit, and which run |
+| `hit channel 1, failed request 2 on engine 0` | Whose work it hit, which run, and which of the card's [engines](../models/card-engines.md), its parts that do the arithmetic, the run was on. This card has one, number 0 |
 | `Card 1`, and `nothing` | An error is reported by the card it is in, and by no other. Card 1's own link is up |
 
 💡 It is `CONTAINED`: the card is well and still answers, and a program that needs no other card runs on it. Mending the link is the fabric manager's work, and 🧪 [the blade's lab](blade.md) does it.

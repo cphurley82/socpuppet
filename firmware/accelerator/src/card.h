@@ -113,10 +113,12 @@ enum answer {
 };
 
 /* Whose work an error hit: a channel's, and its request that failed by it,
- * or 0 if none was running. */
+ * with the number of the engine that one was on, or 0 and 0 if none was
+ * running. */
 struct work {
 	uint32_t channel;
 	uint32_t request;
+	uint32_t engine;
 };
 
 /* The 32-bit word at `offset` of a message, a header or a descriptor in
@@ -193,9 +195,9 @@ bool runs_are_under_way(void);
 bool runs_include_one_of(uint32_t channel);
 /* Whether a run of channel `channel` that borrowed its engine is under way. */
 bool runs_have_borrowed_for(uint32_t channel);
-/* The request that the run of `program` that is under way is of, or 0 if none
- * is. */
-uint32_t runs_request_on(const struct program *program);
+/* Whose work the run of `program` that is under way is, or NULL if none is. It
+ * is good until that run ends. */
+const struct work *runs_work_on(const struct program *program);
 /* Marks every run that is under way: the card's link has gone down. */
 void runs_note_that_the_link_went_down(void);
 /* Looks at the run on engine `number`, if it has one, and has it stopped if

@@ -18,6 +18,7 @@ A_FAILED_RUN = Event(
     where=5,
     channel=2,
     request=41,
+    engine=3,
 )
 NOBODYS = Event(
     sequence=8,
@@ -52,7 +53,7 @@ class TestARecordOfAnError:
             5,
             accelerator_event.CHANNEL_HIT | 2,
             41,
-            0,
+            3,
             0,
         )
 
@@ -61,6 +62,23 @@ class TestARecordOfAnError:
     )
     def test_is_read_as_it_was_written(self, record):
         assert Event.from_bytes(record.to_bytes()) == record
+
+
+class TestTheEngineOfARecord:
+    def test_is_read_without_the_bits_above_it(self):
+        data = bytearray(A_FAILED_RUN.to_bytes())
+        # NUMBER is one byte, and this is the next.
+        data[accelerator_event.ENGINE + 1] = 0xFF
+
+        assert Event.from_bytes(bytes(data)) == A_FAILED_RUN
+
+    def test_is_none_if_the_error_hit_no_run(self):
+        assert Event.from_bytes(NOBODYS.to_bytes()).engine is None
+
+    def test_is_the_one_the_error_arose_in_though_it_hit_no_run(self):
+        record = A_FAILED_RUN._replace(channel=None, request=0)
+
+        assert Event.from_bytes(record.to_bytes()).engine == 3
 
 
 class TestTheAnswerToAnActivate:

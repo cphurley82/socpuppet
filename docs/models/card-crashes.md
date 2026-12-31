@@ -160,7 +160,7 @@ How to read it: the life of one activation. It has an engine all the way. Closin
 | `0x18` | `ENGINE` | Bits 7 to 0 `NUMBER`: which engine, from 0. Bits 15 to 8 `CRASH`: 0 for a step it refused; 1 to 4 for a crash, its [reason](#what-a-crash-is); 5 `RETIRED`. |
 | `0x1C` | `DUMP` | How many bytes of crash dump go with this record, or 0 for none. |
 
-⚠️ Both words are read by the record's `SOURCE`. They say this when it is `ENGINE`. An error from another source may use the word at `0x1C` for something of its own, as telemetry is to do for a sensor's reading.
+⚠️ `CRASH` and `DUMP` are read by the record's `SOURCE`, and say this when it is `ENGINE`. `NUMBER` says which engine in [any record of a run that failed](card-engines.md#when-something-goes-wrong). An error from another source may use the word at `0x1C` for something of its own, as telemetry is to do for a sensor's reading.
 
 An engine that is retired is a second error, `ENGINE` and `CONTAINED`, which hit nobody's work: `CRASH` is `RETIRED`.
 

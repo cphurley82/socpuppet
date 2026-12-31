@@ -449,7 +449,15 @@ class TestAnErrorInAProgramsMemoryThatWasNotCorrected:
 
         assert (response.id, response.status) == (7, MEMORY_ERROR)
         assert records == [
-            Event(1, MEMORY, CONTAINED, where=where, channel=1, request=7)
+            Event(
+                1,
+                MEMORY,
+                CONTAINED,
+                where=where,
+                channel=1,
+                request=7,
+                engine=0,
+            )
         ]
         # The record is there before the response that it explains.
         assert (
@@ -977,7 +985,15 @@ class TestARunThatTheEngineCouldNotDo:
 
         assert status == accelerator_response.STATUS_ENGINE_FAULT
         assert records == [
-            Event(1, ENGINE, CONTAINED, where=1, channel=2, request=9)
+            Event(
+                1,
+                ENGINE,
+                CONTAINED,
+                where=1,
+                channel=2,
+                request=9,
+                engine=0,
+            )
         ]
         assert count == 1
 
@@ -1171,7 +1187,15 @@ class TestALinkThatGoesDown:
         records, request = on_the_second_of_two_linked_cards(steps)
 
         assert records == [
-            Event(1, LINK, CONTAINED, where=1, channel=0, request=request)
+            Event(
+                1,
+                LINK,
+                CONTAINED,
+                where=1,
+                channel=0,
+                request=request,
+                engine=0,
+            )
         ]
 
     def test_is_recorded_with_the_run_that_failed_by_it_though_it_came_up_during_the_run(
@@ -1191,7 +1215,15 @@ class TestALinkThatGoesDown:
         records, request = on_the_second_of_two_linked_cards(steps)
 
         assert records == [
-            Event(2, LINK, CONTAINED, where=1, channel=0, request=request)
+            Event(
+                2,
+                LINK,
+                CONTAINED,
+                where=1,
+                channel=0,
+                request=request,
+                engine=0,
+            )
         ]
 
 

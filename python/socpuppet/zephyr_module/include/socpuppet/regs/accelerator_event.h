@@ -73,4 +73,14 @@
  */
 #define ACCELERATOR_EVENT_REQUEST 0x14U
 
+/*
+ * Which of the card's engines it has to do with. It says something only if
+ * `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if
+ * `REQUEST` is not 0, and then it is the engine that request's run was on.
+ */
+#define ACCELERATOR_EVENT_ENGINE              0x18U
+/* The engine, counted from 0. */
+#define ACCELERATOR_EVENT_ENGINE_NUMBER_MASK  0x000000FFU
+#define ACCELERATOR_EVENT_ENGINE_NUMBER_SHIFT 0U
+
 #endif /* SOCPUPPET_REGS_ACCELERATOR_EVENT_H_ */

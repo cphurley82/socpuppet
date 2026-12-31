@@ -20,7 +20,7 @@ enum accelerator_identity_interface_e {
     FOURTH = 4 { desc = "The third's, and a program's entries: the image's third layout with its table of them, an `EXECUTE`'s `ENTRY`, and the status `BAD_ENTRY`."; };
     FIFTH = 5 { desc = "The fourth's, and data channels: the firmware answers on each that the card has, a program belongs to the channel it was loaded on, and the status `CONTROL_CHANNEL_ONLY`."; };
     SIXTH = 6 { desc = "The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the firmware reports each error it has and writes a record of it in the event ring, and the status `MEMORY_ERROR`."; };
-    SEVENTH = 7 { desc = "The sixth's, on every card, with errors or without, which `STATUS.ERRORS` alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and `ACTIVATED`."; };
+    SEVENTH = 7 { desc = "The sixth's, on every card, with errors or without, which `STATUS.ERRORS` alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's `ENGINES`, the identity's `ENGINES`, the `ENGINE` of an error's record, and the statuses `NO_ENGINE` and `ACTIVATED`."; };
 };
 
 addrmap accelerator_identity {

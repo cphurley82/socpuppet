@@ -86,6 +86,8 @@ class ErrorRecord(NamedTuple):
             line += f", hit channel {event.channel}"
         if event.request:
             line += f", failed request {event.request}"
+        if event.engine is not None:
+            line += f" on engine {event.engine}"
         if self.missed:
             line += f" ({self.missed} before it have no record)"
         return line

@@ -58,3 +58,11 @@ CHANNEL_HIT = 1 << 31
 #: The `ID`, on that channel, of the request that failed by it, or 0 if none
 #: was running.
 REQUEST = 0x14
+
+#: Which of the card's engines it has to do with. It says something only if
+#: `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if
+#: `REQUEST` is not 0, and then it is the engine that request's run was on.
+ENGINE = 0x18
+#: The engine, counted from 0.
+ENGINE_NUMBER_MASK = 0x000000FF
+ENGINE_NUMBER_SHIFT = 0

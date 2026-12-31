@@ -127,10 +127,9 @@ bool programs_condemn(uint32_t address, struct work *hit)
 			 * but shut: no other card is to read what is bad. */
 			scale_up_port_close_window(card_port);
 		}
-		*hit = (struct work){
-			.channel = program->channel,
-			.request = runs_request_on(program),
-		};
+		const struct work *work = runs_work_on(program);
+
+		*hit = work != NULL ? *work : (struct work){.channel = program->channel};
 		return true;
 	}
 	return false;

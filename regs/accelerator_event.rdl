@@ -51,4 +51,9 @@ addrmap accelerator_event {
         desc = "The `ID`, on that channel, of the request that failed by it, or 0 if none was running.";
         field { sw = rw; } VALUE[31:0] = 0;
     } REQUEST @ 0x14;
+
+    reg {
+        desc = "Which of the card's engines it has to do with. It says something only if `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if `REQUEST` is not 0, and then it is the engine that request's run was on.";
+        field { sw = rw; desc = "The engine, counted from 0."; } NUMBER[7:0] = 0;
+    } ENGINE @ 0x18;
 };

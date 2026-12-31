@@ -3,7 +3,7 @@
 This page is the contract for an [accelerator card](accelerator-card.md) with several engines, written before the code so that it can be argued with: what a host asks for, what the card promises back, and what the card's hardware and firmware have to do. 🚧 Part of it is built:
 
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
-- ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other, but for the one in an error's record.
+- ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other.
 - ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
 - ✅ **The 🧵 runtime** [activates and deactivates](#-from-python).
 - 🚧 **The kernel's driver** has no way to ask for an activation yet.
@@ -93,7 +93,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 
 ### The new words and numbers
 
-✅ They are in `regs/`, but for the last, which comes with [the errors of each engine](#when-something-goes-wrong). Each takes a number or a word that nothing uses yet, so no message changes its size.
+✅ They are in `regs/`. Each takes a number or a word that nothing uses yet, so no message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
@@ -105,7 +105,7 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 | The identity | `ENGINES` | the word at `0x3C`, as above |
 | The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
 | The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
-| 🚧 An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`. Bits 7 to 0 `NUMBER`: [which engine](#when-something-goes-wrong). Bits 15 to 8 are 0 until an engine can [crash](card-crashes.md#what-the-card-says). |
+| An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`. Bits 7 to 0 `NUMBER`: [which engine](#when-something-goes-wrong). Bits 15 to 8 are 0 until an engine can [crash](card-crashes.md#what-the-card-says). |
 
 ## Runs that name no activation
 
@@ -178,9 +178,16 @@ A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a wo
 
 The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.
 
-🚧 Not all built: the record does not name the engine yet, and when the card's link goes down every run under way ends `LINK_DOWN`, whether its program uses the link or not.
+🚧 Not all built: when the card's link goes down every run under way ends `LINK_DOWN`, whether its program uses the link or not.
 
-- **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next. The error's record names the engine, in a word that has been zero until now: `ENGINE`, at `0x18`, whose bits 7 to 0 are its number, counted from 0. The bits above them are written as 0, and are [for a crash](card-crashes.md#what-the-card-says). The word says something only when `SOURCE` is `ENGINE`.
+**An error's record names the engine**, in a word that was zero before there were several: `ENGINE`, at `0x18`, whose bits 7 to 0 are its number, counted from 0. The bits above them are written as 0, and are [for a crash](card-crashes.md#what-the-card-says). The word says something in two cases, and is to be passed over in any other:
+
+- **`SOURCE` is `ENGINE`**: it is the engine that the error arose in.
+- **`REQUEST` is not 0**, whatever the source: it is the engine that this run was on. So a memory error that failed a run names one, and so does the link going down under a run. 💡 Whoever looks after the machine can then see that three runs failed on one engine, though the card blamed its memory each time.
+
+What each kind of error does:
+
+- **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next.
 - **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
 - **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, and if it failed several runs, `REQUEST` is that of the lowest-numbered engine's.
 - **A `FATAL` error**: the whole card, as ever.

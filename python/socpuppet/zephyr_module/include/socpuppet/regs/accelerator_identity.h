@@ -70,8 +70,8 @@
 /*
  * The sixth's, on every card, with errors or without, which `STATUS.ERRORS`
  * alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's
- * `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and
- * `ACTIVATED`.
+ * `ENGINES`, the identity's `ENGINES`, the `ENGINE` of an error's record, and
+ * the statuses `NO_ENGINE` and `ACTIVATED`.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SEVENTH 7U
 

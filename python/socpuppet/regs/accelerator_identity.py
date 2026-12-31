@@ -51,8 +51,8 @@ INTERFACE_VERSION_FIFTH = 5
 INTERFACE_VERSION_SIXTH = 6
 #: The sixth's, on every card, with errors or without, which `STATUS.ERRORS`
 #: alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's
-#: `ENGINES`, the identity's `ENGINES`, and the statuses `NO_ENGINE` and
-#: `ACTIVATED`.
+#: `ENGINES`, the identity's `ENGINES`, the `ENGINE` of an error's record, and
+#: the statuses `NO_ENGINE` and `ACTIVATED`.
 INTERFACE_VERSION_SEVENTH = 7
 
 #: Which version of its firmware it runs, as the firmware numbers them.
