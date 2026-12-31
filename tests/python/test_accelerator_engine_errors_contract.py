@@ -26,21 +26,18 @@ from card_kinds import CARD_KINDS, programs_of, taking_its_time
 from card_programs import FLOAT, adding, waiting_for_a_word
 from channel_host import MEMORY_SIZE as CHANNELS_SHARE
 from channel_host import ChannelHost
+from engines_at_work import EnginesAtWork
 from event_host import EventHost, leaving_the_errors_to_the_test
 from socpuppet import tensor_operations
 from socpuppet.boards.accelerator import (
-    MEMORY_BASE,
     accelerator,
     bring_up_the_cards,
     bring_up_the_switch,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import engine_base
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
     accelerator_response,
-    tensor_descriptor,
-    tensor_engine,
 )
 
 pytestmark = pytest.mark.platform
@@ -89,50 +86,15 @@ class Rig(NamedTuple):
     events: EventHost
     #: What manages the switch, whose port 1 the card's link is on.
     fabric: sp.FabricManager
-    #: 🧵 The card as it is placed on its board, and the platform.
-    placed: object
-    platform: sp.Platform
-
-    def running(self):
-        """Which engines have a run now, by number."""
-        return {
-            number
-            for number in range(ENGINES)
-            if self._engine(number, tensor_engine.STATUS)
-            & tensor_engine.STATUS_BUSY
-        }
-
-    def spoil_what_runs_on(self, number):
-        """Have the memory of the program whose run engine `number` has go
-        bad: the steps the engine was given are in it."""
-        steps = self._engine(number, tensor_engine.LIST_ADDRESS)
-        self.placed.memory_errors.inject(steps - MEMORY_BASE, corrected=False)
-
-    def let_go_on(self, number):
-        """Have the run on engine `number`, whose first step waits for a word,
-        go on, and wait until the engine is done. The next run waits again."""
-        cpu = self.placed.cpu.socket
-        steps = self._engine(number, tensor_engine.LIST_ADDRESS)
-        word = self.platform.peek32(
-            steps + tensor_descriptor.OPERAND_ADDRESS, via=cpu
-        )
-        self.platform.poke32(word, 1, via=cpu)
-        while number in self.running():
-            yield sp.wait(sp.ns(10))
-        self.platform.poke32(word, 0, via=cpu)
+    #: What a debugger sees of its engines, and does to them.
+    engines: EnginesAtWork
 
     def refuse_a_step_of(self, number):
         """Have the link refuse the step that the run on engine `number` has
         after its wait, and be up again at once."""
         yield from self.fabric.hold_down(1)
-        yield from self.let_go_on(number)
+        yield from self.engines.let_go_on(number)
         yield from self.fabric.let_up(1)
-
-    def _engine(self, number, register):
-        """A register of engine `number`, as a debugger sees it."""
-        return self.platform.peek32(
-            engine_base(number) + register, via=self.placed.cpu.socket
-        )
 
 
 @pytest.fixture(params=CARD_KINDS)
@@ -168,7 +130,8 @@ def on_a_card(request, firmware):
             events = EventHost(registers=registers, memory=EVENTS_AT)
             for each in (*channels, events):
                 yield from each.enable()
-            rig = Rig(*channels, events, fabric, board.cards[1], board.platform)
+            engines = EnginesAtWork(board.cards[1], board.platform)
+            rig = Rig(*channels, events, fabric, engines)
             returned.append((yield from steps(rig)))
 
         board = accelerator(
@@ -273,7 +236,7 @@ def start_for_long(rig, channel, image, *, id_):
     activation, engine = yield from activated(channel, image, id_=id_)
     yield from channel.start(activation, a_float(0.5), id_=id_ + 2)
     yield sp.wait(LONG_ENOUGH)
-    assert engine in rig.running()
+    assert engine in rig.engines.running()
     return id_ + 2, engine
 
 
@@ -303,7 +266,7 @@ class TestTheRecordOfAnErrorInAProgramsMemory:
             for id_ in (1, 4, 7):
                 runs.append((yield from start_to_wait(rig, rig.other, id_=id_)))
             _, engine = runs[-1]
-            rig.spoil_what_runs_on(engine)
+            rig.engines.spoil_what_runs_on(engine)
             return runs, (yield from rig.events.next_records())
 
         runs, [record] = on_a_card(steps)
@@ -331,7 +294,7 @@ class TestTheRecordOfTheLinkGoingDown:
             for id_, (waits, _) in enumerate(activations, start=7):
                 yield from rig.one.start(waits, a_float(0.5), id_=id_)
             yield sp.wait(LONG_ENOUGH)
-            running = rig.running()
+            running = rig.engines.running()
             yield from rig.fabric.hold_down(1)
             yield sp.wait(LONG_ENOUGH)
             return running, (yield from rig.events.take_records())
@@ -548,7 +511,7 @@ class TestWhenTheLinkGoesDownUnderARun:
 def its_memory_goes_bad(rig, run):
     _, engine = run
     yield from ()
-    rig.spoil_what_runs_on(engine)
+    rig.engines.spoil_what_runs_on(engine)
 
 
 def the_link_goes_down(rig, run):
