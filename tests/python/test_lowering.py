@@ -539,6 +539,22 @@ class TestAGraphLoweredAfterAnother:
         with pytest.raises(LoweringError, match="passes the most first"):
             capture(Function(all_reduce), torch.ones(8), after=first)
 
+    def test_that_passes_more_than_the_first_runs_in_a_group_of_one(self):
+        def doubled(x):
+            return all_reduce(x * 2)
+
+        first = capture(Function(doubled), torch.ones(4), collectives=alone)
+
+        second = capture(Function(doubled), torch.ones(8), after=first)
+
+        card = numpy_card.Loaded(second.program.image())
+        output = card.run(
+            second.input_bytes([torch.arange(8.0)]), entry=second.entry
+        )
+        assert as_list(second.output_tensor(output)) == [
+            0, 2, 4, 6, 8, 10, 12, 14,
+        ]  # fmt: skip
+
     def test_that_is_refused_leaves_the_first_ones_program_as_it_was(self):
         first = capture(Function(torch.rsqrt), torch.ones(4))
         alone = first.program.image()
@@ -699,6 +715,11 @@ def rank(number):
         )
 
     return communicator
+
+
+def alone(program, capacity):
+    """The collectives of the only card of a group."""
+    return Communicator(program, rank=0, ids=(0x0A,), capacity=capacity)
 
 
 def close_to(expected):

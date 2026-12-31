@@ -362,7 +362,12 @@ class _Lowering:
             shared.capacity = self.capacity
             if collectives is not None:
                 shared.communicator = collectives(self.program, self.capacity)
-        elif self.capacity > shared.capacity:
+        elif (
+            shared.communicator is not None
+            and shared.communicator.size > 1
+            and self.capacity > shared.capacity
+        ):
+            # A group of one has no window, and passes nothing.
             raise LoweringError(
                 f"The graph's collectives pass {self.capacity} bytes with "
                 "one peer in a run, and the program's window was cut for "
