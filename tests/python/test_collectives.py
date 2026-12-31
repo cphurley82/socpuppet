@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import socpuppet as sp
+from card_programs import take_an_engine_of
 from cast import ROM_FOR_A_32_BIT_CPU
 from fake_card import (
     ADriverThatSaysWhatItIsAsked,
@@ -51,6 +52,8 @@ from socpuppet.boards.scripted_host import (
     say,
 )
 from socpuppet.collectives import (
+    activate_together,
+    deactivate_together,
     finish_together,
     how_it_ended,
     load_together,
@@ -98,11 +101,12 @@ def four_cards_steps(request, firmware):
 
     With `from_rom`, Zephyr's cards start in their boot ROMs, which copy
     the firmware from flash each time a card starts: a test that resets a
-    card needs it (see test_accelerator_contract.py).
+    card needs it (see test_accelerator_contract.py). Each card has so many
+    `engines`, and `channels` for its users.
     """
     image = firmware(IMAGE) if request.param == "Zephyr" else None
 
-    def run(steps, *, from_rom=False):
+    def run(steps, *, from_rom=False, engines=1, channels=0):
         returned = []
 
         def host():
@@ -122,6 +126,8 @@ def four_cards_steps(request, firmware):
                 else [scripted_firmware().script for _ in range(CARDS)]
             ),
             boot=boot.from_rom if image and from_rom else None,
+            engines=engines,
+            channels=channels,
         )
         board.platform.build()
         for card in board.cards if image else ():
@@ -379,6 +385,162 @@ class TestASendAndAReceive:
             PARTS[1].tobytes(),
             PARTS[2].tobytes(),
         ]
+
+
+class GivesItsEngineBackTwice:
+    """A user of `card` whose card refuses to take an engine back.
+
+    It has given it back already: that is what the card refuses.
+    """
+
+    def __init__(self, card):
+        self._card = card
+
+    def activate(self, handle):
+        return self._card.activate(handle)
+
+    def deactivate(self, activation):
+        yield from self._card.deactivate(activation)
+        yield from self._card.deactivate(activation)
+
+
+@pytest.mark.platform
+class TestAGroupActivatedTogether:
+    def test_its_runs_give_the_sums(self, four_cards_steps):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            activations = yield from activate_together(cards, handles)
+            return (
+                yield from run_together(
+                    cards, activations, INPUTS, [LENGTH] * CARDS
+                )
+            )
+
+        outputs = four_cards_steps(steps)
+
+        assert outputs == [SUMS.tobytes()] * CARDS
+
+    def test_has_an_engine_of_each_card_until_it_is_deactivated_together(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            activations = yield from activate_together(cards, handles)
+            during = yield from idle_engines(cards)
+            yield from deactivate_together(cards, activations)
+            return during, (yield from idle_engines(cards))
+
+        during, after = four_cards_steps(steps, engines=2)
+
+        assert during == [1] * CARDS
+        assert after == [2] * CARDS
+
+    def test_keeps_no_engine_if_one_card_has_none_idle_which_the_error_names(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            yield from take_an_engine_of(cards[REFUSING])
+            with pytest.raises(sp.NoEngine) as refusal:
+                yield from activate_together(cards, handles)
+            return refusal.value, (yield from idle_engines(cards))
+
+        refusal, idle = four_cards_steps(steps)
+
+        assert f"Card {REFUSING}" in str(refusal)
+        assert refusal.status == accelerator_response.STATUS_NO_ENGINE
+        assert idle == [0 if rank == REFUSING else 1 for rank in range(CARDS)]
+
+    def test_is_told_which_card_has_none_though_giving_back_fails_too(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            yield from take_an_engine_of(cards[REFUSING])
+            users = [GivesItsEngineBackTwice(cards[0]), *cards[1:]]
+            with pytest.raises(sp.NoEngine) as refusal:
+                yield from activate_together(users, handles)
+            return refusal.value
+
+        refusal = four_cards_steps(steps)
+
+        assert f"Card {REFUSING}" in str(refusal)
+        assert any("BAD_HANDLE" in note for note in refusal.__notes__)
+
+    def test_is_told_which_card_was_reset_though_giving_back_fails_too(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            yield from reset_behind_its_back(RESET_CARD)
+            users = [GivesItsEngineBackTwice(cards[0]), *cards[1:]]
+            with pytest.raises(sp.StaleHandle) as failure:
+                yield from activate_together(users, handles)
+            return failure.value.__notes__
+
+        notes = four_cards_steps(steps, from_rom=True)
+
+        assert any(f"card {RESET_CARD}" in note for note in notes)
+        assert any("BAD_HANDLE" in note for note in notes)
+
+    def test_keeps_no_engine_if_one_card_was_reset_since_it_was_loaded(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            yield from reset_behind_its_back(RESET_CARD)
+            with pytest.raises(sp.StaleHandle):
+                yield from activate_together(cards, handles)
+            return (yield from idle_engines(cards[:RESET_CARD]))
+
+        idle = four_cards_steps(steps, from_rom=True)
+
+        assert idle == [1] * RESET_CARD
+
+    # 🎓 A reset ends a user's channel, but not the card's own: a user of each
+    # is told of it by another error.
+    @pytest.mark.parametrize(
+        "users_of",
+        [
+            pytest.param(lambda cards: the_cards_themselves(cards), id="cards"),
+            pytest.param(
+                lambda cards: opening_a_channel_of_each(cards), id="channels"
+            ),
+        ],
+    )
+    def test_is_deactivated_on_the_other_cards_though_one_was_reset(
+        self, four_cards_steps, users_of
+    ):
+        def steps(cards, fabric):
+            users = yield from users_of(cards)
+            handles = yield from loading(users, all_reducing)
+            activations = yield from activate_together(users, handles)
+            yield from reset_behind_its_back(RESET_CARD)
+            yield from deactivate_together(users, activations)
+            others = [
+                card for rank, card in enumerate(cards) if rank != RESET_CARD
+            ]
+            return (yield from idle_engines(others))
+
+        idle = four_cards_steps(steps, from_rom=True, channels=1)
+
+        assert idle == [1] * (CARDS - 1)
+
+    def test_is_deactivated_on_the_other_cards_though_one_refuses(
+        self, four_cards_steps
+    ):
+        def steps(cards, fabric):
+            handles = yield from loading(cards, all_reducing)
+            activations = yield from activate_together(cards, handles)
+            yield from cards[REFUSING].deactivate(activations[REFUSING])
+            with pytest.raises(sp.AcceleratorError) as refusal:
+                yield from deactivate_together(cards, activations)
+            return refusal.value.status, (yield from idle_engines(cards))
+
+        status, idle = four_cards_steps(steps)
+
+        assert status == accelerator_response.STATUS_BAD_HANDLE
+        assert idle == [1] * CARDS
 
 
 @pytest.mark.platform
@@ -818,6 +980,28 @@ def the_sums(said):
         for line in said
         if line.startswith("sum ")
     ]
+
+
+def the_cards_themselves(cards):
+    """Steps that take each of `cards` as its own user."""
+    yield from ()
+    return cards
+
+
+def opening_a_channel_of_each(cards):
+    """Steps that open a user's channel of each of `cards`."""
+    channels = []
+    for card in cards:
+        channels.append((yield from card.open_channel()))
+    return channels
+
+
+def idle_engines(cards):
+    """Steps that ask each of `cards` how many of its engines are idle."""
+    idle = []
+    for card in cards:
+        idle.append((yield from card.identify()).idle_engines)
+    return idle
 
 
 def loading(cards, program_of):

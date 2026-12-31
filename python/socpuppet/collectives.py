@@ -49,6 +49,7 @@ from collections.abc import Sequence
 
 from socpuppet import tensor_operations
 from socpuppet.accelerator_host import (
+    Activation,
     CardUser,
     FabricsAsked,
     Handle,
@@ -61,6 +62,7 @@ from socpuppet.errors import (
     CardWasReset,
     CollectiveError,
     FabricNotReady,
+    NoEngine,
     StaleHandle,
 )
 from socpuppet.grid_routing import GridShape
@@ -376,6 +378,76 @@ def load_together(
     if failures:
         raise failures[0]
     return handles
+
+
+def activate_together(
+    cards: Sequence[CardUser], handles: Sequence[int]
+) -> Steps[list[Activation]]:
+    """🧵 Set an engine of each card aside for a group's programs.
+
+    `handles` are the programs, in the cards' order. Returns each one's
+    activation, by rank, to be run in the program's place, and given back
+    with `deactivate_together`.
+
+    ⚠️ It is all of them or none: a group with an engine of some cards could
+    not run, and would keep them from a workload that could. So if one card
+    refuses, or was reset, the engines had so far are given back, and this
+    raises that card's error: NoEngine, naming the card, if it has no idle
+    engine. It does not wait for one. A card that does not take its engine
+    back is told of in a note on that error.
+    """
+    activations: list[Activation] = []
+    try:
+        for card, handle in zip(cards, handles, strict=True):
+            activations.append((yield from card.activate(handle)))
+    except Exception as failure:
+        rank = len(activations)
+        named: Exception = failure
+        if isinstance(failure, NoEngine):
+            named = NoEngine(
+                f"Card {rank} of the group (by rank) has no engine for it, so "
+                f"the group cannot run. {failure}",
+                status=failure.status,
+                detail=failure.detail,
+            )
+        else:
+            named.add_note(f"It was card {rank} of the group (by rank).")
+        try:
+            yield from deactivate_together(cards[:rank], activations)
+        except Exception as not_given_back:
+            named.add_note(
+                "The group may still have an engine of a card before it, which "
+                f"did not take it back: {not_given_back}"
+            )
+        if named is failure:
+            raise
+        raise named from failure
+    return activations
+
+
+def deactivate_together(
+    cards: Sequence[CardUser], activations: Sequence[int]
+) -> Steps[None]:
+    """🧵 Give the engines back that a group has by `activate_together`.
+
+    The programs stay loaded. A card that was reset since has forgotten the
+    activation, and its engine is idle already. A card that refuses does not
+    keep the others' engines: its error is raised once all were asked.
+
+    ⚠️ It stops nothing: each card waits for the runs that were sent to its
+    activation. So end those first, with `finish_together`, which aborts the
+    others' if one card's failed.
+    """
+    refusals: list[Exception] = []
+    for card, activation in zip(cards, activations, strict=True):
+        try:
+            yield from card.deactivate(activation)
+        except (StaleHandle, CardWasReset):
+            continue
+        except (AcceleratorError, ValueError) as refusal:
+            refusals.append(refusal)
+    if refusals:
+        raise refusals[0]
 
 
 def run_together(

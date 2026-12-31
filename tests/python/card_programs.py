@@ -19,6 +19,13 @@ def adding(number):
     return program.image()
 
 
+def take_an_engine_of(card):
+    """Steps in which `card` sets an engine aside for a program of its user's,
+    who keeps it."""
+    handle = yield from card.load(adding(1))
+    yield from card.activate(handle)
+
+
 def adding_up():
     """The image of a program that answers with the sum of every float that
     its runs were given since it was loaded, which it keeps in its memory."""
