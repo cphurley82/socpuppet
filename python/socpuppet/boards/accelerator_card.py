@@ -31,6 +31,7 @@ from socpuppet.boards.cpu_kit import (
 from socpuppet.boards.drive import connect_the_link
 from socpuppet.components import (
     AcceleratorFrontend,
+    BusIsolator,
     DmaEngine,
     Memory,
     MemoryErrorLog,
@@ -431,8 +432,13 @@ def add_accelerator_function(
     if memory_errors is not None:
         platform.connect(frontend.card_reset, memory_errors.reset)
         bus.map(memory_errors.cpu, base=MEMORY_ERRORS_BASE)
+    # Nothing the old firmware was still doing may reach a block that has
+    # been reset already: the reset takes the CPU off its bus.
+    isolator = place.add("isolator", BusIsolator())
+    platform.connect(frontend.card_reset, isolator.isolate)
     # What the CPU sees: the devices' registers, and the memory.
-    platform.connect(cpu.socket, bus.target)
+    platform.connect(cpu.socket, isolator.target)
+    platform.connect(isolator.initiator, bus.target)
     bus.map(frontend.cpu, base=FRONTEND_BASE)
     bus.map(dma.cpu, base=DMA_BASE)
     for number, engine in enumerate(placed_engines):

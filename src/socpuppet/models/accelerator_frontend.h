@@ -11,6 +11,7 @@
 #include "socpuppet/core/accelerator_frontend_logic.h"
 #include "socpuppet/models/interrupt_lines.h"
 #include "socpuppet/models/tie_low.h"
+#include "socpuppet/platform/transport.h"
 
 namespace socpuppet {
 
@@ -104,7 +105,10 @@ class AcceleratorFrontend : public sc_core::sc_module {
     transaction.set_response_status(ok ? tlm::TLM_OK_RESPONSE
                                        : tlm::TLM_ADDRESS_ERROR_RESPONSE);
     if (transaction.is_write()) SomethingMayHaveChanged();
-    if (logic_.TakeResetAsked()) reset_asked_.notify(sc_core::SC_ZERO_TIME);
+    if (logic_.TakeResetAsked()) {
+      in_reset_ = true;
+      reset_asked_.notify(sc_core::SC_ZERO_TIME);
+    }
   }
 
   void Bitten() {
@@ -118,6 +122,7 @@ class AcceleratorFrontend : public sc_core::sc_module {
       card_reset.write(true);
       wait(sc_core::sc_time(kResetHeldNs, sc_core::SC_NS));
       card_reset.write(false);
+      in_reset_ = false;
     }
   }
 
@@ -129,7 +134,15 @@ class AcceleratorFrontend : public sc_core::sc_module {
     return Host(transaction) ? transaction.get_data_length() : 0;
   }
 
+  // Until the card's reset is over its CPU is not heard. The frontend has
+  // reset itself as the host asked, a few delta cycles before the CPU is
+  // stopped, and what the old firmware wrote in those would be found by
+  // the new one, and by the host.
   void CpuTransport(tlm::tlm_generic_payload& transaction, sc_core::sc_time&) {
+    if (in_reset_) {
+      DropAccess(transaction);
+      return;
+    }
     const bool ok = Cpu(transaction);
     transaction.set_response_status(ok ? tlm::TLM_OK_RESPONSE
                                        : tlm::TLM_ADDRESS_ERROR_RESPONSE);
@@ -161,6 +174,8 @@ class AcceleratorFrontend : public sc_core::sc_module {
   sc_core::sc_event cpus_line_may_have_changed_;
   // Notified when the host has asked for the card to be reset.
   sc_core::sc_event reset_asked_;
+  // From then until `card_reset` falls.
+  bool in_reset_ = false;
   sc_core::sc_signal<bool> tied_low_{"tied_low"};
 };
 

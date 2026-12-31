@@ -21,7 +21,7 @@ platform.connect(frontend.card_reset, isolator.isolate)
 - **While it is low, every access passes**, unchanged and in no simulated time. Left unconnected, `isolate` stays low.
 - **A debugger looks through it at any time.** `peek` and `poke` pass, whatever the line says.
 
-💡 **Why a simulation needs it too.** One reset goes to many blocks, and its lines do not all rise in the same delta cycle, SystemC's smallest step, in which no time passes: the way to a CPU is through its [system controller](system-controller.md), which takes one more. A CPU that is let run on just then could write to an engine that had been reset already.
+💡 **Why a simulation needs it too.** One reset goes to many blocks, and its lines do not all rise in the same delta cycle, SystemC's smallest step, in which no time passes: the way to a CPU is through its [system controller](system-controller.md), which takes one more. A CPU that is let run on just then could write to an engine that had been reset already. An [accelerator card](accelerator-card.md#a-reset) has an isolator for that.
 
 ## What it leaves out
 
@@ -30,4 +30,4 @@ platform.connect(frontend.card_reset, isolator.isolate)
 
 ## The tests
 
-`tests/cpp/platform/bus_isolator_test.cpp` has the gate by itself.
+`tests/cpp/platform/bus_isolator_test.cpp` has the gate by itself, and `tests/python/test_accelerator_reset_while_busy.py` a card that is reset while its CPU does nothing but write.
