@@ -432,6 +432,7 @@ target_sources(socpuppet_models INTERFACE
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
     models/accelerator_frontend.h
     models/behavioral_nvme.h
+    models/bus_isolator.h
     models/command_device.h
     models/d2d_link.h
     models/dma_engine.h

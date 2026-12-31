@@ -51,7 +51,13 @@ from socpuppet.components.links import (
     PassThroughLink,
     PassThroughLinkEndpoint,
 )
-from socpuppet.components.memory import Memory, MemoryErrorLog, Rom, Router
+from socpuppet.components.memory import (
+    BusIsolator,
+    Memory,
+    MemoryErrorLog,
+    Rom,
+    Router,
+)
 from socpuppet.components.pcie import (
     Iommu,
     PcieEndpoint,
@@ -105,6 +111,7 @@ __all__ = [
     "Aplic",
     "BehavioralNvme",
     "BridgeExtensions",
+    "BusIsolator",
     "Component",
     "D2dLink",
     "D2dLinkEndpoint",

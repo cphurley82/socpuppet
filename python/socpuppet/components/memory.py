@@ -1,4 +1,4 @@
-"""Memory, the boot ROM, and the router between them and the rest."""
+"""Memory, the boot ROM, and what stands between them and the rest."""
 
 from __future__ import annotations
 
@@ -129,6 +129,31 @@ class Rom(Component):
             "it. A ROM is loaded before the first run and not after: a "
             "debugger cannot patch one on a board either."
         )
+
+
+class BusIsolator(Component):
+    """Cuts a bus master off from its bus while the master is being reset.
+
+    It goes between the two: the master's port to `target`, and `initiator`
+    to the bus. While `isolate` is high no access gets through: a write is
+    lost, and a read is all zeros. While it is low every access does,
+    unchanged.
+
+    🎓 It is for a master that is reset together with the blocks it reaches,
+    so that nothing it was still doing lands in one that has just been reset.
+    Connect `isolate` to the line that resets them.
+    """
+
+    implementation = "bus_isolator"
+    port_specs = (
+        target("target"),
+        initiator("initiator"),
+        wire_in("isolate"),
+    )
+
+    @override
+    def routes(self, port: str) -> Iterator[tuple[str, int, int | None]]:
+        yield "initiator", 0, None
 
 
 class Router(Component):

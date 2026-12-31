@@ -17,6 +17,7 @@
 #include "socpuppet/models/accelerator_frontend.h"
 #include "socpuppet/models/aplic.h"
 #include "socpuppet/models/behavioral_nvme.h"
+#include "socpuppet/models/bus_isolator.h"
 #include "socpuppet/models/d2d_link.h"
 #include "socpuppet/models/dbt_rise_cpu.h"
 #include "socpuppet/models/dma_engine.h"
@@ -588,6 +589,15 @@ Registry BuiltinComponents() {
                        return WireSourcePort(std::move(port), line,
                                              /*required=*/false);
                      });
+    return Instance{.module = std::move(module), .ports = std::move(ports)};
+  });
+  registry.Add("bus_isolator", [](const char* name, Parameters&) {
+    auto module = std::make_unique<BusIsolator>(name);
+    std::vector<Port> ports{
+        TargetPort("target", module->target),
+        InitiatorPort("initiator", module->initiator),
+        WireSinkPort("isolate", module->isolate),
+    };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });
   // One end of a link. The die's side may be left unconnected in either

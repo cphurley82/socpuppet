@@ -62,6 +62,7 @@ EXAMPLES = [
     sp.AcceleratorFrontend(channels=2, errors=True),
     sp.Aplic(),
     sp.BehavioralNvme(blocks=64, vectors=3),
+    sp.BusIsolator(),
     D2dLinkEndpoint(),
     sp.DbtRiseCpu(xlen=64, reset_vector=0x8000_0000),
     sp.DmaEngine(),

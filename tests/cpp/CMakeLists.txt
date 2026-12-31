@@ -95,6 +95,7 @@ add_executable(kernel_tests
   contracts/virtio_device_test.cpp
   contracts/watchdog_test.cpp
   platform/aplic_test.cpp
+  platform/bus_isolator_test.cpp
   platform/composition_test.cpp
   platform/cpu_test.cpp
   platform/d2d_link_test.cpp
