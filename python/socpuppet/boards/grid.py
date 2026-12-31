@@ -123,6 +123,7 @@ def grid(
     card_rom: str | None = None,
     boots_from_host: bool = False,
     channels: int = 0,
+    engines: int = 1,
     script: HeadNodeScript = try_every_pair,
 ) -> None:
     """Describe a grid of `rows` by `columns` chips and its head node.
@@ -135,8 +136,9 @@ def grid(
     `card_image` is then what it hands them, and the ROM and the loader are
     found beside that file, or `card_rom` is the ROM in place of the one
     there. With `channels`, each chip has so many data channels, one for each
-    of several users of it (`sp.Card.open_channel`). A grid need not be
-    square.
+    of several users of it (`sp.Card.open_channel`). Each chip has `engines`
+    tensor engines, for as many programs to be activated on
+    (docs/models/card-engines.md). A grid need not be square.
 
     The head node runs `script`. 💡 `sp.run_on_cores` hands a board what
     JSON can carry, which a script is not: a board of its own, which calls
@@ -167,6 +169,7 @@ def grid(
                 programs=card_programs,
                 neighbours=len(neighbours),
                 channels=channels,
+                engines=engines,
             ),
         )
         pcie_link(

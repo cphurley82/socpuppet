@@ -29,7 +29,9 @@ from socpuppet.accelerator_program import Program
 from socpuppet.collectives import (
     activate_together,
     deactivate_together,
+    finish_together,
     load_together,
+    start_together,
 )
 from socpuppet.errors import CardWasReset, StaleHandle
 from socpuppet.ops import Steps
@@ -127,6 +129,16 @@ class Group:
         self._loaded = []
         self._activations = []
 
+    def leave(self) -> Steps[None]:
+        """Close the channels of a group that shares its cards.
+
+        What it had there goes with them. One that has the cards to itself has
+        no channels: `unload` is what it needs.
+        """
+        for channel in self._channels.values():
+            yield from channel.close()
+        self._channels.clear()
+
     def _have_a_channel_of(self, rank: int) -> Steps[None]:
         """Open a channel of a card it shares, if it has none that works.
 
@@ -139,6 +151,53 @@ class Group:
         ):
             return
         self._channels[rank] = yield from self._cards[rank].open_channel()
+
+
+def answer_around(
+    meanwhile: Steps[None],
+    users: Sequence[CardUser],
+    handles: Sequence[int],
+    output_lengths: Sequence[int],
+    prompt: Sequence[int],
+    count: int,
+    *,
+    cache: bool = False,
+) -> Steps[list[int]]:
+    """🧵 `transformer.answer_with`, its first run made to wait for `meanwhile`.
+
+    The steps `meanwhile` are done while a run is under way on every card but
+    the first, and the first card's is started after them.
+
+    💡 However a model is split, the others wait for the first card's part,
+    or for a card that does, so their runs are sure to be under way until
+    then, whatever the cards' clocks do. An engine takes no simulated time but
+    to wait, so nothing else would keep them there.
+    """
+    # With a cache, the run is the prompt's first token's; without, all of
+    # the prompt's.
+    given = transformer.next_input(prompt[:1] if cache else prompt, cache=cache)
+    waiting = yield from start_together(
+        users[1:],
+        handles[1:],
+        [given] * len(output_lengths[1:]),
+        output_lengths[1:],
+    )
+    yield from meanwhile
+    first = yield from users[0].execute(handles[0], given, output_lengths[0])
+    outputs = yield from finish_together(users, [first, *waiting])
+    before = (
+        [] if cache else [transformer.next_token(outputs[-1], after=prompt)]
+    )
+    rest = yield from transformer.answer_with(
+        users,
+        handles,
+        output_lengths,
+        [*prompt, *before],
+        count - len(before),
+        cache=cache,
+        cached=1 if cache else 0,
+    )
+    return [*before, *rest]
 
 
 class _Instance(NamedTuple):

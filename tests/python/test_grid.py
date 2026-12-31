@@ -37,7 +37,7 @@ from grid_talk import (
     what_was_sent,
 )
 from scripts import nothing_on_the_bus, play
-from socpuppet import tensor_operations
+from socpuppet import tensor_operations, transformer
 from socpuppet.boards.accelerator_card import card_name
 from socpuppet.boards.grid import (
     MOST_CHIPS,
@@ -47,6 +47,8 @@ from socpuppet.boards.grid import (
     pairs_that_do_not_reach,
 )
 from socpuppet.boards.scripted_host import say
+from socpuppet.transformer import PROMPT, TOKENS
+from socpuppet.workloads import Group, Instances, answer_around
 
 #: The chips' firmware, built for their board.
 IMAGE = "accelerator_socpuppet_accelerator.elf"
@@ -192,6 +194,38 @@ class TestAGridWhoseChipsHaveAChannelForEachOfTwoUsers:
         assert "added 1.5" in said
 
 
+@pytest.mark.platform
+class TestAGridWhoseChipsHaveAnEngineForEachOfTwoUsers:
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("chips_run", ["the stand-in", "Zephyr"])
+    def test_one_has_a_chip_answer_while_the_run_of_the_other_s_waits_there(
+        self, the_grid, firmware, chips_run, cores
+    ):
+        card_image = str(firmware(IMAGE)) if chips_run == "Zephyr" else None
+
+        said = the_grid(
+            2,
+            2,
+            cores=cores,
+            card_image=card_image,
+            board=grid_of_two_workloads,
+            channels=2,
+            engines=2,
+        )
+
+        by_numpy = transformer.decode(
+            transformer.Transformer().generate(
+                transformer.encode(PROMPT), TOKENS
+            )
+        )
+        assert [
+            line for line in said if line.startswith(("beside", "tokens"))
+        ] == [
+            f"beside the last chip's other user: {by_numpy}",
+            f"tokens {by_numpy}",
+        ]
+
+
 class TestWhenAHeadNodeLoadsWhatLetsEveryChipReachEveryOther:
     def test_each_of_the_two_programs_is_sent_to_every_chip_before_any_is_waited_for(
         self,
@@ -279,6 +313,44 @@ def two_users(cards, fabric, ids):
     yield from say(f"reached {pairs - len(wrong)} of {pairs} pairs")
     (added,) = struct.unpack("<f", (yield from eggs.wait(adds)))
     yield from say(f"added {added}")
+
+
+def grid_of_two_workloads(board, **arguments):
+    """A grid whose head node runs `two_workloads`."""
+    grid(board, script=two_workloads, **arguments)
+
+
+def two_workloads(cards, fabric, ids):
+    """A head node's script: one user has a model split across every chip, and
+    another has all of it on the last, which it asks for an answer while a run
+    of the first's waits there for the first chip."""
+    yield from fabric.bring_up(ids)
+    model = transformer.Transformer()
+    prompt = transformer.encode(PROMPT)
+    split_up = transformer.programs(
+        "tensor parallel", model, ids, columns=fabric.columns
+    )
+    spam = Group(cards, shares=True)
+    activations = yield from spam.load(split_up)
+    eggs = Instances(cards, model.one_card())
+    last = len(cards) - 1
+    yield from eggs.start(last)
+
+    def eggs_is_answered():
+        tokens = yield from eggs.answer(last, prompt, TOKENS)
+        yield from say(
+            f"beside the last chip's other user: {transformer.decode(tokens)}"
+        )
+
+    tokens = yield from answer_around(
+        eggs_is_answered(),
+        spam.users,
+        activations,
+        [program.output_length for program in split_up],
+        prompt,
+        TOKENS,
+    )
+    yield from say(f"tokens {transformer.decode(tokens)}")
 
 
 def loading_too_soon_and_then_in_time(cards, fabric, ids):

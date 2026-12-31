@@ -108,6 +108,7 @@ def the_head_node_does(firmware):
         cores=1,
         cache=False,
         boots_from_host=False,
+        beside=(),
     ):
         # A chip that is reset starts afresh from its ROM.
         runs = (
@@ -133,6 +134,10 @@ def the_head_node_does(firmware):
             **runs,
             script=script if isinstance(script, str) else script.__name__,
             cache=cache,
+            beside=beside,
+            # A second user needs a channel and an engine of its own.
+            channels=2 if beside else 0,
+            engines=2 if beside else 1,
         )
         (returned,) = RETURNED
         return returned
@@ -145,9 +150,9 @@ def the_head_node_plays(the_head_node_does):
     """Plays one of `SCENARIOS` on a grid, and returns what the head node
     said, a `Heard` for each line."""
 
-    def run(scenario, rows, columns, chips="the stand-in", cache=False):
+    def run(scenario, rows, columns, chips="the stand-in", **how):
         assert scenario in SCENARIOS
-        return the_head_node_does(scenario, rows, columns, chips, cache=cache)
+        return the_head_node_does(scenario, rows, columns, chips, **how)
 
     return run
 
@@ -383,6 +388,71 @@ class TestAModelOnAFourByFourGrid:
 
 
 @pytest.mark.platform
+class TestWhatGoesWrongWithOneUserOfTheChipsIsNothingToTheOther:
+    """The second user has the whole model on chip 1, the unlucky one, and on
+    chip 2. Its answers are numpy's whatever becomes of the first's job, and
+    it loses only what a reset takes."""
+
+    @ON_BOTH
+    def test_a_link_that_goes_down_leaves_it_all_it_has(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays(
+            "link down mid-job", 2, 2, chips, beside=[UNLUCKY, 2]
+        )
+
+        beside = [
+            f"beside card {number}'s other user: {numpy_s_answer}"
+            for number in (UNLUCKY, 2)
+        ]
+        assert of_the_two_users(heard) == [
+            # While the link is down,
+            *beside,
+            "did load every card's program again",
+            # the first user twice once it is mended,
+            f"tokens {numpy_s_answer}",
+            f"tokens {numpy_s_answer}",
+            # and at the end.
+            *beside,
+        ]
+
+    @ON_BOTH
+    def test_a_chip_reset_mid_job_takes_its_instance_there_alone(
+        self, the_head_node_plays, numpy_s_answer, chips
+    ):
+        heard = the_head_node_plays(
+            "chip reset mid-job", 2, 2, chips, beside=[UNLUCKY, 2]
+        )
+
+        assert of_the_two_users(heard) == [
+            f"saw card {UNLUCKY}'s other user lose its channel, and its "
+            "program and its engine with it",
+            f"beside card 2's other user: {numpy_s_answer}",
+            "did load every card's program again",
+            f"did start card {UNLUCKY}'s other user again",
+            f"tokens {numpy_s_answer}",
+            f"beside card 2's other user: {numpy_s_answer}",
+            f"beside card {UNLUCKY}'s other user: {numpy_s_answer}",
+        ]
+
+
+class TestAScenarioForOneUserOfTheChips:
+    def test_is_not_played_with_a_second(self):
+        steps = play(
+            "late chip",
+            cards=[],
+            fabric=None,
+            ids=[],
+            faults=None,
+            say=None,
+            beside=[UNLUCKY],
+        )
+
+        with pytest.raises(ValueError, match="'late chip' has one user"):
+            next(steps)
+
+
+@pytest.mark.platform
 class TestAModelWithACacheOnAFourByFourGrid:
     """A fault part way through an answer, with a key-value cache on the
     chips: what went with it is put back, and the answer is numpy's."""
@@ -515,7 +585,7 @@ class Answered(NamedTuple):
     carried: dict[tuple[int, int], Carried]
 
 
-def the_scenario(name, show, cache):
+def the_scenario(name, show, cache, beside):
     """Steps that play the scenario of that name, and return what was
     `Heard`."""
     heard = []
@@ -552,6 +622,7 @@ def the_scenario(name, show, cache):
         faults=show.faults,
         say=say,
         cache=cache,
+        beside=beside,
     )
     return heard
 
@@ -563,6 +634,16 @@ def what_was_done_about_the_cache(heard):
         line
         for line in lines(heard)
         if line.startswith(("did answer", "did load", "did run"))
+    ]
+
+
+def of_the_two_users(heard):
+    """What was said of what each of two users of the chips lost and has."""
+    return [
+        line
+        for line in lines(heard)
+        if line.startswith(("beside", "did load", "did start", "tokens"))
+        or "other user lose" in line
     ]
 
 
@@ -774,9 +855,10 @@ def accesses_of(sent):
 RETURNED = []
 
 
-def grid_with_a_script(board, *, script, columns, cache, **arguments):
+def grid_with_a_script(board, *, script, columns, cache, beside, **arguments):
     """A grid whose head node runs the script of this module of that name,
-    or plays the scenario, with a key-value cache on the chips or without."""
+    or plays the scenario, with a key-value cache on the chips or without, and
+    with a second user on the chips `beside`, if any."""
 
     def on_the_head_node(cards, fabric, ids):
         registers = [
@@ -789,7 +871,7 @@ def grid_with_a_script(board, *, script, columns, cache, **arguments):
         faults = GridFaults(registers, forwarders)
         show = Show(cards, fabric, ids, faults, forwarders, columns)
         steps = (
-            the_scenario(script, show, cache)
+            the_scenario(script, show, cache, beside)
             if script in SCENARIOS
             else globals()[script](show)
         )

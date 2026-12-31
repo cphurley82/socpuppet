@@ -63,7 +63,7 @@ import functools
 from collections.abc import Sequence
 
 from socpuppet import transformer
-from socpuppet.accelerator_host import Card, CardUser
+from socpuppet.accelerator_host import Card
 from socpuppet.accelerator_program import Program
 from socpuppet.blade_scenarios import (
     SCENARIOS,
@@ -90,9 +90,7 @@ from socpuppet.boards.scripted_host import add_console, add_scripted_host, say
 from socpuppet.collectives import (
     activate_together,
     deactivate_together,
-    finish_together,
     load_together,
-    start_together,
 )
 from socpuppet.errors import AcceleratorError, FabricNotReady, NoEngine
 from socpuppet.fabric_manager import FabricManager, hold_port_down
@@ -101,7 +99,7 @@ from socpuppet.placement import Board, Soc
 from socpuppet.platform import Platform
 from socpuppet.regs import accelerator_rings
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, Split, programs
-from socpuppet.workloads import Instances
+from socpuppet.workloads import Group, Instances, answer_around
 
 #: How many cards the blade has.
 CARDS = 4
@@ -441,27 +439,28 @@ def _answer_users_with_engines_of_their_own(
     from card `SHARED` on. Each has its programs activated. With
     `three_users`, another comes to card `SHARED` afterwards.
     """
-    spam = []
-    for card in cards:
-        spam.append((yield from card.open_channel()))
-    handles = yield from load_together(
-        spam, [program.image() for program in split_up]
-    )
-    activations = yield from activate_together(spam, handles)
+    spam = Group(cards, shares=True)
+    activations = yield from spam.load(split_up)
     eggs = Instances(cards, whole)
     for number in _cards_from_the_shared_one(instances):
         yield from eggs.start(number)
     yield from say(f"in use {(yield from _channels_in_use())}")
     yield from say(f"engines idle: {(yield from _idle_engines(cards))}")
-    yield from _answer_beside_a_waiting_run(
-        fabric, cards, spam, activations, split_up, eggs, cache=cache
+    answer = yield from answer_around(
+        _answer_beside_a_waiting_run(fabric, cards, eggs),
+        spam.users,
+        activations,
+        [program.output_length for program in split_up],
+        transformer.encode(PROMPT),
+        TOKENS,
+        cache=cache,
     )
+    yield from say(f"tokens {transformer.decode(answer)}")
     if three_users:
         yield from _answer_a_third_user(cards, eggs, whole)
     for number in eggs.on:
         yield from eggs.leave(number)
-    for channel in spam:
-        yield from channel.close()
+    yield from spam.leave()
     yield from say(f"engines idle again: {(yield from _idle_engines(cards))}")
 
 
@@ -510,35 +509,14 @@ def _letters(instances: Instances, card: int) -> Steps[str]:
 
 
 def _answer_beside_a_waiting_run(
-    fabric: FabricManager,
-    cards: Sequence[Card],
-    spam: Sequence[CardUser],
-    activations: Sequence[int],
-    split_up: Sequence[Program],
-    eggs: Instances,
-    *,
-    cache: bool,
+    fabric: FabricManager, cards: Sequence[Card], eggs: Instances
 ) -> Steps[None]:
-    """Have eggs answer while a run of spam's waits, and then spam.
+    """Have eggs answer the prompt while a run of spam's waits.
 
-    💡 spam's run is started on every card but the first, whose part the
-    others wait for however the model is split. So it is sure to be under way
-    on the card they share until eggs has been answered, whatever the cards'
-    clocks do: at one engine, with nothing activated, eggs's run would wait
-    behind it. Meanwhile the fabric manager has card `SHARED` say who it is,
-    and reads how much the first card has sent.
+    At one engine, with nothing activated, eggs's run would wait behind it.
+    Meanwhile the fabric manager has card `SHARED` say who it is, and reads
+    how much the first card has sent.
     """
-    prompt = transformer.encode(PROMPT)
-    lengths = [program.output_length for program in split_up]
-    # With a cache, the run is the prompt's first token's; without, all of
-    # the prompt's.
-    given = transformer.next_input(prompt[:1] if cache else prompt, cache=cache)
-    waiting = yield from start_together(
-        spam[1:],
-        activations[1:],
-        [given] * len(lengths[1:]),
-        lengths[1:],
-    )
     beside = {}
     for number in eggs.on:
         beside[number] = yield from _letters(eggs, number)
@@ -551,21 +529,6 @@ def _answer_beside_a_waiting_run(
     )
     for number, answer in beside.items():
         yield from say(f"beside card {number}'s other user: {answer}")
-    first = yield from spam[0].execute(activations[0], given, lengths[0])
-    outputs = yield from finish_together(spam, [first, *waiting])
-    before = (
-        [] if cache else [transformer.next_token(outputs[-1], after=prompt)]
-    )
-    rest = yield from transformer.answer_with(
-        spam,
-        activations,
-        lengths,
-        [*prompt, *before],
-        TOKENS - len(before),
-        cache=cache,
-        cached=1 if cache else 0,
-    )
-    yield from say(f"tokens {transformer.decode([*before, *rest])}")
 
 
 def _idle_engines(cards: Sequence[Card]) -> Steps[str]:

@@ -10,6 +10,9 @@ through its answer, and the head node runs the tokens so far through the
 chips again before it goes on, as the blade's host does
 (`socpuppet.blade_scenarios.take_up_again`).
 
+In two (`SHARED_SCENARIOS`) the chips may have a second user (`beside`), as the
+blade's cards may.
+
 `play` is the head node's steps in a scenario, and `GridFaults` is what
 goes wrong, the grid's own of `socpuppet.blade_scenarios.Faults`: behind the
 back of the fabric manager, which is told nothing and has to find out. The
@@ -19,7 +22,6 @@ Linux in a QEMU guest (tools/guest/mend_the_grid.py).
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Sequence
 from typing import Literal
 
@@ -41,8 +43,6 @@ from socpuppet.boards.grid import (
     load_every_pair,
     pairs_that_do_not_reach,
 )
-from socpuppet.collectives import load_together
-from socpuppet.errors import StaleHandle
 from socpuppet.fabric_manager import LOOKS, FabricRegisters, IdGiven
 from socpuppet.grid_fabric_manager import (
     GridFabricManager,
@@ -51,6 +51,7 @@ from socpuppet.grid_fabric_manager import (
 )
 from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
+from socpuppet.workloads import Group, OtherUser
 
 #: What can go wrong on the grid, each a scenario of its own
 #: (docs/grid.md#when-things-go-wrong).
@@ -71,6 +72,11 @@ SCENARIOS: tuple[Scenario, ...] = (
     "chip reset mid-job",
     "chip reset between jobs",
     "chip late for a job",
+)
+#: The ones that a second user of the chips can be there for.
+SHARED_SCENARIOS: tuple[Scenario, ...] = (
+    "link down mid-job",
+    "chip reset mid-job",
 )
 #: The chip that is reset, or late. The link that goes down is its link to
 #: the first chip.
@@ -117,6 +123,7 @@ def play(
     faults: GridFaults,
     say: Say,
     cache: bool = False,
+    beside: Sequence[int] = (),
 ) -> Steps[None]:
     """🧵 The head node's steps in `scenario`, on any host that is one.
 
@@ -124,8 +131,27 @@ def play(
     (`socpuppet.boards.grid.HeadNodeScript`): the fabric is not yet up.
     `faults` does what goes wrong, and `say` says each line of what the head
     node saw and did. With `cache`, the chips keep a key-value cache.
+
+    `beside` is the chips that a second user has the whole model on, in one
+    of `SHARED_SCENARIOS`, as on the blade (`socpuppet.blade_scenarios.play`).
+    Each user then has a channel and an engine of its own on every chip it is
+    on: those chips need two of each, and the others one.
     """
-    show = _Scenarios(cards, fabric, ids, faults=faults, say=say, cache=cache)
+    if beside and scenario not in SHARED_SCENARIOS:
+        raise ValueError(
+            f"The scenario {scenario!r} has one user of the chips. A second "
+            "can be beside it in "
+            f"{', '.join(repr(each) for each in SHARED_SCENARIOS)}."
+        )
+    show = _Scenarios(
+        cards,
+        fabric,
+        ids,
+        faults=faults,
+        say=say,
+        cache=cache,
+        beside=beside,
+    )
     yield from {
         "link down": show.link_down,
         "chip reset": show.chip_reset,
@@ -149,8 +175,11 @@ class _Scenarios:
         faults: GridFaults,
         say: Say,
         cache: bool,
+        beside: Sequence[int],
     ) -> None:
         self._cards = cards
+        self._group = Group(cards, shares=bool(beside))
+        self._other = OtherUser(cards, beside, say)
         self._fabric = fabric
         self._ids = ids
         self._faults = faults
@@ -220,17 +249,20 @@ class _Scenarios:
         answer again with the programs they have.
         """
         yield from self._fabric.bring_up(self._ids)
+        yield from self._other.start()
         handles = yield from self._load()
         before = yield from self._break(
             handles, self._take_the_link_down(", mid-job")
         )
+        yield from self._other.go_on()
         yield from self._fabric.hold_down(FIRST, UNLUCKY)
         yield from self._mend()
-        handles = yield from self._load_again(handles)
+        handles = yield from self._load_again()
         yield from self._answer_with(handles, before)
         yield from self._fabric.let_up(FIRST, UNLUCKY)
         yield from self._mend()
         yield from self._answer_with(handles)
+        yield from self._other.answer()
 
     def chip_reset_mid_job(self) -> Steps[None]:
         """A chip is reset in the middle of a job.
@@ -240,13 +272,17 @@ class _Scenarios:
         again, and the chips answer.
         """
         yield from self._fabric.bring_up(self._ids)
+        yield from self._other.start()
         handles = yield from self._load()
         before = yield from self._break(
             handles, self._reset_the_chip(", mid-job")
         )
+        yield from self._other.go_on()
         yield from self._mend_until_whole()
-        handles = yield from self._load_again(handles)
+        handles = yield from self._load_again()
+        yield from self._other.come_back()
         yield from self._answer_with(handles, before)
+        yield from self._other.answer()
 
     def chip_reset_between_jobs(self) -> Steps[None]:
         """A chip is reset when no job is running.
@@ -264,14 +300,17 @@ class _Scenarios:
         before: list[int] = []
         if self._cache:
             before = yield from answer_before_the_fault(
-                self._cards, handles, self._output_lengths(), say=self._say
+                self._group.users,
+                handles,
+                self._output_lengths(),
+                say=self._say,
             )
         else:
             yield from self._answer_with(handles)
         yield from self._reset_the_chip(", between two jobs")
         yield from self._mend_until_whole()
-        handles[UNLUCKY] = yield from self._cards[UNLUCKY].load(
-            self._programs()[UNLUCKY].image()
+        handles[UNLUCKY] = yield from self._group.load_one(
+            UNLUCKY, self._programs()[UNLUCKY]
         )
         yield from self._say(f"did load card {UNLUCKY}'s program again")
         yield from self._answer_with(handles, before)
@@ -407,22 +446,15 @@ class _Scenarios:
 
     def _load(self) -> Steps[list[Handle]]:
         """Load each chip's program, and return the handles."""
-        return (
-            yield from load_together(
-                self._cards, [program.image() for program in self._programs()]
-            )
-        )
+        return (yield from self._group.load(self._programs()))
 
-    def _load_again(self, handles: Sequence[Handle]) -> Steps[list[Handle]]:
+    def _load_again(self) -> Steps[list[Handle]]:
         """Load every chip's program afresh, in place of those it has.
 
         🎓 A run that was cut short leaves its flags half counted, as
         `socpuppet.blade_scenarios` has it.
         """
-        for card, handle in zip(self._cards, handles, strict=True):
-            # A chip that was reset holds its program no more.
-            with contextlib.suppress(StaleHandle):
-                yield from card.unload(handle)
+        yield from self._group.unload()
         yield from self._say("did load every card's program again")
         return (yield from self._load())
 
@@ -435,7 +467,7 @@ class _Scenarios:
         """
         return (
             yield from break_mid_job(
-                self._cards,
+                self._group.users,
                 self._programs(),
                 handles,
                 fault,
@@ -455,7 +487,7 @@ class _Scenarios:
         """
         used = yield from self._used()
         answer = yield from take_up_again(
-            self._cards,
+            self._group.users,
             handles,
             self._output_lengths(),
             before,

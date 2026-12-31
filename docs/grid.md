@@ -393,6 +393,8 @@ def script(cards, fabric, ids):
 | `link down`, `chip reset`, `late chip` | read and write each other's memory, on a grid of 2 by 2 or bigger |
 | `link down mid-job`, `chip reset mid-job`, `chip reset between jobs`, `chip late for a job` | answer the prompt, on a grid of 2, 4, 8, 16, 32 or 64 chips |
 
+In `link down mid-job` and `chip reset mid-job` the chips may have a second user, with the whole model on each chip of `play`'s `beside=`, on a `grid(..., channels=2, engines=2)`. It is [the blade's second user](blade.md#when-things-go-wrong): a link down is nothing to it, and a reset takes what it had on that chip and no more.
+
 ⚠️ A chip on Zephyr that is reset has to boot again: from its own flash, `grid(..., card_image=..., card_rom="…/rom_rv32.elf")` ([why](models/accelerator-card.md#a-reset)), or from the head node.
 
 ### Chips that boot from the head node
@@ -577,7 +579,7 @@ def my_script(cards, fabric, ids):
     ...                                  # work for the chips
 ```
 
-With `channels=2` each chip has two data channels, one for each of [two users of it](blade.md#two-users-of-one-card), and a script can open them: `tests/python/test_grid.py` has one user try every pair of chips while another has the last chip run a program of its own.
+With `channels=2` each chip has two data channels, one for each of [two users of it](blade.md#two-users-of-one-card), and a script can open them: `tests/python/test_grid.py` has one user try every pair of chips while another has the last chip run a program of its own. With `engines=2` as well, neither waits for the other ([how, on the blade](blade.md#an-engine-for-each-of-them)): in the same file one user's model is split across the chips, and while a run of it waits on every chip but the first, another has the last chip answer the whole prompt.
 
 What crossed each link is said after it, and then `done`, whatever the script does. `socpuppet.boards.grid_model` is one of these.
 
