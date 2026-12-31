@@ -239,12 +239,7 @@ class TestTheBladeWhoseCardsHaveAnEngineForEachOfTwoUsers:
             split, cores, channels=2, engines=2, **cards(firmware, cards_run)
         )
 
-        said = [
-            line.text
-            for line in transcript.lines
-            if line.who == "host" and line.text.startswith(("beside", "tokens"))
-        ]
-        assert said == [
+        assert the_host_s_lines(transcript, ("beside", "tokens")) == [
             f"beside card {SHARED}'s other user: {numpy_s_answer}",
             f"tokens {numpy_s_answer}",
         ]
@@ -303,6 +298,97 @@ class TestTheBladeWhoseCardsHaveSeveralEngines:
             of_each_card([2] * CARDS, engines=3)
         ]
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
+@pytest.mark.platform
+class TestTheBladeWhoseSecondUserHasSeveralInstances:
+    """The second user has the whole model on several of the cards, each an
+    instance of its own, which any request of its can go to."""
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_each_instance_answers_while_the_first_user_s_run_waits(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            channels=2,
+            engines=2,
+            instances=CARDS,
+            **cards(firmware, cards_run),
+        )
+
+        in_order = [(SHARED + n) % CARDS for n in range(CARDS)]
+        assert the_host_s_lines(transcript, ("beside", "tokens")) == [
+            *(
+                f"beside card {number}'s other user: {numpy_s_answer}"
+                for number in in_order
+            ),
+            f"tokens {numpy_s_answer}",
+        ]
+
+    def test_each_has_an_engine_of_its_card(self, the_blade):
+        transcript = the_blade(
+            "tensor parallel", 1, channels=2, engines=2, instances=CARDS
+        )
+
+        assert what_the_host_said(transcript, "engines idle:") == [
+            of_each_card([0] * CARDS, engines=2)
+        ]
+
+    def test_every_engine_is_idle_again_once_the_users_have_gone(
+        self, the_blade
+    ):
+        transcript = the_blade(
+            "tensor parallel", 1, channels=2, engines=2, instances=2
+        )
+
+        assert what_the_host_said(transcript, "engines idle again:") == [
+            of_each_card([2] * CARDS, engines=2)
+        ]
+
+
+@pytest.mark.platform
+class TestTheBladeWithAThirdUser:
+    """A third user wants an engine of the card the first two share."""
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_is_refused_one_until_the_second_leaves_which_goes_on_elsewhere(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            channels=3,
+            engines=2,
+            instances=2,
+            **cards(firmware, cards_run),
+        )
+
+        (refusal,) = what_the_host_said(
+            transcript, f"refused card {SHARED}'s third user:"
+        )
+        assert "NO_ENGINE" in refusal
+        assert what_the_host_said(transcript, "did") == [
+            f"take card {SHARED}'s other user off it, which has 1 of its 2 "
+            "instances left"
+        ]
+        assert what_the_host_said(transcript, "then") == [
+            f"card {SHARED}'s third user: {numpy_s_answer}",
+            f"card {SHARED + 1}'s other user: {numpy_s_answer}",
+        ]
+
+    def test_is_refused_nothing_by_a_card_with_an_engine_for_each(
+        self, the_blade, numpy_s_answer
+    ):
+        transcript = the_blade("tensor parallel", 1, channels=3, engines=3)
+
+        third = f"refused card {SHARED}'s third user"
+        assert what_the_host_said(transcript, third) == []
+        assert what_the_host_said(transcript, "then") == [
+            f"card {number}'s {user} user: {numpy_s_answer}"
+            for number, user in ((SHARED, "third"), (SHARED, "other"))
+        ]
 
 
 @pytest.mark.platform
@@ -636,6 +722,32 @@ class TestTheBladeBoard:
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
             blade(sp.Board(), split="spam")
 
+    @pytest.mark.parametrize("instances", [0, CARDS + 1])
+    def test_asked_for_an_instance_more_than_it_has_cards_or_none_is_refused(
+        self, instances
+    ):
+        with pytest.raises(ValueError, match=f"{instances} instances"):
+            blade(
+                sp.Board(),
+                split="tensor parallel",
+                channels=2,
+                engines=2,
+                instances=instances,
+            )
+
+    @pytest.mark.parametrize(("channels", "engines"), [(2, 1), (0, 2)])
+    def test_asked_for_instances_of_a_user_with_no_engine_of_its_own_is_refused(
+        self, channels, engines
+    ):
+        with pytest.raises(ValueError, match="channels=2, engines=2"):
+            blade(
+                sp.Board(),
+                split="tensor parallel",
+                channels=channels,
+                engines=engines,
+                instances=2,
+            )
+
 
 def of_each_card(idle, *, engines):
     """The host's words for so many `idle` of each card's `engines`."""
@@ -808,6 +920,15 @@ def cards(firmware, cards_run, *, from_rom=False, from_host=False):
             else {}
         ),
     }
+
+
+def the_host_s_lines(transcript, starts):
+    """What the host said that starts with one of `starts`, in order."""
+    return [
+        line.text
+        for line in transcript.lines
+        if line.who == "host" and line.text.startswith(starts)
+    ]
 
 
 def the_order_of(did, starts):
