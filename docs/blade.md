@@ -307,13 +307,23 @@ flowchart LR
 
 How to read it: an arrow is a channel of a card, and whose it is. The thick ones are the user whose programs cross the scale-up link, and `card2` is the one card with an arrow from each of the three.
 
-- **Both are answered**, with the same tokens. For each token eggs's run on card 2 is started, then spam's on all four, and only then is either waited for. A card has one tensor engine, so card 2 does the two runs one after the other, and spam's other three cards wait at their next all-reduce meanwhile: eggs costs spam time, and nothing else.
+- **Both are answered**, with the same tokens. For each token eggs's run on card 2 is started, then spam's on all four, and only then is either waited for. A card has one tensor engine unless it is given more, so card 2 does the two runs one after the other, and spam's other three cards wait at their next all-reduce meanwhile: eggs costs spam time, and nothing else.
 - ⚠️ **One of them can have a program that other cards reach.** A card's scale-up port has one window, for one program at a time, and every program of a collective exports into it. So if eggs loads a program of the split model on card 2 while spam's is there, the card refuses it, and the runtime's `sp.AcceleratorError` says that the card has one export window and another program has it. eggs waits until spam's is unloaded, or takes other cards. A program that exports nothing, as the whole model on one card does not, is never refused for it.
 - **The fabric manager has let nothing go.** It has each card's control channel all along, so it can ask a card who it is, and give it its ID again, while both users are at work.
 
 `transformer.answer`, `load_together`, `run_together` and the rest take a user's channels where they take the cards.
 
 To see it: `PYTHONPATH=python uv run python examples/blade_show.py --two-users`, which 🧪 [the channels lab](labs/channels.md#6-a-blade-its-fabric-manager-and-two-users) walks through.
+
+### An engine for each of them
+
+A card may have several [engines](models/card-engines.md), and then its users need not take turns: `blade(..., channels=2, engines=2)` gives every card two. spam activates its four programs (`activate_together`) and eggs its one, which sets an engine of each card they are on aside for them. Card 2 then has none idle, and the others one each.
+
+The host shows what that buys with a run that waits. It starts spam's run on cards 1, 2 and 3, and not on card 0, which the others wait for, each of them or through the card before it: so spam's run holds an engine of card 2 and gets nowhere. Meanwhile eggs asks card 2 for its whole answer, a token at a time, and has it. Only then does the host start spam's run on card 0, and spam is answered too.
+
+- **On cards with one engine eggs would wait for spam**: there would be none to set aside for each, and a run of eggs's would be behind spam's in card 2's queue, however long that took. `tests/python/test_blade.py` starts the same runs with nothing activated, on cards of one engine and of two, and finds eggs's waiting on the one and answered on the other.
+- **The fabric manager goes on with its own work meanwhile**: while spam waits it has card 2 say who it is, and reads from the switch that card 0 has sent nothing yet.
+- 🚧 **Several engines do not make room for a second spam.** A card's scale-up port still has its one export window, so one program that uses collectives fits on a card, however many engines are idle. The workload beside it has to be one that keeps to its own card, as eggs does. Two split models on the same cards would take a window for each program: more of them in the [port](models/scale-up-port.md), and a program's exports placed in the one it is given.
 
 ## When things go wrong
 
@@ -646,6 +656,7 @@ for line in run.transcript.lines:
 - **`held_down=n`** holds the switch's port n down before the fabric comes up, to see [the fabric manager refuse](#the-fabric-and-its-refusals), and **`scenario="…"`** has [something go wrong](#when-things-go-wrong) for the host to mend.
 - **`card_image="…/accelerator_socpuppet_accelerator.elf"`** runs the Zephyr firmware on the cards instead of 🎭 the stand-in.
 - **`channels=2`** gives each card two data channels, and the host [two users](#two-users-of-one-card) at once, whose second is answered on a line of its own, `beside card 2's other user: em?kkkkk`. A line before it, `in use …`, says which data channels of each card are enabled. With a `scenario` the cards have the channels, and the host is one program still.
+- **`engines=2`** gives each card two engines, and each user [an engine of its own](#an-engine-for-each-of-them) on every card it is on; with `channels=2` too, `beside …` then comes before `tokens …`. `engines idle: …` says how many of each card's are left. With a `scenario` the cards have the engines, and nothing is activated.
 - **`boots_from_host=True`** makes them [cards with no flash](#cards-that-boot-from-the-host), on either, which the host boots.
 - **`cores`** is any budget, and says how many processes the six SoCs are shared out among ([the rule](placement.md#the-rule)):
 

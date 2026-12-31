@@ -51,6 +51,13 @@ from socpuppet.boards.accelerator import (
     wait_for_an_interrupt,
 )
 from socpuppet.boards.blade import CARDS, IDS, SHARED, blade
+from socpuppet.boards.cpu_kit import load_firmware
+from socpuppet.collectives import (
+    finish_together,
+    load_together,
+    start_together,
+)
+from socpuppet.fabric_manager import look_until
 from socpuppet.regs import accelerator_program, tensor_descriptor
 from socpuppet.transformer import PROMPT, SPLITS, TOKENS, programs
 
@@ -62,6 +69,9 @@ REPORTED = ("fault", "saw", "did", "tokens", "sent")
 #: How long a run may take, of the host's simulated time, before it is
 #: called stuck.
 STUCK = sp.ms(5000)
+#: How long a run that has an engine is given to end, of simulated time,
+#: before it is taken to be waiting for one: many times what it needs.
+A_WHILE = sp.ms(20)
 #: What the host says it did about a cache that was lost: the first words
 #: of each line.
 WITH_A_CACHE_LOST = ("answer with", "load", "run ")
@@ -211,6 +221,108 @@ class TestTheBladeWhoseCardsHaveAChannelForEachOfTwoUsers:
         )
 
         assert what_the_host_said(transcript, "tokens") == [numpy_s_answer] * 2
+
+
+@pytest.mark.platform
+class TestTheBladeWhoseCardsHaveAnEngineForEachOfTwoUsers:
+    """Each user has its programs activated, with an engine of their own on
+    each card they are on. So one has its whole answer from the card they
+    share while a run of the other's waits there for another card."""
+
+    @pytest.mark.parametrize("cores", [1, 5])
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize("split", SPLITS)
+    def test_one_is_answered_while_the_other_s_run_waits_and_then_the_other_is(
+        self, the_blade, firmware, numpy_s_answer, split, cards_run, cores
+    ):
+        transcript = the_blade(
+            split, cores, channels=2, engines=2, **cards(firmware, cards_run)
+        )
+
+        said = [
+            line.text
+            for line in transcript.lines
+            if line.who == "host" and line.text.startswith(("beside", "tokens"))
+        ]
+        assert said == [
+            f"beside card {SHARED}'s other user: {numpy_s_answer}",
+            f"tokens {numpy_s_answer}",
+        ]
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_the_fabric_manager_reads_that_card_and_the_switch_meanwhile(
+        self, the_blade, firmware, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel",
+            1,
+            channels=2,
+            engines=2,
+            **cards(firmware, cards_run),
+        )
+
+        # Card 0's run is the one not started yet, so it has sent nothing.
+        assert what_the_host_said(transcript, "meanwhile") == [
+            f"the fabric manager finds card{SHARED} is number {SHARED}, and "
+            "that card has sent 0 bytes"
+        ]
+
+    def test_each_is_answered_from_a_cache_on_the_cards_too(
+        self, the_blade, numpy_s_answer
+    ):
+        transcript = the_blade(
+            "tensor parallel", 1, cache=True, channels=2, engines=2
+        )
+
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+        assert what_the_host_said(transcript, "beside") == [
+            f"card {SHARED}'s other user: {numpy_s_answer}"
+        ]
+
+    def test_only_the_card_they_share_has_no_engine_idle(self, the_blade):
+        transcript = the_blade("tensor parallel", 1, channels=2, engines=2)
+
+        idle = [1] * CARDS
+        idle[SHARED] = 0
+        assert what_the_host_said(transcript, "engines idle:") == [
+            of_each_card(idle, engines=2)
+        ]
+
+
+@pytest.mark.platform
+class TestTheBladeWhoseCardsHaveSeveralEngines:
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    def test_its_one_workload_has_one_of_each_card_and_numpy_s_tokens(
+        self, the_blade, firmware, numpy_s_answer, cards_run
+    ):
+        transcript = the_blade(
+            "tensor parallel", 1, engines=3, **cards(firmware, cards_run)
+        )
+
+        assert what_the_host_said(transcript, "engines idle:") == [
+            of_each_card([2] * CARDS, engines=3)
+        ]
+        assert what_the_host_said(transcript, "tokens") == [numpy_s_answer]
+
+
+@pytest.mark.platform
+class TestARunBesideOneThatWaitsForAnotherCard:
+    """What the blade's two users have of a second engine: the same steps on
+    cards with one, and with two."""
+
+    @pytest.mark.parametrize("cards_run", ["the stand-in", "Zephyr"])
+    @pytest.mark.parametrize(
+        ("engines", "answered_beside"), [(1, False), (2, True)]
+    )
+    def test_is_answered_beside_it_only_if_the_card_has_an_engine_for_each(
+        self, firmware, numpy_s_answer, cards_run, engines, answered_beside
+    ):
+        beside, afterwards = a_run_beside_one_that_waits(
+            engines, firmware(IMAGE) if cards_run == "Zephyr" else None
+        )
+
+        assert beside is answered_beside
+        assert afterwards == [numpy_s_answer[0]] * 2
 
 
 @pytest.mark.platform
@@ -523,6 +635,78 @@ class TestTheBladeBoard:
     def test_asked_to_split_its_model_a_way_it_does_not_know_is_refused(self):
         with pytest.raises(ValueError, match=r"'spam'.*'tensor parallel'"):
             blade(sp.Board(), split="spam")
+
+
+def of_each_card(idle, *, engines):
+    """The host's words for so many `idle` of each card's `engines`."""
+    return ", ".join(
+        f"card{number or ''}: {count} of {engines}"
+        for number, count in enumerate(idle)
+    )
+
+
+def a_run_beside_one_that_waits(engines, image):
+    """Start the split model on every card but the first, which the others
+    wait for, and the whole model on card `SHARED` too: nothing is activated,
+    so each run has an engine if one is idle. Returns whether the whole
+    model's run was over before the first card's was started, and the first
+    letter each then answered with, the split model's first."""
+    found = []
+
+    def host():
+        opened = yield from bring_up_the_cards()
+        fabric = sp.FabricManager((yield from bring_up_the_switch()), opened)
+        yield from fabric.bring_up(IDS)
+        spam = []
+        for card in opened:
+            spam.append((yield from card.open_channel()))
+        eggs = yield from opened[SHARED].open_channel()
+        model = transformer.Transformer()
+        split = programs("tensor parallel", model, IDS)
+        whole = model.one_card()
+        handles = yield from load_together(
+            spam, [program.image() for program in split]
+        )
+        whole_model = yield from eggs.load(whole.image())
+        prompt = transformer.encode(PROMPT)
+        given = transformer.context(prompt)
+        lengths = [program.output_length for program in split]
+        waiting = yield from start_together(
+            spam[1:], handles[1:], [given] * (CARDS - 1), lengths[1:]
+        )
+        run = yield from eggs.execute(whole_model, given, whole.output_length)
+        found.append(
+            (yield from look_until(lambda: eggs.finished(run), timeout=A_WHILE))
+        )
+        first = yield from spam[0].execute(handles[0], given, lengths[0])
+        # The split model's logits are every card's: the last's will do.
+        outputs = yield from finish_together(spam, [first, *waiting])
+        found.append(
+            [
+                transformer.decode(
+                    [transformer.next_token(output, after=prompt)]
+                )
+                for output in (outputs[-1], (yield from eggs.wait(run)))
+            ]
+        )
+
+    board = accelerator(
+        host=host,
+        cards=CARDS,
+        scale_up=True,
+        firmware=(
+            None
+            if image
+            else [scripted_firmware().script for _ in range(CARDS)]
+        ),
+        channels=2,
+        engines=engines,
+    )
+    board.platform.build()
+    for card in board.cards if image else ():
+        load_firmware(board.platform, image, via=card.cpu.socket)
+    board.platform.run_until(lambda: len(found) == 2, timeout=STUCK)
+    return found
 
 
 def play_the_late_card(faults_of):

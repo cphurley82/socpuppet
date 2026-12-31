@@ -141,13 +141,15 @@ def add_card_soc(
     programs: CardPrograms,
     neighbours: int = 0,
     channels: int = 0,
+    engines: int = 1,
 ) -> Soc:
     """🧵 Accelerator card `number` as a SoC of a board of its own.
 
     What it offers the board's links is its PCIe endpoint's ports and its
     scale-up link's: its scale-up port's, for a link to a switch, or with
     `neighbours` its forwarder's, for a link to each of so many. It runs
-    `programs`, and has `channels` data channels.
+    `programs`, and has `channels` data channels and `engines` tensor
+    engines.
     """
     card = add_accelerator_behind_an_endpoint(
         platform,
@@ -159,6 +161,7 @@ def add_card_soc(
         boot=programs.boot,
         neighbours=neighbours,
         channels=channels,
+        engines=engines,
     )
     # It has one: the card was described behind it.
     assert card.endpoint is not None

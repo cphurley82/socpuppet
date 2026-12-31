@@ -295,7 +295,7 @@ A card is made with 1 to 16 engines, all of one kind.
 - **Engine n's registers are at `0x1003_0000` plus n times `0x1000`**, so engine 0 is where the one engine is now. Its interrupt stays source 3, and engine n's, from 1 up, is source 6 + n.
 - **They share the card's memory through its bus**, each with an input of its own. Nothing keeps one out of another's program but the firmware's check of each step at the `LOAD`.
 - **They share the one [scale-up port](scale-up-port.md)**, whose accesses go one at a time, through a router with nothing to choose between. Each access is whole, an atomic is still done in one go, and a refusal is heard by the engine that asked. ⚠️ The turns are not fair: an engine with accesses back to back keeps the port ahead of one that waits, until its list is over or comes to a step that waits. It shows only where an access takes simulated time, as it does between processes that run [in step](../placement.md#free-or-in-step).
-- **The port still has one window**, so one program at a time exports memory. ⚠️ Two workloads that both need other cards do not fit on one card yet.
+- **The port still has one window**, so one program at a time exports memory. 🚧 So one program that uses [collectives](../blade.md#the-collectives) fits on a card, however many engines it has: a second one's `LOAD` is refused, as [on the blade](../blade.md#an-engine-for-each-of-them). Two would take a window for each program.
 - **The [frontend](accelerator-frontend.md#the-cards-straps) says how many there are**, in read-only bits of its `CONTROL` for the card's CPU, 20 to 16, beside `ERRORS`. One firmware image runs on every card, and touches no engine that is not there.
 - **A reset of the card reaches them all.**
 

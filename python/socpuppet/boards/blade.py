@@ -38,6 +38,10 @@ The host says what it does on its console, "host", a line each:
   it did to mend it.
 - `in use ...`: with two users, which data channels of each card its host
   has enabled, as the card's registers say.
+- `engines idle: ...`: on cards of several engines, how many of each card's
+  are idle once every workload has its own.
+- `meanwhile ...`: with two users and several engines, what the fabric
+  manager reads while the first user's run waits.
 - `tokens ...`: the letters the cards answered the prompt with.
 - `beside ...`: with two users, the letters one card answered the second
   with meanwhile.
@@ -50,9 +54,10 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from socpuppet import transformer
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Card, CardUser
 from socpuppet.accelerator_program import Program
 from socpuppet.blade_scenarios import SCENARIOS, Faults, Scenario, play
 from socpuppet.boards.accelerator import (
@@ -70,7 +75,13 @@ from socpuppet.boards.scale_up import (
     switch_ports,
 )
 from socpuppet.boards.scripted_host import add_console, add_scripted_host, say
-from socpuppet.collectives import load_together
+from socpuppet.collectives import (
+    activate_together,
+    deactivate_together,
+    finish_together,
+    load_together,
+    start_together,
+)
 from socpuppet.errors import AcceleratorError, FabricNotReady
 from socpuppet.fabric_manager import FabricManager, hold_port_down
 from socpuppet.ops import Steps, read32
@@ -101,6 +112,7 @@ def blade(
     scenario: Scenario | None = None,
     cache: bool = False,
     channels: int = 0,
+    engines: int = 1,
 ) -> None:
     """Describe the blade, the model split across its cards as `split` says.
 
@@ -124,6 +136,11 @@ def blade(
     two users beside its fabric manager, which keeps the cards: one answers
     the prompt on a channel of every card, and the other answers it too, on
     a channel of card `SHARED` alone.
+
+    Each card has `engines` tensor engines. With two or more, and no
+    `scenario`, each user has its programs activated (`sp.Card.activate`), so
+    an engine of each card they are on is its own (docs/models/card-engines.md):
+    of two users, the second is answered while a run of the first's waits.
     """
     if split not in SPLITS:
         raise ValueError(
@@ -148,6 +165,7 @@ def blade(
             scenario=scenario,
             cache=cache,
             two_users=channels >= 2,
+            activates=engines >= 2,
         ),
     )
     board.soc("switch", _the_switch)
@@ -159,6 +177,7 @@ def blade(
                 number=number,
                 programs=card_programs,
                 channels=channels,
+                engines=engines,
             ),
         )
     for number in range(CARDS):
@@ -181,6 +200,7 @@ def _the_host(
     scenario: Scenario | None,
     cache: bool,
     two_users: bool,
+    activates: bool,
 ) -> Soc:
     group = platform.group("host")
     script = (
@@ -191,6 +211,7 @@ def _the_host(
             held_down=held_down,
             cache=cache,
             two_users=two_users,
+            activates=activates,
         )
         if scenario is None
         else functools.partial(
@@ -217,6 +238,7 @@ def _answer(
     held_down: int | None,
     cache: bool,
     two_users: bool,
+    activates: bool,
 ) -> Steps[None]:
     """The host's script: the fabric brought up, and the prompt answered."""
     cards = yield from bring_up_the_cards(images=card_programs.images())
@@ -238,8 +260,15 @@ def _answer(
         return
     if two_users:
         yield from _answer_two_users(
-            cards, split_up, model.one_card(), cache=cache
+            fabric,
+            cards,
+            split_up,
+            model.one_card(),
+            cache=cache,
+            activates=activates,
         )
+    elif activates:
+        yield from _answer_on_engines_of_its_own(cards, split_up, cache=cache)
     else:
         answer = yield from transformer.answer(
             cards, split_up, transformer.encode(PROMPT), TOKENS, cache=cache
@@ -253,19 +282,46 @@ def _answer(
     yield from say("done")
 
 
+def _answer_on_engines_of_its_own(
+    cards: Sequence[Card], split_up: Sequence[Program], *, cache: bool
+) -> Steps[None]:
+    """The cards answer the prompt, with an engine of each set aside for it."""
+    handles = yield from load_together(
+        cards, [program.image() for program in split_up]
+    )
+    activations = yield from activate_together(cards, handles)
+    yield from say(f"engines idle: {(yield from _idle_engines(cards))}")
+    answer = yield from transformer.answer_with(
+        cards,
+        activations,
+        [program.output_length for program in split_up],
+        transformer.encode(PROMPT),
+        TOKENS,
+        cache=cache,
+    )
+    yield from say(f"tokens {transformer.decode(answer)}")
+    yield from deactivate_together(cards, activations)
+    for card, handle in zip(cards, handles, strict=True):
+        yield from card.unload(handle)
+
+
 def _answer_two_users(
+    fabric: FabricManager,
     cards: Sequence[Card],
     split_up: Sequence[Program],
     whole: Program,
     *,
     cache: bool,
+    activates: bool,
 ) -> Steps[None]:
-    """Two users have the cards answer the prompt at once, a token at a time.
+    """Two users have the cards answer the prompt.
 
     The first, spam, has the model `split_up` across them, on a channel of
     each. The second, eggs, has the `whole` model on card `SHARED`, on
-    another channel of it, and a run of eggs's is under way there as spam's
-    next is started. Whoever opened `cards` has them still.
+    another channel of it. They take turns at the card's one engine
+    (`_answer_in_turns`), or each `activates` its programs and has one of its
+    own (`_answer_beside_a_waiting_run`). Whoever opened `cards` has them
+    still.
 
     eggs asks for a program of the split model first, and is refused: other
     cards would reach it, and spam's has the card's one export window.
@@ -283,30 +339,141 @@ def _answer_two_users(
     except AcceleratorError as refusal:
         yield from say(f"refused card {SHARED}'s other user: {refusal}")
     whole_model = yield from eggs.load(whole.image())
+    if activates:
+        activations = yield from activate_together(spam, handles)
+        activation = yield from eggs.activate(whole_model)
+        yield from say(f"engines idle: {(yield from _idle_engines(cards))}")
+        yield from _answer_beside_a_waiting_run(
+            fabric,
+            cards,
+            _Workload(spam, activations, split_up),
+            _Workload([eggs], [activation], [whole]),
+            cache=cache,
+        )
+    else:
+        yield from _answer_in_turns(
+            _Workload(spam, handles, split_up),
+            _Workload([eggs], [whole_model], [whole]),
+            cache=cache,
+        )
+    for channel in (*spam, eggs):
+        yield from channel.close()
+
+
+class _Workload(NamedTuple):
+    """A model as one user of the cards has it there: ready to be run."""
+
+    #: The user's channel of each card the model is on.
+    users: Sequence[CardUser]
+    #: What it runs on each: its program's handle, or its activation's.
+    handles: Sequence[int]
+    programs: Sequence[Program]
+
+    def output_lengths(self) -> list[int]:
+        """How long each program's output is, in the cards' order."""
+        return [program.output_length for program in self.programs]
+
+
+def _answer_in_turns(
+    spam: _Workload, eggs: _Workload, *, cache: bool
+) -> Steps[None]:
+    """Have both answer the prompt, a token of each at a time.
+
+    A run of eggs's is under way as spam's next is started.
+    """
     prompt = transformer.encode(PROMPT)
+    (eggs_user,), (whole_model,), (whole,) = eggs
     spam_tokens, eggs_tokens = list(prompt), list(prompt)
     for answered in range(TOKENS):
-        run = yield from eggs.execute(
+        run = yield from eggs_user.execute(
             whole_model, transformer.context(eggs_tokens), whole.output_length
         )
         spam_tokens += yield from transformer.answer_with(
-            spam,
-            handles,
-            [program.output_length for program in split_up],
+            spam.users,
+            spam.handles,
+            spam.output_lengths(),
             spam_tokens,
             1,
             cache=cache,
             cached=len(spam_tokens) - 1 if answered else 0,
         )
-        output = yield from eggs.wait(run)
+        output = yield from eggs_user.wait(run)
         eggs_tokens.append(transformer.next_token(output, after=eggs_tokens))
     yield from say(f"tokens {transformer.decode(spam_tokens[len(prompt) :])}")
     yield from say(
         f"beside card {SHARED}'s other user: "
         f"{transformer.decode(eggs_tokens[len(prompt) :])}"
     )
-    for channel in (*spam, eggs):
-        yield from channel.close()
+
+
+def _answer_beside_a_waiting_run(
+    fabric: FabricManager,
+    cards: Sequence[Card],
+    spam: _Workload,
+    eggs: _Workload,
+    *,
+    cache: bool,
+) -> Steps[None]:
+    """Have eggs answer while a run of spam's waits, and then spam.
+
+    💡 spam's run is started on every card but the first, whose part the
+    others wait for however the model is split. So it is sure to be under way
+    on the card they share until eggs has been answered, whatever the cards'
+    clocks do: at one engine, with nothing activated, eggs's run would wait
+    behind it. Meanwhile the fabric manager has card `SHARED` say who it is,
+    and reads how much the first card has sent.
+    """
+    prompt = transformer.encode(PROMPT)
+    lengths = spam.output_lengths()
+    # With a cache, the run is the prompt's first token's; without, all of
+    # the prompt's.
+    given = transformer.next_input(prompt[:1] if cache else prompt, cache=cache)
+    waiting = yield from start_together(
+        spam.users[1:],
+        spam.handles[1:],
+        [given] * len(lengths[1:]),
+        lengths[1:],
+    )
+    beside = yield from transformer.answer_with(
+        eggs.users, eggs.handles, eggs.output_lengths(), prompt, TOKENS
+    )
+    identity = yield from cards[SHARED].identify()
+    sent = (yield from fabric.traffic())[0]
+    yield from say(
+        f"meanwhile the fabric manager finds {card_name(SHARED)} is number "
+        f"{identity.serial_number}, and that {card_name(0)} has sent "
+        f"{sent.bytes} bytes"
+    )
+    yield from say(
+        f"beside card {SHARED}'s other user: {transformer.decode(beside)}"
+    )
+    first = yield from spam.users[0].execute(spam.handles[0], given, lengths[0])
+    outputs = yield from finish_together(spam.users, [first, *waiting])
+    before = (
+        [] if cache else [transformer.next_token(outputs[-1], after=prompt)]
+    )
+    rest = yield from transformer.answer_with(
+        spam.users,
+        spam.handles,
+        lengths,
+        [*prompt, *before],
+        TOKENS - len(before),
+        cache=cache,
+        cached=1 if cache else 0,
+    )
+    yield from say(f"tokens {transformer.decode([*before, *rest])}")
+
+
+def _idle_engines(cards: Sequence[Card]) -> Steps[str]:
+    """How many of each card's engines are idle: "card: 1 of 2, ..."."""
+    idle = []
+    for number, card in enumerate(cards):
+        identity = yield from card.identify()
+        idle.append(
+            f"{card_name(number)}: {identity.idle_engines} of "
+            f"{identity.engines}"
+        )
+    return ", ".join(idle)
 
 
 def _channels_in_use() -> Steps[str]:
