@@ -116,6 +116,11 @@ class TestAGuestAcceleratorBoardOfCardsWithSeveralEngines:
 
         assert [len(card.engines) for card in board.cards] == [4, 4]
 
+    def test_on_a_grid_gives_each_card_so_many_too(self):
+        board = guest_grid(rows=1, columns=2, engines=4)
+
+        assert [len(card.engines) for card in board.cards] == [4, 4]
+
     def test_gives_each_card_one_unless_it_is_asked_for_more(self):
         board = guest_accelerator(cards=2)
 

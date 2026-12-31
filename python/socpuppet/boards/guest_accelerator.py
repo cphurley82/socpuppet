@@ -242,14 +242,15 @@ def guest_grid(
     boot: Boot | None = None,
     memory_size: int = MEMORY_SIZE,
     channels: int = 0,
+    engines: int = 1,
 ) -> GuestAcceleratorBoard:
     """🧦 Describe a grid of `rows` by `columns` cards, served to a QEMU guest.
 
     The cards come row by row, each with a forwarder, joined to every card
     of its row and of its column by the grid's one rule
     (`socpuppet.boards.grid.links_of`), and served by a host of its own as
-    `guest_accelerator`'s are. `firmware`, `boot`, `memory_size` and
-    `channels` are as it has them. The guest is the grid's head node: its
+    `guest_accelerator`'s are. `firmware`, `boot`, `memory_size`, `channels`
+    and `engines` are as it has them. The guest is the grid's head node: its
     fabric manager reaches each forwarder in its own card's BAR0. A grid need
     not be square, and has at most `MOST_CARDS`.
     """
@@ -261,6 +262,7 @@ def guest_grid(
         memory_size=memory_size,
         neighbours=rows + columns - 2,
         channels=channels,
+        engines=engines,
     )
     for (card, port), (other, far_port) in links_of(rows=rows, columns=columns):
         connect_neighbours(
@@ -283,6 +285,8 @@ def guest_cards(
     rows: int | None = None,
     columns: int | None = None,
     memory_size: int = MEMORY_SIZE,
+    channels: int = 0,
+    engines: int = 1,
 ) -> None:
     """🧵 Describe the same cards as SoCs, to place onto cores.
 
@@ -304,7 +308,8 @@ def guest_cards(
     `card_rom` boots it from its flash. With `boots_from_host` the cards
     have no flash, and whoever opens one boots it: `card_image` then says
     only that they have CPUs to run it, and where their ROM's program is,
-    beside it, unless `card_rom` is another to use in its place.
+    beside it, unless `card_rom` is another to use in its place. `channels`
+    and `engines` are as `guest_accelerator` has them.
     """
     neighbours = 0
     links: list[tuple[tuple[int, int], tuple[int, int]]] = []
@@ -333,6 +338,8 @@ def guest_cards(
                 ),
                 memory_size=memory_size,
                 neighbours=neighbours,
+                channels=channels,
+                engines=engines,
             ),
         )
         if scale_up:
@@ -365,6 +372,8 @@ def _a_card(
     programs: CardPrograms,
     memory_size: int,
     neighbours: int = 0,
+    channels: int = 0,
+    engines: int = 1,
 ) -> Soc:
     """Card `number` and its host as a SoC, served at `socket` once loaded.
 
@@ -380,6 +389,8 @@ def _a_card(
         boot=programs.boot,
         memory_size=memory_size,
         neighbours=neighbours,
+        channels=channels,
+        engines=engines,
     )
 
     def load() -> None:
@@ -584,6 +595,8 @@ def serve_in_a_process(
     rows: int | None = None,
     columns: int | None = None,
     memory_size: int = MEMORY_SIZE,
+    channels: int = 0,
+    engines: int = 1,
     cores: int = 1,
 ) -> ServingProcess:
     """Start the cards' simulation in a process of its own, serving them.
@@ -596,6 +609,11 @@ def serve_in_a_process(
     a card that is reset needs. With `boots_from_host` the cards have no
     flash, and wait for whoever opens them to boot them, and `card_rom` is
     the ROM to use in place of the one beside `card_image` (`guest_cards`).
+
+    For several programs at once, each card has so many data `channels`, one
+    for each user (`sp.Card.open_channel`), and so many `engines`, one for
+    each program that is activated (docs/models/card-engines.md). ⚠️ They are
+    for the users of one client: a card's socket takes one at a time.
 
     It returns once they are served. Told `reset 2` (`ServingProcess.tell`),
     it resets card 2 behind the back of whoever has it open. ⚠️ A socket's
@@ -632,6 +650,8 @@ def serve_in_a_process(
             *(("--boots-from-host",) if boots_from_host else ()),
             *(("--scale-up",) if scale_up else ()),
             *("--card-memory", str(memory_size)),
+            *("--channels", str(channels)),
+            *("--engines", str(engines)),
             *("--cores", str(cores)),
         ],
     )
@@ -682,6 +702,18 @@ def main(arguments: Sequence[str]) -> int:
         help="each card's memory, in bytes",
     )
     parser.add_argument(
+        "--channels",
+        type=int,
+        default=0,
+        help="how many data channels each card has, one for each user of it",
+    )
+    parser.add_argument(
+        "--engines",
+        type=int,
+        default=1,
+        help="how many tensor engines each card has, 1 to 16",
+    )
+    parser.add_argument(
         "--tell",
         type=int,
         help="the descriptor to say where the sockets are on; standard "
@@ -724,6 +756,8 @@ def main(arguments: Sequence[str]) -> int:
         rows=given.rows,
         columns=given.columns,
         memory_size=given.card_memory,
+        channels=given.channels,
+        engines=given.engines,
     )
     return 0
 

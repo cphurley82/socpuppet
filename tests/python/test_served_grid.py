@@ -10,11 +10,13 @@ and on their Zephyr firmware, with the cards in one process and with each
 in a process of its own (`cores=`). These need a build with libvfio-user.
 """
 
+import contextlib
 import functools
 import tempfile
 
 import pytest
 
+import socpuppet as sp
 from card_with_a_cpu import boots_from_its_host, images_for
 from counting_reads import ONLY_THE_RESET, CountingReads, idle_then_reset
 from grid_talk import by_the_rule, every_pair, what_was_reached, what_was_sent
@@ -34,7 +36,11 @@ from socpuppet.boards.grid import (
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.fabric_manager import LOOKS, CardBooted
 from socpuppet.grid_fabric_manager import GridFabricManager
-from socpuppet.vfio_user import VfioUserClient, connect_to_the_grid
+from socpuppet.vfio_user import (
+    VfioUserClient,
+    connect_to_the_blade,
+    connect_to_the_grid,
+)
 
 pytestmark = pytest.mark.skipif(
     not _core.has_vfio_user,
@@ -177,6 +183,52 @@ class TestWhenAGridsCardsAreServedWithMoreMemory:
             ]
 
         assert all(size > MEMORY_SIZE for size in sizes), sizes
+
+
+class TestWhenCardsAreServedForSeveralUsers:
+    @pytest.mark.parametrize(
+        ("cards", "connect"),
+        [
+            pytest.param(
+                {"cards": 2, "scale_up": True},
+                connect_to_the_blade,
+                id="on a switch",
+            ),
+            pytest.param(
+                {"rows": 1, "columns": 2}, connect_to_the_grid, id="on a grid"
+            ),
+        ],
+    )
+    def test_each_card_has_the_channels_and_the_engines_asked_for(
+        self, cards, connect
+    ):
+        with (
+            tempfile.TemporaryDirectory(prefix="sp-") as directory,
+            serve_in_a_process(
+                directory, **cards, channels=2, engines=3
+            ) as served,
+            connect(served.sockets, memory_per_card=SHARE) as there,
+        ):
+            engines = [
+                there.host.carry_out(card.identify()).engines
+                for card in there.cards
+            ]
+            channels = [
+                there.host.carry_out(channels_of(card)) for card in there.cards
+            ]
+
+        assert engines == [3, 3]
+        assert channels == [2, 2]
+
+
+def channels_of(card):
+    """Steps that open every channel `card` has to give: how many."""
+    opened = 0
+    with contextlib.suppress(sp.NoChannel):
+        while True:
+            yield from card.open_channel()
+            opened += 1
+    return opened
 
 
 def until_it_has_booted(fabric, *, card):
