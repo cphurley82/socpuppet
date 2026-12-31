@@ -764,7 +764,7 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 `accelerator(host=..., engines=4)` is a card with four tensor engines, each with registers and an interrupt of its own, and a card may have up to 16.
 
-A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🎭 The stand-in for the firmware and the Zephyr firmware both do this. From Python it is `activate(handle)`, on the `Card` or on a channel, and `examples/card_engines.py` shows two workloads at once ([how, and what the card says no with](card-engines.md#-from-python)). `card.identify()` says how many engines there are, and how many were idle when it was asked. 🚧 The kernel's driver cannot ask for it yet. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
+A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🎭 The stand-in for the firmware and the Zephyr firmware both do this. From Python it is `activate(handle)`, on the `Card` or on a channel, and `examples/card_engines.py` shows two workloads at once ([how, and what the card says no with](card-engines.md#-from-python)). `card.identify()` says how many engines there are, and how many were idle when it was asked. It is the same through the kernel's driver. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
 ### A workload that crashes
 

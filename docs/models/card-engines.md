@@ -6,7 +6,7 @@ This page is the contract for an [accelerator card](accelerator-card.md) with se
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other.
 - ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract, [the errors of each engine](#when-something-goes-wrong) too.
 - ✅ **The 🧵 runtime** [activates and deactivates](#-from-python).
-- 🚧 **The kernel's driver** has no way to ask for an activation yet.
+- ✅ **The kernel's driver** [passes them on](card-linux-driver.md#an-engine-of-ones-own), and keeps each user's apart.
 
 ## What it stands for
 
@@ -283,7 +283,7 @@ When the card says no, the runtime raises an `sp.AcceleratorError` whose `status
 
 💡 Which version the firmware speaks is asked once in a card's life. Opening a channel asks it already; a `Card` that never opened one asks at its first `activate`, behind whatever it has under way.
 
-🚧 This is for a host that works the card's registers itself: the scripted one, and a program that reaches the card through VFIO or vfio-user. The kernel's driver has no way to ask for an activation yet.
+All of this is the same on every host: the scripted one, a program that reaches the card through VFIO or vfio-user, and 🐧 one that has it [by the kernel's driver](card-linux-driver.md#an-engine-of-ones-own), for which there is `examples/card_engines_linux.py`.
 
 ## What the hardware has to do
 

@@ -89,11 +89,12 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `stop_and_reset_a_card.py` | Aborts a run, and resets a card |
 | `share_a_card.py` | Has [several users share a card](#several-users-of-one-card), who come, go and get in each other's way |
 | `look_at_the_users.py` | Shows two programs sharing a card at the console, as [the lab](../labs/channels.md#8-two-programs-under-linux-) has it; the second is `hold_a_card.py` |
+| `look_at_the_engines.py` | Shows [an engine for each of two users](#an-engine-of-ones-own) at Python's prompt, and none for a third |
 | `look_at_the_errors.py` | Shows [a card's errors](#the-cards-errors) at the console, and a card that dies, as [the lab](../labs/card-errors.md#10-linux-sees-to-it-) has it |
 | `give_a_card_its_id.py` | Gives a card [its ID beside its users](#the-cards-id-beside-its-users), and everything that can be in the way of that |
 | `share_the_blade.py` | Has a fabric manager bring two cards up while a user of one has a run under way |
 | `hear_a_neighbour.py` | Has a card with data channels interrupt for a link to its neighbour |
-| `run_the_users_tests.py` | Runs the 🧵 runtime's own tests of a card's users, with pytest, over this driver |
+| `run_the_users_tests.py` | Runs the 🧵 runtime's own tests of a card's users and of their activations, with pytest, over this driver |
 | `boot_a_card.py` | Says how [a card with no flash](#a-card-that-boots-from-its-host) booted, and how it fails with a file missing or damaged |
 | `look_at_a_boot.py` | Shows a boot at the console, as [the lab](../labs/card-boot.md#8-with-linux-as-the-host-) has it |
 | `outlive_a_restart.py` | Has a card's CPU start again unasked, with a run waiting |
@@ -114,10 +115,10 @@ The card's requests and responses (`regs/accelerator_request.rdl`, `regs/acceler
 
 What it checks, since a program is not trusted with the card's DMA:
 
-- the opcode is one it knows (`IDENTIFY`, `LOAD`, `UNLOAD`, `EXECUTE`, `ASSIGN_ID`);
+- the opcode is one it knows (`IDENTIFY`, `LOAD`, `UNLOAD`, `EXECUTE`, `ASSIGN_ID`, `ACTIVATE`, `DEACTIVATE`), and for the last two, one that [the card's firmware knows too](#an-engine-of-ones-own);
 - each buffer the request names (`FROM_HOST`, `TO_HOST`) lies inside a BO of the program's own, which the driver names to the card by its DMA address in the program's address's place, and keeps until the card has answered;
 - the request's ID is not one the card has yet to answer on the same channel;
-- on a data channel, it is not `ASSIGN_ID`, which is about the whole card and [has a way of its own](#the-cards-id-beside-its-users), and the program it names is one that this file loaded.
+- on a data channel, it is not `ASSIGN_ID`, which is about the whole card and [has a way of its own](#the-cards-id-beside-its-users), and the handle it names, of a program or of an activation, is one that this file was given.
 
 ### The user API
 
@@ -126,9 +127,9 @@ What it checks, since a program is not trusted with the card's DMA:
 | Ioctl | Takes, gives | Does |
 |---|---|---|
 | `DRM_IOCTL_SOCPUPPET_CREATE_BO` | `size` in; `handle`, `address` out | Makes a buffer object (BO) of DMA memory, which the program maps with `mmap` at `address`; a request names a buffer by that address. |
-| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Sets the file's rings up, both empty, and enables its channel, and the card first if it is not enabled: returns once the firmware says it is ready, or `ETIMEDOUT` after 10 s. Every request of the file's not yet answered is forgotten, and its programs with them; other files go on as they were. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. `ENOTRECOVERABLE` for [a card that keeps dying](#a-card-that-dies). |
+| `DRM_IOCTL_SOCPUPPET_ENABLE` | nothing | Sets the file's rings up, both empty, and enables its channel, and the card first if it is not enabled: returns once the firmware says it is ready, or `ETIMEDOUT` after 10 s. Every request of the file's not yet answered is forgotten, and its programs and activations with them; other files go on as they were. For [a card that boots from its host](#a-card-that-boots-from-its-host) it waits for the boot under way first, and fails with that boot's error if it failed. `ENOTRECOVERABLE` for [a card that keeps dying](#a-card-that-dies). |
 | `DRM_IOCTL_SOCPUPPET_STATE` | `flags`, `boot_error`, `boot_image`, `boot_result`, `boot_stage`, `channels`, `fatal`, `fatal_where` out | Whether the file's channel is enabled (`DRM_SOCPUPPET_STATE_ENABLED`): with a card reset behind the program's back it is not. How many data channels the card has (`channels`). Whether this driver boots it (`DRM_SOCPUPPET_STATE_BOOTS_FROM_HOST`), which is so of [a card with no flash](#a-card-that-boots-from-its-host), whatever that card is doing. And how its last boot ended: [the errors](#when-a-boot-fails). And what the card died of (`fatal`, `fatal_where`), if [that](#a-card-that-dies) is why the file has no channel. A program built before a field was there passes a shorter struct, and gets those it knows. |
-| `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight, `ETIMEDOUT` if the ring has no room for 10 s. On a data channel, `EPERM` for an `ASSIGN_ID` and `ENOENT` for a program that is not the file's. |
+| `DRM_IOCTL_SOCPUPPET_SEND` | `request`, `length` in | Checks a request and puts it in the ring, waiting for room, then rings the doorbell. `EINVAL` for a malformed request, `EACCES` for a buffer not the program's, `EBUSY` for an ID in flight, `ETIMEDOUT` if the ring has no room for 10 s. On a data channel, `EPERM` for an `ASSIGN_ID`, `ENOENT` for a program or an activation that is not the file's, and `EINVAL` for an `ACTIVATE` or a `DEACTIVATE` that [the card's firmware does not know](#an-engine-of-ones-own). |
 | `DRM_IOCTL_SOCPUPPET_RECEIVE` | `response`, `length`, `timeout_ms` in | Takes the next response, sleeping on the card's interrupt for up to `timeout_ms`: `EAGAIN` if none waits and `timeout_ms` is 0, `ETIMEDOUT` if none came. |
 | `DRM_IOCTL_SOCPUPPET_ABORT` | `id` in | Stops the file's run of request `id` and every run of its own before it the card has not answered: each ends `ABORTED`, at the step it had reached. |
 | `DRM_IOCTL_SOCPUPPET_RESET` | nothing | Resets the card as at power-on, and enables it again once its firmware has started, which for a card that boots from its host is after another boot: the card forgets its programs, and the runtime's old handles are stale. On a card with data channels it takes every user's channel, so it is `EPERM` without `CAP_SYS_ADMIN`, which root has. |
@@ -195,6 +196,41 @@ guest: share: spam is killed: channels [1], then jobs ['right', 'right', 'right'
 - **The `Card` is a user too**, so it has one of the data channels. On a card with three, `open_card` leaves two for `open_channel()`. Once each is taken, both raise `sp.NoChannel` at once, and it says to close one.
 - **`close()` never raises `TimeoutError`**: waiting for a slow card is the kernel's work.
 - **`card.reset()` needs root**, and is a `PermissionError` without.
+
+### An engine of one's own
+
+🌱 A card can have several **engines**, the parts that do its arithmetic, and a user can **activate** a program: have the card set an idle engine aside for it, so that its runs wait for nobody else's ([the card's engines](card-engines.md)). It works here as on every other host. `examples/card_engines_linux.py` has three users in the QEMU guest and two engines, at Python's prompt, where `do` carries out what a user asks:
+
+```text
+>>> card = open_card("/dev/accel/accel0")
+>>> spam, eggs, ham = [do(card.open_channel()) for user in range(3)]
+>>> spams = do(spam.activate(do(spam.load(waits))))
+>>> eggss = do(eggs.activate(do(eggs.load(adds_one))))
+>>> spams.engines, eggss.engines
+((0,), (1,))
+>>> job = do(spam.execute(spams, bytes(16), 16))
+>>> struct.unpack("<f", do(eggs.run(eggss, half, 4)))
+(1.5,)
+>>> do(spam.finished(job))
+False
+>>> hams = do(ham.load(adds_one))
+>>> do(ham.activate(hams))
+NoEngine: The accelerator card has no idle engine to set aside for the program (NO_ENGINE): each belongs to an activation, or is on a run of a program that has none. Such a run ends, so ask again in a while; or deactivate something. identify() says how many engines there are, and how many were idle when it was asked.
+>>> do(spam.close())
+>>> do(ham.activate(hams)).engines
+(0,)
+```
+
+What to look at: `eggs` has its answer while `spam`'s run, which waits for a word that nobody writes, goes on. There is no engine for `ham` until `spam` closes its file, and nothing had to be deactivated first.
+
+- **There is no ioctl for it.** `ACTIVATE` and `DEACTIVATE` are two more of the card's own requests, and go by `SEND` and `RECEIVE` as `LOAD` and `EXECUTE` do. The card's answer reaches the program as the card gave it, with the word that says which engine it is.
+- **An activation is the file's**, as a program is. The driver notes the handle that the card answers with. On any other file it is `ENOENT`, before the card is asked, and so it is on this one once it is deactivated.
+- **A close gives everything back.** The driver disables the file's channel, and the card stops its runs, makes its engines idle and unloads its programs, in that order. That is so for a program that is killed too.
+- **The driver finds out by itself whether the card can.** Firmware from before there were activations knows no `ACTIVATE`. So the first time a file asks for one, the driver asks the card which version of the host interface it speaks, on the control channel, and remembers it. If that is less than `SEVENTH`, an `ACTIVATE` is `EINVAL`, as any opcode that is not known, and the card is sent nothing. After a reset it is asked again, since the reset may have brought other firmware. 💡 A card with no data channels is not asked: its one pair of rings is the file's, and the card answers for itself, with `UNKNOWN_OPCODE`.
+
+**From Python**, `card.activate(handle)` raises what it does [on any host](card-engines.md#-from-python). The runtime takes the driver's `ENOENT` for the card's own `BAD_HANDLE`, and its `EINVAL` for an `ACTIVATE` for `UNKNOWN_OPCODE`.
+
+⚠️ A program that caught `FileNotFoundError` for a handle that is not its own any more, as from a second `unload`, now gets an `sp.AcceleratorError` whose `status` is `BAD_HANDLE`, as on every other host. One that makes the ioctls itself gets `ENOENT` as before.
 
 ### The card's ID, beside its users
 
@@ -599,7 +635,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
   - ⚠️ **On the simulated RISC-V host** the kernel is the firmware's own, which has no CMA, and only DRM's module and UIO's are built beside it, so a BO there is 4 MiB at most.
   - 🚧 **With an IOMMU**, the driver could pin the program's own pages and map them to one stretch of the card's addresses, with no copy and no limit but the IOMMU's. That, or a card that loads a program in pieces, is the way to a model of hundreds of megabytes.
 - 🚧 **A tracepoint for each of the card's errors**, and with it the kernel's RAS tools, [as above](#a-card-that-dies).
-- **Fairness between users, and walls.** Each has a turn at the card, and [no more](accelerator-card.md#what-it-leaves-out): a user with long runs holds the others up, and one can fill the card's memory.
+- **Fairness between users, and walls.** Each has a turn at the card, and [no more](accelerator-card.md#what-it-leaves-out): a user with long runs holds up the others that have no [engine of their own](#an-engine-of-ones-own), and one can fill the card's memory.
 - **Which link changed, from the kernel.** A program is woken, and reads the registers to find out. A real switch's driver reads its own event registers, counts the events by kind and may slow down a link that will not settle; this one only passes the interrupt on.
 - **Hot-plug.** A card that goes away is unplugged from DRM, and a program waiting on it wakes; a card that comes back is not tested.
 - **Power management.** A card is on, or being reset.
