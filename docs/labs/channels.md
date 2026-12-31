@@ -216,6 +216,74 @@ done
 
 Now take `--two-users` away. What each card sent is the same to the byte. 💡 eggs costs spam time, because card 2 does its runs one after the other, and nothing else ([two users of one card](../blade.md#two-users-of-one-card)).
 
+### An engine for each of them
+
+A card can have more than one tensor engine, and then its users need not take turns. Give every card two:
+
+```sh
+PYTHONPATH=python uv run python examples/blade_show.py --cores 1 --two-users --engines 2
+```
+
+Each user now **activates** its programs: the card sets an engine aside for them, and nobody else's run is put on it.
+
+```text
+process 0: host, switch, card, card1, card2, card3
+refused This program reaches other cards across the scale-up link, and the fabric is not ready: no fabric manager has given the cards their IDs and the fabric its routes. Bring the fabric up first, with the bring_up() of a socpuppet.FabricManager, or a GridFabricManager for cards with no switch between them.
+in use card channel 1, card1 channel 1, card2 channels 1 and 2, card3 channel 1
+engines idle: card: 1 of 2, card1: 1 of 2, card2: 0 of 2, card3: 1 of 2
+meanwhile the fabric manager finds card2 is number 2, and that card has sent 0 bytes
+beside card 2's other user: em?kkkkk
+tokens em?kkkkk
+engines idle again: card: 2 of 2, card1: 2 of 2, card2: 2 of 2, card3: 2 of 2
+sent card: 192 writes, 192 atomics, 0 reads, 787200 bytes
+sent card1: 192 writes, 192 atomics, 0 reads, 787200 bytes
+sent card2: 192 writes, 192 atomics, 0 reads, 787200 bytes
+sent card3: 192 writes, 192 atomics, 0 reads, 787200 bytes
+done
+```
+
+| Look at | What you are looking at |
+|---|---|
+| `engines idle: … card2: 0 of 2` | spam has an engine of every card, and eggs one of `card2`. A third user who asked `card2` for an engine now would be refused |
+| `meanwhile …`, then `beside …`, then `tokens …` | The host starts spam's run on every card but the first, so it waits, with an engine of card 2 in its hands. eggs has its whole answer in that time. With one engine eggs would have waited too |
+| `engines idle again: … 2 of 2` | Both users have gone, and their engines came back with them |
+
+Now reset card 2 under both, in the middle of a run of spam's:
+
+```sh
+PYTHONPATH=python uv run python examples/blade_show.py --cores 1 --two-users --engines 2 --scenario "card reset mid-job"
+```
+
+```text
+process 0: host, switch, card, card1, card2, card3
+fault: card 2 is reset through its register, mid-job
+saw card 0's run ended ABORTED at step 14
+saw card 1's run ended ABORTED at step 16
+saw card 2's run was lost to a reset of its card
+saw card 3's run ended LINK_DOWN at step 12
+saw card 2's other user lose its channel, and its program and its engine with it
+saw card 2's link go down, on port 2
+did mark the fabric not ready
+did take card 2 out of the fabric
+did reset port 2, and its link trained again
+did give card 2 its ID 0x3c
+did route ID 0x3c to port 2
+did mark the fabric ready
+did load every card's program again
+did start card 2's other user again
+tokens em?kkkkk
+beside card 2's other user: em?kkkkk
+done
+```
+
+| Look at | What you are looking at |
+|---|---|
+| `saw card 2's other user lose its channel, …` | A reset is the whole card's, so eggs loses what it had there, though nothing was wrong with its own work |
+| `did load every card's program again`, and `did start card 2's other user again` | spam loads on all four cards, because its run was across all four. eggs loads on the one it lost |
+| `tokens em?kkkkk`, and `beside card 2's other user: em?kkkkk` | The same eight letters from both, after the mend |
+
+Try `--scenario "link down"` as well: eggs's model needs no link, so it answers while the link is down ([what each fault costs whom](../blade.md#when-things-go-wrong)).
+
 ## 7. The tests behind all this
 
 ```sh

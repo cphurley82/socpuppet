@@ -29,19 +29,41 @@ def lab(pytestconfig):
 
 
 @pytest.fixture
-def show(pytestconfig):
-    """Runs an example with `arguments`, and returns what it printed."""
+def ran(pytestconfig):
+    """Runs an example with `arguments`, to its end."""
 
     def run(example, *arguments):
         path = pathlib.Path(pytestconfig.rootpath) / "examples" / example
-        result = subprocess.run(
+        return subprocess.run(
             [sys.executable, str(path), *arguments],
             env=environment(),
             capture_output=True,
             text=True,
         )
+
+    return run
+
+
+@pytest.fixture
+def show(ran):
+    """Runs an example with `arguments`, and returns what it printed."""
+
+    def run(example, *arguments):
+        result = ran(example, *arguments)
         assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout
+
+    return run
+
+
+@pytest.fixture
+def refused(ran):
+    """Runs an example with `arguments` that it refuses, and returns why."""
+
+    def run(example, *arguments):
+        result = ran(example, *arguments)
+        assert result.returncode == 2, result.stdout + result.stderr
+        return result.stderr
 
     return run
 
@@ -65,3 +87,34 @@ class TestWhenTwoUsersShareACardOfTheBlade:
         said = show("blade_show.py", "--cores", "1", "--two-users")
 
         assert said == shown_in(lab, 6)
+
+    def test_each_with_an_engine_says_what_the_lab_shows(self, lab, show):
+        said = show(
+            "blade_show.py", "--cores", "1", "--two-users", "--engines", "2"
+        )
+
+        assert said == shown_in(lab, 6, nth=2)
+
+    def test_a_reset_under_both_says_what_the_lab_shows(self, lab, show):
+        said = show(
+            "blade_show.py",
+            *("--cores", "1", "--two-users", "--engines", "2"),
+            *("--scenario", "card reset mid-job"),
+        )
+
+        assert said == shown_in(lab, 6, nth=3)
+
+    def test_a_scenario_that_has_one_user_is_refused(self, refused):
+        said = refused(
+            "blade_show.py",
+            *("--two-users", "--engines", "2", "--scenario", "late card"),
+        )
+
+        assert "'late card' has one user" in said
+
+    def test_a_scenario_with_one_engine_a_card_is_refused(self, refused):
+        said = refused(
+            "blade_show.py", "--two-users", "--scenario", "link down"
+        )
+
+        assert "--engines 2" in said
