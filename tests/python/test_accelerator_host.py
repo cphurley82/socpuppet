@@ -21,6 +21,7 @@ from socpuppet.regs import accelerator_rings as rings
 from socpuppet.regs.accelerator_identity import (
     INTERFACE_VERSION_FIFTH,
     INTERFACE_VERSION_FOURTH,
+    INTERFACE_VERSION_SEVENTH,
     INTERFACE_VERSION_SIXTH,
 )
 
@@ -250,6 +251,38 @@ class TestWhenACardsFirmwareIsFromBeforeThereWereActivations:
         assert play(steps(), nothing_on_the_bus) == driver.opcodes
 
 
+class TestWhenACardIsResetIntoNewerFirmwareAsItSaysWhichItHas:
+    @pytest.mark.parametrize(
+        ("version", "newer", "use"),
+        [
+            pytest.param(
+                INTERFACE_VERSION_SIXTH,
+                INTERFACE_VERSION_SEVENTH,
+                lambda card: card.activate(1),
+                id="for an activation",
+            ),
+            pytest.param(
+                INTERFACE_VERSION_FOURTH,
+                INTERFACE_VERSION_FIFTH,
+                lambda card: card.open_channel(),
+                id="for a channel",
+            ),
+        ],
+    )
+    def test_what_it_said_is_not_taken_for_the_newer(self, version, newer, use):
+        driver = DriverOfACardThatSpeaks(version)
+        card = sp.Card(driver)
+
+        def reset_into_newer():
+            driver.speaks(newer)
+            yield from card.reset()
+
+        driver.once_it_has_said = reset_into_newer()
+
+        # Refused, if the card were as it said.
+        play(use(card), nothing_on_the_bus)
+
+
 class TestWhenEachOfTheCardsChannelsIsAnothers:
     def test_a_user_is_told_there_is_none_with_nothing_asked_of_the_card(self):
         # Its firmware answers nobody while another user's run goes on.
@@ -357,7 +390,8 @@ class DriverOfACardThatSpeaks:
     the host interface, until it is told that it speaks another. It answers
     every request with that, and has a channel for whoever asks.
     `channels_in_use` has those that have not been given back, and `opcodes`
-    what it was asked, in order."""
+    what it was asked, in order. `once_it_has_said` is steps that come between
+    its first answer's being read and its user's having it."""
 
     boots_from_host = False
     death = None
@@ -367,6 +401,7 @@ class DriverOfACardThatSpeaks:
         self._channels_given = 0
         self.channels_in_use = []
         self.opcodes = []
+        self.once_it_has_said = ()
         self.speaks(version)
 
     def speaks(self, version):
@@ -418,8 +453,10 @@ class DriverOfACardThatSpeaks:
         return (yield from self.receive())
 
     def contents(self, buffer):
-        yield from ()
-        return self._identity.to_bytes()
+        said = self._identity.to_bytes()
+        others, self.once_it_has_said = self.once_it_has_said, ()
+        yield from others
+        return said
 
 
 class DriverOfACardThatIsFull(DriverOfACardThatSpeaks):
