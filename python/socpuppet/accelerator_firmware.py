@@ -1266,18 +1266,19 @@ class AcceleratorFirmware:
     def _why_stop(self, run: _Run) -> Steps[int]:
         """Why `run` is to stop, or 0.
 
-        It is a status, the one to answer the request with. 💡 A channel that
-        was disabled has its run aborted, and nobody reads the answer.
+        It is a status, the one to answer the request with: of several reasons
+        the first that the contract has. 💡 A channel that was disabled has its
+        run aborted, and nobody reads the answer.
         """
         if self._is_spoiled(run):
             return accelerator_response.STATUS_MEMORY_ERROR
+        yield from self._watch_the_link()
+        if run.link_went_down and self._link_was_on is None:
+            return accelerator_response.STATUS_LINK_DOWN
         if (yield from self._is_disabled(run.channel)):
             return accelerator_response.STATUS_ABORTED
         if (yield from self._host_stops(run.channel, run.request.id)):
             return accelerator_response.STATUS_ABORTED
-        yield from self._watch_the_link()
-        if run.link_went_down and self._link_was_on is None:
-            return accelerator_response.STATUS_LINK_DOWN
         return 0
 
     def _host_stops(self, number: int, id_: int) -> Steps[bool]:

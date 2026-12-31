@@ -174,6 +174,14 @@ How to read it: time runs down the page. spam's run is under way for the whole o
 
 A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a workload at once, `ABORT` its last run first.
 
+**Several reasons at once.** A run that is under way is also stopped when [something goes wrong](#when-something-goes-wrong) in the card, and there may be two reasons to stop it at the same time. It ends with the first of these that is so when the firmware looks at it:
+
+1. `MEMORY_ERROR`: its program's memory has gone bad.
+2. `LINK_DOWN`: the card's link has gone down.
+3. `ABORTED`: its host has asked, or has closed its channel.
+
+💡 The host is told the worst that is true, because each asks more of it than the next. After `MEMORY_ERROR` the program has to be loaded again. After `LINK_DOWN` somebody has to mend the link. `ABORTED` says only what the host knew already. ⚠️ So a run that you aborted may end with another status, and that one is worth reading.
+
 ## When something goes wrong
 
 The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.

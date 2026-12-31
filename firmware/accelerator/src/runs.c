@@ -242,11 +242,11 @@ static uint32_t status_of_fault(uint32_t fault)
  * stopped.
  *
  * A step that waits waits as long as its peers take, so the firmware has
- * no patience of its own. The reasons are that the host asks, by aborting the
- * channel's runs or by disabling the channel, that the card's link goes down
- * meanwhile, and that the program's memory has an error that could not be put
- * right. A channel that was disabled has its run aborted, and nobody reads
- * the answer.
+ * no patience of its own. The reasons are that the program's memory has an
+ * error that could not be put right, that the card's link goes down meanwhile,
+ * and that the host asks, by aborting the channel's runs or by disabling the
+ * channel. Of several the first counts, which is the contract's order. A
+ * channel that was disabled has its run aborted, and nobody reads the answer.
  */
 static void stop_the_run_if_it_is_to(struct engine *engine)
 {
@@ -256,13 +256,13 @@ static void stop_the_run_if_it_is_to(struct engine *engine)
 	if (run->stopped_for != ACCELERATOR_RESPONSE_STATUS_OK) {
 		return;
 	}
-	if (accelerator_frontend_disabled(card_frontend, work->channel) ||
-	    accelerator_frontend_aborts(card_frontend, work->channel, work->request)) {
-		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
+	if (run->program->is_condemned) {
+		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
 	} else if (!errors_watch_the_link() && run->link_went_down) {
 		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_LINK_DOWN;
-	} else if (run->program->is_condemned) {
-		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+	} else if (accelerator_frontend_disabled(card_frontend, work->channel) ||
+		   accelerator_frontend_aborts(card_frontend, work->channel, work->request)) {
+		run->stopped_for = ACCELERATOR_RESPONSE_STATUS_ABORTED;
 	} else {
 		return;
 	}

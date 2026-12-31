@@ -42,6 +42,9 @@ from socpuppet.regs import (
 pytestmark = pytest.mark.platform
 
 OK = accelerator_response.STATUS_OK
+ABORTED = accelerator_response.STATUS_ABORTED
+LINK_DOWN = accelerator_response.STATUS_LINK_DOWN
+MEMORY_ERROR = accelerator_response.STATUS_MEMORY_ERROR
 #: The runtime has the first half of the host's memory, and the rest is the
 #: data channels' and the event ring's.
 RUNTIMES_MEMORY = RAM_SIZE // 2
@@ -222,3 +225,55 @@ class TestTheRecordOfAnErrorInAProgramsMemory:
 
         assert {engine for _, engine in runs} == set(range(ENGINES))
         assert (record.request, record.engine) == runs[-1]
+
+
+def its_memory_goes_bad(rig, run):
+    _, engine = run
+    yield from ()
+    rig.spoil_what_runs_on(engine)
+
+
+def the_link_goes_down(rig, run):
+    yield from rig.fabric.hold_down(1)
+
+
+def its_host_aborts_it(rig, run):
+    id_, _ = run
+    yield from rig.one.abort(id_)
+
+
+class TestARunThatThereAreTwoReasonsToStop:
+    # The worse of the two comes first, by less than any firmware takes to have
+    # an engine stop. So it is so by the time the run ends, whichever of them
+    # the firmware hears of first.
+    @pytest.mark.parametrize(
+        ("worse", "other", "status"),
+        [
+            pytest.param(
+                its_memory_goes_bad,
+                the_link_goes_down,
+                MEMORY_ERROR,
+                id="its memory has gone bad, before that the link is down",
+            ),
+            pytest.param(
+                its_memory_goes_bad,
+                its_host_aborts_it,
+                MEMORY_ERROR,
+                id="its memory has gone bad, before that it is aborted",
+            ),
+            pytest.param(
+                the_link_goes_down,
+                its_host_aborts_it,
+                LINK_DOWN,
+                id="the link is down, before that it is aborted",
+            ),
+        ],
+    )
+    def test_ends_with_the_worse(self, on_a_card, worse, other, status):
+        def steps(rig):
+            run = yield from start_to_wait(rig, rig.one, id_=1)
+            yield from worse(rig, run)
+            yield from other(rig, run)
+            return (yield from rig.one.next_response()).status
+
+        assert on_a_card(steps) == status
