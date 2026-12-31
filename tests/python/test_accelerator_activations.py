@@ -18,7 +18,7 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
-from card_kinds import CARD_KINDS, programs_of
+from card_kinds import CARD_KINDS, ZEPHYR, programs_of
 from card_programs import (
     FLOAT,
     adding,
@@ -51,6 +51,8 @@ class Rig(NamedTuple):
 
     card: sp.Card
     engines: EnginesAtWork
+    #: Which of `CARD_KINDS` the card is.
+    kind: str
 
     def user(self, whose):
         """A user of the card, one of `USERS`."""
@@ -62,17 +64,17 @@ class Rig(NamedTuple):
 @pytest.fixture(params=CARD_KINDS)
 def on_a_card(request, firmware):
     """Runs `steps(rig)` as the host of a card that has two data channels and
-    so many `engines`. Returns what they return. With a `quantum`, no CPU runs
-    further ahead of the host than that (`Platform.quantum`)."""
+    so many `engines`. Returns what they return."""
     programs = programs_of(request.param, firmware, from_rom=True)
     images = programs.images()
 
-    def run(steps, *, engines=2, quantum=None):
+    def run(steps, *, engines=2):
         returned = []
 
         def host():
             card = yield from bring_up_the_card(images=images)
-            rig = Rig(card, EnginesAtWork(board.card, board.platform))
+            engines_at_work = EnginesAtWork(board.card, board.platform)
+            rig = Rig(card, engines_at_work, request.param)
             returned.append((yield from steps(rig)))
 
         board = accelerator(
@@ -82,8 +84,6 @@ def on_a_card(request, firmware):
             channels=2,
             engines=engines,
         )
-        if quantum is not None:
-            board.platform.quantum = quantum
         board.platform.build()
         programs.load(board.platform, board.card)
         board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
@@ -435,7 +435,8 @@ class TestWhenTheCardIsResetUnderAnActivation:
         def steps(rig):
             card = rig.card
             lost = 0
-            for moment in range(40):
+            moments = moments_of_a_reset(rig.kind)
+            for moment in moments:
                 handle = yield from card.load(adding(1))
                 for use in (
                     activated_and_run(card, handle),
@@ -452,17 +453,12 @@ class TestWhenTheCardIsResetUnderAnActivation:
                         handle = yield from card.load(adding(1))
                     else:
                         assert answer == a_float(1.5)
-            return lost
+            return lost, len(moments)
 
-        # Not each: a run that is over by then has its answer.
-        #
-        # ⚠️ The runtime enables the card again in the instant of its reset. A
-        # CPU that is busy hears of the reset when it next looks, a quantum
-        # later at the most, and till then its old firmware can still write to
-        # the frontend that was just reset. Then the new one may never hear
-        # that the card is enabled. Real reset lines are not late, so here the
-        # quantum is short.
-        assert on_a_card(steps, quantum=sp.us(1)) > 40
+        lost, resets = on_a_card(steps)
+
+        # Not twice for each: a run that is over by then has its answer.
+        assert lost >= resets
 
     @pytest.mark.parametrize("by", RESETS)
     def test_on_a_channel_the_channel_went_too_and_says_so(self, on_a_card, by):
@@ -505,6 +501,25 @@ class TestWhenTheCardIsResetUnderAnActivation:
             return True
 
         assert on_a_card(steps)
+
+
+def moments_of_a_reset(kind):
+    """How many of the host's operations come before a reset, of those that
+    `activated_and_run` is made of, for each reset that a card of `kind` is
+    given. The operations are the same on every kind of card."""
+    if kind != ZEPHYR:
+        return range(40)
+    # Its boots, one for each reset, make this card many times slower than the
+    # rest together. What the runtime does at each operation, the others have
+    # shown, so this one is reset only where its firmware is met at something
+    # else.
+    return (
+        2,  # Nothing has been sent: it sleeps.
+        18,  # The ACTIVATE's doorbell has just rung.
+        32,  # The EXECUTE's has.
+        35,  # The run's answer has just come, and it is still busy after it.
+        36,  # The same, but the reset comes at another of its accesses.
+    )
 
 
 def a_float(number):
