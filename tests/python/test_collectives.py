@@ -60,6 +60,7 @@ from socpuppet.collectives import (
     run_together,
     start_together,
 )
+from socpuppet.fabric_manager import look_until
 from socpuppet.regs import (
     accelerator_program,
     accelerator_response,
@@ -87,6 +88,8 @@ SUMS = ((PARTS[0] + PARTS[1]) + PARTS[2]) + PARTS[3]
 #: will not load its program.
 FAILING = 2
 RESET_CARD = 2
+#: Many times what a run that fails at its first step takes to end.
+LONG_ENOUGH = sp.ms(10)
 REFUSING = 1
 #: The rank of the card that has no fabric, among cards that need none.
 WITHOUT_A_FABRIC = 2
@@ -143,6 +146,19 @@ def four_cards_steps(request, firmware):
         return value
 
     return run
+
+
+#: A group is of cards, or of a user's channels of them. 🎓 A reset ends a
+#: channel, but not the card's own: a user of each is told by another error.
+by_cards_or_channels = pytest.mark.parametrize(
+    "users_of",
+    [
+        pytest.param(lambda cards: the_cards_themselves(cards), id="cards"),
+        pytest.param(
+            lambda cards: opening_a_channel_of_each(cards), id="channels"
+        ),
+    ],
+)
 
 
 @pytest.fixture
@@ -497,17 +513,7 @@ class TestAGroupActivatedTogether:
 
         assert idle == [1] * RESET_CARD
 
-    # 🎓 A reset ends a user's channel, but not the card's own: a user of each
-    # is told of it by another error.
-    @pytest.mark.parametrize(
-        "users_of",
-        [
-            pytest.param(lambda cards: the_cards_themselves(cards), id="cards"),
-            pytest.param(
-                lambda cards: opening_a_channel_of_each(cards), id="channels"
-            ),
-        ],
-    )
+    @by_cards_or_channels
     def test_is_deactivated_on_the_other_cards_though_one_was_reset(
         self, four_cards_steps, users_of
     ):
@@ -592,21 +598,23 @@ class TestWhenOneCardsRunFails:
 
 @pytest.mark.platform
 class TestWhenACardWasResetBehindTheRuntimesBack:
+    @by_cards_or_channels
     def test_nothing_is_started_and_the_error_names_the_card(
-        self, four_cards_steps
+        self, four_cards_steps, users_of
     ):
         def steps(cards, fabric):
-            handles = yield from loading(cards, all_reducing)
+            users = yield from users_of(cards)
+            handles = yield from loading(users, all_reducing)
             yield from reset_behind_its_back(RESET_CARD)
             try:
                 yield from run_together(
-                    cards, handles, INPUTS, [LENGTH] * CARDS
+                    users, handles, INPUTS, [LENGTH] * CARDS
                 )
             except sp.StaleHandle as error:
                 return str(error)
             return None
 
-        error = four_cards_steps(steps, from_rom=True)
+        error = four_cards_steps(steps, from_rom=True, channels=1)
 
         assert error is not None
         assert f"card {RESET_CARD}" in error
@@ -660,6 +668,35 @@ class TestWhenACardIsResetInTheMiddleOfTheGroupsRuns:
             for rank, outcome in enumerate(outcomes)
             if rank != RESET_CARD
         )
+
+    @by_cards_or_channels
+    def test_that_reset_is_told_though_another_cards_run_failed_first(
+        self, four_cards_steps, users_of
+    ):
+        def steps(cards, fabric):
+            users = yield from users_of(cards)
+            handles = yield from loading(users, failing_on_rank(first))
+            jobs = yield from start_together(
+                users, handles, INPUTS, [LENGTH] * CARDS
+            )
+            failed = yield from look_until(
+                lambda: users[first].finished(jobs[first]), timeout=LONG_ENOUGH
+            )
+            assert failed
+            yield from reset_behind_its_back(RESET_CARD)
+            with pytest.raises(sp.CollectiveError) as error:
+                yield from finish_together(users, jobs)
+            return error.value.outcomes
+
+        # The runs are looked at by rank, so this failure is seen before the
+        # reset, and the reset card is among those told to stop.
+        first = 0
+        outcomes = four_cards_steps(steps, from_rom=True, channels=1)
+
+        assert (
+            outcomes[first].status == accelerator_response.STATUS_ENGINE_FAULT
+        )
+        assert isinstance(outcomes[RESET_CARD], sp.CardWasReset)
 
     def test_with_the_fabric_mended_and_the_programs_loaded_again_it_runs(
         self, four_cards_steps

@@ -44,6 +44,7 @@ and gathers them the same way, and no send of either needs forwarding.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from collections.abc import Sequence
 
@@ -491,20 +492,22 @@ def start_together(
     Every run is started before any is waited for, since a card's run
     waits for its peers'. ⚠️ If a card has been reset since its handle was
     given, none is started: a run whose peer will never come would wait
-    for ever. It raises StaleHandle, naming every such card.
+    for ever. It raises StaleHandle, naming every such card, of a user's
+    channels too, which went with the card: that user opens another there.
     """
     stale = []
     for rank, (card, handle) in enumerate(zip(cards, handles, strict=True)):
         try:
             yield from card.check(handle)
-        except StaleHandle:
+        except (StaleHandle, CardWasReset):
             stale.append(rank)
     if stale:
         named = ", ".join(f"card {rank}" for rank in stale)
         raise StaleHandle(
             f"The group's runs were not started: {named} (by rank) was "
             "reset after its program was loaded, and holds it no more. Load "
-            "its program again, and start the group with the new handle."
+            "its program again, on a new channel if it was on one, and start "
+            "the group with the new handle."
         )
     jobs: list[Job] = []
     for card, handle, input_, length, entry in zip(
@@ -550,7 +553,10 @@ def finish_together(
                 if not failed:
                     failed = True
                     for other in going:
-                        yield from cards[other].abort(jobs[other])
+                        # A user's channel that was lost to a reset has no
+                        # run to abort: its outcome says so.
+                        with contextlib.suppress(CardWasReset):
+                            yield from cards[other].abort(jobs[other])
         if going and not progressed:
             # Any card's interrupt wakes the host, and so does a while.
             yield from cards[min(going)].interrupted()
