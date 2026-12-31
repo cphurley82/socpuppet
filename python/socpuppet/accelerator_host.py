@@ -437,7 +437,7 @@ class CardUser(abc.ABC):
         return (yield from self._identity(self._ask_expecting_ok))
 
     def _identity(
-        self, ask: Callable[[Request], Steps[Response]]
+        self, ask: Callable[[Request], Steps[object]]
     ) -> Steps[Identity]:
         """What the card says it has, asked in the way of `ask`."""
         buffer = self._driver.allocate(accelerator_identity.SIZE)
@@ -527,7 +527,8 @@ class CardUser(abc.ABC):
                 detail=response.detail,
             )
         _check(accelerator_request.OPCODE_LOAD, response)
-        return Handle(response.handle, self._life, self._channel)
+        # The card may have been reset since it answered.
+        return Handle(response.handle, loading.life, self._channel)
 
     def unload(self, handle: int) -> Steps[None]:
         """Have the card forget a program, and give its memory back."""
@@ -557,12 +558,13 @@ class CardUser(abc.ABC):
         """
         yield from self.check(handle)
         yield from self._refuse_firmware_with_no_activations()
-        response = yield from self._ask_unless_lost(
+        asked, response = yield from self._ask_unless_lost(
             Request(opcode=accelerator_request.OPCODE_ACTIVATE, handle=handle)
         )
         return Activation(
             response.handle,
-            self._life,
+            # The card may have been reset since it answered.
+            asked.life,
             self._channel,
             engines=tuple(
                 number
@@ -787,19 +789,23 @@ class CardUser(abc.ABC):
                 detail=0,
             )
 
-    def _ask_unless_lost(self, request: Request) -> Steps[Response]:
+    def _ask_unless_lost(
+        self, request: Request
+    ) -> Steps[tuple[_Asked, Response]]:
         """`_ask_expecting_ok`, for one who hears of a reset meanwhile too.
+
+        Returns what was asked beside the answer: it knows which of the card's
+        lives the answer is of.
 
         💡 The answer may stand behind a run, and a run may last for ever: a
         `Card` that only waited for the card's answer would do so too, once
         somebody else had reset it.
         """
         id_ = yield from self.send(request)
-        response = yield from self._answer_to(
-            _Asked(id_, self._life, self._channel)
-        )
+        asked = _Asked(id_, self._life, self._channel)
+        response = yield from self._answer_to(asked)
         _check(request.opcode, response)
-        return response
+        return asked, response
 
     def _answer_to(self, sent: Job | _Asked) -> Steps[Response]:
         """Wait for the answer to `sent`, or raise why there will be none."""
@@ -883,7 +889,9 @@ class Card(CardUser):
         A card reset by someone else since the last request, or one that has
         died, is recovered first (`recover`), so that it can answer. If the
         request names a Handle from before that, StaleHandle is raised and
-        nothing is sent.
+        nothing is sent. Raises CardWasReset if the card is reset, and enabled
+        again, while the request is on its way: other steps of this host's can
+        do that between two of these.
         """
         yield from self.recover()
         # Its handle was looked at before, and that may have been in time.
@@ -1105,7 +1113,12 @@ class CardChannel(CardUser):
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID."""
         yield from self._look_for_a_reset()
-        return (yield from super().send(request))
+        try:
+            return (yield from super().send(request))
+        except CardWasReset:
+            # Of the card. What went with it is this user's channel.
+            yield from self._look_for_a_reset()
+            raise
 
     def response_to(self, id_: int) -> Steps[Response]:
         """The response to the request with ID `id_`, waiting for it."""
@@ -1380,6 +1393,15 @@ def reset_through_its_register(registers: int) -> Steps[None]:
     )
 
 
+def _lost_on_its_way() -> CardWasReset:
+    """The error for a request that a reset came before."""
+    return CardWasReset(
+        "The card was reset while its host was sending it a request, which it "
+        "has not had. It has forgotten every program and request: load what "
+        "you need again."
+    )
+
+
 class _PcieRings(abc.ABC):
     """🎭 One pair of a card's rings, worked through its registers.
 
@@ -1410,29 +1432,56 @@ class _PcieRings(abc.ABC):
         self._responses = rings.address + _SLOTS * accelerator_request.SIZE
         self._request_tail = 0
         self._response_head = 0
+        #: How many times the rings were started, or given back. ⚠️ A reset can
+        #: come between any two steps, and once this has changed, a position
+        #: from before it says nothing of the rings there are now.
+        self._starts = 0
 
     def send(self, request: bytes) -> Steps[None]:
-        """Put a request in the ring, once there is room, and ring."""
+        """Put a request in the ring, once there is room, and ring.
+
+        Raises CardWasReset if the card is reset, and enabled again, before
+        that is done: it has not had the request, and never will.
+        """
+        starts = self._starts
         next_tail = (self._request_tail + 1) % _SLOTS
-        # Full until the card has taken the oldest.
-        while (
-            yield from self._get(accelerator_rings.CHANNEL_REQUEST_HEAD)
-        ) == (next_tail):
+        while True:
+            head = yield from self._get(accelerator_rings.CHANNEL_REQUEST_HEAD)
+            self._refuse_if_started_since(starts)
+            # Full until the card has taken the oldest.
+            if head != next_tail:
+                break
             yield from self._refuse_if_down()
             yield wait(_A_MOMENT)
         slot = self._requests + self._request_tail * accelerator_request.SIZE
         yield write(slot, request)
+        self._refuse_if_started_since(starts)
         self._request_tail = next_tail
         yield from self._set(accelerator_rings.CHANNEL_REQUEST_TAIL, next_tail)
+        if self._starts != starts:
+            # The new rings may have had the doorbell. The slots it is about
+            # are empty, but the next request goes after them.
+            self._request_tail = yield from self._get(
+                accelerator_rings.CHANNEL_REQUEST_TAIL
+            )
+            self._refuse_if_started_since(starts)
+
+    def _refuse_if_started_since(self, starts: int) -> None:
+        """Raise CardWasReset if there are other rings than after `starts`."""
+        if self._starts != starts:
+            raise _lost_on_its_way()
 
     def poll(self) -> Steps[bytes | None]:
         """Take the next response, or None if the card has written none."""
-        if (
-            yield from self._get(accelerator_rings.CHANNEL_RESPONSE_TAIL)
-        ) == self._response_head:
+        starts = self._starts
+        tail = yield from self._get(accelerator_rings.CHANNEL_RESPONSE_TAIL)
+        if tail == self._response_head:
             return None
         slot = self._responses + self._response_head * accelerator_response.SIZE
         response: bytes = yield read(slot, accelerator_response.SIZE)
+        if self._starts != starts:
+            # What was there is of the rings before, or not written yet.
+            return None
         self._response_head = (self._response_head + 1) % _SLOTS
         # Giving the slot back acknowledges the interrupt. A response the
         # card wrote while the head lagged behind raises none of its own,
@@ -1440,8 +1489,20 @@ class _PcieRings(abc.ABC):
         yield from self._set(
             accelerator_rings.CHANNEL_RESPONSE_HEAD, self._response_head
         )
+        if self._starts != starts:
+            yield from self._say_the_head_again()
         self._health.count_deaths_afresh()
         return response
+
+    def _say_the_head_again(self) -> Steps[None]:
+        """Tell the card where the responses are read to in its new rings.
+
+        It may have been told of those before, which can make new ones look
+        full.
+        """
+        yield from self._set(
+            accelerator_rings.CHANNEL_RESPONSE_HEAD, self._response_head
+        )
 
     @abc.abstractmethod
     def enabled(self) -> Steps[bool]:
@@ -1502,6 +1563,8 @@ class _PcieRings(abc.ABC):
 
         False if it has not said it is ready in time (`_look_until`).
         """
+        # A doorbell on its way from before a reset must find no old request.
+        yield write(self._requests, bytes(_SLOTS * accelerator_request.SIZE))
         for register, value in {
             accelerator_rings.CHANNEL_REQUEST_BASE_LOW: self._requests,
             accelerator_rings.CHANNEL_REQUEST_BASE_HIGH: self._requests >> 32,
@@ -1515,6 +1578,7 @@ class _PcieRings(abc.ABC):
         }.items():
             yield from self._set(register, value)
         self._request_tail = self._response_head = 0
+        self._starts += 1
         return (yield from self._look_until(self._is_ready, longest=longest))
 
     def _is_ready(self) -> Steps[bool]:
@@ -1641,9 +1705,34 @@ class _PcieChannelDriver(_PcieRings):
         ⚠️ From here on its registers may be another user's.
         """
         self._is_closed = True
+        self._starts += 1
         for at in self._pieces:
             self._memory.release(at)
         self._pieces.clear()
+
+    # ⚠️ Once the channel is given back its registers may be another user's, who
+    # has come since this one last looked.
+
+    def send(self, request: bytes) -> Steps[None]:
+        """Put a request in the ring, once there is room, and ring."""
+        if self._is_closed:
+            raise _lost_on_its_way()
+        yield from super().send(request)
+
+    def poll(self) -> Steps[bytes | None]:
+        """Take the next response, or None if the card has written none."""
+        if self._is_closed:
+            return None
+        return (yield from super().poll())
+
+    def abort(self, last: int) -> Steps[None]:
+        """Have the card stop the runs of request `last` and before."""
+        if not self._is_closed:
+            yield from super().abort(last)
+
+    def _say_the_head_again(self) -> Steps[None]:
+        """Nothing: a channel given back has no new rings."""
+        yield from ()
 
     def allocate(self, length: int) -> HostBuffer:
         """A buffer of `length` bytes of the card's driver's memory."""

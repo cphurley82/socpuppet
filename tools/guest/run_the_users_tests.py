@@ -41,6 +41,15 @@ NOT_HERE = {
     "test_at_any_moment_of_a_run_or_an_activate_no_other_is_named": (
         "it stops between the steps, and an ioctl has none"
     ),
+    "test_a_program_the_card_had_loaded_just_before_is_stale_too": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_at_any_moment_a_channels_user_hears_that_it_is_lost": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_at_any_moment_whoever_has_the_channel_next_is_let_be": (
+        "it stops between the steps, and an ioctl has none"
+    ),
     "test_a_deactivate_behind_a_run_that_never_ends_does_not_wait_on": (
         "it stops between the steps, and an ioctl has none"
     ),

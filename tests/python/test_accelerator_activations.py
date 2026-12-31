@@ -379,38 +379,136 @@ class TestWhenTheCardIsResetUnderAnActivation:
         assert all("activate it" in str(error) for error in errors)
         assert answer == a_float(10.5)
 
+    @pytest.mark.parametrize("on_its_way", [True, False])
+    @pytest.mark.parametrize("by", RESETS)
     def test_at_any_moment_of_a_run_or_an_activate_no_other_is_named(
-        self, on_a_card
+        self, on_a_card, by, on_its_way
     ):
         def steps(rig):
             card = rig.card
             lost = 0
             moments = moments_of_a_reset(rig)
             for moment in moments:
-                handle = yield from card.load(adding(1))
-                for use in (
-                    activated_and_run(card, handle),
-                    card.run(handle, a_float(0.5), FLOAT),
-                ):
+                for use in (run_with_a_half, activated_and_run):
+                    # It counts its handles from 1 again.
+                    yield from card.reset()
+                    handle = yield from card.load(adding(1))
                     try:
                         answer = yield from with_in_the_middle(
-                            use,
-                            reset_through_its_register(
-                                activations_play.REGISTERS
-                            ),
+                            use(card, handle),
+                            reset_and_loaded(card, adding(10), by=by),
                             after=moment,
+                            on_its_way=on_its_way,
                         )
                     except (sp.StaleHandle, sp.CardWasReset):
                         lost += 1
-                        handle = yield from card.load(adding(1))
                     else:
                         assert answer == a_float(1.5)
+                    # Whatever it was sent, it gets to. It did nothing for it.
+                    yield sp.wait(activations_play.LONG_ENOUGH)
+                    assert (yield from card.identify()).idle_engines == 2
+                    after = yield from card.load(adding(20))
+                    assert (yield from run_with_a_half(card, after)) == a_float(
+                        20.5
+                    )
             return lost, len(moments)
 
         lost, resets = on_a_card(steps)
 
         # Not twice for each: a run that is over by then has its answer.
         assert lost >= resets
+
+    @pytest.mark.parametrize("by", RESETS)
+    def test_a_program_the_card_had_loaded_just_before_is_stale_too(
+        self, on_a_card, by
+    ):
+        def steps(rig):
+            card = rig.card
+            # It counts its handles from 1 again.
+            yield from card.reset()
+            loading = yield from card.start_load(adding(1))
+            yield sp.wait(activations_play.LONG_ENOUGH)
+            handle = yield from with_in_the_middle(
+                card.finish_load(loading),
+                reset_and_loaded(card, adding(10), by=by),
+                # The answer has been read, and the card is to be told.
+                after=2,
+            )
+            return (
+                yield from failure_of(
+                    run_with_a_half(card, handle), sp.StaleHandle
+                )
+            )
+
+        assert on_a_card(steps)
+
+    @pytest.mark.parametrize("on_its_way", [True, False])
+    @pytest.mark.parametrize("by", RESETS)
+    def test_at_any_moment_a_channels_user_hears_that_it_is_lost(
+        self, on_a_card, by, on_its_way
+    ):
+        def steps(rig):
+            lost = 0
+            moments = moments_of_a_reset(rig)
+            for moment in moments:
+                for use in (run_with_a_half, activated_and_run):
+                    channel = yield from rig.card.open_channel()
+                    handle = yield from channel.load(adding(1))
+                    try:
+                        answer = yield from with_in_the_middle(
+                            use(channel, handle),
+                            reset_and_loaded(rig.card, adding(10), by=by),
+                            after=moment,
+                            on_its_way=on_its_way,
+                        )
+                    except sp.ChannelLost:
+                        lost += 1
+                    else:
+                        assert answer == a_float(1.5)
+                    yield from channel.close()
+            return lost, len(moments)
+
+        lost, resets = on_a_card(steps)
+
+        assert lost >= resets
+
+    @pytest.mark.parametrize("use", ["a run", "an abort"])
+    @pytest.mark.parametrize("by", RESETS)
+    def test_at_any_moment_whoever_has_the_channel_next_is_let_be(
+        self, on_a_card, by, use
+    ):
+        steps_of = {"a run": activated_and_run, "an abort": run_and_aborted}
+
+        def another_comes(card, came):
+            yield from reset(card, by=by)
+            eggs = yield from card.open_channel()
+            came.append((eggs, (yield from eggs.load(adding(10)))))
+
+        def steps(rig):
+            card = rig.card
+            for moment in moments_of_a_reset(rig):
+                spam = yield from card.open_channel()
+                handle = yield from spam.load(adding(1))
+                came = []
+                try:
+                    yield from with_in_the_middle(
+                        steps_of[use](spam, handle),
+                        another_comes(card, came),
+                        after=moment,
+                        on_its_way=False,
+                    )
+                except sp.ChannelLost:
+                    assert came
+                # Whatever was sent, the card gets to.
+                yield sp.wait(activations_play.LONG_ENOUGH)
+                for eggs, tens in came:
+                    assert (yield from run_with_a_half(eggs, tens)) == a_float(
+                        10.5
+                    )
+                yield from card.reset()
+            return True
+
+        assert on_a_card(steps)
 
     @pytest.mark.parametrize("by", RESETS)
     def test_on_a_channel_the_channel_went_too_and_says_so(self, on_a_card, by):
@@ -484,6 +582,11 @@ def loaded_and_activated(user, image):
     return (yield from user.activate((yield from user.load(image))))
 
 
+def run_with_a_half(user, handle):
+    """Run the program `handle` with 0.5. Returns the output."""
+    return (yield from user.run(handle, a_float(0.5), FLOAT))
+
+
 def activated_and_run(user, handle):
     """Activate the program `handle`, run it with 0.5, and deactivate it.
     Returns the output."""
@@ -507,6 +610,12 @@ def two_runs(rig, user):
     return first, later, *waits.engines
 
 
+def run_and_aborted(user, handle):
+    """Start a run of the program `handle`, and have it stopped."""
+    job = yield from user.execute(handle, a_float(0.5), FLOAT)
+    yield from user.abort(job)
+
+
 def reset(card, *, by):
     """Have the `card` reset by its runtime or behind its back."""
     if by == "the runtime":
@@ -515,17 +624,28 @@ def reset(card, *, by):
         yield from reset_through_its_register(activations_play.REGISTERS)
 
 
-def with_in_the_middle(steps, others, *, after):
+def reset_and_loaded(card, image, *, by):
+    """Have the `card` reset, and then load `image` twice: its handles are the
+    first two numbers, which others may have had before the reset."""
+    yield from reset(card, by=by)
+    for _ in range(2):
+        yield from card.load(image)
+
+
+def with_in_the_middle(steps, others, *, after, on_its_way=True):
     """Carry out `steps`, and the `others` once so many of the operations of
-    `steps` have been. Returns what `steps` return."""
+    `steps` have been: the next is on its way by then, or, if it is not
+    `on_its_way`, not decided. Returns what `steps` return."""
     answer = None
     done = 0
     while True:
+        if done == after and not on_its_way:
+            yield from others
         try:
             operation = steps.send(answer)
         except StopIteration as end:
             return end.value
-        if done == after:
+        if done == after and on_its_way:
             yield from others
         answer = yield operation
         done += 1

@@ -67,7 +67,7 @@ def on_a_card(request, firmware):
         )
         board.platform.build()
         programs.load(board.platform, board.card)
-        board.platform.run_until(lambda: bool(returned), timeout=sp.s(5))
+        board.platform.run_until(lambda: bool(returned), timeout=sp.s(20))
         assert returned, "The host's script did not get to its end."
         return returned[0]
 

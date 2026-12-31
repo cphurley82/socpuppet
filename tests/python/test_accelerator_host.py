@@ -113,6 +113,86 @@ class TestWhenTheRuntimeEnablesACardThatBootsItself:
         assert reached == [sp.read32(REGISTERS + rings.BOOT_STAGE)]
 
 
+class TestWhenTheCardIsResetAsAResponseIsRead:
+    def test_the_first_of_the_card_as_it_is_now_is_the_next_that_is_read(self):
+        driver = PcieCardDriver(
+            registers=REGISTERS,
+            memory=MEMORY,
+            memory_size=0x1_0000,
+            interrupt=sp.MsiHost(receiver=RECEIVER).wait,
+        )
+        slots = []
+
+        def bus(operation):
+            """A card enabled and ready, that has always answered once more."""
+            if operation.kind == "read":
+                slots.append(operation.operands[0])
+                return bytes(accelerator_response.SIZE)
+            return {
+                rings.CONTROL: rings.CONTROL_ENABLE,
+                rings.STATUS: rings.STATUS_READY,
+                rings.RESPONSE_TAIL: 9,
+            }.get(operation.operands[0] - REGISTERS, 0)
+
+        def steps():
+            yield from driver.enable()
+            yield from driver.poll()
+            cut_short = driver.poll()
+            yield next(cut_short)
+            reading = cut_short.send(9)
+            yield from driver.reset()
+            answer = yield reading
+            with pytest.raises(StopIteration) as end:
+                cut_short.send(answer)
+            assert end.value.value is None
+            yield from driver.poll()
+
+        play(steps(), bus)
+
+        first, second, after = slots
+        assert second == first + accelerator_response.SIZE
+        assert after == first
+
+
+class TestWhenAChannelWentWithItsCardsReset:
+    def test_its_driver_touches_nothing_that_may_be_another_users_now(self):
+        driver = PcieCardDriver(
+            registers=REGISTERS,
+            memory=MEMORY,
+            memory_size=0x1_0000,
+            interrupt=sp.MsiHost(receiver=RECEIVER).wait,
+        )
+        touched = []
+
+        def bus(operation):
+            """A card with a data channel, enabled and ready as that is."""
+            touched.append(operation)
+            return {
+                rings.CONTROL: rings.CONTROL_ENABLE,
+                rings.STATUS: rings.STATUS_READY
+                | 1 << rings.STATUS_CHANNELS_SHIFT,
+                rings.CHANNEL_STRIDE + rings.CHANNEL_STATUS: (
+                    rings.CHANNEL_STATUS_READY
+                ),
+                rings.CHANNEL_STRIDE + rings.CHANNEL_RESPONSE_TAIL: 9,
+            }.get(operation.operands[0] - REGISTERS, 0)
+
+        def steps():
+            yield from driver.enable()
+            channel = yield from driver.open_channel()
+            yield from channel.enable()
+            yield from driver.reset()
+            touched.clear()
+            with pytest.raises(sp.CardWasReset):
+                yield from channel.send(Request(opcode=0).to_bytes())
+            assert (yield from channel.poll()) is None
+            yield from channel.abort(1)
+
+        play(steps(), bus)
+
+        assert touched == []
+
+
 class TestWhenACardsFirmwareIsFromBeforeThereWereChannels:
     def test_a_channel_is_refused_and_the_version_it_speaks_is_said(self):
         card = sp.Card(DriverOfACardThatSpeaks(INTERFACE_VERSION_FOURTH))
