@@ -19,7 +19,12 @@ import pytest
 import socpuppet as sp
 from scripts import nothing_on_the_bus, play
 from socpuppet import accel
-from socpuppet.regs import accelerator_response, accelerator_rings
+from socpuppet.accelerator_messages import Request
+from socpuppet.regs import (
+    accelerator_request,
+    accelerator_response,
+    accelerator_rings,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 UAPI = REPO / "drivers" / "accel" / "socpuppet" / "uapi"
@@ -334,6 +339,29 @@ class TestWhenTheKernelsDriverRefusesARequest:
 
         with pytest.raises(PermissionError, match="Permission denied"):
             list(driver.send(b"spam"))
+
+    @pytest.mark.parametrize(
+        ("opcode", "what_to_use"),
+        [
+            (accelerator_request.OPCODE_UNLOAD, "what load() gave"),
+            (accelerator_request.OPCODE_EXECUTE, "what load() or activate()"),
+            (accelerator_request.OPCODE_ACTIVATE, "what load() gave"),
+            (accelerator_request.OPCODE_DEACTIVATE, "what activate() gave"),
+        ],
+    )
+    def test_one_that_names_no_handle_of_the_programs_is_as_the_card_refuses_it(
+        self, driver_over, opcode, what_to_use
+    ):
+        driver = driver_over(
+            refused={accel.DRM_IOCTL_SOCPUPPET_SEND: errno.ENOENT}
+        )
+        request = Request(opcode=opcode, id=9, handle=3)
+
+        with pytest.raises(sp.AcceleratorError, match="request 9") as refused:
+            list(driver.send(request.to_bytes()))
+
+        assert refused.value.status == accelerator_response.STATUS_BAD_HANDLE
+        assert f"Use {what_to_use}" in str(refused.value)
 
 
 @pytest.fixture

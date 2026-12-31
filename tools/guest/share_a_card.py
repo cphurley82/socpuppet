@@ -310,14 +310,23 @@ def anothers_program() -> None:
 
 
 def ask(user: User, opcode: int, handle: int = 0) -> None:
-    """Send the card a request from `user`'s file, as it is."""
+    """Send the card a request from `user`'s file, as it is.
+
+    What the driver refuses is raised as the kernel's error, which the runtime
+    makes one of its own of for some.
+    """
     request = Request(
         opcode=opcode,
         id=OUR_OWN_ID,
         handle=handle,
         accelerator_id=AN_ACCELERATOR_ID,
     )
-    HOST.carry_out(user.driver.send(request.to_bytes()))
+    try:
+        HOST.carry_out(user.driver.send(request.to_bytes()))
+    except AcceleratorError as error:
+        if error.__cause__ is None:
+            raise
+        raise error.__cause__ from None
 
 
 def the_whole_cards() -> None:

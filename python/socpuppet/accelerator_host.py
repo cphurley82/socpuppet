@@ -1293,10 +1293,18 @@ def _why_there_is_no_engine(opcode: int) -> str:
 
 def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
-    if response.status == accelerator_response.STATUS_OK:
-        return
+    if response.status != accelerator_response.STATUS_OK:
+        raise refusal_of(opcode, response)
+
+
+def refusal_of(opcode: int, response: Response) -> AcceleratorError:
+    """The error for a request that was answered with a `response` not OK.
+
+    💡 It is a function of its own for a host whose kernel refuses a request
+    in the card's place (`socpuppet.accel`), so that its user is told the same.
+    """
     if response.status == accelerator_response.STATUS_MEMORY_ERROR:
-        raise CardMemoryError(
+        return CardMemoryError(
             f"The accelerator card ended request {response.id}: the memory of "
             "the program it names had an error that could not be corrected, "
             "so the card will not run it again. Load the program again, which "
@@ -1305,13 +1313,13 @@ def _check(opcode: int, response: Response) -> None:
             detail=response.detail,
         )
     if response.status == accelerator_response.STATUS_NO_ENGINE:
-        raise NoEngine(
+        return NoEngine(
             _why_there_is_no_engine(opcode),
             status=response.status,
             detail=response.detail,
         )
     if response.status == accelerator_response.STATUS_ACTIVATED:
-        raise AcceleratorError(
+        return AcceleratorError(
             f"The accelerator card refused request {response.id}: the program "
             "it names is activated (ACTIVATED), and until it no longer is, "
             "its own handle cannot be run, unloaded or activated again. Run "
@@ -1324,14 +1332,14 @@ def _check(opcode: int, response: Response) -> None:
         and opcode in _NO_SUCH_HANDLE
     ):
         what, why = _NO_SUCH_HANDLE[opcode]
-        raise AcceleratorError(
+        return AcceleratorError(
             f"The accelerator card refused request {response.id}: this user "
             f"has no {what} there by the handle it names (BAD_HANDLE). {why}",
             status=response.status,
             detail=response.detail,
         )
     name = status_name(response.status)
-    raise AcceleratorError(
+    return AcceleratorError(
         f"The accelerator card answered request {response.id} (opcode "
         f"{opcode}) with status {response.status} ({name}), detail "
         f"{response.detail}. What each status means is in "

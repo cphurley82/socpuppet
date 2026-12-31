@@ -49,8 +49,8 @@ from socpuppet.accelerator_errors import (
     ErrorCounts,
     SourceCounts,
 )
-from socpuppet.accelerator_host import Card
-from socpuppet.accelerator_messages import HostBuffer
+from socpuppet.accelerator_host import Card, refusal_of
+from socpuppet.accelerator_messages import HostBuffer, Request, Response
 from socpuppet.errors import (
     CardBootError,
     CardBootRefused,
@@ -208,7 +208,12 @@ class _CardFile:
         return bool(self._state().flags & DRM_SOCPUPPET_STATE_ENABLED)
 
     def send(self, request: bytes) -> Steps[None]:
-        """Have the driver put a request in the ring, and ring the doorbell."""
+        """Have the driver put a request in the ring, and ring the doorbell.
+
+        A handle that this file was not given, or has given back, the driver
+        refuses in the card's place, and it is the AcceleratorError that the
+        card's own refusal is.
+        """
         yield from ()
         sent = ctypes.create_string_buffer(request, len(request))
         try:
@@ -217,6 +222,12 @@ class _CardFile:
                 DRM_IOCTL_SOCPUPPET_SEND,
                 _SEND.pack(ctypes.addressof(sent), len(request), 0),
             )
+        except FileNotFoundError as error:
+            refused = Request.from_bytes(request)
+            raise refusal_of(
+                refused.opcode,
+                Response(refused.id, accelerator_response.STATUS_BAD_HANDLE),
+            ) from error
         except PermissionError as error:
             # EACCES, a buffer that is not this file's, is one too.
             if error.errno != errno.EPERM:
