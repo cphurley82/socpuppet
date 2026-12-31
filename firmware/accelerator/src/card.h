@@ -98,6 +98,9 @@ struct program {
 	/* The piece of its memory other cards may reach: none if 0 long. */
 	uint32_t export_offset;
 	uint32_t export_length;
+	/* Whether it uses the card's link: it exports memory, or a step of it
+	 * waits or has a tensor in another card's memory. */
+	bool uses_the_link;
 	/* Whether its memory has an error that could not be put right. */
 	bool is_condemned;
 };
@@ -198,10 +201,10 @@ bool runs_have_borrowed_for(uint32_t channel);
 /* Whose work the run of `program` that is under way is, or NULL if none is. It
  * is good until that run ends. */
 const struct work *runs_work_on(const struct program *program);
-/* The card's link has gone down, and `is_up` again or not. Has each run that was
- * under way fail by it that has to: every one if it is still down, and one that
- * had a step refused in any case. Returns whose work the one on the engine with
- * the lowest number is, or NULL if none fails. It is good until that run ends. */
+/* The card's link has gone down, and `is_up` again or not. A run fails by it if a
+ * step of it was refused, or if the link is still down and its program uses the
+ * link. Returns whose work the one on the engine with the lowest number is, or
+ * NULL if none fails. It is good until that run ends. */
 const struct work *runs_cut_off(bool is_up);
 /* Looks at the run on engine `number`, if it has one, and has it stopped if
  * there is a reason to. Returns whether it has ended, and then `response` is the
@@ -226,8 +229,8 @@ void errors_forget_the_ring(void);
  * Returns only if the card can go on. */
 void errors_look_at_the_memory(void);
 /* Looks at what the scale-up link has done since the last look. If it went down
- * that is reported, though it may be up again, and if it is down the runs that
- * are under way fail by it, on every card. */
+ * that is reported, though it may be up again, and runs that are under way may
+ * fail by it, on every card. */
 void errors_look_at_the_link(void);
 /* Reports that the tensor engine could not do step `step` of the run
  * `failed`. */

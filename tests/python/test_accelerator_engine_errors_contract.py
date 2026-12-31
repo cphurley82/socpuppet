@@ -6,7 +6,9 @@ wrong"). 🎭 Scripts play the host: a `ChannelHost` for each of the card's two
 data channels, and an `EventHost` for its event ring.
 
 💡 The engine takes simulated time only over a step that waits. So a run that a
-test wants under way is of a program that waits for a word nobody writes.
+test wants under way is of a program that waits for a word nobody writes. A
+program that waits uses the card's link, though: a run of one that does not is
+under way for long only if its engine hangs, which an operation here has it do.
 
 Every test runs with each kind of card (card_kinds.py): with 🎭 the stand-in
 for a card's firmware (python/socpuppet/accelerator_firmware.py) and with the
@@ -73,6 +75,9 @@ MOMENTS_OF_A_ROUND = [sp.ns(moment) for moment in range(0, 220_000, 1_130)]
 #: firmware has done both before the host has its turn.
 A_SHORT_QUANTUM = sp.us(1)
 NO_SUCH_OPERATION = max(tensor_operations.OPERATIONS) + 1
+#: An operation that the engine never comes back from, and that an ABORT does not
+#: end either: how a run that waits for nobody is under way for long.
+HANGS = NO_SUCH_OPERATION + 1
 
 
 class Rig(NamedTuple):
@@ -179,6 +184,10 @@ def on_a_card(request, firmware):
             engines=ENGINES,
             scale_up=True,
             errors=True,
+            operations={
+                **tensor_operations.OPERATIONS,
+                HANGS: lambda operands, parameters: sp.EngineFailure.HUNG,
+            },
         )
         if quantum is not None:
             board.platform.quantum = quantum
@@ -225,6 +234,17 @@ def waiting_and_then(then):
     x = program.input(FLOAT)
     word = program.constant(bytes(4))
     program.wait_for(word, at_least=1, seen=program.scratch(4))
+    then(program)
+    program.output(x)
+    return program.image()
+
+
+def hanging(then=lambda program: None):
+    """The image of a program whose first step hangs its engine. What `then`
+    puts in it after that is never got to."""
+    program = sp.Program()
+    x = program.input(FLOAT)
+    program.step(HANGS, [x], x)
     then(program)
     program.output(x)
     return program.image()
@@ -430,6 +450,99 @@ class TestTheRecordOfTheLinkGoingDown:
         outcomes = on_a_card(steps, quantum=A_SHORT_QUANTUM)
 
         assert outcomes == {("none", ABORTED)}
+
+
+def exports(program):
+    program.export(FLOAT)
+
+
+def waits(program):
+    program.wait_for(
+        program.constant(bytes(4)), at_least=1, seen=program.scratch(4)
+    )
+
+
+def reads_another_card(program):
+    program.step(
+        tensor_operations.RELU,
+        [program.peer(THE_OTHER_CARD, 0, FLOAT)],
+        program.scratch(FLOAT),
+    )
+
+
+class TestWhenTheLinkGoesDownUnderARun:
+    # Of a run on an engine that hangs, the record is all there is to see: it
+    # names a run that failed, and the engine goes on hanging in any case.
+    @pytest.mark.parametrize(
+        "uses_it", [exports, waits, reads_another_card, writes_another_card]
+    )
+    def test_it_is_named_as_failed_if_its_program_uses_the_link(
+        self, on_a_card, uses_it
+    ):
+        def steps(rig):
+            run = yield from start_for_long(
+                rig, rig.one, hanging(uses_it), id_=1
+            )
+            yield from rig.fabric.hold_down(1)
+            [record] = yield from rig.events.next_records()
+            return run, (record.request, record.engine)
+
+        run, named = on_a_card(steps)
+
+        assert named == run
+
+    def test_it_is_named_though_the_step_that_does_is_in_another_entry(
+        self, on_a_card
+    ):
+        program = sp.Program()
+        x = program.input(FLOAT)
+        program.step(HANGS, [x], x)
+        program.output(x)
+        program.entry()
+        x = program.input(FLOAT)
+        waits(program)
+        program.output(x)
+
+        def steps(rig):
+            run = yield from start_for_long(
+                rig, rig.one, program.image(), id_=1
+            )
+            yield from rig.fabric.hold_down(1)
+            [record] = yield from rig.events.next_records()
+            return run, (record.request, record.engine)
+
+        run, named = on_a_card(steps)
+
+        assert named == run
+
+    def test_it_is_not_what_failed_if_its_program_does_not_use_the_link(
+        self, on_a_card
+    ):
+        def steps(rig):
+            # On a lower engine, so that it would be named if it had failed.
+            _, spared = yield from start_for_long(
+                rig, rig.one, hanging(), id_=1
+            )
+            run = yield from start_to_wait(rig, rig.other, id_=1)
+            _, engine = run
+            assert spared < engine
+            yield from rig.fabric.hold_down(1)
+            [record] = yield from rig.events.next_records()
+            ended = yield from rig.other.next_response()
+            return run, (record.request, record.engine), ended.status
+
+        run, named, status = on_a_card(steps)
+
+        assert (named, status) == (run, LINK_DOWN)
+
+    def test_it_is_nobodys_error_if_no_program_uses_the_link(self, on_a_card):
+        def steps(rig):
+            yield from start_for_long(rig, rig.one, hanging(), id_=1)
+            yield from rig.fabric.hold_down(1)
+            [record] = yield from rig.events.next_records()
+            return record.channel, record.request, record.engine
+
+        assert on_a_card(steps) == (None, 0, None)
 
 
 def its_memory_goes_bad(rig, run):

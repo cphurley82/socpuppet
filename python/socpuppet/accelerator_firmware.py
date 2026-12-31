@@ -179,6 +179,9 @@ class _Program(NamedTuple):
     #: The piece of its memory other cards may reach: none if 0 long.
     export_offset: int = 0
     export_length: int = 0
+    #: Whether it uses the card's link: it exports memory, or a step of it waits
+    #: or has a tensor in another card's memory.
+    uses_the_link: bool = False
     #: Whether its memory has had an error that was not corrected: it is not
     #: to run again.
     is_spoiled: bool = False
@@ -922,11 +925,13 @@ class AcceleratorFirmware:
                     for each in range(0, len(table), accelerator_entry.SIZE)
                 )
             )
-        if not all(
-            _is_within(entry, program, memory) for entry in program.entries
-        ) or not (yield from self._relocate(program, memory)):
+        relocated = None
+        if all(_is_within(entry, program, memory) for entry in program.entries):
+            relocated = yield from self._relocate(program, memory)
+        if relocated is None:
             self._arena.release(at)
             return accelerator_response.STATUS_BAD_PROGRAM, 0
+        program = relocated
         handle = self._next_handle()
         self._programs[handle] = program
         if program.export_length:
@@ -953,13 +958,16 @@ class AcceleratorFirmware:
             scale_up_port.WINDOW_CONTROL_ENABLED,
         )
 
-    def _relocate(self, program: _Program, memory: int) -> Steps[bool]:
+    def _relocate(
+        self, program: _Program, memory: int
+    ) -> Steps[_Program | None]:
         """Make each step's addresses the card's, from the image's.
 
-        False if a step names memory outside the program's own. A tensor
-        in another card's memory is left as it is: what that card exports
-        is that card's to know.
+        Returns the program, with whether it uses the card's link, or None if a
+        step names memory outside the program's own. A tensor in another card's
+        memory is left as it is: what that card exports is that card's to know.
         """
+        uses_the_link = bool(program.export_length)
         for index in range(program.steps):
             step = (
                 program.at
@@ -969,7 +977,8 @@ class AcceleratorFirmware:
             descriptor = bytearray((yield read(step, tensor_descriptor.SIZE)))
             operands = word(descriptor, tensor_descriptor.OPERANDS)
             if operands > _MOST_OPERANDS:
-                return False
+                return None
+            uses_the_link |= _reaches_other_cards(descriptor, operands)
             remote = word(descriptor, tensor_descriptor.REMOTE)
             tensors = [
                 (
@@ -990,10 +999,10 @@ class AcceleratorFirmware:
             for address, length in tensors:
                 offset = word(descriptor, address)
                 if not _inside(offset, word(descriptor, length), memory):
-                    return False
+                    return None
                 WORD.pack_into(descriptor, address, program.at + offset)
             yield write(step, bytes(descriptor))
-        return True
+        return program._replace(uses_the_link=uses_the_link)
 
     def _unload(self, channel: _Channel, handle: int) -> Steps[int]:
         if self._held_by(channel, handle) is None:
@@ -1311,9 +1320,9 @@ class AcceleratorFirmware:
     def _look_at_the_link(self) -> Steps[None]:
         """See what the card's link has done since the last look.
 
-        If it went down that is reported, though it may be up again, and if it
-        is down the runs that are under way fail by it. A link that was not up
-        has not gone down when it changes: it may only have failed to train.
+        If it went down that is reported, though it may be up again, and runs
+        that are under way may fail by it. A link that was not up has not gone
+        down when it changes: it may only have failed to train.
         """
         port = self._port
         status = yield read32(port + scale_up_port.STATUS)
@@ -1354,23 +1363,27 @@ class AcceleratorFirmware:
             if (
                 run is not None
                 and run.has_started
-                and (yield from self._fails_by_the_link(engine, is_up=is_up))
+                and (
+                    yield from self._fails_by_the_link(
+                        engine, self._programs[run.program], is_up=is_up
+                    )
+                )
             ):
                 run.is_cut_off = True
                 cut_off.append(run.work)
         return cut_off[0] if cut_off else None
 
     def _fails_by_the_link(
-        self, engine: _Engine, *, is_up: bool
+        self, engine: _Engine, program: _Program, *, is_up: bool
     ) -> Steps[bool]:
-        """Whether the run of `engine` fails by the link, which went down.
+        """Whether `engine`'s run of `program` fails by the link going down.
 
         It does if the link refused a step of it, and if it is still on its
-        steps with the link down.
+        steps with the link down, and `program` uses the link.
         """
         status = yield read32(engine.at + tensor_engine.STATUS)
         if status & tensor_engine.STATUS_BUSY:
-            return not is_up
+            return not is_up and program.uses_the_link
         fault = yield read32(engine.at + tensor_engine.FAULT)
         return bool(fault == tensor_engine.FAULT_LINK_DOWN)
 
@@ -1532,6 +1545,20 @@ def _not_after(id_: int, last: int) -> bool:
     IDs before it. A `last` of 0 is none.
     """
     return last != 0 and (last - id_) % 0x1_0000_0000 < 0x8000_0000
+
+
+def _reaches_other_cards(step: bytearray, operands: int) -> bool:
+    """Whether a step of so many `operands` waits, or has a tensor elsewhere.
+
+    It waits for another card, and elsewhere is another card's memory.
+    """
+    tensors = (
+        tensor_descriptor.REMOTE_RESULT
+        | ((1 << operands) - 1) << tensor_descriptor.REMOTE_OPERANDS_SHIFT
+    )
+    operation = word(step, tensor_descriptor.OPERATION)
+    waits = operation == tensor_descriptor.OPERATION_WAIT
+    return waits or bool(word(step, tensor_descriptor.REMOTE) & tensors)
 
 
 def _is_within(entry: _Entry, program: _Program, memory: int) -> bool:

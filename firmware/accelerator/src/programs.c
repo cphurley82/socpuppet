@@ -294,13 +294,26 @@ static bool relocate_tensor(const struct program *program, uintptr_t step, uint3
 	return true;
 }
 
+/* Whether the step at `step`, of so many `operands`, waits, which is for another
+ * card, or has a tensor in another card's memory. */
+static bool reaches_other_cards(uintptr_t step, uint32_t operands)
+{
+	uint32_t tensors = TENSOR_DESCRIPTOR_REMOTE_RESULT |
+			   BIT_MASK(operands) << TENSOR_DESCRIPTOR_REMOTE_OPERANDS_SHIFT;
+
+	return word_at(step, TENSOR_DESCRIPTOR_OPERATION) == TENSOR_DESCRIPTOR_OPERATION_WAIT ||
+	       (word_at(step, TENSOR_DESCRIPTOR_REMOTE) & tensors) != 0;
+}
+
 /*
  * Makes each step's addresses the card's, from the image's, but for a
  * tensor in another card's memory. Returns false if a step names memory
- * outside the program's own.
+ * outside the program's own. Notes on the way whether the program uses the
+ * card's link.
  */
-static bool relocate(const struct program *program)
+static bool relocate(struct program *program)
 {
+	program->uses_the_link = program->export_length != 0;
 	for (uint32_t index = 0; index < program->steps; index++) {
 		if (index % STEPS_BETWEEN_FEEDS == 0) {
 			watchdog_feed();
@@ -311,6 +324,9 @@ static bool relocate(const struct program *program)
 
 		if (operands > MOST_OPERANDS) {
 			return false;
+		}
+		if (reaches_other_cards(step, operands)) {
+			program->uses_the_link = true;
 		}
 		uint32_t remote = word_at(step, TENSOR_DESCRIPTOR_REMOTE);
 

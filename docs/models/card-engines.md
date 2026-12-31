@@ -4,7 +4,7 @@ This page is the contract for an [accelerator card](accelerator-card.md) with se
 
 - ✅ **[The hardware](#what-the-hardware-has-to-do)**: a card can be made with 1 to 16 engines.
 - ✅ **[The words](#the-new-words-and-numbers)** that the two ends say to each other.
-- ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract but [what a card's link and its errors do](#when-something-goes-wrong), which still go by the whole card.
+- ✅ **The firmware**, the Zephyr application on the card's CPU and 🎭 its stand-in alike, keeps all of the contract, [the errors of each engine](#when-something-goes-wrong) too.
 - ✅ **The 🧵 runtime** [activates and deactivates](#-from-python).
 - 🚧 **The kernel's driver** has no way to ask for an activation yet.
 
@@ -177,7 +177,7 @@ A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a wo
 **Several reasons at once.** A run that is under way is also stopped when [something goes wrong](#when-something-goes-wrong) in the card, and there may be two reasons to stop it at the same time. It ends with the first of these that was so before its engine had stopped, whichever the firmware heard of first:
 
 1. `MEMORY_ERROR`: its program's memory has gone bad.
-2. `LINK_DOWN`: the card's link has gone down.
+2. `LINK_DOWN`: the card's link has gone down, and its program [uses the link](#when-something-goes-wrong).
 3. `ABORTED`: its host has asked, or has closed its channel.
 
 💡 The host is told the worst that is true, because each asks more of it than the next. After `MEMORY_ERROR` the program has to be loaded again. After `LINK_DOWN` somebody has to mend the link. `ABORTED` says only what the host knew already. ⚠️ So a run that you aborted may end with another status, and that one is worth reading.
@@ -186,7 +186,7 @@ A `DEACTIVATE` stops nothing: it waits for the runs sent before it. To stop a wo
 
 The rule of [the card's errors](card-errors.md) holds for each engine alone: what one workload lost, no other notices.
 
-🚧 Not all built: when the card's link goes down every run under way ends `LINK_DOWN`, whether its program uses the link or not.
+✅ Both firmwares do this, and `tests/python/test_accelerator_engine_errors_contract.py` holds them to it. 🚧 The kernel's driver does not say the engine in its log yet.
 
 **An error's record names the engine**, in a word that was zero before there were several: `ENGINE`, at `0x18`, whose bits 7 to 0 are its number, counted from 0. The bits above them are written as 0, and are [for a crash](card-crashes.md#what-the-card-says). The word says something in two cases, and is to be passed over in any other:
 
@@ -197,7 +197,7 @@ What each kind of error does:
 
 - **A step the engine cannot do**: that run ends `ENGINE_FAULT`, and the activation takes the next.
 - **A memory error in a program**: that program's run ends `MEMORY_ERROR`, and so does every later one, on its activation too. To mend it, deactivate it, unload it, load it again and activate that.
-- **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. A program uses the link if it exports memory, or has a step that waits or that names another card. It is one error with one record, however many runs it fails. The record names one of them, with its channel and its engine: the one on the engine with the lowest number. The others are told by their answers. It names none if it failed none. That may be so though a run was under way, if the link was up again before the firmware looked: such a run goes on, unless a step of it was refused meanwhile.
+- **The card's own link goes down**: the runs of programs that use the link end `LINK_DOWN`, and the others go on. **A program uses the link** if it exports memory, if it has a step that waits (`WAIT`), or if a step reads or writes another card's memory. The firmware decides that once, at the `LOAD`, for the whole program: a run of one of its [entries](accelerator-card.md#a-program-of-several-entries) counts even if the step is in another. It is one error with one record, however many runs it fails. The record names one of them, with its channel and its engine: the one on the engine with the lowest number. The others are told by their answers. It names none if it failed none. That may be so though a run was under way, if the link was up again before the firmware looked: such a run goes on, unless a step of it was refused meanwhile.
 - **A `FATAL` error**: the whole card, as ever.
 
 ## An old host, or an old card

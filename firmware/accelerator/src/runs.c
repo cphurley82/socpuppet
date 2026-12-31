@@ -258,10 +258,10 @@ static uint32_t what_hit(const struct run *run)
  *
  * A step that waits waits as long as its peers take, so the firmware has
  * no patience of its own. The reasons are that the program's memory has an
- * error that could not be put right, that the card's link goes down meanwhile,
- * and that the host asks, by aborting the channel's runs or by disabling the
- * channel. A channel that was disabled has its run aborted, and nobody reads
- * the answer.
+ * error that could not be put right, that the card's link goes down meanwhile
+ * and the program uses it, and that the host asks, by aborting the channel's
+ * runs or by disabling the channel. A channel that was disabled has its run
+ * aborted, and nobody reads the answer.
  */
 static void stop_the_run_if_it_is_to(struct engine *engine)
 {
@@ -349,13 +349,13 @@ const struct work *runs_work_on(const struct program *program)
 
 /* Whether the run of `engine` fails by the card's link, which has gone down and
  * `is_up` again or not. It does if the link refused a step of it, and if it is
- * still on its steps with the link down. */
+ * still on its steps with the link down, and its program uses the link. */
 static bool fails_by_the_link(const struct engine *engine, bool is_up)
 {
 	uint32_t failed_at;
 
 	if (tensor_engine_finished(engine->device, &failed_at) == -EBUSY) {
-		return !is_up;
+		return !is_up && engine->run.program->uses_the_link;
 	}
 	return tensor_engine_fault(engine->device) == TENSOR_ENGINE_FAULT_LINK_DOWN;
 }

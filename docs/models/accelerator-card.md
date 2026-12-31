@@ -393,7 +393,7 @@ Where that Linux is:
 On a board with a [scale-up link](scale-up-link.md), a program may wait for another card: a `WAIT` step waits for a word of this card's memory that the other card adds to when its data has landed. Such a run waits as long as the other card takes, and the firmware has no patience of its own, so a run is stopped from outside it, for one of two reasons:
 
 - **The host asks.** `card.abort(job)`, with the `Job` that `card.execute` returned for one of this card's runs, writes that run's request ID to the frontend's `ABORT`: that run, and every run sent before it that the card has not yet answered, ends with the status `ABORTED`, whether it had started or not. 🎓 It is NCCL's `ncclCommAbort`: a run that waits for a peer that will never come waits for ever otherwise, and only the host, which sees every card, knows the peer is gone.
-- **The card's link goes down.** The firmware watches its scale-up port while its engine works, and stops the engine if the link goes down: the run ends with `LINK_DOWN`.
+- **The card's link goes down.** The firmware watches its scale-up port while its engines work, and stops each that is on a run of a program that [uses the link](card-engines.md#when-something-goes-wrong): the run ends with `LINK_DOWN`. If its host aborts it as well, [the worse reason wins](card-engines.md#when-a-run-is-stopped-or-a-user-leaves), which is the link.
 
 Either way the firmware has the engine `ABORT` the list, and `DETAIL` says the step it stopped at. A run that had already finished when the abort came is answered as it went, and not as aborted.
 
@@ -780,6 +780,7 @@ A host may **activate** a loaded program: have the card set an idle engine aside
 | What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | 🧵 The runtime reading a card's errors, and bringing back a card that has died, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "not Zephyr"` runs the rest alone |
 | Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
+| What goes wrong with several engines at work: the record names the engine, only programs that use the link fail with it, and the worse of two reasons wins, on both firmwares | `uv run pytest tests/python/test_accelerator_engine_errors_contract.py` | the same |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |
 
 ## What it leaves out
