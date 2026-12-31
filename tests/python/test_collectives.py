@@ -853,7 +853,41 @@ class TestWhenOneCardOfAGroupLoadedTogetherCannotBeSentItsProgram:
         ]
 
 
+@pytest.mark.platform
+class TestGroupsOfOneCard:
+    def test_two_have_their_programs_on_one_card_at_once(
+        self, four_cards_steps
+    ):
+        # 🎓 A card's port has one window for what its programs export, so of
+        # two programs that export anything the second is refused.
+        def steps(cards, fabric):
+            card = cards[0]
+            image = twice_the_all_reduce(ids=IDS[:1]).image()
+            spam = yield from card.load(image)
+            eggs = yield from card.load(image)
+            return [
+                (yield from card.run(spam, INPUTS[0], LENGTH)),
+                (yield from card.run(eggs, INPUTS[1], LENGTH)),
+            ]
+
+        outputs = four_cards_steps(steps)
+
+        # A group of one's sum is its own part.
+        assert outputs == [
+            (2 * np.frombuffer(part, dtype="<f4")).tobytes()
+            for part in INPUTS[:2]
+        ]
+
+
 class TestACommunicator:
+    @pytest.mark.parametrize("ids", [IDS, IDS[:1]], ids=["four", "one"])
+    def test_sending_to_its_own_rank_is_refused(self, ids):
+        program = sp.Program()
+        communicator = sp.Communicator(program, rank=0, ids=ids)
+
+        with pytest.raises(ValueError, match=r"rank 0.*between it and itself"):
+            communicator.send(program.scratch(16), peer=0)
+
     def test_told_of_rows_its_cards_do_not_fill_is_refused(self):
         with pytest.raises(ValueError, match=r"4 cards.*rows of 3"):
             sp.Communicator(sp.Program(), rank=0, ids=IDS, columns=3)
@@ -1106,6 +1140,23 @@ def all_reducing(rank, ids=IDS, columns=None):
     part = program.input(LENGTH)
     communicator = sp.Communicator(program, rank=rank, ids=ids, columns=columns)
     program.output(communicator.all_reduce(part))
+    return program
+
+
+def twice_the_all_reduce(ids):
+    """Rank 0's program whose output is twice the all-reduce of its input.
+    A group of one's all-reduce takes no step, and a program needs one."""
+    program = sp.Program()
+    communicator = sp.Communicator(program, rank=0, ids=ids)
+    total = communicator.all_reduce(program.input(LENGTH))
+    twice = program.scratch(LENGTH)
+    program.step(
+        tensor_operations.ADD,
+        [total, total],
+        twice,
+        parameters=(1, LENGTH // 4),
+    )
+    program.output(twice)
     return program
 
 

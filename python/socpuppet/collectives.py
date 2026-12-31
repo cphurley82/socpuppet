@@ -23,15 +23,15 @@ manager gave them. Every card's program makes the same calls in the same
 order, as NCCL asks of its ranks, and the host loads the programs
 together (`load_together`) and runs them together (`run_together`).
 
-How it works: every program exports a window (`Program.export`): a word
-for each rank that may send to it, then room for what each of them
-sends, `capacity` bytes from each. Those are the ranks of the group, or
-on a grid the ones of its row and its column. A send writes a tensor
-into the peer's room for this rank, across the link, then adds one to
-the peer's word for this rank; a receive waits for its word from that
-peer (`Program.wait_for`), takes the one back, and reads the tensor from
-its own window. Each call has room of its own, so nothing is written
-over before it is read.
+How it works: every program of a group of two cards or more exports a
+window (`Program.export`): a word for each rank that may send to it,
+then room for what each of them sends, `capacity` bytes from each. Those
+are the ranks of the group, or on a grid the ones of its row and its
+column. A send writes a tensor into the peer's room for this rank,
+across the link, then adds one to the peer's word for this rank; a
+receive waits for its word from that peer (`Program.wait_for`), takes
+the one back, and reads the tensor from its own window. Each call has
+room of its own, so nothing is written over before it is read.
 
 🎓 Which cards send to which follows the fabric they are on. Through a
 blade's switch every card is as near as any other, and an all-reduce is
@@ -98,8 +98,9 @@ class Communicator:
     card of the group. ⚠️ A card then has room for its neighbours alone, and
     a `send` to another is refused. With None, every card reaches every other
     alike, as through a switch.
-    ⚠️ It exports the program's window, so the program exports nothing
-    else.
+    ⚠️ In a group of two or more it exports the program's window, so the
+    program exports nothing else. A group of one has nobody to receive from,
+    exports nothing, and leaves the card's one window to another program.
     """
 
     def __init__(
@@ -127,7 +128,11 @@ class Communicator:
         self._capacity = _aligned(capacity)
         rooms = len(self._with_a_room_at(rank))
         self._room_from = _aligned(rooms * _WORD)
-        self._window = program.export(self._room_from + rooms * self._capacity)
+        self._window = (
+            program.export(self._room_from + rooms * self._capacity)
+            if self.size > 1
+            else None
+        )
         #: How far into its room for this rank each peer's sends have got,
         #: and how far into this rank's room for each peer its receives.
         self._sent = [0] * self.size
@@ -180,6 +185,7 @@ class Communicator:
         """The `length` bytes the card of rank `peer` sends, once they come."""
         at = self._room(self._received, peer, length)
         theirs = self._with_a_room_at(self.rank).index(peer)
+        assert self._window is not None, "Only a group of one has none."
         word = self._program.part(self._window, theirs * _WORD, _WORD)
         self._program.wait_for(word, at_least=1, seen=self._seen)
         self._program.atomic_add(word, _TAKE_ONE, self._seen)
@@ -303,6 +309,12 @@ class Communicator:
         `used` is how far into the room for them the calls have got, which
         this moves on.
         """
+        if peer == self.rank:
+            raise ValueError(
+                f"The communicator of rank {self.rank} was asked to pass "
+                f"{length} bytes between it and itself. A card's program has "
+                "its own tensors already: name another rank."
+            )
         if peer not in range(self.size):
             raise ValueError(
                 f"The communicator of rank {self.rank} was asked to pass "
