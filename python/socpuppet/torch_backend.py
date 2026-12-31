@@ -46,10 +46,19 @@ from torch._functorch.aot_autograd import aot_module_simplified
 from torch._subclasses.fake_tensor import unset_fake_temporarily
 from torch.fx import GraphModule
 
-from socpuppet.accelerator_host import Card
+from socpuppet.accelerator_host import Activation, CardUser, Handle
 from socpuppet.accelerator_program import Program
-from socpuppet.collectives import Communicator, run_together
-from socpuppet.errors import StaleHandle
+from socpuppet.collectives import (
+    Communicator,
+    no_engine_of,
+    run_together,
+)
+from socpuppet.errors import (
+    AcceleratorError,
+    CardWasReset,
+    NoEngine,
+    StaleHandle,
+)
 from socpuppet.lowering import Collectives, Lowered, LoweringError, lower
 from socpuppet.user_space import UserSpaceHost
 
@@ -59,6 +68,11 @@ type _Compiled = Callable[..., Any]
 _NOTHING_LOADED = (
     "The backend has loaded nothing on its card yet: call the model "
     "torch.compile made with it once first."
+)
+_UNLOADED = (
+    "The backend's program was unloaded, and the backend is sealed: a call "
+    "does not load it again by itself, since what the program kept on the "
+    "card is lost. Call the backend's load_again() if it can start afresh."
 )
 _SEALED = (
     "torch.compile asked the cards' backend to compile the model again, and "
@@ -138,29 +152,45 @@ class CardBackend:
     is compiled, and a later one is refused. ⚠️ Dynamo stops at 8 of one
     model unless it is told to keep more (`keeping_as_many_shapes_as`);
     `CardGroup` tells it.
+
+    With `activates`, the program is activated as it is loaded, which sets
+    an engine of the card's aside for it, on a card that others use too
+    (docs/models/card-engines.md): `card` is then most likely a channel of
+    the card (`sp.Card.open_channel`). `unload` gives the engine back. If the
+    card has none idle, compiling the model fails with NoEngine, and leaves
+    nothing of it on the card: 🎓 torch.compile wraps what a backend raises,
+    in a BackendCompilerFailed whose `inner_exception` it is. Nothing waits
+    for one: call the model again when there may be. ⚠️ A load of the program
+    again, for a new set of shapes, say, gives the engine back and asks for
+    one, and another user may have it by then: one more reason to call the
+    model with every shape first.
     """
 
     def __init__(
         self,
         host: UserSpaceHost,
-        card: Card,
+        card: CardUser,
         *,
         rank: int = 0,
         ids: Sequence[int] = (),
         columns: int | None = None,
+        activates: bool = False,
     ) -> None:
         self._host = host
         self._card = card
         self._rank = rank
         self._ids = tuple(ids)
         self._columns = columns
+        self._activates = activates
         self._held_back = False
         self._sealed = False
         #: Each graph it lowered, one for each set of shapes the model was
         #: called with, in order: the entries of its program.
         self.entries: list[Lowered] = []
-        #: The card's handle for the program.
-        self.handle: int | None = None
+        #: The card's handle for the program, and the program's activation if
+        #: it has an engine of its own.
+        self._program: Handle | None = None
+        self._activation: Activation | None = None
         #: The input of the last call held back: the program's, in bytes;
         #: and which entry that call was of.
         self.held = b""
@@ -173,6 +203,16 @@ class CardBackend:
         That program is the one on the card.
         """
         return self.entries[-1] if self.entries else None
+
+    @property
+    def handle(self) -> Handle | None:
+        """What a run names, if the card has the program.
+
+        The program's activation, or the card's handle for it if it has none.
+        """
+        if self._activation is not None:
+            return self._activation
+        return self._program
 
     def __call__(
         self, graph: GraphModule, example_inputs: list[torch.Tensor]
@@ -230,10 +270,11 @@ class CardBackend:
         """
         self._sealed = True
 
-    def loaded(self) -> tuple[int, Lowered]:
-        """The card's handle for the program it loaded, and the program.
+    def loaded(self) -> tuple[Handle, Lowered]:
+        """What a run of the program it loaded names, and the program.
 
-        The program is `lowered`'s: the last graph's, with every entry.
+        That is the card's handle for it, or its activation. The program is
+        `lowered`'s: the last graph's, with every entry.
         """
         if self.lowered is None or self.handle is None:
             raise RuntimeError(_NOTHING_LOADED)
@@ -242,12 +283,30 @@ class CardBackend:
     def unload(self) -> None:
         """Have the card forget the program, and give its memory back.
 
-        A card that was reset has forgotten it already.
+        And its engine, if it has one of its own. A card that was reset has
+        forgotten it already. A call that runs the model loads it again,
+        unless the backend is sealed.
+        """
+        if self._program is None:
+            return
+        with contextlib.suppress(StaleHandle, CardWasReset):
+            if self._activation is not None:
+                self._host.carry_out(self._card.deactivate(self._activation))
+                self._activation = None
+            self._host.carry_out(self._card.unload(self._program))
+        self._program = self._activation = None
+
+    def load_if_unloaded(self) -> None:
+        """Load the program again if it was unloaded, before a run of it.
+
+        Raises RuntimeError if the backend is sealed: whoever sealed it is to
+        know that what the program kept is lost.
         """
         if self.handle is not None:
-            with contextlib.suppress(StaleHandle):
-                self._host.carry_out(self._card.unload(self.handle))
-            self.handle = None
+            return
+        if self._sealed:
+            raise RuntimeError(_UNLOADED)
+        self.load_again()
 
     def load_again(self) -> None:
         """Load the program on the card afresh, and run that one from now on.
@@ -257,20 +316,33 @@ class CardBackend:
         counted. A copy the card still has is unloaded first. ⚠️ What the
         program kept from run to run, a key-value cache, say, starts
         again as it was compiled: the card has lost it.
+
+        One that `activates` activates it again too. If it is refused an
+        engine (NoEngine), it leaves nothing on the card.
         """
         if self.lowered is None:
             raise RuntimeError(_NOTHING_LOADED)
         self.unload()
-        self.handle = self._host.carry_out(
+        self._program = self._host.carry_out(
             self._card.load(self.lowered.program.image())
         )
+        if not self._activates:
+            return
+        try:
+            self._activation = self._host.carry_out(
+                self._card.activate(self._program)
+            )
+        except Exception:
+            self.unload()
+            raise
 
     def _load(self, lowered: Lowered) -> _Compiled:
         """Load the program that has `lowered` as its newest entry.
 
         In place of the one the card has, if it has one: so what that one
         kept is gone. If the card will not load it, the one it had is
-        loaded again, and the backend is as it was but for that.
+        loaded again, and the backend is as it was but for that: unless
+        another user has its engine by now, and then a later call loads it.
         """
         self.entries.append(lowered)
         try:
@@ -278,7 +350,8 @@ class CardBackend:
         except Exception:
             self.entries.pop()
             if self.entries:
-                self.load_again()
+                with contextlib.suppress(NoEngine):
+                    self.load_again()
             raise
 
         def compiled(*args: torch.Tensor) -> tuple[torch.Tensor]:
@@ -286,8 +359,11 @@ class CardBackend:
                 [args[index] for index in lowered.given]
             )
             if self._held_back:
+                # 💡 Loaded or not: vLLM's ranks load in step with each other,
+                # and not in a call like this.
                 self.held, self.held_entry = given, lowered
                 return (torch.zeros(lowered.output_shape),)
+            self.load_if_unloaded()
             output = self._host.carry_out(
                 self._card.run(
                     self.loaded()[0],
@@ -322,20 +398,35 @@ class CardGroup:
     before still run; but some of the cards may have loaded again by then
     and others not, so if the parts keep anything, have every one of
     `backends` `load_again` before the next run.
+
+    With `activates`, each card's program is activated as it is loaded
+    (`CardBackend`), and `cards` are most likely a user's channels of them.
+    The group has an engine of every card or of none: if one card has none
+    idle it gives the others' back, unloads every part, and raises NoEngine,
+    which names the card. When there may be one, `compile` the parts again,
+    or call the group if they were compiled.
     """
 
     def __init__(
         self,
         host: UserSpaceHost,
-        cards: Sequence[Card],
+        cards: Sequence[CardUser],
         ids: Sequence[int],
         *,
         columns: int | None = None,
+        activates: bool = False,
     ) -> None:
         self._host = host
         self._cards = list(cards)
         self.backends = [
-            CardBackend(host, card, rank=rank, ids=ids, columns=columns)
+            CardBackend(
+                host,
+                card,
+                rank=rank,
+                ids=ids,
+                columns=columns,
+                activates=activates,
+            )
             for rank, card in enumerate(cards)
         ]
         self._compiled: list[Callable[..., Any]] = []
@@ -350,7 +441,7 @@ class CardGroup:
         ]
         try:
             self._held(*inputs)
-        except LoweringError:
+        except Exception:
             self.unload()
             raise
 
@@ -392,11 +483,22 @@ class CardGroup:
         # Dynamo counts them as one: each card's, for each set of shapes.
         compiled_so_far = sum(len(each.entries) for each in self.backends)
         with keeping_as_many_shapes_as(compiled_so_far + len(self.backends)):
-            for compiled, backend in zip(
-                self._compiled, self.backends, strict=True
+            for rank, (compiled, backend) in enumerate(
+                zip(self._compiled, self.backends, strict=True)
             ):
-                with torch.no_grad(), backend.held_back():
-                    compiled(*inputs)
+                try:
+                    with torch.no_grad(), backend.held_back():
+                        compiled(*inputs)
+                    backend.load_if_unloaded()
+                except (
+                    NoEngine,
+                    torch._dynamo.exc.BackendCompilerFailed,
+                ) as failure:
+                    refusal = getattr(failure, "inner_exception", failure)
+                    if not isinstance(refusal, NoEngine):
+                        raise
+                    self.unload()
+                    raise no_engine_of(rank, refusal) from refusal
                 held.append(backend.held)
         capacities = [lowered.capacity for lowered in self._held_entries()]
         if len(set(capacities)) > 1:
@@ -418,9 +520,19 @@ class CardGroup:
         return [backend.loaded() for backend in self.backends]
 
     def unload(self) -> None:
-        """Have every card forget its part."""
+        """Have every card forget its part, and give its engine back.
+
+        A card that refuses does not keep the others from it: its error is
+        raised once all were asked.
+        """
+        refusals: list[Exception] = []
         for backend in self.backends:
-            backend.unload()
+            try:
+                backend.unload()
+            except (AcceleratorError, ValueError) as refusal:
+                refusals.append(refusal)
+        if refusals:
+            raise refusals[0]
 
 
 class _Backend:

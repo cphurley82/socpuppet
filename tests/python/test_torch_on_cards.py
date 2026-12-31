@@ -169,6 +169,27 @@ class TestAModelSplitAcrossFourCards:
         assert answer == pytorchs_answer(model, prompt)
 
 
+@FIRMWARE
+class TestAModelWholeOnACardOfASplitOnes:
+    def test_both_answer_the_prompt_with_pytorchs_tokens_turn_about(
+        self, firmware, cards_run
+    ):
+        model, prompt = llama.tiny(), llama.encode(llama.PROMPT)
+        parts = [
+            llama.tensor_parallel(model, rank=rank, ranks=CARDS)
+            for rank in range(CARDS)
+        ]
+
+        with (
+            a_blade_of_two_users(firmware, cards_run) as (blade, spam, eggs),
+            on_four_cards(blade, parts, spam, activates=True) as split_ones,
+            on_one_card(blade, model, eggs, activates=True) as whole_ones,
+        ):
+            answers = turn_about(prompt, split_ones, whole_ones)
+
+        assert answers == [pytorchs_answer(model, prompt)] * 2
+
+
 @pytest.fixture
 def report(record_property):
     """Puts what a test saw in the test report, with its time on the wall.
@@ -215,10 +236,48 @@ def the_blade(firmware, cards_run, language_model, cards):
         yield blade, fabric
 
 
+#: The card both users of `a_blade_of_two_users` are on.
+SHARED = 2
+
+
 @contextlib.contextmanager
-def on_one_card(blade, model):
-    """The logits of `model`, compiled for the blade's first card."""
-    backend = CardBackend(blade.host, blade.cards[0])
+def a_blade_of_two_users(firmware, cards_run):
+    """The blade, its cards with two channels and two engines each, and the
+    channels of two users: spam's, one of each card, and eggs's of one."""
+    share = 4 * MiB
+    with (
+        tempfile.TemporaryDirectory(prefix="sp-") as directory,
+        serve_in_a_process(
+            directory,
+            cards=CARDS,
+            card_image=firmware(IMAGE) if cards_run == "Zephyr" else None,
+            scale_up=True,
+            channels=2,
+            engines=2,
+        ) as served,
+        connect_to_the_blade(served.sockets, memory_per_card=share) as blade,
+    ):
+        carry_out = blade.host.carry_out
+        carry_out(FabricManager(blade.switch, blade.cards).bring_up(IDS))
+        spam = [carry_out(card.open_channel()) for card in blade.cards]
+        yield blade, spam, carry_out(blade.cards[SHARED].open_channel())
+
+
+def turn_about(prompt, *models):
+    """What each of `models` answers `prompt` with, a token of each in turn."""
+    answers = [[] for _ in models]
+    for _ in range(llama.TOKENS):
+        for answer, logits_of in zip(answers, models, strict=True):
+            answer += llama.answer(logits_of, [*prompt, *answer], 1)
+    return answers
+
+
+@contextlib.contextmanager
+def on_one_card(blade, model, card=None, *, activates=False):
+    """The logits of `model`, compiled for `card`, or the blade's first."""
+    backend = CardBackend(
+        blade.host, card or blade.cards[0], activates=activates
+    )
     compiled = torch.compile(
         model, backend=backend, dynamic=False, fullgraph=True
     )
@@ -234,10 +293,12 @@ def on_one_card(blade, model):
 
 
 @contextlib.contextmanager
-def on_four_cards(blade, parts):
-    """The logits of a model split into `parts`, one on each card: the
-    last card's."""
-    group = CardGroup(blade.host, blade.cards, IDS)
+def on_four_cards(blade, parts, cards=None, *, activates=False):
+    """The logits of a model split into `parts`, one on each card, or on each
+    of `cards`, a user's channels: the last card's."""
+    group = CardGroup(
+        blade.host, cards or blade.cards, IDS, activates=activates
+    )
     group.compile(parts, context())
     try:
         yield lambda tokens: group(tokens)[-1]

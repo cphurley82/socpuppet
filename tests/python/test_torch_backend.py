@@ -14,8 +14,15 @@ torch = pytest.importorskip(
     reason="🧵 PyTorch is not installed: `uv sync --group pytorch` brings it",
 )
 
+from torch._dynamo.exc import BackendCompilerFailed  # noqa: E402
+
 import numpy_card  # noqa: E402
-from socpuppet.errors import AcceleratorError, StaleHandle  # noqa: E402
+from socpuppet.errors import (  # noqa: E402
+    AcceleratorError,
+    ChannelLost,
+    NoEngine,
+    StaleHandle,
+)
 from socpuppet.lowering import LoweringError, receive, send  # noqa: E402
 from socpuppet.regs import accelerator_program, accelerator_response  # noqa: E402
 from socpuppet.torch_backend import CardBackend, CardGroup  # noqa: E402
@@ -180,6 +187,17 @@ class TestACardBackendThatIsSealed:
 
         assert total.tolist() == [2.0, 3.0, 4.0]
 
+    def test_that_was_unloaded_does_not_load_again_by_itself(self):
+        backend = CardBackend(numpy_card.Host(), numpy_card.Card())
+        model = compiled_by(backend, AddedUp())
+        with torch.no_grad():
+            model(torch.ones(3))
+            backend.seal()
+            backend.unload()
+
+            with pytest.raises(RuntimeError, match="load_again"):
+                model(torch.ones(3))
+
     def test_runs_a_shape_it_compiled_before(self):
         backend = CardBackend(numpy_card.Host(), numpy_card.Card())
         model = compiled_by(backend, DoublingThreeAndAddingOneToFour())
@@ -189,6 +207,163 @@ class TestACardBackendThatIsSealed:
             backend.seal()
 
             assert model(torch.ones(3)).tolist() == [2.0, 2.0, 2.0]
+
+
+class TestACardBackendThatActivatesItsProgram:
+    def test_has_an_engine_for_it_and_runs_it(self):
+        card = CardWithEngines(2)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+
+        answer = model(torch.ones(3))
+
+        assert answer.tolist() == [2.0, 2.0, 2.0]
+        assert card.idle_engines == 1
+
+    def test_takes_no_engine_unless_it_is_told_to(self):
+        card = CardWithEngines(2)
+        model = compiled_by(
+            CardBackend(numpy_card.Host(), card), Function(lambda x: x * 2)
+        )
+
+        model(torch.ones(3))
+
+        assert card.idle_engines == 2
+
+    def test_that_unloads_it_gives_the_engine_back(self):
+        card = CardWithEngines(1)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        compiled_by(backend, Function(lambda x: x * 2))(torch.ones(3))
+
+        backend.unload()
+
+        assert (card.idle_engines, card.loaded) == (1, {})
+
+    def test_has_one_engine_still_when_another_shape_is_compiled(self):
+        card = CardWithEngines(2)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        model(torch.ones(3))
+
+        answer = model(torch.ones(4))
+
+        assert answer.tolist() == [2.0] * 4
+        assert card.idle_engines == 1
+
+    def test_refused_an_engine_leaves_nothing_on_the_card(self):
+        card = CardWithEngines(0)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+
+        with pytest.raises(BackendCompilerFailed) as failed:
+            model(torch.ones(3))
+
+        assert isinstance(failed.value.inner_exception, NoEngine)
+        assert card.loaded == {}
+
+    def test_that_lost_its_engine_to_another_runs_again_once_it_is_idle(self):
+        card = CardWithEngines(1)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        model(torch.ones(3))
+        card.is_taken_by_another_when_next_idle()
+        with pytest.raises(BackendCompilerFailed):
+            model(torch.ones(4))
+
+        card.is_let_go_by_the_other()
+
+        assert model(torch.ones(3)).tolist() == [2.0, 2.0, 2.0]
+
+    def test_whose_channel_was_lost_unloads_without_an_error(self):
+        card = CardWithEngines(1)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        compiled_by(backend, Function(lambda x: x * 2))(torch.ones(3))
+        card.channel_is_lost()
+
+        backend.unload()
+
+        with pytest.raises(RuntimeError):
+            backend.loaded()
+
+    def test_with_no_room_for_a_shape_says_so_though_its_engine_is_gone_too(
+        self,
+    ):
+        card = CardWithEngines(1)
+        backend = CardBackend(numpy_card.Host(), card, activates=True)
+        model = compiled_by(backend, Function(lambda x: x * 2))
+        model(torch.ones(3))
+        card.is_taken_by_another_when_next_idle()
+        card.has_room_for(entries=1)
+
+        with pytest.raises(BackendCompilerFailed, match="no room"):
+            model(torch.ones(4))
+
+
+class TestACardGroupThatActivatesItsPrograms:
+    def test_whose_program_one_card_will_not_load_has_no_engine(self):
+        cards = [CardWithEngines(1), CardWithEngines(1)]
+        cards[1].has_room_for(entries=0)
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+
+        with pytest.raises(BackendCompilerFailed, match="no room"):
+            group.compile(DOUBLED_BY_EACH, torch.ones(3))
+
+        assert cards[0].idle_engines == 1
+
+    def test_gives_back_every_other_cards_engine_though_one_card_refuses(self):
+        cards = [CardWithEngines(1), CardWithEngines(1)]
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+        group.compile(DOUBLED_BY_EACH, torch.ones(3))
+        cards[0].will_not_unload()
+
+        with pytest.raises(AcceleratorError):
+            group.unload()
+
+        assert cards[1].idle_engines == 1
+
+    def test_has_an_engine_of_each_card(self):
+        cards = [CardWithEngines(2), CardWithEngines(2)]
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+
+        group.compile(DOUBLED_BY_EACH, torch.ones(3))
+
+        assert [card.idle_engines for card in cards] == [1, 1]
+
+    def test_refused_one_cards_engine_has_none_and_names_the_card(self):
+        cards = [CardWithEngines(1), CardWithEngines(0)]
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+
+        with pytest.raises(NoEngine, match="Card 1"):
+            group.compile(DOUBLED_BY_EACH, torch.ones(3))
+
+        assert cards[0].idle_engines == 1
+        assert [card.loaded for card in cards] == [{}, {}]
+
+    def test_that_was_refused_can_be_compiled_once_there_is_an_engine(self):
+        cards = [CardWithEngines(1), CardWithEngines(0)]
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+        with pytest.raises(NoEngine):
+            group.compile(DOUBLED_BY_EACH, torch.ones(3))
+        cards[1].is_let_go_by_the_other()
+
+        group.compile(DOUBLED_BY_EACH, torch.ones(3))
+
+        assert [card.idle_engines for card in cards] == [0, 0]
+        assert [len(card.loaded) for card in cards] == [1, 1]
+
+    def test_called_when_one_cards_engine_was_taken_gives_back_the_others(
+        self,
+    ):
+        cards = [CardWithEngines(1), CardWithEngines(1)]
+        group = CardGroup(numpy_card.Host(), cards, IDS, activates=True)
+        group.compile(DOUBLED_BY_EACH, torch.ones(3))
+        cards[1].is_taken_by_another_when_next_idle()
+        group.unload()
+
+        with pytest.raises(NoEngine, match="Card 1"):
+            group(torch.ones(3))
+
+        assert cards[0].idle_engines == 1
 
 
 class TestACardGroup:
@@ -264,20 +439,109 @@ class Times(torch.nn.Module):
         return x * self.number
 
 
+def entries_of(image):
+    """How many entries the program `image` has."""
+
+    def word(at):
+        return int.from_bytes(image[at:][:4], "little")
+
+    if word(accelerator_program.VERSION) != accelerator_program.VERSION_THIRD:
+        return 1
+    return word(accelerator_program.ENTRIES)
+
+
 class WithRoomForOneEntry(numpy_card.Card):
     """🎭 A card in numpy that will not load a program of several entries."""
 
     def load(self, image):
-        version = int.from_bytes(
-            image[accelerator_program.VERSION :][:4], "little"
-        )
-        if version == accelerator_program.VERSION_THIRD:
+        if entries_of(image) > 1:
             raise AcceleratorError(
                 "The card has no room for the program.",
                 status=accelerator_response.STATUS_NO_ROOM,
                 detail=0,
             )
         return super().load(image)
+
+
+class CardWithEngines(numpy_card.Card):
+    """🎭 A card in numpy, with so many engines that are idle to begin with.
+
+    As the card's firmware has it, a program that is activated is run by its
+    activation alone, and is not unloaded.
+    """
+
+    def __init__(self, engines):
+        super().__init__()
+        self.idle_engines = engines
+        self._activations = {}
+        self._another_is_waiting = False
+        self._lost = False
+        self._most_entries = 16
+        self._unloads = True
+
+    def load(self, image):
+        if entries_of(image) > self._most_entries:
+            raise AcceleratorError(
+                "The card has no room for the program.",
+                status=accelerator_response.STATUS_NO_ROOM,
+                detail=0,
+            )
+        return super().load(image)
+
+    def activate(self, handle):
+        if not self.idle_engines:
+            raise NoEngine(
+                "The card has no idle engine.",
+                status=accelerator_response.STATUS_NO_ENGINE,
+                detail=0,
+            )
+        self.idle_engines -= 1
+        activation = self.next_handle()
+        self._activations[activation] = handle
+        return activation
+
+    def deactivate(self, activation):
+        self._refuse_if_lost()
+        del self._activations[activation]
+        self.idle_engines += 1
+        if self._another_is_waiting:
+            self.idle_engines -= 1
+
+    def unload(self, handle):
+        self._refuse_if_lost()
+        assert handle not in self._activations.values()
+        if not self._unloads:
+            raise AcceleratorError(
+                "The card will not unload the program.",
+                status=accelerator_response.STATUS_BAD_HANDLE,
+                detail=0,
+            )
+        super().unload(handle)
+
+    def run(self, handle, given, output_length, *, entry=0):
+        assert handle not in self._activations.values()
+        program = self._activations.get(handle, handle)
+        return super().run(program, given, output_length, entry=entry)
+
+    def is_taken_by_another_when_next_idle(self):
+        self._another_is_waiting = True
+
+    def is_let_go_by_the_other(self):
+        self._another_is_waiting = False
+        self.idle_engines += 1
+
+    def has_room_for(self, *, entries):
+        self._most_entries = entries
+
+    def will_not_unload(self):
+        self._unloads = False
+
+    def channel_is_lost(self):
+        self._lost = True
+
+    def _refuse_if_lost(self):
+        if self._lost:
+            raise ChannelLost("The card was reset, and the channel with it.")
 
 
 class AddedUp(torch.nn.Module):
@@ -316,6 +580,11 @@ class Function(torch.nn.Module):
 
     def forward(self, x):
         return self.function(x)
+
+
+#: The accelerator IDs of a group of two cards, and a part for each.
+IDS = (0x0A, 0x2B)
+DOUBLED_BY_EACH = [Function(lambda x: x * 2), Function(lambda x: x * 2)]
 
 
 class Card:

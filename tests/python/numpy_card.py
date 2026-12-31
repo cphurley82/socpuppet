@@ -105,9 +105,14 @@ class Card:
         self._handles = itertools.count(1)
 
     def load(self, image):
-        handle = next(self._handles)
+        handle = self.next_handle()
         self.loaded[handle] = Loaded(image)
         return handle
+
+    def next_handle(self):
+        """A handle it has given nobody: a program's, or what a kind of card
+        of a test's has handles for."""
+        return next(self._handles)
 
     def unload(self, handle):
         del self.loaded[handle]

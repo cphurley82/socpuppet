@@ -24,11 +24,12 @@ CARDS = 4
 IDS = [0x0A, 0x2B, 0x3C, 0x4D]
 
 
-def a_blade_for_pytorch(image):
+def a_blade_for_pytorch(image, *, channels=0, engines=1):
     """A host for PyTorch's backend on a board of four cards, with the
     fabric up: the host, its cards and the fabric manager.
 
-    `image` is the cards' Zephyr firmware, or None for 🎭 the stand-in.
+    `image` is the cards' Zephyr firmware, or None for 🎭 the stand-in. Each
+    card has so many data `channels` and tensor `engines`.
     """
     host = InTheSimulation()
     board = accelerator(
@@ -40,6 +41,8 @@ def a_blade_for_pytorch(image):
             if image
             else [scripted_firmware().script for _ in range(CARDS)]
         ),
+        channels=channels,
+        engines=engines,
     )
     board.platform.build()
     if image:
@@ -57,7 +60,8 @@ class InTheSimulation:
 
     `carry_out(steps)` hands the steps to the host's script, and runs the
     simulation until the script has carried them out: so PyTorch, in this
-    process, drives the cards of a platform in this process too.
+    process, drives the cards of a platform in this process too. What the
+    steps raise is raised to whoever asked.
     """
 
     def __init__(self):
@@ -69,7 +73,12 @@ class InTheSimulation:
         """The scripted host's: whatever is asked, as it is asked."""
         while True:
             if self._asked:
-                self._answered.append((yield from self._asked.pop()))
+                try:
+                    answer = yield from self._asked.pop()
+                except Exception as error:
+                    self._answered.append((None, error))
+                else:
+                    self._answered.append((answer, None))
             else:
                 yield sp.wait(sp.us(1))
 
@@ -79,6 +88,8 @@ class InTheSimulation:
             lambda: bool(self._answered), timeout=sp.ms(1000)
         )
         assert self._answered, "The host's script did not carry the steps out."
-        (answer,) = self._answered
+        ((answer, error),) = self._answered
         self._answered.clear()
+        if error is not None:
+            raise error
         return answer

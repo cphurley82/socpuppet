@@ -417,12 +417,7 @@ def activate_together(
         rank = len(activations)
         named: Exception = failure
         if isinstance(failure, NoEngine):
-            named = NoEngine(
-                f"Card {rank} of the group (by rank) has no engine for it, so "
-                f"the group cannot run. {failure}",
-                status=failure.status,
-                detail=failure.detail,
-            )
+            named = no_engine_of(rank, failure)
         else:
             named.add_note(f"It was card {rank} of the group (by rank).")
         try:
@@ -436,6 +431,16 @@ def activate_together(
             raise
         raise named from failure
     return activations
+
+
+def no_engine_of(rank: int, refusal: NoEngine) -> NoEngine:
+    """`refusal`, as a group is told of it: which of its cards it was."""
+    return NoEngine(
+        f"Card {rank} of the group (by rank) has no engine for it, so the "
+        f"group cannot run. {refusal}",
+        status=refusal.status,
+        detail=refusal.detail,
+    )
 
 
 def deactivate_together(

@@ -111,6 +111,28 @@ How to read it: the model is cut into a part for each card before anything is co
 
 **On a grid**, the cards have no switch: each is joined to the cards of its row and of its column ([the grid](grid.md)). `CardGroup(host, cards, ids, columns=fabric.columns)` is told how many cards are in a row, and every all-reduce then [goes by rows and then columns](grid.md#how-the-chips-add-up), so that no card passes anything on for another. The tiny Llama split layer by layer across the sixteen cards of a 4 by 4 grid answers with PyTorch's tokens (`tests/python/test_torch_on_a_grid.py`). ⚠️ A pipeline's `send` to a card that is no neighbour is refused with `columns`: leave it out, and the cards between pass it on. 💡 Dynamo, `torch.compile`'s front, keeps what it compiled of one piece of code for 8 models unless it is told, and a group's parts are one model's code: `CardGroup` gives it room for one a card.
 
+## Beside another model
+
+A split model has a neighbour, often: a small one that one card holds whole. On cards with several [engines](models/card-engines.md) neither waits for the other. Each is a user with a data channel of every card it is on, and has its programs **activated**, which sets an engine aside for them:
+
+```python
+spam = [blade.host.carry_out(card.open_channel()) for card in blade.cards]
+group = CardGroup(blade.host, spam, ids, activates=True)
+
+eggs = blade.host.carry_out(blade.cards[2].open_channel())
+backend = CardBackend(blade.host, eggs, activates=True)
+```
+
+The cards need the channels and the engines to give: `serve_in_a_process(directory, cards=4, scale_up=True, channels=2, engines=2)`.
+
+- **It is off unless you ask.** A library that took engines unasked could keep them from a workload that needs them. Without it a program borrows an idle engine for each run, and waits its turn if there is none.
+- **A backend that has no engine to take says so, and keeps nothing on the card.** Compiling fails with `sp.NoEngine`, which `torch.compile` wraps as it does whatever a backend raises: it is the `inner_exception` of its `BackendCompilerFailed`. A `CardGroup` raises the `NoEngine` itself, which names the card, and gives the other cards' engines back: it has an engine of every card or of none.
+- **Nothing waits for one.** Whether to ask again is the workload's to decide: call the model, or compile the group, once a neighbour has gone (`unload` gives the engine back).
+- ⚠️ **A new shape gives the engine back and asks for one again**, since it loads the program again, and a neighbour may be quicker. One more reason to warm the model up with every shape first.
+- ⚠️ **One split model fits on a card**, however many engines it has: a card's port has [one window](models/card-engines.md) for the others to write to.
+
+`tests/python/test_torch_beside_another.py` has a whole model answer while a split one's run waits on the same card, and `test_torch_on_cards.py` has two of the tiny Llama, one split and one whole, answer the prompt a token each in turn.
+
 ## How near PyTorch
 
 The tokens are PyTorch's, every one: the tests compare them with what transformers' own greedy search gives on the CPU. The logits are not PyTorch's to the bit:
