@@ -32,7 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -610,12 +610,13 @@ def run_the_small_guest(
     program: Path,
     kernel_arguments: str = KERNEL_ARGUMENTS,
     files: Mapping[str, bytes] | None = None,
+    is_over: Callable[[list[str]], bool] | None = None,
 ) -> list[str]:
     """What the small guest says, a line each, running `program`.
 
     It boots from an archive made in `directory`, with `files` in its root
-    besides, by their paths from there; `board` and `sockets` are
-    `run_the_guest`'s.
+    besides, by their paths from there; `board`, `sockets`
+    and `is_over` are `run_the_guest`'s.
     """
     initramfs = Path(directory) / "initramfs.cpio"
     initramfs.write_bytes(
@@ -629,6 +630,7 @@ def run_the_small_guest(
         ["-initrd", str(initramfs), "-append", kernel_arguments],
         memory_mib=512,
         patience=PATIENCE,
+        is_over=is_over,
     )
     return said
 
@@ -640,6 +642,7 @@ def run_the_guest(
     *,
     memory_mib: int,
     patience: float,
+    is_over: Callable[[list[str]], bool] | None = None,
 ) -> tuple[list[str], float]:
     """What the guest says, a line each, and how long it took on the wall.
 
@@ -647,7 +650,10 @@ def run_the_guest(
     at `sockets`, and `arguments` besides. It is waited for until it ends,
     or for `patience` seconds at most, and `board` pumped meanwhile, unless
     it is None: then another process serves the cards. Fails unless the
-    guest said it was done.
+    guest said it was done. Or, with `is_over`, QEMU is killed, and the
+    guest with it, as soon as that is true of the lines said so far: it is
+    asked each time round the pump, so it needs a `board`. Then it fails
+    unless that came.
     """
     qemu = subprocess.Popen(
         [
@@ -671,6 +677,17 @@ def run_the_guest(
     )
     reader.start()
     started = time.monotonic()
+    cut_short = False
+
+    def has_ended() -> bool:
+        nonlocal cut_short
+        cut_short = is_over is not None and is_over(said)
+        return (
+            cut_short
+            or qemu.poll() is not None
+            or time.monotonic() - started > patience
+        )
+
     try:
         if board is None:
             with contextlib.suppress(subprocess.TimeoutExpired):
@@ -679,17 +696,14 @@ def run_the_guest(
             pump(
                 board.platform,
                 far_ends=board.far_ends,
-                until=lambda: (
-                    qemu.poll() is not None
-                    or time.monotonic() - started > patience
-                ),
+                until=has_ended,
             )
     finally:
         if qemu.poll() is None:
             qemu.kill()
         qemu.wait()
         reader.join()  # QEMU has gone, so its output has ended
-    if "guest: done" not in said:
+    if not (cut_short if is_over else "guest: done" in said):
         pytest.fail(
             f"The guest did not finish in {patience} s. It said:\n"
             + "\n".join(said[-300:])

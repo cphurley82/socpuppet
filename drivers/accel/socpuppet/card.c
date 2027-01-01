@@ -1024,6 +1024,26 @@ static int sp_take_the_vectors(struct sp_card *card, struct pci_dev *pdev)
 					 IRQF_ONESHOT, name, card);
 }
 
+/*
+ * Reset a card that is enabled before this driver has enabled it. Whoever had
+ * it went without a word, as a host that was killed does, and it goes on with
+ * their runs, on rings and buffers that are not theirs any more. Disabling it
+ * would end that too, but only a reset says that the card has let go of its
+ * control channel's rings. It costs the card its accelerator ID and its link,
+ * which are to be given again by whoever gives them on this host. One that has
+ * died does nothing more, and is reset once what it died of has been logged.
+ */
+static void sp_reset_what_was_left_enabled(struct sp_card *card)
+{
+	if (!sp_channel_is_enabled(&card->channels[SP_CONTROL_CHANNEL]))
+		return;
+	if (card->errors.reported && sp_read(card, ACCELERATOR_RINGS_FATAL))
+		return;
+	drm_info(&card->drm,
+		 "the card was left enabled by whoever had it before: it is reset\n");
+	sp_reset_now(card);
+}
+
 static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct device *dev = &pdev->dev;
@@ -1045,7 +1065,6 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = pcim_enable_device(pdev);
 	if (ret)
 		return ret;
-	pci_set_master(pdev);
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
 	if (ret)
 		return ret;
@@ -1067,6 +1086,9 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			return ret;
 		INIT_DELAYED_WORK(&card->channels[i].letting_go, sp_letting_go);
 	}
+	/* Before its DMA is let through, which may be to what was another's. */
+	sp_reset_what_was_left_enabled(card);
+	pci_set_master(pdev);
 	if (card->data_channels) {
 		card->identity = dmam_alloc_coherent(dev,
 						     ACCELERATOR_IDENTITY_SIZE,
