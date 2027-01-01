@@ -113,7 +113,7 @@ endfunction()
 function(socpuppet_dsp_engine_firmware name)
   set(_engine ${_socpuppet_dsp_startup}/engine)
   socpuppet_dsp_firmware(${name}
-    SOURCES ${_engine}/attention.c ${_engine}/elementwise.c
+    SOURCES ${_engine}/alive.c ${_engine}/attention.c ${_engine}/elementwise.c
       ${_engine}/integers.c ${_engine}/main.c ${_engine}/matrices.c
       ${_engine}/memory.c ${_engine}/moves.c ${_engine}/step.c
       ${_engine}/vectors.c ${ARGN}

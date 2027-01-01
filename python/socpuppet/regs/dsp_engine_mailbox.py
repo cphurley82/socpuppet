@@ -37,3 +37,9 @@ MEMORY_ADDRESS = 0x14
 
 #: How many bytes of it there are.
 MEMORY_LENGTH = 0x18
+
+#: Write anything to say that work on the list goes on. The `BEAT` in the
+#: CPU's `PROGRESS` is how many milliseconds into the list the last write
+#: came, so that it changes for as long as there are some, at most once a
+#: millisecond, and no longer. Reads as zero.
+ALIVE = 0x1C

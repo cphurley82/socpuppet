@@ -1,4 +1,5 @@
 /* The matrix multiplies, which are nearly all of a model's work. */
+#include "alive.h"
 #include "operations.h"
 #include "vectors.h"
 
@@ -18,6 +19,7 @@ static void multiply_matrices(const float *a, const float *b, float *c, uint32_t
 				const uint32_t end = inner + in_a_row(k - inner);
 				HVX_Vector some = Q6_V_vzero();
 
+				still_at_it();
 				for (; inner < end; ++inner) {
 					some = add(some,
 						   multiply(every_lane(a[inner]),
@@ -92,6 +94,7 @@ bool linear(const struct step *step)
 
 	for (uint32_t row = 0; row < m; ++row) {
 		for (uint32_t output = 0; output < n; ++output) {
+			still_at_number(output);
 			*c++ = dot(a + row * k, weights + output * k, k);
 		}
 	}

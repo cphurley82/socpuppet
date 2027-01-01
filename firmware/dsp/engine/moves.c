@@ -1,6 +1,7 @@
 /* The operations that move numbers and never look at what they are. */
 #include <hexagon_types.h>
 
+#include "alive.h"
 #include "operations.h"
 
 /* Copies `bytes`, 128 at a time while there are as many. */
@@ -9,7 +10,9 @@ static void copy(void *to, const void *from, uint32_t bytes)
 	HVX_UVector *vectors = to;
 	const HVX_UVector *of = from;
 
+	still_at_it();
 	for (; bytes >= sizeof(HVX_Vector); bytes -= sizeof(HVX_Vector)) {
+		still_at_number(bytes / sizeof(HVX_Vector));
 		*vectors++ = *of++;
 	}
 	uint8_t *rest = (uint8_t *)vectors;
@@ -35,6 +38,7 @@ static bool are_indices(const struct step *step, int index, uint32_t rows)
 	const uint32_t *indices = operand(step, index);
 
 	for (uint32_t at = 0; at < numbers_in(step, index); ++at) {
+		still_at_number(at);
 		if (indices[at] >= rows) {
 			return false;
 		}
@@ -185,6 +189,7 @@ bool rearrange(const struct step *step)
 	int32_t at[MOST_DIMENSIONS] = {0};
 
 	for (uint32_t left = step->result_length / sizeof(uint32_t); left > 0; --left) {
+		still_at_number(left);
 		*out++ = *from;
 		for (uint32_t wheel = dimensions; wheel-- > 0;) {
 			from += of[wheel].stride;
@@ -229,6 +234,7 @@ bool select_numbers(const struct step *step)
 
 	for (uint32_t row = 0; row < rows; ++row) {
 		for (uint32_t column = 0; column < columns; ++column) {
+			still_at_number(column);
 			*out++ = truths[a_truth_for_each ? column : 0] ? *yes : *no;
 			yes += next_yes;
 			no += next_no;

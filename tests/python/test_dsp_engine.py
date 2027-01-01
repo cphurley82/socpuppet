@@ -7,6 +7,7 @@ given, the firmware it is loaded with, and a list that takes the core time
 (docs/models/dsp-engine.md).
 """
 
+import itertools
 import math
 import re
 from dataclasses import replace
@@ -32,16 +33,26 @@ from card_with_an_engine import (
 )
 from socpuppet.regs import dsp_engine_mailbox, tensor_engine
 from socpuppet.tensor_operations import (
+    ADD,
+    BATCH_MATMUL,
     CACHED_ATTENTION,
+    CONCATENATE,
     COPY,
     GATHER,
+    INTEGER,
+    INTEGER_ADD,
     LINEAR,
     MATMUL,
     MEAN,
+    REARRANGE,
     RELU,
     RMS_NORM,
     RMS_NORM_EPSILON,
+    SCATTER,
+    SELECT,
     SOFTMAX,
+    UNARY,
+    UNARY_SIGMOID,
 )
 from tensor_engines import DSP_ENGINE, why_there_is_no_dsp_engine
 
@@ -295,7 +306,7 @@ def _load_the_firmware_with_accidents(_, engine):
 
 
 #: The operations that go wrong, as tests/cpp/dsp/accidents.c numbers them.
-STORE, LOAD, CALL = 0x1000, 0x1001, 0x1002
+STORE, LOAD, CALL, LOOP = 0x1000, 0x1001, 0x1002, 0x1003
 
 
 class TestFirmwareThatGoesWhereItMayNot:
@@ -392,6 +403,185 @@ class TestFirmwareThatGoesWhereItMayNot:
             return ended, (yield sp.read32(B.address))
 
         assert card.play(part()) == (DONE, SPAM)
+
+
+#: Enough numbers, or rows, for a loop that takes over 10 ms: for most, for
+#: one that is quick about each, and for one that is slow. The quickest of
+#: all takes as many as a tensor may have.
+MANY = 4 * 1024 * 1024
+MANY_MORE = 8 * MANY
+SLOW_ROWS = MANY // 8
+LONGEST = 64 * 1024 * 1024
+
+
+class TestALongStep:
+    """Each loop of the firmware that can be long, made so: of as many
+    numbers as it takes, or of as many rows of one number."""
+
+    @pytest.mark.parametrize(
+        ("operation", "operands", "result", "parameters"),
+        [
+            pytest.param(operation, operands, result, parameters, id=name)
+            for name, operation, operands, result, parameters in [
+                ("GATHER", GATHER, [1, MANY], MANY, [1, 1]),
+                ("SCATTER", SCATTER, [1, MANY, MANY], 1, [1, 1]),
+                (
+                    "CONCATENATE",
+                    CONCATENATE,
+                    [MANY, MANY],
+                    2 * MANY,
+                    [MANY, 1, 1],
+                ),
+                ("REARRANGE", REARRANGE, [1, 3], MANY, [1]),
+                ("SELECT", SELECT, [MANY, 1, 1], MANY, [1, MANY]),
+                ("SELECT rows", SELECT, [MANY, 1, 1], MANY, [MANY, 1]),
+                ("INTEGER", INTEGER, [MANY, 1], MANY, [MANY, INTEGER_ADD]),
+                ("UNARY", UNARY, [MANY], MANY, [UNARY_SIGMOID]),
+                ("RELU", RELU, [MANY_MORE], MANY_MORE, []),
+                ("ADD", ADD, [MANY_MORE, MANY_MORE], MANY_MORE, [1, MANY_MORE]),
+                ("ADD rows", ADD, [SLOW_ROWS, 1], SLOW_ROWS, [SLOW_ROWS, 1]),
+                ("MEAN", MEAN, [LONGEST], 1, [1, LONGEST]),
+                ("MEAN rows", MEAN, [SLOW_ROWS], SLOW_ROWS, [SLOW_ROWS, 1]),
+                (
+                    "RMS_NORM",
+                    RMS_NORM,
+                    [MANY_MORE, MANY_MORE],
+                    MANY_MORE,
+                    [1, MANY_MORE],
+                ),
+                (
+                    "RMS_NORM rows",
+                    RMS_NORM,
+                    [SLOW_ROWS, 1],
+                    SLOW_ROWS,
+                    [SLOW_ROWS, 1],
+                ),
+                ("SOFTMAX", SOFTMAX, [MANY], MANY, [1, MANY]),
+                (
+                    "SOFTMAX rows",
+                    SOFTMAX,
+                    [SLOW_ROWS],
+                    SLOW_ROWS,
+                    [SLOW_ROWS, 1],
+                ),
+                ("MATMUL", MATMUL, [MANY, MANY], 1, [1, MANY, 1]),
+                (
+                    "MATMUL columns",
+                    MATMUL,
+                    [1, MANY_MORE],
+                    MANY_MORE,
+                    [1, 1, MANY_MORE],
+                ),
+                (
+                    "LINEAR",
+                    LINEAR,
+                    [1, SLOW_ROWS],
+                    SLOW_ROWS,
+                    [1, 1, SLOW_ROWS],
+                ),
+                (
+                    "BATCH_MATMUL",
+                    BATCH_MATMUL,
+                    [SLOW_ROWS, SLOW_ROWS],
+                    SLOW_ROWS,
+                    [SLOW_ROWS, 1, 1, 1],
+                ),
+                (
+                    "CACHED_ATTENTION",
+                    CACHED_ATTENTION,
+                    [1, 2 * SLOW_ROWS, 1],
+                    1,
+                    [SLOW_ROWS, 1, 1],
+                ),
+                (
+                    "CACHED_ATTENTION numbers",
+                    CACHED_ATTENTION,
+                    [MANY, 2 * MANY, 1],
+                    MANY,
+                    [1, 1, MANY],
+                ),
+            ]
+        ],
+    )
+    def test_shows_signs_of_life_as_often_as_the_contract_says(
+        self, operation, operands, result, parameters
+    ):
+        beats = beats_during(operation, operands, result, parameters)
+
+        assert len(beats) > 10, "The step was too short to tell."
+        assert all(a != b for a, b in zip(beats, beats[10:], strict=False))
+        # Nor so often that they come round in under 200 ms.
+        all_of_them = sum((b - a) % BEATS for a, b in itertools.pairwise(beats))
+        assert all_of_them <= BEATS * len(beats) / 200
+
+
+#: How many beats there are before they come round.
+BEATS = (
+    tensor_engine.PROGRESS_BEAT_MASK >> tensor_engine.PROGRESS_BEAT_SHIFT
+) + 1
+
+
+def beats_during(operation, operands, result, parameters):
+    """Has a card carry out one step on so many numbers, which are zeros but
+    where the operation needs others. Returns the beat at each millisecond."""
+    # Room for three of the longest tensors, and the process for the card's
+    # memory on top of what it has anyway.
+    card = CardWithAnEngine(
+        replace(DSP_ENGINE, memory_limit=5 << 30), memory_size=1 << 30
+    )
+    places = []
+    free = TENSORS
+    for numbers in [*operands, result]:
+        places.append(At(free, 4 * numbers))
+        free += 4 * numbers + 0x80
+    *of_operands, of_result = places
+
+    def part():
+        if operation == REARRANGE:
+            # Where to start, and how many, each from the same place.
+            yield sp.write(
+                of_operands[1].address,
+                np.array([0, MANY, 0], "<i4").tobytes(),
+            )
+        elif operation == CACHED_ATTENTION:
+            # The last position, which is to look at all of them.
+            yield sp.write32(of_operands[2].address, parameters[0] - 1)
+        yield from card.start(
+            [Step(operation, of_operands, of_result, parameters)]
+        )
+
+    card.play(part())
+    beats = []
+    while card.play(card.read(tensor_engine.STATUS)) == (
+        tensor_engine.STATUS_BUSY
+    ):
+        progress = card.play(card.read(tensor_engine.PROGRESS))
+        beats.append(progress >> tensor_engine.PROGRESS_BEAT_SHIFT)
+        card.platform.run(sp.ms(1))
+    assert card.play(card.how_it_ended()) == DONE
+    return beats
+
+
+class TestFirmwareThatGoesRoundInCircles:
+    def test_shows_no_sign_of_life(self):
+        card = a_card(load=_load_the_firmware_with_accidents)
+
+        def part():
+            yield sp.write32(A.address, SPAM)
+            yield from card.start([Step(COPY, [A], B), Step(LOOP, [], C)])
+            yield from card.until_word(B.address, SPAM)
+            # The step has begun.
+            yield sp.wait(sp.ms(1))
+
+        card.play(part())
+        seen = set()
+        # Twenty times as long as the contract gives a well one.
+        for _ in range(20):
+            seen.add(card.play(card.read(tensor_engine.PROGRESS)))
+            card.platform.run(sp.ms(10))
+
+        (progress,) = seen
+        assert progress & tensor_engine.PROGRESS_STEP_MASK == 1
 
 
 class TestAStep:

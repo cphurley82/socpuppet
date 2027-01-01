@@ -16,6 +16,7 @@
 #define SSR_INTERRUPTS_ON (1 << 18)
 #define SSR_VECTORS_ON (1 << 31)
 #define SYSCFG_INTERRUPTS_ON (1 << 4)
+#define SYSCFG_CYCLES_COUNTED (1 << 6)
 #define SYSCFG_VECTORS_OF_128_BYTES (1 << 7)
 
 /* The core's own interrupt 2 is the one its interrupt controller raises. */
@@ -54,7 +55,7 @@ reset:
 	r0 = ##_start
 	evb = r0
 	/* The MMU is off: an address is the bus's. */
-	r0 = #(SYSCFG_INTERRUPTS_ON | SYSCFG_VECTORS_OF_128_BYTES)
+	r0 = #(SYSCFG_INTERRUPTS_ON | SYSCFG_CYCLES_COUNTED | SYSCFG_VECTORS_OF_128_BYTES)
 	syscfg = r0
 	isync
 	/* A handler that a reset cut short never said it was done. */

@@ -71,7 +71,7 @@ So **the engine has to say that it is alive**. It gets a register, `PROGRESS`, w
 
 An engine also has to look for an `ABORT` as often as it beats. That is what makes `DEAF` fair: an engine in the middle of a long step has 100 ms to notice, and needs 10.
 
-🎭 The stand-in works in no simulated time, so what beats is its `WAIT`. The [DSP engine](dsp-engine.md), whose steps take time, has to beat from inside its long loops, and to look for an `ABORT` there, where today it looks between steps.
+🎭 The stand-in works in no simulated time, so what beats is its `WAIT`. The [DSP engine](dsp-engine.md), whose steps take time, beats from inside its long loops. 🚧 It has to look for an `ABORT` there too, where today it looks between steps.
 
 ### Making one happen
 
@@ -269,7 +269,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 | The host's `EVENT_CONTROL` | ✅ `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write. Writing a one sets it, and a zero does nothing |
 | The card's side of it, `EVENT_STATUS` | ✅ `DUMP_ROOM` | bit 8, read only: the same bit |
 | And the card's `EVENT_TAIL` | ✅ `DUMP` | bit 31, write only: this record has a dump, and the room is the host's again |
-| The [engine's registers](tensor-engine.md#the-registers) | ✅ `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list, a new one each millisecond of a `WAIT` on the stand-in. |
+| The [engine's registers](tensor-engine.md#the-registers) | ✅ `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list, a new one each millisecond of a `WAIT` on the stand-in, and of a long step's work on the [DSP engine](dsp-engine.md#how-the-cpu-can-tell-that-it-is-alive). |
 | | ✅ `RESET` | `0x20`: the engine is held in reset while bit 0 is set. The card's own reset clears it. |
 | | ✅ `FAULT` | 6 `TRAPPED`: the engine has crashed, and takes nothing more until it is reset |
 
@@ -402,7 +402,7 @@ And beside it:
 
 Each piece builds and is tested without the next.
 
-⚠️ **Before any firmware reads `PROGRESS` or writes `RESET`, the [DSP engine](dsp-engine.md) has to answer both**, and it refuses both on the bus today. A firmware that looked at one would get a bus error in place of a number. So a card with DSP engines needs that much first: M80's part of this, or the least of it brought forward. 🎭 The stand-in firmware has been tried on cards with 🎭 tensor engines only.
+⚠️ **Before any firmware reads `PROGRESS` or writes `RESET`, the [DSP engine](dsp-engine.md) has to answer both**, and it refuses `RESET` on the bus today. A firmware that looked at one would get a bus error in place of a number. So a card with DSP engines needs that much first: M80's part of this, or the least of it brought forward. 🎭 The stand-in firmware has been tried on cards with 🎭 tensor engines only.
 
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|

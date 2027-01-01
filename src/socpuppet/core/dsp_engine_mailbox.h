@@ -16,6 +16,13 @@ class Doorbell {
   virtual void Ring() = 0;
 };
 
+// The time, for the mailbox to note when the firmware was last heard of.
+class MillisecondClock {
+ public:
+  virtual ~MillisecondClock() = default;
+  virtual std::uint64_t Milliseconds() const = 0;
+};
+
 // The memory of the card's that the DSP engine is given: all that its
 // firmware may touch of it.
 struct DspEngineMemory {
@@ -33,7 +40,8 @@ struct DspEngineMemory {
 // shell is a CommandDevice.
 class DspEngineMailbox {
  public:
-  DspEngineMailbox(const DspEngineMemory& memory, Doorbell& doorbell);
+  DspEngineMailbox(const DspEngineMemory& memory, Doorbell& doorbell,
+                   const MillisecondClock& clock);
 
   // The CPU's side. Each returns false if there is no such access.
   bool ReadRegister(std::uint64_t offset, std::span<std::uint8_t> out) const;
@@ -58,14 +66,22 @@ class DspEngineMailbox {
     std::uint32_t length = 0;
   };
 
+  // What the CPU reads of the list under way, if there is one.
+  std::uint32_t Progress() const;
+
   DspEngineMemory memory_;
   Doorbell& doorbell_;
+  const MillisecondClock& clock_;
   CommandStatus status_;
   // What the CPU's registers say, and what they said at the last RUN.
   List next_;
   List list_;
   bool abort_asked_ = false;
   std::uint32_t step_ = 0;
+  // When the last RUN was, and how long after it the firmware last said that
+  // it is alive, in milliseconds.
+  std::uint64_t begun_ = 0;
+  std::uint64_t alive_ = 0;
   std::uint32_t failed_at_ = 0;
   std::uint32_t fault_ = 0;
 };

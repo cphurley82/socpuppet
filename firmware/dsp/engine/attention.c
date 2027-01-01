@@ -1,6 +1,7 @@
 /* Softmax, and the attention that is made of it. */
 #include <math.h>
 
+#include "alive.h"
 #include "operations.h"
 #include "vectors.h"
 
@@ -24,14 +25,17 @@ bool softmax(const struct step *step)
 		float largest = x[0];
 
 		for (uint32_t column = 1; column < columns; ++column) {
+			still_at_number(column);
 			largest = x[column] > largest ? x[column] : largest;
 		}
 		for (uint32_t column = 0; column < columns; ++column) {
+			still_at_number(column);
 			out[column] = expf(x[column] - largest);
 		}
 		const float sum = sum_of(out, columns);
 
 		for (uint32_t column = 0; column < columns; ++column) {
+			still_at_number(column);
 			out[column] /= sum;
 		}
 		x += columns;
@@ -69,6 +73,7 @@ static void add_weighted(float *out, const struct seen *seen, uint32_t first, co
 		const float *value = seen->values + first * seen->stride + number;
 		HVX_Vector some = Q6_V_vzero();
 
+		still_at_number(number);
 		for (uint32_t at = 0; at < count; ++at) {
 			some = add(some, multiply(every_lane(weights[at]), load(value, lanes)));
 			value += seen->stride;
@@ -91,17 +96,20 @@ static void attend(const float *query, const struct seen *seen, float *out)
 	float sum = 0;
 
 	for (uint32_t at = 0; at < seen->positions; ++at) {
+		still_at_number(at);
 		const float each = score(query, seen, at);
 
 		largest = each > largest ? each : largest;
 	}
 	for (uint32_t number = 0; number < seen->size; ++number) {
+		still_at_number(number);
 		out[number] = 0;
 	}
 	for (uint32_t at = 0; at < seen->positions;) {
 		const uint32_t some = in_a_row(seen->positions - at);
 		float weights[ADDED_IN_A_ROW];
 
+		still_at_it();
 		for (uint32_t each = 0; each < some; ++each) {
 			weights[each] = expf((score(query, seen, at + each) - largest) * over);
 		}
@@ -110,6 +118,7 @@ static void attend(const float *query, const struct seen *seen, float *out)
 		at += some;
 	}
 	for (uint32_t number = 0; number < seen->size; ++number) {
+		still_at_number(number);
 		out[number] /= sum;
 	}
 }

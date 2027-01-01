@@ -38,7 +38,9 @@ namespace socpuppet {
 // the firmware starts afresh. Without firmware the core is never let go.
 //
 // Only a build whose QBox has the DSP core has this class.
-class DspEngine : public CommandDevice<DspEngineMailbox>, private Doorbell {
+class DspEngine : public CommandDevice<DspEngineMailbox>,
+                  private Doorbell,
+                  private MillisecondClock {
  public:
   tlm_utils::simple_initiator_socket<DspEngine> local{"local"};
   tlm_utils::simple_initiator_socket<DspEngine> remote{"remote"};
@@ -62,6 +64,7 @@ class DspEngine : public CommandDevice<DspEngineMailbox>, private Doorbell {
   void TakeBackDirect(sc_dt::uint64 start, sc_dt::uint64 end);
 
   void Ring() override;
+  std::uint64_t Milliseconds() const override;
   void DriveTheDoorbell();
   void OnReset();
 

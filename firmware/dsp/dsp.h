@@ -45,6 +45,20 @@ static inline void dsp_arm_interrupt(unsigned int input)
 	*(volatile uint32_t *)(DSP_INTERRUPT_CONTROLLER + DSP_INTERRUPT_ENABLE_SET) = 1u << input;
 }
 
+/*
+ * How many cycles the core has worked, which goes round at 32 bits. ⚠️ It is
+ * a count of work and no clock: it need not go on while the core sleeps, and
+ * QEMU gives a packet of instructions from 1 cycle to some twenty, by what is
+ * in it, where each takes 1 ns of simulated time.
+ */
+static inline uint32_t dsp_cycles(void)
+{
+	uint32_t cycles;
+
+	__asm__ volatile("%0 = pcyclelo" : "=r"(cycles));
+	return cycles;
+}
+
 /* Sleeps until the interrupt armed at `input` has come, if it has not. */
 void dsp_wait_for_interrupt(unsigned int input);
 

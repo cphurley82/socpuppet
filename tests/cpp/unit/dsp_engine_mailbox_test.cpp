@@ -20,6 +20,12 @@ class CountedDoorbell : public Doorbell {
   int rings = 0;
 };
 
+class SetClock : public MillisecondClock {
+ public:
+  std::uint64_t Milliseconds() const override { return milliseconds; }
+  std::uint64_t milliseconds = 0;
+};
+
 // The mailbox, with the card's CPU on one side and the engine's firmware on
 // the other. What the CPU is promised of its registers whichever engine is
 // behind them is the engine's contract
@@ -65,6 +71,7 @@ class ADspEnginesMailbox : public ::testing::Test {
              TENSOR_ENGINE_LIST_LENGTH,
              TENSOR_ENGINE_FAILED_AT,
              TENSOR_ENGINE_FAULT,
+             TENSOR_ENGINE_PROGRESS,
          }) {
       EXPECT_EQ(CpuReads(offset), 0) << "the CPU's register at " << offset;
     }
@@ -80,7 +87,8 @@ class ADspEnginesMailbox : public ::testing::Test {
   }
 
   CountedDoorbell doorbell_;
-  DspEngineMailbox mailbox_{kMemory, doorbell_};
+  SetClock clock_;
+  DspEngineMailbox mailbox_{kMemory, doorbell_, clock_};
 };
 
 TEST_F(ADspEnginesMailbox, TellsTheFirmwareWhichMemoryItIsGiven) {
@@ -157,6 +165,62 @@ TEST_F(ADspEnginesMailbox, TheNextListStartsAtStep0WithNoFault) {
   EXPECT_EQ(FirmwareReads(DSP_ENGINE_MAILBOX_STEP), 0);
   EXPECT_EQ(CpuReads(TENSOR_ENGINE_FAILED_AT), 0);
   EXPECT_EQ(CpuReads(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_NONE);
+}
+
+TEST_F(ADspEnginesMailbox, TheProgressOfAListBeginsAtZero) {
+  clock_.milliseconds = 3;
+
+  ASSERT_TRUE(TheCpuGivesAList());
+
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS), 0);
+}
+
+TEST_F(ADspEnginesMailbox, TheProgressSaysTheStepAndWhenTheFirmwareWasAlive) {
+  clock_.milliseconds = 3;
+  ASSERT_TRUE(TheCpuGivesAList());
+
+  FirmwareWrites(DSP_ENGINE_MAILBOX_STEP, 7);
+  clock_.milliseconds = 8;
+  FirmwareWrites(DSP_ENGINE_MAILBOX_ALIVE, 0);
+
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS),
+            (5U << TENSOR_ENGINE_PROGRESS_BEAT_SHIFT) | 7U);
+}
+
+// Time alone is no sign of life.
+TEST_F(ADspEnginesMailbox, TheProgressOfFirmwareThatSaysNothingStandsStill) {
+  ASSERT_TRUE(TheCpuGivesAList());
+
+  clock_.milliseconds = 100;
+
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS), 0);
+}
+
+TEST_F(ADspEnginesMailbox, AStepOrABeatTooBigForTheProgressGoesRoundIn) {
+  ASSERT_TRUE(TheCpuGivesAList());
+
+  FirmwareWrites(DSP_ENGINE_MAILBOX_STEP,
+                 TENSOR_ENGINE_PROGRESS_STEP_MASK + 1 + 3);
+  clock_.milliseconds =
+      (TENSOR_ENGINE_PROGRESS_BEAT_MASK >> TENSOR_ENGINE_PROGRESS_BEAT_SHIFT) +
+      1 + 5;
+  FirmwareWrites(DSP_ENGINE_MAILBOX_ALIVE, 0);
+
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS),
+            (5U << TENSOR_ENGINE_PROGRESS_BEAT_SHIFT) | 3U);
+}
+
+TEST_F(ADspEnginesMailbox, WithNoListThereIsNoProgress) {
+  ASSERT_TRUE(TheCpuGivesAList());
+  FirmwareWrites(DSP_ENGINE_MAILBOX_STEP, 7);
+  clock_.milliseconds = 5;
+  FirmwareWrites(DSP_ENGINE_MAILBOX_ALIVE, 0);
+  FirmwareWrites(DSP_ENGINE_MAILBOX_ENDED, TENSOR_ENGINE_FAULT_NONE);
+
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS), 0);
+
+  ASSERT_TRUE(TheCpuGivesAList());
+  EXPECT_EQ(CpuReads(TENSOR_ENGINE_PROGRESS), 0) << "of the next list";
 }
 
 // Firmware that starts again after a crash may have no list to end.

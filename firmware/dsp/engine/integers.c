@@ -1,4 +1,5 @@
 /* INTEGER: 32-bit whole numbers, and truths, which are 1 and 0. */
+#include "alive.h"
 #include "operations.h"
 
 /* Its kinds, as socpuppet.tensor_operations numbers them. */
@@ -51,6 +52,7 @@ bool integers(const struct step *step)
 	uint32_t *out = result(step);
 
 	for (uint32_t at = 0; at < count; ++at) {
+		still_at_number(at);
 		out[at] = of_two(kind, a[at], b[at * next]);
 	}
 	return true;

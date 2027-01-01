@@ -1,6 +1,7 @@
 /* The operations on each number, or on each row, of a matrix of floats. */
 #include <math.h>
 
+#include "alive.h"
 #include "operations.h"
 #include "vectors.h"
 
@@ -30,6 +31,7 @@ static bool each_with(const struct step *step, of_two_vectors *of_two)
 		for (uint32_t at = 0; at < columns; at += LANES) {
 			const uint32_t lanes = lanes_of(columns - at);
 
+			still_at_number(at);
 			store(out + at, of_two(load(a + at, lanes), load(b + at, lanes)), lanes);
 		}
 		a += columns;
@@ -68,6 +70,7 @@ bool relu(const struct step *step)
 	float *out = result(step);
 
 	for (uint32_t at = 0; at < count; at += LANES) {
+		still_at_number(at);
 		const uint32_t lanes = lanes_of(count - at);
 		const HVX_Vector vector = load(x + at, lanes);
 		HVX_VectorPred below_0 = Q6_Q_vcmp_gt_VsfVsf(zeros, vector);
@@ -122,6 +125,7 @@ bool unary(const struct step *step)
 	float *out = result(step);
 
 	for (uint32_t at = 0; at < count; ++at) {
+		still_at_number(at);
 		out[at] = of_one(function, x[at]);
 	}
 	return true;
@@ -143,6 +147,7 @@ bool mean(const struct step *step)
 	float *out = result(step);
 
 	for (uint32_t row = 0; row < rows; ++row) {
+		still_at_number(row);
 		out[row] = sum_of(x + row * columns, columns) / columns;
 	}
 	return true;
@@ -155,6 +160,7 @@ bool mean(const struct step *step)
 static void scale(float *out, const float *x, const float *scales, float by, uint32_t count)
 {
 	for (uint32_t at = 0; at < count; at += LANES) {
+		still_at_number(at);
 		const uint32_t lanes = lanes_of(count - at);
 		const HVX_Vector scaled = multiply(load(x + at, lanes), every_lane(by));
 

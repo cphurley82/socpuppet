@@ -10,7 +10,7 @@
 addrmap dsp_engine_mailbox {
     name = "DSP engine mailbox";
     desc = "What stands between the tensor engine's registers, which the card's CPU has, and the firmware of the DSP core that carries its lists out.";
-    // Seven registers, and room for one more.
+    // Eight registers, and room for no more.
     block_size = 0x20;
     default regwidth = 32;
 
@@ -55,4 +55,9 @@ addrmap dsp_engine_mailbox {
         desc = "How many bytes of it there are.";
         field { sw = r; } VALUE[31:0] = 0;
     } MEMORY_LENGTH @ 0x18;
+
+    reg {
+        desc = "Write anything to say that work on the list goes on. The `BEAT` in the CPU's `PROGRESS` is how many milliseconds into the list the last write came, so that it changes for as long as there are some, at most once a millisecond, and no longer. Reads as zero.";
+        field { sw = w; } VALUE[31:0] = 0;
+    } ALIVE @ 0x1C;
 };

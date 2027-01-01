@@ -164,9 +164,8 @@ DSP_ENGINE = EngineUnderContract(
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
     operations=frozenset(tensor_operations.OPERATIONS),
-    # 🚧 Its signs of life and its own reset come with M80
-    # (docs/roadmap.md).
-    has=frozenset(),
+    # 🚧 Its own reset comes with M80 (docs/roadmap.md).
+    has=frozenset({SIGNS_OF_LIFE}),
     # The most any answer has been seen to be off is under a tenth of it.
     tolerance=1e-5,
     long_step=_LONG_ATTENTION,

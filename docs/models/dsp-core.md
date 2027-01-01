@@ -87,7 +87,7 @@ socpuppet_dsp_firmware(spam
 
 The programs of the core's tests, in `tests/cpp/dsp`, are the shortest examples, and the [DSP engine](dsp-engine.md#what-the-firmware-does)'s firmware the longest. `DEFINITIONS <name>=<value>...` gives the C more to be compiled with. A program may call picolibc, a small C library, for its mathematics: `#include <math.h>`, and what it calls is linked in.
 
-Two of the core's registers have to be set first, and `start.S` sets both. `evb` says where the event table is: until it is set, the first interrupt goes to address 0 and not to the program. `syscfg` has the switch for all of the core's interrupts, and the bit for vectors of 128 bytes. 💡 QEMU's model of this revision has no other length and runs without that bit, so nothing here would tell you that it was missing.
+Two of the core's registers have to be set first, and `start.S` sets both. `evb` says where the event table is: until it is set, the first interrupt goes to address 0 and not to the program. `syscfg` has the switch for all of the core's interrupts, the one for its count of its own cycles, which `dsp_cycles()` reads, and the bit for vectors of 128 bytes. 💡 QEMU's model of this revision has no other length and runs without that bit, so nothing here would tell you that it was missing.
 
 ⚠️ **Look, then sleep, has a hole in it.** Firmware looks whether its interrupt has come and, if not, sleeps. An interrupt that comes between the two has been and gone when the core falls asleep, and nothing wakes it. `dsp_wait_for_interrupt` closes the hole: a handler that finds it interrupted those few instructions sends the core back to look again.
 

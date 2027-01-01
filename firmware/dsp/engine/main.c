@@ -6,6 +6,7 @@
  *
  * docs/models/dsp-engine.md goes through it step by step.
  */
+#include "alive.h"
 #include "dsp.h"
 #include "mailbox.h"
 #include "memory.h"
@@ -53,6 +54,7 @@ static uint32_t carry_out_the_list(void)
 	if (length == 0) {
 		return TENSOR_ENGINE_FAULT_STEP;
 	}
+	put_off_the_next_sign();
 	for (uint32_t index = 0; index < length; ++index) {
 		mailbox_write(DSP_ENGINE_MAILBOX_STEP, index);
 		if (mailbox_read(DSP_ENGINE_MAILBOX_ASKED) & DSP_ENGINE_MAILBOX_ASKED_ABORT) {

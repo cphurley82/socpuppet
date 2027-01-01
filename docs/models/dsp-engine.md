@@ -70,17 +70,27 @@ engine.load_firmware()
 
 ## What the firmware does
 
-It is some 1,400 lines of C in `firmware/dsp/engine`, and `main.c` is the place to start reading. From a reset:
+It is some 1,500 lines of C in `firmware/dsp/engine`, and `main.c` is the place to start reading. From a reset:
 
 1. **It switches the MMU on**, with four things mapped: its own memory, the mailbox, the interrupt controller, and the card's memory it is given (`memory.c`). The next section says why.
 2. **It sleeps** until the doorbell rings. 🎓 A sleeping core costs a real chip next to no power, and the simulation next to no time.
 3. **It takes the list**: where it is, and how many steps it has, from the mailbox.
 4. **For each step** it writes the step's number in the mailbox, stops if the CPU has asked it to (`ABORT`), and copies the descriptor out of the card's memory.
 5. **It looks at everything the step says before it writes anything** (`step.c`, and then the operation's own function): how many operands, that each tensor is in the memory it is given and starts at a multiple of 4, that each length is what the shape says, and that each index is of a row there is. A step that fails is refused, with nothing written.
-6. **It carries the step out**, 32 floats at a time where it can.
+6. **It carries the step out**, 32 floats at a time where it can. In each loop that can be long it says now and then that it is alive.
 7. **It writes how the list ended** in the mailbox. That is the moment `STATUS` changes and the CPU is interrupted. Then it sleeps again.
 
 Shapes are worked out in 64 bits and stop growing past the longest tensor there may be, 256 MiB, so that `rows × columns × 4` cannot come round to a small number again.
+
+### How the CPU can tell that it is alive
+
+A step may take seconds, and from outside a long one looks just like a firmware that goes round in circles. `PROGRESS` tells the two apart, by the step the engine is at and a **beat**, a number that is there only to change ([the contract](tensor-engine.md#the-contract)).
+
+💡 **The beat comes of the firmware's work, and of nothing else.** A timer that beat beside the core would go on for a firmware that is stuck, and say that all is well. So each loop of the firmware that can be long calls `still_at_it()` as it goes round (`alive.h`), and that writes `ALIVE` in the mailbox. The beat is how many milliseconds into the list the last such write came. Nobody writes, and it stands still.
+
+- **When a sign is due** the firmware reads off the core's count of its own cycles, with no interrupt and no access to the bus, and so at the cost of a few instructions. There is one at least every 2 ms of a long step.
+- **What that costs:** a long multiply takes 3 % more time than without it. Attention with heads of 32 numbers takes 11 % more, since its sums are so short that the few instructions count.
+- ⚠️ **A firmware stuck in a loop that says it is alive beats on.** The beat says that work goes on, not that it gets anywhere. 🎓 That is so of any sign of life: a real chip's watchdog is fooled by the same bug.
 
 ### When the firmware goes wrong
 
@@ -130,6 +140,7 @@ On the CPU's side are [the tensor engine's registers](tensor-engine.md#the-regis
 | `0x10` | `ENDED` | write | Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. Reads as zero. Refused with no list to end. |
 | `0x14` | `MEMORY_ADDRESS` | read | Where the memory the engine is given starts, in the card's address map. |
 | `0x18` | `MEMORY_LENGTH` | read | How many bytes of it there are. |
+| `0x1C` | `ALIVE` | write | Write anything to say that work on the list goes on. The `BEAT` in the CPU's `PROGRESS` is how many milliseconds into the list the last write came, so that it changes for as long as there are some, at most once a millisecond, and no longer. Reads as zero. |
 
 <!-- regs:dsp_engine_mailbox end -->
 
@@ -147,16 +158,16 @@ uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which e
 ```
 
 - `tests/python/tensor_engines.py` has the engine's entry in the contract's suite: what it has, its tolerance, and its **patience**, how much simulated time a list may take. That is 50 ms. The longest result there may be, of 256 MiB, takes between 5 and 10, and nearly every other step of the suite's well under one.
-- `tests/cpp/dsp/accidents.c` is linked with the firmware into a second image, which stores, loads and calls where it may not.
+- `tests/cpp/dsp/accidents.c` is linked with the firmware into a second image, which stores, loads and calls where it may not, or goes round in circles.
 - ⚠️ In a build without the core or its compiler these tests are skipped, and say which is missing.
 
 ## What it leaves out
 
 - **Memory of its own for tensors.** A real engine copies the part of a tensor it is working on into fast memory beside the core, with a DMA engine. Here the core works on the card's memory where it is, and that memory costs it no time.
-- **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.6 ms, and attention over 256 positions, in 8 heads of 32 numbers, 36 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
+- **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.2 ms, and attention over 256 positions, in 8 heads of 32 numbers, 33 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
 - **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
 - **The atomics, `WAIT` and other cards**, above. 🚧
-- **A sign of life, and a reset of its own.** 🚧 Two registers of [the contract](tensor-engine.md#the-contract), `PROGRESS` and `RESET`, are the stand-in's alone so far, and refused on the bus here. Nor does the engine say `TRAPPED` when its firmware crashes. They come with M80 ([the roadmap](../roadmap.md)).
+- **A reset of its own.** 🚧 One register of [the contract](tensor-engine.md#the-contract), `RESET`, is the stand-in's alone so far, and refused on the bus here. Nor does the engine say `TRAPPED` when its firmware crashes. They come with M80 ([the roadmap](../roadmap.md)).
 - **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
 
 ## Under the hood

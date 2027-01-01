@@ -60,7 +60,7 @@ bool IsIn(std::uint64_t address, std::uint32_t base, std::uint32_t size) {
 DspEngine::DspEngine(const sc_core::sc_module_name& name,
                      const DspEngineMemory& memory)
     : CommandDevice(name, mailbox_),
-      mailbox_(Checked(memory), *this),
+      mailbox_(Checked(memory), *this, *this),
       program_("program", kProgramSize),
       core_("core", DspCoreConfig{
                         .reset_vector = kProgram,
@@ -187,6 +187,11 @@ void DspEngine::TakeBackDirect(sc_dt::uint64 start, sc_dt::uint64 end) {
 void DspEngine::Ring() {
   ring_ = true;
   rung_.notify();
+}
+
+std::uint64_t DspEngine::Milliseconds() const {
+  return sc_core::sc_time_stamp().value() /
+         sc_core::sc_time(1, sc_core::SC_MS).value();
 }
 
 // The line's only driver. Each ring is a rise of its own, even one that

@@ -48,4 +48,12 @@
 /* How many bytes of it there are. */
 #define DSP_ENGINE_MAILBOX_MEMORY_LENGTH 0x18U
 
+/*
+ * Write anything to say that work on the list goes on. The `BEAT` in the
+ * CPU's `PROGRESS` is how many milliseconds into the list the last write
+ * came, so that it changes for as long as there are some, at most once a
+ * millisecond, and no longer. Reads as zero.
+ */
+#define DSP_ENGINE_MAILBOX_ALIVE 0x1CU
+
 #endif /* SOCPUPPET_REGS_DSP_ENGINE_MAILBOX_H_ */

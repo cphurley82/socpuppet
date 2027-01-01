@@ -216,7 +216,7 @@ Beside what is above, it says:
 
 How long a list takes is no part of it.
 
-🚧 The DSP engine has neither `PROGRESS` nor `RESET` yet, and an access to one is refused on the bus. Nor does it ever say `TRAPPED`.
+🚧 The DSP engine has no `RESET` yet, and an access to it is refused on the bus. Nor does it ever say `TRAPPED`.
 
 ### Each operation's shapes
 

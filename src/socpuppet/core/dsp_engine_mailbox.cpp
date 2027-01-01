@@ -18,8 +18,9 @@ constexpr std::size_t kWordBytes = 4;
 }  // namespace
 
 DspEngineMailbox::DspEngineMailbox(const DspEngineMemory& memory,
-                                   Doorbell& doorbell)
-    : memory_(memory), doorbell_(doorbell) {}
+                                   Doorbell& doorbell,
+                                   const MillisecondClock& clock)
+    : memory_(memory), doorbell_(doorbell), clock_(clock) {}
 
 bool DspEngineMailbox::ReadRegister(std::uint64_t offset,
                                     std::span<std::uint8_t> out) const {
@@ -46,6 +47,9 @@ bool DspEngineMailbox::ReadRegister(std::uint64_t offset,
     case TENSOR_ENGINE_FAULT:
       StoreLittleEndian(fault_, out);
       break;
+    case TENSOR_ENGINE_PROGRESS:
+      StoreLittleEndian(Progress(), out);
+      break;
     default:
       return false;
   }
@@ -65,6 +69,8 @@ bool DspEngineMailbox::WriteRegister(std::uint64_t offset,
       if (status_.Busy() || value != TENSOR_ENGINE_COMMAND_RUN) return false;
       list_ = next_;
       step_ = 0;
+      begun_ = clock_.Milliseconds();
+      alive_ = 0;
       failed_at_ = 0;
       fault_ = TENSOR_ENGINE_FAULT_NONE;
       status_.Start();
@@ -108,6 +114,7 @@ bool DspEngineMailbox::ReadFirmwareRegister(std::uint64_t offset,
       StoreLittleEndian(step_, out);
       break;
     case DSP_ENGINE_MAILBOX_ENDED:
+    case DSP_ENGINE_MAILBOX_ALIVE:
       StoreLittleEndian(std::uint32_t{0}, out);
       break;
     case DSP_ENGINE_MAILBOX_MEMORY_ADDRESS:
@@ -130,6 +137,9 @@ bool DspEngineMailbox::WriteFirmwareRegister(std::uint64_t offset,
     case DSP_ENGINE_MAILBOX_STEP:
       step_ = value;
       break;
+    case DSP_ENGINE_MAILBOX_ALIVE:
+      alive_ = clock_.Milliseconds() - begun_;
+      break;
     case DSP_ENGINE_MAILBOX_ENDED: {
       if (!status_.Busy()) return false;
       const bool carried_out = value == TENSOR_ENGINE_FAULT_NONE;
@@ -151,8 +161,17 @@ void DspEngineMailbox::Reset() {
   list_ = {};
   abort_asked_ = false;
   step_ = 0;
+  begun_ = 0;
+  alive_ = 0;
   failed_at_ = 0;
   fault_ = TENSOR_ENGINE_FAULT_NONE;
+}
+
+std::uint32_t DspEngineMailbox::Progress() const {
+  if (!status_.Busy()) return 0;
+  return (step_ & TENSOR_ENGINE_PROGRESS_STEP_MASK) |
+         (static_cast<std::uint32_t>(alive_)
+          << TENSOR_ENGINE_PROGRESS_BEAT_SHIFT);
 }
 
 }  // namespace socpuppet

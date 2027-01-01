@@ -718,16 +718,14 @@ class TestAnEnginesSignsOfLife:
         with pytest.raises(sp.BusError):
             card.play(card.write(tensor_engine.PROGRESS, 0))
 
-    @pytest.mark.engine_needs(WAIT)
     def test_say_which_step_it_is_at(self, card):
-        # The wait is the second step.
-        card.play(a_wait_begins(card))
+        # The long one is the second.
+        card.play(a_long_step_begins(card))
 
         assert self.look(card) & tensor_engine.PROGRESS_STEP_MASK == 1
 
-    @pytest.mark.engine_needs(WAIT)
-    def test_change_every_10_ms_for_as_long_as_a_step_waits(self, card):
-        card.play(a_wait_begins(card))
+    def test_change_every_10_ms_for_as_long_as_a_step_lasts(self, card):
+        card.play(a_long_step_begins(card))
         # A look each millisecond, for longer than the beat has numbers for.
         seen = []
         for _ in range(600):
