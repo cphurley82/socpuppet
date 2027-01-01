@@ -28,6 +28,10 @@ well, by including the file. Such a register is then at the same place in
 every block that has it, or the maps are refused: that is what lets one
 piece of a driver serve all of them.
 
+A word of a message can say one thing in one case and another in another.
+Its register then has a second name, in the property `also`, and what is
+generated has both, at the one offset.
+
 `write` writes the files. `check` exits non-zero if one is not what
 `write` would leave, or if a register map does not compile. tools/lint.py
 runs `check`, or `write` with --fix. Run it from the top of the repo.
@@ -304,7 +308,9 @@ def read(file: str) -> Block | None:
         source=file,
         size=size,
         registers=tuple(
-            compiled(register) for register in top.registers(unroll=False)
+            each
+            for register in top.registers(unroll=False)
+            for each in by_each_name(register)
         ),
         arrays=tuple(compiled_array(array) for array in arrays),
     )
@@ -323,9 +329,37 @@ def compiled_array(array: RegfileNode) -> Array:
         count=dimensions[0],
         what=said(array.get_property("desc")),
         registers=tuple(
-            compiled(register) for register in array.registers(unroll=False)
+            each
+            for register in array.registers(unroll=False)
+            for each in by_each_name(register)
         ),
     )
+
+
+def by_each_name(register: RegNode) -> Iterator[Register]:
+    """Yield a register, and then the same by its second name, if it has one.
+
+    By that name it says something else, in the whole of the word.
+    """
+    first = compiled(register)
+    yield first
+    also = register.get_property("also", default=None)
+    if also is None:
+        return
+    whole = Field(
+        name="VALUE",
+        low=0,
+        high=first.width - 1,
+        what=None,
+        readable=any(field.readable for field in first.fields),
+        writable=any(field.writable for field in first.fields),
+        write_one_to_clear=False,
+        reset=first.reset,
+        told=tuple(
+            Told(told.name, told.value, said(told.what)) for told in also.told
+        ),
+    )
+    yield replace(first, name=also.name, what=said(also.what), fields=(whole,))
 
 
 def compiled(register: RegNode) -> Register:

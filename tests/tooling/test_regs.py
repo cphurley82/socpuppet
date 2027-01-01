@@ -654,6 +654,62 @@ def test_a_block_of_registers_that_is_there_only_once_is_refused_and_the_error_s
     assert "regs/spam.rdl: the regfile PAN" in result.stdout
 
 
+#: A second name for `HAM`, for its register to have before its field.
+ALSO_BACON = """\
+        also = also_s'{
+            name: "BACON", what: "Of a pig, its bacon.",
+            told: '{ also_told_s'{
+                name: "NONE", value: 0x80000000, what: "It had none."
+            } }
+        };
+"""
+
+
+def a_map_of_a_register_with_two_names():
+    """`a_map_of_one_register`, whose `HAM` is `BACON` as well."""
+    properties = TOOL.parents[1] / "regs" / "properties.rdl"
+    _, block = a_map_of_one_register().split("addrmap spam", 1)
+    return f'`include "{properties}"\naddrmap spam{block}'.replace(
+        "        field {", ALSO_BACON + "        field {"
+    )
+
+
+def test_a_register_with_a_second_name_has_it_at_the_same_offset_with_what_it_can_say(
+    repo,
+):
+    (repo / "regs/spam.rdl").write_text(a_map_of_a_register_with_two_names())
+
+    regs(repo, "write")
+
+    assert (
+        textwrap.dedent(
+            """\
+        /* Ham. */
+        #define SPAM_HAM 0x00U
+
+        /* Of a pig, its bacon. */
+        #define SPAM_BACON      0x00U
+        /* It had none. */
+        #define SPAM_BACON_NONE 2147483648U
+        """
+        )
+        in (repo / HEADER).read_text()
+    )
+
+
+def test_a_register_with_a_second_name_has_a_row_for_each(repo):
+    (repo / "regs/spam.rdl").write_text(a_map_of_a_register_with_two_names())
+
+    regs(repo, "write")
+
+    page = (repo / PAGE).read_text()
+    assert (
+        "| `0x00` | `HAM` | read, write | Ham. |\n"
+        "| `0x00` | `BACON` | read, write | Of a pig, its bacon. "
+        "2147483648 `NONE`: It had none. |\n"
+    ) in page
+
+
 def a_map_of_one_register(desc="Ham."):
     """A register map for the block `spam`: 16 bytes, and `HAM` at 0."""
     return textwrap.dedent(

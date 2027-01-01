@@ -11,4 +11,12 @@
 // from its last register and has no word for one that keeps room spare.
 property block_size { type = longint unsigned; component = addrmap; };
 
+// A second name for a register, for a word of a message that says one thing
+// in one case and another in another: what it is then, and the values of it
+// that have names. SystemRDL lets two registers share an offset only if one
+// is read and the other written.
+struct also_told_s { string name; longint unsigned value; string what; };
+struct also_s { string name; string what; also_told_s told[]; };
+property also { type = also_s; component = reg; };
+
 `endif
