@@ -106,7 +106,9 @@ Either way the registers are as at power-on from that moment, and the core start
 
 ⚠️ A DSP core is not told of a store that nobody answered ([DSP core](dsp-core.md#what-it-leaves-out)), and a stray store to one of the card's registers would do as it was told. So the firmware ties its own hands. 🎓 An **MMU** (memory management unit) stands between a core and its bus and lets through only the addresses it has been told of, a page at a time. A load, a store or a call to anywhere else is a **fault**: the core drops what it was doing and jumps to a handler.
 
-The handler writes in the mailbox that the step failed and starts the firmware again from the top. What the card's CPU then reads is `STATUS` = `ERROR`, the step in `FAILED_AT`, and `STEP` in `FAULT`. The steps before it are done, the ones after it are not, and the engine takes the next `RUN`. ⚠️ A step that crashed may have written part of its result, which one that was refused never has. 🚧 The CPU cannot tell a crash from a step that was refused: the engine's registers have no fault of their own for it.
+The handler writes in the mailbox that the firmware has crashed, and the core goes to sleep for good. What the card's CPU then reads is `STATUS` = `ERROR`, the step in `FAILED_AT`, and `TRAPPED` in `FAULT`, where a step that was refused has `STEP`. The steps before it are done and the ones after it are not. The engine refuses every `RUN` until [it is reset](#how-it-is-reset): what the firmware has in its memory is not to be trusted after a fault, and the CPU is to know that before it goes on. ⚠️ A step that crashed may have written part of its result, which one that was refused never has.
+
+⚠️ Firmware that crashes with no list to carry out has nothing to say so with. The next list finds it out: the engine is `BUSY` and [has no beat](#how-the-cpu-can-tell-that-it-is-alive), as one that hangs.
 
 What the MMU does not catch:
 
@@ -147,7 +149,7 @@ On the CPU's side are [the tensor engine's registers](tensor-engine.md#the-regis
 | `0x04` | `LIST_ADDRESS` | read | Where in the card's memory the list starts, as the CPU gave it. |
 | `0x08` | `LIST_LENGTH` | read | How many descriptors the list has, as the CPU gave it. |
 | `0x0C` | `STEP` | read, write | Which step of the list the firmware is at, counted from 0. If the list ends in a fault, it is what the CPU reads in `FAILED_AT`. |
-| `0x10` | `ENDED` | write | Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. Reads as zero. Refused with no list to end. |
+| `0x10` | `ENDED` | write | Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. After `TRAPPED`, which says that the firmware has crashed, the engine is given no list until it is reset. Reads as zero. Refused with no list to end. |
 | `0x14` | `MEMORY_ADDRESS` | read | Where the memory the engine is given starts, in the card's address map. |
 | `0x18` | `MEMORY_LENGTH` | read | How many bytes of it there are. |
 | `0x1C` | `ALIVE` | write | Write anything to say that work on the list goes on. The `BEAT` in the CPU's `PROGRESS` is how many milliseconds into the list the last write came, so that it changes for as long as there are some, at most once a millisecond, and no longer. Reads as zero. |
@@ -177,7 +179,7 @@ uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which e
 - **Real speed.** The core counts 1 ns for each packet of instructions, and nothing for memory ([DSP core](dsp-core.md#what-it-leaves-out)). By that count a multiply of a 32 × 512 matrix by a 512 × 512 one takes 2.2 ms, and attention over 256 positions, in 8 heads of 32 numbers, 33 ms. ⚠️ Steps shorter than a **quantum** (🎓 how far one part of the simulation may run ahead of the rest, 100 µs unless told otherwise) can look as if they took no time.
 - **Several hardware threads, and the matrix unit** a real one has: the DSP core has neither.
 - **The atomics, `WAIT` and other cards**, above. 🚧
-- **Word of its own crash.** 🚧 The engine does not say `TRAPPED` when its firmware crashes. That comes with M80 ([the roadmap](../roadmap.md)).
+- **What it was doing when it crashed.** 🚧 The firmware is told the cause and the address of a fault, and throws both away. A dump of the core for the card's host to fetch comes with M80 ([the roadmap](../roadmap.md)).
 - **A boot like a real card's**, where the card's loader fetches the engine's firmware, checks it and only then lets the core go. 🚧 Here Python puts it there.
 
 ## Under the hood

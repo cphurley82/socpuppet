@@ -406,14 +406,14 @@ Each piece builds and is tested without the next.
 
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|
-| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, `PROGRESS` and `RESET` on the DSP engine, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
+| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on both engines, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
 | 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
 | 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 
-The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: it has the beat and the reset, and has `TRAPPED` to supply, and a section of its own for the dump. Until then it reports a trap as a refused step, as [its page says](dsp-engine.md#when-the-firmware-goes-wrong).
+The DSP engine gets this with M80, whose row has the card's CPU notice an engine that hangs or crashes: the beat, the reset and `TRAPPED` are in ([its page](dsp-engine.md#when-the-firmware-goes-wrong)), and a section of its own for the dump is not.
 
 ## Questions for the maintainer
 

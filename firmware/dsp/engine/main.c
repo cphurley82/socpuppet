@@ -69,18 +69,16 @@ static uint32_t carry_out_the_list(void)
 }
 
 /*
- * The firmware went where it may not. The step it was at has failed, which
- * is all the CPU can be told, and the firmware starts afresh, as after a
- * reset: whatever went wrong, what it had in its memory is not to be
- * trusted.
+ * The firmware went where it may not. It says so, and returns to a core that
+ * sleeps until it is reset: whatever went wrong, what it has in its memory is
+ * not to be trusted, and it is for the CPU to know of it before it goes on.
  */
 void dsp_fault(uint32_t cause, uint32_t at, uint32_t address)
 {
 	(void)cause;
 	(void)at;
 	(void)address;
-	mailbox_write(DSP_ENGINE_MAILBOX_ENDED, TENSOR_ENGINE_FAULT_STEP);
-	dsp_restart();
+	mailbox_write(DSP_ENGINE_MAILBOX_ENDED, TENSOR_ENGINE_FAULT_TRAPPED);
 }
 
 void dsp_main(void)

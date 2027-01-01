@@ -216,8 +216,6 @@ Beside what is above, it says:
 
 How long a list takes is no part of it.
 
-🚧 The DSP engine never says `TRAPPED` yet.
-
 ### Each operation's shapes
 
 An operand is a row of 32-bit numbers: `f32` is a float, `i32` an integer with a sign, `any` 32 bits that the operation never looks into. The table says how many of them each operand has, and the result. A step is refused if it has another number of operands, if one of them is another length, if `RESULT_LENGTH` is not the result's, or for what the last column says. [What each one works out](#what-socpuppettensor_operations-has) is above.
@@ -259,6 +257,7 @@ EngineUnderContract(
     has=frozenset({WAIT}),     # of what EVERYTHING there names
     tolerance=1e-5,
     patience=sp.ms(50),        # how much simulated time a list may take
+    crash=how_to_crash_it,     # for one that says TRAPPED
     missing=why_it_is_not_here,  # for an engine this build may not have
 )
 ```

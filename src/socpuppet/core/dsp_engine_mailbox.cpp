@@ -76,7 +76,9 @@ bool DspEngineMailbox::WriteRegister(std::uint64_t offset,
         abort_asked_ = status_.Busy();
         break;
       }
-      if (status_.Busy() || value != TENSOR_ENGINE_COMMAND_RUN) return false;
+      if (status_.Busy() || crashed_ || value != TENSOR_ENGINE_COMMAND_RUN) {
+        return false;
+      }
       list_ = next_;
       step_ = 0;
       begun_ = clock_.Milliseconds();
@@ -154,6 +156,7 @@ bool DspEngineMailbox::WriteFirmwareRegister(std::uint64_t offset,
       if (!status_.Busy()) return false;
       const bool carried_out = value == TENSOR_ENGINE_FAULT_NONE;
       fault_ = value;
+      crashed_ = value == TENSOR_ENGINE_FAULT_TRAPPED;
       failed_at_ = carried_out ? 0 : step_;
       abort_asked_ = false;
       status_.Finish(carried_out);
@@ -186,6 +189,7 @@ void DspEngineMailbox::ClearRegisters() {
   next_ = {};
   list_ = {};
   abort_asked_ = false;
+  crashed_ = false;
   step_ = 0;
   begun_ = 0;
   alive_ = 0;

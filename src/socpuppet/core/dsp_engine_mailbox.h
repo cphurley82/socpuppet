@@ -85,6 +85,8 @@ class DspEngineMailbox {
   const MillisecondClock& clock_;
   CommandStatus status_;
   bool held_in_reset_ = false;
+  // Whether the firmware has said that it crashed, and not been reset since.
+  bool crashed_ = false;
   // What the CPU's registers say, and what they said at the last RUN.
   List next_;
   List list_;

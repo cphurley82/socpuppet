@@ -56,7 +56,15 @@ from socpuppet.tensor_operations import (
     UNARY_NEGATE,
     UNARY_SIGMOID,
 )
-from tensor_engines import DSP_ENGINE, why_there_is_no_dsp_engine
+from tensor_engines import (
+    CALL,
+    DSP_ENGINE,
+    LOAD,
+    LOOP,
+    STORE,
+    load_the_firmware_with_accidents,
+    why_there_is_no_dsp_engine,
+)
 
 pytestmark = pytest.mark.platform
 
@@ -308,27 +316,13 @@ def _patched_firmware(where, word, directory):
     return patched
 
 
-def _load_the_firmware_with_accidents(_, engine):
-    from socpuppet import _core
-
-    engine.load_firmware(
-        Path(_core.dsp_engine_firmware).with_name(
-            "dsp_engine_with_accidents.elf"
-        )
-    )
-
-
-#: The operations that go wrong, as tests/cpp/dsp/accidents.c numbers them.
-STORE, LOAD, CALL, LOOP = 0x1000, 0x1001, 0x1002, 0x1003
-
-
 class TestFirmwareThatGoesWhereItMayNot:
     """⚠️ What the MMU is for: a DSP core's bus says nothing of a store that
     nobody answered, and one to somebody else's registers does its harm."""
 
     @pytest.fixture
     def card(self):
-        return a_card(load=_load_the_firmware_with_accidents)
+        return a_card(load=load_the_firmware_with_accidents)
 
     @staticmethod
     def around(accident, address):
@@ -367,7 +361,7 @@ class TestFirmwareThatGoesWhereItMayNot:
             pytest.param(CALL, NOWHERE, id="a call past the memory"),
         ],
     )
-    def test_fails_the_step_and_the_cpu_reads_which(
+    def test_is_a_crash_at_that_step_and_ends_the_list(
         self, card, accident, address
     ):
         steps = self.around(accident, address)
@@ -385,7 +379,7 @@ class TestFirmwareThatGoesWhereItMayNot:
             )
 
         assert card.play(part()) == (
-            refused(at=1),
+            refused(tensor_engine.FAULT_TRAPPED, at=1),
             len(steps),
             SPAM,
             EGGS,
@@ -396,7 +390,7 @@ class TestFirmwareThatGoesWhereItMayNot:
         # fill it.
         past_the_mailbox = the_engines("MAILBOX") + dsp_engine_mailbox.SIZE
         card = CardWithAnEngine(
-            replace(DSP_ENGINE, load=_load_the_firmware_with_accidents),
+            replace(DSP_ENGINE, load=load_the_firmware_with_accidents),
             traced=True,
         )
 
@@ -407,15 +401,6 @@ class TestFirmwareThatGoesWhereItMayNot:
         reached = {record.address for record in card.platform.trace}
         assert A.address in reached
         assert past_the_mailbox not in reached
-
-    def test_carries_the_next_list_out(self, card):
-        def part():
-            yield from card.carry_out(self.around(STORE, NOWHERE))
-            yield sp.write32(A.address, SPAM)
-            ended = yield from card.carry_out([Step(COPY, [A], B)])
-            return ended, (yield sp.read32(B.address))
-
-        assert card.play(part()) == (DONE, SPAM)
 
 
 #: Enough numbers, or rows, for a loop that takes over 10 ms: for most, for
@@ -577,7 +562,7 @@ def beats_during(operation, operands, result, parameters):
 
 class TestFirmwareThatGoesRoundInCircles:
     def test_shows_no_sign_of_life(self):
-        card = a_card(load=_load_the_firmware_with_accidents)
+        card = a_card(load=load_the_firmware_with_accidents)
 
         def part():
             yield sp.write32(A.address, SPAM)
@@ -900,7 +885,7 @@ class TestAResetOfItsOwn:
         assert at_once == held == after
 
     def test_mends_firmware_that_goes_round_in_circles(self):
-        card = a_card(load=_load_the_firmware_with_accidents)
+        card = a_card(load=load_the_firmware_with_accidents)
 
         def part():
             yield from card.start([Step(LOOP, [], C)])

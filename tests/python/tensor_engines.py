@@ -20,8 +20,9 @@ What an engine does not have yet, it leaves out of `operations` and `has`, and
 each test that wants it is skipped with a reason that says so.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import socpuppet as sp
@@ -35,7 +36,10 @@ ATOMICS = "the atomics (ATOMIC_ADD, COMPARE_AND_SWAP)"
 WAIT = "waiting for a word (WAIT)"
 SIGNS_OF_LIFE = "a sign that it is alive (PROGRESS)"
 OWN_RESET = "a reset of its own (RESET)"
-EVERYTHING = frozenset({REMOTE, ATOMICS, WAIT, SIGNS_OF_LIFE, OWN_RESET})
+CRASHES = "word of its own crash (TRAPPED)"
+EVERYTHING = frozenset(
+    {REMOTE, ATOMICS, WAIT, SIGNS_OF_LIFE, OWN_RESET, CRASHES}
+)
 
 #: Each standard operation's name, by its number.
 OPERATION_NAMES = {
@@ -63,6 +67,17 @@ class LongStep(NamedTuple):
 A_WAIT = LongStep(tensor_descriptor.OPERATION_WAIT, (4,), 4, (1,))
 
 
+class Crash(NamedTuple):
+    """How to have an engine crash."""
+
+    #: The number of an operation that it crashes at, which takes no operands,
+    #: and what the operation is told.
+    operation: int
+    parameters: tuple[int, ...]
+    #: What is different about the engine's entry, for it to have that one.
+    changes: Mapping[str, Any]
+
+
 @dataclass(frozen=True)
 class EngineUnderContract:
     """An engine, and what it says of itself to the contract's suite."""
@@ -83,6 +98,8 @@ class EngineUnderContract:
     tolerance: float = 0.0
     #: What keeps it busy, for a test that looks at it meanwhile.
     long_step: LongStep = A_WAIT
+    #: How to have it crash, if it has `CRASHES`.
+    crash: Crash | None = None
     #: How much simulated time any list of the suite's is given to end in.
     patience: int = sp.ms(1)
     #: How many bytes a test's process may allocate. Some steps say lengths and
@@ -112,13 +129,33 @@ class EngineUnderContract:
         return f"{self.name} does not have {needed}"
 
 
+def stand_in_with(operations):
+    """How to add the stand-in with that table."""
+    return lambda platform, name: platform.add(
+        name, sp.TensorEngine(operations=operations)
+    )
+
+
+#: An operation of nobody's but the tests'.
+_A_CRASH = 0x1000
+
 #: 🎭 The stand-in, whose arithmetic is numpy's.
 STAND_IN = EngineUnderContract(
     name="the stand-in",
-    add=lambda platform, name: platform.add(
-        name, sp.TensorEngine(operations=tensor_operations.OPERATIONS)
-    ),
+    add=stand_in_with(tensor_operations.OPERATIONS),
     operations=frozenset(tensor_operations.OPERATIONS),
+    crash=Crash(
+        _A_CRASH,
+        (),
+        {
+            "add": stand_in_with(
+                {
+                    **tensor_operations.OPERATIONS,
+                    _A_CRASH: lambda *_: sp.EngineFailure.TRAPPED,
+                }
+            )
+        },
+    ),
 )
 
 
@@ -159,16 +196,35 @@ _LONG_ATTENTION = LongStep(
     (_POSITIONS, 1, 1),
 )
 
+
+#: The operations that go wrong, as tests/cpp/dsp/accidents.c numbers them.
+STORE, LOAD, CALL, LOOP = 0x1000, 0x1001, 0x1002, 0x1003
+
+
+def load_the_firmware_with_accidents(_, engine):
+    """Loads the DSP engine with its firmware and the operations that go wrong
+    in it (tests/cpp/dsp/accidents.c)."""
+    from socpuppet import _core
+
+    engine.load_firmware(
+        Path(_core.dsp_engine_firmware).with_name(
+            "dsp_engine_with_accidents.elf"
+        )
+    )
+
+
 #: The one that is a DSP core and firmware (docs/models/dsp-engine.md).
 DSP_ENGINE = EngineUnderContract(
     name="the DSP engine",
     add=_add_a_dsp_engine,
     load=lambda platform, engine: engine.load_firmware(),
     operations=frozenset(tensor_operations.OPERATIONS),
-    has=frozenset({SIGNS_OF_LIFE, OWN_RESET}),
+    has=frozenset({SIGNS_OF_LIFE, OWN_RESET, CRASHES}),
     # The most any answer has been seen to be off is under a tenth of it.
     tolerance=1e-5,
     long_step=_LONG_ATTENTION,
+    # To address 0, where its MMU has nothing mapped.
+    crash=Crash(STORE, (0,), {"load": load_the_firmware_with_accidents}),
     # The longest result, of 256 MiB, takes the core between 5 and 10.
     patience=sp.ms(50),
     missing=why_there_is_no_dsp_engine,

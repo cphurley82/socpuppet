@@ -38,7 +38,9 @@
 
 /*
  * Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if
- * every step was carried out. Reads as zero. Refused with no list to end.
+ * every step was carried out. After `TRAPPED`, which says that the firmware
+ * has crashed, the engine is given no list until it is reset. Reads as zero.
+ * Refused with no list to end.
  */
 #define DSP_ENGINE_MAILBOX_ENDED 0x10U
 

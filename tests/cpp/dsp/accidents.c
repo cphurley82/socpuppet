@@ -1,5 +1,5 @@
 // Operations that go wrong in the DSP engine's own firmware, which is linked
-// with this for tests/python/test_dsp_engine.py: a store, a load and a call
+// with this for tests/python/tensor_engines.py: a store, a load and a call
 // to the address in the step's first parameter, and a loop with no end.
 
 #include <stdbool.h>

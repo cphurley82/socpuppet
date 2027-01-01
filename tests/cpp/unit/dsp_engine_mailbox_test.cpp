@@ -160,6 +160,18 @@ TEST_F(ADspEnginesMailbox, AListThatEndedInAFaultFailedAtTheStepItWasAt) {
   EXPECT_EQ(CpuReads(TENSOR_ENGINE_FAULT), TENSOR_ENGINE_FAULT_OUTSIDE_WINDOW);
 }
 
+TEST_F(ADspEnginesMailbox, FirmwareThatSaysItCrashedIsGivenNoListUntilAReset) {
+  ASSERT_TRUE(TheCpuGivesAList());
+  FirmwareWrites(DSP_ENGINE_MAILBOX_ENDED, TENSOR_ENGINE_FAULT_TRAPPED);
+  CpuWrites(TENSOR_ENGINE_STATUS, TENSOR_ENGINE_STATUS_ERROR);
+
+  EXPECT_FALSE(CpuWrites(TENSOR_ENGINE_COMMAND, TENSOR_ENGINE_COMMAND_RUN));
+  EXPECT_EQ(core_.rings, 1);
+
+  mailbox_.Reset();
+  EXPECT_TRUE(TheCpuGivesAList());
+}
+
 TEST_F(ADspEnginesMailbox, TheNextListStartsAtStep0WithNoFault) {
   ASSERT_TRUE(TheCpuGivesAList());
   FirmwareWrites(DSP_ENGINE_MAILBOX_STEP, 7);

@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 import socpuppet as sp
+import tensor_engines
 from card_with_an_engine import (
     DONE,
     LIST,
@@ -550,9 +551,7 @@ def stand_in_with(operations):
     """The stand-in, with a table of the test's."""
     return EngineUnderContract(
         name="the stand-in, with a table of the test's",
-        add=lambda platform, name: platform.add(
-            name, sp.TensorEngine(operations=operations)
-        ),
+        add=tensor_engines.stand_in_with(operations),
         operations=frozenset(operations),
     )
 

@@ -42,7 +42,7 @@ addrmap dsp_engine_mailbox {
     } STEP @ 0x0C;
 
     reg {
-        desc = "Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. Reads as zero. Refused with no list to end.";
+        desc = "Write how the list ended: what the CPU is to read in `FAULT`, which is 0 if every step was carried out. After `TRAPPED`, which says that the firmware has crashed, the engine is given no list until it is reset. Reads as zero. Refused with no list to end.";
         field { sw = w; } VALUE[31:0] = 0;
     } ENDED @ 0x10;
 

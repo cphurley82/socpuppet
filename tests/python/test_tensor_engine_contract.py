@@ -9,6 +9,7 @@ and what is the stand-in's alone in test_tensor_engine_stand_in.py.
 """
 
 import itertools
+from dataclasses import replace
 
 import pytest
 
@@ -40,6 +41,7 @@ from socpuppet.tensor_operations import (
 )
 from tensor_engines import (
     ATOMICS,
+    CRASHES,
     OWN_RESET,
     REMOTE,
     SIGNS_OF_LIFE,
@@ -1041,6 +1043,105 @@ class TestAnEnginesOwnResetInTheMiddleOfAList:
             refused(tensor_engine.FAULT_ABORTED, at=1),
             refused(at=0),
         )
+
+
+@pytest.mark.engine_needs(CRASHES)
+class TestAnEngineThatHasCrashed:
+    """In the second of three steps: the first copies A to B, and the third
+    to D."""
+
+    @pytest.fixture
+    def engine_that_crashes(self, engine):
+        return replace(engine, **engine.crash.changes)
+
+    @pytest.fixture
+    def card(self, engine_that_crashes):
+        return CardWithAnEngine(engine_that_crashes)
+
+    def it_crashes(self, card):
+        """The CPU's part that has it crash. Returns how the list ended."""
+        crash = card.engine.crash
+        yield sp.write32(A.address, SPAM)
+        for place in (B, D):
+            yield sp.write32(place.address, 0)
+        return (
+            yield from card.carry_out(
+                [
+                    copy(A, B),
+                    Step(crash.operation, [], C, crash.parameters),
+                    copy(A, D),
+                ]
+            )
+        )
+
+    def test_says_so_and_at_which_step(self, card):
+        ended = card.play(self.it_crashes(card))
+
+        assert ended == refused(tensor_engine.FAULT_TRAPPED, at=1)
+
+    def test_has_done_the_steps_before_and_not_the_rest(self, card):
+        def part():
+            yield from self.it_crashes(card)
+            yield from card.a_while()
+            return (yield from look_at(B, D))
+
+        assert card.play(part()) == [SPAM, 0]
+
+    def test_interrupts_as_any_error_does(self, card):
+        def part():
+            yield from card.write(tensor_engine.INTERRUPT_ENABLE, ERROR_BIT)
+            yield from self.it_crashes(card)
+            return (yield from card.is_interrupted())
+
+        assert card.play(part())
+
+    def test_takes_no_other_list(self, card):
+        def part():
+            yield from self.it_crashes(card)
+            # What firmware does with a list that has ended.
+            yield from card.write(STATUS, ALL_ONES)
+            yield from card.abort()
+            yield from card.write(tensor_engine.LIST_ADDRESS, LIST)
+            yield from card.write(tensor_engine.LIST_LENGTH, 1)
+
+        card.play(part())
+
+        with pytest.raises(sp.BusError):
+            card.play(
+                card.write(tensor_engine.COMMAND, tensor_engine.COMMAND_RUN)
+            )
+
+    @pytest.mark.parametrize(
+        "reset",
+        [
+            pytest.param(
+                reset_it_alone,
+                marks=pytest.mark.engine_needs(OWN_RESET),
+                id="its own",
+            ),
+            pytest.param(CardWithAnEngine.reset, id="the card's"),
+        ],
+    )
+    def test_is_mended_by_a_reset(self, card, reset):
+        def part():
+            yield from self.it_crashes(card)
+            yield from reset(card)
+            said = yield from card.how_it_ended()
+            ended = yield from card.carry_out([copy(A, C)])
+            return said, ended, (yield from look_at(C))
+
+        assert card.play(part()) == ((0, 0, 0), DONE, [SPAM])
+
+    def test_leaves_the_cards_other_engines_well(self, engine_that_crashes):
+        card = CardWithAnEngine(engine_that_crashes, engines=2)
+        other = card.of(1)
+
+        def part():
+            yield from self.it_crashes(card)
+            ended = yield from other.carry_out([copy(A, C)])
+            return ended, (yield from look_at(C))
+
+        assert card.play(part()) == (DONE, [SPAM])
 
 
 @pytest.mark.parametrize(
