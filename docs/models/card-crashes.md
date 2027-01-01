@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Of this only the 🎭 engine's part is built**, and the card's words for a crash and its dump: the engine says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet, and none says a word of this. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the hardware's part, and the words.** The 🎭 engine says that it is alive, it can be reset by itself, and it fails when asked to. The card's words for a crash and for its dump are in `regs/`, and the host can give room for one (`DUMP_ROOM`). No firmware uses any of it yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -174,6 +174,14 @@ A card that does not report errors contains a crash just the same. It has no eve
 
 **Straight into the host's memory.** The host makes room right after the last slot of the [event ring](card-errors.md#the-event-ring), 64 KiB, and says so with one bit, `DUMP_ROOM`, beside the ring's `ENABLE`. The card copies a dump there by DMA, and the bit clears as the record's tail is written. The room is the host's then. Once it has taken the dump, it sets the bit again.
 
+**How the frontend knows which tail is a dump's**: the firmware says so in the write itself, with a bit beside the slot's number, `EVENT_TAIL.DUMP`. So the host never sees the record without the room, or the room without the record, and there is nothing for the frontend to remember. *Turned down*:
+
+- **Any record takes the room.** An error of the memory would cost the next crash its dump.
+- **The firmware clears the bit itself, in `EVENT_STATUS`**, a write before the tail's. Its other bits are cleared by writing ones, and firmware that writes back what it read would give the room away unused.
+- **The frontend reads the record as it goes by.** It [touches nothing in the host's memory](accelerator-frontend.md#what-it-stands-for), and the DMA engine goes past it.
+
+**The host takes the room back with the ring**, by disabling it and waiting for `RELEASING`. It cannot do so by clearing the bit: a dump may be half written, and only the ring has a way for the firmware to say that it has let go.
+
 Why not keep it in the card's memory, for the host to fetch with a request?
 
 - **On a card with no data channels the driver has nobody to ask.** The control channel is the program's that has the card open, and it may be the one that crashed.
@@ -247,7 +255,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 
 ## The new words and numbers
 
-✅ is in `regs/`, and 🚧 is not yet. No message changes its size.
+✅ All of it is in `regs/`. No message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
@@ -256,8 +264,9 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 | The identity's `ENGINES`, at `0x3C` | ✅ `RETIRED` | bits 23 to 16: how many engines are not used any more |
 | The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. No firmware says it yet: one does once it does all that this page asks |
 | An error's record | ✅ `CRASH`, `DUMP` | [as above](#what-the-card-says) |
-| The host's `EVENT_CONTROL` | 🚧 `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write |
-| The card's side of it, `EVENT_STATUS` | 🚧 `DUMP_ROOM` | bit 8, read only: the same bit |
+| The host's `EVENT_CONTROL` | ✅ `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write. Writing a one sets it, and a zero does nothing |
+| The card's side of it, `EVENT_STATUS` | ✅ `DUMP_ROOM` | bit 8, read only: the same bit |
+| And the card's `EVENT_TAIL` | ✅ `DUMP` | bit 31, write only: this record has a dump, and the room is the host's again |
 | The [engine's registers](tensor-engine.md#the-registers) | ✅ `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list, a new one each millisecond of a `WAIT` on the stand-in. |
 | | ✅ `RESET` | `0x20`: the engine is held in reset while bit 0 is set. The card's own reset clears it. |
 | | ✅ `FAULT` | 6 `TRAPPED`: the engine has crashed, and takes nothing more until it is reset |
@@ -305,7 +314,7 @@ Three things about an access to another card, for whoever builds this. All are t
 This is for 🐧 [the Linux driver](card-linux-driver.md). 🧵 The runtime does the first three where it works the card's registers itself.
 
 1. **Give room**: 64 KiB more behind the event ring, and `DUMP_ROOM` set once the ring is enabled, after every reset too.
-2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, with a line in the log.
+2. **At a record whose `DUMP` is not 0**, copy that many bytes out and set `DUMP_ROOM` again at once, with `ENABLE`, since a zero there would disable the ring. ⚠️ The card's word for how many is not trusted: more than there is room for is cut down to that, with a line in the log.
 3. **Log it**, one line, as for every error.
 4. **Hand the copy to the kernel's collector**, and forget it.
 
@@ -394,7 +403,7 @@ Each piece builds and is tested without the next.
 
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|
-| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, and operations that fail on purpose; 🚧 the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing |
+| 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on 🎭 the tensor engine, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
 | 2 | **The stand-in firmware**, and the suite both are held to | The stand-in's activations, which are in, and a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
 | 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and the DSP engine as for piece 2 | The suite of piece 2 |

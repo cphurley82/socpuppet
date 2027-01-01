@@ -171,6 +171,9 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     bool quieted = false;
     // The ID of the last of the runs the host wants stopped.
     std::uint32_t abort = 0;
+    // Whether the card may write a crash dump behind the ring of responses.
+    // Only the event ring ever has such room.
+    bool has_dump_room = false;
   };
 
   // The pair of rings every card has, and the pairs that this one has beside

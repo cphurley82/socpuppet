@@ -257,6 +257,15 @@ EVENT_CONTROL = 0x08C
 #: dropped, and reads back as 0, unless the card's own `STATUS.READY` is set
 #: and `EVENT_STATUS.RELEASING` is clear. Disabling the card clears it.
 EVENT_CONTROL_ENABLE = 1 << 0
+#: There are 64 KiB in the host's memory right after the ring's last slot, and
+#: they are the card's, for a crash dump. Write a one to give them, as the
+#: ring is enabled or later, and again once a dump has been taken out: the
+#: card clears it as it writes the record of an error that has a dump there.
+#: Write `ENABLE`'s one with it, since a zero there disables the ring. It is
+#: dropped while the ring is not enabled. Writing a zero here leaves it as it
+#: is, since the card may be writing there: to take the room back, disable the
+#: ring, which clears it, and wait until `EVENT_STATUS.RELEASING` is clear.
+EVENT_CONTROL_DUMP_ROOM = 1 << 1
 
 #: What the card says of the event ring.
 EVENT_STATUS = 0x090

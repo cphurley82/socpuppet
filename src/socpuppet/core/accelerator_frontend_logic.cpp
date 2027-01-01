@@ -45,6 +45,13 @@ void SetHigh(std::uint64_t& into, std::uint32_t value) {
   into = (into & 0xFFFF'FFFF) | (std::uint64_t{value} << 32U);
 }
 
+// What a register reads as, with `bit` set in it too if `condition` holds.
+std::optional<std::uint32_t> WithBitIf(bool condition, std::uint32_t bit,
+                                       std::optional<std::uint32_t> value) {
+  if (value && condition) *value |= bit;
+  return value;
+}
+
 // The bits of a data channel's status register that may interrupt the CPU,
 // which are all of them.
 constexpr std::uint32_t kChannelCanInterrupt =
@@ -264,6 +271,7 @@ void AcceleratorFrontendLogic::Channel::Disable() {
   enabled = false;
   ready = false;
   asking = false;
+  has_dump_room = false;
   events |= ACCELERATOR_FRONTEND_STATUS_DISABLED;
 }
 
@@ -440,7 +448,10 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
                (straps_.forwarder_offset != 0 ? 1U : 0U);
       }
       if (const auto within = HostsEventRegister(offset)) {
-        return EventRing().ReadHostRegister(*within);
+        return WithBitIf(EventRing().has_dump_room &&
+                             offset == ACCELERATOR_RINGS_EVENT_CONTROL,
+                         ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM,
+                         EventRing().ReadHostRegister(*within));
       }
       return Control().ReadHostRegister(offset);
   }
@@ -517,6 +528,10 @@ bool AcceleratorFrontendLogic::WriteCardsHostRegister(std::uint64_t offset,
           SetChannelEnabled(
               EventRing(),
               (value & ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE) != 0);
+          if ((value & ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM) != 0 &&
+              EventRing().enabled) {
+            EventRing().has_dump_room = true;
+          }
           return true;
         }
         if (offset == ACCELERATOR_RINGS_EVENT_HEAD) died_unseen_ = false;
@@ -613,7 +628,10 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
         return 0U;
       }
       if (const auto within = CpusEventRegister(offset)) {
-        return EventRing().ReadCpuRegister(*within);
+        return WithBitIf(EventRing().has_dump_room &&
+                             offset == ACCELERATOR_FRONTEND_EVENT_STATUS,
+                         ACCELERATOR_FRONTEND_EVENT_STATUS_DUMP_ROOM,
+                         EventRing().ReadCpuRegister(*within));
       }
       return Control().ReadCpuRegister(offset);
   }
@@ -701,6 +719,15 @@ bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
       boot_log_length_ = value;
       boot_events_ |= ACCELERATOR_RINGS_BOOT_STATUS_LOG;
       break;
+    case ACCELERATOR_FRONTEND_EVENT_TAIL:
+      if (!straps_.reports_errors) return false;
+      // The room is the host's again in the write that shows it the record.
+      if ((value & ACCELERATOR_FRONTEND_EVENT_TAIL_DUMP) != 0) {
+        EventRing().has_dump_room = false;
+      }
+      return EventRing().WriteCpuRegister(
+          ACCELERATOR_FRONTEND_CHANNEL_RESPONSE_TAIL,
+          value & ACCELERATOR_FRONTEND_EVENT_TAIL_SLOT_MASK);
     default:
       if (const auto within = CpusEventRegister(offset)) {
         return EventRing().WriteCpuRegister(

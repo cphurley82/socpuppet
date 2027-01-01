@@ -197,6 +197,10 @@ addrmap accelerator_frontend {
             sw = rw; onwrite = woclr;
             desc = "The host has read records: it wrote `EVENT_HEAD`.";
         } EVENTS_READ[3:3] = 0;
+        field {
+            sw = r;
+            desc = "There is room in the host's memory for a crash dump, 64 KiB right after the ring's last slot: the host's `EVENT_CONTROL.DUMP_ROOM`. It raises no interrupt, and goes with the ring when the host disables it.";
+        } DUMP_ROOM[8:8] = 0;
     } EVENT_STATUS @ 0x90;
 
     accelerator_event_base_low_r EVENT_BASE_LOW @ 0x94;
@@ -207,7 +211,13 @@ addrmap accelerator_frontend {
     EVENT_SLOTS.VALUE->sw = r;
     accelerator_event_head_r EVENT_HEAD @ 0xA0;
     EVENT_HEAD.VALUE->sw = r;
-    accelerator_event_tail_r EVENT_TAIL @ 0xA4;
+
+    // Not the host's own type of register: the host has no `DUMP` in it.
+    reg {
+        desc = "The card's: where the host reads how far its records go, and who has the room for a dump, in one write.";
+        field { sw = rw; desc = "The slot after the last record the firmware has written. When it moves on from the head, the ring was empty and is not, the host is interrupted."; } SLOT[30:0] = 0;
+        field { sw = w; desc = "The last of these records has a crash dump, and the room for one is the host's again: `EVENT_STATUS.DUMP_ROOM` clears with this write. Reads as zero."; } DUMP[31:31] = 0;
+    } EVENT_TAIL @ 0xA4;
 
     reg {
         desc = "How many errors since the card was powered on or reset have no record, as the host reads it. What is written is added to it, so the firmware writes 1 for an error that the ring has no room for, or that comes while there is no ring.";

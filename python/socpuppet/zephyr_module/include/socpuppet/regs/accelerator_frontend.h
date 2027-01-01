@@ -324,6 +324,12 @@
 #define ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED    (1U << 1U)
 /* The host has read records: it wrote `EVENT_HEAD`. */
 #define ACCELERATOR_FRONTEND_EVENT_STATUS_EVENTS_READ (1U << 3U)
+/*
+ * There is room in the host's memory for a crash dump, 64 KiB right after the
+ * ring's last slot: the host's `EVENT_CONTROL.DUMP_ROOM`. It raises no
+ * interrupt, and goes with the ring when the host disables it.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_STATUS_DUMP_ROOM   (1U << 8U)
 
 /*
  * The host's: where in its memory the event ring is, the low 32 bits. Set it
@@ -349,12 +355,22 @@
 #define ACCELERATOR_FRONTEND_EVENT_HEAD 0x0A0U
 
 /*
- * The card's: the slot after the last record it has written. When it moves on
- * from the head, the ring was empty and is not, the card interrupts on
- * `EVENT_VECTOR`. It moves once more on a card that has died, for the record
- * of what it died of.
+ * The card's: where the host reads how far its records go, and who has the
+ * room for a dump, in one write.
  */
-#define ACCELERATOR_FRONTEND_EVENT_TAIL 0x0A4U
+#define ACCELERATOR_FRONTEND_EVENT_TAIL            0x0A4U
+/*
+ * The slot after the last record the firmware has written. When it moves on
+ * from the head, the ring was empty and is not, the host is interrupted.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_TAIL_SLOT_MASK  0x7FFFFFFFU
+#define ACCELERATOR_FRONTEND_EVENT_TAIL_SLOT_SHIFT 0U
+/*
+ * The last of these records has a crash dump, and the room for one is the
+ * host's again: `EVENT_STATUS.DUMP_ROOM` clears with this write. Reads as
+ * zero.
+ */
+#define ACCELERATOR_FRONTEND_EVENT_TAIL_DUMP       (1U << 31U)
 
 /*
  * How many errors since the card was powered on or reset have no record, as

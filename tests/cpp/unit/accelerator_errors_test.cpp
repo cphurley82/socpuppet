@@ -99,6 +99,26 @@ struct Rig {
   void FirmwareRecords(std::uint32_t tail) {
     CpuWrite(ACCELERATOR_FRONTEND_EVENT_TAIL, tail);
   }
+  // The same, of a record that has a crash dump beside it.
+  void FirmwareRecordsWithADump(std::uint32_t tail) {
+    CpuWrite(ACCELERATOR_FRONTEND_EVENT_TAIL,
+             tail | ACCELERATOR_FRONTEND_EVENT_TAIL_DUMP);
+  }
+  // The host, whose event ring is enabled, says there is room for a dump.
+  void HostGivesRoom() {
+    HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+              ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE |
+                  ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM);
+  }
+  // Whether there is room for a dump, as each side reads it.
+  bool HostReadsRoom() const {
+    return (HostRead(ACCELERATOR_RINGS_EVENT_CONTROL).value_or(0) &
+            ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM) != 0;
+  }
+  bool CpuReadsRoom() const {
+    return (CpuRead(ACCELERATOR_FRONTEND_EVENT_STATUS).value_or(0) &
+            ACCELERATOR_FRONTEND_EVENT_STATUS_DUMP_ROOM) != 0;
+  }
   void HostHasReadRecords(std::uint32_t head) {
     HostWrite(ACCELERATOR_RINGS_EVENT_HEAD, head);
   }
@@ -124,6 +144,13 @@ Rig ACardThatIsUp() {
   Rig rig;
   rig.BringTheCardUp();
   rig.BringTheEventRingUp();
+  return rig;
+}
+
+// The same, whose host has given it room for a crash dump.
+Rig ACardWithRoomForADump() {
+  Rig rig = ACardThatIsUp();
+  rig.HostGivesRoom();
   return rig;
 }
 
@@ -353,6 +380,7 @@ TEST(WhenTheHostResetsACardThatHasDied, ItIsAsAtPowerOnAndTakesRequestsAgain) {
   rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE,
                ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE_ENABLED);
   rig.BringTheEventRingUp();
+  rig.HostGivesRoom();
   rig.FirmwareReports(kMemory, kCorrected);
   rig.FirmwareRecords(/*tail=*/1);
   rig.CpuWrite(ACCELERATOR_FRONTEND_EVENTS_LOST, 1);
@@ -527,6 +555,178 @@ TEST(WhenTheHostDisablesTheCard, ItsEventRingGoesWithItAndIsLetGoOfWithIt) {
   rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
                ACCELERATOR_FRONTEND_STATUS_DISABLED);
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS), 0U);
+}
+
+TEST(WhenTheHostGivesRoomForADump, BothSidesReadThatThereIs) {
+  Rig rig = ACardThatIsUp();
+  ASSERT_FALSE(rig.HostReadsRoom());
+  ASSERT_FALSE(rig.CpuReadsRoom());
+
+  rig.HostGivesRoom();
+
+  EXPECT_TRUE(rig.HostReadsRoom());
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostGivesRoomForADumpAsItEnablesTheEventRing, ItIsGiven) {
+  Rig rig;
+  rig.BringTheCardUp();
+
+  rig.HostGivesRoom();
+
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostGivesRoomForADumpWithNoEventRing, ThereIsNone) {
+  Rig rig;
+  rig.BringTheCardUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM);
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostGivesRoomForADump, TheCpuIsNotInterrupted) {
+  Rig rig = ACardThatIsUp();
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_INTERRUPT_ENABLE, 0xFFFF'FFFF);
+
+  rig.HostGivesRoom();
+
+  EXPECT_FALSE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenTheFirmwareWritesARecordWithADump, TheHostIsToldOfItAsOfAnyOther) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.FirmwareRecordsWithADump(/*tail=*/1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 1U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_TAIL), 1U);
+  EXPECT_TRUE(rig.Interrupted(kEventLine));
+}
+
+TEST(WhenTheFirmwareWritesARecordWithADump, TheRoomIsTheHostsAgain) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.FirmwareRecordsWithADump(/*tail=*/1);
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheFirmwareWritesARecordWithNoDump, TheRoomIsStillTheCards) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_TRUE(rig.HostReadsRoom());
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostHasTakenADumpAndGivesItsRoomAgain, TheCpuReadsThatThereIs) {
+  Rig rig = ACardWithRoomForADump();
+  rig.FirmwareRecordsWithADump(/*tail=*/1);
+
+  rig.HostGivesRoom();
+
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostGivesRoomForADumpAgain, TheEventRingGoesOnFromWhereItWas) {
+  Rig rig = ACardWithRoomForADump();
+  rig.FirmwareRecordsWithADump(/*tail=*/1);
+
+  rig.HostGivesRoom();
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 1U);
+}
+
+TEST(WhenTheHostGivesRoomForADumpAndDoesNotSayThatTheEventRingIsEnabled,
+     TheRingIsDisabledAndThereIsNoRoom) {
+  Rig rig = ACardThatIsUp();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_DUMP_ROOM);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_CONTROL), 0U);
+}
+
+// The card may be writing a dump there. The host takes the room back with the
+// ring, and waits for the card to let go of both.
+TEST(WhenTheHostWritesThatTheEventRingIsEnabledAndNothingOfRoom,
+     TheRoomIsStillTheCards) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL,
+                ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+
+  EXPECT_TRUE(rig.HostReadsRoom());
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheFirmwareWritesOnesToAllOfTheEventStatus, TheRoomForADumpStays) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_STATUS, 0xFFFF'FFFF);
+
+  EXPECT_TRUE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostDisablesTheEventRing, TheRoomForADumpGoesWithIt) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostDisablesTheCard, TheRoomForADumpGoesWithItsEventRing) {
+  Rig rig = ACardWithRoomForADump();
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostGivesRoomForADumpBeforeTheCardHasLetGoOfTheEventRing,
+     ThereIsNone) {
+  Rig rig = ACardWithRoomForADump();
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+
+  rig.HostGivesRoom();
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenTheHostEnablesTheEventRingAgain, ThereIsNoRoomForADumpUntilItGivesIt) {
+  Rig rig = ACardWithRoomForADump();
+  rig.HostWrite(ACCELERATOR_RINGS_EVENT_CONTROL, 0);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_EVENT_STATUS,
+               ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED);
+
+  rig.BringTheEventRingUp();
+
+  EXPECT_FALSE(rig.HostReadsRoom());
+  EXPECT_FALSE(rig.CpuReadsRoom());
+}
+
+TEST(WhenAHostThatGivesNoRoomForADumpIsHandedARecord,
+     NeitherSideReadsABitThatIsNewWithDumps) {
+  Rig rig = ACardThatIsUp();
+
+  rig.FirmwareRecords(/*tail=*/1);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_CONTROL),
+            ACCELERATOR_RINGS_EVENT_CONTROL_ENABLE);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_STATUS),
+            ACCELERATOR_RINGS_EVENT_STATUS_READY);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_EVENT_TAIL), 1U);
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_EVENT_STATUS), 0U);
 }
 
 TEST(WhenTheCardDies, TheHostIsInterruptedThoughItHasNoEventRing) {
