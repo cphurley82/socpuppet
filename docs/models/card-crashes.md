@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. The Zephyr firmware, 🧵 the runtime and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it, and does nothing with the dump yet. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -351,9 +351,9 @@ It is not one of the card's deaths, and does not count towards the three.
 
 ## 🧵 From Python
 
-🚧 A sketch, of names that do not exist yet. It is the same on the scripted host and under Linux:
+Here `handle` is a loaded program of spam's that answers a float with a float, and `x` is what it is given:
 
-```text
+```python
 running = yield from spam.activate(handle)
 try:
     output = yield from spam.run(running, x, 4)
@@ -362,6 +362,9 @@ except sp.WorkloadCrashed as crash:              # an sp.AcceleratorError
     yield from spam.restart(running)             # the same handle, good again
     output = yield from spam.run(running, x, 4)
 ```
+
+- **`sp.WorkloadCrashed`** is raised by the run that was on the engine, and by every later one until the restart. `step` is where the engine crashed. It is `None` if the engine could not say, and if the run was refused because the workload had crashed before it: then `was_refused` is true, and none of the run was done.
+- **`restart`** returns the activation, with the same handle, so that `running` is good again. ⚠️ Its `engines` may be others, if the one it had did not come back from its reset. Then `restart` can raise `sp.NoEngine` too. One that has not crashed is refused with `BAD_HANDLE`.
 
 What the user has to do depends on what their program keeps:
 
@@ -372,9 +375,10 @@ What the user has to do depends on what their program keeps:
 | Exports memory to other cards | Stop the other cards' runs, then `unload` and `load` on this one, and start the group again. |
 | Crashes every time | Look at the step it names. It is a bug, and the dump is there to help find it. |
 
+- 🐧 **Under Linux both are the same today**: the card's driver passes the answers on and does not read them. It knows nothing of crashes until [it is taught to](#how-it-is-cut-up). So its line in the kernel's log is the one of a step that the engine refused, with no word of a crash, and it gives the card no room, so there is no dump.
 - **The runtime restarts nothing by itself**, for the reason the card does not: only the user knows what was lost.
-- **`sp.CrashDump.from_bytes(data)`** takes a dump apart, from the file as well as from the runtime: `dump.reason`, `dump.step`, `dump.descriptors`, `dump.operands`. Printed, it is a page for a person.
-- **`card.errors()`** has the records, and on the scripted host `card.crash_dumps` the last few dumps. Under Linux that list is empty, as `records` is, since both went to the kernel.
+- 🚧 **`sp.CrashDump.from_bytes(data)`** takes a dump apart, from the file as well as from the runtime: `dump.reason`, `dump.step`, `dump.descriptors`, `dump.operands`. Printed, it is a page for a person.
+- 🚧 **`card.errors()`** has the records, and on the scripted host `card.crash_dumps` the last few dumps. Under Linux that list is empty, as `records` is, since both went to the kernel.
 
 ## How it is tested
 

@@ -278,6 +278,7 @@ When the card says no, the runtime raises an `sp.AcceleratorError` whose `status
 | `NO_ENGINE`, which is an `sp.NoEngine` | From `activate`: no engine is idle | Ask again if one was only on a borrowed run, or deactivate something |
 | `NO_ENGINE`, again an `sp.NoEngine` | From a run that named a program: activations have every engine | Deactivate something, then run it again or activate it |
 | `ACTIVATED` | A run, an `unload` or an `activate` named a program that is activated | Name its activation, or deactivate it first |
+| `CRASHED`, which is an `sp.WorkloadCrashed` | The engine crashed under the run, or had before it | `restart(running)`, and [what the page on crashes says](card-crashes.md#-from-python) |
 | `BAD_HANDLE` | It is no longer there, or it is the other kind of handle | Use what `load()` or `activate()` gave |
 | `UNKNOWN_OPCODE` | From `activate`: the firmware is from before activations, which the runtime finds out before it sends anything | Name the program itself in the run, or give the card newer firmware |
 

@@ -1255,3 +1255,32 @@ class TestWhenACardDiedUnderItsRun:
         assert how_it_ended(died) == (
             "was lost as its card died (MEMORY, at 0x10)"
         )
+
+
+class TestWhenTheEngineOfACardsRunCrashed:
+    @pytest.mark.parametrize(
+        ("detail", "said"),
+        [
+            pytest.param(2, "ended CRASHED at step 2", id="at a step"),
+            pytest.param(
+                accelerator_response.DETAIL_UNKNOWN_STEP,
+                "ended CRASHED, at a step its engine could not say",
+                id="nobody knows where",
+            ),
+            pytest.param(
+                accelerator_response.DETAIL_NOT_STARTED,
+                "was refused, for a crash before it",
+                id="before it",
+            ),
+        ],
+    )
+    def test_how_the_run_ended_says_where_or_that_it_had_before(
+        self, detail, said
+    ):
+        crash = sp.WorkloadCrashed(
+            "It crashed.",
+            status=accelerator_response.STATUS_CRASHED,
+            detail=detail,
+        )
+
+        assert how_it_ended(crash) == said

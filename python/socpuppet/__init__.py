@@ -85,6 +85,7 @@ from socpuppet.errors import (
     SlirpUnavailable,
     StaleHandle,
     VirtioError,
+    WorkloadCrashed,
 )
 from socpuppet.ethernet_cable import EthernetCable
 from socpuppet.fabric_manager import FabricManager, LinkTraffic
@@ -245,6 +246,7 @@ __all__ = [
     "VirtioRng",
     "VirtioRngHost",
     "Watchdog",
+    "WorkloadCrashed",
     "expect32",
     "ms",
     "now",

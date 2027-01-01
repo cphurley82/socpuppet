@@ -65,6 +65,7 @@ from socpuppet.errors import (
     FabricNotReady,
     NoEngine,
     StaleHandle,
+    WorkloadCrashed,
 )
 from socpuppet.grid_routing import GridShape
 from socpuppet.ops import Steps
@@ -596,8 +597,15 @@ def how_it_ended(outcome: Outcome) -> str:
     """How a card's run ended, in a few words.
 
     That is "finished", "ended ABORTED at step 3", "was lost to a reset of
-    its card", or "was lost as its card died" and what the card died of.
+    its card", or "was lost as its card died" and what the card died of. Of a
+    crash there may be no step to say.
     """
+    if isinstance(outcome, WorkloadCrashed) and outcome.step is None:
+        return (
+            "was refused, for a crash before it"
+            if outcome.was_refused
+            else "ended CRASHED, at a step its engine could not say"
+        )
     if isinstance(outcome, AcceleratorError):
         return f"ended {status_name(outcome.status)} at step {outcome.detail}"
     if isinstance(outcome, CardWasReset) and outcome.death is not None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from socpuppet.regs import accelerator_response
+
 if TYPE_CHECKING:
     from socpuppet.accelerator_errors import CardDeath
 
@@ -36,6 +38,37 @@ class CardMemoryError(AcceleratorError):
     again, which writes its memory afresh. `detail` is the step a run was at,
     if one was under way (docs/models/card-errors.md).
     """
+
+
+class WorkloadCrashed(AcceleratorError):
+    """The engine that a program was on crashed, and its workload with it.
+
+    🎓 The card resets that engine alone, and nobody else's work notices. It
+    starts nothing over by itself, since only the user knows what the crash
+    cost them: an activation takes runs again once the user has restarted it
+    (`CardUser.restart`). The message says what to do
+    (docs/models/card-crashes.md).
+    """
+
+    @property
+    def was_refused(self) -> bool:
+        """Whether nothing was done, for a crash before this request.
+
+        False for the run that was on the engine as it crashed.
+        """
+        return self.detail == accelerator_response.DETAIL_NOT_STARTED
+
+    @property
+    def step(self) -> int | None:
+        """The step that the engine crashed at, counted from 0.
+
+        None if the engine could not say, and if the request `was_refused`.
+        """
+        is_a_step = self.detail not in (
+            accelerator_response.DETAIL_NOT_STARTED,
+            accelerator_response.DETAIL_UNKNOWN_STEP,
+        )
+        return self.detail if is_a_step else None
 
 
 class NoEngine(AcceleratorError):
