@@ -837,11 +837,13 @@ TEST(WhenTheCardWasNotMadeToReportItsErrors,
 
   EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_STATUS), 0U);
   EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL), 0U);
+  // It has no telemetry page either, and its host may ask where that is.
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_TELEMETRY), 0U);
   // Everything between the last of the registers every card has and the
   // first data channel.
   for (std::uint64_t offset = ACCELERATOR_RINGS_EVENT_CONTROL;
        offset < ACCELERATOR_RINGS_CHANNEL; offset += 4) {
-    // One among them is about no error, and every card's host may read it.
+    // All but the one that says where the telemetry page is, read above.
     if (offset != ACCELERATOR_RINGS_TELEMETRY) {
       EXPECT_EQ(rig.HostRead(offset), std::nullopt) << "at " << offset;
     }
