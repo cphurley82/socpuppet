@@ -343,6 +343,8 @@ vLLM publishes its builds for the CPU on GitHub rather than PyPI, so the group n
 
 ✅ The tests of the plugin run once it is there, and without it each is skipped, saying so. Those that serve stories42M fetch it from the Hub into `build/models/` the first time, 167 MB, with llama2.c's tokenizer from GitHub, and those that serve from a grid fetch smol_llama-220M-GQA, 436 MB, Apache-2.0. ⚠️ stories42M is MIT, and its tokenizer is Llama 2's, Meta's, as llama2.c's repository carries it.
 
+💡 Some of them ask plain vLLM, on this machine's CPU, for the answer the cards must give. Triton compiles its kernels the first time, about 5 s of it on a 24-core machine, and the tests have it keep them in `build/triton-cache`, 12 MB, where a run of yours would use `~/.triton/cache`. ⚠️ That one is shared by every checkout, and vLLM stops with an error once the checkout that compiled the kernels in it is deleted (`libsleef.so.3: cannot open shared object file`). If you run vLLM from several, set `TRITON_CACHE_DIR` for each ([upstream.md](upstream.md#triton)).
+
 🐧 For vLLM on Linux in the QEMU guest as well, with step 8's guest built, the vLLM guest has a root disk of its own, with glibc, Python, PyTorch and vLLM at the versions `uv.lock` pins:
 
 ```sh

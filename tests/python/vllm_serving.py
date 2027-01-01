@@ -139,6 +139,11 @@ STEPS = {
 #: it saw one, and fail.
 _QUIET_CPU = {"VLLM_CPU_KVCACHE_SPACE": "1", "CUDA_VISIBLE_DEVICES": ""}
 _REPO = Path(__file__).parents[2]
+#: Where Triton, the compiler of plain vLLM's kernels on the CPU, keeps
+#: them: in this checkout, not in ~/.triton/cache. ⚠️ Each kernel has the
+#: path of the Triton that compiled it written in, and no other checkout
+#: can load it once that one is gone.
+_TRITON_CACHE = _REPO / "build" / "triton-cache"
 #: Seconds a run may take: five times the slowest seen, Zephyr's cards with
 #: every core of a 24-core machine busy, about two minutes.
 PATIENCE = 600
@@ -220,6 +225,7 @@ def its_environment(more):
     return {
         **os.environ,
         **_QUIET_CPU,
+        "TRITON_CACHE_DIR": str(_TRITON_CACHE),
         "PYTHONPATH": os.pathsep.join(
             [str(_REPO / "python"), os.environ.get("PYTHONPATH", "")]
         ),
