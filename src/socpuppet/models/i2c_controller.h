@@ -46,6 +46,7 @@ class I2cController : public CommandDevice<I2cControllerLogic> {
 
   void StartAgain() {
     logic_.Reset();
+    Abandon();
     LineMayHaveChanged();
   }
 
