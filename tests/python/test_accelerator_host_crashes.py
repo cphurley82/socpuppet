@@ -25,13 +25,24 @@ from crashing_cards import (
     crashing_the_first_time,
 )
 from old_card import firmware_that_speaks
+from socpuppet import tensor_operations
 from socpuppet.accelerator_host import reset_through_its_register
 from socpuppet.boards.accelerator import (
     accelerator,
     bring_up_the_card,
+    bring_up_the_cards,
+    bring_up_the_switch,
     card_registers,
+    scripted_firmware,
 )
 from socpuppet.boards.scripted_host import RAM_SIZE
+from socpuppet.collectives import (
+    activate_together,
+    deactivate_together,
+    finish_together,
+    load_together,
+    run_together,
+)
 from socpuppet.regs import (
     accelerator_dump,
     accelerator_identity,
@@ -403,6 +414,103 @@ class TestACardThatIsGivenNoRoomForADump:
 
         assert [record.event.dump for record in errors.records] == [0]
         assert dumps == ()
+
+
+class TestWhenOneCardOfASplitModelCrashes:
+    def test_the_group_is_right_again_once_all_its_programs_are_loaded_again(
+        self,
+    ):
+        """💡 One card's engine hangs before the cards add their parts up, and
+        by the time that is noticed the others have sent each other theirs. Each
+        has counted a part that it never took. Were only the crashed card's
+        program loaded again, one would take that for the part of a card that is
+        late."""
+
+        def steps(cards, ids):
+            images = [
+                adding_up_together(rank, ids, crashes=rank == 0)
+                for rank in range(len(ids))
+            ]
+            handles = yield from load_together(cards, images)
+            running = yield from activate_together(cards, handles)
+            with pytest.raises(sp.CollectiveError) as failure:
+                yield from run_together(
+                    cards, running, floats(1, 10, 100), [FLOAT] * 3
+                )
+            yield from deactivate_together(cards, running)
+            for card, handle in zip(cards, handles, strict=True):
+                yield from card.unload(handle)
+            handles = yield from load_together(cards, images)
+            running = yield from activate_together(cards, handles)
+            sums = yield from run_with_the_last_one_late(
+                cards, running, floats(2, 20, 200)
+            )
+            return str(failure.value), sums
+
+        told, sums = on_linked_cards(steps)
+
+        assert "card 0's run ended CRASHED at step 0" in told
+        assert sums == floats(222, 222, 222)
+
+
+def floats(*numbers):
+    """Each of `numbers` as the card takes it."""
+    return [a_float(number) for number in numbers]
+
+
+def run_with_the_last_one_late(cards, handles, inputs):
+    """Run a group's programs, the last a while after the others. Returns
+    their outputs."""
+    *early, late = zip(cards, handles, inputs, strict=True)
+    jobs = []
+    for card, handle, input_ in early:
+        jobs.append((yield from card.execute(handle, input_, FLOAT)))
+    yield sp.wait(LONG_ENOUGH)
+    card, handle, input_ = late
+    jobs.append((yield from card.execute(handle, input_, FLOAT)))
+    return (yield from finish_together(cards, jobs))
+
+
+def adding_up_together(rank, ids, *, crashes):
+    """The image of rank `rank`'s program of a split model: each card answers
+    with the sum of what they were all given. One that `crashes` does so at its
+    first step, the first time."""
+    program = sp.Program()
+    part = program.input(FLOAT)
+    if crashes:
+        program.step(FAILS_ONCE, [part], part)
+    communicator = sp.Communicator(program, rank=rank, ids=ids, capacity=64)
+    program.output(communicator.all_reduce(part))
+    return program.image()
+
+
+def on_linked_cards(steps):
+    """Runs `steps(cards, ids)` as the host of three cards, linked and with
+    their IDs, each with 🎭 the stand-in for its firmware. Returns what they
+    return."""
+    ids = (0x0A, 0x2B, 0x3C)
+    returned = []
+
+    def host():
+        cards = yield from bring_up_the_cards()
+        switch = yield from bring_up_the_switch()
+        yield from sp.FabricManager(switch, cards).bring_up(ids)
+        returned.append((yield from steps(cards, ids)))
+
+    board = accelerator(
+        host=host,
+        firmware=[scripted_firmware().script for _ in ids],
+        cards=len(ids),
+        scale_up=True,
+        operations={
+            **tensor_operations.OPERATIONS,
+            FAILS_ONCE: crashing_the_first_time(sp.EngineFailure.HUNG),
+        },
+    )
+    board.platform.build()
+    board.platform.run_until(lambda: bool(returned), timeout=PATIENCE)
+    assert returned, "The host's script did not get to its end."
+    return returned[0]
 
 
 def put_aside_before_the_answer_is_looked_for(steps):

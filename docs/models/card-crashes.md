@@ -125,7 +125,7 @@ It is an `ACTIVATE` that names the crashed activation in place of a program. The
 - A restart waits until the engine has answered after its reset and the dump is written, and so does a `DEACTIVATE`. The channel's later requests wait behind it.
 - Bad memory goes before a crash: a program that has both is refused with `MEMORY_ERROR`, at a run and at a restart. A crash goes before the rest of what a run is refused for.
 
-⚠️ **A program that exports memory to other cards has to be loaded again.** The cards of a split model count each other's steps in words of that memory, and after a crash the counts no longer agree. So the card shuts the program's window when it crashes, as it does for [bad memory](card-errors.md#what-the-firmware-has-to-do), and refuses to run or activate it, with `CRASHED`, until it is unloaded. The other cards' runs are waiting for this one, and their host stops them as it does when any card of a group fails.
+⚠️ **A program that exports memory to other cards has to be loaded again.** The cards of a split model count each other's steps in words of that memory, and after a crash the counts no longer agree. So the card shuts the program's window when it crashes, as it does for [bad memory](card-errors.md#what-the-firmware-has-to-do), and refuses to run or activate it, with `CRASHED`, until it is unloaded. The other cards' runs are waiting for this one, and their host stops them as it does when any card of a group fails. Then their programs are loaded again too, [as after any abort](accelerator-card.md#when-a-run-is-stopped): a run that was stopped can leave a part counted that its card never took. In the next run that card would take it for the part of one that is late, and answer with a wrong sum and no error.
 
 ```mermaid
 stateDiagram-v2
@@ -372,7 +372,7 @@ What the user has to do depends on what their program keeps:
 |---|---|
 | Keeps nothing from run to run | `restart`, and run it again. |
 | Keeps something, such as a [key-value cache](tensor-engine.md#a-key-value-cache) | `restart`, and build it up again from the start: the conversation's tokens so far, once more through the model. |
-| Exports memory to other cards | Stop the other cards' runs, then `unload` and `load` on this one, and start the group again. |
+| Exports memory to other cards | Stop the other cards' runs, which [`finish_together`](../blade.md#the-collectives) does. Then load the group's programs again, on every card: `deactivate`, `unload` and `load`. |
 | Crashes every time | Look at the step it names. It is a bug, and the dump is there to help find it. |
 
 - 🐧 **Under Linux both are the same today**: the card's driver passes the answers on and does not read them. It knows nothing of crashes until [it is taught to](#how-it-is-cut-up). So its line in the kernel's log is the one of a step that the engine refused, with no word of a crash, and it gives the card no room, so there is no dump.

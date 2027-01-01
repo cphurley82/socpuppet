@@ -313,13 +313,13 @@ def adds_one(channel, handle, *, id_):
     return (yield from channel.output(FLOAT)) == a_float(1.5)
 
 
-def crashing_the_first_time():
+def crashing_the_first_time(failure=sp.EngineFailure.TRAPPED):
     """An operation that has its engine fail once, and then is a copy."""
     times = itertools.count()
 
     def operation(operands, parameters):
         if next(times) == 0:
-            return sp.EngineFailure.TRAPPED
+            return failure
         return bytes(operands[0])
 
     return operation
