@@ -33,6 +33,24 @@ platform.connect(i2c.irq, aplic.source30)
 
 `socpuppet.i2c.Ram(size=...)` is a memory of the shape Zephyr's `i2c_ram` test wants, an FRAM's or an EEPROM's (two kinds of small memory chip that keep their contents without power): a write sends two bytes of address, high one first, and then the bytes to put there; a read goes on from where the last write or read left off. The host takes devices as `host(i2c_devices={0x51: Ram()})`, and the shield `socpuppet_host_i2c_ram` (🎓 a shield is Zephyr's word for a description of hardware plugged into a board) puts one at 0x51.
 
+🎭 Two more stand in for the small chips that measure things, a simplified model of each, and say what 🧵 Python tells them to:
+
+| | What you set | What it answers as |
+|---|---|---|
+| `socpuppet.i2c.TemperatureSensor(celsius=25.0)` | `celsius`, from -55 to 125 | an LM75B, a temperature sensor |
+| `socpuppet.i2c.PowerMeter(watts=0.0)` | `watts`, from 0 to 491 | an INA226, which works out a power from a supply's voltage and the current through a small resistor |
+
+```python
+from socpuppet.i2c import PowerMeter, TemperatureSensor
+
+inlet, supply = TemperatureSensor(), PowerMeter()
+i2c = io.add("i2c", sp.I2cController(devices={0x48: inlet, 0x40: supply}))
+inlet.celsius = 96.0    # and now it is hot
+supply.answers = False  # its solder joint has cracked
+```
+
+Each has the registers of its chip, as the chip's public datasheet describes them: a write starts with a pointer, the number of a register, and a read gives the two bytes of the register the pointer was left at. What they leave out is the pin with which a real one says that a limit is passed: nothing happens when you heat one up, until firmware looks. They are written from the datasheets, and claim to be no more than what a driver sees.
+
 ### The registers
 
 <!-- regs:i2c_controller start -->
