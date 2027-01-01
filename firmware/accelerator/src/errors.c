@@ -100,17 +100,23 @@ void errors_hear(void)
 	}
 }
 
+/* Whether the host's event ring may be written to. */
+static bool there_is_a_ring(void)
+{
+	/* A ring of one slot can hold nothing, since one is always empty. Once
+	 * the host has disabled the ring nothing more is written to it: the
+	 * host is waiting for the firmware to let go. */
+	return events.slots >= 2 && (accelerator_frontend_events_happened(card_frontend) &
+				     ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED) == 0;
+}
+
 /*
  * Puts the record that is at CARD_EVENT_AT in the event ring. Returns false
  * if the host does not have it: there is no ring, or no room in it.
  */
 static bool post_the_record(void)
 {
-	/* A ring of one slot can hold nothing, since one is always empty. Once
-	 * the host has disabled the ring nothing more is written to it: the
-	 * host is waiting for the firmware to let go. */
-	if (events.slots < 2 || (accelerator_frontend_events_happened(card_frontend) &
-				 ACCELERATOR_FRONTEND_EVENT_STATUS_DISABLED) != 0) {
+	if (!there_is_a_ring()) {
 		return false;
 	}
 	uint32_t tail = accelerator_frontend_event_tail(card_frontend);
@@ -156,12 +162,23 @@ void errors_start(void)
 	watchdog_start();
 }
 
-/*
- * Reports an error: its source and its severity, ACCELERATOR_EVENT_SOURCE_*
- * and _SEVERITY_*, where it is, in the source's own terms, and whose work it
- * hit, or NULL if it was nobody's. Returns only if it is not FATAL.
- */
-static void report(uint32_t source, uint32_t severity, uint32_t where, const struct work *hit)
+/* An error, as its record has it. */
+struct error {
+	/* ACCELERATOR_EVENT_SOURCE_* and _SEVERITY_*. */
+	uint32_t source;
+	uint32_t severity;
+	/* Where it is, in the source's own terms. */
+	uint32_t where;
+	/* Whose work it hit, or NULL if it was nobody's. */
+	const struct work *hit;
+	/* The engine that it arose in, if it did in one, and how that has crashed,
+	 * ACCELERATOR_EVENT_ENGINE_CRASH_*, if it has. */
+	uint32_t engine;
+	uint32_t engine_crash;
+};
+
+/* Reports `error`. Returns only if it is not FATAL. */
+static void report_error(const struct error *error)
 {
 	/* Whether an error has been counted, and is neither recorded nor said to
 	 * have no record; and whether one that is FATAL has been reported, or
@@ -176,23 +193,25 @@ static void report(uint32_t source, uint32_t severity, uint32_t where, const str
 	if (dying) {
 		stop();
 	}
-	dying = severity == ACCELERATOR_EVENT_SEVERITY_FATAL;
+	dying = error->severity == ACCELERATOR_EVENT_SEVERITY_FATAL;
 
-	uint32_t sequence = accelerator_frontend_report(card_frontend, source, severity, where);
+	uint32_t sequence = accelerator_frontend_report(card_frontend, error->source,
+							error->severity, error->where);
 	uintptr_t at = CARD_EVENT_AT;
 
 	untold = true;
 	memset((void *)at, 0, ACCELERATOR_EVENT_SIZE);
 	put_word(at, ACCELERATOR_EVENT_SEQUENCE, sequence);
-	put_word(at, ACCELERATOR_EVENT_SOURCE, source);
-	put_word(at, ACCELERATOR_EVENT_SEVERITY, severity);
-	put_word(at, ACCELERATOR_EVENT_WHERE, where);
-	if (hit != NULL) {
+	put_word(at, ACCELERATOR_EVENT_SOURCE, error->source);
+	put_word(at, ACCELERATOR_EVENT_SEVERITY, error->severity);
+	put_word(at, ACCELERATOR_EVENT_WHERE, error->where);
+	if (error->hit != NULL) {
 		put_word(at, ACCELERATOR_EVENT_CHANNEL,
-			 ACCELERATOR_EVENT_CHANNEL_HIT | hit->channel);
-		put_word(at, ACCELERATOR_EVENT_REQUEST, hit->request);
-		put_word(at, ACCELERATOR_EVENT_ENGINE, hit->engine);
+			 ACCELERATOR_EVENT_CHANNEL_HIT | error->hit->channel);
+		put_word(at, ACCELERATOR_EVENT_REQUEST, error->hit->request);
 	}
+	put_word(at, ACCELERATOR_EVENT_ENGINE,
+		 error->engine | error->engine_crash << ACCELERATOR_EVENT_ENGINE_CRASH_SHIFT);
 	if (!post_the_record()) {
 		accelerator_frontend_say_unrecorded(card_frontend);
 	}
@@ -200,6 +219,21 @@ static void report(uint32_t source, uint32_t severity, uint32_t where, const str
 	if (dying) {
 		stop();
 	}
+}
+
+/* Reports an error that did not arise in an engine, but may have hit the work on
+ * one. What each says is as struct error has it. */
+static void report(uint32_t source, uint32_t severity, uint32_t where, const struct work *hit)
+{
+	const struct error error = {
+		.source = source,
+		.severity = severity,
+		.where = where,
+		.hit = hit,
+		.engine = hit != NULL ? hit->engine : 0,
+	};
+
+	report_error(&error);
 }
 
 void errors_look_at_the_memory(void)
@@ -263,6 +297,40 @@ void errors_report_the_engine(uint32_t step, const struct work *failed)
 		report(ACCELERATOR_EVENT_SOURCE_ENGINE, ACCELERATOR_EVENT_SEVERITY_CONTAINED, step,
 		       failed);
 	}
+}
+
+void errors_report_the_crash(const struct crash *crash)
+{
+	if (!reporting) {
+		return;
+	}
+	const struct error error = {
+		.source = ACCELERATOR_EVENT_SOURCE_ENGINE,
+		.severity = ACCELERATOR_EVENT_SEVERITY_CONTAINED,
+		.where = crash->step,
+		.hit = &crash->work,
+		.engine = crash->work.engine,
+		.engine_crash = crash->reason,
+	};
+
+	report_error(&error);
+}
+
+void errors_report_a_retirement(uint32_t number, bool was_the_last)
+{
+	if (!reporting) {
+		return;
+	}
+	const struct error error = {
+		.source = ACCELERATOR_EVENT_SOURCE_ENGINE,
+		.severity = was_the_last ? ACCELERATOR_EVENT_SEVERITY_FATAL
+					 : ACCELERATOR_EVENT_SEVERITY_CONTAINED,
+		.where = ACCELERATOR_EVENT_WHERE_UNKNOWN,
+		.engine = number,
+		.engine_crash = ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED,
+	};
+
+	report_error(&error);
 }
 
 /*

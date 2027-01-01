@@ -122,17 +122,37 @@ bool programs_condemn(uint32_t address, struct work *hit)
 			continue;
 		}
 		program->is_condemned = true;
-		if (program->handle == exporter) {
-			/* The port's window is still its, until it is unloaded,
-			 * but shut: no other card is to read what is bad. */
-			scale_up_port_close_window(card_port);
-		}
+		/* The port's window is still its, until it is unloaded, but
+		 * shut: no other card is to read what is bad. */
+		programs_shut_the_window_of(program);
 		const struct work *work = runs_work_on(program);
 
 		*hit = work != NULL ? *work : (struct work){.channel = program->channel};
 		return true;
 	}
 	return false;
+}
+
+uint32_t programs_why_refuse(const struct program *program)
+{
+	if (program->is_condemned) {
+		return ACCELERATOR_RESPONSE_STATUS_MEMORY_ERROR;
+	}
+	return program->is_out_of_step ? ACCELERATOR_RESPONSE_STATUS_CRASHED
+				       : ACCELERATOR_RESPONSE_STATUS_OK;
+}
+
+void programs_shut_the_window_of(const struct program *program)
+{
+	if (program->handle == exporter) {
+		scale_up_port_close_window(card_port);
+	}
+}
+
+void programs_note_the_crash_of(const struct program *program)
+{
+	/* The caller is not to write to a program, and this file is. */
+	programs[program - programs].is_out_of_step = program->export_length != 0;
 }
 
 static uint32_t held(void)
@@ -253,7 +273,8 @@ static uint32_t identify(const struct host_buffer *into)
 	put_word(at, ACCELERATOR_IDENTITY_FIRMWARE_VERSION, FIRMWARE_VERSION);
 	put_word(at, ACCELERATOR_IDENTITY_ENGINES,
 		 runs_engines() << ACCELERATOR_IDENTITY_ENGINES_COUNT_SHIFT |
-			 runs_idle_engines() << ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT);
+			 runs_idle_engines() << ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT |
+			 runs_retired_engines() << ACCELERATOR_IDENTITY_ENGINES_RETIRED_SHIFT);
 	/* Without its terminating zero: the name may fill its 16 bytes, and
 	 * the zeros after a shorter one are there already. */
 	memcpy((void *)(at + ACCELERATOR_IDENTITY_FIRMWARE_NAME), FIRMWARE_NAME,
@@ -565,8 +586,7 @@ enum answer programs_answer(uint32_t channel, const struct request *request,
 	case ACCELERATOR_REQUEST_OPCODE_EXECUTE:
 		return runs_execute(channel, request, response);
 	case ACCELERATOR_REQUEST_OPCODE_ACTIVATE:
-		runs_activate(channel, request, response);
-		break;
+		return runs_activate(channel, request, response);
 	case ACCELERATOR_REQUEST_OPCODE_DEACTIVATE:
 		return runs_deactivate(channel, request->handle, response);
 	case ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID:
