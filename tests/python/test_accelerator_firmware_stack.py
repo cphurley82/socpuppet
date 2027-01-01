@@ -14,6 +14,7 @@ from card_kinds import ZEPHYR, programs_of
 from card_programs import FLOAT, waiting_for_a_word
 from card_with_a_cpu import FIRMWARE
 from channel_host import ChannelHost, start_on_activations
+from crashing_cards import crashed, engines_that_fail
 from elf_files import place_in
 from event_host import EventHost, leaving_the_errors_to_the_test
 from socpuppet.boards.accelerator import (
@@ -25,6 +26,7 @@ from socpuppet.boards.accelerator import (
 from socpuppet.boards.accelerator_card import MOST_ENGINES
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import accelerator_response
+from tensor_engines import STAND_IN
 
 pytestmark = pytest.mark.platform
 
@@ -68,8 +70,13 @@ def used_of(stack):
     return len(above_the_sentinel.lstrip(bytes([UNUSED])))
 
 
-class TestTheStackWhenAnErrorIsReportedAndARunOnEveryEngineIsStopped:
-    def test_is_never_more_than_half_full(self, firmware):
+@pytest.fixture
+def stack_after(firmware):
+    """Runs `steps(events, channel, placed)` as the host of a card with every
+    engine there can be. Returns what they return, and how much of the stack
+    the firmware has used by then, from 0 to 1."""
+
+    def run(steps):
         programs = programs_of(ZEPHYR, firmware)
         place = place_in(firmware(FIRMWARE), "z_main_stack")
         returned = []
@@ -80,21 +87,16 @@ class TestTheStackWhenAnErrorIsReportedAndARunOnEveryEngineIsStopped:
                 registers=card_registers(0), memory=RAM_BASE + RAM_SIZE // 2
             )
             channel = ChannelHost(
-                1, registers=card_registers(0), memory=events.ring.stop
+                1, registers=card_registers(0), memory=events.room.stop
             )
-            returned.append(
-                (
-                    yield from runs_that_are_stopped_after_an_error(
-                        events, channel, board.card
-                    )
-                )
-            )
+            returned.append((yield from steps(events, channel, board.card)))
 
         board = accelerator(
             host=leaving_the_errors_to_the_test(host),
             channels=1,
             engines=MOST_ENGINES,
             errors=True,
+            **engines_that_fail(STAND_IN),
         )
         cpu = board.card.cpu.socket
         board.platform.build()
@@ -104,8 +106,34 @@ class TestTheStackWhenAnErrorIsReportedAndARunOnEveryEngineIsStopped:
         board.platform.run_until(lambda: bool(returned), timeout=sp.s(1))
 
         assert returned, "The host's script did not get to its end."
-        assert returned[0] == [accelerator_response.STATUS_ABORTED] * (
-            MOST_ENGINES
-        )
         used = used_of(board.platform.peek(place.start, len(place), via=cpu))
-        assert 0 < used <= len(place) * MOST_USED
+        return returned[0], used / len(place)
+
+    return run
+
+
+class TestTheStackWhenAnErrorIsReportedAndARunOnEveryEngineIsStopped:
+    def test_is_never_more_than_half_full(self, stack_after):
+        statuses, used = stack_after(runs_that_are_stopped_after_an_error)
+
+        assert statuses == [accelerator_response.STATUS_ABORTED] * MOST_ENGINES
+        assert 0 < used <= MOST_USED
+
+
+def a_crash_with_a_dump(events, channel, placed):
+    """Have a workload crash its engine, with room for its dump. Returns how
+    long that is."""
+    yield from events.enable()
+    yield from events.give_room()
+    yield from channel.enable()
+    yield from crashed(channel)
+    [record] = yield from events.take_records()
+    return record.dump
+
+
+class TestTheStackWhenAnEngineCrashesAndItsDumpIsWritten:
+    def test_is_never_more_than_half_full(self, stack_after):
+        dump, used = stack_after(a_crash_with_a_dump)
+
+        assert dump > 0
+        assert 0 < used <= MOST_USED

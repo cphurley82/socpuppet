@@ -78,11 +78,15 @@
  *
  *	if (... the ring is ready, and has room at its tail ...) {
  *		... copy a record that says `sequence` to the slot there ...
- *		recorded = accelerator_frontend_set_event_tail(dev, next);
+ *		recorded = accelerator_frontend_set_event_tail(dev, next, has_dump);
  *	}
  *	if (!recorded) {
  *		accelerator_frontend_say_unrecorded(dev);
  *	}
+ *
+ * A crash dump, if the record has one, is written before that, where
+ * accelerator_frontend_has_dump_room() is about: whole, but for what it has of
+ * `sequence`, which goes in between the report and the record.
  *
  * and that is the end of it for one that is FATAL: the frontend hears no
  * more of the firmware until the host has reset the card.
@@ -250,14 +254,22 @@ uint32_t accelerator_frontend_report(const struct device *dev, uint32_t source, 
 				     uint32_t where);
 
 /*
+ * Whether the host has given room for a crash dump, which is right after the
+ * event ring's last slot. It is the firmware's to write to until it moves the
+ * ring's tail on for a record that has a dump, or lets go of the ring.
+ */
+bool accelerator_frontend_has_dump_room(const struct device *dev);
+
+/*
  * The event ring's head, which the host moves on as it reads, and its tail,
  * which the firmware moves on as it writes each record. Moving the tail on
  * returns false if the frontend did not take it, since the host has disabled
- * the ring: the host then has no record.
+ * the ring: the host then has no record. If the record `has_dump`, the host
+ * has the room for that back in the same moment.
  */
 uint32_t accelerator_frontend_event_head(const struct device *dev);
 uint32_t accelerator_frontend_event_tail(const struct device *dev);
-bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail);
+bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail, bool has_dump);
 
 /* Says that the error that was just reported has no record. */
 void accelerator_frontend_say_unrecorded(const struct device *dev);

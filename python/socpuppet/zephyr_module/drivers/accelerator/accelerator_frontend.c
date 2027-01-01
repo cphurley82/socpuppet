@@ -296,10 +296,18 @@ uint32_t accelerator_frontend_event_tail(const struct device *dev)
 	return get(dev, ACCELERATOR_FRONTEND_EVENT_TAIL);
 }
 
-bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail)
+bool accelerator_frontend_has_dump_room(const struct device *dev)
 {
-	set(dev, ACCELERATOR_FRONTEND_EVENT_TAIL, tail);
-	/* The frontend takes it only while the host has the ring enabled. */
+	return (get(dev, ACCELERATOR_FRONTEND_EVENT_STATUS) &
+		ACCELERATOR_FRONTEND_EVENT_STATUS_DUMP_ROOM) != 0;
+}
+
+bool accelerator_frontend_set_event_tail(const struct device *dev, uint32_t tail, bool has_dump)
+{
+	set(dev, ACCELERATOR_FRONTEND_EVENT_TAIL,
+	    tail | (has_dump ? ACCELERATOR_FRONTEND_EVENT_TAIL_DUMP : 0));
+	/* The frontend takes it only while the host has the ring enabled. What it
+	 * was told of a dump does not read back. */
 	return get(dev, ACCELERATOR_FRONTEND_EVENT_TAIL) == tail;
 }
 
