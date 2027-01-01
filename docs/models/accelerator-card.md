@@ -772,7 +772,7 @@ With `engines_are_dsps=True` each of them is [a processor with firmware of its o
 
 ### A workload that crashes
 
-An engine can hang or crash. The card then saves what may explain it, resets that engine alone, and tells the one user it concerns, who restarts the workload when they like. 🎭 The stand-in for the firmware does this, and 🚧 the Zephyr firmware does not yet, so there an engine that hangs stays so until the whole card is reset. 🧵 From Python the user's run raises `sp.WorkloadCrashed`, which has the step, and `restart(activation)`, on the `Card` or on a channel, has the workload take runs again. [The card's crashes](card-crashes.md) is the page.
+An engine can hang or crash. The card then saves what may explain it, resets that engine alone, and tells the one user it concerns, who restarts the workload when they like. 🎭 The stand-in for the firmware does this, and 🚧 the Zephyr firmware does not yet, so there an engine that hangs stays so until the whole card is reset. 🧵 From Python the user's run raises `sp.WorkloadCrashed`, which has the step, and `restart(activation)`, on the `Card` or on a channel, has the workload take runs again. `examples/card_crashes.py` shows it, with a neighbour that never notices and what the card saved of the crash. [The card's crashes](card-crashes.md) is the page.
 
 ### Telemetry
 

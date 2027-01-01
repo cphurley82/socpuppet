@@ -116,7 +116,7 @@ The word comes, and spam has 0.5 + 1 = 1.5.
 | `which has engine 1`, and `10.5` | The engine is as good as new: it was the program that was wrong. eggs gives the engine back, loads another program, and is given the same engine |
 | `spam has 0.5 + 1 = 1.5` | spam's run was under way through all of it, on engine 0, and noticed nothing |
 
-🎓 Here the program is to blame, and that is the usual case. An engine that hangs or breaks down is another matter: 🚧 the card cannot yet start one engine again and leave the rest alone ([how it is to do that](../models/card-crashes.md)).
+🎓 Here the program is to blame, and that is the usual case. An engine that hangs or breaks down is another matter: the card then resets that engine alone, and the user restarts their work. `examples/card_crashes.py` shows it with 🎭 the stand-in for the firmware, as here ([the card's crashes](../models/card-crashes.md)). 🚧 The real firmware does not do it yet.
 
 ## 4. The tests behind all this
 

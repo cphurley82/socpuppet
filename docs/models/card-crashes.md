@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card, with 🎭 the stand-in for its firmware, and 🧵 the runtime.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -351,6 +351,12 @@ It is not one of the card's deaths, and does not count towards the three.
 
 ## 🧵 From Python
 
+`examples/card_crashes.py` is this in full, with a neighbour whose runs go on all the while:
+
+```bash
+uv run python examples/card_crashes.py
+```
+
 Here `handle` is a loaded program of spam's that answers a float with a float, and `x` is what it is given:
 
 ```python
@@ -377,7 +383,29 @@ What the user has to do depends on what their program keeps:
 
 - 🐧 **Under Linux both are the same today**: the card's driver passes the answers on and does not read them. It knows nothing of crashes until [it is taught to](#how-it-is-cut-up). So its line in the kernel's log is the one of a step that the engine refused, with no word of a crash, and it gives the card no room, so there is no dump.
 - **The runtime restarts nothing by itself**, for the reason the card does not: only the user knows what was lost.
-- **`sp.CrashDump.from_bytes(data)`** takes a dump apart, whoever has the bytes: the runtime, or a file. Printed, it is a page for a person. 🧵 To a script it is `dump.reason`, `dump.step` and the rest of [the first 64 bytes](#what-is-in-it), and then:
+- **`sp.CrashDump.from_bytes(data)`** takes a dump apart, whoever has the bytes: the runtime, or a file. Printed, it is a page for a person, of which this is the start:
+
+  ```text
+  Crash dump: engine 0 hung at step 1, of 3 steps
+    run      request 3 of channel 1, program 1, activation 2
+    error    1
+    time     100.007 ms after the card's CPU started
+  The engine's registers:
+    STATUS        0x00000004
+    LIST_ADDRESS  0x40001040
+    LIST_LENGTH   0x00000003
+    FAILED_AT     0x00000000
+    FAULT         0x00000000
+    PROGRESS      0x00000001
+  Its steps, and > where it crashed:
+          0  relu: 0x40001100 (4 bytes) -> 0x40001100 (4 bytes)
+    >     1  operation 0x100: 0x40001100 (4 bytes) -> 0x40001110 (4 bytes)
+          2  add: 0x40001100 (4 bytes), 0x40001110 (4 bytes) -> 0x40001120 (4 bytes)
+  Operand 0, 4 bytes:
+    0x40001100  00 00 a8 41
+  ```
+
+  🧵 To a script it is `dump.reason`, `dump.step` and the rest of [the first 64 bytes](#what-is-in-it), and then:
   - `dump.descriptors`, the steps around the crash, each with its `number`, its `operation` and where its tensors are;
   - `dump.operands`, by the operand's number, each with its `address`, the `data` that is here and how long the `whole` of it was, and `dump.result` in the same way;
   - `dump.registers`, the engine's.
@@ -419,7 +447,7 @@ Each piece builds and is tested without the next.
 |---|---|---|---|
 | 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on both engines, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
 | 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines and with DSP engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
-| 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
+| 3 | ✅ **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, `card.crash_dumps`, a split model that is loaded again |
 | 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
