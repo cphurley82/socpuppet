@@ -60,9 +60,10 @@ OPERAND_0 = accelerator_dump_section.KIND_OPERAND_0
 OPERAND_1 = accelerator_dump_section.KIND_OPERAND_1
 OPERAND_2 = accelerator_dump_section.KIND_OPERAND_2
 RESULT = accelerator_dump_section.KIND_RESULT
-#: How long after a run was sent its engine crashes, is mended and has its dump
-#: written and told of, and moments all over that.
-MOMENTS_OF_A_CRASH = [sp.us(moment) for moment in range(0, 700, 14)]
+#: Moments from when a run is sent until after its engine has crashed, is mended
+#: and has its dump written and told of. 🎭 That takes the stand-in 0.2 ms, and a
+#: firmware on a CPU about a millisecond more.
+MOMENTS_OF_A_CRASH = [sp.us(moment) for moment in range(0, 1500, 14)]
 #: What a host writes over the event ring and the start of the room behind it,
 #: which is as far as the dump of `crashing` goes.
 THE_HOSTS_OWN = b"spam" * 1024
