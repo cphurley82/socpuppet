@@ -79,6 +79,8 @@ void errors_listen(void)
 void errors_forget_the_ring(void)
 {
 	events = (struct accelerator_ring){0};
+	/* The room for a dump is behind it, and goes with it. */
+	dump_abandon();
 }
 
 void errors_hear(void)
@@ -111,10 +113,11 @@ static bool there_is_a_ring(void)
 }
 
 /*
- * Puts the record that is at CARD_EVENT_AT in the event ring. Returns false
- * if the host does not have it: there is no ring, or no room in it.
+ * Puts the record that is at CARD_EVENT_AT in the event ring. If it `has_dump`
+ * that is written, and the host has its room back. Returns false if the host does
+ * not have the record: there is no ring, or no room in it.
  */
-static bool post_the_record(void)
+static bool post_the_record(bool has_dump)
 {
 	if (!there_is_a_ring()) {
 		return false;
@@ -128,7 +131,7 @@ static bool post_the_record(void)
 	return dma_engine_copy_to_host(card_dma,
 				       events.base + (uint64_t)tail * ACCELERATOR_EVENT_SIZE,
 				       (const void *)CARD_EVENT_AT, ACCELERATOR_EVENT_SIZE) == 0 &&
-	       accelerator_frontend_set_event_tail(card_frontend, next);
+	       accelerator_frontend_set_event_tail(card_frontend, next, has_dump);
 }
 
 /* The end of the card, until its host resets it. */
@@ -175,10 +178,13 @@ struct error {
 	 * ACCELERATOR_EVENT_ENGINE_CRASH_*, if it has. */
 	uint32_t engine;
 	uint32_t engine_crash;
+	/* The crash whose dump goes with it, if it is that of one. */
+	const struct crash *dump_of;
 };
 
-/* Reports `error`. Returns only if it is not FATAL. */
-static void report_error(const struct error *error)
+/* Reports `error`. Returns only if it is not FATAL: whether its dump, if it is to
+ * have one, is the host's. */
+static bool report_error(const struct error *error)
 {
 	/* Whether an error has been counted, and is neither recorded nor said to
 	 * have no record; and whether one that is FATAL has been reported, or
@@ -197,6 +203,7 @@ static void report_error(const struct error *error)
 
 	uint32_t sequence = accelerator_frontend_report(card_frontend, error->source,
 							error->severity, error->where);
+	uint32_t dump = 0;
 	uintptr_t at = CARD_EVENT_AT;
 
 	untold = true;
@@ -212,13 +219,22 @@ static void report_error(const struct error *error)
 	}
 	put_word(at, ACCELERATOR_EVENT_ENGINE,
 		 error->engine | error->engine_crash << ACCELERATOR_EVENT_ENGINE_CRASH_SHIFT);
-	if (!post_the_record()) {
+	if (error->dump_of != NULL) {
+		/* Not before, since it has the error's number in it. */
+		dump = dump_finish(error->dump_of, sequence);
+		put_word(at, ACCELERATOR_EVENT_DUMP, dump);
+	}
+
+	bool is_recorded = post_the_record(dump != 0);
+
+	if (!is_recorded) {
 		accelerator_frontend_say_unrecorded(card_frontend);
 	}
 	untold = false;
 	if (dying) {
 		stop();
 	}
+	return is_recorded && dump != 0;
 }
 
 /* Reports an error that did not arise in an engine, but may have hit the work on
@@ -233,7 +249,7 @@ static void report(uint32_t source, uint32_t severity, uint32_t where, const str
 		.engine = hit != NULL ? hit->engine : 0,
 	};
 
-	report_error(&error);
+	(void)report_error(&error);
 }
 
 void errors_look_at_the_memory(void)
@@ -299,6 +315,18 @@ void errors_report_the_engine(uint32_t step, const struct work *failed)
 	}
 }
 
+void errors_start_saving(const struct crash *crash)
+{
+	if (reporting && there_is_a_ring() && accelerator_frontend_has_dump_room(card_frontend)) {
+		dump_start(crash, events.base + (uint64_t)events.slots * ACCELERATOR_EVENT_SIZE);
+	}
+}
+
+bool errors_save_more_of(const struct crash *crash)
+{
+	return dump_write_a_piece(crash);
+}
+
 void errors_report_the_crash(const struct crash *crash)
 {
 	if (!reporting) {
@@ -311,9 +339,10 @@ void errors_report_the_crash(const struct crash *crash)
 		.hit = &crash->work,
 		.engine = crash->work.engine,
 		.engine_crash = crash->reason,
+		.dump_of = crash,
 	};
 
-	report_error(&error);
+	dump_over(crash, report_error(&error));
 }
 
 void errors_report_a_retirement(uint32_t number, bool was_the_last)
@@ -330,7 +359,7 @@ void errors_report_a_retirement(uint32_t number, bool was_the_last)
 		.engine_crash = ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED,
 	};
 
-	report_error(&error);
+	(void)report_error(&error);
 }
 
 /*

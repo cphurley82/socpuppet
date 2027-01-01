@@ -510,11 +510,14 @@ static void contain(struct engine *engine, uint32_t reason)
 		.reason = reason,
 		.work = run->work,
 		.program = program,
+		.activation = is_set_aside(engine) ? engine->activation.handle : 0,
+		.list = where_it_starts(run),
 		.steps = run->entry->steps,
 	};
 	/* What the reset wipes is read first. */
 	crashes_examine(engine->device, crash);
 	crashes_start_mending(engine->device, &engine->mending);
+	errors_start_saving(crash);
 }
 
 /* Tells the host of the crash on the run of `engine`, and ends that run. Returns
@@ -566,6 +569,9 @@ enum look runs_look(uint32_t number, uint32_t *channel, struct response *respons
 		return NOTHING_TO_DO;
 	}
 	if (has_crashed_on_its_run(engine)) {
+		if (errors_save_more_of(&engine->crash)) {
+			return MORE_TO_DO;
+		}
 		*channel = run->work.channel;
 		*response = end_the_crashed_run(engine);
 		return ENDED;

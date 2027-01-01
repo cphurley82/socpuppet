@@ -32,8 +32,8 @@ extern const struct device *const card_port;
  * straps say: one image runs on a card of any size. The firmware keeps
  * the first part of it for itself, for what passes through on its way
  * between the host and the card: a request, a response, a program's
- * header, the card's identity, and the record of an error, in that order. The
- * programs have the rest.
+ * header, the card's identity, the record of an error and what a crash dump says
+ * of itself, in that order. The programs have the rest.
  */
 #define CARD_MEMORY_BASE ((uintptr_t)DT_REG_ADDR(DT_NODELABEL(card_memory)))
 #define CARD_OWN         0x1000U
@@ -42,6 +42,7 @@ extern const struct device *const card_port;
 #define CARD_HEADER_AT   (CARD_MEMORY_BASE + 0x080U)
 #define CARD_IDENTITY_AT (CARD_MEMORY_BASE + 0x0C0U)
 #define CARD_EVENT_AT    (CARD_MEMORY_BASE + 0x100U)
+#define CARD_DUMP_AT     (CARD_MEMORY_BASE + 0x140U)
 
 /* A buffer in the host's memory, as a request names it. */
 struct host_buffer {
@@ -156,13 +157,19 @@ struct crash {
 	uint32_t reason;
 	/* The step it had got to, or ACCELERATOR_EVENT_WHERE_UNKNOWN. */
 	uint32_t step;
-	/* Whose run it was, and of which program. */
+	/* Whose run it was, and of which program and activation, by its handle, or
+	 * 0 if the run had none. */
 	struct work work;
 	const struct program *program;
-	/* How many steps the run was of. */
+	uint32_t activation;
+	/* The steps that the run was of, and how many. */
+	uintptr_t list;
 	uint32_t steps;
-	/* The engine's registers as they were. */
+	/* The engine's registers as they were, and where those are. */
 	uint32_t registers[TENSOR_ENGINE_REGISTERS];
+	uint32_t registers_at;
+	/* When, in microseconds since the card's CPU started. */
+	uint64_t time;
 };
 
 /* The 32-bit word at `offset` of a message, a header or a descriptor in
@@ -295,6 +302,21 @@ bool crashes_are_mending(const struct mending *mending);
  * long. Returns false if it is given up. */
 bool crashes_mend(const struct device *engine, struct mending *mending);
 
+/* crash_dump.c: what is saved of a crash, in the host's memory. */
+/* Plans the dump of `crash`, which goes to `into`, unless another crash's is
+ * under way. Nothing is written yet. `crash` is not to change until the dump is
+ * dump_over(). */
+void dump_start(const struct crash *crash, uint64_t into);
+/* Writes the next piece of the dump of `crash`. Returns whether there was one. */
+bool dump_write_a_piece(const struct crash *crash);
+/* Writes the head of the dump of `crash`, the last of it, which says that it is
+ * of error number `error`. Returns how long the dump is, or 0 if there is none. */
+uint32_t dump_finish(const struct crash *crash, uint32_t error);
+/* The crash has been told, and its dump is the host's or is not. */
+void dump_over(const struct crash *crash, bool is_the_hosts);
+/* Writes no more of any dump: the host has taken the room back. */
+void dump_abandon(void);
+
 /* errors.c: what goes wrong inside the card, and telling the host. */
 /* Finds out whether this card reports its errors, and if it does, starts its
  * watchdog. On one that does not, the functions below report nothing. Does not
@@ -319,7 +341,11 @@ void errors_look_at_the_link(void);
 /* Reports that the tensor engine could not do step `step` of the run
  * `failed`. */
 void errors_report_the_engine(uint32_t step, const struct work *failed);
-/* Reports `crash`. */
+/* Has what is known of `crash` saved, if the host has given room for that, a
+ * piece at each errors_save_more_of(). That returns whether there was one. */
+void errors_start_saving(const struct crash *crash);
+bool errors_save_more_of(const struct crash *crash);
+/* Reports `crash`, with what was saved of it. */
 void errors_report_the_crash(const struct crash *crash);
 /* Reports that engine `number` crashed and did not come back. Does not return if
  * it was the last, and the card reports its errors: the card has died. */

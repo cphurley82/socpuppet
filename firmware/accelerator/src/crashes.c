@@ -138,7 +138,8 @@ static uint32_t where_it_crashed(const struct crash *crash)
 
 void crashes_examine(const struct device *engine, struct crash *crash)
 {
-	(void)tensor_engine_read_registers(engine, crash->registers);
+	crash->time = k_ticks_to_us_floor64(k_uptime_ticks());
+	crash->registers_at = tensor_engine_read_registers(engine, crash->registers);
 	crash->step = where_it_crashed(crash);
 }
 

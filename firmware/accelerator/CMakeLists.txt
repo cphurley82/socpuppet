@@ -6,6 +6,7 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(socpuppet_accelerator_firmware)
 
 target_sources(app PRIVATE
+  src/crash_dump.c
   src/crashes.c
   src/errors.c
   src/main.c
