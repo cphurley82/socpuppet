@@ -198,13 +198,6 @@ class CardDriver(UserDriver, Protocol):
         """
         ...
 
-    def receive(self) -> Steps[bytes]:
-        """Take the next response from the ring, waiting for one.
-
-        Raises CardWasReset if the card dies first, on a card that says so.
-        """
-        ...
-
     def enable(self) -> Steps[None]:
         """Enable the card, and wait for its firmware to say it is ready.
 
@@ -434,15 +427,9 @@ class CardUser(abc.ABC):
         looked. ⚠️ The next moment that may be otherwise, so to find out
         whether there is one to have, `activate`.
         """
-        return (yield from self._identity(self._ask_expecting_ok))
-
-    def _identity(
-        self, ask: Callable[[Request], Steps[object]]
-    ) -> Steps[Identity]:
-        """What the card says it has, asked in the way of `ask`."""
         buffer = self._driver.allocate(accelerator_identity.SIZE)
         try:
-            yield from ask(
+            yield from self._ask_expecting_ok(
                 Request(
                     opcode=accelerator_request.OPCODE_IDENTIFY,
                     to_host=buffer,
@@ -558,13 +545,16 @@ class CardUser(abc.ABC):
         """
         yield from self.check(handle)
         yield from self._refuse_firmware_with_no_activations()
-        asked, response = yield from self._ask_unless_lost(
+        id_ = yield from self.send(
             Request(opcode=accelerator_request.OPCODE_ACTIVATE, handle=handle)
         )
+        life = self._life
+        response = yield from self.response_to(id_)
+        _check(accelerator_request.OPCODE_ACTIVATE, response)
         return Activation(
             response.handle,
             # The card may have been reset since it answered.
-            asked.life,
+            life,
             self._channel,
             engines=tuple(
                 number
@@ -581,7 +571,7 @@ class CardUser(abc.ABC):
         so does this. For a run that may never end, `abort` it first.
         """
         yield from self.check(activation)
-        yield from self._ask_unless_lost(
+        yield from self._ask_expecting_ok(
             Request(
                 opcode=accelerator_request.OPCODE_DEACTIVATE,
                 handle=activation,
@@ -624,7 +614,7 @@ class CardUser(abc.ABC):
             raise
         return Job(id_, input_buffer, output, self._life, self._channel)
 
-    def finished(self, job: Job | _Asked) -> Steps[bool]:
+    def finished(self, job: Job) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
 
         If it has, `wait` for it gives its output, or raises, at once. A
@@ -716,7 +706,7 @@ class CardUser(abc.ABC):
         """The channel this user has, or None for the card itself."""
         return None
 
-    def _refuse_anothers(self, given: Handle | Loading | Job | _Asked) -> None:
+    def _refuse_anothers(self, given: Handle | Loading | Job) -> None:
         """Raise ValueError if `given` came of another user of the card.
 
         💡 A run's ID says too little: each channel counts its own from 1, so
@@ -772,25 +762,22 @@ class CardUser(abc.ABC):
             "use the handle that load gives."
         )
 
-    def _version_spoken(
-        self, ask: Callable[[Request], Steps[object]]
-    ) -> Steps[int]:
+    def _version_spoken(self) -> Steps[int]:
         """Which version of the host interface the card's firmware speaks.
 
-        If it has not said since it last started, it is asked in the way of
-        `ask`, and again if it was reset before its answer was here: it may
-        have other firmware since.
+        If it has not said since it last started, it is asked, and again if it
+        was reset before its answer was here: it may have other firmware since.
         """
         while self._speaks is None:
             life = self._life
-            identity = yield from self._identity(ask)
+            identity = yield from self.identify()
             if self._life == life:
                 self._speaks = identity.interface_version
         return self._speaks
 
     def _refuse_firmware_with_no_activations(self) -> Steps[None]:
         """Raise AcceleratorError if the firmware cannot activate a program."""
-        speaks = yield from self._version_spoken(self._ask_unless_lost)
+        speaks = yield from self._version_spoken()
         if speaks < accelerator_identity.INTERFACE_VERSION_SEVENTH:
             raise AcceleratorError(
                 "The card's firmware is from before there were activations: "
@@ -803,25 +790,7 @@ class CardUser(abc.ABC):
                 detail=0,
             )
 
-    def _ask_unless_lost(
-        self, request: Request
-    ) -> Steps[tuple[_Asked, Response]]:
-        """`_ask_expecting_ok`, for one who hears of a reset meanwhile too.
-
-        Returns what was asked beside the answer: it knows which of the card's
-        lives the answer is of.
-
-        💡 The answer may stand behind a run, and a run may last for ever: a
-        `Card` that only waited for the card's answer would do so too, once
-        somebody else had reset it.
-        """
-        id_ = yield from self.send(request)
-        asked = _Asked(id_, self._life, self._channel)
-        response = yield from self._answer_to(asked)
-        _check(request.opcode, response)
-        return asked, response
-
-    def _answer_to(self, sent: Job | _Asked) -> Steps[Response]:
+    def _answer_to(self, sent: Job) -> Steps[Response]:
         """Wait for the answer to `sent`, or raise why there will be none."""
         while not (yield from self.finished(sent)):
             yield from self.interrupted()
@@ -913,9 +882,24 @@ class Card(CardUser):
         return (yield from super().send(request))
 
     def response_to(self, id_: int) -> Steps[Response]:
-        """The response to the request with ID `id_`, waiting for it."""
+        """The response to the request with ID `id_`, waiting for it.
+
+        Raises CardWasReset if the card is reset, or dies, before it answers.
+        💡 The answer may stand behind a run, and a run may last for ever, so
+        each wait is a short one. An answer that comes by the first costs no
+        look at the card.
+        """
+        asked = _Asked(id_, self._life, self._channel)
+        has_waited = False
         while id_ not in self._early:
-            self._keep((yield from self._driver.receive()))
+            response = yield from self._driver.poll()
+            if response is not None:
+                self._keep(response)
+                continue
+            if has_waited and (lost := (yield from self._loss_of(asked))):
+                raise lost
+            yield from self.interrupted()
+            has_waited = True
         return self._early.pop(id_)
 
     def open_channel(self) -> Steps[CardChannel]:
@@ -959,7 +943,7 @@ class Card(CardUser):
 
         It would leave a channel that is enabled unanswered.
         """
-        speaks = yield from self._version_spoken(self._ask_expecting_ok)
+        speaks = yield from self._version_spoken()
         if speaks < accelerator_identity.INTERFACE_VERSION_FIFTH:
             raise NoChannel(
                 "The card's firmware is from before cards had channels: it "
@@ -1145,7 +1129,7 @@ class CardChannel(CardUser):
             else:
                 self._keep(response)
 
-    def finished(self, job: Job | _Asked) -> Steps[bool]:
+    def finished(self, job: Job) -> Steps[bool]:
         """Whether `job` has finished, without waiting for it.
 
         As `Card.finished`. ⚠️ A run whose output has not been fetched when
@@ -1877,21 +1861,6 @@ class PcieCardDriver(_PcieRings):
         """
         yield from self._refuse_if_down()
         return (yield from self._health.has_records_on())
-
-    def receive(self) -> Steps[bytes]:
-        """Take the next response, waiting for the card's interrupt.
-
-        💡 Any of the card's vectors ends the wait, so an error is seen as
-        soon as the card interrupts for it. Raises CardWasReset if the card
-        has died.
-        """
-        while True:
-            # Before the ring is looked at: one of before a reset is not to be
-            # read, and an error may be what the interrupt was for.
-            yield from self._refuse_if_down()
-            if (response := (yield from self.poll())) is not None:
-                return response
-            yield from self._interrupt()
 
     def enabled(self) -> Steps[bool]:
         """Whether the card is enabled: a reset of the card disables it.

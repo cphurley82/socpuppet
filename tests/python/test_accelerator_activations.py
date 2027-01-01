@@ -418,6 +418,64 @@ class TestWhenTheCardIsResetUnderAnActivation:
         # Not twice for each: a run that is over by then has its answer.
         assert lost >= resets
 
+    @pytest.mark.parametrize("use", ["a load", "an unload", "a question"])
+    @pytest.mark.parametrize("by", RESETS)
+    def test_at_any_moment_of_what_else_it_is_asked_nobody_waits_for_ever(
+        self, on_a_card, by, use
+    ):
+        steps_of = {
+            "a load": lambda card, handle: card.load(adding(1)),
+            "an unload": lambda card, handle: card.unload(handle),
+            "a question": lambda card, handle: card.identify(),
+        }
+
+        def steps(rig):
+            card = rig.card
+            lost = 0
+            for moment in moments_of_a_reset(rig):
+                for on_its_way in (True, False):
+                    handle = yield from card.load(adding(1))
+                    try:
+                        yield from with_in_the_middle(
+                            steps_of[use](card, handle),
+                            reset(card, by=by),
+                            after=moment,
+                            on_its_way=on_its_way,
+                        )
+                    except (sp.StaleHandle, sp.CardWasReset):
+                        lost += 1
+                    else:
+                        # Nor does it run out of room for what was loaded.
+                        yield from card.reset()
+                    after = yield from card.load(adding(10))
+                    assert (yield from run_with_a_half(card, after)) == a_float(
+                        10.5
+                    )
+                    yield from card.unload(after)
+            return lost
+
+        assert on_a_card(steps) > 0
+
+    @pytest.mark.parametrize("by", RESETS)
+    def test_a_question_behind_a_run_that_never_ends_does_not_wait_on(
+        self, on_a_card, by
+    ):
+        def steps(rig):
+            card = rig.card
+            waits = yield from card.load(waiting_for_nobody())
+            yield from card.execute(waits, bytes(16), 16)
+            return (
+                yield from failure_of(
+                    # Long after it was sent.
+                    with_in_the_middle(
+                        card.identify(), reset(card, by=by), after=50
+                    ),
+                    sp.CardWasReset,
+                )
+            )
+
+        assert "reset before it answered" in str(on_a_card(steps))
+
     @pytest.mark.parametrize("by", RESETS)
     def test_a_program_the_card_had_loaded_just_before_is_stale_too(
         self, on_a_card, by
