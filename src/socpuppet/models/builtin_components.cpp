@@ -548,6 +548,7 @@ Registry BuiltinComponents() {
             .engines = static_cast<std::uint32_t>(parameters.Optional(
                 "engines", 0,
                 {.most = AcceleratorFrontendLogic::kMostEngines})),
+            .has_telemetry = parameters.Optional("telemetry", 0) != 0,
         });
     std::vector<Port> ports{
         TargetPort("bar0", module->bar0),

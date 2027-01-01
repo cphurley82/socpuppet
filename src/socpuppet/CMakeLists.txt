@@ -126,6 +126,7 @@ add_library(socpuppet_accelerator_devices STATIC
   core/scale_up_port_logic.cpp
   core/scale_up_routing.cpp
   core/scale_up_switch_logic.cpp
+  core/telemetry_page.cpp
   core/tensor_engine_logic.cpp)
 target_sources(socpuppet_accelerator_devices PUBLIC
   FILE_SET HEADERS BASE_DIRS ${PROJECT_SOURCE_DIR}/src FILES
@@ -136,6 +137,7 @@ target_sources(socpuppet_accelerator_devices PUBLIC
     core/scale_up_port_logic.h
     core/scale_up_routing.h
     core/scale_up_switch_logic.h
+    core/telemetry_page.h
     core/tensor_engine_logic.h
     core/tensor_operations.h)
 target_link_libraries(socpuppet_accelerator_devices PUBLIC socpuppet_regs)

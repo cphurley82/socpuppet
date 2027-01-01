@@ -407,6 +407,11 @@ addrmap accelerator_rings {
         field { sw = r; } VALUE[31:0] = 0;
     } EVENT_VECTOR @ 0xB8;
 
+    reg {
+        desc = "Where the card's telemetry page is, in bytes from the start of this BAR: its registers are regs/accelerator_telemetry.rdl's. Zero for a card that has none.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } TELEMETRY @ 0xBC;
+
     accelerator_errors_rf ERRORS[4] @ 0xC0 += 0x10;
 
     // The data channels. Channel n's registers are n * 0x100 bytes from the

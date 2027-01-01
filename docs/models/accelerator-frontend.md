@@ -112,6 +112,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 | `0x0B0` | `FATAL` | read | Whether the card has had an error it cannot go on from, and where it arose. The frontend says so by itself, whatever has become of the firmware: until the host resets the card, its `READY` and every channel's read 0, nothing can be enabled, and nothing its CPU writes about a ring or its boot is heard. 0 `NONE`: Nowhere: there is no error. 1 `MEMORY`: The card's memory. 2 `LINK`: The card's scale-up link. 3 `ENGINE`: The card's tensor engine. 4 `FIRMWARE`: The firmware itself. |
 | `0x0B4` | `FATAL_WHERE` | read | Where the error that `FATAL` is about was: an address in the card's memory for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the watchdog bit. Zero while `FATAL` is. |
 | `0x0B8` | `EVENT_VECTOR` | read | Which vector the card interrupts on for its events: the ring is no longer empty, or `FATAL` is no longer `NONE`. It is the card's last, after its channels' and its forwarder's, if it has one. A fatal error interrupts whether or not the ring is enabled. |
+| `0x0BC` | `TELEMETRY` | read | Where the card's telemetry page is, in bytes from the start of this BAR: its registers are regs/accelerator_telemetry.rdl's. Zero for a card that has none. |
 | `0x0C0` | `ERRORS[4]` | 4 blocks, `0x10` bytes apart | How many errors the card has had since it was powered on or reset, counted by the frontend: a block for each source, `MEMORY` first, then `LINK`, `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card leaves them as they are. |
 | `+0x000` | `ERRORS.CORRECTED` | read | How many the card corrected. |
 | `+0x004` | `ERRORS.CONTAINED` | read | How many it could not correct, and went on from. |
@@ -141,7 +142,7 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 #### The card's straps
 
-`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none. A fourth, `boots_from_host=True`, is for both: it says the card has no flash, and `BOOT_STAGE` tells the two sides so ([below](#a-boot-from-the-host)). A fifth, `channels`, is for both too: how many [data channels](#channels) the card has. A sixth, `engines`, is for the CPU: how many [tensor engines](tensor-engine.md) the card has, in `CONTROL.ENGINES`, so that one firmware image runs on a card of any number and touches no engine that is not there.
+`SERIAL_NUMBER` and `MEMORY_SIZE` are what the board says of the card, set when it is described and read-only after: `sp.AcceleratorFrontend(serial_number=1, memory_size=64 << 20)`. 🎓 A real card's firmware learns these from fuses and pins set when the card is made, and the frontend, the card's face to the host, is a natural place to keep them here. The firmware reads its memory's size from them as it starts, so one image runs on a card of any size, and puts the serial number in the card's identity for the host. A third strap, `forwarder_offset`, is for the host: it reads as `FORWARDER` above, where the registers of the card's [scale-up forwarder](scale-up-forwarder.md) are, or 0 on a card with none. A fourth, `boots_from_host=True`, is for both: it says the card has no flash, and `BOOT_STAGE` tells the two sides so ([below](#a-boot-from-the-host)). A fifth, `channels`, is for both too: how many [data channels](#channels) the card has. A sixth, `engines`, is for the CPU: how many [tensor engines](tensor-engine.md) the card has, in `CONTROL.ENGINES`, so that one firmware image runs on a card of any number and touches no engine that is not there. A seventh, `telemetry=True`, is for both: the card has sensors, and [a page for what they say](#telemetry).
 
 #### The CPU's registers
 
@@ -149,9 +150,9 @@ The host says where its two rings are and how many slots each has, then sets `CO
 
 | Offset | Name | Access | What it is |
 | --- | --- | --- | --- |
-| `0x000` | `CONTROL` | read, write | What the firmware says of itself. Bit 0 `READY`: The firmware takes requests. The host sees it as `READY` while it has the card enabled; disabling the card clears it. Bit 8 `ERRORS` (read only): The card reports its errors, as the board made it: it has the registers that are about errors and events. On a card that does not, an access to one of those is refused. Bits 20 to 16 `ENGINES` (read only): How many tensor engines the card has, as the board made it: the same from power-on, and through a reset. 0 if the board does not say. |
-| `0x004` | `STATUS` | read, write | What the host has done. Bit 0 `ENABLED` (write one to clear): The host has enabled the card: its rings are set up, and empty. Bit 1 `DISABLED` (write one to clear): The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host, on every channel, before it writes the one back. Writing it clears `DISABLED` of every data channel too. Bit 2 `DOORBELL` (write one to clear): The host has rung the doorbell: it wrote the request ring's tail. Bit 3 `RESPONSES_READ` (write one to clear): The host has read responses: it wrote the response ring's head, which gives slots back to a ring that may have been full. Bit 4 `LOADER_OFFERED` (write one to clear): The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`. Bit 5 `IMAGE_ANSWERED` (write one to clear): The host has answered the card's loader: read `IMAGE_ANSWER`. |
-| `0x008` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 1 `DISABLED`. Bit 2 `DOORBELL`. Bit 3 `RESPONSES_READ`. Bit 4 `LOADER_OFFERED`. Bit 5 `IMAGE_ANSWERED`. |
+| `0x000` | `CONTROL` | read, write | What the firmware says of itself. Bit 0 `READY`: The firmware takes requests. The host sees it as `READY` while it has the card enabled; disabling the card clears it. Bit 8 `ERRORS` (read only): The card reports its errors, as the board made it: it has the registers that are about errors and events. On a card that does not, an access to one of those is refused. Bit 9 `TELEMETRY` (read only): The card has sensors, as the board made it, and a telemetry page for what they say: its registers, regs/accelerator_telemetry.rdl's, come straight after this block. On a card that has not, an access there is refused. Bits 20 to 16 `ENGINES` (read only): How many tensor engines the card has, as the board made it: the same from power-on, and through a reset. 0 if the board does not say. |
+| `0x004` | `STATUS` | read, write | What the host has done. Bit 0 `ENABLED` (write one to clear): The host has enabled the card: its rings are set up, and empty. Bit 1 `DISABLED` (write one to clear): The host has disabled the card, which is a reset. The firmware lets go of everything it held for the host, on every channel, before it writes the one back. Writing it clears `DISABLED` of every data channel too. Bit 2 `DOORBELL` (write one to clear): The host has rung the doorbell: it wrote the request ring's tail. Bit 3 `RESPONSES_READ` (write one to clear): The host has read responses: it wrote the response ring's head, which gives slots back to a ring that may have been full. Bit 4 `LOADER_OFFERED` (write one to clear): The host has offered the card's ROM a loader: it wrote `LOADER_LENGTH`. Bit 5 `IMAGE_ANSWERED` (write one to clear): The host has answered the card's loader: read `IMAGE_ANSWER`. Bit 6 `WARNING_ASKED` (write one to clear): The host has asked for a warning limit: it wrote the `WARNING_ASKED` of a sensor in the telemetry page. Write the one back first, and then read what every sensor's is. |
+| `0x008` | `INTERRUPT_ENABLE` | read, write | Which bits of `STATUS` raise `cpu_irq` while they are set. Bit 0 `ENABLED`. Bit 1 `DISABLED`. Bit 2 `DOORBELL`. Bit 3 `RESPONSES_READ`. Bit 4 `LOADER_OFFERED`. Bit 5 `IMAGE_ANSWERED`. Bit 6 `WARNING_ASKED`. |
 | `0x00C` | `REQUEST_BASE_LOW` | read | Where the host's request ring is, the low 32 bits. |
 | `0x010` | `REQUEST_BASE_HIGH` | read | The high 32 bits of where it is. |
 | `0x014` | `REQUEST_SLOTS` | read | How many requests of 64 bytes it has room for. |
@@ -352,6 +353,39 @@ The host's interrupt is vector 0, the control channel's, with a second cause: a 
 A card described with `errors=True` reports what goes wrong inside it, and the frontend has three parts in that. It counts the errors its firmware reports, by source and severity. It keeps track of one ring more, the event ring, in which the firmware writes a record of each, with no request before it and an interrupt of its own, and of whose the room behind that ring is, which is for [a crash dump](card-crashes.md#where-it-goes). And it holds a card that has died to being dead: from a `FATAL` error, or a bite of the watchdog, until the host's reset, it says so in `FATAL`, is ready for nothing, and drops what the firmware writes.
 
 [The card's errors](card-errors.md) has all of it: what an error is, how to make one happen, and what the firmware and the host's driver have to do. On a card without it `STATUS.ERRORS` is clear, its registers are not there, and everything else is as on this page.
+
+### Telemetry
+
+`sp.AcceleratorFrontend(errors=True, telemetry=True)` has a second page of registers, the **telemetry page**, for what the card's sensors say: [the card's telemetry](card-telemetry.md) has what a sensor, a look and a limit are. The host finds it where `TELEMETRY` says, which is 0 on a card with none, and the CPU straight after its own registers, if `CONTROL.TELEMETRY` is set. An access to the page of a card that has none is refused.
+
+The words are at the same places on both sides, and each word is written by one of them: `WARNING_ASKED` by the host, and every other by the CPU. A write from the other side is refused. The frontend keeps the words, and understands only that one: when the host writes the `WARNING_ASKED` of any sensor, `WARNING_ASKED` is set in the CPU's `STATUS`.
+
+- **A reset of the card clears the page.** Disabling the card does not: a card is as warm without a host as with one.
+- **A card that has died keeps it**, with the last readings in it, since nothing its CPU writes is heard any more.
+
+🚧 No firmware fills the page in yet, so the host of a card with one reads zeros there: no sensors.
+
+#### The telemetry page's registers
+
+What the host may do with each. The CPU writes those the host only reads, and reads `WARNING_ASKED`.
+
+<!-- regs:accelerator_telemetry start -->
+
+| Offset | Name | Access | What it is |
+| --- | --- | --- | --- |
+| `0x000` | `LOOKS` | read | How many looks at its sensors the firmware has had since the card was powered on or reset. One that stands still is a firmware that does. |
+| `0x004` | `LOOK_EVERY` | read | How many milliseconds there are between two looks. |
+| `0x100` | `SENSOR[8]` | 8 blocks, `0x20` bytes apart | The card's sensors, by number: eight words for each. All zero, which is a `KIND` of `NONE`, where there is no sensor. |
+| `+0x000` | `SENSOR.KIND` | read | What the sensor measures, and so what its other numbers are in. 0 `NONE`: There is no such sensor, or no firmware that looks at it. 1 `TEMPERATURE`: A temperature, in thousandths of a degree Celsius. 2 `POWER`: A power, in thousandths of a watt. |
+| `+0x004` | `SENSOR.STATE` | read | How the sensor is. Bit 0 `VALID`: There is a reading. Bit 1 `WARNING`: It is past the warning limit, or has not come back by the hysteresis since. Bit 2 `CRITICAL`: It is past the critical limit, or has not come back by the hysteresis since. Bit 3 `FAULT`: The sensor does not answer. |
+| `+0x008` | `SENSOR.READING` | read | The last reading, a signed number. |
+| `+0x00C` | `SENSOR.WARNING_ASKED` | read, write | The host's: the warning limit it wants. 0, as after every reset of the card, asks for the card's own. Writing it tells the card's CPU, in its `STATUS.WARNING_ASKED`, and `WARNING` says what the card made of it. Disabling the card leaves it as it is. |
+| `+0x010` | `SENSOR.WARNING` | read | The warning limit in force. |
+| `+0x014` | `SENSOR.WARNING_HIGHEST` | read | The highest the warning limit can be set to. |
+| `+0x018` | `SENSOR.CRITICAL` | read | The critical limit, or 0 if the sensor has none. |
+| `+0x01C` | `SENSOR.HYSTERESIS` | read | How far below a limit a reading has to fall before it counts as back. |
+
+<!-- regs:accelerator_telemetry end -->
 
 ## What it leaves out
 

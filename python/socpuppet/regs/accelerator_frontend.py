@@ -20,6 +20,10 @@ CONTROL_READY = 1 << 0
 #: that are about errors and events. On a card that does not, an access to one
 #: of those is refused.
 CONTROL_ERRORS = 1 << 8
+#: The card has sensors, as the board made it, and a telemetry page for what
+#: they say: its registers, regs/accelerator_telemetry.rdl's, come straight
+#: after this block. On a card that has not, an access there is refused.
+CONTROL_TELEMETRY = 1 << 9
 #: How many tensor engines the card has, as the board made it: the same from
 #: power-on, and through a reset. 0 if the board does not say.
 CONTROL_ENGINES_MASK = 0x001F0000
@@ -42,6 +46,10 @@ STATUS_RESPONSES_READ = 1 << 3
 STATUS_LOADER_OFFERED = 1 << 4
 #: The host has answered the card's loader: read `IMAGE_ANSWER`.
 STATUS_IMAGE_ANSWERED = 1 << 5
+#: The host has asked for a warning limit: it wrote the `WARNING_ASKED` of a
+#: sensor in the telemetry page. Write the one back first, and then read what
+#: every sensor's is.
+STATUS_WARNING_ASKED = 1 << 6
 
 #: Which bits of `STATUS` raise `cpu_irq` while they are set.
 INTERRUPT_ENABLE = 0x008
@@ -51,6 +59,7 @@ INTERRUPT_ENABLE_DOORBELL = 1 << 2
 INTERRUPT_ENABLE_RESPONSES_READ = 1 << 3
 INTERRUPT_ENABLE_LOADER_OFFERED = 1 << 4
 INTERRUPT_ENABLE_IMAGE_ANSWERED = 1 << 5
+INTERRUPT_ENABLE_WARNING_ASKED = 1 << 6
 
 #: Where the host's request ring is, the low 32 bits.
 REQUEST_BASE_LOW = 0x00C

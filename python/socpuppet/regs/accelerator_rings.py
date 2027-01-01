@@ -339,6 +339,11 @@ FATAL_WHERE = 0x0B4
 #: whether or not the ring is enabled.
 EVENT_VECTOR = 0x0B8
 
+#: Where the card's telemetry page is, in bytes from the start of this BAR:
+#: its registers are regs/accelerator_telemetry.rdl's. Zero for a card that
+#: has none.
+TELEMETRY = 0x0BC
+
 #: How many errors the card has had since it was powered on or reset, counted
 #: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
 #: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card

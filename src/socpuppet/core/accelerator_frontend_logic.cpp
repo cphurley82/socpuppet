@@ -67,7 +67,8 @@ constexpr std::uint32_t kCanInterrupt =
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_DOORBELL |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ |
     ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED |
-    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED;
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED |
+    ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_WARNING_ASKED;
 
 // The bits of the boot status register that may interrupt the host, which
 // are all of them.
@@ -290,6 +291,7 @@ AcceleratorFrontendLogic::AcceleratorFrontendLogic(Straps straps)
   if (straps.boots_from_host) {
     boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_STARTING;
   }
+  if (straps.has_telemetry) telemetry_.emplace();
 }
 
 std::optional<std::size_t> AcceleratorFrontendLogic::DataChannelAt(
@@ -345,6 +347,15 @@ std::optional<std::uint64_t> AcceleratorFrontendLogic::CpusEventRegister(
     default:
       return std::nullopt;
   }
+}
+
+std::uint32_t AcceleratorFrontendLogic::TelemetryOffset() const {
+  return telemetry_ ? ACCELERATOR_RINGS_SIZE : 0U;
+}
+
+std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadTelemetry(
+    std::uint64_t offset) const {
+  return telemetry_ ? telemetry_->Read(offset) : std::nullopt;
 }
 
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadBootRegister(
@@ -422,6 +433,9 @@ bool AcceleratorFrontendLogic::ReadHostRegister(
 
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
     std::uint64_t offset) const {
+  if (offset >= ACCELERATOR_RINGS_SIZE) {
+    return ReadTelemetry(offset - ACCELERATOR_RINGS_SIZE);
+  }
   switch (offset) {
     case ACCELERATOR_RINGS_STATUS:
       return (Control().ready ? ACCELERATOR_RINGS_STATUS_READY : 0U) |
@@ -429,6 +443,8 @@ std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsHostRegister(
              (straps_.reports_errors ? ACCELERATOR_RINGS_STATUS_ERRORS : 0U);
     case ACCELERATOR_RINGS_FORWARDER:
       return straps_.forwarder_offset;
+    case ACCELERATOR_RINGS_TELEMETRY:
+      return TelemetryOffset();
     case ACCELERATOR_RINGS_BOOT_STATUS:
       return boot_events_;
     case ACCELERATOR_RINGS_BOOT_INTERRUPT_ENABLE:
@@ -475,6 +491,14 @@ bool AcceleratorFrontendLogic::WriteHostRegister(
 
 bool AcceleratorFrontendLogic::WriteCardsHostRegister(std::uint64_t offset,
                                                       std::uint32_t value) {
+  if (offset >= ACCELERATOR_RINGS_SIZE) {
+    if (!telemetry_ ||
+        !telemetry_->WriteFromTheHost(offset - ACCELERATOR_RINGS_SIZE, value)) {
+      return false;
+    }
+    Control().events |= ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED;
+    return true;
+  }
   switch (offset) {
     case ACCELERATOR_RINGS_CONTROL:
       SetCardEnabled((value & ACCELERATOR_RINGS_CONTROL_ENABLE) != 0);
@@ -603,11 +627,15 @@ bool AcceleratorFrontendLogic::ReadCpuRegister(
 
 std::optional<std::uint32_t> AcceleratorFrontendLogic::ReadCardsCpuRegister(
     std::uint64_t offset) const {
+  if (offset >= ACCELERATOR_FRONTEND_SIZE) {
+    return ReadTelemetry(offset - ACCELERATOR_FRONTEND_SIZE);
+  }
   switch (offset) {
     case ACCELERATOR_FRONTEND_CONTROL:
       return (Control().ready ? ACCELERATOR_FRONTEND_CONTROL_READY : 0U) |
              (straps_.reports_errors ? ACCELERATOR_FRONTEND_CONTROL_ERRORS
                                      : 0U) |
+             (telemetry_ ? ACCELERATOR_FRONTEND_CONTROL_TELEMETRY : 0U) |
              (straps_.engines << ACCELERATOR_FRONTEND_CONTROL_ENGINES_SHIFT);
     case ACCELERATOR_FRONTEND_SERIAL_NUMBER:
       return straps_.serial_number;
@@ -662,6 +690,10 @@ bool AcceleratorFrontendLogic::WriteCpuRegister(
 
 bool AcceleratorFrontendLogic::WriteCardsCpuRegister(std::uint64_t offset,
                                                      std::uint32_t value) {
+  if (offset >= ACCELERATOR_FRONTEND_SIZE) {
+    return telemetry_ && telemetry_->WriteFromTheCpu(
+                             offset - ACCELERATOR_FRONTEND_SIZE, value);
+  }
   switch (offset) {
     case ACCELERATOR_FRONTEND_STATUS:
       if ((value & Control().events & ACCELERATOR_FRONTEND_STATUS_DISABLED) !=

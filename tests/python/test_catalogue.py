@@ -60,6 +60,7 @@ def router_with_two_inputs():
 EXAMPLES = [
     sp.AcceleratorFrontend(channels=2),
     sp.AcceleratorFrontend(channels=2, errors=True),
+    sp.AcceleratorFrontend(errors=True, telemetry=True),
     sp.Aplic(),
     sp.BehavioralNvme(blocks=64, vectors=3),
     sp.BusIsolator(),
@@ -298,6 +299,20 @@ class TestAnAcceleratorFrontendsRegistersForItsCpu:
         frontend = sp.AcceleratorFrontend(channels=channels)
 
         assert frontend.size_at("cpu") == size
+
+
+class TestAnAcceleratorFrontendWithATelemetryPage:
+    def test_has_room_for_it_after_its_own_registers_on_both_sides(self):
+        frontend = sp.AcceleratorFrontend(errors=True, telemetry=True)
+
+        # A page of registers, and the telemetry page. The CPU's has room for
+        # every channel a card could have, though this one has none.
+        assert frontend.size_at("bar0") == 0x2000
+        assert frontend.size_at("cpu") == 0x2000
+
+    def test_is_refused_unless_it_reports_its_errors_too(self):
+        with pytest.raises(ValueError, match=r"telemetry=True.*errors=True"):
+            sp.AcceleratorFrontend(telemetry=True)
 
 
 class TestASpiFlashOfASizeTheChipCannotBe:

@@ -841,7 +841,10 @@ TEST(WhenTheCardWasNotMadeToReportItsErrors,
   // first data channel.
   for (std::uint64_t offset = ACCELERATOR_RINGS_EVENT_CONTROL;
        offset < ACCELERATOR_RINGS_CHANNEL; offset += 4) {
-    EXPECT_EQ(rig.HostRead(offset), std::nullopt) << "at " << offset;
+    // One among them is about no error, and every card's host may read it.
+    if (offset != ACCELERATOR_RINGS_TELEMETRY) {
+      EXPECT_EQ(rig.HostRead(offset), std::nullopt) << "at " << offset;
+    }
     EXPECT_EQ(rig.CpuRead(offset), std::nullopt) << "at " << offset;
     EXPECT_FALSE(rig.frontend.WriteHostRegister(
         offset, LittleEndianBytes(Error(kMemory, kCorrected))))

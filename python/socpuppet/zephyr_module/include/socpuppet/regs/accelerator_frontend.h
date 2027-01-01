@@ -29,6 +29,12 @@
  */
 #define ACCELERATOR_FRONTEND_CONTROL_ERRORS        (1U << 8U)
 /*
+ * The card has sensors, as the board made it, and a telemetry page for what
+ * they say: its registers, regs/accelerator_telemetry.rdl's, come straight
+ * after this block. On a card that has not, an access there is refused.
+ */
+#define ACCELERATOR_FRONTEND_CONTROL_TELEMETRY     (1U << 9U)
+/*
  * How many tensor engines the card has, as the board made it: the same from
  * power-on, and through a reset. 0 if the board does not say.
  */
@@ -56,6 +62,12 @@
 #define ACCELERATOR_FRONTEND_STATUS_LOADER_OFFERED (1U << 4U)
 /* The host has answered the card's loader: read `IMAGE_ANSWER`. */
 #define ACCELERATOR_FRONTEND_STATUS_IMAGE_ANSWERED (1U << 5U)
+/*
+ * The host has asked for a warning limit: it wrote the `WARNING_ASKED` of a
+ * sensor in the telemetry page. Write the one back first, and then read what
+ * every sensor's is.
+ */
+#define ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED  (1U << 6U)
 
 /* Which bits of `STATUS` raise `cpu_irq` while they are set. */
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE                0x008U
@@ -65,6 +77,7 @@
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_RESPONSES_READ (1U << 3U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_LOADER_OFFERED (1U << 4U)
 #define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_IMAGE_ANSWERED (1U << 5U)
+#define ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_WARNING_ASKED  (1U << 6U)
 
 /* Where the host's request ring is, the low 32 bits. */
 #define ACCELERATOR_FRONTEND_REQUEST_BASE_LOW 0x00CU

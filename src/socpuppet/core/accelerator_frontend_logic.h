@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "socpuppet/core/interrupt_requests.h"
+#include "socpuppet/core/telemetry_page.h"
 #include "socpuppet/regs/accelerator_frontend.h"
 #include "socpuppet/regs/accelerator_rings.h"
 
@@ -53,6 +54,9 @@ namespace socpuppet {
 // go on from, or its watchdog's bite, ends its life: the frontend then answers
 // for it, and hears nothing more its CPU says, until the host resets the card.
 //
+// A card with sensors has a second page of registers after each block, the
+// telemetry page (TelemetryPage), where the firmware writes what they say.
+//
 // It also holds the card's straps: what the board says of this card, for
 // its firmware or its host to read. 🎓 A real card's firmware learns them
 // from fuses and pins set when the card is made.
@@ -84,6 +88,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
     bool reports_errors = false;
     // How many tensor engines the card has: 0 if the board does not say.
     std::uint32_t engines = 0;
+    // Whether the card has sensors, and a telemetry page for what they say.
+    bool has_telemetry = false;
   };
 
   AcceleratorFrontendLogic() = default;
@@ -214,6 +220,13 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   bool Quieted() const override;
   void Rearm() override;
 
+  // Where the host has the telemetry page, and 0 on a card with none.
+  std::uint32_t TelemetryOffset() const;
+
+  // What a word of the telemetry page reads as, `offset` from the page's start.
+  // Nothing if there is none, as on a card with no page.
+  std::optional<std::uint32_t> ReadTelemetry(std::uint64_t offset) const;
+
   // What a register that both blocks have, one of the boot's, reads as.
   // Nothing if there is none at `offset`.
   std::optional<std::uint32_t> ReadBootRegister(std::uint64_t offset) const;
@@ -256,6 +269,8 @@ class AcceleratorFrontendLogic : private InterruptRequests {
   // reports its errors: a channel whose responses are its records.
   std::vector<Channel> channels_{Channel()};
   bool reset_asked_ = false;
+  // What the card's sensors say, on a card that has them.
+  std::optional<TelemetryPage> telemetry_;
 
   // How far the card has got in its boot, as its register has it.
   std::uint32_t boot_stage_ = ACCELERATOR_RINGS_BOOT_STAGE_BOOTS_ITSELF;

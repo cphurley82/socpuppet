@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **None of this is built.** This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Little of this is built**: the registers, and nothing that fills them in ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -96,28 +96,13 @@ Why not a request on the control channel, which would need no new hardware?
 
 ### The new registers
 
-🚧 For `regs/`, once this is agreed. The host finds the page as it finds a [forwarder](scale-up-forwarder.md): one register says where it is, or that there is none.
+✅ They are built, and [the frontend's page](accelerator-frontend.md#the-telemetry-pages-registers) has the table of them, with where each is. The host finds the page as it finds a [forwarder](scale-up-forwarder.md): one register, `TELEMETRY`, says where it is, or that there is none.
 
-| Where in BAR0 | Name | The host may | What it is |
-|---|---|---|---|
-| `0x0BC` | `TELEMETRY` | read | Where the telemetry page is, in bytes from the start of BAR0. 0 on a card that has none. |
-| page `+0x00` | `LOOKS` | read | How many looks the firmware has had since the reset. One that stands still is a firmware that does. |
-| page `+0x04` | `LOOK_EVERY` | read | How many milliseconds there are between two. |
-| page `+0x10` | `SENSOR_ERRORS` | read | Three words, the counts of the errors whose source is [`SENSOR`](#past-the-warning-limit): `CORRECTED`, `CONTAINED`, `FATAL`. |
-| page `+0x100`, and on by `0x20` | `SENSOR[8]` | | Eight words for each sensor, as follows. |
+- **For the whole card**: `LOOKS`, how many looks the firmware has had since the reset, so that one that stands still is a firmware that does; and `LOOK_EVERY`, how many milliseconds there are between two.
+- **For each of eight sensors**: what it measures (`KIND`), how it is (`STATE`), the last reading (`READING`), and its limits: the one the host wants (`WARNING_ASKED`), the one in force (`WARNING`), the highest it can be set to (`WARNING_HIGHEST`), the critical one (`CRITICAL`), and how far below a limit is back (`HYSTERESIS`). A `STATE` has a bit for each of `VALID`, there is a reading; `WARNING` and `CRITICAL`, it is past that limit; and `FAULT`, the sensor does not answer.
+- 🚧 **The counts of the errors whose source is [`SENSOR`](#past-the-warning-limit)**, `SENSOR_ERRORS`, come with that source.
 
-| Word | Name | The host may | What it is |
-|---|---|---|---|
-| `+0x00` | `KIND` | read | What it measures: 0 `NONE`, no such sensor; 1 `TEMPERATURE`; 2 `POWER`. |
-| `+0x04` | `STATE` | read | Bit 0 `VALID`: there is a reading. Bit 1 `WARNING`: it is past the warning limit. Bit 2 `CRITICAL`: it is past the critical one. Bit 3 `FAULT`: the sensor does not answer. |
-| `+0x08` | `READING` | read | The last reading, a signed number. |
-| `+0x0C` | `WARNING_ASKED` | read, write | The warning limit the host wants. 0, as after every reset, asks for the card's own. |
-| `+0x10` | `WARNING` | read | The warning limit in force. |
-| `+0x14` | `WARNING_HIGHEST` | read | The highest it can be set to. |
-| `+0x18` | `CRITICAL` | read | The critical limit, or 0 if it has none. |
-| `+0x1C` | `HYSTERESIS` | read | How far below a limit is back. |
-
-The card's CPU has the same page on its own side of the frontend, where it writes what the host only reads. The frontend keeps the words and understands only one: a write of `WARNING_ASKED` interrupts the card's CPU, so that a new limit does not wait for the next look. A reset of the card clears the page. After a `FATAL` it stays as it was, since the frontend drops what a dead card's CPU writes.
+The host writes `WARNING_ASKED` and reads the rest. The card's CPU has the same page on its own side of the frontend, straight after its other registers, where it writes what the host only reads; `CONTROL.TELEMETRY` tells it whether there is one. The frontend keeps the words and understands only one: a write of `WARNING_ASKED` interrupts the card's CPU, by a bit of the same name in its `STATUS`, so that a new limit does not wait for the next look. A reset of the card clears the page, and disabling the card does not. After a `FATAL` it stays as it was, since the frontend drops what a dead card's CPU writes.
 
 *Turned down*: a bit in `STATUS` beside `ERRORS`. `TELEMETRY` says the same, and where to look as well.
 

@@ -10,6 +10,7 @@
 #include "socpuppet/core/little_endian.h"
 #include "socpuppet/regs/accelerator_frontend.h"
 #include "socpuppet/regs/accelerator_rings.h"
+#include "socpuppet/regs/accelerator_telemetry.h"
 
 namespace socpuppet {
 
@@ -819,6 +820,222 @@ TEST(WhenTheHostEnablesTheCardAgain, BothRingsAreEmptyFromTheirFirstSlot) {
        }) {
     EXPECT_EQ(rig.CpuRead(index), 0U) << "at " << index;
   }
+}
+
+// A card with sensors, and so with a telemetry page, which reports its errors
+// as every such card does.
+constexpr AcceleratorFrontendLogic::Straps kWithTelemetry = {
+    .reports_errors = true,
+    .has_telemetry = true,
+};
+
+// Where each side has the word at `within` of sensor `number`.
+std::uint64_t HostsSensor(std::uint32_t number, std::uint64_t within) {
+  return ACCELERATOR_RINGS_SIZE + ACCELERATOR_TELEMETRY_SENSOR +
+         (number * ACCELERATOR_TELEMETRY_SENSOR_STRIDE) + within;
+}
+std::uint64_t CpusSensor(std::uint32_t number, std::uint64_t within) {
+  return ACCELERATOR_FRONTEND_SIZE + ACCELERATOR_TELEMETRY_SENSOR +
+         (number * ACCELERATOR_TELEMETRY_SENSOR_STRIDE) + within;
+}
+
+// The last sensor there is room for.
+constexpr std::uint32_t kLastSensor = ACCELERATOR_TELEMETRY_SENSOR_COUNT - 1;
+
+// What the card says of each sensor, which the host only reads.
+constexpr std::array kTheCardsWords = {
+    ACCELERATOR_TELEMETRY_SENSOR_KIND,
+    ACCELERATOR_TELEMETRY_SENSOR_STATE,
+    ACCELERATOR_TELEMETRY_SENSOR_READING,
+    ACCELERATOR_TELEMETRY_SENSOR_WARNING,
+    ACCELERATOR_TELEMETRY_SENSOR_WARNING_HIGHEST,
+    ACCELERATOR_TELEMETRY_SENSOR_CRITICAL,
+    ACCELERATOR_TELEMETRY_SENSOR_HYSTERESIS,
+};
+
+TEST(WhenACardHasATelemetryPage, BothSidesAreToldSo) {
+  const Rig rig(kWithTelemetry);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_TELEMETRY), ACCELERATOR_RINGS_SIZE);
+  EXPECT_TRUE(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL) &
+              ACCELERATOR_FRONTEND_CONTROL_TELEMETRY);
+}
+
+TEST(WhenACardHasNoTelemetryPage, BothSidesAreToldSo) {
+  const Rig rig({.reports_errors = true});
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_TELEMETRY), 0U);
+  EXPECT_FALSE(rig.CpuRead(ACCELERATOR_FRONTEND_CONTROL) &
+               ACCELERATOR_FRONTEND_CONTROL_TELEMETRY);
+}
+
+TEST(WhenACardHasNoTelemetryPage, AnAccessToWhereItWouldBeIsRefused) {
+  // With every channel, the CPU's registers end where the page would start.
+  Rig rig({
+      .channels = AcceleratorFrontendLogic::kMostChannels,
+      .reports_errors = true,
+  });
+
+  EXPECT_EQ(rig.HostReadIfAny(
+                HostsSensor(0, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED)),
+            std::nullopt);
+  EXPECT_FALSE(rig.HostWrite(
+      HostsSensor(0, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED), 1));
+  EXPECT_EQ(
+      rig.CpuReadIfAny(CpusSensor(0, ACCELERATOR_TELEMETRY_SENSOR_READING)),
+      std::nullopt);
+  EXPECT_FALSE(
+      rig.CpuWrite(CpusSensor(0, ACCELERATOR_TELEMETRY_SENSOR_READING), 1));
+}
+
+TEST(WhenTheCpuWritesHowOftenItLooks, TheHostReadsIt) {
+  Rig rig(kWithTelemetry);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_SIZE + ACCELERATOR_TELEMETRY_LOOKS, 3);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_SIZE + ACCELERATOR_TELEMETRY_LOOK_EVERY,
+               100);
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_SIZE + ACCELERATOR_TELEMETRY_LOOKS),
+            3U);
+  EXPECT_EQ(
+      rig.HostRead(ACCELERATOR_RINGS_SIZE + ACCELERATOR_TELEMETRY_LOOK_EVERY),
+      100U);
+}
+
+TEST(WhenTheCpuWritesWhatItsSensorsSay, TheHostReadsIt) {
+  Rig rig(kWithTelemetry);
+  // A different value for every word of every sensor.
+  const auto value = [](std::uint32_t sensor, std::uint32_t word) {
+    return (1000 * (1 + sensor)) + word;
+  };
+
+  for (const auto sensor : {0U, kLastSensor}) {
+    for (const auto word : kTheCardsWords) {
+      rig.CpuWrite(CpusSensor(sensor, word), value(sensor, word));
+    }
+  }
+
+  for (const auto sensor : {0U, kLastSensor}) {
+    for (const auto word : kTheCardsWords) {
+      EXPECT_EQ(rig.HostRead(HostsSensor(sensor, word)), value(sensor, word))
+          << "at " << word << " of sensor " << sensor;
+    }
+  }
+}
+
+TEST(WhenTheHostAsksForAWarningLimit, TheCpuIsInterruptedAndReadsIt) {
+  Rig rig(kWithTelemetry);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_WARNING_ASKED);
+
+  rig.HostWrite(
+      HostsSensor(kLastSensor, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED),
+      80'000);
+
+  EXPECT_TRUE(rig.frontend.CpuInterrupting());
+  EXPECT_EQ(rig.CpuRead(ACCELERATOR_FRONTEND_STATUS),
+            ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED);
+  EXPECT_EQ(rig.CpuRead(CpusSensor(kLastSensor,
+                                   ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED)),
+            80'000U);
+}
+
+TEST(WhenTheCpuAcknowledgesTheWarningLimitAskedFor, ItsInterruptStops) {
+  Rig rig(kWithTelemetry);
+  rig.CpuWrite(ACCELERATOR_FRONTEND_INTERRUPT_ENABLE,
+               ACCELERATOR_FRONTEND_INTERRUPT_ENABLE_WARNING_ASKED);
+  rig.HostWrite(HostsSensor(0, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED),
+                80'000);
+
+  rig.CpuWrite(ACCELERATOR_FRONTEND_STATUS,
+               ACCELERATOR_FRONTEND_STATUS_WARNING_ASKED);
+
+  EXPECT_FALSE(rig.frontend.CpuInterrupting());
+}
+
+TEST(WhenOneSideWritesAWordOfTheTelemetryPageThatTheOtherDoes,
+     TheWriteIsRefused) {
+  Rig rig(kWithTelemetry);
+
+  EXPECT_FALSE(
+      rig.HostWrite(ACCELERATOR_RINGS_SIZE + ACCELERATOR_TELEMETRY_LOOKS, 1));
+  EXPECT_FALSE(rig.HostWrite(
+      ACCELERATOR_RINGS_SIZE + ACCELERATOR_TELEMETRY_LOOK_EVERY, 1));
+  for (const auto word : kTheCardsWords) {
+    EXPECT_FALSE(rig.HostWrite(HostsSensor(0, word), 1)) << "at " << word;
+  }
+  EXPECT_FALSE(rig.CpuWrite(
+      CpusSensor(0, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED), 1));
+}
+
+TEST(WhenThereIsNoWordAtAPlaceInTheTelemetryPage, AnAccessIsRefused) {
+  Rig rig(kWithTelemetry);
+
+  for (const std::uint64_t within : {
+           // Between the page's own words and the first sensor's.
+           std::uint64_t{ACCELERATOR_TELEMETRY_LOOK_EVERY} + 4,
+           std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR} - 4,
+           // In the middle of a word.
+           std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR} + 1,
+           // After the last sensor.
+           std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR} +
+               (std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR_COUNT} *
+                ACCELERATOR_TELEMETRY_SENSOR_STRIDE),
+           // After the page.
+           std::uint64_t{ACCELERATOR_TELEMETRY_SIZE},
+       }) {
+    const std::uint64_t hosts = ACCELERATOR_RINGS_SIZE + within;
+    const std::uint64_t cpus = ACCELERATOR_FRONTEND_SIZE + within;
+    EXPECT_EQ(rig.HostReadIfAny(hosts), std::nullopt) << "at " << within;
+    EXPECT_FALSE(rig.HostWrite(hosts, 1)) << "at " << within;
+    EXPECT_EQ(rig.CpuReadIfAny(cpus), std::nullopt) << "at " << within;
+    EXPECT_FALSE(rig.CpuWrite(cpus, 1)) << "at " << within;
+  }
+}
+
+// A page with a reading in it, and a limit the host has asked for.
+Rig ACardInUse() {
+  Rig rig(kWithTelemetry);
+  rig.HostSetsUp();
+  rig.FirmwareGetsReady();
+  rig.CpuWrite(CpusSensor(1, ACCELERATOR_TELEMETRY_SENSOR_READING), 91'500);
+  rig.HostWrite(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED),
+                80'000);
+  return rig;
+}
+
+TEST(WhenTheHostResetsACardWithTelemetry, ItsPageIsClearedAndStillThere) {
+  Rig rig = ACardInUse();
+
+  rig.HostWrite(ACCELERATOR_RINGS_RESET, ACCELERATOR_RINGS_RESET_CARD);
+
+  EXPECT_EQ(rig.HostRead(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_READING)),
+            0U);
+  EXPECT_EQ(
+      rig.HostRead(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED)),
+      0U);
+}
+
+TEST(WhenTheHostDisablesACardWithTelemetry, ItsPageStaysAsItWas) {
+  Rig rig = ACardInUse();
+
+  rig.HostWrite(ACCELERATOR_RINGS_CONTROL, 0);
+
+  EXPECT_EQ(rig.HostRead(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_READING)),
+            91'500U);
+  EXPECT_EQ(
+      rig.HostRead(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED)),
+      80'000U);
+}
+
+TEST(WhenACardWithTelemetryHasDied, ItsPageKeepsTheLastReading) {
+  Rig rig = ACardInUse();
+  rig.frontend.TheWatchdogBit();
+
+  rig.CpuWrite(CpusSensor(1, ACCELERATOR_TELEMETRY_SENSOR_READING), 20'000);
+
+  EXPECT_EQ(rig.HostRead(HostsSensor(1, ACCELERATOR_TELEMETRY_SENSOR_READING)),
+            91'500U);
 }
 
 TEST(WhenTheHostWritesARegisterOnlyTheCardWrites, TheWriteIsRefused) {

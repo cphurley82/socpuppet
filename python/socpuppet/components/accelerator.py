@@ -22,6 +22,7 @@ from socpuppet.placed import PlacedTensorEngine
 from socpuppet.regs import (
     accelerator_frontend,
     accelerator_rings,
+    accelerator_telemetry,
     tensor_descriptor,
     tensor_engine,
 )
@@ -98,6 +99,11 @@ class AcceleratorFrontend(Component):
     an error it cannot go on from. `bite` is the line of its CPU's watchdog,
     which says so when the firmware cannot.
 
+    With `telemetry`, it has a second page of registers on each side, the
+    telemetry page, where the firmware writes what the card's sensors say
+    for the host to read (docs/models/card-telemetry.md). Such a card always
+    reports its `errors` too.
+
     When the host resets the card, `card_reset` is high for a microsecond:
     it goes to everything on the card that a reset starts again, and the
     frontend resets itself.
@@ -123,7 +129,9 @@ class AcceleratorFrontend(Component):
     errors: bool = False
     #: How many tensor engines the card has: 0 if the board does not say.
     engines: int = 0
-    #: The host's register block, as big as its register map says.
+    telemetry: bool = False
+    #: The host's register block, as big as its register map says: all that
+    #: `bar0` has, on a card with no telemetry page.
     BAR0_SIZE: ClassVar[int] = accelerator_rings.SIZE
     #: The most data channels its registers have room for.
     MOST_CHANNELS: ClassVar[int] = accelerator_rings.CHANNEL_COUNT
@@ -134,6 +142,13 @@ class AcceleratorFrontend(Component):
                 f"An accelerator card's frontend with {self.channels} data "
                 "channels was asked for, and its registers have room for 0 "
                 f"to {self.MOST_CHANNELS}."
+            )
+        if self.telemetry and not self.errors:
+            raise ValueError(
+                "An accelerator card was given telemetry=True and not "
+                "errors=True. A card says that it is past a limit as an "
+                "error, so one with telemetry reports its errors too: give "
+                "it both."
             )
 
     @property
@@ -161,16 +176,26 @@ class AcceleratorFrontend(Component):
         )
 
     @property
+    def bar0_size(self) -> int:
+        """The bytes of `bar0`: the host's registers, and a telemetry page."""
+        return self.BAR0_SIZE + (
+            accelerator_telemetry.SIZE if self.telemetry else 0
+        )
+
+    @property
     def _cpu_size(self) -> int:
         """The bytes of the CPU's register block that this card has.
 
-        The control channel has as many as each data channel.
+        The control channel has as many as each data channel. A telemetry
+        page is after the last channel a card could have.
         """
+        if self.telemetry:
+            return accelerator_frontend.SIZE + accelerator_telemetry.SIZE
         return (1 + self.channels) * accelerator_frontend.CHANNEL_STRIDE
 
     @override
     def size_at(self, port: str) -> int | None:
-        return {"bar0": self.BAR0_SIZE, "cpu": self._cpu_size}.get(port)
+        return {"bar0": self.bar0_size, "cpu": self._cpu_size}.get(port)
 
     @override
     def device_node(
