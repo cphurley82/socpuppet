@@ -76,7 +76,7 @@ What was looked for, before proposing to write anything:
 
 So the controller, the bus and the drivers are all borrowed. What was left to write is two small Python classes that answer as such chips do, from their public datasheets, as `socpuppet.i2c.Ram` answers as a memory chip does. A sensor that does not answer came for free: the bus has a word for that.
 
-A card described with `telemetry=True` has them.
+A card described with `telemetry=True` has them, and Zephyr's `lm75` and `ina2xx` drivers [read them there](../../tests/python/test_zephyr_reads_a_cards_sensors.py).
 
 *Turned down*, and worth a second opinion: **a register block of our own**, like the [memory error log](memory-error-log.md), with a word for each sensor. It is less to build, it is quick to read, and a real chip has its own temperature in a register. But it would need a driver of ours in Zephyr, and it would teach nobody anything about sensors.
 

@@ -190,6 +190,10 @@ IMAGES = [
     Image("firmware/iomgr", "socpuppet_iomgr"),
     Image("firmware/ssd", "socpuppet_ssd"),
     Image("firmware/accelerator", "socpuppet_accelerator"),
+    # Zephyr's own sample that reads sensors from its shell, on the card's:
+    # Zephyr's drivers for the chips 🎭 they stand for read them, over the
+    # card's I2C bus.
+    Image("samples/sensor/sensor_shell", "socpuppet_accelerator"),
     # Zephyr's test of a flash driver, which here is the driver for the
     # SSD's NAND. The application says how to build it for the board, and
     # adds nothing to it.
