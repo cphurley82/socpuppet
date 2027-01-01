@@ -10,7 +10,11 @@ import socpuppet as sp
 from scripts import with_a_say
 from socpuppet.accelerator_messages import Event
 from socpuppet.boards.accelerator import card_registers
-from socpuppet.regs import accelerator_event, accelerator_rings
+from socpuppet.regs import (
+    accelerator_dump,
+    accelerator_event,
+    accelerator_rings,
+)
 
 #: How a host reads the state of the first card, and of the second.
 _LOOKS_AT_STATUS = [
@@ -76,6 +80,29 @@ class EventHost:
             yield from self.set(register, value)
         yield from self.wait_until(
             "EVENT_STATUS", accelerator_rings.EVENT_STATUS_READY
+        )
+
+    @property
+    def room(self):
+        """Where a crash dump goes in the host's memory: behind the ring."""
+        return range(
+            self.ring.stop, self.ring.stop + accelerator_dump.LENGTH_MOST
+        )
+
+    def give_room(self):
+        """Let the card write a crash dump in the `room`. The ring is
+        enabled."""
+        yield from self.set(
+            "EVENT_CONTROL",
+            accelerator_rings.EVENT_CONTROL_ENABLE
+            | accelerator_rings.EVENT_CONTROL_DUMP_ROOM,
+        )
+
+    def has_given_room(self):
+        """Whether the room is the card's, which has not used it yet."""
+        return bool(
+            (yield from self.get("EVENT_CONTROL"))
+            & accelerator_rings.EVENT_CONTROL_DUMP_ROOM
         )
 
     def disable(self):

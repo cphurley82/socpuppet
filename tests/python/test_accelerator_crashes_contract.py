@@ -1,8 +1,9 @@
 """What a card does when one of its engines crashes, and whom it tells.
 
 One user's workload is stopped and its engine mended, and nobody else notices
-(docs/models/card-crashes.md). The host in front of the card is in
-crashing_cards.py.
+(docs/models/card-crashes.md). What the card saves of a crash is another
+suite's (test_accelerator_crash_dumps_contract.py), and the host in front of
+both is in crashing_cards.py.
 
 Every test runs with each kind of card whose firmware contains a crash
 (card_kinds.py).
@@ -278,6 +279,7 @@ class TestARunSentToAnActivationThatHasCrashed:
         self, on_a_card, failure, reason, step, exports
     ):
         def steps(rig):
+            yield from rig.events.give_room()
             image = crashing(failure, exports=exports)
             activation = yield from activated(rig.spam, image)
             for id_ in (3, 4, 5):

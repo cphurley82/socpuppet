@@ -31,13 +31,15 @@ from socpuppet.boards.accelerator import (
     bring_up_the_card,
     card_registers,
 )
-from socpuppet.boards.accelerator_card import PORT_BASE
+from socpuppet.boards.accelerator_card import PORT_BASE, engine_base
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.regs import (
+    accelerator_dump,
     accelerator_request,
     accelerator_response,
     scale_up_port,
     tensor_descriptor,
+    tensor_engine,
 )
 
 OK = accelerator_response.STATUS_OK
@@ -47,9 +49,9 @@ CRASHED = accelerator_response.STATUS_CRASHED
 RUNTIMES_MEMORY = RAM_SIZE // 2
 CHANNELS_AT = RAM_BASE + RUNTIMES_MEMORY
 EVENTS_AT = CHANNELS_AT + 3 * CHANNELS_SHARE
-#: Where in the host's memory the image of a long program goes, and so many
-#: steps that it about fills what is left.
-BIG_IMAGE_AT = EVENTS_AT + CHANNELS_SHARE
+#: Where in the host's memory the image of a long program goes, after the room
+#: for a crash dump, and so many steps that it about fills what is left.
+BIG_IMAGE_AT = EVENTS_AT + CHANNELS_SHARE + accelerator_dump.LENGTH_MOST
 #: A step is a descriptor, and the rest of an image is less than a hundred of
 #: those.
 A_LOT_OF_STEPS = (
@@ -93,6 +95,17 @@ class Rig(NamedTuple):
     card: sp.Card
     platform: sp.Platform
 
+    def peek(self, address, length):
+        """What the card's CPU would read at `address`, as a debugger."""
+        return self.platform.peek(address, length, via=self.placed.cpu.socket)
+
+    def registers_of(self, engine):
+        """All the registers of engine number `engine`, as `peek` has them."""
+        return b"".join(
+            self.peek(engine_base(engine) + register, 4)
+            for register in range(0, tensor_engine.RESET + 4, 4)
+        )
+
     def window_is_open(self):
         """Whether other cards can reach what a program here exports."""
         return bool(
@@ -114,7 +127,8 @@ def a_card_of(kind, firmware):
     (card_kinds.py), once that is up, and returns what they return.
 
     The card has so many `engines`, and `operations` are more that they can do.
-    It reports its `errors`, unless told not to. 🎭 The stand-in takes some time
+    It reports its `errors`, unless told not to. With `trace`, the platform
+    records all that the card sends the host. 🎭 The stand-in takes some time
     over what it does: `each_takes`, over each thing."""
 
     def run(
@@ -124,6 +138,7 @@ def a_card_of(kind, firmware):
         errors=True,
         operations=None,
         each_takes=A_MICROSECOND,
+        trace=False,
     ):
         returned = []
         programs = programs_of(kind, firmware, from_rom=True)
@@ -163,6 +178,7 @@ def a_card_of(kind, firmware):
             channels=2,
             engines=engines,
             errors=errors,
+            trace=trace,
             operations={**OPERATIONS_THAT_FAIL_TOO, **(operations or {})},
         )
         board.platform.build()
@@ -278,3 +294,13 @@ def crashing_the_first_time():
         return bytes(operands[0])
 
     return operation
+
+
+def crash_again(rig, activation, *, id_):
+    """Restart spam's `activation` of a program of `crashing`, and run it, as
+    request `id_` and the next. Returns the ID of the request after those."""
+    again = yield from rig.spam.activate(activation.handle, id_=id_)
+    assert again.status == OK
+    yield from rig.spam.start(activation.handle, a_float(1), id_=id_ + 1)
+    assert (yield from rig.spam.next_response()).status == CRASHED
+    return id_ + 2

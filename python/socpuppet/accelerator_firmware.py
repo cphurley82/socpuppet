@@ -38,8 +38,9 @@ A real firmware can have most of them interrupt it, and the end of a run too.
 A script has one interrupt line, the frontend's, and looks every so often.
 
 An engine can crash, and its looks at the engines are how the firmware finds
-out (docs/models/card-crashes.md). It resets that engine alone, and runs nothing
-more of that workload until its host restarts it.
+out (docs/models/card-crashes.md). It resets that engine alone, writes the host
+a dump of the crash, a piece each time round, and runs nothing more of that
+workload until its host restarts it.
 
 A card that its frontend says boots from its host has two programs to run
 before this one, its ROM and its loader: the script plays those first
@@ -56,6 +57,7 @@ from typing import NamedTuple
 
 from socpuppet import accelerator_crashes, command_device
 from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_crash_dump import CrashDump
 from socpuppet.accelerator_crashes import Crash
 from socpuppet.accelerator_error_reports import (
     CardDied,
@@ -100,8 +102,9 @@ from socpuppet.time import ns, us
 
 #: What the firmware keeps for itself at the start of the card's memory:
 #: room for a request, a response, a program's header, the card's identity
-#: and the record of an error as they pass through, and for what the ROM and
-#: the loader have passing through before it. The programs have the rest.
+#: the record of an error and the parts of a crash dump that are no copies, as
+#: they pass through, and for what the ROM and the loader have passing through
+#: before it. The programs have the rest.
 _OWN = 0x1000
 _REQUEST_AT = 0x000
 _RESPONSE_AT = 0x040
@@ -109,6 +112,7 @@ _HEADER_AT = 0x080
 _IDENTITY_AT = 0x0C0
 _ROM_AND_LOADER_AT = 0x100
 _EVENT_AT = 0x200
+_DUMP_AT = 0x280
 #: How far after the stand-in's image of a loader its image of the firmware
 #: goes: the loader is still there while the firmware comes in.
 _LOADERS_ROOM = 0x100
@@ -240,9 +244,10 @@ class _Run:
     watch: accelerator_crashes.Watch = dataclasses.field(
         default_factory=accelerator_crashes.Watch
     )
-    #: Its engine's crash, if that is how it ends: it is answered once the host
-    #: has been told.
+    #: Its engine's crash, if that is how it ends, and the dump of it, if there
+    #: is room for one. The run is answered once both are with the host.
     crash: Crash | None = None
+    dump: CrashDump | None = None
 
     @property
     def work(self) -> Work:
@@ -403,6 +408,8 @@ class AcceleratorFirmware:
 
     def _power_on(self) -> None:
         """Forget everything, as the firmware does when the card starts."""
+        #: When the script was started, in simulated time.
+        self._started = 0
         #: The program whose export the port's window is, if one's is.
         self._exporter: int | None = None
         # No room until the script has read how much memory the card has.
@@ -434,6 +441,7 @@ class AcceleratorFirmware:
         it does nothing more until then.
         """
         self._power_on()
+        self._started = yield now()
         control = yield from self._get(accelerator_frontend.CONTROL)
         # The frontend of a board that does not say has 0 there.
         engines = max(
@@ -450,6 +458,7 @@ class AcceleratorFirmware:
                 frontend=self._frontend,
                 dma=self._dma,
                 scratch=self._own + _EVENT_AT,
+                dump_scratch=self._own + _DUMP_AT,
             )
         try:
             yield from self._start_and_answer()
@@ -1365,7 +1374,7 @@ class AcceleratorFirmware:
         """Stop the workload whose engine has crashed, and mend the engine.
 
         The run stays where it is until its host has been told, so nothing more
-        is begun on the engine.
+        is begun on the engine, and the program's memory holds still.
         """
         program = self._programs[run.program]
         if program.export_length:
@@ -1377,26 +1386,42 @@ class AcceleratorFirmware:
             step=accelerator_crashes.where_it_crashed(
                 reason, registers, run.entry.steps
             ),
+            engine=engine.number,
+            at=engine.at,
+            registers=registers,
+            list_at=(
+                program.at
+                + program.steps_offset
+                + run.entry.first_step * tensor_descriptor.SIZE
+            ),
+            steps=run.entry.steps,
+            channel=run.channel,
+            request=run.request.id,
+            program=run.program,
+            activation=(
+                0 if engine.activation is None else engine.activation.handle
+            ),
+            memory=range(program.at, program.at + program.memory),
+            time=((yield now()) - self._started) // us(1),
         )
         yield from self._reset(engine, tries=1)
+        if self._reports is not None:
+            run.dump = yield from self._reports.start_dump(run.crash)
 
     def _get_on_with_the_crash(
         self, engine: _Engine, run: _Run, crash: Crash
     ) -> Steps[None]:
-        """Tell the host of the crash, and end `run`.
+        """Write the next piece of the dump, or tell the host and end `run`.
 
         In that order: the host never knows less than its user. ⚠️ The engine
         has crashed whatever else has hit the run, and that is what the run is
         answered with: its activation takes no more.
         """
         if self._reports is not None:
-            yield from self._reports.report(
-                accelerator_event.SOURCE_ENGINE,
-                accelerator_event.SEVERITY_CONTAINED,
-                where=crash.step_or_unknown,
-                hit=run.work,
-                crash=crash.reason,
-            )
+            if run.dump is not None and run.dump.is_under_way:
+                yield from run.dump.write_a_piece()
+                return
+            yield from self._reports.report_crash(crash, run.dump, hit=run.work)
         engine.run = None
         # Not before: whoever is refused for the crash hears of it after this.
         if engine.activation is not None:

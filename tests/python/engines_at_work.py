@@ -50,6 +50,28 @@ class EnginesAtWork:
             & tensor_engine.RESET_HELD
         )
 
+    def move_an_operand(self, number, *, by):
+        """Write over the first step of the run that engine `number` has, as
+        an engine that runs wild might: its first operand is `by` bytes from
+        where it was."""
+        steps = self._register(number, tensor_engine.LIST_ADDRESS)
+        cpu = self._placed.cpu.socket
+        operand = steps + tensor_descriptor.OPERAND_ADDRESS
+        at = self._platform.peek32(operand, via=cpu)
+        self._platform.poke32(operand, at + by, via=cpu)
+
+    def put_its_tensors_among_its_steps(self, number):
+        """Write over the first step of the run that engine `number` has: its
+        second operand and its result are where the step itself is."""
+        steps = self._register(number, tensor_engine.LIST_ADDRESS)
+        for address in (
+            tensor_descriptor.OPERAND_ADDRESS + 4,
+            tensor_descriptor.RESULT_ADDRESS,
+        ):
+            self._platform.poke32(
+                steps + address, steps, via=self._placed.cpu.socket
+            )
+
     def spoil_what_runs_on(self, number):
         """Have the memory of the program whose run engine `number` has go
         bad: the steps the engine was given are in it."""

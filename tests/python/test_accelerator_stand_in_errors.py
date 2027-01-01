@@ -10,7 +10,8 @@ something goes wrong.
 import pytest
 
 import socpuppet as sp
-from card_programs import adding, waiting_for_nobody
+from card_programs import FLOAT, adding, waiting_for_nobody
+from crashing_cards import OPERATIONS_THAT_FAIL_TOO, a_float, crashing
 from event_host import EventHost, leaving_the_errors_to_the_test
 from scripts import with_a_say
 from socpuppet.accelerator_firmware import DMA_ENGINE_HUNG
@@ -26,11 +27,12 @@ from socpuppet.boards.accelerator import (
     card_registers,
     scripted_firmware,
 )
-from socpuppet.boards.accelerator_card import MEMORY_BASE
+from socpuppet.boards.accelerator_card import FRONTEND_BASE, MEMORY_BASE
 from socpuppet.boards.scripted_host import RAM_BASE, RAM_SIZE
 from socpuppet.command_device import PATIENCE, DeviceHung
 from socpuppet.regs import (
     accelerator_event,
+    accelerator_frontend,
     accelerator_response,
     accelerator_rings,
     dma_engine,
@@ -47,18 +49,27 @@ NOBODYS = 0x80_0000
 #: in the rest.
 RUNTIMES_MEMORY = RAM_SIZE // 2
 EVENTS_AT = RAM_BASE + RUNTIMES_MEMORY
+#: How the firmware finds out the number of an error that it had counted.
+ASKS_FOR_THE_ERRORS_NUMBER = sp.read32(
+    FRONTEND_BASE + accelerator_frontend.ERROR_SEQUENCE
+)
 
 
-def on_a_card_whose_dma_engine_hangs(meanwhile, *, errors=True):
+def on_a_card_whose_dma_engine_hangs(
+    meanwhile, *, errors=True, once_counted=False
+):
     """Runs `meanwhile(card, events, board)`, the host's steps, from when the
     card's DMA engine is busy for ever. `events` is its errors' host, whose
     ring is enabled if the card reports `errors`.
 
-    Returns what the steps return."""
+    With `once_counted`, the DMA engine is well until the firmware has had its
+    first error counted. Returns what the steps return."""
     hangs, returned = [], []
 
     def its_status(operation, answer):
         yield from ()
+        if once_counted and operation == ASKS_FOR_THE_ERRORS_NUMBER:
+            hangs.append(True)
         if hangs and operation == sp.read32(DMA_BASE + dma_engine.STATUS):
             return dma_engine.STATUS_BUSY
         return answer
@@ -68,13 +79,15 @@ def on_a_card_whose_dma_engine_hangs(meanwhile, *, errors=True):
         events = EventHost(registers=card_registers(0), memory=EVENTS_AT)
         if errors:
             yield from events.enable()
-        hangs.append(True)
+        if not once_counted:
+            hangs.append(True)
         returned.append((yield from meanwhile(card, events, board)))
 
     board = accelerator(
         host=leaving_the_errors_to_the_test(host),
         firmware=with_a_say(scripted_firmware().script, its_status),
         errors=errors,
+        operations=OPERATIONS_THAT_FAIL_TOO,
     )
     board.platform.build()
     board.platform.run_until(lambda: bool(returned), timeout=4 * PATIENCE)
@@ -108,6 +121,21 @@ class TestWhenItsDmaEngineHangs:
             )
 
         assert on_a_card_whose_dma_engine_hangs(meanwhile) == (2, 2)
+
+    def test_the_crash_it_was_writing_a_dump_of_is_lost_too(self):
+        def meanwhile(card, events, board):
+            yield from events.give_room()
+            crashes = yield from card.load(crashing())
+            yield from card.execute(crashes, a_float(1), FLOAT)
+            yield sp.wait(2 * PATIENCE)
+            return (
+                (yield from events.get("ERROR_SEQUENCE")),
+                (yield from events.get("EVENTS_LOST")),
+            )
+
+        told = on_a_card_whose_dma_engine_hangs(meanwhile, once_counted=True)
+
+        assert told == (2, 2)
 
     def test_on_a_card_without_errors_whoever_runs_it_is_told(self):
         def meanwhile(card, events, board):

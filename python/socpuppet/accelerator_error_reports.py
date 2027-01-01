@@ -14,6 +14,8 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from socpuppet import command_device
+from socpuppet.accelerator_crash_dump import CrashDump
+from socpuppet.accelerator_crashes import Crash
 from socpuppet.accelerator_messages import Event
 from socpuppet.ops import Steps, read32, write, write32
 from socpuppet.regs import (
@@ -22,6 +24,9 @@ from socpuppet.regs import (
     dma_engine,
     memory_error_log,
 )
+
+#: A ring of fewer can hold no record.
+_FEWEST_SLOTS = 2
 
 
 class CardDied(Exception):
@@ -43,17 +48,24 @@ class ErrorReports:
 
     `frontend` and `dma` are where the two devices' registers are on the
     card's bus, and `scratch` a place in the card's memory for a record to
-    pass through.
+    pass through, and `dump_scratch` one for the parts of a crash dump.
     """
 
-    def __init__(self, *, frontend: int, dma: int, scratch: int) -> None:
+    def __init__(
+        self, *, frontend: int, dma: int, scratch: int, dump_scratch: int
+    ) -> None:
         self._frontend = frontend
         self._dma = dma
         self._scratch = scratch
+        self._dump_scratch = dump_scratch
         #: Where the host's event ring is, and how many slots it has: none,
         #: while the firmware has not been given one.
         self._base = 0
         self._slots = 0
+        #: The dump that the host's room for one is taken by, if it is, and how
+        #: many crashes since the last that was written had none.
+        self._dump: CrashDump | None = None
+        self._crashes_with_no_dump = 0
 
     def start(self) -> Steps[None]:
         """Have the frontend interrupt for what the host does to the ring."""
@@ -87,8 +99,14 @@ class ErrorReports:
             )
 
     def let_go(self) -> None:
-        """Forget the event ring: nothing more is written there."""
+        """Forget the event ring, and the room for a dump behind it.
+
+        Nothing more is written there.
+        """
         self._slots = 0
+        if self._dump is not None:
+            self._dump.abandon()
+            self._dump = None
 
     def report(
         self,
@@ -107,29 +125,68 @@ class ErrorReports:
         if it was in one. `crash` is how that has crashed, if it has. Raises
         CardDied after one that is `FATAL`.
         """
-        yield from self._count(source, severity, where)
-        record = Event(
-            sequence=(
-                yield from self._get(accelerator_frontend.ERROR_SEQUENCE)
-            ),
-            source=source,
-            severity=severity,
-            where=where,
-            channel=None if hit is None else hit.channel,
-            request=0 if hit is None else hit.request,
-            engine=engine if hit is None else hit.engine,
-            crash=crash,
+        yield from self._count_and_write(
+            Event(
+                sequence=0,
+                source=source,
+                severity=severity,
+                where=where,
+                channel=None if hit is None else hit.channel,
+                request=0 if hit is None else hit.request,
+                engine=engine if hit is None else hit.engine,
+                crash=crash,
+            )
         )
-        try:
-            is_written = yield from self._write(record)
-        except command_device.DeviceHung:
-            # It is not, and every error has a record or is lost.
-            yield from self._lose_one()
-            raise
-        if not is_written:
-            yield from self._lose_one()
         if severity == accelerator_event.SEVERITY_FATAL:
             raise CardDied
+
+    def start_dump(self, crash: Crash) -> Steps[CrashDump | None]:
+        """Take the room that the host has given for a dump, for `crash`'s.
+
+        None if there is none: the host has given none, or has not taken the
+        last dump yet, or another crash is having its own written.
+        """
+        status = yield from self._get(accelerator_frontend.EVENT_STATUS)
+        if (
+            self._dump is not None
+            or self._slots < _FEWEST_SLOTS
+            or status & accelerator_frontend.EVENT_STATUS_DISABLED
+            or not status & accelerator_frontend.EVENT_STATUS_DUMP_ROOM
+        ):
+            return None
+        dump = CrashDump(
+            crash,
+            dma=self._dma,
+            scratch=self._dump_scratch,
+            into=self._base + self._slots * accelerator_event.SIZE,
+        )
+        yield from dump.plan()
+        self._dump = dump
+        return dump
+
+    def report_crash(
+        self, crash: Crash, dump: CrashDump | None, *, hit: Work
+    ) -> Steps[None]:
+        """`report` a crash, whose `dump` is written but for its header."""
+        has_its_dump = yield from self._count_and_write(
+            Event(
+                sequence=0,
+                source=accelerator_event.SOURCE_ENGINE,
+                severity=accelerator_event.SEVERITY_CONTAINED,
+                where=crash.step_or_unknown,
+                channel=hit.channel,
+                request=hit.request,
+                engine=hit.engine,
+                crash=crash.reason,
+            ),
+            dump,
+        )
+        if dump is self._dump:
+            self._dump = None
+        if has_its_dump:
+            self._crashes_with_no_dump = 0
+        else:
+            self._crashes_with_no_dump += 1
 
     def give_up(self, number: int) -> Steps[None]:
         """Report that the firmware itself cannot go on, and why, a `number`.
@@ -144,13 +201,42 @@ class ErrorReports:
         )
         yield from self._lose_one()
 
-    def _count(self, source: int, severity: int, where: int) -> Steps[None]:
+    def _count(self, source: int, severity: int, where: int) -> Steps[int]:
+        """Have the frontend count an error. Returns its number."""
         yield from self._set(accelerator_frontend.ERROR_WHERE, where)
         yield from self._set(
             accelerator_frontend.REPORT,
             source << accelerator_frontend.REPORT_SOURCE_SHIFT
             | severity << accelerator_frontend.REPORT_SEVERITY_SHIFT,
         )
+        return (yield from self._get(accelerator_frontend.ERROR_SEQUENCE))
+
+    def _count_and_write(
+        self, error: Event, dump: CrashDump | None = None
+    ) -> Steps[bool]:
+        """Have `error` counted, and put a record of it in the event ring.
+
+        Returns whether that is there and has a whole `dump` with it. ⚠️ Every
+        error that is counted has a record or is lost. The dump's header is
+        written in between: it has the error's number, which there is none of
+        before the error is counted.
+        """
+        number = yield from self._count(
+            error.source, error.severity, error.where
+        )
+        record = error._replace(sequence=number)
+        try:
+            if dump is not None and (
+                yield from dump.finish(number, self._crashes_with_no_dump)
+            ):
+                record = record._replace(dump=dump.length)
+            is_written = yield from self._write(record)
+        except command_device.DeviceHung:
+            yield from self._lose_one()
+            raise
+        if not is_written:
+            yield from self._lose_one()
+        return is_written and record.dump > 0
 
     def _lose_one(self) -> Steps[None]:
         """Say that an error has no record: what is written is added."""
@@ -164,7 +250,7 @@ class ErrorReports:
         status = yield from self._get(accelerator_frontend.EVENT_STATUS)
         if (
             status & accelerator_frontend.EVENT_STATUS_DISABLED
-            or self._slots < 2
+            or self._slots < _FEWEST_SLOTS
         ):
             return False
         tail = yield from self._get(accelerator_frontend.EVENT_TAIL)
@@ -182,7 +268,12 @@ class ErrorReports:
             )
         ):
             return False
-        yield from self._set(accelerator_frontend.EVENT_TAIL, after)
+        # The write that shows the host the record gives it its room back.
+        yield from self._set(
+            accelerator_frontend.EVENT_TAIL,
+            after
+            | (accelerator_frontend.EVENT_TAIL_DUMP if record.dump else 0),
+        )
         return True
 
     def _get(self, register: int) -> Steps[int]:

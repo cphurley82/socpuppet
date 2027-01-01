@@ -14,6 +14,7 @@ from typing import NamedTuple
 from socpuppet.accelerator_messages import WORD, word
 from socpuppet.ops import Steps, now, read32
 from socpuppet.regs import (
+    accelerator_dump,
     accelerator_event,
     accelerator_response,
     tensor_engine,
@@ -69,18 +70,37 @@ class Crash(NamedTuple):
     #: got to, or None if it could not say.
     reason: int
     step: int | None
+    #: The number of the engine, and its registers as they were, from `at`.
+    engine: int
+    at: int
+    registers: bytes
+    #: Where the list that it was on is in the card's memory, and how many
+    #: steps that has.
+    list_at: int
+    steps: int
+    #: Whose run it was: the handles of the program and of its activation, or 0.
+    channel: int
+    request: int
+    program: int
+    activation: int
+    #: The program's own memory, in the card's address map.
+    memory: range
+    #: When, in microseconds since the card's CPU started.
+    time: int
 
     @property
     def step_or_unknown(self) -> int:
-        """The step, as the error's record and the answer say it."""
+        """The step, as the error's record, the dump and the answer say it."""
         return (
             accelerator_event.WHERE_UNKNOWN if self.step is None else self.step
         )
 
 
-# One number says so in both.
+# One number says so in all three.
 assert (
-    accelerator_event.WHERE_UNKNOWN == accelerator_response.DETAIL_UNKNOWN_STEP
+    accelerator_event.WHERE_UNKNOWN
+    == accelerator_dump.STEP_UNKNOWN
+    == accelerator_response.DETAIL_UNKNOWN_STEP
 )
 
 
