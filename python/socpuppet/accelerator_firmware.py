@@ -134,6 +134,8 @@ _FIRST_LOOK = ns(100)
 _LONGEST_LOOK = us(10)
 #: How long it waits, with nothing to do, before it looks for errors again.
 _BETWEEN_LOOKS = us(10)
+#: How many times it resets an engine that has crashed before it gives it up.
+_MOST_TRIES = 3
 #: What the firmware says it cannot go on from, as the `WHERE` of an error of
 #: its own: a DMA engine that has a command and never finishes it.
 DMA_ENGINE_HUNG = 1
@@ -267,6 +269,8 @@ class _Mending:
 
     #: When it was last reset, and asked whether it is well.
     asked: int
+    #: How many times it has been.
+    tries: int
     #: How long the firmware waits before it looks for the answer again.
     next_look: int = _FIRST_LOOK
 
@@ -286,6 +290,8 @@ class _Engine:
     #: How its mending goes, if it has crashed and is not well yet, or its host
     #: has not been told.
     mending: _Mending | None = None
+    #: Whether it crashed and did not come back: it is used no more.
+    is_retired: bool = False
 
     @property
     def is_idle(self) -> bool:
@@ -294,6 +300,7 @@ class _Engine:
             self.activation is None
             and self.run is None
             and self.mending is None
+            and not self.is_retired
         )
 
 
@@ -850,6 +857,7 @@ class AcceleratorFirmware:
             switch_port=(yield read32(self._port + scale_up_port.FAR_END)),
             engines=len(self._engines),
             idle_engines=sum(engine.is_idle for engine in self._engines),
+            retired_engines=sum(engine.is_retired for engine in self._engines),
         )
         yield write(at, identity.to_bytes())
         if not (
@@ -1114,6 +1122,14 @@ class AcceleratorFirmware:
         unusable_for = self._programs[activation.program].is_unusable_for
         if unusable_for:
             return _refused(request, unusable_for)
+        if engine.is_retired:
+            another = self._an_idle_engine()
+            if another is None:
+                return Response(
+                    request.id, accelerator_response.STATUS_NO_ENGINE
+                )
+            engine.activation = None
+            engine = another
         engine.activation = activation._replace(has_crashed=False)
         return Response(
             request.id,
@@ -1207,7 +1223,8 @@ class AcceleratorFirmware:
             return _refused(request, refused_for)
         engine = its_own or self._an_idle_engine()
         if engine is None and all(
-            each.activation is not None for each in self._engines
+            each.activation is not None or each.is_retired
+            for each in self._engines
         ):
             return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
         if engine is None or engine.run is not None:
@@ -1361,7 +1378,7 @@ class AcceleratorFirmware:
                 reason, registers, run.entry.steps
             ),
         )
-        yield from self._reset(engine)
+        yield from self._reset(engine, tries=1)
 
     def _get_on_with_the_crash(
         self, engine: _Engine, run: _Run, crash: Crash
@@ -1397,8 +1414,8 @@ class AcceleratorFirmware:
             ),
         )
 
-    def _reset(self, engine: _Engine) -> Steps[None]:
-        """Reset `engine`, and ask whether it is well.
+    def _reset(self, engine: _Engine, *, tries: int) -> Steps[None]:
+        """Reset `engine`, for the `tries`-th time, and ask whether it is well.
 
         What it is asked is a list with no steps, which every engine has to
         refuse. The answer is looked for another time round.
@@ -1410,20 +1427,47 @@ class AcceleratorFirmware:
         yield write32(
             engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
         )
-        engine.mending = _Mending((yield now()))
+        engine.mending = _Mending((yield now()), tries)
 
     def _look_at_the_mending(
         self, engine: _Engine, mending: _Mending
     ) -> Steps[None]:
         """See whether `engine` has answered, and so is well.
 
-        If it takes too long it is reset again.
+        If it takes too long it is reset again, and in the end it is retired.
         """
         status = yield read32(engine.at + tensor_engine.STATUS)
         if status == tensor_engine.STATUS_ERROR:
             engine.mending = None
-        elif (yield now()) - mending.asked >= accelerator_crashes.PATIENCE:
-            yield from self._reset(engine)
+        elif (yield now()) - mending.asked < accelerator_crashes.PATIENCE:
+            return
+        elif mending.tries < _MOST_TRIES:
+            yield from self._reset(engine, tries=mending.tries + 1)
+        else:
+            yield from self._retire(engine)
+
+    def _retire(self, engine: _Engine) -> Steps[None]:
+        """Use `engine` no more, and say so.
+
+        ⚠️ A card whose last engine that was is of no use to anybody, and dies
+        of it. One that does not report its errors has no way to say so, and
+        goes on refusing runs.
+        """
+        yield write32(engine.at + tensor_engine.RESET, tensor_engine.RESET_HELD)
+        engine.mending = None
+        engine.is_retired = True
+        if self._reports is not None:
+            yield from self._reports.report(
+                accelerator_event.SOURCE_ENGINE,
+                (
+                    accelerator_event.SEVERITY_FATAL
+                    if all(each.is_retired for each in self._engines)
+                    else accelerator_event.SEVERITY_CONTAINED
+                ),
+                where=accelerator_event.WHERE_UNKNOWN,
+                engine=engine.number,
+                crash=accelerator_event.ENGINE_CRASH_RETIRED,
+            )
 
     def _end_with_its_output(
         self, engine: _Engine, run: _Run

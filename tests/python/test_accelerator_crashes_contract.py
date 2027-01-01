@@ -50,10 +50,12 @@ NOT_STARTED = accelerator_response.DETAIL_NOT_STARTED
 UNKNOWN_STEP = accelerator_response.DETAIL_UNKNOWN_STEP
 ENGINE = accelerator_event.SOURCE_ENGINE
 CONTAINED = accelerator_event.SEVERITY_CONTAINED
+FATAL = accelerator_event.SEVERITY_FATAL
 HUNG = accelerator_event.ENGINE_CRASH_HUNG
 DEAF = accelerator_event.ENGINE_CRASH_DEAF
 TRAPPED = accelerator_event.ENGINE_CRASH_TRAPPED
 NONSENSE = accelerator_event.ENGINE_CRASH_NONSENSE
+RETIRED = accelerator_event.ENGINE_CRASH_RETIRED
 #: How each failure is told, and the step that the card says it was at.
 REASONS = [
     pytest.param(sp.EngineFailure.HUNG, HUNG, CRASHES_AT, id="hung"),
@@ -456,6 +458,156 @@ class TestARunOfAProgramThatIsNotActivated:
             return crash.status, before.idle_engines, after.idle_engines
 
         assert on_a_card(steps, engines=2) == (CRASHED, 1, 2)
+
+
+def crashed_for_good(rig, *, id_=1):
+    """Have a workload of spam's that has crashed on an engine that no reset
+    mends: its requests are `id_` and the two after that. Returns the answer
+    to its ACTIVATE."""
+    activation = yield from activated(rig.spam, adding(1), id_=id_)
+    rig.placed.engines[engine_of(activation)].broken = True
+    yield from rig.spam.start(activation.handle, a_float(1), id_=id_ + 2)
+    response = yield from rig.spam.next_response()
+    assert response.status == CRASHED
+    return activation
+
+
+class TestAnEngineThatNoResetMends:
+    def test_is_reset_three_times_and_then_used_no_more(self, on_a_card):
+        def steps(rig):
+            activation = yield from crashed_for_good(rig)
+            crashed_at = yield sp.now()
+            _, retirement = yield from rig.events.next_records(2)
+            took = (yield sp.now()) - crashed_at
+            identity = yield from rig.eggs.identify(id_=1)
+            engine = engine_of(activation)
+            is_held = rig.engines.is_held_in_reset(engine)
+            return engine, retirement, took, identity, is_held
+
+        engine, retirement, took, identity, is_held = on_a_card(
+            steps, engines=3
+        )
+
+        assert retirement == Event(
+            sequence=2,
+            source=ENGINE,
+            severity=CONTAINED,
+            where=accelerator_event.WHERE_UNKNOWN,
+            engine=engine,
+            crash=RETIRED,
+        )
+        # Each time it is given as long as it may take to answer.
+        assert -LONG_ENOUGH <= took - 3 * A_HANG <= SOON_AFTER
+        assert is_held
+        assert identity.retired_engines == 1
+        assert (identity.engines, identity.idle_engines) == (3, 2)
+
+    def test_is_used_again_if_one_of_three_resets_does(self, on_a_card):
+        def steps(rig):
+            activation = yield from crashed_for_good(rig)
+            # Between the second reset and the third.
+            yield sp.wait(A_HANG + A_HANG // 2)
+            rig.placed.engines[engine_of(activation)].broken = False
+            again = yield from rig.spam.activate(activation.handle, id_=4)
+            works = yield from adds_one(rig.spam, again.handle, id_=5)
+            identity = yield from rig.spam.identify(id_=6)
+            return again.status, works, identity.retired_engines
+
+        assert on_a_card(steps, engines=1) == (OK, True, 0)
+
+    def test_is_not_given_back_before_it_has_answered(self, on_a_card):
+        def steps(rig):
+            activation = yield from crashed_for_good(rig)
+            asked = yield sp.now()
+            rig.placed.engines[engine_of(activation)].broken = False
+            yield from rig.spam.deactivate(activation.handle, id_=4)
+            return (yield sp.now()) - asked
+
+        # It answers after its second reset.
+        assert on_a_card(steps) >= A_HANG - LONG_ENOUGH
+
+    def test_is_replaced_by_an_idle_one_at_the_restart(self, on_a_card):
+        def steps(rig):
+            activation = yield from crashed_for_good(rig)
+            again = yield from rig.spam.activate(activation.handle, id_=4)
+            works = yield from adds_one(rig.spam, activation.handle, id_=5)
+            return activation, again, works
+
+        activation, again, works = on_a_card(steps)
+
+        assert (again.status, again.handle) == (OK, activation.handle)
+        assert activation.engines | again.engines == 0b11
+        assert works
+
+    def test_leaves_its_activation_crashed_while_no_other_is_idle(
+        self, on_a_card
+    ):
+        def steps(rig):
+            theirs = yield from activated(rig.eggs, adding(1))
+            activation = yield from crashed_for_good(rig)
+            refused = yield from rig.spam.activate(activation.handle, id_=4)
+            yield from rig.eggs.deactivate(theirs.handle, id_=3)
+            again = yield from rig.spam.activate(activation.handle, id_=5)
+            works = yield from adds_one(rig.spam, activation.handle, id_=6)
+            return refused.status, again.status, works
+
+        assert on_a_card(steps) == (NO_ENGINE, OK, True)
+
+    def test_is_not_waited_for_by_a_run_that_would_borrow_one(self, on_a_card):
+        def steps(rig):
+            yield from activated(rig.eggs, adding(1))
+            activation = yield from crashed_for_good(rig)
+            yield from rig.events.next_records(2)
+            yield from rig.spam.deactivate(activation.handle, id_=4)
+            adds = yield from rig.spam.load(adding(1), id_=5)
+            yield from rig.spam.start(adds.handle, a_float(1), id_=6)
+            return (yield from rig.spam.next_response()).status
+
+        assert on_a_card(steps) == NO_ENGINE
+
+    def test_kills_the_card_if_it_was_the_last(self, on_a_card):
+        def steps(rig):
+            yield from crashed_for_good(rig)
+            yield from rig.events.wait_until_it_dies()
+            _, last = yield from rig.events.next_records(2)
+            return last
+
+        last = on_a_card(steps, engines=1)
+
+        assert (last.source, last.severity) == (ENGINE, FATAL)
+        assert (last.engine, last.crash) == (0, RETIRED)
+
+    def test_is_tried_again_once_the_card_is_reset(self, on_a_card):
+        def steps(rig):
+            yield from crashed_for_good(rig)
+            yield from rig.events.next_records(2)
+            rig.placed.engines[0].broken = False
+            yield from rig.card.reset()
+            yield from rig.open_again()
+            identity = yield from rig.spam.identify(id_=1)
+            activation = yield from activated(rig.spam, adding(1), id_=2)
+            works = yield from adds_one(rig.spam, activation.handle, id_=4)
+            return identity.retired_engines, works
+
+        assert on_a_card(steps, engines=1) == (0, True)
+
+    def test_leaves_a_card_that_reports_no_errors_refusing_runs(
+        self, on_a_card
+    ):
+        def steps(rig):
+            activation = yield from crashed_for_good(rig)
+            again = yield from rig.spam.activate(activation.handle, id_=4)
+            adds = yield from rig.eggs.load(adding(1), id_=1)
+            yield from rig.eggs.start(adds.handle, a_float(1), id_=2)
+            response = yield from rig.eggs.next_response()
+            identity = yield from rig.eggs.identify(id_=3)
+            return again.status, response.status, identity.retired_engines
+
+        assert on_a_card(steps, engines=1, errors=False) == (
+            NO_ENGINE,
+            NO_ENGINE,
+            1,
+        )
 
 
 class TestAProgramThatExportsMemoryAndHasCrashed:

@@ -43,6 +43,13 @@ class EnginesAtWork:
             yield sp.wait(sp.ns(10))
         self._platform.poke32(word, 0, via=cpu)
 
+    def is_held_in_reset(self, number):
+        """Whether engine `number` is, until the card's CPU lets it go."""
+        return bool(
+            self._register(number, tensor_engine.RESET)
+            & tensor_engine.RESET_HELD
+        )
+
     def spoil_what_runs_on(self, number):
         """Have the memory of the program whose run engine `number` has go
         bad: the steps the engine was given are in it."""
