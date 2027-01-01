@@ -1419,7 +1419,8 @@ def _how_it_crashed(opcode: int, response: Response) -> str:
             "program it names has crashed (CRASHED), and exports memory to "
             "other cards, whose counts of each other's steps are no longer "
             "right. Unload it and load it again, once its activation, if it "
-            "has one, is deactivated."
+            "has one, is deactivated. Do the same with the programs of the "
+            "cards it works with."
         )
     return (
         f"The accelerator card refused run {response.id}, and did none of it: "
