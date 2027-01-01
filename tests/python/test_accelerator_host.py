@@ -83,6 +83,21 @@ class TestWhenTheRuntimeResetsACardSomeoneElseHadReset:
         assert driver.enables == 0
 
 
+class TestWhenTheRuntimeResetsACardThatOthersAreLookingAt:
+    def test_a_look_begun_before_does_not_report_the_reset_it_put_right(self):
+        driver = DriverThatIsSlowToSay()
+        card = sp.Card(driver)
+
+        driver.enabled_now = False  # someone else resets it
+        look = card.was_reset()
+        next(look)  # It has asked, and not heard yet.
+        play(card.reset(), nothing_but_time)
+        found_one = play(look, nothing_but_time)
+
+        # It would have every program loaded since the reset forgotten.
+        assert not found_one
+
+
 class TestWhenACardDidNotStartAgain:
     """It may the next time, so whoever asks for that is let."""
 
@@ -634,3 +649,18 @@ class DriverOfACardThatDoesNotStartAtFirst(EnablingDriver):
         if not self._has_failed:
             self._has_failed = True
             raise TimeoutError("The card is not ready.")
+
+
+class DriverThatIsSlowToSay(EnablingDriver):
+    """🎭 A card's driver that says whether its card is enabled a while after
+    it has looked, as one on a real bus does."""
+
+    def enabled(self):
+        was_enabled = self.enabled_now
+        yield sp.wait(sp.us(1))
+        return was_enabled
+
+
+def nothing_but_time(operation):
+    """A bus for `play` whose steps are only to wait."""
+    assert operation.kind == "wait"
