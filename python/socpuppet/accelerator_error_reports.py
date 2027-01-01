@@ -97,11 +97,13 @@ class ErrorReports:
         *,
         where: int,
         hit: Work | None = None,
+        crash: int = accelerator_event.ENGINE_CRASH_NONE,
     ) -> Steps[None]:
         """Have an error counted, and write the host a record of it.
 
         What each says is as `Event` has it, and `hit` is whose work it hit,
-        or None if it was nobody's. Raises CardDied after one that is `FATAL`.
+        or None if it was nobody's. `crash` is how the engine that it arose in
+        has crashed, if it has. Raises CardDied after one that is `FATAL`.
         """
         yield from self._count(source, severity, where)
         record = Event(
@@ -114,6 +116,7 @@ class ErrorReports:
             channel=None if hit is None else hit.channel,
             request=0 if hit is None else hit.request,
             engine=None if hit is None else hit.engine,
+            crash=crash,
         )
         try:
             is_written = yield from self._write(record)

@@ -7,7 +7,8 @@ decisions as a Python script, for a `ScriptedBusMaster` in the place of
 the card's CPU. The Zephyr application in firmware/accelerator makes the
 same ones in the same order, and the two are held to the same contract
 (tests/python/test_accelerator_contract.py), so this is also the place to
-read how the card answers its host:
+read how the card answers its host. 🚧 One part is the stand-in's alone so far:
+what it does about an engine that crashes.
 
 1. Find out from the frontend whether something has happened, and on which of
    the card's channels: its control channel, and each of its data channels if
@@ -36,6 +37,10 @@ before each request, and says whose each one is (docs/models/card-errors.md).
 A real firmware can have most of them interrupt it, and the end of a run too.
 A script has one interrupt line, the frontend's, and looks every so often.
 
+An engine can crash, and its looks at the engines are how the firmware finds
+out (docs/models/card-crashes.md). It resets that engine alone, and runs nothing
+more of that workload until its host restarts it.
+
 A card that its frontend says boots from its host has two programs to run
 before this one, its ROM and its loader: the script plays those first
 (`socpuppet.accelerator_rom`), and then says it is the firmware.
@@ -49,8 +54,9 @@ import enum
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from socpuppet import command_device
+from socpuppet import accelerator_crashes, command_device
 from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_crashes import Crash
 from socpuppet.accelerator_error_reports import (
     CardDied,
     ErrorReports,
@@ -67,7 +73,16 @@ from socpuppet.accelerator_messages import (
 )
 from socpuppet.accelerator_rom import RomAndLoader
 from socpuppet.arena import Arena
-from socpuppet.ops import Steps, read, read32, wait, wait_irq, write, write32
+from socpuppet.ops import (
+    Steps,
+    now,
+    read,
+    read32,
+    wait,
+    wait_irq,
+    write,
+    write32,
+)
 from socpuppet.regs import (
     accelerator_entry,
     accelerator_event,
@@ -185,6 +200,18 @@ class _Program(NamedTuple):
     #: Whether its memory has had an error that was not corrected: it is not
     #: to run again.
     is_spoiled: bool = False
+    #: Whether an engine crashed on a run of it, and other cards count its
+    #: steps in what it exports: it is not to run again either.
+    has_crashed: bool = False
+
+    @property
+    def is_unusable_for(self) -> int:
+        """The status that a run or an ACTIVATE of it is refused with, or 0."""
+        if self.is_spoiled:
+            return accelerator_response.STATUS_MEMORY_ERROR
+        if self.has_crashed:
+            return accelerator_response.STATUS_CRASHED
+        return accelerator_response.STATUS_OK
 
 
 @dataclasses.dataclass
@@ -207,6 +234,13 @@ class _Run:
     is_cut_off: bool = False
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
+    #: What it has seen of the engine while that is on the run.
+    watch: accelerator_crashes.Watch = dataclasses.field(
+        default_factory=accelerator_crashes.Watch
+    )
+    #: Its engine's crash, if that is how it ends: it is answered once the host
+    #: has been told.
+    crash: Crash | None = None
 
     @property
     def work(self) -> Work:
@@ -222,6 +256,19 @@ class _Activation(NamedTuple):
     channel: int
     #: The program's handle.
     program: int
+    #: Whether the engine crashed on a run of it: it takes no more until its
+    #: user has it restarted.
+    has_crashed: bool = False
+
+
+@dataclasses.dataclass
+class _Mending:
+    """An engine that has crashed, on its way back."""
+
+    #: When it was last reset, and asked whether it is well.
+    asked: int
+    #: How long the firmware waits before it looks for the answer again.
+    next_look: int = _FIRST_LOOK
 
 
 @dataclasses.dataclass
@@ -236,11 +283,18 @@ class _Engine:
     activation: _Activation | None = None
     #: The run that is under way on it, if one is.
     run: _Run | None = None
+    #: How its mending goes, if it has crashed and is not well yet, or its host
+    #: has not been told.
+    mending: _Mending | None = None
 
     @property
     def is_idle(self) -> bool:
-        """Whether no activation has it, and no run is on it."""
-        return self.activation is None and self.run is None
+        """Whether no activation has it, no run is on it, and it is well."""
+        return (
+            self.activation is None
+            and self.run is None
+            and self.mending is None
+        )
 
 
 class _NotYet(enum.Enum):
@@ -452,6 +506,10 @@ class AcceleratorFirmware:
             for engine in self._engines:
                 if engine.run is not None:
                     got_on |= yield from self._look_at(engine, engine.run)
+                elif engine.mending is not None:
+                    # Once the host has been told of the crash: what comes of
+                    # the engine is the next thing it hears.
+                    yield from self._look_at_the_mending(engine, engine.mending)
             for channel in self._in_turn():
                 # If the host disables the channel meanwhile, the next time
                 # round sees to that.
@@ -490,9 +548,15 @@ class AcceleratorFirmware:
             looks.append(_A_MOMENT)
         if self._reports is not None:
             looks.append(_BETWEEN_LOOKS)
-        for run in runs:
-            looks.append(run.next_look)
-            run.next_look = min(2 * run.next_look, _LONGEST_LOOK)
+        busy: list[_Run | _Mending] = [*runs]
+        busy += [
+            engine.mending
+            for engine in self._engines
+            if engine.mending is not None
+        ]
+        for each in busy:
+            looks.append(each.next_look)
+            each.next_look = min(2 * each.next_look, _LONGEST_LOOK)
         if any(run.is_to_stop for run in runs):
             # What the host did to a channel may have to wait until its runs
             # have stopped, and interrupts all the while.
@@ -738,7 +802,7 @@ class AcceleratorFirmware:
             status = yield from self._assign_id(channel, request.accelerator_id)
             return Response(request.id, status)
         if request.opcode == accelerator_request.OPCODE_ACTIVATE:
-            return self._activate(channel, request)
+            return self._activate_or_restart(channel, request)
         if request.opcode == accelerator_request.OPCODE_DEACTIVATE:
             return self._deactivate(channel, request)
         return Response(request.id, accelerator_response.STATUS_UNKNOWN_OPCODE)
@@ -958,6 +1022,10 @@ class AcceleratorFirmware:
             scale_up_port.WINDOW_CONTROL_ENABLED,
         )
 
+    def _close_the_window(self) -> Steps[None]:
+        """Let no other card reach this one's memory."""
+        yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+
     def _relocate(
         self, program: _Program, memory: int
     ) -> Steps[_Program | None]:
@@ -1027,9 +1095,32 @@ class AcceleratorFirmware:
         program = self._programs.pop(handle)
         if handle == self._exporter:
             # Its memory is no longer its: no other card may reach it.
-            yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+            yield from self._close_the_window()
             self._exporter = None
         self._arena.release(program.at)
+
+    def _activate_or_restart(
+        self, channel: _Channel, request: Request
+    ) -> Response | _NotYet:
+        """Do an ACTIVATE: of a program, or of an activation that crashed."""
+        engine = self._engine_of(channel, request.handle)
+        if engine is None:
+            return self._activate(channel, request)
+        if engine.mending is not None:
+            return _NotYet.HAS_TO_WAIT
+        activation = engine.activation
+        if activation is None or not activation.has_crashed:
+            return Response(request.id, accelerator_response.STATUS_BAD_HANDLE)
+        unusable_for = self._programs[activation.program].is_unusable_for
+        if unusable_for:
+            return _refused(request, unusable_for)
+        engine.activation = activation._replace(has_crashed=False)
+        return Response(
+            request.id,
+            accelerator_response.STATUS_OK,
+            handle=activation.handle,
+            engines=1 << engine.number,
+        )
 
     def _activate(self, channel: _Channel, request: Request) -> Response:
         """Set an idle engine aside for a program, if there is one.
@@ -1042,10 +1133,8 @@ class AcceleratorFirmware:
             return Response(request.id, accelerator_response.STATUS_BAD_HANDLE)
         if self._is_activated(request.handle):
             return Response(request.id, accelerator_response.STATUS_ACTIVATED)
-        if program.is_spoiled:
-            return Response(
-                request.id, accelerator_response.STATUS_MEMORY_ERROR
-            )
+        if program.is_unusable_for:
+            return _refused(request, program.is_unusable_for)
         engine = self._an_idle_engine()
         if engine is None:
             return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
@@ -1065,7 +1154,7 @@ class AcceleratorFirmware:
         engine = self._engine_of(channel, request.handle)
         if engine is None:
             return Response(request.id, accelerator_response.STATUS_BAD_HANDLE)
-        if engine.run is not None:
+        if engine.run is not None or engine.mending is not None:
             return _NotYet.HAS_TO_WAIT
         engine.activation = None
         return Response(request.id, accelerator_response.STATUS_OK)
@@ -1115,7 +1204,7 @@ class AcceleratorFirmware:
         activation = None if its_own is None else its_own.activation
         refused_for = yield from self._why_refuse(channel, request, activation)
         if refused_for:
-            return Response(request.id, refused_for)
+            return _refused(request, refused_for)
         engine = its_own or self._an_idle_engine()
         if engine is None and all(
             each.activation is not None for each in self._engines
@@ -1186,8 +1275,10 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_BAD_HANDLE
         if activation is None and self._is_activated(handle):
             return accelerator_response.STATUS_ACTIVATED
-        if program.is_spoiled:
-            return accelerator_response.STATUS_MEMORY_ERROR
+        if program.is_unusable_for:
+            return program.is_unusable_for
+        if activation is not None and activation.has_crashed:
+            return accelerator_response.STATUS_CRASHED
         if request.entry >= len(program.entries):
             return accelerator_response.STATUS_BAD_ENTRY
         entry = program.entries[request.entry]
@@ -1201,41 +1292,138 @@ class AcceleratorFirmware:
     def _look_at(self, engine: _Engine, run: _Run) -> Steps[bool]:
         """See how `run` goes on `engine`, and answer it if it has ended.
 
-        Whether it has.
+        Whether there was something to do about it.
 
         💡 A step that waits waits as long as its peers take, so the firmware
-        has no patience of its own: it has the engine stop only if there is a
-        reason to (`_has_to_stop`), and finds it stopped another time round.
+        has no time limit for a run, only for an engine with no sign of life.
+        It has the engine stop if there is a reason to (`_has_to_stop`), and
+        finds it stopped another time round.
         """
-        status = yield read32(engine.at + tensor_engine.STATUS)
-        if status & tensor_engine.STATUS_BUSY:
-            if not run.is_to_stop:
-                run.is_to_stop = yield from self._has_to_stop(run)
-                if run.is_to_stop:
-                    yield write32(
-                        engine.at + tensor_engine.COMMAND,
-                        tensor_engine.COMMAND_ABORT,
-                    )
+        if run.crash is not None:
+            yield from self._get_on_with_the_crash(engine, run, run.crash)
+            return True
+        says, crash = yield from accelerator_crashes.look_at(
+            engine.at, run.watch, run.entry.steps
+        )
+        if crash != accelerator_crashes.NONE:
+            yield from self._contain(engine, run, crash)
+            return True
+        if says.is_busy:
+            yield from self._stop_if_it_has_to(engine, run)
             return False
-        if status & tensor_engine.STATUS_ERROR:
-            response = yield from self._end_by_a_fault(engine, run)
+        if says.has_failed:
+            response = yield from self._end(
+                engine,
+                run,
+                _STATUS_OF_FAULT.get(
+                    says.fault, accelerator_response.STATUS_ENGINE_FAULT
+                ),
+                says.failed_at,
+            )
         else:
             response = yield from self._end_with_its_output(engine, run)
+        yield from self._answer_the_run(run, response)
+        return True
+
+    def _answer_the_run(self, run: _Run, response: Response) -> Steps[None]:
+        """Give the host the `response` to `run`, or keep it until it can be."""
         channel = self._channels[run.channel]
         channel.unposted.append(response)
         # If the host has disabled the channel nobody reads the answer.
         with contextlib.suppress(_Disabled):
             yield from self._post_what_there_is_room_for(channel)
-        return True
 
-    def _end_by_a_fault(self, engine: _Engine, run: _Run) -> Steps[Response]:
-        """End `run`, whose last step `engine` did not carry out."""
-        failed_at = yield read32(engine.at + tensor_engine.FAILED_AT)
-        fault = yield read32(engine.at + tensor_engine.FAULT)
-        status = _STATUS_OF_FAULT.get(
-            fault, accelerator_response.STATUS_ENGINE_FAULT
+    def _stop_if_it_has_to(self, engine: _Engine, run: _Run) -> Steps[None]:
+        """Tell `engine` to stop `run`, once, if there is a reason to."""
+        if run.is_to_stop:
+            return
+        run.is_to_stop = yield from self._has_to_stop(run)
+        if run.is_to_stop:
+            yield write32(
+                engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_ABORT
+            )
+            run.watch.tell_to_stop((yield now()))
+
+    def _contain(self, engine: _Engine, run: _Run, reason: int) -> Steps[None]:
+        """Stop the workload whose engine has crashed, and mend the engine.
+
+        The run stays where it is until its host has been told, so nothing more
+        is begun on the engine.
+        """
+        program = self._programs[run.program]
+        if program.export_length:
+            yield from self._close_the_window()
+        # What the reset wipes is read first.
+        registers = yield from accelerator_crashes.registers_of(engine.at)
+        run.crash = Crash(
+            reason=reason,
+            step=accelerator_crashes.where_it_crashed(
+                reason, registers, run.entry.steps
+            ),
         )
-        return (yield from self._end(engine, run, status, failed_at))
+        yield from self._reset(engine)
+
+    def _get_on_with_the_crash(
+        self, engine: _Engine, run: _Run, crash: Crash
+    ) -> Steps[None]:
+        """Tell the host of the crash, and end `run`.
+
+        In that order: the host never knows less than its user. ⚠️ The engine
+        has crashed whatever else has hit the run, and that is what the run is
+        answered with: its activation takes no more.
+        """
+        if self._reports is not None:
+            yield from self._reports.report(
+                accelerator_event.SOURCE_ENGINE,
+                accelerator_event.SEVERITY_CONTAINED,
+                where=crash.step_or_unknown,
+                hit=run.work,
+                crash=crash.reason,
+            )
+        engine.run = None
+        # Not before: whoever is refused for the crash hears of it after this.
+        if engine.activation is not None:
+            engine.activation = engine.activation._replace(has_crashed=True)
+        program = self._programs[run.program]
+        if program.export_length:
+            # The other cards' counts of its steps are no longer right.
+            self._programs[run.program] = program._replace(has_crashed=True)
+        yield from self._answer_the_run(
+            run,
+            Response(
+                run.request.id,
+                accelerator_response.STATUS_CRASHED,
+                detail=crash.step_or_unknown,
+            ),
+        )
+
+    def _reset(self, engine: _Engine) -> Steps[None]:
+        """Reset `engine`, and ask whether it is well.
+
+        What it is asked is a list with no steps, which every engine has to
+        refuse. The answer is looked for another time round.
+        """
+        reset = engine.at + tensor_engine.RESET
+        yield write32(reset, tensor_engine.RESET_HELD)
+        yield write32(reset, 0)
+        yield write32(engine.at + tensor_engine.LIST_LENGTH, 0)
+        yield write32(
+            engine.at + tensor_engine.COMMAND, tensor_engine.COMMAND_RUN
+        )
+        engine.mending = _Mending((yield now()))
+
+    def _look_at_the_mending(
+        self, engine: _Engine, mending: _Mending
+    ) -> Steps[None]:
+        """See whether `engine` has answered, and so is well.
+
+        If it takes too long it is reset again.
+        """
+        status = yield read32(engine.at + tensor_engine.STATUS)
+        if status == tensor_engine.STATUS_ERROR:
+            engine.mending = None
+        elif (yield now()) - mending.asked >= accelerator_crashes.PATIENCE:
+            yield from self._reset(engine)
 
     def _end_with_its_output(
         self, engine: _Engine, run: _Run
@@ -1425,7 +1613,7 @@ class AcceleratorFirmware:
             if handle == self._exporter:
                 # Before it is reported, so that whoever hears of it can count
                 # on no other card reading what is bad.
-                yield write32(self._port + scale_up_port.WINDOW_CONTROL, 0)
+                yield from self._close_the_window()
             break
         yield from reports.report(
             accelerator_event.SOURCE_MEMORY,
@@ -1536,6 +1724,19 @@ class AcceleratorFirmware:
                 length=host.length,
             )
         )
+
+
+def _refused(request: Request, status: int) -> Response:
+    """The response to `request`, which is refused with `status`.
+
+    Of one refused for a crash before it, it says that it was not started: a
+    crash at its first step would look the same.
+    """
+    if status == accelerator_response.STATUS_CRASHED:
+        return Response(
+            request.id, status, detail=accelerator_response.DETAIL_NOT_STARTED
+        )
+    return Response(request.id, status)
 
 
 def _not_after(id_: int, last: int) -> bool:

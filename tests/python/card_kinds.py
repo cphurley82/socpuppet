@@ -18,6 +18,9 @@ STAND_IN_FROM_HOST = "the stand-in, booted by its host"
 ZEPHYR = "Zephyr"
 ZEPHYR_FROM_HOST = "Zephyr, booted by its host"
 CARD_KINDS = (STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST)
+#: 🚧 Those whose firmware contains a crash (docs/models/card-crashes.md). The
+#: Zephyr application's two kinds belong here once it does.
+KINDS_THAT_CONTAIN_A_CRASH = (STAND_IN, STAND_IN_FROM_HOST)
 
 
 def programs_of(kind, firmware, *, from_rom=False):
@@ -46,8 +49,12 @@ def programs_of(kind, firmware, *, from_rom=False):
     return CardPrograms(image=image, rom=rom)
 
 
-def taking_its_time(script):
-    """🎭 `script`, with a microsecond gone before each thing it does."""
+#: How long the stand-in takes over each thing it does, unless a test says.
+A_MICROSECOND = sp.us(1)
+
+
+def taking_its_time(script, each_takes=A_MICROSECOND):
+    """🎭 `script`, with so much time gone before each thing it does."""
 
     def steps():
         doing = script()
@@ -57,7 +64,7 @@ def taking_its_time(script):
                 operation = doing.send(answer)
             except StopIteration:
                 return
-            yield sp.wait(sp.us(1))
+            yield sp.wait(each_takes)
             answer = yield operation
 
     return steps
