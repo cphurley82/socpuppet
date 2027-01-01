@@ -37,6 +37,11 @@ class I2cDevice {
 
   // A stop: the transfer is over.
   virtual void Stop() = 0;
+
+  // Whether the device holds the bus's clock low just now, and for how long
+  // is its own business. Nothing moves on the bus meanwhile, whoever it is
+  // for. It is asked as each command is about to be carried out.
+  virtual bool HoldsTheClock() { return false; }
 };
 
 }  // namespace socpuppet

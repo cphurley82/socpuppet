@@ -75,6 +75,12 @@ class CommandDevice : public sc_core::sc_module {
     return sc_core::SC_ZERO_TIME;
   }
 
+  // Whether something keeps the device from carrying out what it was last
+  // given, though its time is up. The process then waits that time again, and
+  // asks again. Only a device whose work takes time is asked.
+  // NOLINTNEXTLINE(portability-template-virtual-member-function)
+  virtual bool IsHeldUp() { return false; }
+
   // Has the logic carry out again, a delta cycle on, for something that
   // came to the device from elsewhere than its CPU: a far end's bytes. The
   // deriving device calls this from wherever those come in, which may be
@@ -121,14 +127,22 @@ class CommandDevice : public sc_core::sc_module {
   void Work() {
     for (;;) {
       wait(work_);
-      const sc_core::sc_time takes = TimeToCarryOut();
-      if (takes != sc_core::SC_ZERO_TIME) {
-        const sc_core::sc_time done_at = sc_core::sc_time_stamp() + takes;
-        wait(takes, abandoned_);
-        if (sc_core::sc_time_stamp() < done_at) continue;
-      }
+      if (!TakeItsTime()) continue;
       if (logic_.CarryOut()) line_may_have_changed_.notify();
     }
+  }
+
+  // Waits for as long as what the logic was last given takes. Returns false
+  // if it was abandoned first.
+  bool TakeItsTime() {
+    const sc_core::sc_time takes = TimeToCarryOut();
+    if (takes == sc_core::SC_ZERO_TIME) return true;
+    do {
+      const sc_core::sc_time done_at = sc_core::sc_time_stamp() + takes;
+      wait(takes, abandoned_);
+      if (sc_core::sc_time_stamp() < done_at) return false;
+    } while (IsHeldUp());
+    return true;
   }
 
   // The only process that writes the line. A SystemC signal takes one
