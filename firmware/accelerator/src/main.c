@@ -18,7 +18,8 @@
  *   4. On a card that reports its errors, see to its event ring in the same
  *      way, and look for errors. Look at the scale-up link on any (errors.c).
  *   5. Look at how each run that is under way goes. Answer it if it has ended,
- *      and have its tensor engine stop it if there is a reason to.
+ *      and have its tensor engine stop it if there is a reason to. If the engine
+ *      has crashed, have it work again, and tell the host (crashes.c).
  *   6. Take one request from each channel that has one, in turn, do what it
  *      asks, and put a response in that channel's other ring. A run is only
  *      started, if the engine it is to have is free.
@@ -50,8 +51,8 @@ const struct device *const card_port = DEVICE_DT_GET_ONE(socpuppet_scale_up_port
 
 /* How long it sleeps at most while it waits for what nothing interrupts it for:
  * a host that makes room in a full response ring or that aborts a run, a run
- * that ends, and on a card that does not report its errors a link that goes
- * down under one. The kernel makes at least a tick of it. */
+ * that ends, an engine that is being mended, and on a card that does not report its errors a link
+ * that goes down under one. The kernel makes at least a tick of it. */
 #define A_MOMENT            K_USEC(1)
 /* How long it sleeps at most on a card whose watchdog is on. */
 #define UNTIL_THE_NEXT_FEED K_MSEC(WATCHDOG_WAITS_MS / 4)
@@ -245,21 +246,23 @@ static bool get_on_with(uint32_t number)
 	return true;
 }
 
-/* Looks at each run that is under way, and answers those that have ended.
- * Returns whether any has. */
-static bool look_at_the_runs(void)
+/* Looks at each engine, and answers the runs that have ended. Returns whether it
+ * got on with any. */
+static bool look_at_the_engines(void)
 {
 	uint32_t number;
 	struct response response;
-	bool any_has = false;
+	bool got_on = false;
 
 	for (uint32_t engine = 0; engine < runs_engines(); engine++) {
-		if (runs_look(engine, &number, &response)) {
+		enum look outcome = runs_look(engine, &number, &response);
+
+		if (outcome == ENDED) {
 			respond(number, &response);
-			any_has = true;
 		}
+		got_on |= outcome != NOTHING_TO_DO;
 	}
-	return any_has;
+	return got_on;
 }
 
 /*
@@ -285,7 +288,7 @@ static void let_go_of(uint32_t number)
 
 /*
  * Lets go of channel `number`, and says so. Returns false if that has to wait
- * for a run of its own to stop, which look_at_the_runs() has its engine do.
+ * for a run of its own to stop, which look_at_the_engines() has its engine do.
  * Until then the frontend goes on saying that the channel was disabled, so the
  * next time round hears it again.
  */
@@ -419,7 +422,7 @@ int main(void)
 		errors_look_at_the_memory();
 		errors_look_at_the_link();
 
-		bool got_on = look_at_the_runs();
+		bool got_on = look_at_the_engines();
 		/* It moves as engines are given out, and each channel has one
 		 * turn a round. */
 		uint32_t first = first_in_turn;
@@ -432,7 +435,7 @@ int main(void)
 				patience = A_MOMENT;
 			}
 		}
-		if (runs_are_under_way()) {
+		if (runs_need_a_look()) {
 			patience = A_MOMENT;
 		}
 		if (got_on) {

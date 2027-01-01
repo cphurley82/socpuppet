@@ -13,6 +13,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 
+#include <socpuppet/drivers/tensor_engine.h>
 #include <socpuppet/regs/accelerator_program.h>
 
 /*
@@ -31,7 +32,7 @@ extern const struct device *const card_port;
  * straps say: one image runs on a card of any size. The firmware keeps
  * the first part of it for itself, for what passes through on its way
  * between the host and the card: a request, a response, a program's
- * header, the card's identity and the record of an error, in that order. The
+ * header, the card's identity, and the record of an error, in that order. The
  * programs have the rest.
  */
 #define CARD_MEMORY_BASE ((uintptr_t)DT_REG_ADDR(DT_NODELABEL(card_memory)))
@@ -103,6 +104,9 @@ struct program {
 	bool uses_the_link;
 	/* Whether its memory has an error that could not be put right. */
 	bool is_condemned;
+	/* Whether an engine crashed on a run of it, and other cards count its
+	 * steps in what it exports: those counts no longer agree. */
+	bool is_out_of_step;
 };
 
 /* How the card answers a request. */
@@ -122,6 +126,43 @@ struct work {
 	uint32_t channel;
 	uint32_t request;
 	uint32_t engine;
+};
+
+/* What the firmware has seen of an engine since it began on a list. */
+struct watch {
+	/* What its sign of life was at the last look, when that was, and since
+	 * which look it has been that. In ticks of the kernel's, as every time
+	 * here. Nothing of it is meant before there was a look. */
+	bool has_looked;
+	uint32_t progress;
+	int64_t last_look;
+	int64_t since;
+	/* Whether it was told to stop, and when. */
+	bool is_to_stop;
+	int64_t told_to_stop;
+};
+
+/* An engine that has crashed, on its way back. */
+struct mending {
+	/* How many times it has been reset: none if it is not being mended. */
+	uint32_t tries;
+	/* When it was last asked whether it is well. */
+	int64_t asked;
+};
+
+/* What is known of an engine's crash. */
+struct crash {
+	/* ACCELERATOR_EVENT_ENGINE_CRASH_*: NONE if there is none. */
+	uint32_t reason;
+	/* The step it had got to, or ACCELERATOR_EVENT_WHERE_UNKNOWN. */
+	uint32_t step;
+	/* Whose run it was, and of which program. */
+	struct work work;
+	const struct program *program;
+	/* How many steps the run was of. */
+	uint32_t steps;
+	/* The engine's registers as they were. */
+	uint32_t registers[TENSOR_ENGINE_REGISTERS];
 };
 
 /* The 32-bit word at `offset` of a message, a header or a descriptor in
@@ -168,20 +209,32 @@ uint32_t programs_memory_size(void);
  * it is, and this returns true.
  */
 bool programs_condemn(uint32_t address, struct work *hit);
+/* Why no run of `program` goes well from now on, as the status to refuse one
+ * with, or OK if one may. */
+uint32_t programs_why_refuse(const struct program *program);
+/* An engine has crashed on a run of `program`. No other card can reach what it
+ * exports from here on. */
+void programs_shut_the_window_of(const struct program *program);
+/* And that run is answered. No other goes well if the program exports memory. */
+void programs_note_the_crash_of(const struct program *program);
 
 /* runs.c: the programs' runs, and who has each tensor engine. */
 /* The most engines a card has: the board has them all. */
 #define MOST_ENGINES DT_NUM_INST_STATUS_OKAY(socpuppet_tensor_engine)
 /* Sets the runs up on a card of `count` tensor engines. */
 void runs_start(uint32_t count);
-/* How many engines the card has, and how many of them are idle. */
+/* How many engines the card has, how many of them are idle, and how many
+ * crashed and did not come back. */
 uint32_t runs_engines(void);
 uint32_t runs_idle_engines(void);
+uint32_t runs_retired_engines(void);
 /* Sets an idle engine aside for the program that `request` of channel `channel`
- * names, unless there is a reason not to. */
-void runs_activate(uint32_t channel, const struct request *request, struct response *response);
+ * names, unless there is a reason not to. If it names an activation that has
+ * crashed, has that take runs again, once its engine is well. */
+enum answer runs_activate(uint32_t channel, const struct request *request,
+			  struct response *response);
 /* Gives the engine of the activation `handle` of channel `channel` back, once
- * the run on it is over. */
+ * the run on it is over and it is well. */
 enum answer runs_deactivate(uint32_t channel, uint32_t handle, struct response *response);
 /* Whether `program` is activated. */
 bool runs_have_activated(const struct program *program);
@@ -193,6 +246,9 @@ void runs_forget_activations(uint32_t channel);
  * names, and if that names a program to an idle one, which it borrows. */
 enum answer runs_execute(uint32_t channel, const struct request *request,
 			 struct response *response);
+/* Whether any engine has to be looked at: a run is on it, or it is being
+ * mended. */
+bool runs_need_a_look(void);
 /* Whether any run is under way, and whether one of channel `channel`'s is. */
 bool runs_are_under_way(void);
 bool runs_include_one_of(uint32_t channel);
@@ -206,10 +262,38 @@ const struct work *runs_work_on(const struct program *program);
  * link. Returns whose work the one on the engine with the lowest number is, or
  * NULL if none fails. It is good until that run ends. */
 const struct work *runs_cut_off(bool is_up);
-/* Looks at the run on engine `number`, if it has one, and has it stopped if
- * there is a reason to. Returns whether it has ended, and then `response` is the
- * answer to it, for channel `channel`. */
-bool runs_look(uint32_t number, uint32_t *channel, struct response *response);
+/* What came of a look at an engine. */
+enum look {
+	/* There is nothing to do but to look again. */
+	NOTHING_TO_DO,
+	/* There is more to do, and no reason to wait. */
+	MORE_TO_DO,
+	/* Its run has ended. */
+	ENDED,
+};
+/* Looks at the run on engine `number`, if it has one, has it stopped if there is
+ * a reason to, and sees to the engine if that has crashed. Only if the run has
+ * ENDED is `response` the answer to it, for channel `channel`. */
+enum look runs_look(uint32_t number, uint32_t *channel, struct response *response);
+
+/* crashes.c: how an engine has crashed, and having it work again. */
+/* Has `engine` stop its list. */
+void crashes_tell_to_stop(const struct device *engine, struct watch *watch);
+/* Looks at `engine`, which was given a list of `steps`. Returns how it has
+ * crashed, ACCELERATOR_EVENT_ENGINE_CRASH_*, and what it says of itself is in
+ * `word`. `watch` is all zeros before the first look. */
+uint32_t crashes_look(const struct device *engine, struct watch *watch, uint32_t steps,
+		      struct tensor_engine_word *word);
+/* Notes in `crash`, whose reason and steps are known, what there is to see of
+ * `engine`, before its reset. */
+void crashes_examine(const struct device *engine, struct crash *crash);
+/* Resets `engine`, and no other part of the card. Whether that has helped is for
+ * crashes_mend() to see. */
+void crashes_start_mending(const struct device *engine, struct mending *mending);
+bool crashes_are_mending(const struct mending *mending);
+/* Sees whether `engine` is well by now, and resets it again if it takes too
+ * long. Returns false if it is given up. */
+bool crashes_mend(const struct device *engine, struct mending *mending);
 
 /* errors.c: what goes wrong inside the card, and telling the host. */
 /* Finds out whether this card reports its errors, and if it does, starts its
@@ -235,6 +319,11 @@ void errors_look_at_the_link(void);
 /* Reports that the tensor engine could not do step `step` of the run
  * `failed`. */
 void errors_report_the_engine(uint32_t step, const struct work *failed);
+/* Reports `crash`. */
+void errors_report_the_crash(const struct crash *crash);
+/* Reports that engine `number` crashed and did not come back. Does not return if
+ * it was the last, and the card reports its errors: the card has died. */
+void errors_report_a_retirement(uint32_t number, bool was_the_last);
 
 /* watchdog.c: the end of a card whose firmware hangs. */
 /* How long the watchdog waits to be fed. It is long beside anything the
