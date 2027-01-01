@@ -191,6 +191,14 @@ class CardDriver(UserDriver, Protocol):
         """
         ...
 
+    @property
+    def crash_dumps(self) -> tuple[bytes, ...]:
+        """The last few crash dumps that this driver has read, oldest first.
+
+        Empty if it does not read them.
+        """
+        ...
+
     def errors(self) -> Steps[CardErrors]:
         """What the card has said of its errors by now.
 
@@ -897,6 +905,24 @@ class Card(CardUser):
         """
         return (yield from self._driver.errors())
 
+    @property
+    def crash_dumps(self) -> tuple[bytes, ...]:
+        """What the card saved of its engines' last few crashes, as bytes.
+
+        The oldest is first, and `sp.CrashDump.from_bytes` takes one apart. By
+        the time a user is told that their workload crashed, its dump is here.
+        There are four at most, since each may be 64 KiB: take what you want to
+        keep. They outlive a reset of the card.
+
+        ⚠️ A dump has a user's data in it, so it is for whoever looks after the
+        card, and no channel has it. There are none behind the card's Linux
+        driver, of a card that does not report its errors (`errors=True`), or
+        of one whose firmware is from before there were any. And a crash has
+        none if an earlier one's was still in the room for it
+        (docs/models/card-crashes.md).
+        """
+        return self._driver.crash_dumps
+
     def send(self, request: Request) -> Steps[int]:
         """Send `request` with an ID of its own, and return the ID.
 
@@ -1575,6 +1601,21 @@ class _PcieRings(abc.ABC):
             raise _lost_on_its_way()
 
     def poll(self) -> Steps[bytes | None]:
+        """Take the next response, or None if the card has written none.
+
+        💡 Of a run whose engine crashed, the record and the dump were here
+        before the answer, so they are read first: whoever hears of the crash
+        finds them in `Card.crash_dumps`, and the next crash finds room.
+        """
+        response = yield from self._take_a_response()
+        if response is not None:
+            self._health.count_deaths_afresh()
+            status = Response.from_bytes(response).status
+            if status == accelerator_response.STATUS_CRASHED:
+                yield from self._health.look()
+        return response
+
+    def _take_a_response(self) -> Steps[bytes | None]:
         """Take the next response, or None if the card has written none."""
         starts = self._starts
         tail = yield from self._get(accelerator_rings.CHANNEL_RESPONSE_TAIL)
@@ -1594,7 +1635,6 @@ class _PcieRings(abc.ABC):
         )
         if self._starts != starts:
             yield from self._say_the_head_again()
-        self._health.count_deaths_afresh()
         return response
 
     def _say_the_head_again(self) -> Steps[None]:
@@ -1891,11 +1931,18 @@ class PcieCardDriver(_PcieRings):
         #: once it has been enabled.
         self.boots_from_host = False
         self.boot_log = ""
+        #: Where the card says who it is, if it has been asked.
+        self._identity: HostBuffer | None = None
 
     @property
     def death(self) -> CardDeath | None:
         """What the card died of, if that is why it is not enabled."""
         return self._health.death
+
+    @property
+    def crash_dumps(self) -> tuple[bytes, ...]:
+        """The last few crash dumps that the card wrote, the oldest first."""
+        return self._health.crash_dumps
 
     def enable(self) -> Steps[None]:
         """Tell the card where the rings are, enable it, and wait for it.
@@ -1964,9 +2011,54 @@ class PcieCardDriver(_PcieRings):
             )
         yield from self._health.enable_records()
         # ⚠️ Not for long: see `_EVENTS_TIMEOUT`.
-        yield from self._look_until(
+        writes_records = yield from self._look_until(
             self._has_records_on, longest=_LONGEST_LOOK, timeout=_EVENTS_TIMEOUT
         )
+        if writes_records:
+            yield from self._give_room_for_dumps()
+
+    def _give_room_for_dumps(self) -> Steps[None]:
+        """Have the card write crash dumps, if its firmware knows of any.
+
+        The version it speaks says so, and it is asked for that. 💡 The
+        question has the ID 0, which is no request of the user's, and nobody has
+        asked anything yet.
+        """
+        if not self._health.has_room:
+            return
+        if self._identity is None:
+            # Never given back: the card may answer late.
+            self._identity = self.allocate(accelerator_identity.SIZE)
+        yield from self.fill(self._identity, bytes(self._identity.length))
+        yield from self.send(
+            Request(
+                opcode=accelerator_request.OPCODE_IDENTIFY,
+                to_host=self._identity,
+            ).to_bytes()
+        )
+        yield from self._look_until(
+            self._has_answered, longest=_LONGEST_LOOK, timeout=_EVENTS_TIMEOUT
+        )
+        # ⚠️ Not `poll`: a card that dies each time it starts has answered
+        # nobody by this.
+        yield from self._take_a_response()
+        identity = Identity.from_bytes(
+            (yield from self.contents(self._identity))
+        )
+        if (
+            identity.interface_version
+            >= accelerator_identity.INTERFACE_VERSION_EIGHTH
+        ):
+            yield from self._health.give_room()
+
+    def _has_answered(self) -> Steps[bool]:
+        """Whether the card has answered the first request in its rings.
+
+        Raises CardWasReset if it never will.
+        """
+        yield from self._refuse_if_down()
+        tail = yield from self._get(accelerator_rings.CHANNEL_RESPONSE_TAIL)
+        return tail != 0
 
     def _has_records_on(self) -> Steps[bool]:
         """Whether the card writes a record of each error, if it is to.

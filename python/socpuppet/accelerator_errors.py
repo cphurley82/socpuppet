@@ -4,19 +4,26 @@ An error is something that went wrong inside the card. A card that reports
 them counts each in its registers, and writes a record of it in a ring in its
 host's memory (docs/models/card-errors.md). `CardErrors` is what the runtime
 has of both, `Card.errors()` gives one, and `ErrorReader` is how a driver that
-works the card's registers comes by it.
+works the card's registers comes by it. It is also how such a driver comes by
+what the card saves of an engine's crash (docs/models/card-crashes.md).
 """
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from typing import NamedTuple
 
 from socpuppet.accelerator_boot import name_of
+from socpuppet.accelerator_crash_dump import what_crashed
 from socpuppet.accelerator_messages import Event, HostBuffer
 from socpuppet.errors import CardKeepsDying, NoErrorReports
 from socpuppet.ops import Steps, read, read32, wait, write32
-from socpuppet.regs import accelerator_event, accelerator_rings
+from socpuppet.regs import (
+    accelerator_dump,
+    accelerator_event,
+    accelerator_rings,
+)
 from socpuppet.time import ms, us
 
 #: How many records the event ring has room for, and one more, since one slot
@@ -24,6 +31,12 @@ from socpuppet.time import ms, us
 _SLOTS = 32
 #: How many bytes of the host's memory the ring takes.
 RING_SIZE = _SLOTS * accelerator_event.SIZE
+#: How many more go behind it for the card to write a crash dump in.
+ROOM_SIZE = accelerator_dump.LENGTH_MOST
+#: How many crash dumps are kept. 💡 The first is most often the one worth
+#: reading and the last the one just had, so there are a few. They are no more
+#: because each may be 64 KiB, and a workload can crash all day.
+_MOST_DUMPS = 4
 #: How long a card that has died is given to write the record of what it died
 #: of, which it does just after it says it has, and how long between looks.
 _LAST_RECORD_TIMEOUT = ms(1)
@@ -77,17 +90,26 @@ class ErrorRecord(NamedTuple):
 
     def __str__(self) -> str:
         event = self.event
+        has_crashed = event.crash != accelerator_event.ENGINE_CRASH_NONE
         line = (
             f"error {event.sequence}: {_event_name(event.source, 'SOURCE_')} "
             f"{_event_name(event.severity, 'SEVERITY_')}, "
-            f"{_place(event.source, event.where)}"
+            + (
+                _crash(event)
+                if has_crashed
+                else _place(event.source, event.where)
+            )
         )
         if event.channel is not None:
             line += f", hit channel {event.channel}"
         if event.request:
             line += f", failed request {event.request}"
-        if event.engine is not None:
+        if event.engine is not None and not has_crashed:
             line += f" on engine {event.engine}"
+        if event.dump:
+            line += f"; its dump has {event.dump} bytes"
+        if event.dump > ROOM_SIZE:
+            line += f", it says, and there is room for {ROOM_SIZE}"
         if self.missed:
             line += f" ({self.missed} before it have no record)"
         return line
@@ -130,16 +152,29 @@ class ErrorReader:
     """🧵 A driver's side of the errors of a card that reports them.
 
     `registers` is where the card's BAR0 is, and `ring` where in the host's
-    memory the event ring goes, of `RING_SIZE` bytes.
+    memory the event ring goes, of `RING_SIZE` bytes. If it `has_room`, there
+    are `ROOM_SIZE` more behind it, for the card to write a crash dump in.
     """
 
-    def __init__(self, *, registers: int, ring: int) -> None:
+    def __init__(
+        self, *, registers: int, ring: int, has_room: bool = False
+    ) -> None:
         self._registers = registers
         self._ring = ring
+        #: Whether there is room for a crash dump, and whether the card has
+        #: been given it: since then it is the card's, or has a dump in it.
+        self.has_room = has_room
+        self._has_given_room = False
+        #: The last few crash dumps, the oldest first.
+        self.crash_dumps: deque[bytes] = deque(maxlen=_MOST_DUMPS)
         #: Whether the ring is enabled, unless somebody has reset the card.
         self._is_on = False
-        #: The slot of the next record to read.
+        #: The slot of the next record to read, and how often that has changed.
+        #: ⚠️ Several steps of a host's may read the records at once, and any may
+        #: be put aside half way. Each record is taken by the first that has
+        #: read it, and one that finds the head moved has read it for nothing.
         self._head = 0
+        self._moves = 0
         #: The number of the last error there is a record of, or 0.
         self._last_read = 0
         #: How many records it has read since the card was last reset.
@@ -161,7 +196,7 @@ class ErrorReader:
         # It is off if somebody has reset the card, and by now it may have had
         # as many errors as it had then.
         yield from self._take_the_records()
-        self._head = 0
+        self._move_to(0)
         for register, value in {
             accelerator_rings.EVENT_BASE_LOW: self._ring & 0xFFFF_FFFF,
             accelerator_rings.EVENT_BASE_HIGH: self._ring >> 32,
@@ -180,7 +215,23 @@ class ErrorReader:
         ⚠️ The ring is the host's again once the card `has_let_go`.
         """
         yield from self._set(accelerator_rings.EVENT_CONTROL, 0)
-        self._is_on = False
+        self._is_on = self._has_given_room = False
+
+    def give_room(self) -> Steps[None]:
+        """Let the card write a crash dump behind the ring, if that is enabled.
+
+        ⚠️ A card that writes one may be given room again only once that has
+        been read: this is for a card that has none.
+        """
+        # Somebody else may have reset the card, and to write `ENABLE` now
+        # would enable a ring that is nowhere.
+        if self.has_room and (yield from self._is_enabled()):
+            yield from self._set(
+                accelerator_rings.EVENT_CONTROL,
+                accelerator_rings.EVENT_CONTROL_ENABLE
+                | accelerator_rings.EVENT_CONTROL_DUMP_ROOM,
+            )
+            self._has_given_room = True
 
     def is_ready(self) -> Steps[bool]:
         """Whether the card writes records in the ring."""
@@ -233,7 +284,7 @@ class ErrorReader:
 
     def _start_again(self) -> None:
         """Go on with a card whose counts and numbers are at zero."""
-        self._is_on = False
+        self._is_on = self._has_given_room = False
         self._before = self._before.plus(self._counts)
         self._counts = ErrorCounts()
         self._last_read = self._read = self._settled = 0
@@ -243,25 +294,56 @@ class ErrorReader:
         waiting = yield from self._waiting()
         while waiting is not None:
             for _ in range(waiting):
-                slot: bytes = yield read(
-                    self._ring + self._head * accelerator_event.SIZE,
-                    accelerator_event.SIZE,
-                )
-                self._keep(Event.from_bytes(slot))
-                self._head = (self._head + 1) % _SLOTS
+                if not (yield from self._take_a_record()):
+                    break
             # Even if there was none: a card that died without a record waits
             # for this acknowledgement.
             yield from self._set(accelerator_rings.EVENT_HEAD, self._head)
             # What the card wrote meanwhile has no interrupt of its own.
             waiting = (yield from self._waiting()) or None
 
+    def _take_a_record(self) -> Steps[bool]:
+        """Take the next record, and its crash dump if it has one.
+
+        False if other steps took it meanwhile.
+        """
+        moves = self._moves
+        slot: bytes = yield read(
+            self._ring + self._head * accelerator_event.SIZE,
+            accelerator_event.SIZE,
+        )
+        event = Event.from_bytes(slot)
+        dump = b""
+        if event.dump and self._has_given_room:
+            # ⚠️ The card's word for how long it is, is not trusted: what is
+            # beyond the room is somebody else's memory.
+            dump = yield read(
+                self._ring + RING_SIZE, min(event.dump, ROOM_SIZE)
+            )
+        if self._moves != moves:
+            return False
+        self._keep(event)
+        self._move_to((self._head + 1) % _SLOTS)
+        if dump:
+            self.crash_dumps.append(dump)
+            yield from self.give_room()
+        return True
+
+    def _move_to(self, head: int) -> None:
+        self._head = head
+        self._moves += 1
+
     def _waiting(self) -> Steps[int | None]:
         """How many records are waiting, or None if the ring is not enabled."""
-        tail = yield from self._get(accelerator_rings.EVENT_TAIL)
-        # Looked at after the tail, which says nothing of this ring if
-        # somebody else had reset the card by then.
-        if (yield from self._is_enabled()):
-            return (tail - self._head) % _SLOTS
+        while True:
+            moves = self._moves
+            tail = yield from self._get(accelerator_rings.EVENT_TAIL)
+            # Looked at after the tail, which says nothing of this ring if
+            # somebody else had reset the card by then.
+            if not (yield from self._is_enabled()):
+                break
+            if self._moves == moves:
+                return (tail - self._head) % _SLOTS
         if self._is_on:
             self._start_again()
         return None
@@ -354,9 +436,15 @@ class CardHealth:
             return
         status: int = yield read32(self._registers + accelerator_rings.STATUS)
         if status & accelerator_rings.STATUS_ERRORS:
+            try:
+                ring, has_room = self._allocate(RING_SIZE + ROOM_SIZE), True
+            except MemoryError:
+                # A host with little memory goes without dumps.
+                ring, has_room = self._allocate(RING_SIZE), False
             self._reader = ErrorReader(
                 registers=self._registers,
-                ring=self._allocate(RING_SIZE).address,
+                ring=ring.address,
+                has_room=has_room,
             )
 
     def look(self) -> Steps[None]:
@@ -413,6 +501,21 @@ class CardHealth:
         if self._reader is not None:
             yield from self._reader.enable()
 
+    @property
+    def has_room(self) -> bool:
+        """Whether there is room for a crash dump, for `give_room` to give."""
+        return self._reader is not None and self._reader.has_room
+
+    def give_room(self) -> Steps[None]:
+        """Let a card that writes records write crash dumps too."""
+        if self._reader is not None:
+            yield from self._reader.give_room()
+
+    @property
+    def crash_dumps(self) -> tuple[bytes, ...]:
+        """The last few crash dumps that have been read, the oldest first."""
+        return () if self._reader is None else tuple(self._reader.crash_dumps)
+
     def disable_records(self) -> Steps[None]:
         """Have the card write no more records: `look` for the last first."""
         if self._reader is not None:
@@ -445,6 +548,20 @@ def what_became_of_it(death: CardDeath | None) -> str:
 def _event_name(value: int, prefix: str) -> str:
     """What an event's register map calls `value`, among names with `prefix`."""
     return name_of(value, prefix, among=accelerator_event)
+
+
+def _crash(event: Event) -> str:
+    """What the record of an engine's crash says of it."""
+    if event.crash == accelerator_event.ENGINE_CRASH_RETIRED:
+        return (
+            f"engine {event.engine} did not come back from its reset, and is "
+            "used no more"
+        )
+    return what_crashed(
+        event.engine or 0,
+        event.crash,
+        None if event.where == accelerator_event.WHERE_UNKNOWN else event.where,
+    )
 
 
 def _place(source: int, where: int) -> str:

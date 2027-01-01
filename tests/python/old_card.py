@@ -60,7 +60,8 @@ class _FirmwareThatSpeaks(AcceleratorFirmware):
             memory_errors=MEMORY_ERRORS_BASE,
         )
         self._versions = versions
-        self._refusals = refusals
+        #: How many more times it does not say. A test may change it.
+        self.refusals = refusals
         self.heard = []
 
     def script(self):
@@ -73,18 +74,16 @@ class _FirmwareThatSpeaks(AcceleratorFirmware):
 
     def _identify(self, into):
         status = yield from super()._identify(into)
+        # Over what the stand-in said: it is where the DMA takes it from.
+        at = self._own + _IDENTITY_AT
+        yield write32(at + accelerator_identity.INTERFACE_VERSION, self._speaks)
         if self._speaks < SEVENTH:
-            # Over what the stand-in said: it is where the DMA takes it from.
-            at = self._own + _IDENTITY_AT
-            yield write32(
-                at + accelerator_identity.INTERFACE_VERSION, self._speaks
-            )
             yield write32(at + accelerator_identity.ENGINES, 0)
-            yield from self._copy(
-                dma_engine.COMMAND_TO_HOST,
-                into._replace(length=accelerator_identity.SIZE),
-                at,
-            )
+        yield from self._copy(
+            dma_engine.COMMAND_TO_HOST,
+            into._replace(length=accelerator_identity.SIZE),
+            at,
+        )
         return status
 
     def _answer(self, channel, request):
@@ -96,8 +95,8 @@ class _FirmwareThatSpeaks(AcceleratorFirmware):
         if (
             request.opcode == accelerator_request.OPCODE_IDENTIFY
             and channel.number == CONTROL_CHANNEL
-            and self._refusals
+            and self.refusals
         ):
-            self._refusals -= 1
+            self.refusals -= 1
             return Response(request.id, accelerator_response.STATUS_HOST_MEMORY)
         return (yield from super()._answer(channel, request))
