@@ -61,7 +61,7 @@ from typing import NamedTuple
 
 from socpuppet import accelerator_crashes, command_device
 from socpuppet.accelerator_boot import CardImages
-from socpuppet.accelerator_crash_dump import CrashDump
+from socpuppet.accelerator_crash_dump_writer import CrashDumpWriter
 from socpuppet.accelerator_crashes import Crash
 from socpuppet.accelerator_error_reports import (
     CardDied,
@@ -254,7 +254,7 @@ class _Run:
     #: Its engine's crash, if that is how it ends, and the dump of it, if there
     #: is room for one. The run is answered once both are with the host.
     crash: Crash | None = None
-    dump: CrashDump | None = None
+    dump: CrashDumpWriter | None = None
 
     @property
     def work(self) -> Work:

@@ -3,8 +3,9 @@
 A crash dump goes straight into the host's memory, by DMA
 (docs/models/card-crashes.md). It is made for one question, what the engine
 was doing: it has the engine's registers, the steps around the one that it
-crashed at, and the start of each tensor of that step. `CrashDump` writes one
-a piece at a time, so that the firmware can see to everybody else in between.
+crashed at, and the start of each tensor of that step. `CrashDumpWriter`
+writes one a piece at a time, so that the firmware can see to everybody else
+in between.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ class _Piece(NamedTuple):
     length: int
 
 
-class CrashDump:
+class CrashDumpWriter:
     """🎭 The dump of `crash`, on its way to `into` in the host's memory.
 
     `dma` is where the DMA engine's registers are, and `scratch` a place in the

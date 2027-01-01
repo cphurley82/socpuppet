@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from socpuppet import command_device
-from socpuppet.accelerator_crash_dump import CrashDump
+from socpuppet.accelerator_crash_dump_writer import CrashDumpWriter
 from socpuppet.accelerator_crashes import Crash
 from socpuppet.accelerator_messages import Event
 from socpuppet.ops import Steps, read32, write, write32
@@ -64,7 +64,7 @@ class ErrorReports:
         self._slots = 0
         #: The dump that the host's room for one is taken by, if it is, and how
         #: many crashes since the last that was written had none.
-        self._dump: CrashDump | None = None
+        self._dump: CrashDumpWriter | None = None
         self._crashes_with_no_dump = 0
 
     def start(self) -> Steps[None]:
@@ -142,7 +142,7 @@ class ErrorReports:
         if severity == accelerator_event.SEVERITY_FATAL:
             raise CardDied
 
-    def start_dump(self, crash: Crash) -> Steps[CrashDump | None]:
+    def start_dump(self, crash: Crash) -> Steps[CrashDumpWriter | None]:
         """Take the room that the host has given for a dump, for `crash`'s.
 
         None if there is none: the host has given none, or has not taken the
@@ -156,7 +156,7 @@ class ErrorReports:
             or not status & accelerator_frontend.EVENT_STATUS_DUMP_ROOM
         ):
             return None
-        dump = CrashDump(
+        dump = CrashDumpWriter(
             crash,
             dma=self._dma,
             scratch=self._dump_scratch,
@@ -167,7 +167,7 @@ class ErrorReports:
         return dump
 
     def report_crash(
-        self, crash: Crash, dump: CrashDump | None, *, hit: Work
+        self, crash: Crash, dump: CrashDumpWriter | None, *, hit: Work
     ) -> Steps[None]:
         """`report` a crash, whose `dump` is written but for its header."""
         has_its_dump = yield from self._count_and_write(
@@ -214,7 +214,7 @@ class ErrorReports:
         return (yield from self._get(accelerator_frontend.ERROR_SEQUENCE))
 
     def _count_and_write(
-        self, error: Event, dump: CrashDump | None = None
+        self, error: Event, dump: CrashDumpWriter | None = None
     ) -> Steps[bool]:
         """Have `error` counted, and put a record of it in the event ring.
 
