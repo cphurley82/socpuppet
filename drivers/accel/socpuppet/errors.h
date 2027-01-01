@@ -16,7 +16,9 @@
 
 #include <drm/drm_device.h>
 
-#include <socpuppet/regs/accelerator_rings.h>
+#include <socpuppet/regs/accelerator_event.h>
+
+struct sp_telemetry;
 
 /* How bad an error is, in the order the card counts them by. */
 enum sp_severity {
@@ -34,8 +36,8 @@ struct sp_death {
 	u32 where;
 };
 
-/* The card has a count for each severity of each source. */
-#define SP_ERROR_COUNTS		(ACCELERATOR_RINGS_ERRORS_COUNT * SP_SEVERITIES)
+/* The card has a count for each severity of each source. SENSOR is the last. */
+#define SP_ERROR_COUNTS		(ACCELERATOR_EVENT_SOURCE_SENSOR * SP_SEVERITIES)
 
 /*
  * What the driver knows of a card's errors. All of it is errors.c's, but for the
@@ -46,6 +48,8 @@ struct sp_death {
 struct sp_errors {
 	struct device *dev;
 	void __iomem *registers;
+	/* What the card's sensors say, for the errors that they make. */
+	struct sp_telemetry *telemetry;
 	/* Whether the card reports its errors, and interrupts for them. */
 	bool reported;
 	/* The event ring, where the card writes a record of each. */
@@ -86,10 +90,10 @@ struct sp_errors {
 };
 
 /* Get ready for the errors of the card whose registers are at @registers, if
- * it reports any. Nothing is asked of the card yet.
+ * it reports any. Nothing is asked of the card yet. Its @telemetry is ready.
  */
 int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
-		   void __iomem *registers);
+		   void __iomem *registers, struct sp_telemetry *telemetry);
 
 /* The number of the card's vector for its errors, if it reports them. */
 unsigned int sp_errors_vector(struct sp_errors *errors);

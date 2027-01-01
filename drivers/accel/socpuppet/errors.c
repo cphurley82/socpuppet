@@ -29,8 +29,10 @@
 #include <drm/drm_managed.h>
 
 #include <socpuppet/regs/accelerator_event.h>
+#include <socpuppet/regs/accelerator_rings.h>
 
 #include "errors.h"
+#include "telemetry.h"
 
 /* How many records the ring has slots for: one is always empty. */
 #define SP_EVENT_SLOTS		32
@@ -54,6 +56,7 @@ static const char * const sp_sources[] = {
 	[ACCELERATOR_EVENT_SOURCE_LINK] = "LINK",
 	[ACCELERATOR_EVENT_SOURCE_ENGINE] = "ENGINE",
 	[ACCELERATOR_EVENT_SOURCE_FIRMWARE] = "FIRMWARE",
+	[ACCELERATOR_EVENT_SOURCE_SENSOR] = "SENSOR",
 };
 
 /* What each severity is called, and how loudly the log says it. */
@@ -74,6 +77,12 @@ static_assert(SP_FATAL + 1 == ACCELERATOR_EVENT_SEVERITY_FATAL);
 static_assert(SP_CORRECTED * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_CORRECTED);
 static_assert(SP_CONTAINED * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_CONTAINED);
 static_assert(SP_FATAL * sizeof(u32) == ACCELERATOR_RINGS_ERRORS_FATAL);
+
+/* The card's first page has a block for each source but SENSOR, which comes after
+ * those and whose counts are in the telemetry page.
+ */
+static_assert(ACCELERATOR_EVENT_SOURCE_SENSOR - 1 ==
+	      ACCELERATOR_RINGS_ERRORS_COUNT);
 
 static u32 sp_errors_get(struct sp_errors *errors, unsigned int reg)
 {
@@ -129,17 +138,31 @@ static void sp_errors_notice_a_reset(struct sp_errors *errors)
 		sp_errors_start_again(errors);
 }
 
+/* Whether count @i is of SENSOR, which comes after every source that has a block. */
+static bool sp_errors_is_of_a_sensor(unsigned int i)
+{
+	return i / SP_SEVERITIES == ACCELERATOR_RINGS_ERRORS_COUNT;
+}
+
+static u32 sp_errors_read_count(struct sp_errors *errors, unsigned int i)
+{
+	unsigned int severity = i % SP_SEVERITIES;
+
+	if (sp_errors_is_of_a_sensor(i))
+		return sp_telemetry_errors(errors->telemetry, severity);
+	return sp_errors_get(errors,
+			     ACCELERATOR_RINGS_ERRORS +
+			     i / SP_SEVERITIES * ACCELERATOR_RINGS_ERRORS_STRIDE +
+			     severity * sizeof(u32));
+}
+
 static void sp_errors_read_counts(struct sp_errors *errors)
 {
 	unsigned int i;
 
 	sp_errors_notice_a_reset(errors);
 	for (i = 0; i < SP_ERROR_COUNTS; i++)
-		errors->counts[i] =
-			sp_errors_get(errors,
-				      ACCELERATOR_RINGS_ERRORS +
-				      i / SP_SEVERITIES * ACCELERATOR_RINGS_ERRORS_STRIDE +
-				      i % SP_SEVERITIES * sizeof(u32));
+		errors->counts[i] = sp_errors_read_count(errors, i);
 }
 
 /* Say in @line where in @source an error was, in the source's own terms. */
@@ -180,6 +203,7 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	u32 channel = le32_to_cpu(record[ACCELERATOR_EVENT_CHANNEL / sizeof(__le32)]);
 	u32 request = le32_to_cpu(record[ACCELERATOR_EVENT_REQUEST / sizeof(__le32)]);
 	u32 engine = le32_to_cpu(record[ACCELERATOR_EVENT_ENGINE / sizeof(__le32)]);
+	u32 reading = le32_to_cpu(record[ACCELERATOR_EVENT_READING / sizeof(__le32)]);
 	u32 missed = sequence - errors->last - 1;
 	char line[SP_LINE];
 	int n;
@@ -188,9 +212,16 @@ static void sp_errors_log(struct sp_errors *errors, const __le32 *record)
 	/* A severity of a card's that the driver does not know is the worst. */
 	if (severity >= SP_SEVERITIES)
 		severity = SP_FATAL;
+	/* Whoever waits for an alarm is woken though the log leaves it out. */
+	if (source == ACCELERATOR_EVENT_SOURCE_SENSOR)
+		sp_telemetry_wake(errors->telemetry, where, severity, reading);
 	if (!__ratelimit(&errors->logged[severity]))
 		return;
-	n = sp_errors_say_where(line, sizeof(line), source, where);
+	if (source == ACCELERATOR_EVENT_SOURCE_SENSOR)
+		n = sp_telemetry_say(errors->telemetry, line, sizeof(line),
+				     where, severity, reading);
+	else
+		n = sp_errors_say_where(line, sizeof(line), source, where);
 	if (channel & ACCELERATOR_EVENT_CHANNEL_HIT)
 		n += scnprintf(line + n, sizeof(line) - n, ", hit channel %u",
 			       FIELD_GET(ACCELERATOR_EVENT_CHANNEL_NUMBER_MASK,
@@ -418,13 +449,14 @@ void sp_errors_do_without(struct sp_errors *errors)
 }
 
 int sp_errors_init(struct sp_errors *errors, struct drm_device *drm,
-		   void __iomem *registers)
+		   void __iomem *registers, struct sp_telemetry *telemetry)
 {
 	unsigned int i;
 	int ret;
 
 	errors->dev = drm->dev;
 	errors->registers = registers;
+	errors->telemetry = telemetry;
 	ret = drmm_mutex_init(drm, &errors->lock);
 	if (ret)
 		return ret;
@@ -511,6 +543,9 @@ SP_COUNT(engine_fatal, ENGINE, FATAL);
 SP_COUNT(firmware_corrected, FIRMWARE, CORRECTED);
 SP_COUNT(firmware_contained, FIRMWARE, CONTAINED);
 SP_COUNT(firmware_fatal, FIRMWARE, FATAL);
+SP_COUNT(sensor_corrected, SENSOR, CORRECTED);
+SP_COUNT(sensor_contained, SENSOR, CONTAINED);
+SP_COUNT(sensor_fatal, SENSOR, FATAL);
 
 #define SP_TOTAL(_name, _source, _severity) \
 	SP_COUNT_FILE(sp_total_, _name, sp_errors_total_show, _source, _severity)
@@ -526,7 +561,11 @@ SP_TOTAL(engine_fatal, ENGINE, FATAL);
 SP_TOTAL(firmware_corrected, FIRMWARE, CORRECTED);
 SP_TOTAL(firmware_contained, FIRMWARE, CONTAINED);
 SP_TOTAL(firmware_fatal, FIRMWARE, FATAL);
+SP_TOTAL(sensor_corrected, SENSOR, CORRECTED);
+SP_TOTAL(sensor_contained, SENSOR, CONTAINED);
+SP_TOTAL(sensor_fatal, SENSOR, FATAL);
 
+/* In the order of the counts, which sp_errors_attr_visible() goes by. */
 static struct attribute *sp_count_files[] = {
 	&sp_count_memory_corrected.attr.attr,
 	&sp_count_memory_contained.attr.attr,
@@ -540,6 +579,9 @@ static struct attribute *sp_count_files[] = {
 	&sp_count_firmware_corrected.attr.attr,
 	&sp_count_firmware_contained.attr.attr,
 	&sp_count_firmware_fatal.attr.attr,
+	&sp_count_sensor_corrected.attr.attr,
+	&sp_count_sensor_contained.attr.attr,
+	&sp_count_sensor_fatal.attr.attr,
 	&dev_attr_without_record.attr,
 	NULL,
 };
@@ -557,6 +599,9 @@ static struct attribute *sp_total_files[] = {
 	&sp_total_firmware_corrected.attr.attr,
 	&sp_total_firmware_contained.attr.attr,
 	&sp_total_firmware_fatal.attr.attr,
+	&sp_total_sensor_corrected.attr.attr,
+	&sp_total_sensor_contained.attr.attr,
+	&sp_total_sensor_fatal.attr.attr,
 	NULL,
 };
 
@@ -566,7 +611,17 @@ static bool sp_errors_group_visible(struct kobject *kobj)
 	return sp_errors_of(kobj_to_dev(kobj))->reported;
 }
 
-DEFINE_SIMPLE_SYSFS_GROUP_VISIBLE(sp_errors);
+/* Nor has one with no telemetry page any count of its sensors' errors. */
+static umode_t sp_errors_attr_visible(struct kobject *kobj,
+				      struct attribute *attr, int n)
+{
+	if (sp_errors_is_of_a_sensor(n) &&
+	    !sp_telemetry_is_there(sp_errors_of(kobj_to_dev(kobj))->telemetry))
+		return 0;
+	return attr->mode;
+}
+
+DEFINE_SYSFS_GROUP_VISIBLE(sp_errors);
 
 static const struct attribute_group sp_count_group = {
 	.name = "errors",

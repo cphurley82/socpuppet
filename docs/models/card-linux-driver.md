@@ -463,8 +463,8 @@ errors_total/memory_fatal:0
 
 | Folder | Has |
 |---|---|
-| `errors/` | How many since the card was last reset, from its registers: a file for each source (`memory`, `link`, `engine`, `firmware`) and severity (`corrected`, `contained`, `fatal`), and `without_record`, how many of them no record was written of |
-| `errors_total/` | The same twelve, for as long as this driver has had the card: it reads the counts just before each reset of its own. ⚠️ What a card had just before somebody else's reset is lost |
+| `errors/` | How many since the card was last reset, from its registers: a file for each source (`memory`, `link`, `engine`, `firmware`, and `sensor` on a card that has [sensors](#how-hot-the-card-is)) and severity (`corrected`, `contained`, `fatal`), and `without_record`, how many of them no record was written of |
+| `errors_total/` | The same, but for the last, for as long as this driver has had the card: it reads the counts just before each reset of its own. ⚠️ What a card had just before somebody else's reset is lost |
 
 🎓 PCI Express has the same in Linux, for a link's errors: `aer_dev_correctable` and its two siblings, in the same folder. Those have a line for each kind of error. Here it is one number a file, which is sysfs's own rule, and what a program that collects such counts likes best.
 
@@ -485,6 +485,59 @@ A program sees what it sees [over any host](card-errors.md#reading-them-from-pyt
 🚧 **Not here yet**: a tracepoint for each error, which is how the kernel's RAS (reliability, availability and serviceability) tools, such as `rasdaemon`, collect errors as data and not as lines of text. 🎓 The kernel's EDAC subsystem counts memory errors too, but those of the host's own memory controllers, which a card's memory is not behind.
 
 `tools/guest/read_a_cards_errors.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_reads_a_cards_errors.py`.
+
+### How hot the card is
+
+A card made with sensors says how hot it is and how much power it draws, and what it does when that is too much. [The card's telemetry](card-telemetry.md) is the page about that. 🐧 Linux has one interface for such numbers, **hwmon** (hardware monitoring), which a computer's own temperatures and fans are in too. This driver gives hwmon the card, and hwmon makes the files, for anyone to read:
+
+```text
+$ cd /sys/class/accel/accel0/device/hwmon/hwmon*
+$ grep . temp2_* power1_input
+temp2_crit:100000
+temp2_crit_alarm:0
+temp2_crit_hyst:95000
+temp2_fault:0
+temp2_input:45500
+temp2_label:engines
+temp2_max:90000
+temp2_max_alarm:0
+temp2_max_hyst:85000
+power1_input:60000000
+```
+
+The engines are at 45.5 °C, and the card draws 60 W: hwmon counts in thousandths of a degree and in millionths of a watt. [The table of them all](card-telemetry.md#what-the-kernels-driver-has-to-do) says what each one is. Every monitoring tool knows these names, so `sensors`, the usual command for it, needs no word of the puppet's.
+
+- **`temp2_max` is the limit that root may set**, past which the card warns. `echo 80000 > temp2_max` has the engines' be 80 °C. What it reads back is what the card made of it: a limit that makes no sense becomes the nearest that does. The driver sets it again after every reset, and the card has its own again once the driver lets go of it. If the card's firmware does not take it in a second, the write fails with `ETIMEDOUT`.
+- **A card that is down says nothing of how hot it is**: `temp2_input` fails with `ENODATA`, and so does every alarm. Its limits can be read and set all the same. ⚠️ A card that [keeps dying](#a-card-that-dies) is down only if it boots from its host. One with its firmware in flash or ROM has started again with the last reset, and though nobody may use it, it goes on saying how hot it is.
+- **Past a limit, the card has an error**, whose source is `SENSOR`, and it is a line in the log and a count like any other:
+
+```text
+socpuppet_accel 0000:00:04.0: error 1: SENSOR CORRECTED, engines at 91.5 C, its warning limit is 90.0 C
+socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7 on engine 0
+socpuppet_accel 0000:00:04.0: error 3: SENSOR CORRECTED, memory does not answer
+```
+
+**A program can sleep until an alarm goes off.** It reads the alarm's file, and waits for news of it with `poll`:
+
+```python
+import select
+
+with open("/sys/class/accel/accel0/device/hwmon/hwmon0/temp2_max_alarm") as alarm:
+    alarm.read()                                    # what it says by now is no news
+    waiting = select.poll()
+    waiting.register(alarm, select.POLLPRI)
+    waiting.poll()                                  # asleep, until the engines are too warm
+    alarm.seek(0)
+    print(alarm.read())                             # 1
+```
+
+⚠️ Nobody is woken when it has cooled: the card does not say, so a program that waits for that looks now and then. And an error with no record wakes nobody either: one that the card had no room for, or one from the first moment after a reset, when a limit is passed before the driver has set up the ring that the records go in. Both are counted, and the alarm's file says 1.
+
+💡 **Nobody has to use the card for it to be watched.** Once the firmware of a card with sensors is up, after the driver has taken it and after each reset, the driver enables the card's control channel by itself, and sets up the ring for its errors. ⚠️ A card with no [data channels](accelerator-frontend.md#channels) has only the one channel, which is for the program that opens it. So while no program has it enabled, its files say how hot it is, but an alarm wakes nobody and is no line in the log.
+
+💡 **When the files come.** The driver gives hwmon the card once its firmware has looked at the sensors for the first time, a moment after it has come up. So on a card that boots from its host they come after the boot. A card with no sensors, or with firmware from before there were any, has no files. If a `RESET` boots newer firmware, they come then. 🚧 The card's Zephyr firmware does not look at its sensors yet, and 🎭 the stand-in for it does.
+
+`tools/guest/watch_a_cards_heat.py` has all of this happen in the QEMU guest, and its test is `uv run pytest -n 0 tests/python/test_qemu_guest_watches_a_cards_heat.py`.
 
 ### 🎭 The switch: its interrupt is the kernel's, its registers a program's
 
@@ -653,7 +706,7 @@ A BO there is 4 MiB at most (below). The transformer's programs fit with room to
 
 ## Under the hood
 
-- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `errors.c` its errors, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
+- `drivers/accel/socpuppet/` is the module, `socpuppet_accel.ko`: `card.c` is the card's driver, `channel.c` a channel's rings, `boot.c` its boots, `errors.c` its errors, `telemetry.c` what its sensors say, `switch.c` the switch's, and `links.c` what both do with a link's interrupt. `uapi/drm/socpuppet_accel.h` is its user API, and `Kbuild` how it builds. The kernel's own style holds there, not the C++'s ([style.md](../style.md#c-for-linux)): `scripts/checkpatch.pl --strict` is clean, and it builds with `W=1` and every warning an error.
 - 🎓 Its licence is `GPL-2.0-only OR MIT`, the user API's the same with the syscall note: a module must be GPL-compatible to use the kernel's own exports, and MIT keeps it open to the rest of socpuppet's licence.
 - `python/socpuppet/accel.py` is the runtime's driver over it, `python/socpuppet/sysfs.py` has the registers of the switch and of a card's forwarder, and `python/socpuppet/link_interrupts.py` their interrupts.
 - `tests/python/test_qemu_guest.py` boots the QEMU guest with the module, on both firmwares, `tests/python/test_qemu_guest_boots_cards.py` with cards that boot from their host, `tests/python/test_qemu_guest_shares_a_card.py` with a card that several users share, `tests/python/test_qemu_guest_gives_a_card_its_id.py` with one that is given its ID beside them, `tests/python/test_qemu_guest_reads_a_cards_errors.py` with one that has errors and dies, and `tests/python/test_linux_card_driver.py` the simulated RISC-V host. `tests/python/test_accel.py` compiles the user API's header and holds `socpuppet.accel`'s ioctl numbers and flags to it.

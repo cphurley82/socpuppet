@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **The card's side of this is built, with 🎭 the stand-in for its firmware** (a script in the place of the card's CPU): the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. The real firmware does not yet, and no driver or runtime reads what it would say ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **The card's side of this is built, with 🎭 the stand-in for its firmware** (a script in the place of the card's CPU): the registers, the sensors on their bus, what the messages say of them, and a firmware that looks at them. 🐧 The kernel's driver reads what it says. The real firmware does not look at them yet, and 🧵 the runtime does not read it ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -211,7 +211,7 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 
 ## What the kernel's driver has to do
 
-The driver registers the card with hwmon, and hwmon makes the files, in `/sys/class/hwmon/hwmon0` or whichever number is free. They have the kernel's own names and units, so `sensors`, the command most Linux systems have for this, shows the card without having heard of it.
+✅ It does, and [the driver's page](card-linux-driver.md#how-hot-the-card-is) shows how it looks. The driver registers the card with hwmon, and hwmon makes the files, in `/sys/class/hwmon/hwmon0` or whichever number is free. They have the kernel's own names and units, so `sensors`, the command most Linux systems have for this, shows the card without having heard of it.
 
 | File | What it is | Where it comes from |
 |---|---|---|
@@ -222,7 +222,7 @@ The driver registers the card with hwmon, and hwmon makes the files, in `/sys/cl
 | `temp1_max_hyst` | the temperature at which it is back, which is what hwmon wants here and not the distance | `WARNING` less `HYSTERESIS` |
 | `temp1_crit`, `temp1_crit_hyst` | the critical limit, read only, and where that is back | `CRITICAL`, `HYSTERESIS` |
 | `temp1_max_alarm`, `temp1_crit_alarm` | 1 while the reading is past the limit | `STATE` |
-| `temp1_fault` | 1 while the sensor does not answer | `STATE` |
+| `temp1_fault` | 1 while the sensor does not answer. Then `temp1_input` fails with `ENODATA`, and the alarms are 0 | `STATE` |
 | `power1_label` | `card` | |
 | `power1_input` | the power, in millionths of a watt | `READING` times 1000 |
 | `power1_max`, `power1_max_alarm` | the warning limit, which root may write, and whether it is passed | as above |
@@ -230,17 +230,19 @@ The driver registers the card with hwmon, and hwmon makes the files, in `/sys/cl
 
 ⚠️ hwmon counts from 1 and the card from 0, so `temp1` is sensor 0.
 
-- **Reading a file reads one register**, and the driver keeps no copy. A reading is at most as old as the last look, a tenth of a second. *Turned down*: a value the driver keeps and refreshes, which is what a driver needs when each reading is a request or a slow bus. Here the firmware's look is that already.
+- **Reading a file reads the card's registers**, and the driver keeps no copy of a reading. It reads the sensor's `STATE` before the `READING` and after it, so that a reset in between is no reading and not 0. A reading is at most as old as the last look, a tenth of a second. *Turned down*: a value the driver keeps and refreshes, which is what a driver needs when each reading is a request or a slow bus. Here the firmware's look is that already.
 - **The driver compares nothing itself.** The alarms are the card's word, as hwmon's rules ask. A comparison in the driver would miss what happens between two reads.
 - **Writing a limit** has the driver bring it into range, write `WARNING_ASKED` and wait until `WARNING` says the same, which takes an interrupt and a few instructions of the card's CPU. So a limit read back is the one that is in force. If the card does not take it in a second, the write fails with `ETIMEDOUT`.
-- **While the card is down or being booted**, a reading fails with `ENODATA`, "no data available", and so do the alarms. It never says 0, which is a temperature. The limits can still be read and written: the driver says what it will set.
-- **After every reset, the driver sets the limits again**: its own, a user's, or the one that mends a dead card. It writes each `WARNING_ASKED` before it enables the card, so no run starts without them. They last as long as the driver has the card, and no longer.
-- **An error whose source is `SENSOR`** is a line in the log like the others, and the driver tells hwmon, which wakes any program that is waiting on that alarm's file (`hwmon_notify_event`). When a reading is back nobody is told: a program that waits for that has to look. The counts are three more files in `errors/` and three in `errors_total/`: `sensor_corrected`, `sensor_contained`, `sensor_fatal`.
+- **While the card is down or being booted**, a reading fails with `ENODATA`, "no data available", and so do the alarms and `temp1_fault`. It never says 0, which is a temperature. The limits can still be read and written: the driver says what it will set, or the card's own if nobody has asked for another.
+- **After every reset, the driver sets the limits again**: its own, a user's, or the one that mends a dead card. It writes each `WARNING_ASKED` straight after the reset, before the card's firmware is up, so no run starts without them. After somebody else's reset, which nobody tells it of, it does so before it next enables the card. They last as long as the driver has the card, and no longer.
+- **An error whose source is `SENSOR`** is a line in the log like the others, and the driver tells hwmon, which wakes any program that is waiting on that alarm's file (`hwmon_notify_event`). A sensor that falls silent is news of its `temp1_fault`. When a reading is back nobody is told: a program that waits for that has to look. The counts are three more files in `errors/` and three in `errors_total/`: `sensor_corrected`, `sensor_contained`, `sensor_fatal`.
 
 ```text
 socpuppet_accel 0000:00:04.0: error 1: SENSOR CORRECTED, engines at 91.5 C, its warning limit is 90.0 C
-socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7
+socpuppet_accel 0000:00:04.0: error 2: SENSOR CONTAINED, engines at 100.0 C, its critical limit is 100.0 C, hit channel 1, failed request 7 on engine 0
 ```
+
+- **Which cards hwmon hears of.** The driver waits until `LOOKS` is not 0, which says that the firmware has looked, and takes each sensor whose `KIND` is the one in [the table](#what-is-measured). It looks for five seconds after it has taken the card over, and again after each reset of its own. On a card with data channels it then enables the control channel too, and with it [the event ring](card-errors.md#the-event-ring), for a card can get hot with nobody using it, and a program that waits for an alarm is to be woken all the same. Firmware that speaks less than `NINTH` never looks, so its card has no files, as a card with no telemetry page has none. *Turned down*: asking the card for its `INTERFACE_VERSION`. It takes a request on the control channel, which is not always the driver's, and the card would have to be enabled for it when nobody uses it.
 
 🎓 hwmon can also make each temperature a **thermal zone**, the kernel's own way to turn fans up or slow a processor down by it. This driver does not ask for that: the card saves itself, and the host has no fan of the card's to turn.
 
@@ -281,6 +283,11 @@ except sp.CardTooHot:                                 # an sp.AcceleratorError
 - **Who used how much.** The power is the whole card's, and no user is told a share.
 - **The way round the host.** On a real server a small management computer on the main board reads the card's temperature over wires of its own, even with the host switched off. Here the only way in is PCIe.
 
+🚧 Two corners are open yet, in how a hot card's errors say whose work it was:
+
+- **A run that its engine has just finished.** If a critical limit is crossed after an engine is done and before the firmware has looked, nobody has settled whether that run was stopped or had ended.
+- **A run whose crash is still being told.** A sensor's record could name a run that [a crash](card-crashes.md) had ended already, if the card gets too hot while the firmware is still writing that crash down.
+
 ## How it is cut up
 
 Each piece builds and is tested without the next.
@@ -291,7 +298,7 @@ Each piece builds and is tested without the next.
 | 2 | ✅ **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
 | 3 | **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
 | 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |
-| 5 | **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
+| 5 | ✅ **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
 | 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
 
 It needs [the card's errors](card-errors.md) and [the card's engines](card-engines.md), which are in, and its words and numbers follow on from those of [the card's crashes](card-crashes.md), whose firmware is being built.

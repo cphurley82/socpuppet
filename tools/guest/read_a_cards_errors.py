@@ -108,7 +108,7 @@ class Ask(enum.IntEnum):
 NUMBERS = itertools.count(1)
 
 
-def ask_the_board(what: Ask) -> None:
+def ask_the_board(what: int) -> None:
     """Have the board make something go wrong in the card, soon."""
     with SysfsFunction(ADDRESS) as card:
         card.write32(accelerator_rings.ABORT, what + (next(NUMBERS) << 8))
@@ -485,13 +485,7 @@ def deaths_running() -> None:
 
     with users(1) as (spam,):
         before = the_log()
-        ask_the_board(Ask.DEATHS_RUNNING)
-        # No job in between: a card that answers one is well.
-        until = time.monotonic() + DEATHS_TAKE
-        while time.monotonic() < until and not has_given_up(before):
-            with suppress(CardKeepsDying):
-                HOST.carry_out(spam.card.recover())
-            time.sleep(0.05)
+        have_it_given_up(spam)
         lines = the_log()[len(before) :]
         died = sum("the card died" in line for line in lines)
         say(
@@ -507,6 +501,19 @@ def deaths_running() -> None:
 
 #: How long, in seconds, three deaths and the boots between them may take.
 DEATHS_TAKE = 60.0
+
+
+def have_it_given_up(user: User) -> None:
+    """Have the card of `user` die until its driver tries no more."""
+    before = the_log()
+    ask_the_board(Ask.DEATHS_RUNNING)
+    # No job in between: a card that answers one is well.
+    until = time.monotonic() + DEATHS_TAKE
+    while time.monotonic() < until and not has_given_up(before):
+        with suppress(CardKeepsDying):
+            HOST.carry_out(user.card.recover())
+        # The next death is the board's to bring about.
+        time.sleep(0.05)
 
 
 def has_given_up(before: list[str]) -> bool:
