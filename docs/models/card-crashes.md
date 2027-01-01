@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Of this only the 🎭 engine's part is built**, and the card's words for a crash: the engine says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet, and none says a word of this. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Of this only the 🎭 engine's part is built**, and the card's words for a crash and its dump: the engine says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet, and none says a word of this. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -188,42 +188,50 @@ Why not keep it in the card's memory, for the host to fetch with a request?
 
 It is made for one question: what was this engine doing? So it has the engine's registers, the steps around the crash, and the start of each tensor that the step was given. It has nothing of any other program.
 
-🚧 For `regs/`, as `accelerator_dump`, once this is agreed. All of it is 32-bit words, the low byte first. It begins with 64 bytes:
+All of it is 32-bit words, the low byte first. It begins with 64 bytes:
 
-| Offset | Name | What it is |
-|---|---|---|
-| `0x00` | `MAGIC` | The letters `SOCK`. |
-| `0x04` | `VERSION` | 1. A new kind of section does not change it, and a reader skips those it does not know. |
-| `0x08` | `LENGTH` | How many bytes the dump has, with these. |
-| `0x0C` | `SECTIONS` | How many sections follow. |
-| `0x10` | `REASON` | The [reason](#what-a-crash-is), 1 to 4. |
-| `0x14` | `ENGINE` | Which engine, from 0. |
-| `0x18` | `STEP` | The step it was at, from 0, or `0xFFFFFFFF` if it could not say. |
-| `0x1C` | `STEPS` | How many steps the list had. |
-| `0x20` | `CHANNEL` | The channel the run came by. |
-| `0x24` | `REQUEST` | The run's `ID` there. |
-| `0x28` | `PROGRAM` | The program's handle. |
-| `0x2C` | `ACTIVATION` | The activation's, or 0 if the engine was borrowed. |
-| `0x30` | `ERROR` | The number of the error that this is the dump of. |
-| `0x34` | `MISSED` | How many crashes since the last dump had none. |
-| `0x38` | `TIME_LOW` | When, in microseconds since the card's CPU started, the low 32 bits. |
-| `0x3C` | `TIME_HIGH` | The high 32 bits. |
+<!-- regs:accelerator_dump start -->
+
+| Offset | Name | Access | What it is |
+| --- | --- | --- | --- |
+| `0x00` | `MAGIC` | read, write | What says this is a dump at all. 1262702419 `NUMBER`: The four bytes `SOCK`, which as a little-endian number is 0x4B434F53. |
+| `0x04` | `VERSION` | read, write | Which layout the dump is in. 1 `FIRST`: These 64 bytes, and then the sections. A new kind of section does not change it, and a reader skips those it does not know. |
+| `0x08` | `LENGTH` | read, write | How many bytes the dump has, with these. The error's record says the same. 65536 `MOST`: As much as there is room for: 64 KiB. |
+| `0x0C` | `SECTIONS` | read, write | How many sections follow. |
+| `0x10` | `REASON` | read, write | How the engine crashed. A dump is of a crash, so it is never `NONE` or `RETIRED`. 0 `NONE`: No crash: the engine refused a step, and is well. 1 `HUNG`: It stopped: its `PROGRESS` did not change for 100 ms. 2 `DEAF`: It went on, 100 ms after it was told to stop. 3 `TRAPPED`: It said so itself: its `FAULT` was `TRAPPED`. 4 `NONSENSE`: Its registers said what cannot be. 5 `RETIRED`: It did not come back from its reset, and is used no more. An error of its own, after that of the crash. |
+| `0x14` | `ENGINE` | read, write | Which engine, counted from 0. |
+| `0x18` | `STEP` | read, write | The step it had got to, counted from 0 among those of its list. 4294967295 `UNKNOWN`: The engine could not say. |
+| `0x1C` | `STEPS` | read, write | How many steps its list had. |
+| `0x20` | `CHANNEL` | read, write | The channel the run came by. |
+| `0x24` | `REQUEST` | read, write | The run's `ID` there. |
+| `0x28` | `PROGRAM` | read, write | The handle of the program. |
+| `0x2C` | `ACTIVATION` | read, write | The handle of the activation, or 0 if the run had none and the engine was borrowed. |
+| `0x30` | `ERROR` | read, write | The number of the error that this is the dump of, as its record's `SEQUENCE`. |
+| `0x34` | `MISSED` | read, write | How many crashes since the last dump, or since the card's firmware started, had none. |
+| `0x38` | `TIME_LOW` | read, write | When, in microseconds since the card's CPU started, the low 32 bits. |
+| `0x3C` | `TIME_HIGH` | read, write | The high 32 bits. |
+
+<!-- regs:accelerator_dump end -->
 
 Then each section, one after the other: 16 bytes that say what it is, and its bytes, made up with zeros to a multiple of 16.
 
-| Offset | Name | What it is |
-|---|---|---|
-| `0x00` | `KIND` | What it is, as below. |
-| `0x04` | `LENGTH` | How many bytes of it are here, without the zeros. |
-| `0x08` | `ADDRESS` | Where in the card's address map they were. |
-| `0x0C` | `WHOLE` | How long the whole thing was, if only its start is here. |
+<!-- regs:accelerator_dump_section start -->
 
-| `KIND` | Name | What it has | At most |
-|---|---|---|---|
-| 1 | `REGISTERS` | The engine's registers, read before its reset | 64 bytes |
-| 2 | `DESCRIPTORS` | The step it was at, up to 8 before it and up to 7 after, as [the engine read them](tensor-engine.md#a-descriptor) | 1 KiB |
-| 3, 4, 5 | `OPERAND_0`, `OPERAND_1`, `OPERAND_2` | The start of each of the step's operands | 4 KiB each |
-| 6 | `RESULT` | The start of where its result goes | 4 KiB |
+| Offset | Name | Access | What it is |
+| --- | --- | --- | --- |
+| `0x00` | `KIND` | read, write | What it is a copy of. A reader skips a kind that it does not know. 1 `REGISTERS`: The engine's registers, read before its reset, from its first. 2 `DESCRIPTORS`: Steps of its list, as the engine read them, each a tensor descriptor: the one it had got to, and those around it. 3 `OPERAND_0`: The step's first operand. 4 `OPERAND_1`: Its second. 5 `OPERAND_2`: Its third. 6 `RESULT`: Where its result goes, as it was: the engine may have written part of it. |
+| `0x04` | `LENGTH` | read, write | How many bytes of it are here, without the zeros. |
+| `0x08` | `ADDRESS` | read, write | Where in the card's address map they were. |
+| `0x0C` | `WHOLE` | read, write | How many bytes the whole of it was: more than `LENGTH` if only a part is here. Of a list, all of its steps. |
+
+<!-- regs:accelerator_dump_section end -->
+
+| Section | How much of it, at most |
+|---|---|
+| `REGISTERS` | 64 bytes |
+| `DESCRIPTORS` | 1 KiB: the step it had got to, up to 8 before it and up to 7 after, as [the engine read them](tensor-engine.md#a-descriptor) |
+| `OPERAND_0`, `OPERAND_1`, `OPERAND_2` | The first 4 KiB of each |
+| `RESULT` | The first 4 KiB |
 
 - **It is about 17 KiB at the most**, and the 64 KiB leave room for what a real core has to add: its own registers, and a piece of its stack.
 - **The firmware sees to the bounds.** A step's addresses were checked at the `LOAD`, but the dump checks them again: a tensor that is not inside the program's own memory is left out. So is one on another card.

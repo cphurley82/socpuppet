@@ -84,6 +84,7 @@ ENGINE_CRASH_NONSENSE = 4
 #: own, after that of the crash.
 ENGINE_CRASH_RETIRED = 5
 
-#: Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the
-#: card wrote for it, after the ring's last slot, or 0 for none.
+#: Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump
+#: (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last
+#: slot, or 0 for none.
 DUMP = 0x1C

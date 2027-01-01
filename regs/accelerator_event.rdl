@@ -69,7 +69,7 @@ addrmap accelerator_event {
     } ENGINE @ 0x18;
 
     reg {
-        desc = "Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the card wrote for it, after the ring's last slot, or 0 for none.";
+        desc = "Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last slot, or 0 for none.";
         field { sw = rw; } VALUE[31:0] = 0;
     } DUMP @ 0x1C;
 };

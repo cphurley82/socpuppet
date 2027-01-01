@@ -105,8 +105,9 @@
 #define ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED  5U
 
 /*
- * Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the
- * card wrote for it, after the ring's last slot, or 0 for none.
+ * Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump
+ * (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last
+ * slot, or 0 for none.
  */
 #define ACCELERATOR_EVENT_DUMP 0x1CU
 

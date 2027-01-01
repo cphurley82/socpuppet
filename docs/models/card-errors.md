@@ -92,7 +92,7 @@ The card's other rings are for questions and answers, and nobody asks a memory t
 | `0x10` | `CHANNEL` | read, write | Whose work it hit, if it hit anybody's. Bits 3 to 0 `NUMBER`: The channel, 0 for the control channel. Bit 31 `HIT`: It hit the work of a channel: a run, or a program it had loaded. Clear if it was nobody's. |
 | `0x14` | `REQUEST` | read, write | The `ID`, on that channel, of the request that failed by it, or 0 if none was running. |
 | `0x18` | `ENGINE` | read, write | Which of the card's engines it has to do with. It says something only if `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if `REQUEST` is not 0, and then it is the engine that request's run was on. Bits 7 to 0 `NUMBER`: The engine, counted from 0. Bits 15 to 8 `CRASH`: Of an error whose `SOURCE` is `ENGINE`, whether the engine crashed. 0 `NONE`: No crash: the engine refused a step, and is well. 1 `HUNG`: It stopped: its `PROGRESS` did not change for 100 ms. 2 `DEAF`: It went on, 100 ms after it was told to stop. 3 `TRAPPED`: It said so itself: its `FAULT` was `TRAPPED`. 4 `NONSENSE`: Its registers said what cannot be. 5 `RETIRED`: It did not come back from its reset, and is used no more. An error of its own, after that of the crash. |
-| `0x1C` | `DUMP` | read, write | Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the card wrote for it, after the ring's last slot, or 0 for none. |
+| `0x1C` | `DUMP` | read, write | Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last slot, or 0 for none. |
 
 <!-- regs:accelerator_event end -->
 

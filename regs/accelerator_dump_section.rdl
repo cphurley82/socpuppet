@@ -1,0 +1,47 @@
+// What a section of a crash dump starts with: docs/models/card-crashes.md. The
+// dump's own start (regs/accelerator_dump.rdl) says how many it has.
+//
+// It is a structure in memory and not a block's registers. It is still a
+// list of named 32-bit words at offsets, written by the firmware's C and
+// read by Python, which is what this language and its generator are for.
+//
+// tools/regs.py writes the C header, the Python module and the table in
+// that page from this file. `uv run python tools/lint.py --fix` runs it.
+
+`include "properties.rdl"
+
+enum accelerator_dump_section_kind_e {
+    REGISTERS = 1 { desc = "The engine's registers, read before its reset, from its first."; };
+    DESCRIPTORS = 2 { desc = "Steps of its list, as the engine read them, each a tensor descriptor: the one it had got to, and those around it."; };
+    OPERAND_0 = 3 { desc = "The step's first operand."; };
+    OPERAND_1 = 4 { desc = "Its second."; };
+    OPERAND_2 = 5 { desc = "Its third."; };
+    RESULT = 6 { desc = "Where its result goes, as it was: the engine may have written part of it."; };
+};
+
+addrmap accelerator_dump_section {
+    name = "Accelerator crash dump section";
+    desc = "What is in front of each section. Its bytes come after it, made up with zeros to a multiple of 16, and then the next section.";
+    block_size = 0x10;
+    default regwidth = 32;
+
+    reg {
+        desc = "What it is a copy of. A reader skips a kind that it does not know.";
+        field { sw = rw; encode = accelerator_dump_section_kind_e; } VALUE[31:0] = 0;
+    } KIND @ 0x00;
+
+    reg {
+        desc = "How many bytes of it are here, without the zeros.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } LENGTH @ 0x04;
+
+    reg {
+        desc = "Where in the card's address map they were.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } ADDRESS @ 0x08;
+
+    reg {
+        desc = "How many bytes the whole of it was: more than `LENGTH` if only a part is here. Of a list, all of its steps.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } WHOLE @ 0x0C;
+};
