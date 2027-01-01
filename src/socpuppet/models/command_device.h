@@ -81,6 +81,11 @@ class CommandDevice : public sc_core::sc_module {
   // outside the simulation, between two runs of a script.
   void Nudge() { work_.notify(sc_core::SC_ZERO_TIME); }
 
+  // Has the device's process wait no longer for what it was carrying out, for
+  // a reset, which has the logic forget it: what comes next takes its own
+  // time, from when it comes.
+  void Abandon() { abandoned_.notify(); }
+
   // Has the line say again what the logic asks, for a change to the logic
   // that came from elsewhere than its CPU or its own work: a reset.
   void LineMayHaveChanged() { line_may_have_changed_.notify(); }
@@ -117,7 +122,11 @@ class CommandDevice : public sc_core::sc_module {
     for (;;) {
       wait(work_);
       const sc_core::sc_time takes = TimeToCarryOut();
-      if (takes != sc_core::SC_ZERO_TIME) wait(takes);
+      if (takes != sc_core::SC_ZERO_TIME) {
+        const sc_core::sc_time done_at = sc_core::sc_time_stamp() + takes;
+        wait(takes, abandoned_);
+        if (sc_core::sc_time_stamp() < done_at) continue;
+      }
       if (logic_.CarryOut()) line_may_have_changed_.notify();
     }
   }
@@ -132,6 +141,8 @@ class CommandDevice : public sc_core::sc_module {
   // handed something in, either of which may have given the device
   // something to do.
   sc_core::sc_event work_;
+  // Notified when what the process waits to carry out is to be forgotten.
+  sc_core::sc_event abandoned_;
   // Notified when what the interrupt line should say may have changed.
   sc_core::sc_event line_may_have_changed_;
 };

@@ -181,4 +181,30 @@ TEST(AnI2cControllersInterruptLine, FallsWhenTheControllerIsReset) {
   EXPECT_FALSE(after);
 }
 
+// The command that the reset came in the middle of is forgotten, and so is
+// the rest of its time on the bus.
+TEST(AStartGivenToAnI2cControllerThatWasResetDuringACommand,
+     ReachesTheDeviceNineOfTheBusesClocksOn) {
+  TimingDevice device;
+  sc_core::sc_signal<bool>* reset = nullptr;
+  sc_core::sc_time given_at;
+
+  Rig rig{device,
+          [&](BusDriver& bus) {
+            SwitchOn(bus);
+            GiveAStart(bus);
+            bus.WaitFor(AByteOnTheBus() / 2);
+            reset->write(true);
+            // One of the bus's clocks: less than what was left of the command.
+            bus.WaitFor(AByteOnTheBus() / 9);
+            SwitchOn(bus);
+            GiveAStart(bus);
+            given_at = sc_core::sc_time_stamp();
+            bus.WaitFor(2 * AByteOnTheBus());
+          },
+          /*line=*/nullptr, &reset};
+
+  EXPECT_EQ(device.started_at - given_at, AByteOnTheBus());
+}
+
 }  // namespace
