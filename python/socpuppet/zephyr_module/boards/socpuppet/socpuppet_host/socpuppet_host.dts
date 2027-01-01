@@ -51,6 +51,12 @@
 		};
 	};
 
+	io_i2c_clock: io_i2c_clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <50000000>;
+	};
+
 	compute_ram: memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x0 0x4000000>;
@@ -140,6 +146,7 @@
 		io_i2c: i2c@100f1000 {
 			compatible = "sifive,i2c0";
 			reg = <0x0 0x100f1000 0x0 0x1000>;
+			clocks = <&io_i2c_clock>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			clock-frequency = <100000>;

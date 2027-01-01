@@ -16,7 +16,7 @@ from socpuppet.components.base import (
     wire_in,
     wire_out,
 )
-from socpuppet.i2c import I2cDevice
+from socpuppet.i2c import DescribedI2cDevice, I2cDevice
 from socpuppet.placed import PlacedGpio, PlacedUart
 from socpuppet.regs import system_controller
 from socpuppet.spi import SpiDevice
@@ -188,6 +188,27 @@ class SystemController(Component):
 PERIPHERAL_CLOCK_HZ = 50_000_000
 
 
+def _fixed_clock(label: str, hertz: int) -> DeviceNode:
+    """The node of the clock of the controller labelled `label`.
+
+    🎓 A clock that only ever runs at one rate is a fixed clock: a node of its
+    own that says the rate, which a driver reads to set its bus's speed.
+    """
+    suffix = "_clock"
+    return DeviceNode(
+        label + suffix,
+        (),
+        (
+            'compatible = "fixed-clock";',
+            "#clock-cells = <0>;",
+            f"clock-frequency = <{hertz}>;",
+        ),
+        on_bus=False,
+        interrupts=(),
+        suffix=suffix,
+    )
+
+
 class SpiFlash(Component):
     """A flash of `size` bytes and its SPI controller: where firmware is kept.
 
@@ -295,8 +316,7 @@ class SpiFlash(Component):
         zephyrs_controller = (
             ('reg-names = "control", "mem";',) if dialect == "zephyr" else ()
         )
-        clock_suffix = "_clock"
-        clock_label = label + clock_suffix
+        clock = _fixed_clock(label, self.CLOCK_HZ)
         # On an SPI bus a device's address is its chip select, one cell and
         # no range of memory, so it is in the name and in `reg` by hand.
         chip = DeviceNode(
@@ -320,26 +340,11 @@ class SpiFlash(Component):
             (
                 'compatible = "sifive,spi0";',
                 *zephyrs_controller,
-                f"clocks = <&{clock_label}>;",
+                f"clocks = <&{clock.name}>;",
                 "#address-cells = <1>;",
                 "#size-cells = <0>;",
             ),
             children=(chip,),
-        )
-        # 🎓 A clock that only ever runs at one rate is a fixed clock: a
-        # node of its own that says the rate, which a driver reads to set
-        # the bus's speed.
-        clock = DeviceNode(
-            clock_label,
-            (),
-            (
-                'compatible = "fixed-clock";',
-                "#clock-cells = <0>;",
-                f"clock-frequency = <{self.CLOCK_HZ}>;",
-            ),
-            on_bus=False,
-            interrupts=(),
-            suffix=clock_suffix,
         )
         return (controller, clock)
 
@@ -593,23 +598,43 @@ class I2cController(Component):
             native.i2c_controller_attach(path, address, device)
 
     @override
-    def device_node(
-        self, reached: Mapping[str, Reached], *, dialect: Dialect
-    ) -> DeviceNode | None:
+    def device_nodes(
+        self, reached: Mapping[str, Reached], *, dialect: Dialect, label: str
+    ) -> tuple[DeviceNode, ...]:
         # 🐧 The stock kernel has no driver for it: `I2C_OCORES` is not set.
         if dialect == "linux":
-            return None
-        return DeviceNode(
+            return ()
+        clock = _fixed_clock(label, self.CLOCK_HZ)
+        controller = DeviceNode(
             "i2c",
             ((reached["cpu"].address, self.mapped_size),),
             (
                 'compatible = "sifive,i2c0";',
+                f"clocks = <&{clock.name}>;",
                 # 🎓 A device on the bus is known by its address, one cell,
                 # and has no range of memory.
                 "#address-cells = <1>;",
                 "#size-cells = <0>;",
                 f"clock-frequency = <{self.BUS_HZ}>;",
             ),
+            children=tuple(
+                self._node_of(device, address)
+                for address, device in sorted(self.devices.items())
+                if isinstance(device, DescribedI2cDevice)
+            ),
+        )
+        return (controller, clock)
+
+    @staticmethod
+    def _node_of(device: DescribedI2cDevice, address: int) -> DeviceNode:
+        """The node of a device on the bus, which its chip's driver finds."""
+        compatible, *others = device.PROPERTIES
+        return DeviceNode(
+            f"{device.NODE}@{address:x}",
+            (),
+            (compatible, f"reg = <{address:#x}>;", *others),
+            interrupts=(),
+            suffix=f"_{address:x}",
         )
 
 

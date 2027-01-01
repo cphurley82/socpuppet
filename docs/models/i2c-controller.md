@@ -77,18 +77,21 @@ Each has the registers of its chip, as the chip's public datasheet describes the
 
 ## In a devicetree
 
-Zephyr's has the controller as `sifive,i2c0`, with one cell to a device's address and none to a size, and the bus's speed, 100 kHz, I2C's standard mode, which Zephyr's driver sets at start. The driver takes the controller's own clock from socpuppet's `soc.h`, which gives SiFive's drivers the one their peripherals share (`PERIPHERAL_CLOCK_HZ` in `socpuppet.components`). On the host:
+Zephyr's has the controller as `sifive,i2c0`, with one cell to a device's address and none to a size, and the bus's speed, 100 kHz, I2C's standard mode, which Zephyr's driver sets at start. The controller's own clock is a node beside it. The driver takes its rate from socpuppet's `soc.h`, which reads it there, for the drivers of all of SiFive's peripherals that share it (`PERIPHERAL_CLOCK_HZ` in `socpuppet.components`). On the host:
 
 ```dts
 io_i2c: i2c@100f1000 {
 	compatible = "sifive,i2c0";
 	reg = <0x0 0x100f1000 0x0 0x1000>;
+	clocks = <&io_i2c_clock>;
 	#address-cells = <1>;
 	#size-cells = <0>;
 	clock-frequency = <100000>;
 	interrupts-extended = <&io_aplic 30 1 4>;
 };
 ```
+
+🎭 A sensor on the bus is a node inside the controller's, with what Zephyr's driver for the chip it stands for asks for: `lm75` for a `TemperatureSensor`, and `ti,ina226` for a `PowerMeter`, with the size of its shunt. A `Ram` has no node. A device of your own has one if it says what it is, as `socpuppet.i2c.DescribedI2cDevice` has it.
 
 ## Under the hood
 

@@ -10,7 +10,7 @@ to a controller by address: `sp.I2cController(devices={0x51: it})`.
 """
 
 from collections.abc import Mapping
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, runtime_checkable
 
 
 class I2cDevice(Protocol):
@@ -33,6 +33,20 @@ class I2cDevice(Protocol):
 
     def stop(self) -> None:
         """A stop: the transfer is over."""
+
+
+@runtime_checkable
+class DescribedI2cDevice(I2cDevice, Protocol):
+    """A device that says what it is, for the devicetree firmware is built by.
+
+    A driver finds the device by its node there, and a device that says
+    nothing of itself, such as a `Ram`, has none.
+    """
+
+    #: The node's name, before its address: what kind of chip it is.
+    NODE: ClassVar[str]
+    #: The node's properties, its `compatible` first.
+    PROPERTIES: ClassVar[tuple[str, ...]]
 
 
 class Ram:
@@ -165,6 +179,8 @@ class TemperatureSensor(_Sensor):
     keeps what firmware writes about either, and does nothing with it.
     """
 
+    NODE = "temperature-sensor"
+    PROPERTIES = ('compatible = "lm75";',)
     _TEMPERATURE, _CONFIGURATION, _HYSTERESIS, _LIMIT = range(4)
     _BYTES: ClassVar[Mapping[int, int]] = {_CONFIGURATION: 1}
     #: The coldest and the hottest it can measure.
@@ -229,6 +245,15 @@ class PowerMeter(_Sensor):
     _BUS_STEP = 1.25e-3
     #: The most it can measure: what the shunt's register has room for.
     HIGHEST = 0x7FFF * _SHUNT_STEP / SHUNT_OHMS * VOLTS
+    NODE = "power-monitor"
+    #: 🎓 A driver has to be told how big the shunt is, which no register says,
+    #: and how big a step of the current to ask for: here as big as a step of
+    #: the shunt's voltage is, so that nothing is lost in between.
+    PROPERTIES = (
+        'compatible = "ti,ina226";',
+        f"rshunt-micro-ohms = <{round(SHUNT_OHMS * 1e6)}>;",
+        f"current-lsb-microamps = <{round(_SHUNT_STEP / SHUNT_OHMS * 1e6)}>;",
+    )
 
     def __init__(self, watts: float = 0.0) -> None:
         # What an INA226's configuration is at power-on.

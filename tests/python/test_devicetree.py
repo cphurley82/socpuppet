@@ -6,6 +6,7 @@ import socpuppet as sp
 from devicetree_compiler import dtc_errors, needs_dtc
 from processes import run_socpuppet
 from socpuppet.components import wire_out
+from socpuppet.i2c import PowerMeter, Ram, TemperatureSensor
 
 
 def ram_behind_a_link_and_a_router():
@@ -703,16 +704,14 @@ class TestWhenACpuHasAnI2cController:
         # 🎓 Zephyr's binding counts the devices on the bus by address,
         # one cell and no size, and takes the bus's speed from
         # `clock-frequency`: 100 kHz is I2C's standard mode.
-        platform, bus, plic = cpu_with_its_peripherals()
-        i2c = platform.add("i2c", sp.I2cController())
-        bus.map(i2c.cpu, base=0x0010_3000)
-        platform.connect(i2c.irq, plic.source8)
+        platform = cpu_with_an_i2c_bus()
 
         node = textwrap.dedent(
             """\
             i2c: i2c@103000 {
             \tcompatible = "sifive,i2c0";
             \treg = <0x0 0x103000 0x0 0x1000>;
+            \tclocks = <&i2c_clock>;
             \t#address-cells = <1>;
             \t#size-cells = <0>;
             \tclock-frequency = <100000>;
@@ -721,6 +720,61 @@ class TestWhenACpuHasAnI2cController:
             """
         )
         assert textwrap.indent(node, "\t\t") in platform.devicetree()
+
+    def test_its_own_clock_is_a_fixed_clock_at_the_top_of_the_tree(self):
+        platform = cpu_with_an_i2c_bus()
+
+        clock = textwrap.dedent(
+            f"""\
+            i2c_clock: i2c_clock {{
+            \tcompatible = "fixed-clock";
+            \t#clock-cells = <0>;
+            \tclock-frequency = <{sp.I2cController.CLOCK_HZ}>;
+            }};
+            """
+        )
+        assert textwrap.indent(clock, "\t") in platform.devicetree()
+
+
+class TestWhenACpuHasSensorsOnItsI2cBus:
+    def test_each_is_a_node_on_the_bus_by_its_address_for_its_chips_driver(
+        self,
+    ):
+        platform = cpu_with_an_i2c_bus(
+            {0x48: TemperatureSensor(), 0x40: PowerMeter()}
+        )
+
+        nodes = textwrap.dedent(
+            """\
+            i2c_40: power-monitor@40 {
+            \tcompatible = "ti,ina226";
+            \treg = <0x40>;
+            \trshunt-micro-ohms = <2000>;
+            \tcurrent-lsb-microamps = <1250>;
+            };
+            i2c_48: temperature-sensor@48 {
+            \tcompatible = "lm75";
+            \treg = <0x48>;
+            };
+            """
+        )
+        assert textwrap.indent(nodes, "\t\t\t") in platform.devicetree()
+
+    def test_a_device_that_says_nothing_of_itself_has_no_node(self):
+        without = cpu_with_an_i2c_bus()
+
+        platform = cpu_with_an_i2c_bus({0x51: Ram()})
+
+        assert platform.devicetree() == without.devicetree()
+
+
+def cpu_with_an_i2c_bus(devices=None):
+    """A platform of a CPU with an I2C controller, and `devices` on its bus."""
+    platform, bus, plic = cpu_with_its_peripherals()
+    i2c = platform.add("i2c", sp.I2cController(devices=devices or {}))
+    bus.map(i2c.cpu, base=0x0010_3000)
+    platform.connect(i2c.irq, plic.source8)
+    return platform
 
 
 class TestWhenACpuHasARealTimeClock:
