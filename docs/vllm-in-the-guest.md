@@ -111,7 +111,7 @@ did mark the fabric not ready
 did take card 2 out of the fabric
 did route ID 0x12 to port 2
 did mark the fabric ready
-heard every card's worker say its card is well
+heard every worker with a step to do say its card is well
 did mark generation 2 ready
 ```
 
@@ -145,7 +145,7 @@ did reset port 2, and its link trained again
 did give card 2 its ID 0x12
 did route ID 0x12 to port 2
 did mark the fabric ready
-heard every card's worker say its card is well
+heard every worker with a step to do say its card is well
 did mark generation 2 ready
 beside vLLM, on card 1, 130 of 130 multiplies were right
 ```
@@ -275,7 +275,7 @@ did write card 2's table: to card 3 through card 0, to card 7 through card 6, to
 did write card 3's table: to card 2 through card 0, to card 6 through card 7, to card 10 through card 11, to card 14 through card 15
 did keep the link between cards 2 and 3 down, as the fabric manager holds it
 did mark the fabric ready
-heard every card's worker say its card is well
+heard every worker with a step to do say its card is well
 did mark generation 2 ready
 across the grid's links, 96 ways, 96 of them written to: 93912 accesses of 293145904 bytes, of which passed on 880
 ```
@@ -299,7 +299,7 @@ did write card 2's table: to card 0 straight, to card 1 straight, to card 3 stra
 did write card 0's table: to card 2 straight, to card 6 through card 2, to card 10 through card 2, to card 14 through card 2
 …
 did mark the fabric ready
-heard every card's worker say its card is well
+heard every worker with a step to do say its card is well
 did mark generation 2 ready
 ```
 

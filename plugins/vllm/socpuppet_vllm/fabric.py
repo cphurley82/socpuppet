@@ -19,13 +19,21 @@ one directory (`FabricRecord`), each written by one side alone:
   whether that generation is ready, and whether the operator has kept the
   cards: a card that was reset is given its ID again by its operator then,
   and by its worker otherwise.
-- **`card2.json` is card 2's worker's word** (`Word`), about a generation:
-  that its card is enabled and has its ID, or what went wrong.
+- **`card2.1f3a9c04.json` is the word of a worker of card 2's** (`Word`),
+  about a generation: that its card is enabled and has its ID, or what went
+  wrong. The middle is the worker's own, and new for each step, since a card
+  may have a worker of each of two vLLMs. It is there while the worker has a
+  step to do, and beside it `card2.1f3a9c04.lock`, which the worker has
+  locked: the lock is let go however the worker ends, so nobody waits for
+  one that was killed.
 
 So a fault is mended in turns. The operator, seeing a link change or
 reading that a worker's run failed, opens the next generation, not ready;
-mends the links and the routes; waits for every worker's word that its
-card is well; and says the generation is ready. What the workers do is
+mends the links and the routes; waits for the word of every worker in the
+middle of a step that its card is well; and says the generation is ready. The
+others it does not wait for: a card may have no worker, if vLLM has fewer
+ranks than there are cards, or one that nobody has asked anything, which sees
+to its card as its next step starts. What the workers do is
 `socpuppet_vllm.rank`'s.
 
 How the operator opens the cards and the switch, and lets them go, is
@@ -48,14 +56,16 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import json
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import IO, NamedTuple, Protocol
 
 from socpuppet.errors import CardWasReset
 from socpuppet.fabric_manager import (
@@ -117,6 +127,9 @@ class FabricRecord:
 
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self._directory = Path(directory)
+        #: A worker's, by card, while a step is under way: what its files are
+        #: called, and the lock it has.
+        self._speaking: dict[int, tuple[str, IO[bytes]]] = {}
 
     def stand(self, standing: Standing) -> None:
         """Say how the fabric stands: the operator's to say."""
@@ -146,21 +159,54 @@ class FabricRecord:
 
     def clear(self) -> None:
         """Take the record away, and every worker's word with it."""
-        for written in (FABRIC, "card*.json"):
+        for written in (FABRIC, "card*.json", "card*.lock"):
             for each in self._directory.glob(written):
                 each.unlink(missing_ok=True)
 
-    def say(self, rank: int, word: Word) -> None:
-        """Say `word` of card `rank`: its worker's to say."""
-        self._put(f"card{rank}.json", word._asdict())
+    def say(self, card: int, word: Word) -> None:
+        """Say `word` of card `card`: a worker's of it to say.
 
-    def word_of(self, rank: int) -> Word | None:
-        """The last word of card `rank`'s worker, or None before its first."""
-        try:
-            said = (self._directory / f"card{rank}.json").read_text()
-        except FileNotFoundError:
-            return None
-        return Word(**json.loads(said))
+        From then on the worker is one the operator waits for, until it says
+        that it is at `rest`, or its process ends.
+
+        💡 Its files have a new name each time, so one whose lock nobody has
+        is dead for good, and is the operator's to take away.
+        """
+        if card not in self._speaking:
+            name = f"card{card}.{secrets.token_hex(4)}"
+            lock = (self._directory / f"{name}.lock").open("wb")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._speaking[card] = name, lock
+        name, _ = self._speaking[card]
+        self._put(f"{name}.json", word._asdict())
+
+    def rest(self, card: int) -> None:
+        """Take this worker's word of `card` back: its step is over."""
+        if card not in self._speaking:
+            return
+        name, lock = self._speaking.pop(card)
+        with lock:
+            for kind in ("json", "lock"):
+                (self._directory / f"{name}.{kind}").unlink(missing_ok=True)
+
+    def words(self) -> list[tuple[int, Word]]:
+        """The last word of every worker with a step to do, with its card.
+
+        The words of a worker that ended in the middle of one are taken away.
+        """
+        said = []
+        for written in sorted(self._directory.glob("card*.json")):
+            lock = written.with_suffix(".lock")
+            if _is_held(lock):
+                card = int(written.name.removeprefix("card").partition(".")[0])
+                # 💡 Its step may be over by now, and its word gone.
+                with contextlib.suppress(FileNotFoundError):
+                    word = Word(**json.loads(written.read_text()))
+                    said.append((card, word))
+            else:
+                written.unlink(missing_ok=True)
+                lock.unlink(missing_ok=True)
+        return said
 
     def ready(self) -> Steps[bool]:
         """Whether the fabric is up, and ready."""
@@ -174,6 +220,18 @@ class FabricRecord:
         written = self._directory / f".{name}.{os.getpid()}"
         written.write_text(json.dumps(what))
         written.replace(self._directory / name)
+
+
+def _is_held(lock: Path) -> bool:
+    """Whether a worker that is alive has the file `lock` locked."""
+    try:
+        with lock.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        return False
+    return False
 
 
 class OnAGrid:
@@ -354,16 +412,11 @@ class Tended[Sent: Counted]:
         # 💡 The words first, and the links after: a card its worker calls
         # well had been reset before that, if it was, so by now its link
         # has been heard to go down.
-        words = {
-            rank: word
-            for rank in range(len(standing.ids))
-            if (word := self._record.word_of(rank)) is not None
-            and word.generation == standing.generation
-        }
+        words = self._record.words()
         said = [
-            f"heard card {rank}'s worker say: {word.fault}"
-            for rank, word in words.items()
-            if word.fault is not None
+            f"heard card {card}'s worker say: {word.fault}"
+            for card, word in words
+            if word.generation == standing.generation and word.fault is not None
         ]
         with self._lock:
             changed = (
@@ -382,13 +435,14 @@ class Tended[Sent: Counted]:
                 # 💡 A card that was reset has forgotten to interrupt.
                 self._let_changes_interrupt()
                 return said
-        if standing.ready or len(words) < len(standing.ids):
+        if standing.ready or any(
+            word.generation != standing.generation for _, word in words
+        ):
             return said
         self._record.stand(standing._replace(ready=True))
-        return [
-            "heard every card's worker say its card is well",
-            f"did mark generation {standing.generation} ready",
-        ]
+        if words:
+            said = ["heard every worker with a step to do say its card is well"]
+        return [*said, f"did mark generation {standing.generation} ready"]
 
     def _let_changes_interrupt(self) -> None:
         """Have a link that changes interrupt the host, from now on."""

@@ -53,6 +53,7 @@ from socpuppet.boards.accelerator import scripted_images
 from socpuppet.boards.guest_accelerator import serve_in_a_process
 from socpuppet.collectives import Communicator
 from socpuppet.errors import FabricNotReady, NoEngine, StaleHandle
+from test_vllm_operator import wait_until
 
 pytestmark = pytest.mark.skipif(
     not _core.has_vfio_user,
@@ -406,15 +407,41 @@ class TestWhatTheRanksWereToldThatShapesARun:
             assert "rank 1: {'shapes': [(1, 1)]}" in str(alike[0])
 
 
+class TestWhenALinkGoesDownWhileNoStepIsUnderWay:
+    """🎓 As under a vLLM that nobody has asked anything, beside one that
+    somebody has."""
+
+    def test_it_is_mended_at_once_and_the_next_step_is_done(self, blade):
+        with blade.fabric.tended() as said, a_group(blade) as group:
+            group.adds_up(1, 2)
+            take_the_link_down(blade)
+            wait_until(lambda: "did mark generation 2 ready" in said)
+
+            assert group.adds_up(3, 4) == [7, 7]
+
+
+class TestWhenARunFailedWithNoLinkChangedAndTheOperatorIsAway:
+    def test_once_the_operator_is_back_the_next_step_is_done(self, blade):
+        with a_group(blade, patience=SOON) as group:
+            group.as_the_unlucky_run_starts(time_out)
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+            with blade.fabric.tended():
+                assert group.adds_up(3, 4) == [7, 7]
+
+
 class TestWhenAFaultSaysNothingOfItself:
     def test_the_step_is_tried_again_all_the_same(self, blade):
-        def time_out():
-            raise TimeoutError
-
         with blade.fabric.tended(), a_group(blade) as group:
             group.as_the_unlucky_run_starts(time_out)
 
             assert group.adds_up(1, 2) == [3, 3]
+
+
+def time_out():
+    """A run fails, and only its rank knows."""
+    raise TimeoutError
 
 
 @pytest.fixture

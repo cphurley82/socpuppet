@@ -50,13 +50,18 @@ is checked once, with `told_alike`.
 
 A step that is not done in the time it is given, or after `ATTEMPTS`,
 is `StepFailed`, in every rank together, and the next step starts at 1.
+
+The operator waits for the word of the ranks that are in the middle of a step,
+and of no others. So a rank has a word in the record from a step's start to its
+end: between two it may be a long time until vLLM is asked anything, and
+another vLLM may have work for the same cards.
 """
 
 from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -144,6 +149,9 @@ class Rank:
         #: it could run a step in: a later one, once something went wrong.
         self._joined = 0
         self._needs = 1
+        #: The last word of something that went wrong, until a generation
+        #: after it is joined: the operator may not have heard it.
+        self._unheard: Word | None = None
         self._must_load = False
         #: How many runs this rank has done again: runs its card had done
         #: once, and lost what they left when its program, or a peer's, was
@@ -155,7 +163,8 @@ class Rank:
 
         Raises StepFailed, in every rank, if they are not in time.
         """
-        self._join(time.monotonic() + self._patience)
+        with self._under_way():
+            self._join(time.monotonic() + self._patience)
 
     def told_alike(self, told: Mapping[str, Any]) -> None:
         """Check that every rank was told the same of what shapes a run.
@@ -218,6 +227,10 @@ class Rank:
         together. Raises StepFailed, in every rank, if it could not be
         done.
         """
+        with self._under_way():
+            return self._do(runs, held)
+
+    def _do(self, runs: Sequence[Run], held: int) -> list[bytes]:
         deadline = time.monotonic() + self._patience
         failures = []
         #: How many of the runs have been done once, on any try: one done
@@ -285,6 +298,7 @@ class Rank:
         while now.generation == entering:
             if now.ready:
                 self._joined = entering
+                self._unheard = None
                 return
             if self._is_past(deadline):
                 return
@@ -408,9 +422,24 @@ class Rank:
         except OSError:
             return Standing((), generation=0, ready=False)
 
+    @contextlib.contextmanager
+    def _under_way(self) -> Iterator[None]:
+        """Within it, the operator hears of this rank, and waits for it.
+
+        💡 The operator may have been away as a run failed, and no link says
+        that one did: so what went wrong is said again.
+        """
+        self._say(self._unheard or Word(self._joined))
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                self._record.rest(self._rank)
+
     def _over(self, generation: int, fault: str) -> None:
         """`fault` ended `generation` here: tell the operator so."""
-        self._say(Word(generation, fault))
+        self._unheard = Word(generation, fault)
+        self._say(self._unheard)
         self._needs = generation + 1
 
     def _say(self, word: Word) -> None:

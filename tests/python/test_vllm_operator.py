@@ -18,7 +18,10 @@ test_vllm_in_the_guest.py's.
 
 import contextlib
 import errno
+import fcntl
 import queue
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -40,12 +43,13 @@ from socpuppet_vllm.fabric import (
     bring_up,
     recorded,
 )
-from socpuppet_vllm.rank import Rank
+from socpuppet_vllm.rank import Rank, StepFailed
 
 import socpuppet as sp
 from counting_reads import CountingReads
 from fake_grid import Grid
 from fake_host import FakeHost
+from processes import environment
 from socpuppet.grid_fabric_manager import hold_link_down
 from test_fabric_manager import PORT, A, B, Blade
 
@@ -140,7 +144,9 @@ class TestWhenALinkGoesDown:
         assert f"did route ID {B:#x} to port {PORT}" in said
         assert generation_of(kept.record) == (2, False)
 
-    def test_it_is_not_ready_on_the_word_of_one_card_of_two(self, kept):
+    def test_it_is_not_ready_on_the_word_of_one_worker_of_two(self, kept):
+        kept.record.say(0, Word(generation=1))
+        kept.record.say(1, Word(generation=1))
         kept.operator.look()
         kept.record.say(0, Word(generation=2))
 
@@ -148,7 +154,7 @@ class TestWhenALinkGoesDown:
 
         assert not kept.record.standing().ready
 
-    def test_it_is_ready_once_every_card_is_said_to_be_well(self, kept):
+    def test_it_is_ready_once_every_worker_says_its_card_is_well(self, kept):
         kept.operator.look()
         kept.record.say(0, Word(generation=2))
         kept.record.say(1, Word(generation=2))
@@ -158,14 +164,38 @@ class TestWhenALinkGoesDown:
         assert "did mark generation 2 ready" in said
         assert generation_of(kept.record) == (2, True)
 
-    def test_a_word_of_the_generation_before_counts_for_nothing(self, kept):
+    def test_it_is_ready_though_a_card_has_no_worker(self, kept):
+        kept.record.say(0, Word(generation=1))
+        kept.operator.look()
+        kept.record.say(0, Word(generation=2))
+
+        kept.operator.look()
+
+        assert generation_of(kept.record) == (2, True)
+
+    def test_it_is_ready_though_a_worker_whose_step_is_over_says_nothing(
+        self, kept
+    ):
         kept.record.say(0, Word(generation=1))
         kept.record.say(1, Word(generation=1))
+        kept.record.rest(1)
         kept.operator.look()
+        kept.record.say(0, Word(generation=2))
 
         kept.operator.look()
 
-        assert not kept.record.standing().ready
+        assert generation_of(kept.record) == (2, True)
+
+    def test_it_is_ready_though_a_worker_was_killed(self, kept, tmp_path):
+        kept.record.say(0, Word(generation=1))
+        with a_worker_in_a_process(tmp_path, card=1) as worker:
+            worker.kill()
+        kept.operator.look()
+        kept.record.say(0, Word(generation=2))
+
+        kept.operator.look()
+
+        assert generation_of(kept.record) == (2, True)
 
 
 class TestWhenEveryWorkersWordComesBeforeALinksInterrupt:
@@ -188,6 +218,48 @@ class TestWhenAWorkerSaysSomethingWentWrong:
         said = kept.operator.look()
 
         assert "heard card 1's worker say: its card was reset" in said
+        assert generation_of(kept.record) == (2, False)
+
+    def test_it_is_heard_once_though_the_worker_has_not_joined_yet(self, kept):
+        kept.record.say(1, Word(generation=1, fault="its card was reset"))
+        kept.operator.look()
+
+        said = kept.operator.look()
+
+        assert said == []
+        assert generation_of(kept.record) == (2, False)
+
+
+class TestWhenACardHasTwoWorkers:
+    """Two vLLMs share it, a worker of each."""
+
+    @pytest.fixture
+    def workers(self, kept, tmp_path):
+        """What each writes its words with, both in generation 1."""
+        workers = [FabricRecord(tmp_path), FabricRecord(tmp_path)]
+        for worker in workers:
+            worker.say(1, Word(generation=1))
+        return workers
+
+    def test_what_one_says_went_wrong_is_heard_though_the_other_is_well(
+        self, kept, workers
+    ):
+        of_spam, of_eggs = workers
+        of_spam.say(1, Word(generation=1, fault="its run failed"))
+        of_eggs.say(1, Word(generation=1))
+
+        said = kept.operator.look()
+
+        assert "heard card 1's worker say: its run failed" in said
+
+    def test_a_generation_is_not_ready_on_the_word_of_one(self, kept, workers):
+        kept.operator.take_a_link_down(PORT)
+        kept.operator.look()
+        of_spam, _ = workers
+        of_spam.say(1, Word(generation=2))
+
+        kept.operator.look()
+
         assert generation_of(kept.record) == (2, False)
 
 
@@ -314,6 +386,28 @@ class TestWhenARankWhoseCardWasResetJoinsTheFabric:
         the_rank_of(kept_with_its_cards, PORT).join()
 
         assert card.accelerator_id is None
+
+
+class TestWhenARankCouldNotMakeItsCardWellAndTheOperatorDidNotHear:
+    def test_it_joins_the_fabric_once_the_operator_is_back(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        card = kept.blade.cards[PORT]
+        rank = the_rank_of(kept, PORT, patience=SOON)
+        rank.join()
+        kept.operator.take_a_link_down(PORT)
+        kept.operator.look()
+        card.recover = raising(OSError("The card does not answer."))
+        with pytest.raises(StepFailed):
+            rank.join()
+        # 💡 Its link is up, and stays so.
+        card.recover = lambda: iter(())
+
+        with kept.operator.tended():
+            rank.join()
+
+        assert generation_of(kept.record) == (3, True)
 
 
 class TestWhenALinkStaysDown:
@@ -567,6 +661,9 @@ def waiting_on(fabric):
     return Tended(at_once, fabric, record=None)
 
 
+#: Seconds a rank is given to join a fabric that is not mended, and is waited
+#: out; or one that is, in a few looks of the operator's.
+SOON = 2.0
 #: Seconds a wait is given that a fabric whose cards send never comes near.
 AMPLE = 30
 SENT_AT_THE_FIRST_LOOK = 1
@@ -594,12 +691,36 @@ class TestWaitingForTraffic:
             waiting_on(fabric).wait_for_traffic(timeout=0, writes=5)
 
 
+class TestAWorkerThatStartsAStepAsTheOperatorLooks:
+    def test_its_new_word_is_not_taken_away_with_its_last(
+        self, tmp_path, monkeypatch
+    ):
+        worker, record = FabricRecord(tmp_path), FabricRecord(tmp_path)
+        worker.say(0, Word(generation=1))
+        look_for_the_lock = fcntl.flock
+
+        def a_step_ends_and_another_starts(file, how):
+            """💡 The operator holds the lock's file open: this is the moment
+            between its reading the directory and its look at the lock."""
+            monkeypatch.setattr(fcntl, "flock", look_for_the_lock)
+            worker.rest(0)
+            worker.say(0, Word(generation=2))
+            look_for_the_lock(file, how)
+
+        monkeypatch.setattr(fcntl, "flock", a_step_ends_and_another_starts)
+        record.words()
+
+        assert record.words() == [(0, Word(generation=2))]
+
+
 class TestARecordLeftByAnOperatorBefore:
     def test_a_workers_old_word_is_gone_from_the_new_one(self, tmp_path):
-        FabricRecord(tmp_path).say(0, Word(generation=1, fault="an old one"))
+        # 💡 Kept, as its process is still there: the word goes all the same.
+        worker = FabricRecord(tmp_path)
+        worker.say(0, Word(generation=1, fault="an old one"))
 
         with recorded(tmp_path, [A, B]) as record:
-            assert record.word_of(0) is None
+            assert record.words() == []
 
 
 class TestTheRecordOfAGrid:
@@ -611,6 +732,33 @@ class TestTheRecordOfAGrid:
 class TestTheRecordOfABlade:
     def test_says_its_cards_are_in_no_rows(self, kept):
         assert kept.record.standing().columns is None
+
+
+@contextlib.contextmanager
+def a_worker_in_a_process(directory, *, card):
+    """A process of a worker of `card`'s, which has said its card is well in
+    generation 1, and lives until the end."""
+    with subprocess.Popen(
+        [
+            *(sys.executable, "-c"),
+            "import sys\n"
+            "from socpuppet_vllm.fabric import FabricRecord, Word\n"
+            "record = FabricRecord(sys.argv[1])\n"
+            "record.say(int(sys.argv[2]), Word(generation=1))\n"
+            "print('said', flush=True)\n"
+            "sys.stdin.read()\n",
+            *(str(directory), str(card)),
+        ],
+        env=environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as worker:
+        try:
+            assert worker.stdout.readline() == "said\n"
+            yield worker
+        finally:
+            worker.kill()
 
 
 def every_worker_says_its_card_is_well(kept, *, generation):
@@ -702,7 +850,7 @@ def does_not_take_its_id_the_first_time(grid, card):
     grid.when_given = is_busy
 
 
-def the_rank_of(kept, number):
+def the_rank_of(kept, number, *, patience=AMPLE):
     """The part of vLLM's worker that has card `number`, in a group of its
     own: it waits for no other."""
     return Rank(
@@ -715,7 +863,7 @@ def the_rank_of(kept, number):
         backend=None,
         rank=number,
         everyone=lambda mine: [mine],
-        patience=AMPLE,
+        patience=patience,
     )
 
 

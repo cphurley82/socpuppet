@@ -171,7 +171,7 @@ On a card with one engine nothing changes: vLLM borrows it for each run, since t
 - **A mended program asks again.** A card that is reset forgets the activation with the program, and the rank activates it as it loads it. If a neighbour was quicker, the step is tried again as after any fault, and in the end its requests fail with `NO_ENGINE`. The next request asks anew.
 - **vLLM of one rank passes nothing to other cards.** With `tensor_parallel_size=1` its graph has no collective in it, and its program exports none of the card's memory. So it leaves the card's [one window](models/card-engines.md) to a split model's program beside it.
 
-`socpuppet_vllm.generate` says what each rank's program is, as `programs`: its entries, the numbers of its engines, whether it exports memory, and the room its collectives want for a peer. The tests are in `tests/python/test_vllm_on_cards.py` and `test_vllm_program.py`. 🚧 A vLLM of fewer ranks than the fabric has cards serves, and is not mended after a fault: the operator waits for a word from every card's worker before it calls the fabric ready again, and some cards have none. 🚧 Two vLLMs on one card need two programs to have it open, and over vfio-user a card's socket takes one client at a time, and one that closes the card on its way out leaves every engine idle: that is for [a Linux of the cards' own](vllm-in-the-guest.md).
+`socpuppet_vllm.generate` says what each rank's program is, as `programs`: its entries, the numbers of its engines, whether it exports memory, and the room its collectives want for a peer. The tests are in `tests/python/test_vllm_on_cards.py` and `test_vllm_program.py`. 🚧 Two vLLMs on one card need two programs to have it open, and over vfio-user a card's socket takes one client at a time, and one that closes the card on its way out leaves every engine idle: that is for [a Linux of the cards' own](vllm-in-the-guest.md).
 
 ## On a grid of sixteen
 
@@ -307,7 +307,7 @@ A card is reset, or its scale-up link goes down, and vLLM is not told: between t
 They tell each other through files in the directory of the operator's record, each file written by one side alone, and no socket is opened for it. Whoever may write in that directory is trusted, as with the record itself:
 
 - **`fabric.json`, the operator's**: the cards' IDs, the fabric's **generation**, and whether that generation is ready. The generation is a number that starts at 1 and goes up each time something goes wrong. It is all a worker needs to know: a new generation means whatever it was doing is over.
-- **`card2.json`, the word of card 2's worker**: a generation, and that its card is well in it (enabled, with its ID), or what went wrong.
+- **`card2.1f3a9c04.json`, the word of a worker of card 2's**: a generation, and that its card is well in it (enabled, with its ID), or what went wrong. The middle is the worker's own, and new for each step, so that two vLLMs on one card do not write over each other's word. It is there from the start of a step to its end, with a `.lock` beside it that is let go however the worker ends. So the operator waits for the workers that have a step to do, and for no others: a card may have no worker, when vLLM has fewer ranks than there are cards; a worker may have been killed; and a vLLM that nobody asks anything sees to its cards when somebody does, and does not keep its neighbour waiting until then. ⚠️ A worker that hangs in the middle of a step is waited for.
 
 ```mermaid
 %%{init: {"sequence": {"wrap": true, "width": 230, "actorMargin": 120}}}%%
@@ -322,15 +322,15 @@ sequenceDiagram
     c-)sw: my link went down, and has trained again
     w->>c: the next request: is my program still there?
     c-->>w: not enabled: it was reset
-    w-)op: card2.json: generation 1, the card was reset
+    w-)op: card2's word: generation 1, the card was reset
     sw-)op: an interrupt: a link has changed
     op->>sw: look: port 2 has changed
     op-)w: fabric.json: generation 2, not ready
     op-)p: the same file
     op->>sw: mend: port 2 up, route ID 0x3C to it
     w->>c: enable · IDENTIFY · ASSIGN_ID 0x3C
-    w-)op: card2.json: generation 2, well
-    p-)op: card0, card1, card3.json: generation 2, well
+    w-)op: card2's word: generation 2, well
+    p-)op: card0's, card1's and card3's: generation 2, well
     op-)w: fabric.json: generation 2, ready
     op-)p: the same file
     Note over w,p: every rank is in generation 2
@@ -339,7 +339,7 @@ sequenceDiagram
     w->>c: EXECUTE: the second request's first token
 ```
 
-How to read it: time runs down the page, and the open arrowheads between the operator and the workers are files, written by one side and looked at by the other. The one from the switch to the operator is its interrupt. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
+How to read it: time runs down the page, and the open arrowheads between the operator and the workers are files, written by one side and looked at by the other. The one from the switch to the operator is its interrupt. The operator does the switch's half and the worker the card's, and neither waits for the other's half to begin its own; what holds them together is the operator's last word, *ready*, which it says only once all four workers, each with a step to do, have said their cards are well. The operator may as well see the link change before the worker finds the card reset: then the word about generation 1 is not needed, and the rest is the same.
 
 **In the middle of a request**, there is a run on every card to end first. The ranks are separate processes, and a run that waits for a failed peer would wait for ever, so each worker looks at `fabric.json` every few milliseconds while its run is going, and aborts the run when the generation moves on. 🎓 The blade's one runtime, which has all four cards, aborts them itself ([the blade](blade.md#when-things-go-wrong)). Then the ranks agree, by gloo, on whether every one's run finished. If not, each joins the next generation and loads its program again, since a collective stopped halfway leaves its words half counted. 💡 What a link going down costs is a matter of timing. Each rank looks at the record at the start of a step's runs, so when the link falls between two steps and the operator has opened the next generation by then, every rank joins it there: no run is stopped and no program is loaded again. When it falls inside a step, the runs going are stopped and the ones before them are done again. Which of the two it is depends on the machine, and both are right. A card that was reset has lost its program whenever it happened.
 
@@ -413,7 +413,7 @@ sequenceDiagram
     n-)op: an interrupt: a link has changed
     w->>c: is my run done?
     c-->>w: the card was reset
-    w-)op: card2.json: generation 1, the card was reset
+    w-)op: card2's word: generation 1, the card was reset
     op-)w: fabric.json: generation 2, not ready
     op-)p: the same file
     p->>p: abort their runs
@@ -423,7 +423,7 @@ sequenceDiagram
     op->>f: write chip 2's table
     op->>n: write: by chip 2 again · READY on all sixteen
     w->>c: enable · IDENTIFY · ASSIGN_ID 0x12
-    w-)op: card2.json: generation 2, well
+    w-)op: card2's word: generation 2, well
     p-)op: fifteen more: generation 2, well
     op-)w: fabric.json: generation 2, ready
     op-)p: the same file

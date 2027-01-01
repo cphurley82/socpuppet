@@ -89,6 +89,8 @@ MiB = 1024 * 1024
 #: room for its quarter of stories42M, 40 MB, whole, as a load copies it.
 CARD_MEMORY = 256 * MiB
 SHARED = 96 * MiB
+#: The same for a worker whose card has stories42M whole, 170 MB.
+ROOM_FOR_THE_WHOLE = 224 * MiB
 #: The seconds a worker gives a step where nobody is to mend a fault: little,
 #: since the test waits it out, and room for the next request's mending.
 A_SHORT_PATIENCE = 20.0
@@ -269,6 +271,28 @@ def test_vllm_of_one_rank_exports_nothing_and_answers_as_on_the_cpu(
     # 💡 vLLM put no collective in its graph, so it wants no room for one.
     (program,) = answered["programs"]
     assert (program["exports"], program["capacity"]) == (False, 0)
+
+
+@FIRMWARES
+def test_vllm_of_one_rank_whose_card_is_reset_is_mended_though_three_have_no_worker(
+    blade, cards_run
+):
+    with (
+        blade.fabric.tended() as said,
+        vllm_on(
+            blade,
+            ranks=1,
+            told={cards.SHARED_MEMORY: str(ROOM_FOR_THE_WHOLE)},
+        ) as vllm,
+    ):
+        vllm.ask(PROMPT)
+        first = vllm.answer()
+        blade.served.tell("reset 0")
+        vllm.ask(PROMPT)
+        second = vllm.answer()
+
+    assert [first["tokens"], second["tokens"]] == [REFERENCE, REFERENCE]
+    assert_it_was_mended(said, card=0)
 
 
 def reset_the_card(blade):
@@ -574,8 +598,10 @@ def test_a_fault_nobody_mends_fails_its_request_alone_and_the_next_is_answered(
     assert after["tokens"] == REFERENCE
 
 
-def vllm_on(blade, *, patience=None, told=None, cache_blocks=None):
+def vllm_on(blade, *, ranks=CARDS, patience=None, told=None, cache_blocks=None):
     """vLLM, serving stories42M from the blade's cards, to be asked.
+
+    The model is split among the first `ranks` of them.
 
     `patience` is how long a worker gives a step, in seconds: its own
     default if None. `told` is what else its workers are told, and
@@ -588,7 +614,7 @@ def vllm_on(blade, *, patience=None, told=None, cache_blocks=None):
     return Conversation(
         [
             str(stories.fetch_stories42m(STORIES42M)),
-            *("--tensor-parallel", str(CARDS), "--tokens", str(TOKENS)),
+            *("--tensor-parallel", str(ranks), "--tokens", str(TOKENS)),
             *(
                 ["--cache-blocks", str(cache_blocks)]
                 if cache_blocks is not None
@@ -612,14 +638,14 @@ def assert_every_card_sent_more_than(before, fabric):
     ), f"The cards had sent {before}, and have sent {now}."
 
 
-def assert_it_was_mended(said):
-    """The operator saw the unlucky card's link go down, and mended it.
+def assert_it_was_mended(said, *, card=UNLUCKY):
+    """The operator saw the link of `card` go down, and mended it.
 
     💡 That is what it always sees, of a reset too. Whether it hears of the
     fault from a worker before that depends on the moment.
     """
     assert any(
-        line.startswith(f"saw card {UNLUCKY}'s link go down") for line in said
+        line.startswith(f"saw card {card}'s link go down") for line in said
     ), said
     assert any(
         re.fullmatch(r"did mark generation \d+ ready", line) for line in said
