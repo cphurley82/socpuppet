@@ -53,6 +53,12 @@ NOT_HERE = {
     "test_a_deactivate_behind_a_run_that_never_ends_does_not_wait_on": (
         "it stops between the steps, and an ioctl has none"
     ),
+    "test_at_any_moment_of_what_else_it_is_asked_nobody_waits_for_ever": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_a_question_behind_a_run_that_never_ends_does_not_wait_on": (
+        "it stops between the steps, and an ioctl has none"
+    ),
 }
 
 
