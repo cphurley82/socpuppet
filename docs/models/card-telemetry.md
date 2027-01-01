@@ -184,7 +184,9 @@ How to read it: the life of one temperature. Going right, each arrow is one erro
 
 ### A sensor that does not answer
 
-It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FAULT` and not `VALID`, its limits count as not crossed, and the card goes on. Once it answers again, `FAULT` clears and nothing is said. *Turned down*: stopping the card, as if a silent sensor were a hot one. That is safer for silicon and there is none here, and one bad joint would take a healthy card out of service. It is a fair thing to argue about.
+It is an error, `SENSOR` and `CORRECTED`, once, with no reading. `STATE` has `FAULT` and not `VALID`, its limits count as not crossed, and the card goes on. Once it answers again, `FAULT` clears and nothing is said, unless it has been silent since the firmware started. *Turned down*: stopping the card, as if a silent sensor were a hot one. That is safer for silicon and there is none here, and one bad joint would take a healthy card out of service. It is a fair thing to argue about.
+
+**A sensor that is silent when the firmware starts stays at `FAULT` until the card is reset**, even if it answers later. 🎓 A driver sets its chip up once, as it starts: it writes the power meter's calibration then, and a meter without one reads 0 W. A chip that was not there to be set up may come back and answer, and what it says cannot be believed. The reset starts the firmware again, and with it the drivers.
 
 ## What the firmware has to do
 
@@ -194,7 +196,7 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 2. **Fill the page in before it says it is ready**: each sensor's `KIND` and its limits, with `VALID` clear until there is a reading.
 3. **Look at every sensor ten times a second**, whether or not runs are under way and whether or not a host has enabled the card.
 4. **Never wait for the bus.** The one loop that answers requests, stops runs and feeds the [watchdog](watchdog.md) takes the readings that are there and goes on. Zephyr's firmware has them fetched by a thread of its own, of lower priority than the loop, so the loop interrupts it and not the other way round. The stand-in, a single script, sends one byte each time round.
-5. **Give up on a sensor after three looks without an answer.** It then has a `FAULT`. ⚠️ So has every sensor on the bus, if the bus itself is stuck.
+5. **Give up on a sensor after three looks without an answer.** It then has a `FAULT`. ⚠️ So has every sensor on the bus, if the bus itself is stuck. One that did not answer in the first look keeps its `FAULT` [until the card is reset](#a-sensor-that-does-not-answer), and one that answered then and fell silent later has a reading again as soon as it answers.
 6. **In each look, and in this order**: write `READING`, then `STATE`, then report what was crossed, then stop the runs if a critical limit was, and last add one to `LOOKS`. So a host that has heard of an error finds the page saying the same.
 7. **Take a new `WARNING_ASKED` at its interrupt**: work out the nearest limit that makes sense, write it to `WARNING`, and compare the last reading with it at once. A reading that is past the new limit and was not past the old one has crossed it, and is reported.
 8. **Look before the first run.** A card that is reset while it is too hot must not start work because it has not looked yet: an `EXECUTE` that comes before the first look is over waits for it.
@@ -204,7 +206,7 @@ Both firmwares, the Zephyr one and 🎭 its stand-in, are held to this by one su
 ⚠️ Two things about Zephyr's drivers, for the piece that uses them:
 
 - **They would touch the bus before the firmware can ask.** The board's devicetree has the bus and the sensors, because one image runs on every card, and a Zephyr driver sets its chip up before `main`. On a card with no sensors nothing is there to be set up. Zephyr's `zephyr,deferred-init` property leaves it until the firmware calls `device_init`, which it does once it has read `CONTROL.TELEMETRY`.
-- **A chip that is silent as its driver sets it up stays lost.** Zephyr marks a device as initialized whether or not that worked, and refuses to do it a second time. So a sensor that answers later is not seen by its driver, and a power meter that lost its calibration, which the driver writes only then, reads 0 W. The firmware has to notice both, or the page has to say that such a sensor stays at `FAULT` until the card is reset.
+- **A chip that is silent as its driver sets it up stays lost.** Zephyr marks a device as initialized whether or not that worked, and refuses to do it a second time. So a sensor that answers later is not seen by its driver, and a power meter that lost its calibration, which the driver writes only then, reads 0 W. So the firmware notices which drivers could not set their chips up, and asks those sensors nothing more: they [stay at `FAULT` until the card is reset](#a-sensor-that-does-not-answer).
 
 ## What the kernel's driver has to do
 
