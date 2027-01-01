@@ -53,6 +53,7 @@ from socpuppet.errors import (
     NoChannel,
     NoEngine,
     StaleHandle,
+    WorkloadCrashed,
 )
 from socpuppet.ops import Steps, read, read32, wait, write, write32
 from socpuppet.regs import (
@@ -563,6 +564,32 @@ class CardUser(abc.ABC):
             ),
         )
 
+    def restart(self, activation: int) -> Steps[Activation]:
+        """Have an activation that has crashed take runs again.
+
+        Returns it with the same handle, so the one that `activate` gave is
+        good again too. ⚠️ Its `engines` may be others: an engine that does not
+        come back from its reset is used no more, and then this raises NoEngine
+        if no other is idle.
+
+        ⚠️ The card does nothing to the program's memory. What the program kept
+        there from run to run is the user's to put back, a key-value cache for
+        one. Raises WorkloadCrashed for a program that exports memory to other
+        cards: it has to be deactivated, unloaded and loaded again, and so
+        do the programs of the cards it works with.
+        """
+        if isinstance(activation, Handle) and not isinstance(
+            activation, Activation
+        ):
+            raise ValueError(
+                "This is a program's handle, and what is restarted is an "
+                "activation: give restart() what activate() gave. A program "
+                "that was run by its own handle needs no restart, and can be "
+                "run again."
+            )
+        # It is asked of the card in the same way.
+        return (yield from self.activate(activation))
+
     def deactivate(self, activation: int) -> Steps[None]:
         """Give an activation's engine back. The program stays loaded.
 
@@ -650,7 +677,8 @@ class CardUser(abc.ABC):
 
         ⚠️ Raises CardWasReset if the card was reset before the run
         answered, or died: it never will. Raises CardMemoryError if the
-        program's memory on the card went bad: load the program again.
+        program's memory on the card went bad: load the program again. Raises
+        WorkloadCrashed if the engine it was on crashed, or had before.
         """
         self._refuse_anothers(job)
         try:
@@ -1307,7 +1335,8 @@ _NO_SUCH_HANDLE = {
     accelerator_request.OPCODE_ACTIVATE: (
         "program",
         "It may have been unloaded since. Or it is an activation's, which "
-        "is activated already. Use what load() gave.",
+        "is activated already, and is restarted only once it has crashed. "
+        "Use what load() gave.",
     ),
     accelerator_request.OPCODE_DEACTIVATE: (
         "activation",
@@ -1335,6 +1364,43 @@ def _why_there_is_no_engine(opcode: int) -> str:
     )
 
 
+#: What a user does about a workload that has crashed.
+_HOW_TO_GO_ON = (
+    "restart() has an activation take runs again. A program that was run by "
+    "its own handle can be run again as it is. What either keeps in the "
+    "card's memory from run to run may be half written, so put that back "
+    "first. And one that exports memory to other cards is not run again "
+    "until it has been unloaded and loaded afresh."
+)
+
+
+def _how_it_crashed(opcode: int, response: Response) -> str:
+    """What a card's CRASHED means for a request, and what to do."""
+    if response.detail != accelerator_response.DETAIL_NOT_STARTED:
+        where = (
+            "a step that the engine could not say"
+            if response.detail == accelerator_response.DETAIL_UNKNOWN_STEP
+            else f"step {response.detail}"
+        )
+        return (
+            f"The engine that run {response.id} was on crashed, at {where} "
+            "(CRASHED). The accelerator card resets that engine alone, and "
+            f"starts nothing over by itself. {_HOW_TO_GO_ON}"
+        )
+    if opcode == accelerator_request.OPCODE_ACTIVATE:
+        return (
+            f"The accelerator card refused request {response.id}: the "
+            "program it names has crashed (CRASHED), and exports memory to "
+            "other cards, whose counts of each other's steps are no longer "
+            "right. Unload it and load it again, once its activation, if it "
+            "has one, is deactivated."
+        )
+    return (
+        f"The accelerator card refused run {response.id}, and did none of it: "
+        f"its workload had crashed before (CRASHED). {_HOW_TO_GO_ON}"
+    )
+
+
 def _check(opcode: int, response: Response) -> None:
     """Raise AcceleratorError if the card did not do as it was asked."""
     if response.status != accelerator_response.STATUS_OK:
@@ -1353,6 +1419,12 @@ def refusal_of(opcode: int, response: Response) -> AcceleratorError:
             "the program it names had an error that could not be corrected, "
             "so the card will not run it again. Load the program again, which "
             "writes its memory afresh, and unload this one.",
+            status=response.status,
+            detail=response.detail,
+        )
+    if response.status == accelerator_response.STATUS_CRASHED:
+        return WorkloadCrashed(
+            _how_it_crashed(opcode, response),
             status=response.status,
             detail=response.detail,
         )
