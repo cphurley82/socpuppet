@@ -1620,6 +1620,7 @@ class AcceleratorFirmware:
             if (
                 run is not None
                 and run.has_started
+                and run.crash is None
                 and (
                     yield from self._fails_by_the_link(
                         engine, self._programs[run.program], is_up=is_up
