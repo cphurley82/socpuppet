@@ -64,6 +64,9 @@ FLAG, SEEN = At(TENSORS + 0x1000), At(TENSORS + 0x1100)
 #: The same places seen by the peer's window's offsets.
 THEIRS, ALSO_THEIRS = At(0x20, in_peer=True), At(0x40, in_peer=True)
 SPAM, EGGS = 0x5A5A_1975, 0x0BAD_C0DE
+#: Where the engine's long step has its tensors, and how far apart. The first
+#: word is what a wait waits for.
+LONG, LONG_APART = TENSORS + 0x4000, 0x8000
 
 #: An operation that no engine has.
 NO_SUCH_OPERATION = max(OPERATIONS) + 1000
@@ -672,11 +675,10 @@ class TestAStepThatWaitsForAWord:
         assert card.play(part()) == (DONE, [2])
 
 
-@pytest.mark.engine_needs(WAIT)
 class TestWhileAListIsBeingCarriedOut:
     def test_the_status_is_busy_whatever_is_written_to_it(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.write(STATUS, ALL_ONES)
             return (yield from card.read(STATUS))
 
@@ -685,13 +687,13 @@ class TestWhileAListIsBeingCarriedOut:
     def test_the_status_says_nothing_of_the_list_before(self, card):
         def part():
             yield from card.carry_out([one_that_fails()])
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             return (yield from card.read(STATUS))
 
         assert card.play(part()) == BUSY
 
     def test_another_run_is_refused_on_the_bus(self, card):
-        card.play(a_wait_begins(card))
+        card.play(a_long_step_begins(card))
 
         with pytest.raises(sp.BusError):
             card.play(
@@ -836,11 +838,10 @@ class TestAReset:
         assert card.play(part()) == (True, False)
 
 
-@pytest.mark.engine_needs(WAIT)
 class TestAResetInTheMiddleOfAList:
     def test_stops_it_and_says_nothing_of_how_it_went(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.reset()
             yield from card.a_while()
             return (yield from card.how_it_ended())
@@ -849,17 +850,17 @@ class TestAResetInTheMiddleOfAList:
 
     def test_leaves_the_steps_that_were_not_done_undone(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.reset()
-            yield sp.write32(FLAG.address, 1)
+            yield sp.write32(LONG, 1)
             yield from card.a_while()
-            return (yield from look_at(B, SEEN, D))
+            return (yield from look_at(B, D))
 
-        assert card.play(part()) == [SPAM, 0, 0]
+        assert card.play(part()) == [SPAM, 0]
 
     def test_leaves_the_engine_ready_for_the_next_list(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.reset()
             yield sp.write32(A.address, EGGS)
             ended = yield from card.carry_out([copy(A, C)])
@@ -875,10 +876,10 @@ class TestAResetInTheMiddleOfAList:
         ],
     )
     def test_loses_no_list_that_the_cpu_gives_it_soon_after(self, card, after):
-        # The step that waited may not have looked at its word since the
-        # reset rose.
+        # The engine may not have looked up from its step since the reset
+        # rose.
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.ask_for_a_reset()
             yield sp.wait(after)
             yield sp.write32(A.address, EGGS)
@@ -1291,6 +1292,30 @@ class TestAStepThatAnotherCardOrTheLinkRefuses:
             return (yield from card.carry_out([copy(THEIRS, B)]))
 
         assert card.play(part()) == DONE
+
+
+def a_long_step_begins(card):
+    """The CPU's part that starts a list whose second step is long, and goes
+    on once the first is done: it copies SPAM from A to B, and the third
+    copies it to D, which is zero."""
+    long = card.engine.long_step
+    *operands, result = (
+        At(LONG + place * LONG_APART, length)
+        for place, length in enumerate(
+            [*long.operand_lengths, long.result_length]
+        )
+    )
+    yield sp.write32(A.address, SPAM)
+    for address in (B.address, D.address, LONG):
+        yield sp.write32(address, 0)
+    yield from card.start(
+        [
+            copy(A, B),
+            Step(long.operation, operands, result, long.parameters),
+            copy(A, D),
+        ]
+    )
+    yield from card.until_word(B.address, SPAM)
 
 
 def a_wait_begins(card, *, at_least=1):

@@ -22,11 +22,12 @@ each test that wants it is skipped with a reason that says so.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import socpuppet as sp
 from socpuppet import tensor_operations
 from socpuppet.boards.accelerator_card import MEMORY_BASE
+from socpuppet.regs import tensor_descriptor
 
 #: What an engine may have beside its operations, as its skips call it.
 REMOTE = "reaching another card's memory (REMOTE)"
@@ -46,6 +47,22 @@ OPERATION_NAMES = {
 }
 
 
+class LongStep(NamedTuple):
+    """A step that an engine is at for longer than any test looks at it.
+
+    Its tensors are so many bytes each, and all zeros.
+    """
+
+    operation: int
+    operand_lengths: tuple[int, ...]
+    result_length: int
+    parameters: tuple[int, ...]
+
+
+#: A wait for a word to be 1, which lasts for as long as nobody writes it.
+A_WAIT = LongStep(tensor_descriptor.OPERATION_WAIT, (4,), 4, (1,))
+
+
 @dataclass(frozen=True)
 class EngineUnderContract:
     """An engine, and what it says of itself to the contract's suite."""
@@ -63,6 +80,8 @@ class EngineUnderContract:
     #: the largest number in the answer. 0 is numpy's answer exactly. What an
     #: operation only moves or compares is exact on every engine.
     tolerance: float = 0.0
+    #: What keeps it busy, for a test that looks at it meanwhile.
+    long_step: LongStep = A_WAIT
     #: How much simulated time any list of the suite's is given to end in.
     patience: int = sp.ms(1)
     #: How many bytes a test's process may allocate. Some steps say lengths and
@@ -128,6 +147,17 @@ def why_there_is_no_dsp_engine():
     return None
 
 
+#: Attention over so many positions, of one number each: short rows, and very
+#: many of them, in little memory. It takes the DSP engine's core over half a
+#: second of simulated time.
+_POSITIONS = 4096
+_LONG_ATTENTION = LongStep(
+    tensor_operations.ATTENTION,
+    (4 * _POSITIONS,) * 3,
+    4 * _POSITIONS,
+    (_POSITIONS, 1, 1),
+)
+
 #: The one that is a DSP core and firmware (docs/models/dsp-engine.md).
 DSP_ENGINE = EngineUnderContract(
     name="the DSP engine",
@@ -139,6 +169,7 @@ DSP_ENGINE = EngineUnderContract(
     has=frozenset(),
     # The most any answer has been seen to be off is under a tenth of it.
     tolerance=1e-5,
+    long_step=_LONG_ATTENTION,
     # The longest result, of 256 MiB, takes the core between 5 and 10.
     patience=sp.ms(50),
     missing=why_there_is_no_dsp_engine,
