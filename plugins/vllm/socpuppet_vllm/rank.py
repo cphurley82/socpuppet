@@ -50,6 +50,8 @@ is checked once, with `told_alike`.
 
 A step that is not done in the time it is given, or after `ATTEMPTS`,
 is `StepFailed`, in every rank together, and the next step starts at 1.
+A try that ended only because the generation moved on is not counted: what went
+wrong may be another vLLM's, with a card in common, and nothing of this step's.
 
 The operator waits for the word of the ranks that are in the middle of a step,
 and of no others. So a rank has a word in the record from a step's start to its
@@ -73,6 +75,7 @@ from socpuppet.errors import (
     StaleHandle,
 )
 from socpuppet.ops import Steps
+from socpuppet.regs import accelerator_response
 from socpuppet_vllm.cards import OpenCard
 from socpuppet_vllm.fabric import Standing, Word
 
@@ -80,7 +83,8 @@ if TYPE_CHECKING:
     from socpuppet.torch_backend import CardBackend
 
 #: How many times a step is tried: a fault may come while the one before it
-#: is being mended, and a program that fails each time is not a fault.
+#: is being mended, and a program that fails each time is not a fault. Tries
+#: that ended only because the fabric's generation moved on are not among them.
 ATTEMPTS = 3
 #: How long to wait between two looks at the operator's record, in seconds.
 _A_MOMENT = 0.01
@@ -103,7 +107,23 @@ class StepFailed(RuntimeError):
 
 
 class _NotTogether(Exception):
-    """A part of a step was not done by every rank: it may be tried again."""
+    """A part of a step was not done by every rank: it may be tried again.
+
+    `only_moved_on` says that no rank reported a failure of its own: the
+    fabric's generation moved on, and ended it on each that did not do it.
+    """
+
+    def __init__(self, how: str, *, only_moved_on: bool) -> None:
+        super().__init__(how)
+        self.only_moved_on = only_moved_on
+
+
+class _Ended(NamedTuple):
+    """How a part of a step that was not done ended, as its rank tells all."""
+
+    words: str
+    is_a_fault: bool
+    only_moved_on: bool
 
 
 class Run(NamedTuple):
@@ -232,11 +252,12 @@ class Rank:
 
     def _do(self, runs: Sequence[Run], held: int) -> list[bytes]:
         deadline = time.monotonic() + self._patience
-        failures = []
+        failures: list[str] = []
+        stopped: list[str] = []
         #: How many of the runs have been done once, on any try: one done
         #: after that is done again.
         done = held
-        for _ in range(ATTEMPTS):
+        while len(failures) < ATTEMPTS:
             self._look_for_a_reset()
             try:
                 self._join(deadline)
@@ -255,10 +276,18 @@ class Rank:
                         outputs.append(output)
                 return outputs
             except _NotTogether as failure:
-                failures.append(str(failure))
+                # 💡 One not counted cannot go on for ever: the next has to
+                # join a later generation, which it may not past the deadline.
+                tries = stopped if failure.only_moved_on else failures
+                tries.append(str(failure))
             except StepFailed as late:
                 failures.append(str(late))
                 break
+        if stopped:
+            failures.append(
+                f"{len(stopped)} more of its tries ended as the fabric's "
+                f"generation moved on, the last so: {stopped[-1]}"
+            )
         raise StepFailed(" Then: ".join(failures))
 
     # ---- Joining a generation.
@@ -382,27 +411,31 @@ class Rank:
         """
         result: Result | None = None
         raised: Exception | None = None
+        ending: _Ended | None = None
         try:
             result = part()
         except Exception as error:
             raised = error
+            # ⚠️ Before the operator is told: this failure moves the
+            # generation on too.
+            ending = _Ended(
+                _in_words(error),
+                is_a_fault=isinstance(error, _FAULTS),
+                only_moved_on=self._only_moved_on(error),
+            )
             # 💡 Told before the ranks agree: a peer's run may be waiting for
             # this one's, and only the next generation stops it.
-            self._over(self._joined, _in_words(error))
-        ended = self._everyone(
-            None
-            if raised is None
-            else (_in_words(raised), isinstance(raised, _FAULTS))
-        )
+            self._over(self._joined, ending.words)
+        ended = self._everyone(ending)
         failed = {
             rank: each for rank, each in enumerate(ended) if each is not None
         }
         if not failed:
             return cast("Result", result)
         how = "The step was not done on every card: " + "; ".join(
-            f"card {rank}: {words}" for rank, (words, _) in failed.items()
+            f"card {rank}: {each.words}" for rank, each in failed.items()
         )
-        if not all(is_a_fault for _, is_a_fault in failed.values()):
+        if not all(each.is_a_fault for each in failed.values()):
             if raised is not None and not isinstance(raised, _FAULTS):
                 raise raised
             raise RuntimeError(how)
@@ -411,7 +444,24 @@ class Rank:
         # made again once one is aborted.
         self._must_load = True
         self._needs = self._joined + 1
-        raise _NotTogether(how)
+        raise _NotTogether(
+            how,
+            only_moved_on=all(each.only_moved_on for each in failed.values()),
+        )
+
+    def _only_moved_on(self, raised: Exception) -> bool:
+        """Whether the fabric's next generation is all that `raised` is about.
+
+        It is why `_run` stops a run, and until it is ready the runtime loads
+        no program that crosses the link.
+        """
+        is_stopped = (
+            isinstance(raised, AcceleratorError)
+            and raised.status == accelerator_response.STATUS_ABORTED
+        )
+        return (
+            is_stopped or isinstance(raised, FabricNotReady)
+        ) and self._standing().generation != self._joined
 
     # ---- The operator's record.
 

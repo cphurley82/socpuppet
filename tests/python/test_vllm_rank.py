@@ -42,8 +42,8 @@ pytest.importorskip(
     reason="🧵 the plugin is not installed: `uv sync --group vllm` brings it",
 )
 
-from socpuppet_vllm.fabric import recorded
-from socpuppet_vllm.rank import Rank, Run, StepFailed
+from socpuppet_vllm.fabric import FabricRecord, Word, recorded
+from socpuppet_vllm.rank import ATTEMPTS, Rank, Run, StepFailed
 from socpuppet_vllm.vfio_user import open_card, the_fabric_up, the_grid_up
 
 from bad_images import with_a_damaged_firmware
@@ -66,6 +66,8 @@ RANKS = range(len(IDS))
 #: The rank the faults come to: its card, on the switch's port of its
 #: number.
 UNLUCKY = 1
+#: Its peer, whose card a neighbour shares.
+LUCKY = 0
 #: Memory for a card's DMA: a little, as the programs are small.
 SHARED = 1024 * 1024
 #: The entries of the ranks' program, and the bytes a run of either is
@@ -73,10 +75,13 @@ SHARED = 1024 * 1024
 ONCE, TWICE = 0, 1
 LENGTH = 16
 #: Seconds a step is given: far longer than mending takes, so that a step
-#: that is never mended fails; and where the operator is away, little, since
+#: that is never mended fails; and where it never will be, little, since
 #: the test waits it out, and room for the next step's mending still.
 PATIENCE = 60.0
 SOON = 5.0
+
+#: How often a neighbour fails: more than a step is tried for its own failures.
+MORE_THAN_ITS_TRIES = ATTEMPTS + 1
 
 
 @pytest.fixture
@@ -357,6 +362,82 @@ class TestWhenARankIsRefusedAnEngineAsItLoadsItsProgramAgain:
             assert group.adds_up(5, 6) == [11, 11]
 
 
+class TestWhileANeighbourOnTheFabricFailsForAReasonOfItsOwn:
+    """🎓 Another vLLM with a card in common, refused an engine of it, say:
+    each of its failures opens a generation, which stops these ranks' runs."""
+
+    def test_the_step_is_done_however_often_that_is_within_its_patience(
+        self, blade
+    ):
+        with blade.fabric.tended(), a_group(blade) as group:
+            failures = group.as_the_unlucky_runs_start(
+                lambda: a_neighbour_stops_the_lucky_run(blade),
+                times=MORE_THAN_ITS_TRIES,
+            )
+
+            assert group.adds_up(1, 2) == [3, 3]
+
+        assert len(failures) == MORE_THAN_ITS_TRIES
+
+    def test_the_step_is_done_though_that_is_as_it_loads_its_program_again(
+        self, blade
+    ):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_runs_start(
+                lambda: a_neighbour_stops_the_lucky_run(blade), times=1
+            )
+            failures = group.as_the_unlucky_programs_are_loaded(
+                lambda: a_neighbour_fails(blade), times=MORE_THAN_ITS_TRIES
+            )
+
+            assert group.adds_up(1, 2) == [3, 3]
+
+        assert len(failures) == MORE_THAN_ITS_TRIES
+
+    def test_the_step_fails_on_every_rank_once_its_patience_is_up(self, blade):
+        with (
+            blade.fabric.tended(),
+            a_group(blade, patience=SOON) as group,
+        ):
+            group.as_the_unlucky_runs_start(
+                lambda: a_neighbour_stops_the_lucky_run(blade), times=None
+            )
+            began = time.monotonic()
+            with pytest.raises(StepFailed, match="ABORTED"):
+                group.adds_up(1, 2)
+
+            took = time.monotonic() - began
+
+        assert group.ended == ["StepFailed"] * len(IDS)
+        assert took >= SOON
+
+
+class TestWhenARankFailsForItsOwnReasonAtEachTry:
+    def test_the_step_is_tried_no_more_than_its_attempts(self, blade):
+        """Its peer's run is only stopped each time, which changes nothing."""
+        with blade.fabric.tended(), a_group(blade) as group:
+            tries = group.as_the_unlucky_runs_start(time_out, times=None)
+
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+        assert len(tries) == ATTEMPTS
+
+    def test_a_load_refused_though_the_fabric_has_not_changed_is_a_try(
+        self, blade
+    ):
+        with blade.fabric.tended(), a_group(blade) as group:
+            group.as_the_unlucky_run_starts(time_out)
+            loads = group.as_the_unlucky_programs_are_loaded(
+                is_told_the_fabric_is_not_ready, times=None
+            )
+
+            with pytest.raises(StepFailed):
+                group.adds_up(1, 2)
+
+        assert len(loads) == ATTEMPTS - 1
+
+
 class TestWhenAnErrorThatIsNoFaultEndsOneRanksRun:
     def test_the_step_ends_on_every_rank_and_is_not_tried_again(self, blade):
         with blade.fabric.tended(), a_group(blade) as group:
@@ -437,6 +518,33 @@ class TestWhenAFaultSaysNothingOfItself:
             group.as_the_unlucky_run_starts(time_out)
 
             assert group.adds_up(1, 2) == [3, 3]
+
+
+def a_neighbour_fails(blade):
+    """Another vLLM's worker of the lucky rank's card says its step failed,
+    and its step is over. Returns once the next generation is opened."""
+    record = FabricRecord(blade.directory)
+    before = record.standing().generation
+    record.say(LUCKY, Word(before, fault="NO_ENGINE"))
+    wait_until(lambda: record.standing().generation > before)
+    record.rest(LUCKY)
+
+
+def a_neighbour_stops_the_lucky_run(blade):
+    """The same, once the lucky rank has stopped its run for it too."""
+    a_neighbour_fails(blade)
+    record = FabricRecord(blade.directory)
+    wait_until(
+        lambda: any(
+            card == LUCKY and word.fault is not None
+            for card, word in record.words()
+        )
+    )
+
+
+def is_told_the_fabric_is_not_ready():
+    """By its own card, say, whatever the operator's record has."""
+    raise FabricNotReady
 
 
 def time_out():
@@ -618,27 +726,37 @@ class Group:
 
         Its peer's run may have started by then, and waits for this one.
         """
+        self._before_each("execute", happens, times=1)
+
+    def as_the_unlucky_runs_start(self, happens, *, times):
+        """Have `happens` called as each of the unlucky rank's next runs
+        starts, `times` times, or for ever if None.
+
+        Returns a list that grows by one each time.
+        """
+        return self._before_each("execute", happens, times)
+
+    def as_the_unlucky_programs_are_loaded(self, happens, *, times):
+        """The same, as the unlucky rank next loads its program."""
+        return self._before_each("load", happens, times)
+
+    def _before_each(self, what, happens, times):
         card = self._opened[UNLUCKY].card
-        execute = card.execute
+        do = getattr(card, what)
+        happened = []
 
-        def execute_after(*args, **which):
-            card.execute = execute
-            happens()
-            return execute(*args, **which)
+        def do_after(*args, **which):
+            if times is None or len(happened) < times:
+                happened.append(True)
+                happens()
+            return do(*args, **which)
 
-        card.execute = execute_after
+        setattr(card, what, do_after)
+        return happened
 
     def as_the_unlucky_program_is_loaded(self, happens):
         """Have `happens` called as the unlucky rank next loads, once."""
-        card = self._opened[UNLUCKY].card
-        load = card.load
-
-        def load_after(image):
-            card.load = load
-            happens()
-            return load(image)
-
-        card.load = load_after
+        self._before_each("load", happens, times=1)
 
     def another_user_takes_the_unlucky_engine(self):
         """Another user of the unlucky rank's card activates a program."""
