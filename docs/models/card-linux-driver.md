@@ -98,6 +98,7 @@ The programs the guest runs through the driver are in `tools/guest/`, each a pag
 | `boot_a_card.py` | Says how [a card with no flash](#a-card-that-boots-from-its-host) booted, and how it fails with a file missing or damaged |
 | `look_at_a_boot.py` | Shows a boot at the console, as [the lab](../labs/card-boot.md#8-with-linux-as-the-host-) has it |
 | `outlive_a_restart.py` | Has a card's CPU start again unasked, with a run waiting |
+| `find_a_card_left_enabled.py` | Has a card in use as its guest is killed, and then says how [the next guest finds it](#a-card-found-enabled) |
 | `bring_up_the_blade.py` | Brings the fabric up, and has four cards add up a tensor across it |
 | `answer_the_prompt.py` | Has the four cards answer [the blade's prompt](../blade.md#the-model), split both ways and on one card alone |
 | `mend_the_blade.py` | Has [the blade go wrong](../blade.md#-with-linux-as-the-host), and mends it |
@@ -306,6 +307,15 @@ A card can be reset by something other than its driver: a crash, or a write to i
 - **`DRM_IOCTL_SOCPUPPET_ENABLE` starts again**: a card that boots from its host is booted, the rings are set up afresh, and the buffers of the requests the card never answered are let go.
 
 🎓 A real driver would do more: a watchdog on each job, as DRM's scheduler has, that resets a card that stops answering and fails its jobs, and PCIe's error reporting to hear of a card that fell off the bus. This one has a card's own word when it stops, if the card [reports its errors](#the-cards-errors).
+
+### A card found enabled
+
+A driver disables its card, or resets it, as it lets go. A host that is killed has no time to, and one that is powered off does not take its drivers from their devices first. Its card stays enabled, its rings in memory that is no longer the host's, and goes on with whatever it was running. In the simulation that is a QEMU that was killed, whose card the next QEMU finds at the same socket. So the driver looks as it binds the card, before it lets the card's DMA through:
+
+- **One that is enabled is reset**, and the kernel's log says so: `the card was left enabled by whoever had it before: it is reset`. Its programs, its users' channels and its runs are gone, and the new host's first program finds it as new.
+- **That costs the card [its ID](#the-cards-id-beside-its-users) and its link**, which a fabric manager brings up again, and a card that boots from its host a boot. 💡 Disabling it would cost neither, but the card does not say when it has let go of its control channel's rings, and until then it may write to memory that is now somebody else's. Only a reset says that.
+- **One that has died meanwhile** is reset too, once the log has [what it died of](#a-card-that-dies).
+- **One that is not enabled is left as it is**, and keeps its ID. A second program that opens a card this driver has enabled disturbs nobody: the driver looks once, as it binds.
 
 ### A card that boots from its host
 
