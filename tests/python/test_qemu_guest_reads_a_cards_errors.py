@@ -368,27 +368,26 @@ def a_card_that_fails(
     return board
 
 
-def the_scenes(board, *asked, files):
+def the_scenes(
+    board, *asked, files, program=READS_A_CARDS_ERRORS, says=OF_THE_ERRORS
+):
     """What the program said of each scene that was asked for, by its name: a
-    list of lines."""
+    list of lines. It `says` so much before each name."""
     said = booted(
         board,
-        program=READS_A_CARDS_ERRORS,
+        program=program,
         kernel_arguments=f'{KERNEL_ARGUMENTS} SCENES="{" ".join(asked)}"',
         files=files,
     )
-    if f"{OF_THE_ERRORS}the end" not in said:
+    if f"{says}the end" not in said:
         pytest.fail(
             "The program did not get to its end. The guest said:\n"
             + "\n".join(said[-300:])
         )
     scenes = defaultdict(list)
     for line in said:
-        if (
-            line.startswith(OF_THE_ERRORS)
-            and ": " in line[len(OF_THE_ERRORS) :]
-        ):
-            name, how = line.removeprefix(OF_THE_ERRORS).split(": ", 1)
+        if line.startswith(says) and ": " in line[len(says) :]:
+            name, how = line.removeprefix(says).split(": ", 1)
             scenes[name].append(how)
     return scenes
 

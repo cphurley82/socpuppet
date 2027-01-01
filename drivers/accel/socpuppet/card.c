@@ -15,7 +15,8 @@
  * channel's response ring goes from empty to not. After those is the vector
  * of the card's forwarder, if it is joined to its neighbours, which links.c
  * hands to a fabric manager. The last is for the errors of a card that reports
- * them, which errors.c logs and has the counts of.
+ * them, which errors.c logs and has the counts of. How hot a card is that has
+ * sensors, telemetry.c tells the kernel's hwmon.
  *
  * This driver owns what a host's kernel owns: the BAR, the vectors, the
  * rings and the memory the card's DMA reaches, the card's enable and its
@@ -70,6 +71,7 @@
 #include "channel.h"
 #include "errors.h"
 #include "socpuppet.h"
+#include "telemetry.h"
 #include "uapi/drm/socpuppet_accel.h"
 
 /* The card's device ID, as socpuppet.boards.accelerator_card. */
@@ -86,11 +88,22 @@
 #define SP_CLOSE_TIMEOUT_MS	1000
 #define SP_LOOK_AGAIN_MS	100
 
+/* How long the driver waits for a card's firmware to look at its sensors, and how
+ * often it asks. A card that boots by itself says nothing of when its firmware is
+ * up, and firmware from before there were sensors never looks.
+ */
+#define SP_SENSORS_LOOKS	50
+#define SP_SENSORS_LOOK_MS	100
+
 struct sp_card {
 	struct drm_device drm;
 	void __iomem *registers;
 	struct sp_boot boot;
 	struct sp_errors errors;
+	struct sp_telemetry telemetry;
+	/* Waits for its firmware to look at its sensors, so many times more. */
+	struct delayed_work watching;
+	atomic_t sensors_looks;
 	/* Held while the card itself is enabled, or reset for a program. A boot,
 	 * and a death, reset it whoever holds this.
 	 */
@@ -226,6 +239,31 @@ static void sp_wake_everyone(struct sp_card *card)
 }
 
 /*
+ * Have the card's sensors watched, once its firmware is up: nobody has to use a
+ * card for it to get hot.
+ */
+static void sp_watch(struct sp_card *card)
+{
+	if (!sp_telemetry_is_there(&card->telemetry))
+		return;
+	atomic_set(&card->sensors_looks, SP_SENSORS_LOOKS);
+	queue_delayed_work(system_unbound_wq, &card->watching,
+			   msecs_to_jiffies(SP_SENSORS_LOOK_MS));
+}
+
+/* Reset the card, as at power-on, once what that wipes has been read, and before
+ * anything else have it told of the limits that it has forgotten.
+ */
+static void sp_reset_held(struct sp_card *card)
+{
+	lockdep_assert_held(&card->errors.lock);
+	sp_errors_keep(&card->errors);
+	sp_boot_reset_card(&card->boot);
+	sp_telemetry_set_the_limits(&card->telemetry);
+	sp_watch(card);
+}
+
+/*
  * Reset the card if it has died, and tell the user of each channel what of. It
  * is reset at once, and not when somebody next needs it: what its requests hold
  * is let go of once their files are enabled again, and the card must not reach
@@ -248,8 +286,7 @@ static bool sp_bury_the_dead(struct sp_card *card)
 		WRITE_ONCE(card->channels[i].death.source,
 			   card->errors.death.source);
 	}
-	sp_errors_keep(&card->errors);
-	sp_boot_reset_card(&card->boot);
+	sp_reset_held(card);
 	sp_boot_after_a_death(&card->boot, !card->errors.given_up);
 	return true;
 }
@@ -271,13 +308,11 @@ static void sp_see_to_the_errors(struct sp_card *card)
 	} while (more);
 }
 
-/* Reset the card, as at power-on, once what that wipes has been read. */
+/* Reset the card, which has not died. */
 static void sp_reset_now(struct sp_card *card)
 {
-	scoped_guard(mutex, &card->errors.lock) {
-		sp_errors_keep(&card->errors);
-		sp_boot_reset_card(&card->boot);
-	}
+	scoped_guard(mutex, &card->errors.lock)
+		sp_reset_held(card);
 	/* Every channel has gone, and nothing else tells their files. */
 	sp_wake_everyone(card);
 }
@@ -324,6 +359,36 @@ static int sp_enable_control(struct sp_card *card)
 	return ret;
 }
 
+static void sp_watching(struct work_struct *work)
+{
+	struct sp_card *card = container_of(to_delayed_work(work),
+					    struct sp_card, watching);
+	int ret;
+
+	/* A card that cannot be booted has nobody to look at its sensors, until
+	 * a reset starts it after all.
+	 */
+	if (sp_boot_wait(&card->boot))
+		return;
+	if (!sp_telemetry_find_the_sensors(&card->telemetry)) {
+		if (atomic_dec_return(&card->sensors_looks) > 0)
+			queue_delayed_work(system_unbound_wq, &card->watching,
+					   msecs_to_jiffies(SP_SENSORS_LOOK_MS));
+		return;
+	}
+	/* The card says what is wrong once its control channel is enabled. That
+	 * is a program's to do if the card has no other.
+	 */
+	if (!card->data_channels)
+		return;
+	ret = sp_enable_control(card);
+	/* Of a card that is left down the log has it already. */
+	if (ret && ret != -ENOTRECOVERABLE)
+		drm_warn(&card->drm,
+			 "the card is not ready (%pe): until a program uses it, nobody hears of an alarm\n",
+			 ERR_PTR(ret));
+}
+
 /*
  * Enable @channel, once the card's firmware is there to answer. Every other
  * channel goes on as it was, unless with @reset: then the card is reset before
@@ -345,6 +410,9 @@ static int sp_start(struct sp_channel *channel, bool reset)
 		ret = sp_reset_the_card(card);
 	if (!ret)
 		ret = sp_errors_forget_a_death(&card->errors, &channel->death);
+	/* Somebody else may have reset it, which nobody tells the driver. */
+	if (!ret)
+		sp_telemetry_set_the_limits(&card->telemetry);
 	if (!ret && channel->number)
 		ret = sp_enable_control(card);
 	/* Not under the card's lock: it waits for the card's firmware, and if
@@ -1073,7 +1141,16 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return PTR_ERR(card->registers);
 	sp_boot_init(&card->boot, dev, card->registers,
 		     card->drm.debugfs_root, sp_reset_for_a_boot);
-	ret = sp_errors_init(&card->errors, &card->drm, card->registers);
+	INIT_DELAYED_WORK(&card->watching, sp_watching);
+	/* A reset has the card watched, and here there may be one before there is
+	 * all that the watching needs, or that is never to be.
+	 */
+	disable_delayed_work(&card->watching);
+	ret = sp_telemetry_init(&card->telemetry, &card->drm, card->registers);
+	if (ret)
+		return ret;
+	ret = sp_errors_init(&card->errors, &card->drm, card->registers,
+			     &card->telemetry);
 	if (ret)
 		return ret;
 	card->data_channels = FIELD_GET(ACCELERATOR_RINGS_STATUS_CHANNELS_MASK,
@@ -1108,6 +1185,8 @@ static int sp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	sp_boot_take_over(&card->boot);
 	/* It may have died with nobody there to hear its interrupt. */
 	sp_see_to_the_errors(card);
+	enable_delayed_work(&card->watching);
+	sp_watch(card);
 	/* Its users can do without. */
 	if (card->data_channels &&
 	    device_create_file(dev, &dev_attr_accelerator_id))
@@ -1135,6 +1214,8 @@ static void sp_remove(struct pci_dev *pdev)
 		device_remove_file(&pdev->dev, &dev_attr_accelerator_id);
 	for (i = 0; i <= card->data_channels; i++)
 		cancel_delayed_work_sync(&card->channels[i].letting_go);
+	cancel_delayed_work_sync(&card->watching);
+	sp_telemetry_let_go(&card->telemetry);
 	/*
 	 * Only a reset says that the card has let go of its control channel's
 	 * rings, which are freed after this. A card that has answered all it
