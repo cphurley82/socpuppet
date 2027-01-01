@@ -1757,6 +1757,11 @@ class PcieCardDriver(_PcieRings):
                 free=self.free,
                 interrupt=self._interrupt,
             ).run()
+        # 💡 A host before this one may have gone without a word, killed say,
+        # and left the card enabled. Its rings are then somewhere else, and
+        # enabling a card that is enabled does nothing. Disabled first, the
+        # card forgets that host, and is ready once it has.
+        yield from self._set(accelerator_rings.CONTROL, 0)
         if not (yield from self._start()):
             raise TimeoutError(
                 f"The accelerator card did not say it was ready within "
