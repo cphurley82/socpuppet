@@ -10,13 +10,14 @@
 🎓 It is what examples/card_engines.py shows, with a kernel in between. A user
 activates a program, and the card sets an idle engine aside for it. The card's
 driver keeps each user's activations apart, as it does their programs, and
-closing a user's file gives its engines back.
+closing a user's file gives its engines back. And when an engine fails, the
+kernel's log says which.
 tools/guest/look_at_the_engines.py, a program in the guest, shows it.
 
 🎭 The card's firmware is a Python script, and its engines are simplified
 models. The guest is booted as examples/card_boot_linux.py has it.
 
-docs/models/card-linux-driver.md, "An engine of one's own", has what it prints.
+docs/labs/card-engines.md, step 5, walks through what this prints.
 
 Run it:                    python examples/card_engines_linux.py
 
@@ -38,11 +39,15 @@ ENGINES = 2
 
 
 def a_card_with_two_engines():
-    """A board with one card, for more users than it has engines."""
+    """A board with one card, for more users than it has engines.
+
+    It reports its errors, which the driver says in the kernel's log.
+    """
     board = guest_accelerator(
         firmware=[scripted_firmware().script],
         channels=DATA_CHANNELS,
         engines=ENGINES,
+        errors=True,
     )
     board.platform.build()
     return board

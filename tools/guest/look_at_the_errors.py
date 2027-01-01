@@ -14,10 +14,8 @@ docs/labs/card-errors.md walks through what it says.
 """
 
 import struct
-import subprocess
-import time
 
-from console_session import Python, say, shell
+from console_session import Python, say, shell, wait_for_the_log
 from look_at_the_users import adds_one
 from stop_and_reset_a_card import DEVICE, waiting_for_nobody
 
@@ -25,8 +23,6 @@ from socpuppet.accel import open_card
 from socpuppet.errors import CardWasReset
 from socpuppet.user_space import UserSpaceHost
 
-#: How long the driver may take to say something of an error, in seconds.
-PATIENCE = 60
 #: The lines of the kernel's log that this is about, with what comes before
 #: them, the time and the card's address, left out.
 SHOW_THE_LOG = 'dmesg | grep -o "error [0-9].*\\|the card died.*"'
@@ -48,15 +44,7 @@ python = Python(
 def simulation(line: str, *, until_the_log_has: str) -> None:
     """Have the simulation do `line`, and wait for the driver to say so."""
     say(f"simulation> {line}")
-    deadline = time.monotonic() + PATIENCE
-    while until_the_log_has not in subprocess.check_output(
-        ["dmesg"], text=True
-    ):
-        if time.monotonic() > deadline:
-            raise TimeoutError(
-                f"The kernel's log never had {until_the_log_has!r}."
-            )
-        time.sleep(0.05)
+    wait_for_the_log(until_the_log_has)
 
 
 def main() -> None:

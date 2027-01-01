@@ -263,7 +263,7 @@ board.platform.run_until(lambda: answers, timeout=sp.ms(100))
 print(*struct.unpack("<f", answers[0]))
 ```
 
-It prints `engine 0` and `1.5`. For two workloads that do run at once there is `examples/card_engines.py`, which says when each run starts and ends.
+It prints `engine 0` and `1.5`. For two workloads that do run at once there is `examples/card_engines.py`, which says when each run starts and ends, and 🧪 [the lab](../labs/card-engines.md) walks through it.
 
 - **An activation is a handle like a program's.** It belongs to the user that asked for it, and to the card's life: another user's is a `ValueError`, and one from before a reset is `sp.StaleHandle`, with nothing sent. On a channel, which goes with the reset, that is `sp.ChannelLost`. `activation.engines` has the numbers of its engines, and today that is one. Which one is the firmware's to choose.
 - **Several runs of one user's can be under way at once**, one on each activation. `execute` starts each, and `wait` gives each its own output, in whichever order they end and you ask. A second run on the same activation waits behind the first, unless it is refused, which it hears at once.

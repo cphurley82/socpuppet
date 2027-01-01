@@ -132,7 +132,7 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 | Example | What it shows |
 |---|---|
 | `examples/card_users.py` | Two programs share one card, each on a channel of its own; one leaves, one is refused for want of room, or the card is reset under both |
-| `examples/card_engines.py` | Two programs run on one card at once, an engine to each; a third asks for an engine and there is none until one is given back |
+| `examples/card_engines.py` | Two programs run on one card at once, an engine to each; a third asks for an engine and there is none until one is given back. Or one's engine fails, and the other's run goes on |
 | `examples/blade_fabric.py` | The host gives each card an address and the switch its routes, and the four cards add a tensor up between them with the host out of the way |
 | `examples/blade_mend.py` | A card's link goes down, and the host's fabric manager says what it saw and what it did to mend it |
 | `examples/blade_boot.py` | Four cards with no flash, booted by their host; and one that refuses the host's damaged firmware, while the other three go on |
@@ -141,7 +141,7 @@ The rest of the cast arrives one example at a time. Each swaps one 🎭 stand-in
 | `examples/grid_answers.py` | The grid at work: its chips share a small transformer and answer a prompt, adding their parts up along each row and then down each column |
 | `examples/grid_mend.py` | A link of the grid goes down, or a chip is reset, and the head node's fabric manager has everything go round it and says what it saw and did |
 
-🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 four labs walk through the examples, [the blade's](docs/labs/blade.md), [the grid's](docs/labs/grid.md), [a shared card's](docs/labs/channels.md) and [a failing card's](docs/labs/card-errors.md). From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
+🌱 [Scale-up, from the start](docs/scale-up.md) has the picture, the words and what you can test, and 🧪 five labs walk through the examples, [the blade's](docs/labs/blade.md), [the grid's](docs/labs/grid.md), [a shared card's](docs/labs/channels.md), [a card's of several engines](docs/labs/card-engines.md) and [a failing card's](docs/labs/card-errors.md). From there the cards take real firmware, a real Linux driver, a PyTorch model and vLLM.
 
 ## Try it
 

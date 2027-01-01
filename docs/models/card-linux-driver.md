@@ -221,7 +221,7 @@ NoEngine: The accelerator card has no idle engine to set aside for the program (
 (0,)
 ```
 
-What to look at: `eggs` has its answer while `spam`'s run, which waits for a word that nobody writes, goes on. There is no engine for `ham` until `spam` closes its file, and nothing had to be deactivated first.
+What to look at: `eggs` has its answer while `spam`'s run, which waits for a word that nobody writes, goes on. There is no engine for `ham` until `spam` closes its file, and nothing had to be deactivated first. The session goes on from there: one user's engine fails, and the kernel's log says which it was. 🧪 [The lab](../labs/card-engines.md#5-under-linux-) walks through all of it.
 
 - **There is no ioctl for it.** `ACTIVATE` and `DEACTIVATE` are two more of the card's own requests, and go by `SEND` and `RECEIVE` as `LOAD` and `EXECUTE` do. The card's answer reaches the program as the card gave it, with the word that says which engine it is.
 - **An activation is the file's**, as a program is. The driver notes the handle that the card answers with. On any other file it is `ENOENT`, before the card is asked, and so it is on this one once it is deactivated.

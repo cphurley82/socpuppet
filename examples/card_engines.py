@@ -4,24 +4,29 @@
 a real card has several. A user of the card loads a program and then
 activates it: the card sets an idle engine aside for it, and until the
 program is deactivated no other work gets in its way. The card here has two
-engines and three users, called spam, eggs and ham:
+engines and three users, called spam, eggs and ham.
 
-1. spam and eggs each activate a program and have an engine. ham asks for
-   one too, and is told that there is none.
-2. spam's run starts first, and waits for a word from another card. eggs's
-   three runs start after it and are over before it is.
-3. The word comes, and spam's run is over too. eggs deactivates its program,
-   and now ham has an engine.
+One thing to turn, `--scenario`:
+
+- `an engine each`: spam and eggs each activate a program and have an engine,
+  and ham is told that there is none. spam's run starts first, and waits for
+  a word from another card. eggs's three runs start after it and are over
+  before it is. Then eggs deactivates its program, and ham has an engine.
+- `an engine fails`: eggs's program has a step that no engine can do. The card
+  says which engine it was, and spam's run on the other never notices.
 
 🎭 Three things here are stand-ins, simplified models. The host is a Python
 script, and so is each card's firmware. And the engines do their arithmetic in
 no simulated time: only a step that waits for another card takes any, which
-is why spam's program has one. docs/models/card-engines.md has the whole
-story.
+is why spam's program has one.
+
+docs/labs/card-engines.md walks through this file, and
+docs/models/card-engines.md has the whole story.
 
 Run it:                    python examples/card_engines.py
 """
 
+import argparse
 import struct
 import sys
 import textwrap
@@ -42,13 +47,15 @@ from socpuppet.boards.accelerator import (
 THE_CARD, THE_OTHER = 0x0A, 0x2B
 # Every program here takes one 32-bit float and answers with one.
 FLOAT = 4
+# A number that is no operation of the engine's.
+NO_SUCH_OPERATION = 0xFF
 
 
-def script():
-    """What the host does. Each step hands over with `yield from`."""
-    card, other = yield from bring_up_the_cards()
-    fabric = sp.FabricManager((yield from bring_up_the_switch()), [card, other])
-    yield from fabric.bring_up((THE_CARD, THE_OTHER))
+def an_engine_each(card, other, now):
+    """Two users have an engine each, and a third asks for one.
+
+    `now()` is the simulated time.
+    """
     spam = yield from card.open_channel()
     eggs = yield from card.open_channel()
     ham = yield from card.open_channel()
@@ -73,31 +80,74 @@ def script():
 
     print("2. Two runs at once")
     began = now()
+
+    def say_when(what):
+        """Say `what`, and how long after `began` it is."""
+        print(f"   {(now() - began) / sp.us(1):5.1f} µs  {what}")
+
     spams_run = yield from spam.execute(spams, a_float(0.5), FLOAT)
-    say_when(began, "spam's run is sent. It waits for the other card.")
+    say_when("spam's run is sent. It waits for the other card.")
     for number in (0.5, 1.5, 2.5):
         # eggs has something to ask every 10 µs.
         yield sp.wait(sp.us(10))
         answer = yield from eggs.run(eggss, a_float(number), FLOAT)
-        say_when(began, f"eggs has {number} + 10 = {value_of(answer)}.")
+        say_when(f"eggs has {number} + 10 = {value_of(answer)}.")
     if (yield from spam.finished(spams_run)):
         sys.exit("❌ spam's run is over, and nobody has sent it its word.")
-    say_when(began, "spam's run is still under way.")
+    say_when("spam's run is still under way.")
 
     print("3. The word comes")
-    sends = yield from other.load(sending_the_word())
-    yield from other.run(sends, bytes(FLOAT), FLOAT)
-    say_when(began, "The other card has sent it.")
+    yield from send_the_word(other)
+    say_when("The other card has sent it.")
     answer = yield from spam.wait(spams_run)
-    say_when(began, f"spam has 0.5 + 1 = {value_of(answer)}.")
+    say_when(f"spam has 0.5 + 1 = {value_of(answer)}.")
     yield from eggs.deactivate(eggss)
     hams = yield from ham.activate(hams)
     print(
         f"   eggs deactivates its program. ham's has engine {hams.engines[0]}."
     )
 
-    yield from card.close()
-    done.append(True)
+
+def an_engine_fails(card, other, _now):
+    """One user's engine is given a step it cannot do, beside another's run."""
+    spam = yield from card.open_channel()
+    eggs = yield from card.open_channel()
+    spams = yield from spam.activate(
+        (yield from spam.load(adding(1, waits=True)))
+    )
+    print(f"spam's program has engine {spams.engines[0]}.")
+    eggss = yield from eggs.activate((yield from eggs.load(broken())))
+    print(f"eggs's program has engine {eggss.engines[0]}.")
+
+    spams_run = yield from spam.execute(spams, a_float(0.5), FLOAT)
+    print("spam's run is sent. It waits for the other card.")
+    print("eggs runs its program, and is told:")
+    try:
+        yield from eggs.run(eggss, a_float(0.5), FLOAT)
+    except sp.AcceleratorError as error:
+        print(textwrap.indent(textwrap.fill(str(error), 70), "  "))
+    else:
+        sys.exit("❌ The engine did a step that there is not.")
+    print("The card has said:")
+    for record in (yield from card.errors()).records:
+        print(f"  {record}")
+
+    yield from eggs.deactivate(eggss)
+    eggss = yield from eggs.activate((yield from eggs.load(adding(10))))
+    answer = yield from eggs.run(eggss, a_float(0.5), FLOAT)
+    print(
+        f"eggs loads a better one, which has engine {eggss.engines[0]}: "
+        f"0.5 + 10 = {value_of(answer)}."
+    )
+    yield from send_the_word(other)
+    answer = yield from spam.wait(spams_run)
+    print(f"The word comes, and spam has 0.5 + 1 = {value_of(answer)}.")
+
+
+SCENARIOS = {
+    "an engine each": an_engine_each,
+    "an engine fails": an_engine_fails,
+}
 
 
 def adding(number, *, waits=False):
@@ -118,14 +168,26 @@ def adding(number, *, waits=False):
     return program.image()
 
 
-def sending_the_word():
-    """A program for the other card: it adds 1 to the word spam waits for."""
+def broken():
+    """A program whose second step, step 1, no engine can do."""
+    program = sp.Program()
+    x = program.input(FLOAT)
+    y = program.scratch(FLOAT)
+    program.step(ops.RELU, [x], y)
+    program.step(NO_SUCH_OPERATION, [y], x)
+    program.output(x)
+    return program.image()
+
+
+def send_the_word(other):
+    """Have the other card add 1 to the word that spam's program waits for."""
     program = sp.Program()
     x = program.input(FLOAT)
     word = program.peer(THE_CARD, 0, 4)
     program.atomic_add(word, 1, old=program.scratch(4))
     program.output(x)
-    return program.image()
+    sends = yield from other.load(program.image())
+    yield from other.run(sends, bytes(FLOAT), FLOAT)
 
 
 def say_which_are_idle(card):
@@ -133,16 +195,6 @@ def say_which_are_idle(card):
     identity = yield from card.identify()
     count, idle = identity.engines, identity.idle_engines
     print(f"   The card has {count} engines, and {idle} of them are idle.")
-
-
-def say_when(began, what):
-    """Say `what`, and how long after `began` it is, in simulated time."""
-    print(f"   {(now() - began) / sp.us(1):5.1f} µs  {what}")
-
-
-def now():
-    """The simulated time."""
-    return board.platform.time
 
 
 def a_float(number):
@@ -155,21 +207,40 @@ def value_of(output):
     return struct.unpack("<f", output)[0]
 
 
-done = []
+def show(scenario):
+    """Play the scenario on two cards of its own."""
+    done = []
 
-# Describe the board. Nothing is simulated yet.
-board = accelerator(
-    host=script,
-    cards=2,
-    channels=3,
-    engines=2,
-    scale_up=True,
-    firmware=[scripted_firmware().script for _ in range(2)],
-)
+    def host():
+        """What the host does. Each step hands over with `yield from`."""
+        card, other = yield from bring_up_the_cards()
+        switch = yield from bring_up_the_switch()
+        fabric = sp.FabricManager(switch, [card, other])
+        yield from fabric.bring_up((THE_CARD, THE_OTHER))
+        yield from scenario(card, other, lambda: board.platform.time)
+        yield from card.close()
+        done.append(scenario)
 
-if __name__ == "__main__":
+    board = accelerator(
+        host=host,
+        cards=2,
+        channels=3,
+        engines=2,
+        scale_up=True,
+        # The cards say what goes wrong in them.
+        errors=True,
+        firmware=[scripted_firmware().script for _ in range(2)],
+    )
     board.platform.build()
     # A card never stops by itself, so run until the host has.
     board.platform.run_until(lambda: done, timeout=sp.s(1))
     if not done:
         sys.exit("❌ The host did not get to the end of its script.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--scenario", choices=SCENARIOS, default="an engine each"
+    )
+    show(SCENARIOS[parser.parse_args().scenario])

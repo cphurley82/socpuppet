@@ -1,13 +1,17 @@
 """🐧 A session at the guest's console: each line shown, and then run.
 
 For the programs in the QEMU guest that a lab walks through
-(look_at_a_boot.py, look_at_the_users.py and look_at_the_errors.py), so that
-what the reader sees is what they would have typed: `#` at a root shell and
-`>>>` in Python.
+(look_at_a_boot.py, look_at_the_users.py, look_at_the_engines.py and
+look_at_the_errors.py), so that what the reader sees is what they would have
+typed: `#` at a root shell and `>>>` in Python.
 """
 
 import subprocess
+import time
 from typing import Any
+
+#: How long the driver may take to say something in the log, in seconds.
+PATIENCE = 60
 
 
 def say(line: str) -> None:
@@ -19,6 +23,15 @@ def shell(command: str) -> None:
     """Run `command` in the guest's shell, showing it first."""
     say(f"# {command}")
     subprocess.run(command, shell=True, check=True)
+
+
+def wait_for_the_log(said: str) -> None:
+    """Wait until the kernel's log has `said` somewhere."""
+    deadline = time.monotonic() + PATIENCE
+    while said not in subprocess.check_output(["dmesg"], text=True):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"The kernel's log never had {said!r}.")
+        time.sleep(0.05)
 
 
 class Python:
