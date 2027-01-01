@@ -1,6 +1,6 @@
 # The accelerator card's telemetry
 
-🚧 **Only the hardware of this is built**: the registers, and the sensors on their bus. No firmware looks at them yet, and no host reads what it would say ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Only the hardware of this and its words are built**: the registers, the sensors on their bus, and what the messages say of them. No firmware looks at them yet, and no host reads what it would say ([how it is cut up](#how-it-is-cut-up)). This page is the contract for an [accelerator card](accelerator-card.md) that says how hot it is and how much power it draws, written before the rest of the code so that it can be argued with: what is measured, how the host reads it, what a limit is and what the card does past one, and what the card's firmware and the host's driver each have to do. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 ## What it stands for
 
@@ -102,7 +102,7 @@ Why not a request on the control channel, which would need no new hardware?
 
 - **For the whole card**: `LOOKS`, how many looks the firmware has had since the reset, so that one that stands still is a firmware that does; and `LOOK_EVERY`, how many milliseconds there are between two.
 - **For each of eight sensors**: what it measures (`KIND`), how it is (`STATE`), the last reading (`READING`), and its limits: the one the host wants (`WARNING_ASKED`), the one in force (`WARNING`), the highest it can be set to (`WARNING_HIGHEST`), the critical one (`CRITICAL`), and how far below a limit is back (`HYSTERESIS`). A `STATE` has a bit for each of `VALID`, there is a reading; `WARNING` and `CRITICAL`, it is past that limit; and `FAULT`, the sensor does not answer.
-- 🚧 **The counts of the errors whose source is [`SENSOR`](#past-the-warning-limit)**, `SENSOR_ERRORS`, come with that source.
+- **For the errors whose source is [`SENSOR`](#past-the-warning-limit)**: `SENSOR_ERRORS`, how many there have been of each severity. The frontend counts them as the firmware reports them, and neither side writes them.
 
 The host writes `WARNING_ASKED` and reads the rest. The card's CPU has the same page on its own side of the frontend, straight after its other registers, where it writes what the host only reads; `CONTROL.TELEMETRY` tells it whether there is one. The frontend keeps the words and understands only one: a write of `WARNING_ASKED` interrupts the card's CPU, by a bit of the same name in its `STATUS`, so that a new limit does not wait for the next look. A reset of the card clears the page, and disabling the card does not. After a `FATAL` it stays as it was, since the frontend drops what a dead card's CPU writes.
 
@@ -110,15 +110,16 @@ The host writes `WARNING_ASKED` and reads the rest. The card's CPU has the same 
 
 ### The new words in the messages
 
-🚧 These wait for the words of [the card's crashes](card-crashes.md#the-new-words-and-numbers), which are in the same registers and messages and come first: the numbers here follow on from those. None changes a message's size.
+✅ They are in `regs/`. None changes a message's size. Their numbers follow on from those of [the card's crashes](card-crashes.md#the-new-words-and-numbers), which are in the same registers and messages.
 
 | Where | Name | Value |
 |---|---|---|
 | A response's `STATUS` | `TOO_HOT` | 19: the card is past a critical limit, and does no runs |
+| Its `DETAIL` | `NOT_STARTED` | of a `TOO_HOT`, as of a `CRASHED`: the request was refused, and nothing of it was done |
 | An error's source | `SENSOR` | 5 |
 | An [error's record](card-errors.md#what-a-record-says) | `WHERE` | for a `SENSOR`, the sensor's number |
 | | `READING` | for a `SENSOR`, the word at `0x1C`: what it said, or `0x80000000` if it said nothing. For an `ENGINE` the same word is [`DUMP`](card-crashes.md#what-the-card-says). |
-| The identity's `INTERFACE_VERSION` | `NINTH` | 9 |
+| The identity's `INTERFACE_VERSION` | `NINTH` | 9. No firmware says it yet: one does once it does all that this page asks |
 
 `NINTH` says that the firmware knows these words, and it says so on every card. Whether the card has sensors is for `TELEMETRY` to say. Firmware from before leaves every `KIND` at `NONE` and the host sees no sensors, which is the truth: nobody is looking at them.
 
@@ -169,7 +170,7 @@ How to read it: the life of one temperature. Going right, each arrow is one erro
 **The card stops its runs and takes no more until it has cooled.** Programs and activations stay in its memory, and everything but an `EXECUTE` is answered as ever.
 
 - **Runs under way are stopped**, as an `ABORT` stops them, and end with `TOO_HOT`. `DETAIL` is the step they had got to.
-- **An `EXECUTE` that comes meanwhile is refused** with `TOO_HOT`, before anything of it is done.
+- **An `EXECUTE` that comes meanwhile is refused** with `TOO_HOT`, before anything of it is done: its `DETAIL` is `NOT_STARTED`.
 - **It is one `CONTAINED` error with one record**, before any of those answers. As with [a link that goes down](card-engines.md#when-something-goes-wrong), if it stopped several runs the record names that of the lowest-numbered engine's, and if it stopped none, the record names no run. The refusals after it are not errors of their own.
 - **It takes runs again once every temperature is back** below its critical limit by the hysteresis. The user sends the run again, and nothing has to be loaded again.
 
@@ -286,14 +287,14 @@ Each piece builds and is tested without the next.
 
 | | What | What its tests can say |
 |---|---|---|
-| 1 | **The contract, the words and the hardware**: this page agreed; ✅ the registers in `regs/`, the frontend's second page, and the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True`; 🚧 the [new words in the messages](#the-new-words-in-the-messages) | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
+| 1 | **The contract, the words and the hardware**: this page agreed; ✅ the registers in `regs/`, the frontend's second page, the bus with 🎭 its two kinds of sensor on the card, for `telemetry=True`, and the [new words in the messages](#the-new-words-in-the-messages) | What each side may read and write in the page, that a reset clears it and a death does not; and that Zephyr's own `lm75` and `ina2xx` drivers read the sensors, which says that they answer as such chips do |
 | 2 | **The stand-in**, and the suite both firmwares are held to | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do): crossings, the hysteresis, a sensor that is silent, a stuck bus, a limit out of range, runs stopped and refused |
 | 3 | **The runtime** | `card.telemetry()`, `card.set_warning()`, `sp.CardTooHot`, limits that come back after a reset, a model on four cards when one is too hot |
 | 4 | **The Zephyr firmware** | The same suite again; and that a load, a run and an abort take no longer while the bus is stuck |
 | 5 | **The kernel's driver** | In the QEMU guest: each file, a limit written and read back, `ENODATA` while the card is down, limits set again after a death, the log's lines, an alarm that wakes a program |
 | 6 | 🧪 **The lab** | A card warmed up a degree at a time under a user's runs, on stand-ins and then with 🐧 Linux's `hwmon` files beside it |
 
-It needs [the card's errors](card-errors.md) and [the card's engines](card-engines.md), which are in. The [new words in the messages](#the-new-words-in-the-messages) also need those of [the card's crashes](card-crashes.md), which are being built.
+It needs [the card's errors](card-errors.md) and [the card's engines](card-engines.md), which are in, and its words and numbers follow on from those of [the card's crashes](card-crashes.md), whose firmware is being built.
 
 ## Questions for the maintainer
 

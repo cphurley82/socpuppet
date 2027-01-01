@@ -334,6 +334,9 @@ FATAL_LINK = 2
 FATAL_ENGINE = 3
 #: The firmware itself.
 FATAL_FIRMWARE = 4
+#: One of the card's sensors: what it measures is past a limit, or it does not
+#: answer.
+FATAL_SENSOR = 5
 
 #: Where the error that `REPORT` is about to report was. The host reads it, as
 #: `FATAL_WHERE`, if that one is `FATAL`, and after that it stays as it is.
@@ -345,12 +348,13 @@ EVENT_INTERRUPT_ENABLE_ENABLED = 1 << 0
 EVENT_INTERRUPT_ENABLE_DISABLED = 1 << 1
 EVENT_INTERRUPT_ENABLE_EVENTS_READ = 1 << 3
 
-#: Reports an error: the frontend counts it in `ERRORS`, and gives it its
-#: number, `ERROR_SEQUENCE`. One that is `FATAL` puts the card in the state
-#: that `FATAL` says, and nothing is counted after it: of what the firmware
-#: writes then, only the record of this error is heard, which is one write of
-#: `EVENT_TAIL`, or of `EVENTS_LOST`. A source or a severity there is not is
-#: refused. Reads as zero.
+#: Reports an error: the frontend counts it in `ERRORS`, or in the telemetry
+#: page if its source is `SENSOR`, and gives it its number, `ERROR_SEQUENCE`.
+#: One that is `FATAL` puts the card in the state that `FATAL` says, and
+#: nothing is counted after it: of what the firmware writes then, only the
+#: record of this error is heard, which is one write of `EVENT_TAIL`, or of
+#: `EVENTS_LOST`. A source or a severity there is not is refused, and so is
+#: `SENSOR` on a card with no telemetry page. Reads as zero.
 REPORT = 0x0BC
 #: Where it arose.
 REPORT_SOURCE_MASK = 0x000000FF
@@ -365,6 +369,9 @@ REPORT_SOURCE_LINK = 2
 REPORT_SOURCE_ENGINE = 3
 #: The firmware itself.
 REPORT_SOURCE_FIRMWARE = 4
+#: One of the card's sensors: what it measures is past a limit, or it does not
+#: answer.
+REPORT_SOURCE_SENSOR = 5
 #: How bad it is.
 REPORT_SEVERITY_MASK = 0x0000FF00
 REPORT_SEVERITY_SHIFT = 8
@@ -378,8 +385,9 @@ REPORT_SEVERITY_FATAL = 3
 
 #: How many errors the card has had since it was powered on or reset, counted
 #: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
-#: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
-#: leaves them as they are.
+#: `ENGINE` and `FIRMWARE`, in the order of their numbers. `SENSOR`'s are in
+#: the telemetry page, in `SENSOR_ERRORS`. Disabling the card leaves them as
+#: they are.
 ERRORS = 0x0C0
 ERRORS_STRIDE = 0x010
 ERRORS_COUNT = 4

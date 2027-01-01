@@ -33,6 +33,11 @@
 #define ACCELERATOR_EVENT_SOURCE_ENGINE   3U
 /* The firmware itself. */
 #define ACCELERATOR_EVENT_SOURCE_FIRMWARE 4U
+/*
+ * One of the card's sensors: what it measures is past a limit, or it does not
+ * answer.
+ */
+#define ACCELERATOR_EVENT_SOURCE_SENSOR   5U
 
 /* How bad it is. */
 #define ACCELERATOR_EVENT_SEVERITY           0x08U
@@ -50,7 +55,8 @@
  * Where exactly, in the source's own terms. For `MEMORY`, bytes from the
  * start of the card's memory. For `LINK`, the switch's port the link was on.
  * For `ENGINE`, the step that failed or that the engine had got to, counted
- * from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.
+ * from 0. For `FIRMWARE`, a number of the firmware's own that is not 0. For
+ * `SENSOR`, the sensor's number.
  */
 #define ACCELERATOR_EVENT_WHERE         0x0CU
 /*
@@ -110,5 +116,13 @@
  * slot, or 0 for none.
  */
 #define ACCELERATOR_EVENT_DUMP 0x1CU
+
+/*
+ * Of an error whose `SOURCE` is `SENSOR`, what the sensor said, a signed
+ * number in the units of its `KIND`.
+ */
+#define ACCELERATOR_EVENT_READING      0x1CU
+/* It said nothing, which is the error: it does not answer. */
+#define ACCELERATOR_EVENT_READING_NONE 2147483648U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_EVENT_H_ */

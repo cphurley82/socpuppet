@@ -18,6 +18,18 @@ LOOKS = 0x000
 #: How many milliseconds there are between two looks.
 LOOK_EVERY = 0x004
 
+#: How many errors whose source is `SENSOR` the card corrected since it was
+#: powered on or reset, counted by the frontend as `ERRORS` are: a sensor past
+#: its warning limit, or one that does not answer.
+SENSOR_ERRORS_CORRECTED = 0x010
+
+#: How many it went on from with something lost: a sensor past its critical
+#: limit.
+SENSOR_ERRORS_CONTAINED = 0x014
+
+#: How many it could not go on from, which is 0 or 1.
+SENSOR_ERRORS_FATAL = 0x018
+
 #: The card's sensors, by number: eight words for each. All zero, which is a
 #: `KIND` of `NONE`, where there is no sensor.
 SENSOR = 0x100

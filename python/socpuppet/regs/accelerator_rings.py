@@ -327,6 +327,9 @@ FATAL_LINK = 2
 FATAL_ENGINE = 3
 #: The firmware itself.
 FATAL_FIRMWARE = 4
+#: One of the card's sensors: what it measures is past a limit, or it does not
+#: answer.
+FATAL_SENSOR = 5
 
 #: Where the error that `FATAL` is about was: an address in the card's memory
 #: for `MEMORY`, or for `FIRMWARE` a number of the firmware's own, or 0 if the
@@ -346,8 +349,9 @@ TELEMETRY = 0x0BC
 
 #: How many errors the card has had since it was powered on or reset, counted
 #: by the frontend: a block for each source, `MEMORY` first, then `LINK`,
-#: `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
-#: leaves them as they are.
+#: `ENGINE` and `FIRMWARE`, in the order of their numbers. `SENSOR`'s are in
+#: the telemetry page, in `SENSOR_ERRORS`. Disabling the card leaves them as
+#: they are.
 ERRORS = 0x0C0
 ERRORS_STRIDE = 0x010
 ERRORS_COUNT = 4

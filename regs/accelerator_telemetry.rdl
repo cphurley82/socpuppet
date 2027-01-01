@@ -3,7 +3,8 @@
 //
 // One map for both sides, since each word is at the same place on either.
 // What firmware may do to a word is said here as the host has it: the card's
-// CPU writes what the host only reads, and reads what the host writes.
+// CPU writes what the host only reads, and reads what the host writes. The
+// counts, `SENSOR_ERRORS`, are the frontend's own, and both only read them.
 //
 // tools/regs.py writes the C header, the Python module and the table in
 // that page from this file. `uv run python tools/lint.py --fix` runs it.
@@ -32,6 +33,21 @@ addrmap accelerator_telemetry {
         desc = "How many milliseconds there are between two looks.";
         field { sw = r; } VALUE[31:0] = 0;
     } LOOK_EVERY @ 0x04;
+
+    reg {
+        desc = "How many errors whose source is `SENSOR` the card corrected since it was powered on or reset, counted by the frontend as `ERRORS` are: a sensor past its warning limit, or one that does not answer.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } SENSOR_ERRORS_CORRECTED @ 0x10;
+
+    reg {
+        desc = "How many it went on from with something lost: a sensor past its critical limit.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } SENSOR_ERRORS_CONTAINED @ 0x14;
+
+    reg {
+        desc = "How many it could not go on from, which is 0 or 1.";
+        field { sw = r; } VALUE[31:0] = 0;
+    } SENSOR_ERRORS_FATAL @ 0x18;
 
     regfile {
         desc = "The card's sensors, by number: eight words for each. All zero, which is a `KIND` of `NONE`, where there is no sensor.";

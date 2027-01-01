@@ -81,6 +81,13 @@
  * with the dump they tell of.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_EIGHTH  8U
+/*
+ * The eighth's, on every card, and telemetry: on a card whose `TELEMETRY` is
+ * not 0 the firmware looks at its sensors and keeps the telemetry page, the
+ * status `TOO_HOT`, and, of an error's record, the source `SENSOR` and its
+ * `READING`.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_NINTH   9U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U

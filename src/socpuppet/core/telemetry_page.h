@@ -12,7 +12,8 @@ namespace socpuppet {
 // The telemetry page of an accelerator card's frontend: what the card's
 // firmware says of its sensors, and the warning limit the host wants for each
 // (docs/models/card-telemetry.md). It keeps the words, each written by one
-// side and read by both, and makes nothing of them.
+// side and read by both, and makes nothing of them. The counts of the
+// sensors' errors are its own, and neither side writes them.
 //
 // Its map is regs/accelerator_telemetry.rdl, and offsets here count from the
 // start of the page.
@@ -27,6 +28,10 @@ class TelemetryPage {
   bool WriteFromTheHost(std::uint64_t offset, std::uint32_t value);
   bool WriteFromTheCpu(std::uint64_t offset, std::uint32_t value);
 
+  // Counts an error whose source is a sensor, of a severity as `REPORT` has
+  // it, from ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED up.
+  void CountAnError(std::uint32_t severity);
+
  private:
   static constexpr std::uint64_t kWordBytes = 4;
   static constexpr std::uint64_t kSensorsEnd =
@@ -36,6 +41,8 @@ class TelemetryPage {
   // Whether there is a word at `offset`, and whether it is the host's.
   static bool HasWordAt(std::uint64_t offset);
   static bool IsTheHosts(std::uint64_t offset);
+  // Whether the word there is a count, which the page itself writes.
+  static bool IsACount(std::uint64_t offset);
 
   // Every word up to the last sensor's, those there are not among them.
   std::array<std::uint32_t, kSensorsEnd / kWordBytes> words_{};

@@ -413,6 +413,11 @@
 #define ACCELERATOR_RINGS_FATAL_ENGINE   3U
 /* The firmware itself. */
 #define ACCELERATOR_RINGS_FATAL_FIRMWARE 4U
+/*
+ * One of the card's sensors: what it measures is past a limit, or it does not
+ * answer.
+ */
+#define ACCELERATOR_RINGS_FATAL_SENSOR   5U
 
 /*
  * Where the error that `FATAL` is about was: an address in the card's memory
@@ -439,8 +444,9 @@
 /*
  * How many errors the card has had since it was powered on or reset, counted
  * by the frontend: a block for each source, `MEMORY` first, then `LINK`,
- * `ENGINE` and `FIRMWARE`, in the order of their numbers. Disabling the card
- * leaves them as they are.
+ * `ENGINE` and `FIRMWARE`, in the order of their numbers. `SENSOR`'s are in
+ * the telemetry page, in `SENSOR_ERRORS`. Disabling the card leaves them as
+ * they are.
  */
 #define ACCELERATOR_RINGS_ERRORS        0x0C0U
 #define ACCELERATOR_RINGS_ERRORS_STRIDE 0x010U

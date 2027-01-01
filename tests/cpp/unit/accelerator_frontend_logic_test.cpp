@@ -1,6 +1,7 @@
 #include "socpuppet/core/accelerator_frontend_logic.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -953,6 +954,55 @@ TEST(WhenTheCpuAcknowledgesTheWarningLimitAskedFor, ItsInterruptStops) {
   EXPECT_FALSE(rig.frontend.CpuInterrupting());
 }
 
+// Where the page has the count of a sensor's errors of each severity.
+constexpr std::array kSensorErrors = {
+    ACCELERATOR_TELEMETRY_SENSOR_ERRORS_CORRECTED,
+    ACCELERATOR_TELEMETRY_SENSOR_ERRORS_CONTAINED,
+    ACCELERATOR_TELEMETRY_SENSOR_ERRORS_FATAL,
+};
+
+// What the firmware writes to `REPORT` for an error of a sensor.
+constexpr std::uint32_t SensorError(std::uint32_t severity) {
+  return (ACCELERATOR_FRONTEND_REPORT_SOURCE_SENSOR
+          << ACCELERATOR_FRONTEND_REPORT_SOURCE_SHIFT) |
+         (severity << ACCELERATOR_FRONTEND_REPORT_SEVERITY_SHIFT);
+}
+
+TEST(WhenTheFirmwareReportsErrorsOfASensor, TheTelemetryPageCountsThem) {
+  Rig rig(kWithTelemetry);
+
+  for (const std::uint32_t severity : {
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED,
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED,
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED,
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_CONTAINED,
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_CONTAINED,
+           ACCELERATOR_FRONTEND_REPORT_SEVERITY_FATAL,
+       }) {
+    rig.CpuWrite(ACCELERATOR_FRONTEND_REPORT, SensorError(severity));
+  }
+
+  std::array<std::uint32_t, kSensorErrors.size()> counts{};
+  for (std::size_t index = 0; index < kSensorErrors.size(); ++index) {
+    counts[index] = rig.HostRead(ACCELERATOR_RINGS_SIZE + kSensorErrors[index]);
+  }
+  EXPECT_EQ(counts, (std::array{3U, 2U, 1U}));
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_ERROR_SEQUENCE), 6U);
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_FATAL),
+            ACCELERATOR_RINGS_FATAL_SENSOR);
+}
+
+TEST(WhenTheFirmwareReportsAnErrorOfASensorOnACardWithNoTelemetryPage,
+     TheWriteIsRefused) {
+  Rig rig({.reports_errors = true});
+
+  EXPECT_FALSE(rig.CpuWrite(
+      ACCELERATOR_FRONTEND_REPORT,
+      SensorError(ACCELERATOR_FRONTEND_REPORT_SEVERITY_CORRECTED)));
+
+  EXPECT_EQ(rig.HostRead(ACCELERATOR_RINGS_ERROR_SEQUENCE), 0U);
+}
+
 TEST(WhenOneSideWritesAWordOfTheTelemetryPageThatTheOtherDoes,
      TheWriteIsRefused) {
   Rig rig(kWithTelemetry);
@@ -968,12 +1018,24 @@ TEST(WhenOneSideWritesAWordOfTheTelemetryPageThatTheOtherDoes,
       CpusSensor(0, ACCELERATOR_TELEMETRY_SENSOR_WARNING_ASKED), 1));
 }
 
+TEST(WhenEitherSideWritesACountOfASensorsErrors, TheWriteIsRefused) {
+  Rig rig(kWithTelemetry);
+
+  for (const auto count : kSensorErrors) {
+    EXPECT_FALSE(rig.HostWrite(ACCELERATOR_RINGS_SIZE + count, 1))
+        << "at " << count;
+    EXPECT_FALSE(rig.CpuWrite(ACCELERATOR_FRONTEND_SIZE + count, 1))
+        << "at " << count;
+  }
+}
+
 TEST(WhenThereIsNoWordAtAPlaceInTheTelemetryPage, AnAccessIsRefused) {
   Rig rig(kWithTelemetry);
 
   for (const std::uint64_t within : {
            // Between the page's own words and the first sensor's.
            std::uint64_t{ACCELERATOR_TELEMETRY_LOOK_EVERY} + 4,
+           std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR_ERRORS_FATAL} + 4,
            std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR} - 4,
            // In the middle of a word.
            std::uint64_t{ACCELERATOR_TELEMETRY_SENSOR} + 1,

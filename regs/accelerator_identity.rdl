@@ -22,6 +22,7 @@ enum accelerator_identity_interface_e {
     SIXTH = 6 { desc = "The fifth's, and errors: on a card whose `STATUS.ERRORS` is set the firmware reports each error it has and writes a record of it in the event ring, and the status `MEMORY_ERROR`."; };
     SEVENTH = 7 { desc = "The sixth's, on every card, with errors or without, which `STATUS.ERRORS` alone says; and activations: `ACTIVATE`, `DEACTIVATE`, a response's `ENGINES`, the identity's `ENGINES`, the `ENGINE` of an error's record, and the statuses `NO_ENGINE` and `ACTIVATED`."; };
     EIGHTH = 8 { desc = "The seventh's, on every card, and crashes: an engine that fails is reset by itself, the status `CRASHED`, an `ACTIVATE` that restarts an activation, the identity's `RETIRED`, and, of an error's record, `CRASH` and `DUMP`, with the dump they tell of."; };
+    NINTH = 9 { desc = "The eighth's, on every card, and telemetry: on a card whose `TELEMETRY` is not 0 the firmware looks at its sensors and keeps the telemetry page, the status `TOO_HOT`, and, of an error's record, the source `SENSOR` and its `READING`."; };
 };
 
 addrmap accelerator_identity {

@@ -27,6 +27,9 @@ SOURCE_LINK = 2
 SOURCE_ENGINE = 3
 #: The firmware itself.
 SOURCE_FIRMWARE = 4
+#: One of the card's sensors: what it measures is past a limit, or it does not
+#: answer.
+SOURCE_SENSOR = 5
 
 #: How bad it is.
 SEVERITY = 0x08
@@ -41,7 +44,8 @@ SEVERITY_FATAL = 3
 #: Where exactly, in the source's own terms. For `MEMORY`, bytes from the
 #: start of the card's memory. For `LINK`, the switch's port the link was on.
 #: For `ENGINE`, the step that failed or that the engine had got to, counted
-#: from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.
+#: from 0. For `FIRMWARE`, a number of the firmware's own that is not 0. For
+#: `SENSOR`, the sensor's number.
 WHERE = 0x0C
 #: It is not known where, as for an error the memory's log had no room for, or
 #: an engine that could not say its step.
@@ -88,3 +92,9 @@ ENGINE_CRASH_RETIRED = 5
 #: (regs/accelerator_dump.rdl) the card wrote for it, after the ring's last
 #: slot, or 0 for none.
 DUMP = 0x1C
+
+#: Of an error whose `SOURCE` is `SENSOR`, what the sensor said, a signed
+#: number in the units of its `KIND`.
+READING = 0x1C
+#: It said nothing, which is the error: it does not answer.
+READING_NONE = 2147483648
