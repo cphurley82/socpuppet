@@ -737,9 +737,8 @@ class TestAnEnginesSignsOfLife:
         said = [value for value, _ in itertools.groupby(seen[:200])]
         assert len(said) == len(set(said))
 
-    @pytest.mark.engine_needs(WAIT)
-    def test_read_as_zero_once_a_list_that_waited_has_ended(self, card):
-        card.play(a_wait_begins(card))
+    def test_read_as_zero_once_a_list_that_took_long_has_ended(self, card):
+        card.play(a_long_step_begins(card))
         card.platform.run(sp.ms(10))
         card.play(card.abort())
         card.play(card.until_ended())
@@ -747,27 +746,37 @@ class TestAnEnginesSignsOfLife:
         assert self.look(card) == 0
 
 
-@pytest.mark.engine_needs(WAIT)
 class TestAnAbort:
-    def test_ends_the_list_at_the_step_that_waits(self, card):
+    def test_ends_the_list_in_the_middle_of_a_step(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.abort()
             return (yield from card.until_ended())
 
         assert card.play(part()) == refused(tensor_engine.FAULT_ABORTED, at=1)
 
+    def test_is_heard_within_10_ms(self, card):
+        def part():
+            yield from a_long_step_begins(card)
+            # A while into the step, not as it begins.
+            yield sp.wait(sp.ms(5))
+            yield from card.abort()
+            yield sp.wait(sp.ms(10))
+            return (yield from card.how_it_ended())
+
+        assert card.play(part()) == refused(tensor_engine.FAULT_ABORTED, at=1)
+
     def test_leaves_the_steps_before_done_and_the_rest_not(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.abort()
             yield from card.until_ended()
-            # Nor does the word they waited for start them again.
-            yield sp.write32(FLAG.address, 1)
+            # Nor does the word that a wait was for start them again.
+            yield sp.write32(LONG, 1)
             yield from card.a_while()
-            return (yield from look_at(B, SEEN, D))
+            return (yield from look_at(B, D))
 
-        assert card.play(part()) == [SPAM, 0, 0]
+        assert card.play(part()) == [SPAM, 0]
 
     def test_interrupts_as_any_error_does(self, card):
         def part():
@@ -775,22 +784,20 @@ class TestAnAbort:
                 tensor_engine.INTERRUPT_ENABLE,
                 tensor_engine.INTERRUPT_ENABLE_ERROR,
             )
-            yield from a_wait_begins(card)
-            waiting = yield from card.is_interrupted()
+            yield from a_long_step_begins(card)
+            before = yield from card.is_interrupted()
             yield from card.abort()
             yield from card.until_ended()
-            return waiting, (yield from card.is_interrupted())
+            return before, (yield from card.is_interrupted())
 
         assert card.play(part()) == (False, True)
 
     def test_does_not_stop_the_next_list(self, card):
         def part():
-            yield from a_wait_begins(card)
+            yield from a_long_step_begins(card)
             yield from card.abort()
             yield from card.until_ended()
-            yield from a_wait_begins(card)
-            yield sp.write32(FLAG.address, 1)
-            return (yield from card.until_ended())
+            return (yield from card.carry_out([copy(A, B), copy(B, C)]))
 
         assert card.play(part()) == DONE
 
@@ -799,9 +806,8 @@ class TestAnAbort:
             yield from card.carry_out([copy(A, B)])
             yield from card.abort()
             unchanged = yield from card.how_it_ended()
-            yield from a_wait_begins(card)
-            yield sp.write32(FLAG.address, 1)
-            return unchanged, (yield from card.until_ended())
+            ended = yield from card.carry_out([copy(A, B), copy(B, C)])
+            return unchanged, ended
 
         assert card.play(part()) == (DONE, DONE)
 

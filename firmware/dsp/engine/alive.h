@@ -6,6 +6,8 @@
  * long says, as it goes round, that it does. Nothing else beats for it: a
  * firmware that is stuck somewhere stops saying so, and that is how the CPU
  * finds it out.
+ *
+ * As often, it looks whether the CPU has asked for the list to be stopped.
  */
 #ifndef SOCPUPPET_FIRMWARE_DSP_ENGINE_ALIVE_H_
 #define SOCPUPPET_FIRMWARE_DSP_ENGINE_ALIVE_H_
@@ -25,6 +27,16 @@
 /* Has the compiler keep what follows out of a loop's way. */
 #define SELDOM(condition) __builtin_expect(condition, 0)
 
+/* Ends the list, as the CPU has asked, and has the firmware start afresh. */
+_Noreturn void stop_the_list(void);
+
+static inline void stop_if_asked(void)
+{
+	if (mailbox_read(DSP_ENGINE_MAILBOX_ASKED) & DSP_ENGINE_MAILBOX_ASKED_ABORT) {
+		stop_the_list();
+	}
+}
+
 /* When the next sign of life is due, by dsp_cycles(). */
 extern uint32_t next_sign_of_life;
 
@@ -39,7 +51,8 @@ static inline void put_off_the_next_sign(void)
 
 /*
  * The list is still being worked on. To be called at least every 3 ms or so.
- * It costs a few instructions: the sign itself is given only once it is due.
+ * It costs a few instructions: the sign itself is given only once it is due,
+ * and only then does it look whether the CPU wants the list stopped.
  * 💡 It calls no function, so that one that calls it and no other need save
  * no registers.
  */
@@ -48,6 +61,7 @@ static inline void still_at_it(void)
 	if (SELDOM((int32_t)(dsp_cycles() - next_sign_of_life) >= 0)) {
 		put_off_the_next_sign();
 		mailbox_write(DSP_ENGINE_MAILBOX_ALIVE, 1);
+		stop_if_asked();
 	}
 }
 

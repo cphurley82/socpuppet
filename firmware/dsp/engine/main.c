@@ -57,9 +57,8 @@ static uint32_t carry_out_the_list(void)
 	put_off_the_next_sign();
 	for (uint32_t index = 0; index < length; ++index) {
 		mailbox_write(DSP_ENGINE_MAILBOX_STEP, index);
-		if (mailbox_read(DSP_ENGINE_MAILBOX_ASKED) & DSP_ENGINE_MAILBOX_ASKED_ABORT) {
-			return TENSOR_ENGINE_FAULT_ABORTED;
-		}
+		/* A list of short steps may be over before a sign is due. */
+		stop_if_asked();
 		const uint32_t fault = carry_out_step(list, index);
 
 		if (fault != TENSOR_ENGINE_FAULT_NONE) {

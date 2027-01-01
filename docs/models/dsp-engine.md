@@ -77,7 +77,7 @@ It is some 1,500 lines of C in `firmware/dsp/engine`, and `main.c` is the place 
 3. **It takes the list**: where it is, and how many steps it has, from the mailbox.
 4. **For each step** it writes the step's number in the mailbox, stops if the CPU has asked it to (`ABORT`), and copies the descriptor out of the card's memory.
 5. **It looks at everything the step says before it writes anything** (`step.c`, and then the operation's own function): how many operands, that each tensor is in the memory it is given and starts at a multiple of 4, that each length is what the shape says, and that each index is of a row there is. A step that fails is refused, with nothing written.
-6. **It carries the step out**, 32 floats at a time where it can. In each loop that can be long it says now and then that it is alive.
+6. **It carries the step out**, 32 floats at a time where it can. In each loop that can be long it says now and then that it is alive, and looks whether the CPU wants the list stopped.
 7. **It writes how the list ended** in the mailbox. That is the moment `STATUS` changes and the CPU is interrupted. Then it sleeps again.
 
 Shapes are worked out in 64 bits and stop growing past the longest tensor there may be, 256 MiB, so that `rows × columns × 4` cannot come round to a small number again.
@@ -88,8 +88,9 @@ A step may take seconds, and from outside a long one looks just like a firmware 
 
 💡 **The beat comes of the firmware's work, and of nothing else.** A timer that beat beside the core would go on for a firmware that is stuck, and say that all is well. So each loop of the firmware that can be long calls `still_at_it()` as it goes round (`alive.h`), and that writes `ALIVE` in the mailbox. The beat is how many milliseconds into the list the last such write came. Nobody writes, and it stands still.
 
+- **With each sign it looks for an `ABORT`.** If there is one, the firmware says that the list was stopped and starts again from the top. ⚠️ A step stopped halfway has written a part of its result.
 - **When a sign is due** the firmware reads off the core's count of its own cycles, with no interrupt and no access to the bus, and so at the cost of a few instructions. There is one at least every 2 ms of a long step.
-- **What that costs:** a long multiply takes 3 % more time than without it. Attention with heads of 32 numbers takes 11 % more, since its sums are so short that the few instructions count.
+- **What that costs**, in simulated time: a multiply of large matrices takes up to 4 % more than without it, attention with heads of 32 numbers 11 %, and an operation that goes number by number, such as `INTEGER` or `SOFTMAX`, from a fifth to a third. The less there is to do each time round a loop, the more the few instructions count.
 - ⚠️ **A firmware stuck in a loop that says it is alive beats on.** The beat says that work goes on, not that it gets anywhere. 🎓 That is so of any sign of life: a real chip's watchdog is fooled by the same bug.
 
 ### When the firmware goes wrong

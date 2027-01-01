@@ -71,7 +71,7 @@ So **the engine has to say that it is alive**. It gets a register, `PROGRESS`, w
 
 An engine also has to look for an `ABORT` as often as it beats. That is what makes `DEAF` fair: an engine in the middle of a long step has 100 ms to notice, and needs 10.
 
-🎭 The stand-in works in no simulated time, so what beats is its `WAIT`. The [DSP engine](dsp-engine.md), whose steps take time, beats from inside its long loops. 🚧 It has to look for an `ABORT` there too, where today it looks between steps.
+🎭 The stand-in works in no simulated time, so what beats is its `WAIT`. The [DSP engine](dsp-engine.md), whose steps take time, beats from inside its long loops, and looks for an `ABORT` there.
 
 ### Making one happen
 
