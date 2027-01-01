@@ -117,6 +117,7 @@ class ErrorReports:
         hit: Work | None = None,
         engine: int | None = None,
         crash: int = accelerator_event.ENGINE_CRASH_NONE,
+        reading: int | None = None,
     ) -> Steps[None]:
         """Have an error counted, and write the host a record of it.
 
@@ -135,6 +136,7 @@ class ErrorReports:
                 request=0 if hit is None else hit.request,
                 engine=engine if hit is None else hit.engine,
                 crash=crash,
+                reading=reading,
             )
         )
         if severity == accelerator_event.SEVERITY_FATAL:

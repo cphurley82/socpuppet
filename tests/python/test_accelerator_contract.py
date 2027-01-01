@@ -34,7 +34,7 @@ from accelerator_mlp import (
 )
 from card_kinds import (
     CARD_KINDS,
-    KINDS_THAT_CONTAIN_A_CRASH,
+    KINDS_THAT_LOOK_AT_THEIR_SENSORS,
     STAND_IN,
     STAND_IN_FROM_HOST,
     ZEPHYR,
@@ -118,8 +118,8 @@ def a_card_runs(request, firmware):
 
     run.firmware_name = FIRMWARE_NAMES[request.param]
     run.interface_version = (
-        accelerator_identity.INTERFACE_VERSION_EIGHTH
-        if request.param in KINDS_THAT_CONTAIN_A_CRASH
+        accelerator_identity.INTERFACE_VERSION_NINTH
+        if request.param in KINDS_THAT_LOOK_AT_THEIR_SENSORS
         else accelerator_identity.INTERFACE_VERSION_SEVENTH
     )
     return run

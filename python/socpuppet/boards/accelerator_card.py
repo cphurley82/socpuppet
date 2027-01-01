@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 from socpuppet.accelerator_boot import CardImages
 from socpuppet.accelerator_firmware import AcceleratorFirmware
+from socpuppet.accelerator_sensors import SensorsAt
 from socpuppet.boards.boot import Boot, from_host, from_rom
 from socpuppet.boards.cpu_kit import (
     CpuKit,
@@ -201,6 +202,13 @@ def scripted_firmware() -> AcceleratorFirmware:
         port=PORT_BASE,
         memory=MEMORY_BASE,
         memory_errors=MEMORY_ERRORS_BASE,
+        sensors=SensorsAt(
+            controller=SENSORS_BASE,
+            board=BOARD_SENSOR,
+            engines=ENGINES_SENSOR,
+            memory=MEMORY_SENSOR,
+            power=POWER_SENSOR,
+        ),
     )
 
 
@@ -366,7 +374,7 @@ def add_accelerator_function(
     the power it draws (`card.sensors`), on an I2C bus of its CPU's, and its
     frontend has a page where the host reads what they say
     (docs/models/card-telemetry.md). Such a card reports its `errors` too.
-    🚧 No firmware looks at them yet.
+    🎭 The stand-in looks at them. 🚧 The real firmware does not yet.
     """
     if not 1 <= engines <= MOST_ENGINES:
         raise ValueError(
