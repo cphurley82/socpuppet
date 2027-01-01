@@ -18,9 +18,8 @@ STAND_IN_FROM_HOST = "the stand-in, booted by its host"
 ZEPHYR = "Zephyr"
 ZEPHYR_FROM_HOST = "Zephyr, booted by its host"
 CARD_KINDS = (STAND_IN, STAND_IN_FROM_HOST, ZEPHYR, ZEPHYR_FROM_HOST)
-#: 🚧 Those whose firmware contains a crash (docs/models/card-crashes.md). The
-#: Zephyr application's two kinds belong here once it does.
-KINDS_THAT_CONTAIN_A_CRASH = (STAND_IN, STAND_IN_FROM_HOST)
+#: Those whose firmware contains a crash (docs/models/card-crashes.md).
+KINDS_THAT_CONTAIN_A_CRASH = CARD_KINDS
 
 
 def programs_of(kind, firmware, *, from_rom=False):

@@ -772,7 +772,7 @@ With `engines_are_dsps=True` each of them is [a processor with firmware of its o
 
 ### A workload that crashes
 
-An engine can hang or crash. The card then saves what may explain it, resets that engine alone, and tells the one user it concerns, who restarts the workload when they like. 🎭 The stand-in for the firmware does this. 🚧 The Zephyr firmware does not yet, so there an engine that hangs stays so until the whole card is reset, and 🧵 the runtime has no call for a restart. [The card's crashes](card-crashes.md) is the page.
+An engine can hang or crash. The card then saves what may explain it, resets that engine alone, and tells the one user it concerns, who restarts the workload when they like. The Zephyr firmware does this, and so does 🎭 its stand-in. 🚧 The runtime has no call for a restart yet. [The card's crashes](card-crashes.md) is the page.
 
 ### Telemetry
 
@@ -791,7 +791,7 @@ A card described with `errors=True, telemetry=True` has 🎭 **sensors**, stand-
 | Several users of one card: runs at once, a user that leaves, a card reset or closed beneath them, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_users.py tests/python/test_accelerator_channels_contract.py` | the build; the Zephyr firmware for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What any firmware of a card that reports its errors has to do, on 🎭 the stand-in for it and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_errors_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | 🧵 The runtime reading a card's errors, and bringing back a card that has died, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_host_errors.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "not Zephyr"` runs the rest alone |
-| An engine that crashes: how the card notices, what it tells whom, the dump, the restart, and a neighbour that never notices, on 🎭 the stand-in for the firmware | `uv run pytest tests/python/test_accelerator_crashes_contract.py tests/python/test_accelerator_crash_dumps_contract.py` | the build |
+| An engine that crashes: how the card notices, what it tells whom, the dump, the restart, and a neighbour that never notices, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_crashes_contract.py tests/python/test_accelerator_crash_dumps_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half |
 | Several engines on one card: runs at once, activations, every refusal, and in what order things happen, on 🎭 the stand-in for the firmware and on the Zephyr firmware | `uv run pytest tests/python/test_accelerator_engines_contract.py` | the build; the Zephyr firmware and the boot ROMs for its Zephyr half, and `-k "stand-in"` runs the other half alone |
 | What goes wrong with several engines at work: the record names the engine, only programs that use the link fail with it, and the worse of two reasons wins, on both firmwares | `uv run pytest tests/python/test_accelerator_engine_errors_contract.py` | the same |
 | Four cards beneath one host, each found, enabled and given jobs, with jobs in flight on all four at once | `uv run pytest tests/python/test_accelerator_cards.py` | the build; the Zephyr firmware for its Zephyr half |

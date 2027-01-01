@@ -149,7 +149,7 @@ Of that step nothing is written, and no step after it is begun. What the registe
 | `TRAPPED` | `ERROR` | 0 | the step, and `TRAPPED` | as for any error | does nothing: no list is under way |
 | `NONSENSE` | `BUSY`, `DONE` and `ERROR`, whatever is written to it | all ones | all ones | for as long as any interrupt is enabled | does nothing |
 
-In each of them the engine refuses a `RUN` on the bus. A reset mends it, by its own `RESET` or the card's, and it is as at power-on. [What a card is to make of it](card-crashes.md#what-a-crash-is) is another page's. 🎭 The stand-in firmware does it, and 🚧 the Zephyr firmware does not yet.
+In each of them the engine refuses a `RUN` on the bus. A reset mends it, by its own `RESET` or the card's, and it is as at power-on. [What a card is to make of it](card-crashes.md#what-a-crash-is) is another page's. The Zephyr firmware does it, and so does 🎭 its stand-in.
 
 The failure is the operation's, so it goes with the program that has the step, to whichever engine that is given. For an engine that is itself past mending, 🧵 Python breaks it where it is placed, once the platform is built: `engine.broken = True`, or `board.card.engines[0].broken = True` on a [card](accelerator-card.md). It hangs with every list from then on, an empty one too, whatever resets it. A list that it was on goes on to its end. With `broken = False` it is well from its next reset on.
 
@@ -280,4 +280,4 @@ The [DSP engine](dsp-engine.md)'s is there to copy from. What the engine does no
 - `src/socpuppet/models/tensor_engine.h` is the SystemC wrapper, a [command device](command-device.md) like the DMA engine.
 - `src/socpuppet/bindings/python_tensor_operations.h` is the table of Python callables, each called through the executor that runs Python for the simulation.
 - `tests/cpp/unit/tensor_engine_logic_test.cpp` says what the logic does, one behaviour each, and `tests/python/test_tensor_engine_stand_in.py` what is the Python table's.
-- `python/socpuppet/zephyr_module/drivers/accelerator/tensor_engine.c` is Zephyr's driver, with its one function in `<socpuppet/drivers/tensor_engine.h>`.
+- `python/socpuppet/zephyr_module/drivers/accelerator/tensor_engine.c` is Zephyr's driver, with its functions in `<socpuppet/drivers/tensor_engine.h>`.
