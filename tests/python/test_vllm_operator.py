@@ -198,6 +198,18 @@ class TestWhenALinkGoesDown:
         assert generation_of(kept.record) == (2, True)
 
 
+class TestWhenTheStepOfAWorkerIsOver:
+    def test_nothing_of_its_own_is_left_in_the_directory(self, kept, tmp_path):
+        before = sorted(tmp_path.iterdir())
+        kept.record.say(0, Word(generation=1))
+        said = sorted(tmp_path.iterdir())
+
+        kept.record.rest(0)
+
+        assert said != before
+        assert sorted(tmp_path.iterdir()) == before
+
+
 class TestWhenEveryWorkersWordComesBeforeALinksInterrupt:
     def test_the_generation_is_not_called_ready(self, kept):
         kept.operator.take_a_link_down(PORT)
