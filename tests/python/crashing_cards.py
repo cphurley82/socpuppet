@@ -5,6 +5,9 @@ and eggs, and an `EventHost` for its event ring. 💡 The crash belongs to a
 program: one of its steps is an operation that has its engine fail
 (`crashing`). Which engine that is, is the card's affair.
 
+The engines are 🎭 stand-ins, or DSP engines whose firmware has operations in
+it that go wrong in the same ways (tests/cpp/dsp/accidents.c).
+
 ⚠️ A firmware that misses a crash waits for ever, so every test ends once
 `PATIENCE` is up, in simulated time.
 """
@@ -14,6 +17,7 @@ import struct
 from typing import NamedTuple
 
 import socpuppet as sp
+import tensor_engines
 from card_kinds import (
     A_MICROSECOND,
     programs_of,
@@ -41,6 +45,11 @@ from socpuppet.regs import (
     tensor_descriptor,
     tensor_engine,
 )
+from tensor_engines import (
+    DSP_ENGINE,
+    STAND_IN,
+    firmware_with_accidents,
+)
 
 OK = accelerator_response.STATUS_OK
 CRASHED = accelerator_response.STATUS_CRASHED
@@ -64,18 +73,25 @@ LONG_ENOUGH = sp.ms(1)
 #: most that a firmware takes to see it after that.
 A_HANG = sp.ms(100)
 SOON_AFTER = sp.ms(5)
+#: How much later than alone another user's answer may come beside a workload
+#: that crashes: it may have to wait for a piece of a dump, and for what else is
+#: done of a crash in one go.
+SPAMS_SHARE = sp.us(100)
 #: The most simulated time a test takes.
 PATIENCE = sp.s(3)
-#: Operations that have their engine fail, by how.
-_FIRST_THAT_FAILS = max(tensor_operations.OPERATIONS) + 1
+#: Operations that have their engine fail, by how. Either kind of engine has
+#: them under these numbers.
 FAILS = {
-    failure: _FIRST_THAT_FAILS + number
-    for number, failure in enumerate(sp.EngineFailure)
+    sp.EngineFailure.HUNG: tensor_engines.LOOP,
+    sp.EngineFailure.DEAF: tensor_engines.DEAFNESS,
+    # A store to where the step's first parameter says: 0, or close to it.
+    sp.EngineFailure.TRAPPED: tensor_engines.STORE,
+    sp.EngineFailure.NONSENSE: tensor_engines.MISCOUNT,
 }
-#: One that fails the first time only (`crashing_the_first_time`), for a test
-#: that gives its card this, and one that no engine has.
-FAILS_ONCE = max(FAILS.values()) + 1
-NO_SUCH_OPERATION = FAILS_ONCE + 1
+#: One that fails the first time only, and one that no engine has. ⚠️ On DSP
+#: engines it is the first time on each, since each counts for itself.
+FAILS_ONCE = tensor_engines.ONCE
+NO_SUCH_OPERATION = 0x1FFF
 #: The step at which a program of `crashing` has its engine fail.
 CRASHES_AT = 2
 
@@ -122,12 +138,11 @@ class Rig(NamedTuple):
             yield from each.enable()
 
 
-def a_card_of(kind, firmware):
+def a_card_of(kind, firmware, engine=STAND_IN):
     """A function that runs `steps(rig)` as the host of a card of `kind`
     (card_kinds.py), once that is up, and returns what they return.
 
-    The card has so many `engines`, and `operations` are more that they can do.
-    It reports its `errors`, unless told not to. With `trace`, the platform
+    The card has so many `engines`, each an `engine` (tensor_engines.py). It reports its `errors`, unless told not to. With `trace`, the platform
     records all that the card sends the host. 🎭 The stand-in takes some time
     over what it does: `each_takes`, over each thing."""
 
@@ -136,7 +151,6 @@ def a_card_of(kind, firmware):
         *,
         engines=2,
         errors=True,
-        operations=None,
         each_takes=A_MICROSECOND,
         trace=False,
     ):
@@ -179,10 +193,12 @@ def a_card_of(kind, firmware):
             engines=engines,
             errors=errors,
             trace=trace,
-            operations={**OPERATIONS_THAT_FAIL_TOO, **(operations or {})},
+            **engines_that_fail(engine),
         )
         board.platform.build()
         programs.load(board.platform, board.card)
+        if engine is DSP_ENGINE:
+            board.card.load_engine_firmware(firmware_with_accidents())
         board.platform.run_until(lambda: bool(returned), timeout=PATIENCE)
         assert returned, "The host's script did not get to its end."
         return returned[0]
@@ -200,6 +216,19 @@ OPERATIONS_THAT_FAIL_TOO = {
     **tensor_operations.OPERATIONS,
     **{number: failing_as(failure) for failure, number in FAILS.items()},
 }
+
+
+def engines_that_fail(engine):
+    """What to tell the board, for a card whose engines are each an `engine`
+    and can fail."""
+    if engine is DSP_ENGINE:
+        return {"engines_are_dsps": True}
+    return {
+        "operations": {
+            **OPERATIONS_THAT_FAIL_TOO,
+            FAILS_ONCE: crashing_the_first_time(),
+        }
+    }
 
 
 def a_float(number):
@@ -304,3 +333,52 @@ def crash_again(rig, activation, *, id_):
     yield from rig.spam.start(activation.handle, a_float(1), id_=id_ + 1)
     assert (yield from rig.spam.next_response()).status == CRASHED
     return id_ + 2
+
+
+class SpamThatCrashes:
+    """A workload of spam's that crashes at every run, and is restarted and
+    run again each time."""
+
+    def __init__(self, rig, *, is_beside_a_run=lambda: False):
+        self._rig = rig
+        self._is_beside_a_run = is_beside_a_run
+        self._ids = itertools.count(3)
+        self.crashes = 0
+        #: How many of them had a dump, and how many came while
+        #: another user's run was under way, if the test says when one is.
+        self.dumps = 0
+        self.beside_a_run = 0
+
+    def start(self):
+        """Have the first run sent."""
+        self._activation = yield from activated(self._rig.spam, crashing())
+        yield from self._run()
+
+    def go_on(self):
+        """If the run has crashed, take its dump, restart it and run it."""
+        for response in (yield from self._rig.spam.take_responses()):
+            if response.status == OK:
+                continue
+            assert response.status == CRASHED
+            self.crashes += 1
+            self.beside_a_run += self._is_beside_a_run()
+            [record] = yield from self._rig.events.take_records()
+            self.dumps += record.dump != 0
+            again = Request(
+                opcode=accelerator_request.OPCODE_ACTIVATE,
+                id=next(self._ids),
+                handle=self._activation.handle,
+            )
+            yield from self._rig.spam.send(again)
+            yield from self._run()
+
+    def _run(self):
+        yield from self._rig.events.give_room()
+        yield from self._rig.spam.start(
+            self._activation.handle, a_float(1), id_=next(self._ids)
+        )
+
+
+def nothing():
+    """What there is to do meanwhile for a host with one user."""
+    yield from ()

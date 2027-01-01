@@ -95,9 +95,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
-        "engine_needs(*what): a test of the tensor engine's contract that "
-        "needs these of the engine: operations, by number, or what else "
-        "tensor_engines.py says an engine may have. For an engine without "
+        "engine_needs(*what): a test of the tensor engine's contract, or of "
+        "a crash, that needs these of the engine: operations, by number, or "
+        "what else tensor_engines.py says an engine may have. For an engine without "
         "them it is skipped, with what is missing "
         "(tensor_engine_fixtures.py).",
     )

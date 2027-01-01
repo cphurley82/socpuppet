@@ -78,9 +78,9 @@ board.platform.build()
 board.card.load_engine_firmware()
 ```
 
-⚠️ Forget the last line and the engines never start.
+⚠️ Forget the last line and the engines never start. To the card's firmware each is then one that hangs and that no reset mends.
 
-All of a card's engines are of one kind, and each of these may touch all of the card's memory. Such a card takes no table of `operations`, which is how 🎭 the stand-in does its arithmetic. 🎭 The stand-in for the card's own firmware works it as it works the other kind. 🚧 The Zephyr firmware has not been tried on one, and the blade, the grid and the boards for a guest have no such cards yet.
+All of a card's engines are of one kind, and each of these may touch all of the card's memory. Such a card takes no table of `operations`, which is how 🎭 the stand-in does its arithmetic. 🎭 The stand-in for the card's own firmware works it as it works the other kind, and [contains its crashes](card-crashes.md). 🚧 The Zephyr firmware has not been tried on one, and the blade, the grid and the boards for a guest have no such cards yet.
 
 ## What the firmware does
 
@@ -123,6 +123,8 @@ Either way the registers are as at power-on from that moment, and the core start
 The handler writes in the mailbox that the firmware has crashed, and the core goes to sleep for good. What the card's CPU then reads is `STATUS` = `ERROR`, the step in `FAILED_AT`, and `TRAPPED` in `FAULT`, where a step that was refused has `STEP`. The steps before it are done and the ones after it are not. The engine refuses every `RUN` until [it is reset](#how-it-is-reset): what the firmware has in its memory is not to be trusted after a fault, and the CPU is to know that before it goes on. ⚠️ A step that crashed may have written part of its result, which one that was refused never has.
 
 ⚠️ Firmware that crashes with no list to carry out has nothing to say so with. The next list finds it out: the engine is `BUSY` and [has no beat](#how-the-cpu-can-tell-that-it-is-alive), as one that hangs.
+
+⚠️ **A reset does not load the firmware again.** It starts the core at the first instruction of what is in the engine's memory. Firmware that has written over itself stays spoiled, and no reset mends it: the card gives such an engine up after three tries ([`RETIRED`](card-crashes.md)). A variable keeps its value too, unless it is one that C starts at zero.
 
 What the MMU does not catch:
 
@@ -180,11 +182,13 @@ The core, its compiler and the `qbox` tree are the DSP core's ([Getting it](dsp-
 uv run cmake --build --preset qbox
 uv run pytest tests/python/test_dsp_engine.py             # what is this engine's alone
 uv run pytest tests/python/test_tensor_*_contract.py      # the contract, on both engines
+uv run pytest tests/python/test_accelerator_crash*.py      # a card's crashes, with both kinds of engine
 uv run ctest --preset qbox -R ADspEnginesMailbox          # the mailbox, which every build has
 ```
 
 - `tests/python/tensor_engines.py` has the engine's entry in the contract's suite: what it has, its tolerance, and its **patience**, how much simulated time a list may take. That is 50 ms. The longest result there may be, of 256 MiB, takes between 5 and 10, and nearly every other step of the suite's well under one.
-- `tests/cpp/dsp/accidents.c` is linked with the firmware into a second image, which stores, loads and calls where it may not, or goes round in circles.
+- `tests/cpp/dsp/accidents.c` is linked with the firmware into a second image, which stores, loads and calls where it may not, goes round in circles, no longer looks for an `ABORT`, loses count of its steps, or writes over its own start.
+- `tests/python/test_accelerator_crashes_contract.py`, with [the rest of its suite](card-crashes.md#how-it-is-tested), puts that image in a card's engines, and has the card's firmware find each of those out.
 - ⚠️ In a build without the core or its compiler these tests are skipped, and say which is missing.
 
 ## What it leaves out

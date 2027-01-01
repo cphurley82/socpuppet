@@ -37,8 +37,9 @@ WAIT = "waiting for a word (WAIT)"
 SIGNS_OF_LIFE = "a sign that it is alive (PROGRESS)"
 OWN_RESET = "a reset of its own (RESET)"
 CRASHES = "word of its own crash (TRAPPED)"
+BREAKABLE = "a way for a test to break it for good (broken)"
 EVERYTHING = frozenset(
-    {REMOTE, ATOMICS, WAIT, SIGNS_OF_LIFE, OWN_RESET, CRASHES}
+    {REMOTE, ATOMICS, WAIT, SIGNS_OF_LIFE, OWN_RESET, CRASHES, BREAKABLE}
 )
 
 #: Each standard operation's name, by its number.
@@ -199,18 +200,25 @@ _LONG_ATTENTION = LongStep(
 
 #: The operations that go wrong, as tests/cpp/dsp/accidents.c numbers them.
 STORE, LOAD, CALL, LOOP = 0x1000, 0x1001, 0x1002, 0x1003
+#: The engine still beats and takes no notice of an ABORT; it says that it
+#: failed at a step that its list does not have; it crashes the first time on
+#: each engine and then does nothing; and it crashes and has spoiled its own program.
+DEAFNESS, MISCOUNT, ONCE, FOR_GOOD = 0x1004, 0x1005, 0x1006, 0x1007
+
+
+def firmware_with_accidents():
+    """The DSP engine's firmware with the operations that go wrong in it
+    (tests/cpp/dsp/accidents.c)."""
+    from socpuppet import _core
+
+    return Path(_core.dsp_engine_firmware).with_name(
+        "dsp_engine_with_accidents.elf"
+    )
 
 
 def load_the_firmware_with_accidents(_, engine):
-    """Loads the DSP engine with its firmware and the operations that go wrong
-    in it (tests/cpp/dsp/accidents.c)."""
-    from socpuppet import _core
-
-    engine.load_firmware(
-        Path(_core.dsp_engine_firmware).with_name(
-            "dsp_engine_with_accidents.elf"
-        )
-    )
+    """Loads the DSP engine with `firmware_with_accidents`."""
+    engine.load_firmware(firmware_with_accidents())
 
 
 #: The one that is a DSP core and firmware (docs/models/dsp-engine.md).

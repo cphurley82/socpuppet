@@ -75,7 +75,7 @@ An engine also has to look for an `ABORT` as often as it beats. That is what mak
 
 ### Making one happen
 
-✅ Built, and 🎭 the stand-in firmware contains it. The engine's arithmetic is a table of Python functions, so a bad one is a function that says [how it fails](tensor-engine.md#an-engine-that-fails-itself) in place of an answer:
+✅ Built, and 🎭 the stand-in firmware contains it. The arithmetic of 🎭 the tensor engine is a table of Python functions, so a bad one is a function that says [how it fails](tensor-engine.md#an-engine-that-fails-itself) in place of an answer:
 
 ```text
 def cursed(operands, parameters):
@@ -301,7 +301,7 @@ What has to hold:
 
 ### What to allow for
 
-Three things about an access to another card, for whoever builds this. All are true of 🎭 the stand-in engine as it is. None has a test: in one kernel, which is how the suite runs its cards, an access to another card is over in the instant it began, so the engine is never found waiting for one.
+Three things about an access to another card, for whoever builds this. All are true of 🎭 the stand-in engine as it is, and the DSP engine makes no such access yet. None has a test: in one kernel, which is how the suite runs its cards, an access to another card is over in the instant it began, so the engine is never found waiting for one.
 
 - ⚠️ **It has no beat.** `PROGRESS` stands still from when the engine asks until it is answered, so a well engine that waits longer than 100 ms for an answer looks `HUNG`. How long that is in simulated time depends on how the cards are run:
   - In one kernel, and across processes that run [free](../placement.md#free-or-in-step), it takes none, so 100 ms is safe.
@@ -384,7 +384,8 @@ What the user has to do depends on what their program keeps:
 
 And beside it:
 
-- Each reason, on each firmware: the statuses, the record, and in what order they came.
+- Each reason, on each firmware, and on 🎭 the stand-in with DSP engines too: the statuses, the record, and in what order they came. 💡 A DSP engine is not told how to fail. Its firmware has bugs put in it ([`accidents.c`](dsp-engine.md#building-and-testing-it)): a store to address 0, a loop with no end, one that never looks for an `ABORT`, and a count of steps that is wrong.
+- A DSP engine at one step for longer than 100 ms, which is no hang, with a neighbour's runs answered meanwhile, and the other way about: a neighbour in the middle of such a step while the other engine crashes over and over. And one that has written over its own firmware: three tries, and `RETIRED` (`test_accelerator_crashes_on_dsp_engines.py`).
 - What must not be taken for a crash: a `WAIT` of many simulated seconds, and a run that is under way during a big `LOAD`.
 - An engine that is `broken`: three tries, `RETIRED`, `NO_ENGINE` at the restart, and `FATAL` when it was the last.
 - The dump, in the QEMU guest: read from `/sys/class/devcoredump/`, taken apart by `sp.CrashDump`, and compared with the registers, the descriptors and the tensors that the test put there. That it has nothing of eggs's, whose tensors are filled with a pattern to look for.
@@ -402,12 +403,12 @@ And beside it:
 
 Each piece builds and is tested without the next.
 
-✅ **Every engine answers `PROGRESS` and `RESET`**, the [DSP engine](dsp-engine.md) too, so a firmware may use both without asking which engine its card has. 🎭 The stand-in firmware has been tried on cards with 🎭 tensor engines only.
+✅ **Every engine answers `PROGRESS` and `RESET`**, the [DSP engine](dsp-engine.md) too, so a firmware may use both without asking which engine its card has. 🎭 The stand-in firmware contains the crashes of both kinds, and never asks which it has. 🚧 The DSP engine has no `WAIT` and no way to other cards yet, so what this page says of those has been tried on 🎭 tensor engines only.
 
 | | What | It needs of the engines' milestone | What its tests can say |
 |---|---|---|---|
 | 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on both engines, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
-| 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
+| 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines and with DSP engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, a split model that is loaded again |
 | 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |

@@ -13,13 +13,30 @@ from card_with_an_engine import CardWithAnEngine
 from tensor_engines import ENGINES
 
 
+def skip_unless_it_is_here(engine):
+    """Skip the test if this machine or this build has not got `engine`."""
+    missing = engine.missing()
+    if missing is not None:
+        pytest.skip(f"{engine.name} is not here: {missing}")
+
+
+def skip_unless_it_has_what_is_needed(request, engine):
+    """Skip the test if `engine` lacks what that is marked to need."""
+    lacking = [
+        why
+        for marker in request.node.iter_markers("engine_needs")
+        for needed in marker.args
+        if (why := engine.lacks(needed))
+    ]
+    if lacking:
+        pytest.skip("; ".join(lacking))
+
+
 @pytest.fixture(scope="class", params=ENGINES, ids=lambda engine: engine.name)
 def engine_here(request):
     """Each engine under the contract. One that this machine or this build
     has not got is skipped, with why."""
-    missing = request.param.missing()
-    if missing is not None:
-        pytest.skip(f"{request.param.name} is not here: {missing}")
+    skip_unless_it_is_here(request.param)
     # 💡 A `platform` test's process is its own, so the limit ends with it.
     # Only Linux holds a process to it.
     if sys.platform == "linux":
@@ -36,14 +53,7 @@ def engine(request, engine_here):
 
     A test marked as one this engine is known to fail is expected to.
     """
-    lacking = [
-        why
-        for marker in request.node.iter_markers("engine_needs")
-        for needed in marker.args
-        if (why := engine_here.lacks(needed))
-    ]
-    if lacking:
-        pytest.skip("; ".join(lacking))
+    skip_unless_it_has_what_is_needed(request, engine_here)
     for marker in request.node.iter_markers("engine_fails"):
         name, why = marker.args
         if name == engine_here.name:

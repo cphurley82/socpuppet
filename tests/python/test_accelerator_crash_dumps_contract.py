@@ -6,8 +6,8 @@ one, and is whole before the host hears of the crash
 test_accelerator_crashes_contract.py, and the host in front of both is in
 crashing_cards.py.
 
-Every test runs with each kind of card whose firmware contains a crash
-(card_kinds.py).
+Every test runs with each kind of card whose firmware contains a crash, and
+with each kind of engine (crashing_card_fixtures.py).
 """
 
 import itertools
@@ -15,7 +15,6 @@ import itertools
 import pytest
 
 import socpuppet as sp
-from card_kinds import KINDS_THAT_CONTAIN_A_CRASH
 from card_programs import FLOAT, adding
 from crash_dumps import Section, take_apart
 from crashing_cards import (
@@ -25,7 +24,6 @@ from crashing_cards import (
     LONG_ENOUGH,
     NO_SUCH_OPERATION,
     OK,
-    a_card_of,
     a_float,
     activated,
     crash_again,
@@ -48,7 +46,9 @@ from socpuppet.regs import (
     tensor_descriptor,
     tensor_engine,
 )
+from tensor_engines import BREAKABLE
 
+pytest_plugins = ["crashing_card_fixtures"]
 pytestmark = pytest.mark.platform
 
 HUNG = accelerator_event.ENGINE_CRASH_HUNG
@@ -66,12 +66,6 @@ MOMENTS_OF_A_CRASH = [sp.us(moment) for moment in range(0, 700, 14)]
 #: What a host writes over the event ring and the start of the room behind it,
 #: which is as far as the dump of `crashing` goes.
 THE_HOSTS_OWN = b"spam" * 1024
-
-
-@pytest.fixture(params=KINDS_THAT_CONTAIN_A_CRASH)
-def on_a_card(request, firmware):
-    """Runs `steps(rig)` as the host of a card (`a_card_of`)."""
-    return a_card_of(request.param, firmware)
 
 
 def dump_of(rig, record):
@@ -317,6 +311,7 @@ class TestTheDumpOfACrash:
         assert len(steps_in_it) == 16 * tensor_descriptor.SIZE
         assert word(steps_in_it, 0) == FAILS[sp.EngineFailure.NONSENSE]
 
+    @pytest.mark.engine_needs(BREAKABLE)
     def test_leaves_out_a_tensor_of_another_cards(self, on_a_card):
         def steps(rig):
             program = sp.Program()
@@ -351,6 +346,7 @@ class TestTheDumpOfACrash:
         [-0x1000, 0x40_0000],
         ids=["before it", "after it"],
     )
+    @pytest.mark.engine_needs(BREAKABLE)
     def test_leaves_out_a_tensor_that_is_not_in_the_programs_memory(
         self, on_a_card, moved_by
     ):
@@ -678,6 +674,7 @@ class TestAPieceOfADump:
         assert max(written) <= 4096
 
 
+@pytest.mark.engine_needs(BREAKABLE)
 class TestTheLastEngineOfACardThatIsSlow:
     def test_is_given_up_only_once_its_crash_has_been_told(self, on_a_card):
         def steps(rig):

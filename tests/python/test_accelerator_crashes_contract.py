@@ -5,8 +5,8 @@ One user's workload is stopped and its engine mended, and nobody else notices
 suite's (test_accelerator_crash_dumps_contract.py), and the host in front of
 both is in crashing_cards.py.
 
-Every test runs with each kind of card whose firmware contains a crash
-(card_kinds.py).
+Every test runs with each kind of card whose firmware contains a crash, and
+with each kind of engine (crashing_card_fixtures.py).
 """
 
 import itertools
@@ -15,7 +15,6 @@ from typing import NamedTuple
 import pytest
 
 import socpuppet as sp
-from card_kinds import KINDS_THAT_CONTAIN_A_CRASH
 from card_programs import FLOAT, adding, exporting, of_steps, waiting_for_a_word
 from crashing_cards import (
     A_HANG,
@@ -27,25 +26,27 @@ from crashing_cards import (
     NO_SUCH_OPERATION,
     OK,
     SOON_AFTER,
-    a_card_of,
+    SPAMS_SHARE,
+    SpamThatCrashes,
     a_float,
     activated,
     adds_one,
     crashed,
     crashing,
-    crashing_the_first_time,
     engine_of,
     load_a_big_one,
+    nothing,
     until_it_crashes,
 )
 from socpuppet import tensor_operations
-from socpuppet.accelerator_messages import Event, Request
+from socpuppet.accelerator_messages import Event
 from socpuppet.regs import (
     accelerator_event,
-    accelerator_request,
     accelerator_response,
 )
+from tensor_engines import BREAKABLE, WAIT
 
+pytest_plugins = ["crashing_card_fixtures"]
 pytestmark = pytest.mark.platform
 
 MEMORY_ERROR = accelerator_response.STATUS_MEMORY_ERROR
@@ -61,10 +62,6 @@ DEAF = accelerator_event.ENGINE_CRASH_DEAF
 TRAPPED = accelerator_event.ENGINE_CRASH_TRAPPED
 NONSENSE = accelerator_event.ENGINE_CRASH_NONSENSE
 RETIRED = accelerator_event.ENGINE_CRASH_RETIRED
-#: How much later than usual an answer may come of a workload beside one that
-#: crashes: the firmware and the DMA engine are shared, so it may have to wait
-#: for a piece of a dump, and for what else is done of a crash in one go.
-SPAMS_SHARE = sp.us(100)
 #: How each failure is told, and the step that the card says it was at.
 REASONS = [
     pytest.param(sp.EngineFailure.HUNG, HUNG, CRASHES_AT, id="hung"),
@@ -74,12 +71,6 @@ REASONS = [
         sp.EngineFailure.NONSENSE, NONSENSE, UNKNOWN_STEP, id="nonsense"
     ),
 ]
-
-
-@pytest.fixture(params=KINDS_THAT_CONTAIN_A_CRASH)
-def on_a_card(request, firmware):
-    """Runs `steps(rig)` as the host of a card (`a_card_of`)."""
-    return a_card_of(request.param, firmware)
 
 
 class TestARunOnWhichItsEngineCrashes:
@@ -130,6 +121,7 @@ class TestARunOnWhichItsEngineCrashes:
 
         assert on_a_card(steps) == b"spam"
 
+    @pytest.mark.engine_needs(WAIT)
     def test_leaves_the_others_as_they_were(self, on_a_card):
         def steps(rig):
             waits = yield from activated(rig.eggs, waiting_for_a_word(1))
@@ -214,6 +206,7 @@ class TestAnEngineThatHangs:
 
 
 class TestARunThatIsNoCrash:
+    @pytest.mark.engine_needs(WAIT)
     def test_may_wait_for_far_longer_than_a_hang_is(self, on_a_card):
         def steps(rig):
             waits = yield from activated(rig.eggs, waiting_for_a_word(1))
@@ -224,6 +217,7 @@ class TestARunThatIsNoCrash:
 
         assert on_a_card(steps).status == OK
 
+    @pytest.mark.engine_needs(WAIT)
     def test_may_be_under_way_while_the_firmware_is_held_up(self, on_a_card):
         def steps(rig):
             waits = yield from activated(rig.eggs, waiting_for_a_word(1))
@@ -323,9 +317,7 @@ class TestAnActivateThatNamesAnActivation:
             output = yield from rig.spam.output(FLOAT)
             return activation, again, response, output
 
-        activation, again, response, output = on_a_card(
-            steps, operations={FAILS_ONCE: crashing_the_first_time()}
-        )
+        activation, again, response, output = on_a_card(steps)
 
         assert again.status == OK
         assert (again.handle, again.engines) == (
@@ -347,9 +339,7 @@ class TestAnActivateThatNamesAnActivation:
             yield from rig.spam.next_response()
             return (yield from rig.spam.output(FLOAT))
 
-        output = on_a_card(
-            steps, operations={FAILS_ONCE: crashing_the_first_time()}
-        )
+        output = on_a_card(steps)
 
         assert output == a_float(3)
 
@@ -444,15 +434,12 @@ class TestARunOfAProgramThatIsNotActivated:
             identity = yield from rig.spam.identify(id_=4)
             return answers, identity.idle_engines
 
-        answers, idle = on_a_card(
-            steps,
-            engines=1,
-            operations={FAILS_ONCE: (crashing_the_first_time())},
-        )
+        answers, idle = on_a_card(steps, engines=1)
 
         assert answers == [CRASHED, OK]
         assert idle == 1
 
+    @pytest.mark.engine_needs(BREAKABLE)
     def test_gives_it_back_only_once_it_has_answered(self, on_a_card):
         def steps(rig):
             program = yield from rig.spam.load(adding(1), id_=1)
@@ -482,6 +469,7 @@ def crashed_for_good(rig, *, id_=1):
     return activation
 
 
+@pytest.mark.engine_needs(BREAKABLE)
 class TestAnEngineThatNoResetMends:
     def test_is_reset_three_times_and_then_used_no_more(self, on_a_card):
         def steps(rig):
@@ -653,9 +641,7 @@ class TestAProgramThatExportsMemoryAndHasCrashed:
             works = yield from spam.next_response()
             return refused, works, rig.window_is_open()
 
-        refused, works, is_open = on_a_card(
-            steps, operations={FAILS_ONCE: crashing_the_first_time()}
-        )
+        refused, works, is_open = on_a_card(steps)
 
         assert [(each.status, each.detail) for each in refused] == [
             (CRASHED, NOT_STARTED)
@@ -691,7 +677,10 @@ class TestAProgramThatHasCrashed:
 
 
 class TestAWorkloadBesideOneThatCrashesAtEveryRun:
-    @pytest.mark.parametrize("waits", [False, True])
+    @pytest.mark.parametrize(
+        "waits",
+        [False, pytest.param(True, marks=pytest.mark.engine_needs(WAIT))],
+    )
     def test_has_its_answers_right_and_no_later_than_by_a_bound(
         self, on_a_card, waits
     ):
@@ -703,7 +692,7 @@ class TestAWorkloadBesideOneThatCrashesAtEveryRun:
                 alone.append(
                     (yield from eggs.run(waits=waits, meanwhile=nothing))
                 )
-            spam = SpamThatCrashes(rig, eggs)
+            spam = SpamThatCrashes(rig, is_beside_a_run=lambda: eggs.is_waiting)
             yield from spam.start()
             beside = []
             while spam.crashes < 100:
@@ -773,52 +762,3 @@ class EggsAtWork:
             a_float(id_ + 1),
         )
         return AnAnswer(is_right, took)
-
-
-class SpamThatCrashes:
-    """A workload of spam's that crashes at every run, and is restarted and
-    run again each time."""
-
-    def __init__(self, rig, eggs):
-        self._rig = rig
-        self._eggs = eggs
-        self._ids = itertools.count(3)
-        self.crashes = 0
-        #: How many of them had a dump, and how many came while a run of eggs's
-        #: was waiting.
-        self.dumps = 0
-        self.beside_a_run = 0
-
-    def start(self):
-        """Have the first run sent."""
-        self._activation = yield from activated(self._rig.spam, crashing())
-        yield from self._run()
-
-    def go_on(self):
-        """If the run has crashed, take its dump, restart it and run it."""
-        for response in (yield from self._rig.spam.take_responses()):
-            if response.status == OK:
-                continue
-            assert response.status == CRASHED
-            self.crashes += 1
-            self.beside_a_run += self._eggs.is_waiting
-            [record] = yield from self._rig.events.take_records()
-            self.dumps += record.dump != 0
-            again = Request(
-                opcode=accelerator_request.OPCODE_ACTIVATE,
-                id=next(self._ids),
-                handle=self._activation.handle,
-            )
-            yield from self._rig.spam.send(again)
-            yield from self._run()
-
-    def _run(self):
-        yield from self._rig.events.give_room()
-        yield from self._rig.spam.start(
-            self._activation.handle, a_float(1), id_=next(self._ids)
-        )
-
-
-def nothing():
-    """What there is to do meanwhile for a host with one user."""
-    yield from ()
