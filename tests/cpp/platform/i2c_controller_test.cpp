@@ -41,7 +41,9 @@ struct TimingDevice : socpuppet::I2cDevice {
   bool Write(std::uint8_t /*byte*/) override { return true; }
   std::uint8_t Read(bool /*last*/) override { return 0; }
   void Stop() override {}
+  bool HoldsTheClock() override { return holds_the_clock; }
 
+  bool holds_the_clock = false;
   sc_core::sc_time started_at;
   std::string caller;
   sc_core::sc_curr_proc_kind caller_kind = sc_core::SC_NO_PROC_;
@@ -205,6 +207,30 @@ TEST(AStartGivenToAnI2cControllerThatWasResetDuringACommand,
           /*line=*/nullptr, &reset};
 
   EXPECT_EQ(device.started_at - given_at, AByteOnTheBus());
+}
+
+TEST(ACommandGivenWhileADeviceHoldsTheBusesClockLow,
+     IsInProgressUntilTheDeviceLetsGo) {
+  TimingDevice device;
+  device.holds_the_clock = true;
+  std::uint32_t while_held = 0;
+  std::uint32_t after = 0;
+  sc_core::sc_time let_go_at;
+
+  Rig rig{device, [&](BusDriver& bus) {
+            SwitchOn(bus);
+            GiveAStart(bus);
+            bus.WaitFor(10 * AByteOnTheBus());
+            while_held = bus.Read32(I2C_CONTROLLER_STATUS);
+            device.holds_the_clock = false;
+            let_go_at = sc_core::sc_time_stamp();
+            bus.WaitFor(2 * AByteOnTheBus());
+            after = bus.Read32(I2C_CONTROLLER_STATUS);
+          }};
+
+  EXPECT_TRUE(while_held & I2C_CONTROLLER_STATUS_TRANSFER_IN_PROGRESS);
+  EXPECT_GE(device.started_at, let_go_at);
+  EXPECT_FALSE(after & I2C_CONTROLLER_STATUS_TRANSFER_IN_PROGRESS);
 }
 
 }  // namespace

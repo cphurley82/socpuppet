@@ -118,6 +118,12 @@ bool I2cControllerLogic::CarryOut() {
   return true;
 }
 
+bool I2cControllerLogic::ClockIsHeld() const {
+  return std::ranges::any_of(devices_, [](I2cDevice* device) {
+    return device != nullptr && device->HoldsTheClock();
+  });
+}
+
 void I2cControllerLogic::Reset() {
   I2cControllerLogic at_power_on;
   at_power_on.devices_ = devices_;

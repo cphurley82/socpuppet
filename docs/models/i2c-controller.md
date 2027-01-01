@@ -50,6 +50,8 @@ inlet.celsius = 96.0    # and now it is hot
 supply.answers = False  # its solder joint has cracked
 ```
 
+⚠️ A chip can also hold the clock low and never let go, and then nothing moves on the bus, whichever chip it is for. `inlet.holds_the_clock = True` does that: the command under way stays in progress until it is False again, and the firmware needs a patience of its own. The controller looks again every byte's time, so give a run of a platform with a stuck bus an end: `platform.run(sp.ms(10))`, since it never runs out of things to do. Any device of yours can have a `holds_the_clock`.
+
 Each has the registers of its chip, as the chip's public datasheet describes them: a write starts with a pointer, the number of a register, and a read gives the two bytes of the register the pointer was left at. What they leave out is the pin with which a real one says that a limit is passed: nothing happens when you heat one up, until firmware looks. They are written from the datasheets, and claim to be no more than what a driver sees.
 
 ### The registers

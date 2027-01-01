@@ -42,6 +42,10 @@ class I2cControllerLogic {
   // whoever has the time to make them.
   bool CarryOut();
 
+  // Whether a device on the bus holds its clock low, so that nothing moves
+  // on it: the command that waits goes on waiting.
+  bool ClockIsHeld() const;
+
   // Puts the registers back as they are at power-on, and forgets a command
   // that waits. The devices stay on the bus, and hear nothing of it.
   void Reset();

@@ -6,7 +6,9 @@ device, and a bit for the direction. Then bytes go one way or the other,
 each acknowledged by whoever received it, until a stop, or a start again.
 
 A device here is any object with the four methods of `I2cDevice`. Hand it
-to a controller by address: `sp.I2cController(devices={0x51: it})`.
+to a controller by address: `sp.I2cController(devices={0x51: it})`. One that
+can go wrong so that the whole bus is stuck has a `holds_the_clock` as well:
+while it is True, nothing moves on the bus.
 """
 
 from collections.abc import Mapping
@@ -109,6 +111,10 @@ class _Sensor:
 
     `answers` is whether it acknowledges its address. 🧵 Set it to False, and
     it is a sensor whose solder joint has cracked.
+
+    `holds_the_clock` is whether it has gone wrong in a worse way. 🎓 A chip
+    may hold the bus's clock low for a moment, to be given time. One that never
+    lets go stops every transfer there is, with the other chips too.
     """
 
     #: How many bytes each register has, by its number, unless it is 2.
@@ -116,6 +122,7 @@ class _Sensor:
 
     def __init__(self, registers: Mapping[int, int]) -> None:
         self.answers = True
+        self.holds_the_clock = False
         #: What is in the registers that firmware may write.
         self._registers = dict(registers)
         self._pointer = 0

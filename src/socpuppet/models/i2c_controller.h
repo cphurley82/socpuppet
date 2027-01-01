@@ -56,6 +56,9 @@ class I2cController : public CommandDevice<I2cControllerLogic> {
     return cycle_ * static_cast<double>(logic_.CommandCycles());
   }
 
+  // A device that holds the bus's clock low holds every transfer up.
+  bool IsHeldUp() override { return logic_.ClockIsHeld(); }
+
   // One cycle of the controller's clock.
   sc_core::sc_time cycle_;
   I2cControllerLogic logic_;

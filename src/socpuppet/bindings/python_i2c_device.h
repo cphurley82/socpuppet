@@ -13,7 +13,7 @@ namespace socpuppet {
 
 // 🧵 A device on an I2C bus that is a Python object, with the methods
 // `start(read) -> bool`, `write(byte) -> bool`, `read(last) -> int` and
-// `stop()`.
+// `stop()`, and if it can hold the bus's clock low, a `holds_the_clock`.
 //
 // A controller calls a device only from a thread process of its own (see
 // i2c_device.h), so each call can wait for the executor, which runs Python
@@ -48,6 +48,15 @@ class PythonI2cDevice : public I2cDevice {
 
   void Stop() override {
     executor_.Run([this] { device_.attr("stop")(); });
+  }
+
+  bool HoldsTheClock() override {
+    bool holds = false;
+    executor_.Run([&] {
+      holds = pybind11::getattr(device_, "holds_the_clock", pybind11::bool_{})
+                  .cast<bool>();
+    });
+    return holds;
   }
 
  private:

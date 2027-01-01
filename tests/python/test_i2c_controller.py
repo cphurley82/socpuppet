@@ -8,7 +8,7 @@ script driving it as firmware would.
 import pytest
 
 import socpuppet as sp
-from socpuppet.i2c import Ram
+from socpuppet.i2c import Ram, TemperatureSensor
 from socpuppet.regs import i2c_controller as regs
 
 CONTROLLER = 0x1000_0000
@@ -40,6 +40,33 @@ class TestWhenAScriptWritesToARamOnTheBusAndReadsItBack:
 
         assert ram.memory[0x0102] == 0xA5
         assert received == [0xA5]
+
+
+@pytest.mark.platform
+class TestWhenASensorHoldsTheClockLow:
+    def test_a_transfer_to_another_goes_no_further_until_it_lets_go(self):
+        stuck, ram = TemperatureSensor(), Ram()
+        stuck.holds_the_clock = True
+        in_progress = []
+
+        def script():
+            yield from switch_on_at_100_khz()
+            yield sp.write32(CONTROLLER + regs.TRANSMIT, RAM << 1)
+            yield sp.write32(CONTROLLER + regs.COMMAND, START)
+            for holds in (True, False):
+                stuck.holds_the_clock = holds
+                yield sp.wait(sp.ms(1))
+                status = yield sp.read32(CONTROLLER + regs.STATUS)
+                in_progress.append(
+                    bool(status & regs.STATUS_TRANSFER_IN_PROGRESS)
+                )
+
+        platform = master_with_a_controller(script, {RAM: ram, 0x48: stuck})
+        platform.build()
+
+        platform.run()
+
+        assert in_progress == [True, False]
 
 
 def master_with_a_controller(script, devices):
