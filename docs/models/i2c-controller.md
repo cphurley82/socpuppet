@@ -22,6 +22,7 @@ platform.connect(i2c.irq, aplic.source30)
 |---|---|
 | **Registers on the bus** (`cpu`) | A page: a byte to each 32-bit word, read or written as the byte or as the word. |
 | **The interrupt** (`irq`) | Up when a command is done, while firmware has it enabled and has not cleared it. |
+| **The reset** (`reset`) | As it rises, the registers are as at power-on and a command that waits is forgotten. The devices on the bus are chips of their own, and hear nothing of it. |
 
 - **A command** is what firmware writes to `COMMAND`: a start, then a byte written or read, then a stop, any of them together, as the core's specification has it. A start sends the byte in `TRANSMIT`, which is the address and the direction.
 - **A command takes time**: a byte and its acknowledgement are nine of the bus's clocks, and the bus's clock is the controller's, 50 MHz, over five times one more than the prescale. At 100 kHz a byte takes 90 µs. Meanwhile the status says a transfer is in progress, which is what Zephyr's driver waits on.

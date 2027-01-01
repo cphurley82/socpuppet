@@ -447,6 +447,7 @@ Registry BuiltinComponents() {
         TargetPort("cpu", module->cpu),
         // Firmware may poll the status and leave the line alone.
         WireSourcePort("irq", module->irq, /*required=*/false),
+        WireSinkPort("reset", module->reset),
     };
     return Instance{.module = std::move(module), .ports = std::move(ports)};
   });

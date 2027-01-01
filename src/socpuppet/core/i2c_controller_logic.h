@@ -42,6 +42,10 @@ class I2cControllerLogic {
   // whoever has the time to make them.
   bool CarryOut();
 
+  // Puts the registers back as they are at power-on, and forgets a command
+  // that waits. The devices stay on the bus, and hear nothing of it.
+  void Reset();
+
   // Whether the controller's interrupt is up: a command is done, and the
   // interrupt is enabled and not yet cleared.
   bool Interrupting() const;

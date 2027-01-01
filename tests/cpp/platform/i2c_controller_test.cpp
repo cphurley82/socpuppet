@@ -51,25 +51,29 @@ struct TimingDevice : socpuppet::I2cDevice {
 // registers, and its interrupt line.
 //
 // `line`, if given, is pointed at the interrupt line before the run, for a
-// test's thread to look at.
+// test's thread to look at, and `reset` at the reset line, for it to raise.
 struct Rig {
   Rig(socpuppet::I2cDevice& device,
       const std::function<void(BusDriver&)>& at_the_registers,
-      sc_core::sc_signal<bool>** line = nullptr)
+      sc_core::sc_signal<bool>** line = nullptr,
+      sc_core::sc_signal<bool>** reset = nullptr)
       : registers{"registers", [&](BusDriver& bus) {
                     at_the_registers(bus);
                     sc_core::sc_stop();
                   }} {
     if (line != nullptr) *line = &irq;
+    if (reset != nullptr) *reset = &reset_line;
     controller.Attach(kAddress, device);
     registers.socket.bind(controller.cpu);
     controller.irq.bind(irq);
+    controller.reset.bind(reset_line);
     sc_core::sc_start();
   }
 
   socpuppet::I2cController controller{"controller", kFiftyMegahertz};
   BusDriver registers;
   sc_core::sc_signal<bool> irq{"irq"};
+  sc_core::sc_signal<bool> reset_line{"reset_line"};
 };
 
 // Switches the controller on at 100 kHz, with its interrupt if asked.
@@ -152,6 +156,29 @@ TEST(AnI2cControllersInterruptLine, RisesOnceTheCommandIsDone) {
 
   EXPECT_FALSE(before);
   EXPECT_TRUE(after);
+}
+
+TEST(AnI2cControllersInterruptLine, FallsWhenTheControllerIsReset) {
+  TimingDevice device;
+  sc_core::sc_signal<bool>* line = nullptr;
+  sc_core::sc_signal<bool>* reset = nullptr;
+  bool before = false;
+  bool after = true;
+
+  Rig rig{device,
+          [&](BusDriver& bus) {
+            SwitchOn(bus, I2C_CONTROLLER_CONTROL_INTERRUPT_ENABLE);
+            GiveAStart(bus);
+            bus.WaitFor(2 * AByteOnTheBus());
+            before = line->read();
+            reset->write(true);
+            bus.WaitFor({1, sc_core::SC_NS});
+            after = line->read();
+          },
+          &line, &reset};
+
+  EXPECT_TRUE(before);
+  EXPECT_FALSE(after);
 }
 
 }  // namespace

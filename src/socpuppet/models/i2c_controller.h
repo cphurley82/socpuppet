@@ -8,6 +8,7 @@
 #include "socpuppet/core/i2c_controller_logic.h"
 #include "socpuppet/core/i2c_device.h"
 #include "socpuppet/models/command_device.h"
+#include "socpuppet/models/tie_low.h"
 
 namespace socpuppet {
 
@@ -19,10 +20,18 @@ namespace socpuppet {
 // CommandDevice). The devices on its bus are attached by address.
 class I2cController : public CommandDevice<I2cControllerLogic> {
  public:
+  // As it rises, the controller is as at power-on. The devices on its bus
+  // are chips of their own, and are not reset with it.
+  sc_core::sc_in<bool> reset{"reset"};
+
   // `clock_hz` is the controller's clock, which the bus's is made from.
   I2cController(const sc_core::sc_module_name& name, std::uint64_t clock_hz)
       : CommandDevice(name, logic_),
-        cycle_{1.0 / static_cast<double>(clock_hz), sc_core::SC_SEC} {}
+        cycle_{1.0 / static_cast<double>(clock_hz), sc_core::SC_SEC} {
+    SC_METHOD(StartAgain);
+    sensitive << reset.pos();
+    dont_initialize();
+  }
 
   // Puts `device` on the bus at `address`, seven bits. It is not owned,
   // and must stay alive while the simulation runs.
@@ -31,6 +40,15 @@ class I2cController : public CommandDevice<I2cControllerLogic> {
   }
 
  private:
+  void before_end_of_elaboration() override {
+    TieLowIfUnconnected(reset, tied_low_);
+  }
+
+  void StartAgain() {
+    logic_.Reset();
+    LineMayHaveChanged();
+  }
+
   // A command takes its time on the bus, during which the status says a
   // transfer is in progress. A write that is no command takes none.
   sc_core::sc_time TimeToCarryOut() const override {
@@ -40,6 +58,7 @@ class I2cController : public CommandDevice<I2cControllerLogic> {
   // One cycle of the controller's clock.
   sc_core::sc_time cycle_;
   I2cControllerLogic logic_;
+  sc_core::sc_signal<bool> tied_low_{"tied_low"};
 };
 
 }  // namespace socpuppet

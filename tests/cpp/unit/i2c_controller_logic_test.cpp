@@ -120,6 +120,47 @@ TEST(AnI2cControllersRegister, IsReadAndWrittenAByteAtATimeToo) {
   EXPECT_EQ(read[0], 0x2A);
 }
 
+TEST(WhenAnI2cControllerIsReset, ItsRegistersAreAsAtPowerOn) {
+  RecordingDevice device;
+  OnTheBus bus{device};
+  bus.EnableTheInterrupt();
+  Write32(bus.controller, I2C_CONTROLLER_PRESCALE_LOW, 99);
+  bus.Do(I2C_CONTROLLER_COMMAND_START | I2C_CONTROLLER_COMMAND_WRITE,
+         kWriteToTheDevice);
+
+  bus.controller.Reset();
+
+  EXPECT_EQ(Read32(bus.controller, I2C_CONTROLLER_PRESCALE_LOW), 0xFFU);
+  EXPECT_EQ(Read32(bus.controller, I2C_CONTROLLER_CONTROL), 0U);
+  EXPECT_EQ(Read32(bus.controller, I2C_CONTROLLER_STATUS), 0U);
+  EXPECT_FALSE(bus.controller.Interrupting());
+}
+
+TEST(WhenAnI2cControllerIsReset, ACommandThatWaitedIsForgotten) {
+  RecordingDevice device;
+  OnTheBus bus{device};
+  Issue(bus.controller,
+        I2C_CONTROLLER_COMMAND_START | I2C_CONTROLLER_COMMAND_WRITE,
+        kWriteToTheDevice);
+
+  bus.controller.Reset();
+
+  EXPECT_FALSE(bus.controller.CarryOut());
+  EXPECT_TRUE(device.calls.empty());
+}
+
+TEST(WhenAnI2cControllerIsReset, ItsDevicesAreStillOnItsBus) {
+  RecordingDevice device;
+  OnTheBus bus{device};
+
+  bus.controller.Reset();
+  bus.Control(I2C_CONTROLLER_CONTROL_ENABLE);
+  bus.Do(I2C_CONTROLLER_COMMAND_START | I2C_CONTROLLER_COMMAND_WRITE,
+         kWriteToTheDevice);
+
+  EXPECT_EQ(device.calls, std::vector<std::string>{"start write"});
+}
+
 TEST(AnI2cControllerThatIsOff, TakesNoCommand) {
   RecordingDevice device;
   OnTheBus bus{device, /*on=*/false};

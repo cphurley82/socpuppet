@@ -118,6 +118,12 @@ bool I2cControllerLogic::CarryOut() {
   return true;
 }
 
+void I2cControllerLogic::Reset() {
+  I2cControllerLogic at_power_on;
+  at_power_on.devices_ = devices_;
+  *this = at_power_on;
+}
+
 bool I2cControllerLogic::Interrupting() const {
   return interrupt_ &&
          (control_ & I2C_CONTROLLER_CONTROL_INTERRUPT_ENABLE) != 0;

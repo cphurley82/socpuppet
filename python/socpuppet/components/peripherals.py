@@ -551,7 +551,8 @@ class I2cController(Component):
     This is the OpenCores I2C master core, which SiFive's chips have as
     their I2C block and Zephyr's `i2c_sifive` drives. Map `cpu`, its
     registers, on a bus; `irq` is its interrupt, up when a command is done
-    if firmware asked for it. `devices` are on its bus, by their seven-bit
+    if firmware asked for it, and `reset`, as it rises, puts the registers
+    back as at power-on. `devices` are on its bus, by their seven-bit
     address: Python's own (`socpuppet.i2c`), such as a `Ram`.
 
     The model is socpuppet's own, from the core's specification.
@@ -562,6 +563,7 @@ class I2cController(Component):
         target("cpu"),
         # Firmware may poll the status and leave the line alone.
         wire_out("irq", required=False),
+        wire_in("reset"),
     )
     #: The controller's clock, which the bus's is made from: SiFive's
     #: peripherals' (`PERIPHERAL_CLOCK_HZ`).
