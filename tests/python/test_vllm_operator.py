@@ -400,6 +400,53 @@ class TestWhenARankWhoseCardWasResetJoinsTheFabric:
         assert card.accelerator_id is None
 
 
+class TestWhileARankJoinsTheFabric:
+    def test_the_operator_hears_of_it_and_no_more_once_it_has(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        heard = []
+
+        the_rank_of(kept, PORT, everyone=hearing(kept.record, heard)).join()
+
+        assert heard[0] == [PORT]
+        assert workers_heard_of(kept.record) == []
+
+    def test_the_operator_hears_of_it_and_no_more_once_it_has_failed(
+        self, kept_with_its_cards
+    ):
+        kept = kept_with_its_cards
+        heard = []
+        kept.blade.cards[PORT].recover = raising(
+            OSError("The card does not answer.")
+        )
+        rank = the_rank_of(
+            kept, PORT, patience=0, everyone=hearing(kept.record, heard)
+        )
+
+        with pytest.raises(StepFailed):
+            rank.join()
+
+        assert heard[0] == [PORT]
+        assert workers_heard_of(kept.record) == []
+
+
+def hearing(record, heard):
+    """What a rank in a group of its own asks every rank with. Each time,
+    `heard` is given the cards whose workers the operator hears of."""
+
+    def everyone(mine):
+        heard.append(workers_heard_of(record))
+        return [mine]
+
+    return everyone
+
+
+def workers_heard_of(record):
+    """The cards whose workers have a step to do, as the operator hears."""
+    return [card for card, _ in record.words()]
+
+
 class TestWhenARankCouldNotMakeItsCardWellAndTheOperatorDidNotHear:
     def test_it_joins_the_fabric_once_the_operator_is_back(
         self, kept_with_its_cards
@@ -862,7 +909,7 @@ def does_not_take_its_id_the_first_time(grid, card):
     grid.when_given = is_busy
 
 
-def the_rank_of(kept, number, *, patience=AMPLE):
+def the_rank_of(kept, number, *, patience=AMPLE, everyone=lambda mine: [mine]):
     """The part of vLLM's worker that has card `number`, in a group of its
     own: it waits for no other."""
     return Rank(
@@ -874,7 +921,7 @@ def the_rank_of(kept, number, *, patience=AMPLE):
         ),
         backend=None,
         rank=number,
-        everyone=lambda mine: [mine],
+        everyone=everyone,
         patience=patience,
     )
 
