@@ -59,6 +59,15 @@ NOT_HERE = {
     "test_a_question_behind_a_run_that_never_ends_does_not_wait_on": (
         "it stops between the steps, and an ioctl has none"
     ),
+    "test_what_it_asks_meanwhile_is_done_or_lost_and_the_card_goes_on": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_a_request_sent_to_its_end_in_the_middle_of_the_start_is_lost": (
+        "it stops between the steps, and an ioctl has none"
+    ),
+    "test_two_resets_at_once_are_one": (
+        "it stops between the steps, and an ioctl has none"
+    ),
 }
 
 

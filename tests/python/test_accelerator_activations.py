@@ -611,6 +611,155 @@ class TestWhenTheCardIsResetUnderAnActivation:
         assert on_a_card(steps)
 
 
+#: How many operations the host does of the one before it goes on with the
+#: other: 99 are all there are.
+TURNS = (1, 3, 99)
+#: How a card comes back, and what its host may ask of it meanwhile: steps.
+BROUGHT_BACK = {
+    "it is reset": lambda card: card.reset(),
+    "it is recovered": lambda card: reset_and_recovered(card),
+}
+USES = {
+    "a run": lambda card, handle: run_with_a_half(card, handle),
+    "a load": lambda card, handle: card.load(adding(10)),
+}
+
+
+class TestWhenAHostGoesOnWhileItResetsItsCard:
+    # 🧵 One script does both, in turns.
+    @pytest.mark.parametrize("turn", TURNS)
+    @pytest.mark.parametrize("use", USES)
+    @pytest.mark.parametrize("how", BROUGHT_BACK)
+    def test_what_it_asks_meanwhile_is_done_or_lost_and_the_card_goes_on(
+        self, on_a_card, how, use, turn
+    ):
+        def steps(rig):
+            card = rig.card
+            lost = 0
+            for moment in moments_of_a_start(rig):
+                # So that the rings are somewhere else than at their start.
+                handle = yield from card.load(adding(1))
+                outcomes = yield from in_turns(
+                    BROUGHT_BACK[how](card),
+                    USES[use](card, handle),
+                    after=moment,
+                    turn=turn,
+                )
+                lost += isinstance(
+                    outcomes[1], (sp.StaleHandle, sp.CardWasReset)
+                )
+                if isinstance(outcomes[0], Exception):
+                    # The other brought it back first.
+                    assert isinstance(outcomes[0], sp.CardWasReset)
+                yield sp.wait(activations_play.LONG_ENOUGH)
+                after = yield from card.load(adding(20))
+                assert (yield from run_with_a_half(card, after)) == a_float(
+                    20.5
+                )
+            return lost
+
+        assert on_a_card(steps) > 0
+
+    def test_a_request_sent_to_its_end_in_the_middle_of_the_start_is_lost(
+        self, on_a_card
+    ):
+        def steps(rig):
+            card = rig.card
+            # Of a run's operations the third looks for room in the ring, the
+            # fourth writes the request, and the fifth rings. Each stops before
+            # one, and goes on, some to after the last.
+            for sent, rest in ((3, 5), (4, 4), (5, 3), (5, 1)):
+                for started in moments_of_a_start(rig):
+                    handle = yield from card.load(adding(1))
+                    outcomes = yield from in_turns(
+                        run_with_a_half(card, handle),
+                        card.reset(),
+                        after=sent,
+                        turn=1,
+                        first=started,
+                        rest=rest,
+                    )
+                    assert outcomes[1] is None
+                    assert isinstance(
+                        outcomes[0], (sp.StaleHandle, sp.CardWasReset)
+                    )
+                    yield sp.wait(activations_play.LONG_ENOUGH)
+                    after = yield from card.load(adding(20))
+                    assert (yield from run_with_a_half(card, after)) == a_float(
+                        20.5
+                    )
+            return True
+
+        assert on_a_card(steps)
+
+    @pytest.mark.parametrize("turn", TURNS)
+    def test_two_resets_at_once_are_one(self, on_a_card, turn):
+        def steps(rig):
+            card = rig.card
+            for moment in moments_of_a_start(rig):
+                before = card.life
+                outcomes = yield from in_turns(
+                    card.reset(), card.reset(), after=moment, turn=turn
+                )
+                refused = sum(
+                    isinstance(each, sp.CardWasReset) for each in outcomes
+                )
+                assert card.life - before == 2 - refused
+                after = yield from card.load(adding(20))
+                assert (yield from run_with_a_half(card, after)) == a_float(
+                    20.5
+                )
+            return True
+
+        assert on_a_card(steps)
+
+
+def moments_of_a_start(rig):
+    """How many of the operations that start the card of `rig` again come
+    before the first of what the host does beside it, for each time it does."""
+    return range(40) if not rig.slow_to_boot else (0, 3, 9)
+
+
+def reset_and_recovered(card):
+    """Have the `card` reset behind its back, and its runtime recover it."""
+    yield from reset_through_its_register(activations_play.REGISTERS)
+    yield from card.recover()
+
+
+def in_turns(one, other, *, after, turn, first=0, rest=0):
+    """Carry out the steps `one`, and the steps `other` beside them once so
+    many of the first's operations have been: one operation of the first and
+    then `turn` of the other's, again and again. Before that, `first` of the
+    other's and then `rest` of the first's. Returns what each returned or
+    raised."""
+    outcomes = [None, None]
+    under_way = {0: (one, None)}
+    done = 0
+    is_alone = True
+    while under_way or is_alone:
+        turns = [0, *[1] * turn]
+        if is_alone and (done == after or not under_way):
+            under_way[1] = (other, None)
+            is_alone = False
+            turns = [*[1] * first, *[0] * rest, *[1] * turn]
+        for which in turns:
+            if which not in under_way:
+                continue
+            steps, answer = under_way[which]
+            try:
+                operation = steps.send(answer)
+            except StopIteration as end:
+                outcomes[which] = end.value
+                del under_way[which]
+            except (sp.StaleHandle, sp.CardWasReset) as error:
+                outcomes[which] = error
+                del under_way[which]
+            else:
+                under_way[which] = (steps, (yield operation))
+        done += 1
+    return outcomes
+
+
 def moments_of_a_reset(rig):
     """How many of the host's operations come before a reset, of those that
     `activated_and_run` is made of, for each reset that the card of `rig` is

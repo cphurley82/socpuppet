@@ -825,6 +825,9 @@ class Card(CardUser):
         #: Whether someone other than this runtime has reset the card since
         #: it was last enabled: `recover` enables it again.
         self._disabled_by_a_reset = False
+        #: Whether steps of this runtime's are starting the card, whose other
+        #: steps are to leave it alone until it is up.
+        self._is_starting = False
         #: What the card died of at the end of each life that ended so.
         self._deaths: dict[int, CardDeath] = {}
 
@@ -1018,12 +1021,32 @@ class Card(CardUser):
         program's, leaves the card disabled, its programs gone. Every
         handle from before is stale, as `reset` leaves them. So it is with a
         card that had an error it could not go on from: the runtime reset it
-        when it saw. Raises CardKeepsDying if that goes on happening.
+        when it saw. Raises CardKeepsDying if that goes on happening, and
+        CardWasReset if other steps of this host's are resetting the card, or
+        recovering it, at the moment.
         """
         yield from self._look_for_a_reset()
+        self._refuse_if_starting()
         if self._disabled_by_a_reset:
-            yield from self._driver.enable()
+            self._is_starting = True
+            try:
+                yield from self._driver.enable()
+            finally:
+                self._is_starting = False
             self._disabled_by_a_reset = False
+
+    def _refuse_if_starting(self) -> None:
+        """Raise CardWasReset if other steps are in the middle of a start.
+
+        💡 They are not waited for: a host may have put them aside until these
+        are done.
+        """
+        if self._is_starting:
+            raise CardWasReset(
+                "The card is being reset, or brought back after a reset, by "
+                "other steps of this host's. Let those end, and then load "
+                "what you need again."
+            )
 
     def _the_fabric(self) -> Fabric | None:
         """The scale-up fabric the card is on, once there is one."""
@@ -1035,11 +1058,16 @@ class Card(CardUser):
         If it has been, what the card held is forgotten here too, and it is
         not enabled again. The driver has reset it itself if it had died.
         """
+        life = self._life
         if (
-            self.is_open
-            and not self._disabled_by_a_reset
-            and not (yield from self._driver.enabled())
+            not self.is_open
+            or self._disabled_by_a_reset
+            or (yield from self._driver.enabled())
         ):
+            return
+        # Unless this runtime began a reset meanwhile, and that was what it
+        # saw.
+        if self._life == life and not self._is_starting:
             self._disabled_by_a_reset = True
             self._started_again(self._driver.death)
 
@@ -1065,11 +1093,17 @@ class Card(CardUser):
 
         It forgets its programs and its accelerator ID, and its scale-up
         link goes down until its firmware has trained it again. A request
-        it had not answered never will be. Every channel goes with it.
+        it had not answered never will be. Every channel goes with it. Raises
+        CardWasReset if other steps of this host's are doing so already.
         """
         # If it has died, its users are to hear of what.
         yield from self._look_for_a_reset()
-        yield from self._driver.reset()
+        self._refuse_if_starting()
+        self._is_starting = True
+        try:
+            yield from self._driver.reset()
+        finally:
+            self._is_starting = False
         # The driver enables it again, whoever had reset it before.
         self._disabled_by_a_reset = False
         self._started_again()
@@ -1560,6 +1594,11 @@ class _PcieRings(abc.ABC):
 
         False if it has not said it is ready in time (`_look_until`).
         """
+        # Before anything else, so that whoever is in the middle of a request
+        # goes no further. A doorbell of theirs may still reach the new rings,
+        # and the tail that `send` then reads back is to stand.
+        self._request_tail = self._response_head = 0
+        self._starts += 1
         # A doorbell on its way from before a reset must find no old request.
         yield write(self._requests, bytes(_SLOTS * accelerator_request.SIZE))
         for register, value in {
@@ -1574,8 +1613,6 @@ class _PcieRings(abc.ABC):
             ),
         }.items():
             yield from self._set(register, value)
-        self._request_tail = self._response_head = 0
-        self._starts += 1
         return (yield from self._look_until(self._is_ready, longest=longest))
 
     def _is_ready(self) -> Steps[bool]:
