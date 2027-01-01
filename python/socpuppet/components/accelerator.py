@@ -233,7 +233,7 @@ class AcceleratorFrontend(Component):
 
 #: The engine's own operations, which no table may have: its atomics, and
 #: its wait.
-_ENGINES_OWN = {
+ENGINES_OWN = {
     tensor_descriptor.OPERATION_ATOMIC_ADD: "atomic add",
     tensor_descriptor.OPERATION_COMPARE_AND_SWAP: "compare and swap",
     tensor_descriptor.OPERATION_WAIT: "wait",
@@ -292,10 +292,10 @@ class TensorEngine(Component):
                     "and a descriptor's OPERATION is 32 bits. Number it from "
                     "0 to 0xFFFFFFFF."
                 )
-            if number in _ENGINES_OWN:
+            if number in ENGINES_OWN:
                 raise ValueError(
                     f"The tensor engine's table has operation {number:#x}, "
-                    f"which is the engine's own {_ENGINES_OWN[number]}. "
+                    f"which is the engine's own {ENGINES_OWN[number]}. "
                     "Number the table's operations below it, as "
                     "socpuppet.tensor_operations does."
                 )

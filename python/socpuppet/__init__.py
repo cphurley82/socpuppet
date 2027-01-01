@@ -1,6 +1,7 @@
 """socpuppet: a whole SoC in SystemC, with Python pulling the strings."""
 
 from socpuppet.accelerator_boot import CardImages
+from socpuppet.accelerator_crash_dump import CrashDump
 from socpuppet.accelerator_errors import (
     CardDeath,
     CardErrors,
@@ -161,6 +162,7 @@ __all__ = [
     "ChannelLost",
     "CollectiveError",
     "Communicator",
+    "CrashDump",
     "D2dLink",
     "DbtRiseCpu",
     "DmaEngine",
