@@ -120,7 +120,7 @@ def a_card_runs(request, firmware):
     run.interface_version = (
         accelerator_identity.INTERFACE_VERSION_NINTH
         if request.param in KINDS_THAT_LOOK_AT_THEIR_SENSORS
-        else accelerator_identity.INTERFACE_VERSION_SEVENTH
+        else accelerator_identity.INTERFACE_VERSION_EIGHTH
     )
     return run
 

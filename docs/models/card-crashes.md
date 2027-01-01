@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Built so far: the card, with 🎭 the stand-in for its firmware, and 🧵 the runtime.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The stand-in firmware notices a crash, writes the dump, mends the engine and restarts the workload. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. The Zephyr firmware and 🐧 the driver do nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Built so far: the card and 🧵 the runtime.** Each kind of engine says that it is alive and can be reset by itself, and the 🎭 stand-in fails when asked to. The card's firmware notices a crash, writes the dump, mends the engine and restarts the workload, be it the Zephyr firmware or 🎭 the stand-in for that. 🧵 The runtime says so to the user whose workload crashed, who can `restart` it. Where it works the card's registers itself, it gives the card room for a dump, and keeps the last few. 🐧 The driver does nothing about a crash yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -264,7 +264,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 | A response's `STATUS` | ✅ `CRASHED` | 18: the workload has crashed |
 | Its `DETAIL` | ✅ `NOT_STARTED`, `UNKNOWN_STEP` | of a `CRASHED`, where it is no step: the request was refused for a crash before it; or the engine could not say |
 | The identity's `ENGINES`, at `0x3C` | ✅ `RETIRED` | bits 23 to 16: how many engines are not used any more |
-| The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. 🎭 The stand-in firmware did, until it looked after [the card's sensors](card-telemetry.md) as well: it says `NINTH` now. 🚧 The Zephyr firmware says `SEVENTH` until it does all that this page asks |
+| The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. The Zephyr firmware says it. 🎭 The stand-in for that did, until it looked after [the card's sensors](card-telemetry.md) as well: it says `NINTH` now |
 | An error's record | ✅ `CRASH`, `DUMP` | [as above](#what-the-card-says) |
 | The host's `EVENT_CONTROL` | ✅ `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write. Writing a one sets it, and a zero does nothing |
 | The card's side of it, `EVENT_STATUS` | ✅ `DUMP_ROOM` | bit 8, read only: the same bit |
@@ -282,7 +282,7 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 
 ## What the firmware has to do
 
-✅ 🎭 The stand-in does this. 🚧 The Zephyr firmware does not yet. One suite of tests is for both: `tests/python/test_accelerator_crashes_contract.py`, and `test_accelerator_crash_dumps_contract.py` for the dump. It is all in [the one loop there is](card-engines.md#what-the-firmware-has-to-do), at the step that looks at each engine with a run.
+✅ The Zephyr firmware does this, and so does 🎭 its stand-in. One suite of tests is for both: `tests/python/test_accelerator_crashes_contract.py`, and `test_accelerator_crash_dumps_contract.py` for the dump. It is all in [the one loop there is](card-engines.md#what-the-firmware-has-to-do), at the step that looks at each engine with a run.
 
 1. **Look at the engine.** Has it trapped, or is what it says nonsense? If its `PROGRESS` is the same as when the loop last saw it change, 100 ms ago or more, it hangs. If it was told to `ABORT` 100 ms ago or more, it is deaf.
 2. **Mark the crash.** The run is over and the activation has crashed, so nothing more is begun on it. Shut the program's window if it exports memory. A run that was sent after this one is not refused yet: it waits until this one is answered.
@@ -292,12 +292,14 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 6. **Report the error, write its record, and then answer the run.** If the host takes the ring back half way, stop, let go of it, and count the record as lost.
 7. **Restart when asked**, once the engine has answered.
 
+💡 How long that takes is no promise, but it was measured, for a small program whose engine traps and whose dump is written. From sending the run to the error's record it was 0.2 ms with 🎭 the stand-in, and 1.0 to 1.4 ms with the Zephyr firmware, whose CPU does ten instructions in a microsecond. A run that goes well is answered in 0.3 ms there.
+
 What has to hold:
 
 - **Nothing waits.** The loop feeds the [watchdog](watchdog.md) throughout, and an engine that is hung is never a firmware that is.
 - **Better late than wrong.** A big `LOAD` can hold the loop up for longer than 100 ms. So one look is never enough: `PROGRESS` has to be the same at two looks that are 100 ms apart. The other way round, a beat takes at least 200 ms to come round to where it was, so that a loop which looks twice in that time cannot miss it. A loop that was held up for longer than that between two looks cannot tell, and starts counting again.
 - **A crash while another is being dealt with** is dealt with too. Each engine has its own note. Only the room for a dump is shared, and the second goes without.
-- **`EVENT_TAIL` does not read back as it was written.** `DUMP` is write only. Firmware that reads the tail back, to see whether the host has reset the ring meanwhile, compares `SLOT` and nothing else. ⚠️ The Zephyr firmware's `accelerator_frontend_set_event_tail()` compares the whole word today, and would take every record with a dump for a lost one.
+- **`EVENT_TAIL` does not read back as it was written.** `DUMP` is write only. Firmware that reads the tail back, to see whether the host has reset the ring meanwhile, compares `SLOT` and nothing else. One that compared the whole word would take every record with a dump for a lost one.
 
 ### What to allow for
 
@@ -448,7 +450,7 @@ Each piece builds and is tested without the next.
 | 1 | **The contract, the words and the engine**: this page agreed; ✅ `PROGRESS`, `RESET` and `TRAPPED` on both engines, and operations that fail on purpose; ✅ the card's own words in `regs/`, and `DUMP_ROOM` in the frontend | Nothing more than its hardware, which is in | The engine's contract suite: a wait beats, a reset of one engine leaves the others alone, an empty list is refused after it, a trapped engine takes nothing. The frontend's: the room is the host's as the record's tail moves, and a host from before sees no change |
 | 2 | ✅ **The stand-in firmware**, and the suite both are held to, on cards with 🎭 tensor engines and with DSP engines | The stand-in's activations, which are in, and ✅ a DSP engine that answers `PROGRESS` and `RESET` | Every sentence of [what the firmware has to do](#what-the-firmware-has-to-do), and the two workloads |
 | 3 | ✅ **The runtime** | The runtime's `activate` | `sp.WorkloadCrashed`, `restart`, `sp.CrashDump`, `card.crash_dumps`, a split model that is loaded again |
-| 4 | **The Zephyr firmware** | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
+| 4 | ✅ **The Zephyr firmware**, on cards with 🎭 tensor engines | The Zephyr firmware's activations, and ✅ the DSP engine as for piece 2 | The suite of piece 2 |
 | 5 | **The kernel's driver**, and the collector in the guest's kernel | Pieces 2 to 4 here | In the QEMU guest: the log's line, the file and what is in it, a second dump thrown away, eggs's calls untouched |
 | 6 | 🧪 **The lab** | Piece 5 here | A workload crashed on purpose, its dump taken apart, and the workload brought back, under another's nose |
 
