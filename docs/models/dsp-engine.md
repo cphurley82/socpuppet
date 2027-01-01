@@ -10,7 +10,7 @@ socpuppet has two engines for that part. The 🎭 [tensor engine](tensor-engine.
 
 Choose the stand-in to run a model. Choose this one to see what a real core brings with it: firmware to load, arithmetic that rounds in an order of its own, steps that take time, and a program that can crash.
 
-🚧 No [accelerator card](accelerator-card.md) is made with it yet.
+An [accelerator card](accelerator-card.md) can be [made with them](#a-card-made-with-them), for each of its engines.
 
 ## What is inside
 
@@ -67,6 +67,20 @@ engine.load_firmware()
 
 - **`memory_base` and `memory_size`** say what the engine may touch of the card's addresses, in whole pages of 4 KiB. A step with a tensor anywhere else is refused. ⚠️ Say no more than there is: the core is not told of a store that nothing answered, so a tensor in memory that is not there is lost without a word.
 - **`load_firmware()`** puts the build's own firmware in the engine. It takes a path as well, for an image of your own. An engine with none has its core held in reset, and stays `BUSY` with the first list it is given.
+
+### A card made with them
+
+```python
+board = accelerator(
+    host=host, firmware=scripted_firmware().script, engines=2, engines_are_dsps=True
+)
+board.platform.build()
+board.card.load_engine_firmware()
+```
+
+⚠️ Forget the last line and the engines never start.
+
+All of a card's engines are of one kind, and each of these may touch all of the card's memory. Such a card takes no table of `operations`, which is how 🎭 the stand-in does its arithmetic. 🎭 The stand-in for the card's own firmware works it as it works the other kind. 🚧 The Zephyr firmware has not been tried on one, and the blade, the grid and the boards for a guest have no such cards yet.
 
 ## What the firmware does
 

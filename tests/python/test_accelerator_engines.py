@@ -369,6 +369,34 @@ class TestACardDescribed:
         with pytest.raises(ValueError, match=rf"{engines} engines.*1 to 16"):
             add_accelerator_function(sp.Platform(), engines=engines)
 
+    def test_has_dsp_engines_in_place_of_the_stand_ins_if_asked_for(self):
+        card = add_accelerator_function(
+            sp.Platform(), engines=2, engines_are_dsps=True
+        )
+
+        assert [type(each.component) for each in card.engines] == [
+            sp.DspEngine
+        ] * 2
+
+    def test_lets_each_dsp_engine_touch_its_memory_and_nothing_else(self):
+        card = add_accelerator_function(
+            sp.Platform(),
+            engines=2,
+            engines_are_dsps=True,
+            memory_size=0x1_0000,
+        )
+
+        engines = [each.component for each in card.engines]
+        assert {(each.memory_base, each.memory_size) for each in engines} == {
+            (MEMORY_BASE, 0x1_0000)
+        }
+
+    def test_with_dsp_engines_and_a_table_of_operations_is_refused(self):
+        with pytest.raises(ValueError, match="firmware of its own"):
+            add_accelerator_function(
+                sp.Platform(), engines_are_dsps=True, operations={}
+            )
+
     def test_on_a_board_with_others_has_as_many_as_each_of_them(self):
         board = accelerator(
             host=idle_host,

@@ -768,6 +768,8 @@ The card's firmware reports errors, and so does 🎭 the stand-in for it; the ru
 
 A host may **activate** a loaded program: have the card set an idle engine aside for it, so that two programs run at once and neither waits for the other. A run of a program that is not activated borrows an idle engine. 🎭 The stand-in for the firmware and the Zephyr firmware both do this. From Python it is `activate(handle)`, on the `Card` or on a channel, and `examples/card_engines.py` shows two workloads at once ([how, and what the card says no with](card-engines.md#-from-python)). `card.identify()` says how many engines there are, and how many were idle when it was asked. It is the same through the kernel's driver. [The card's engines](card-engines.md) is the contract, and says what is built and what is a draft.
 
+With `engines_are_dsps=True` each of them is [a processor with firmware of its own](dsp-engine.md#a-card-made-with-them), in place of 🎭 the stand-in.
+
 ### A workload that crashes
 
 An engine can hang or crash. The card then saves what may explain it, resets that engine alone, and tells the one user it concerns, who restarts the workload when they like. 🎭 The stand-in for the firmware does this. 🚧 The Zephyr firmware does not yet, so there an engine that hangs stays so until the whole card is reset, and 🧵 the runtime has no call for a restart. [The card's crashes](card-crashes.md) is the page.

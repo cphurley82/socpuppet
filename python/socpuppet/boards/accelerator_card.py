@@ -33,6 +33,7 @@ from socpuppet.components import (
     AcceleratorFrontend,
     BusIsolator,
     DmaEngine,
+    DspEngine,
     I2cController,
     Memory,
     MemoryErrorLog,
@@ -48,6 +49,7 @@ from socpuppet.components import (
 from socpuppet.i2c import PowerMeter, TemperatureSensor
 from socpuppet.placed import (
     Placed,
+    PlacedDspEngine,
     PlacedMemoryErrorLog,
     PlacedRouter,
     PlacedTensorEngine,
@@ -137,9 +139,10 @@ class AcceleratorCard(NamedTuple):
     bus: PlacedRouter
     frontend: Placed
     dma: Placed
-    #: Its tensor engines, all of one kind. 🧵 `engines[n].broken = True` is
-    #: how one breaks.
-    engines: tuple[PlacedTensorEngine, ...]
+    #: Its tensor engines, all of one kind: 🎭 stand-ins, of which 🧵
+    #: `engines[n].broken = True` breaks one, or DSP engines, which want
+    #: their firmware (`load_engine_firmware`).
+    engines: tuple[PlacedTensorEngine | PlacedDspEngine, ...]
     memory: Placed
     #: Its end of the scale-up link to other cards, which a board joins to
     #: a switch (`socpuppet.boards.scale_up`), or leaves alone. On a card
@@ -173,9 +176,21 @@ class AcceleratorCard(NamedTuple):
     i2c: Placed | None = None
 
     @property
-    def engine(self) -> PlacedTensorEngine:
+    def engine(self) -> PlacedTensorEngine | PlacedDspEngine:
         """Its first tensor engine: the only one, unless it has more."""
         return self.engines[0]
+
+    def load_engine_firmware(
+        self, path: str | os.PathLike[str] | None = None
+    ) -> None:
+        """Give each of its DSP engines its program, once it is built.
+
+        It is this build's own, or the ELF file at `path`. 🎭 A stand-in runs
+        none, and a card with those is left as it is.
+        """
+        for engine in self.engines:
+            if isinstance(engine, PlacedDspEngine):
+                engine.load_firmware(path)
 
 
 def engine_base(number: int) -> int:
@@ -313,6 +328,7 @@ def add_accelerator_function(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    engines_are_dsps: bool = False,
     telemetry: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card with no PCIe around it: a function.
@@ -362,6 +378,12 @@ def add_accelerator_function(
     firmware how many. 🚧 No firmware uses any but the first yet
     (docs/models/card-engines.md).
 
+    With `engines_are_dsps` each of them is a `DspEngine`, a processor with
+    firmware of its own, in place of 🎭 the stand-in. Once the platform is
+    built they are given that: `card.load_engine_firmware()`. What such an
+    engine can do is its firmware's to say, so it takes no `operations`
+    (docs/models/dsp-engine.md).
+
     With `telemetry`, the card has 🎭 sensors for three temperatures and for
     the power it draws (`card.sensors`), on an I2C bus of its CPU's, and its
     frontend has a page where the host reads what they say
@@ -373,6 +395,13 @@ def add_accelerator_function(
             f"A card with {engines} engines was asked for, and a card has 1 "
             f"to {MOST_ENGINES}: that is how many its CPU's address map has "
             "room for."
+        )
+    if engines_are_dsps and operations is not OPERATIONS:
+        raise ValueError(
+            "A card with `engines_are_dsps` was given `operations`, a table of "
+            "Python functions, and a DSP engine does its arithmetic in "
+            "firmware of its own. Leave out `operations`, or leave out "
+            "`engines_are_dsps` for 🎭 engines that work by the table."
         )
     if not 0 < memory_size <= MOST_MEMORY:
         raise ValueError(
@@ -414,7 +443,13 @@ def add_accelerator_function(
     )
     dma = place.add("dma", DmaEngine())
     placed_engines = tuple(
-        place.add(f"engine{number or ''}", TensorEngine(operations=operations))
+        _add_engine(
+            place,
+            f"engine{number or ''}",
+            operations=operations,
+            memory_size=memory_size,
+            engines_are_dsps=engines_are_dsps,
+        )
         for number in range(engines)
     )
     memory = place.add("memory", Memory(size=memory_size))
@@ -536,6 +571,22 @@ def add_accelerator_function(
     )
 
 
+def _add_engine(
+    place: Platform | Group,
+    name: str,
+    *,
+    operations: Mapping[int, TensorOperation],
+    memory_size: int,
+    engines_are_dsps: bool,
+) -> PlacedTensorEngine | PlacedDspEngine:
+    """One of a card's engines, of the kind that the card has."""
+    if engines_are_dsps:
+        return place.add(
+            name, DspEngine(memory_base=MEMORY_BASE, memory_size=memory_size)
+        )
+    return place.add(name, TensorEngine(operations=operations))
+
+
 def _add_sensors(place: Platform | Group) -> tuple[CardSensors, Placed]:
     """🎭 A card's sensors, and the controller of the I2C bus they are on."""
     sensors = CardSensors(
@@ -623,6 +674,7 @@ def add_accelerator_behind_an_endpoint(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    engines_are_dsps: bool = False,
     telemetry: bool = False,
 ) -> AcceleratorCard:
     """`add_accelerator_function` with a PCIe endpoint around it, on no link.
@@ -645,6 +697,7 @@ def add_accelerator_behind_an_endpoint(
         channels=channels,
         errors=errors,
         engines=engines,
+        engines_are_dsps=engines_are_dsps,
         telemetry=telemetry,
     )
     place = platform if group is None else group
@@ -677,6 +730,7 @@ def add_accelerator(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    engines_are_dsps: bool = False,
     telemetry: bool = False,
 ) -> AcceleratorCard:
     """Describe an accelerator card on a PCIe link of `root_complex`.
@@ -701,6 +755,7 @@ def add_accelerator(
         channels=channels,
         errors=errors,
         engines=engines,
+        engines_are_dsps=engines_are_dsps,
         telemetry=telemetry,
     )
     assert card.endpoint is not None

@@ -180,6 +180,7 @@ def accelerator(
     channels: int = 0,
     errors: bool = False,
     engines: int = 1,
+    engines_are_dsps: bool = False,
     telemetry: bool = False,
 ) -> AcceleratorBoard:
     """Describe the cards and a 🎭 scripted host in front of them.
@@ -198,8 +199,9 @@ def accelerator(
     is what the CPUs start in, `from_host` for cards with no flash, which
     the host boots, `memory_size` how much memory each card has, and
     `channels` how many data channels, with `errors` they report their
-    errors, `engines` is how many tensor engines each has, and with
-    `telemetry` they have sensors, `card.sensors` (see
+    errors, `engines` is how many tensor engines each has, with
+    `engines_are_dsps` those are processors with firmware of their own, and
+    with `telemetry` they have sensors, `card.sensors` (see
     `add_accelerator_function`). With `trace`, everything the
     cards send up to the host is recorded in `platform.trace`.
 
@@ -270,6 +272,7 @@ def accelerator(
             channels=channels,
             errors=errors,
             engines=engines,
+            engines_are_dsps=engines_are_dsps,
             telemetry=telemetry,
         )
         for device, script in enumerate(scripts)
