@@ -166,6 +166,11 @@ class Event(NamedTuple):
     #: The number of the engine that the error arose in, or that the request
     #: was on, or None if it was neither.
     engine: int | None = None
+    #: Of an engine's error, whether and how it crashed: one of
+    #: `accelerator_event.ENGINE_CRASH_*`. And how many bytes of crash dump
+    #: the card wrote for it, or 0.
+    crash: int = accelerator_event.ENGINE_CRASH_NONE
+    dump: int = 0
 
     def to_bytes(self) -> bytes:
         """The record as it goes in a slot of the event ring."""
@@ -182,7 +187,11 @@ class Event(NamedTuple):
                     else self.channel | accelerator_event.CHANNEL_HIT
                 ),
                 accelerator_event.REQUEST: self.request,
-                accelerator_event.ENGINE: self.engine or 0,
+                accelerator_event.ENGINE: (
+                    (self.engine or 0)
+                    | self.crash << accelerator_event.ENGINE_CRASH_SHIFT
+                ),
+                accelerator_event.DUMP: self.dump,
             },
         )
 
@@ -192,6 +201,8 @@ class Event(NamedTuple):
         channel = word(data, accelerator_event.CHANNEL)
         source = word(data, accelerator_event.SOURCE)
         request = word(data, accelerator_event.REQUEST)
+        engine = word(data, accelerator_event.ENGINE)
+        is_an_engines = source == accelerator_event.SOURCE_ENGINE
         return cls(
             sequence=word(data, accelerator_event.SEQUENCE),
             source=source,
@@ -204,11 +215,17 @@ class Event(NamedTuple):
             ),
             request=request,
             engine=(
-                word(data, accelerator_event.ENGINE)
-                & accelerator_event.ENGINE_NUMBER_MASK
-                if source == accelerator_event.SOURCE_ENGINE or request
+                engine & accelerator_event.ENGINE_NUMBER_MASK
+                if is_an_engines or request
                 else None
             ),
+            crash=(
+                (engine & accelerator_event.ENGINE_CRASH_MASK)
+                >> accelerator_event.ENGINE_CRASH_SHIFT
+                if is_an_engines
+                else accelerator_event.ENGINE_CRASH_NONE
+            ),
+            dump=word(data, accelerator_event.DUMP) if is_an_engines else 0,
         )
 
 
@@ -240,6 +257,8 @@ class Identity(NamedTuple):
     #: looked. Both are 0 if its firmware is from before activations.
     engines: int = 0
     idle_engines: int = 0
+    #: How many of them are not used any more, after a crash.
+    retired_engines: int = 0
 
     def to_bytes(self) -> bytes:
         """The identity as the card writes it in the host's buffer."""
@@ -272,6 +291,8 @@ class Identity(NamedTuple):
                         self.engines << accelerator_identity.ENGINES_COUNT_SHIFT
                         | self.idle_engines
                         << accelerator_identity.ENGINES_IDLE_SHIFT
+                        | self.retired_engines
+                        << accelerator_identity.ENGINES_RETIRED_SHIFT
                     ),
                 },
             )
@@ -313,4 +334,8 @@ class Identity(NamedTuple):
             >> accelerator_identity.ENGINES_COUNT_SHIFT,
             idle_engines=(engines & accelerator_identity.ENGINES_IDLE_MASK)
             >> accelerator_identity.ENGINES_IDLE_SHIFT,
+            retired_engines=(
+                engines & accelerator_identity.ENGINES_RETIRED_MASK
+            )
+            >> accelerator_identity.ENGINES_RETIRED_SHIFT,
         )

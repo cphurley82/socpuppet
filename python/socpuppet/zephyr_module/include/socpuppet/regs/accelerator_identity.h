@@ -74,6 +74,13 @@
  * the statuses `NO_ENGINE` and `ACTIVATED`.
  */
 #define ACCELERATOR_IDENTITY_INTERFACE_VERSION_SEVENTH 7U
+/*
+ * The seventh's, on every card, and crashes: an engine that fails is reset by
+ * itself, the status `CRASHED`, an `ACTIVATE` that restarts an activation,
+ * the identity's `RETIRED`, and, of an error's record, `CRASH` and `DUMP`,
+ * with the dump they tell of.
+ */
+#define ACCELERATOR_IDENTITY_INTERFACE_VERSION_EIGHTH  8U
 
 /* Which version of its firmware it runs, as the firmware numbers them. */
 #define ACCELERATOR_IDENTITY_FIRMWARE_VERSION 0x18U
@@ -105,15 +112,21 @@
  * The card's engines. Zero from firmware that speaks an interface version
  * before `SEVENTH`.
  */
-#define ACCELERATOR_IDENTITY_ENGINES             0x3CU
+#define ACCELERATOR_IDENTITY_ENGINES               0x3CU
 /* How many it has. */
-#define ACCELERATOR_IDENTITY_ENGINES_COUNT_MASK  0x000000FFU
-#define ACCELERATOR_IDENTITY_ENGINES_COUNT_SHIFT 0U
+#define ACCELERATOR_IDENTITY_ENGINES_COUNT_MASK    0x000000FFU
+#define ACCELERATOR_IDENTITY_ENGINES_COUNT_SHIFT   0U
 /*
  * How many of them were idle when the card looked: no activation has them,
  * and no run is on them.
  */
-#define ACCELERATOR_IDENTITY_ENGINES_IDLE_MASK   0x0000FF00U
-#define ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT  8U
+#define ACCELERATOR_IDENTITY_ENGINES_IDLE_MASK     0x0000FF00U
+#define ACCELERATOR_IDENTITY_ENGINES_IDLE_SHIFT    8U
+/*
+ * How many of them are not used any more, since they did not come back from a
+ * crash. 0 from firmware before `EIGHTH`.
+ */
+#define ACCELERATOR_IDENTITY_ENGINES_RETIRED_MASK  0x00FF0000U
+#define ACCELERATOR_IDENTITY_ENGINES_RETIRED_SHIFT 16U
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_IDENTITY_H_ */

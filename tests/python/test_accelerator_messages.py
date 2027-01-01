@@ -20,6 +20,17 @@ A_FAILED_RUN = Event(
     request=41,
     engine=3,
 )
+A_CRASH = A_FAILED_RUN._replace(
+    crash=accelerator_event.ENGINE_CRASH_TRAPPED, dump=14528
+)
+A_RETIREMENT = Event(
+    sequence=9,
+    source=accelerator_event.SOURCE_ENGINE,
+    severity=accelerator_event.SEVERITY_CONTAINED,
+    where=accelerator_event.WHERE_UNKNOWN,
+    engine=3,
+    crash=accelerator_event.ENGINE_CRASH_RETIRED,
+)
 NOBODYS = Event(
     sequence=8,
     source=accelerator_event.SOURCE_MEMORY,
@@ -41,6 +52,7 @@ WITH_SIXTEEN_ENGINES = Identity(
     firmware_version=1,
     engines=16,
     idle_engines=5,
+    retired_engines=2,
 )
 
 
@@ -58,7 +70,14 @@ class TestARecordOfAnError:
         )
 
     @pytest.mark.parametrize(
-        "record", [A_FAILED_RUN, NOBODYS, ON_THE_CONTROL_CHANNEL]
+        "record",
+        [
+            A_FAILED_RUN,
+            A_CRASH,
+            A_RETIREMENT,
+            NOBODYS,
+            ON_THE_CONTROL_CHANNEL,
+        ],
     )
     def test_is_read_as_it_was_written(self, record):
         assert Event.from_bytes(record.to_bytes()) == record
@@ -66,9 +85,18 @@ class TestARecordOfAnError:
 
 class TestTheEngineOfARecord:
     def test_is_read_without_the_bits_above_it(self):
+        meant = (
+            accelerator_event.ENGINE_NUMBER_MASK
+            | accelerator_event.ENGINE_CRASH_MASK
+        )
         data = bytearray(A_FAILED_RUN.to_bytes())
-        # NUMBER is one byte, and this is the next.
-        data[accelerator_event.ENGINE + 1] = 0xFF
+        (engine,) = struct.unpack_from("<I", data, accelerator_event.ENGINE)
+        struct.pack_into(
+            "<I",
+            data,
+            accelerator_event.ENGINE,
+            engine | 0xFFFF_FFFF & ~meant,
+        )
 
         assert Event.from_bytes(bytes(data)) == A_FAILED_RUN
 
@@ -79,6 +107,29 @@ class TestTheEngineOfARecord:
         record = A_FAILED_RUN._replace(channel=None, request=0)
 
         assert Event.from_bytes(record.to_bytes()).engine == 3
+
+
+class TestTheRecordOfACrash:
+    def test_has_the_reason_beside_the_engine_and_then_the_dumps_length(self):
+        words = struct.unpack("<8I", A_CRASH.to_bytes())
+
+        assert words[6:] == (
+            3
+            | accelerator_event.ENGINE_CRASH_TRAPPED
+            << accelerator_event.ENGINE_CRASH_SHIFT,
+            14528,
+        )
+
+    def test_has_no_crash_and_no_dump_if_its_source_is_not_an_engine(self):
+        # A run that failed by the memory was on an engine too. Another
+        # source may say something of its own in the words a crash uses.
+        record = A_CRASH._replace(source=accelerator_event.SOURCE_MEMORY)
+
+        read = Event.from_bytes(record.to_bytes())
+
+        assert read == record._replace(
+            crash=accelerator_event.ENGINE_CRASH_NONE, dump=0
+        )
 
 
 class TestTheAnswerToAnActivate:
@@ -101,10 +152,16 @@ class TestTheAnswerToAnActivate:
 
 
 class TestTheIdentityOfACardWithEngines:
-    def test_says_in_its_last_word_how_many_and_how_many_are_idle(self):
+    def test_says_in_its_last_word_how_many_are_there_and_idle_and_retired(
+        self,
+    ):
         words = struct.unpack("<16I", WITH_SIXTEEN_ENGINES.to_bytes())
 
-        assert words[-1] == 16 | 5 << 8
+        assert words[-1] == (
+            16
+            | 5 << accelerator_identity.ENGINES_IDLE_SHIFT
+            | 2 << accelerator_identity.ENGINES_RETIRED_SHIFT
+        )
 
     def test_is_read_as_it_was_written(self):
         read = Identity.from_bytes(WITH_SIXTEEN_ENGINES.to_bytes())

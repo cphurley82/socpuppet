@@ -49,11 +49,14 @@
 /*
  * Where exactly, in the source's own terms. For `MEMORY`, bytes from the
  * start of the card's memory. For `LINK`, the switch's port the link was on.
- * For `ENGINE`, the step that failed, counted from 0. For `FIRMWARE`, a
- * number of the firmware's own that is not 0.
+ * For `ENGINE`, the step that failed or that the engine had got to, counted
+ * from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.
  */
 #define ACCELERATOR_EVENT_WHERE         0x0CU
-/* It is not known where, as for an error the memory's log had no room for. */
+/*
+ * It is not known where, as for an error the memory's log had no room for, or
+ * an engine that could not say its step.
+ */
 #define ACCELERATOR_EVENT_WHERE_UNKNOWN 4294967295U
 
 /* Whose work it hit, if it hit anybody's. */
@@ -78,9 +81,33 @@
  * `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if
  * `REQUEST` is not 0, and then it is the engine that request's run was on.
  */
-#define ACCELERATOR_EVENT_ENGINE              0x18U
+#define ACCELERATOR_EVENT_ENGINE                0x18U
 /* The engine, counted from 0. */
-#define ACCELERATOR_EVENT_ENGINE_NUMBER_MASK  0x000000FFU
-#define ACCELERATOR_EVENT_ENGINE_NUMBER_SHIFT 0U
+#define ACCELERATOR_EVENT_ENGINE_NUMBER_MASK    0x000000FFU
+#define ACCELERATOR_EVENT_ENGINE_NUMBER_SHIFT   0U
+/* Of an error whose `SOURCE` is `ENGINE`, whether the engine crashed. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_MASK     0x0000FF00U
+#define ACCELERATOR_EVENT_ENGINE_CRASH_SHIFT    8U
+/* No crash: the engine refused a step, and is well. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_NONE     0U
+/* It stopped: its `PROGRESS` did not change for 100 ms. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_HUNG     1U
+/* It went on, 100 ms after it was told to stop. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_DEAF     2U
+/* It said so itself: its `FAULT` was `TRAPPED`. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_TRAPPED  3U
+/* Its registers said what cannot be. */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_NONSENSE 4U
+/*
+ * It did not come back from its reset, and is used no more. An error of its
+ * own, after that of the crash.
+ */
+#define ACCELERATOR_EVENT_ENGINE_CRASH_RETIRED  5U
+
+/*
+ * Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the
+ * card wrote for it, after the ring's last slot, or 0 for none.
+ */
+#define ACCELERATOR_EVENT_DUMP 0x1CU
 
 #endif /* SOCPUPPET_REGS_ACCELERATOR_EVENT_H_ */

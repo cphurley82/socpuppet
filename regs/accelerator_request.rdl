@@ -17,7 +17,7 @@ enum accelerator_request_opcode_e {
     UNLOAD = 3 { desc = "Forget the program `HANDLE` names, and give its memory back. One that is activated is refused, until it is deactivated."; };
     EXECUTE = 4 { desc = "Run the program `HANDLE` names, or the one it names an activation of, once, from its entry `ENTRY`, on the input in the buffer `FROM_HOST` says, and put its output in the buffer `TO_HOST` says."; };
     ASSIGN_ID = 5 { desc = "Give the card the accelerator ID `ACCELERATOR_ID` says, which it is known by on the scale-up link from now on: the host's fabric manager sends it. The control channel's alone."; };
-    ACTIVATE = 6 { desc = "Set an idle engine aside for the program `HANDLE` names, and answer with a handle for that activation."; };
+    ACTIVATE = 6 { desc = "Set an idle engine aside for the program `HANDLE` names, and answer with a handle for that activation. Or, if `HANDLE` names an activation that has crashed, restart it: it takes runs again, and the answer has the same handle."; };
     DEACTIVATE = 7 { desc = "Give back the engine of the activation `HANDLE` names, once the runs sent before this are over. Its program stays loaded."; };
 };
 

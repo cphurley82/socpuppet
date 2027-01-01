@@ -30,12 +30,15 @@ enum accelerator_response_status_e {
     MEMORY_ERROR = 15 { desc = "The card's memory had an error it could not correct in the memory of the program an `EXECUTE` or an `ACTIVATE` names, before the request or during the run. No run of that program will do better: `UNLOAD` it, and `LOAD` it again."; };
     NO_ENGINE = 16 { desc = "An `ACTIVATE` found no idle engine, or an `EXECUTE` named a program that is not activated and every engine belongs to an activation. The card keeps neither waiting."; };
     ACTIVATED = 17 { desc = "The request named a program that is activated. Runs go to its activation, and it is unloaded or activated again once that is deactivated."; };
+    CRASHED = 18 { desc = "The workload has crashed: an engine that failed so that it could no longer be believed was on it. An `EXECUTE` that was running ends so, and `DETAIL` is the step it had got to. Any later one that names the activation is refused so, until an `ACTIVATE` that names it restarts it; and one that names a program which exports memory and has crashed, until that is unloaded. `DETAIL` is then `NOT_STARTED`."; };
 };
 
 enum accelerator_response_detail_e {
     NO_ROOM_IN_MEMORY = 1 { desc = "Of a `NO_ROOM`: the card has no free piece of its memory as big as the program needs."; };
     NO_ROOM_FOR_PROGRAMS = 2 { desc = "Of a `NO_ROOM`: the card holds as many programs as it can."; };
     NO_ROOM_IN_WINDOW = 3 { desc = "Of a `NO_ROOM`: the program exports memory, and the scale-up port's one window is another program's."; };
+    NOT_STARTED = 0xFFFFFFFE { desc = "Of a `CRASHED`: the request was refused, for a crash before it, and nothing of it was done."; };
+    UNKNOWN_STEP = 0xFFFFFFFF { desc = "Of a `CRASHED`: the engine could not say which step it had got to."; };
 };
 
 addrmap accelerator_response {
@@ -60,7 +63,7 @@ addrmap accelerator_response {
     } HANDLE @ 0x08;
 
     reg {
-        desc = "More about a failure, where `STATUS` says what: the number of a step, or, of a `NO_ROOM`, one of these reasons. Firmware from before them says 0.";
+        desc = "More about a failure, where `STATUS` says what: the number of a step, or one of these. Firmware from before a `NO_ROOM` had reasons says 0.";
         field { sw = rw; encode = accelerator_response_detail_e; } VALUE[31:0] = 0;
     } DETAIL @ 0x0C;
 

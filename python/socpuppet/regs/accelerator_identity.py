@@ -54,6 +54,11 @@ INTERFACE_VERSION_SIXTH = 6
 #: `ENGINES`, the identity's `ENGINES`, the `ENGINE` of an error's record, and
 #: the statuses `NO_ENGINE` and `ACTIVATED`.
 INTERFACE_VERSION_SEVENTH = 7
+#: The seventh's, on every card, and crashes: an engine that fails is reset by
+#: itself, the status `CRASHED`, an `ACTIVATE` that restarts an activation,
+#: the identity's `RETIRED`, and, of an error's record, `CRASH` and `DUMP`,
+#: with the dump they tell of.
+INTERFACE_VERSION_EIGHTH = 8
 
 #: Which version of its firmware it runs, as the firmware numbers them.
 FIRMWARE_VERSION = 0x18
@@ -89,3 +94,7 @@ ENGINES_COUNT_SHIFT = 0
 #: and no run is on them.
 ENGINES_IDLE_MASK = 0x0000FF00
 ENGINES_IDLE_SHIFT = 8
+#: How many of them are not used any more, since they did not come back from a
+#: crash. 0 from firmware before `EIGHTH`.
+ENGINES_RETIRED_MASK = 0x00FF0000
+ENGINES_RETIRED_SHIFT = 16

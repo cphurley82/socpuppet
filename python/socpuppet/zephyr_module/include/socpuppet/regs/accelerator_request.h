@@ -45,7 +45,9 @@
 #define ACCELERATOR_REQUEST_OPCODE_ASSIGN_ID  5U
 /*
  * Set an idle engine aside for the program `HANDLE` names, and answer with a
- * handle for that activation.
+ * handle for that activation. Or, if `HANDLE` names an activation that has
+ * crashed, restart it: it takes runs again, and the answer has the same
+ * handle.
  */
 #define ACCELERATOR_REQUEST_OPCODE_ACTIVATE   6U
 /*

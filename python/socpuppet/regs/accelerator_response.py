@@ -75,14 +75,21 @@ STATUS_NO_ENGINE = 16
 #: The request named a program that is activated. Runs go to its activation,
 #: and it is unloaded or activated again once that is deactivated.
 STATUS_ACTIVATED = 17
+#: The workload has crashed: an engine that failed so that it could no longer
+#: be believed was on it. An `EXECUTE` that was running ends so, and `DETAIL`
+#: is the step it had got to. Any later one that names the activation is
+#: refused so, until an `ACTIVATE` that names it restarts it; and one that
+#: names a program which exports memory and has crashed, until that is
+#: unloaded. `DETAIL` is then `NOT_STARTED`.
+STATUS_CRASHED = 18
 
 #: A `LOAD`'s answer, or an `ACTIVATE`'s: the handle the program, or the
 #: activation, is known by from now on. Never 0, and never that of another of
 #: either.
 HANDLE = 0x08
 
-#: More about a failure, where `STATUS` says what: the number of a step, or,
-#: of a `NO_ROOM`, one of these reasons. Firmware from before them says 0.
+#: More about a failure, where `STATUS` says what: the number of a step, or
+#: one of these. Firmware from before a `NO_ROOM` had reasons says 0.
 DETAIL = 0x0C
 #: Of a `NO_ROOM`: the card has no free piece of its memory as big as the
 #: program needs.
@@ -92,6 +99,11 @@ DETAIL_NO_ROOM_FOR_PROGRAMS = 2
 #: Of a `NO_ROOM`: the program exports memory, and the scale-up port's one
 #: window is another program's.
 DETAIL_NO_ROOM_IN_WINDOW = 3
+#: Of a `CRASHED`: the request was refused, for a crash before it, and nothing
+#: of it was done.
+DETAIL_NOT_STARTED = 4294967294
+#: Of a `CRASHED`: the engine could not say which step it had got to.
+DETAIL_UNKNOWN_STEP = 4294967295
 
 #: An `ACTIVATE`'s answer: which engines the activation has, a bit for each,
 #: engine 0 lowest.

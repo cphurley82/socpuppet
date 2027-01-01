@@ -1,6 +1,6 @@
 # The accelerator card's crashes
 
-🚧 **Of this only the 🎭 engine's part is built**: it says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
+🚧 **Of this only the 🎭 engine's part is built**, and the card's words for a crash: the engine says that it is alive, it can be reset by itself, and it fails when asked to. No firmware looks yet, and none says a word of this. This page is the contract for an [accelerator card](accelerator-card.md) on which one user's work can crash without taking the rest down, written before the code so that it can be argued with: how the card notices, what it does about it, what it tells its host, and what the host's driver and the user do next. Where there was a choice, the page says what it recommends and what it turned down. [The questions for the maintainer](#questions-for-the-maintainer) are at the end.
 
 It builds on two others: [the card's errors](card-errors.md), and [the card's engines](card-engines.md), which the Zephyr firmware and 🎭 its stand-in both work.
 
@@ -98,7 +98,7 @@ In one sentence: **the workload is stopped where it was, its engine is mended at
 | | After a crash |
 |---|---|
 | The run that was on the engine | Ends with `CRASHED`. `DETAIL` is the step it had got to, and there is no output. |
-| Runs sent after it to the same activation | Refused with `CRASHED`, before anything of them is done, until the workload is restarted. |
+| Runs sent after it to the same activation | Refused with `CRASHED`, before anything of them is done, until the workload is restarted. `DETAIL` is `NOT_STARTED`, and no step: a crash at step 0 would look the same. |
 | The activation | Is still there, with the same handle, and marked as crashed. |
 | The engine | Is reset, and stays with the activation. The next user's `ACTIVATE` does not get it. |
 | The program | Stays loaded. |
@@ -153,16 +153,14 @@ How to read it: the life of one activation. It has an engine all the way. Closin
 
 ## What the card says
 
-**One error, with one record**: the source is `ENGINE` and the severity `CONTAINED`, as for a step that was refused, because the question they answer has the same answer: one user's work is lost, and nobody else's. `WHERE` is the step, `CHANNEL` and `REQUEST` are the run's. What sets the two apart is in the [word the engines' page reserves](card-engines.md#when-something-goes-wrong), `ENGINE`, and there is one word more:
+**One error, with one record**: the source is `ENGINE` and the severity `CONTAINED`, as for a step that was refused, because the question they answer has the same answer: one user's work is lost, and nobody else's. `WHERE` is the step, `CHANNEL` and `REQUEST` are the run's. If the engine could not say its step, as one whose registers are nonsense cannot, `WHERE` is `UNKNOWN`, and the run's `DETAIL` is `UNKNOWN_STEP`, the same number. What sets a crash apart from a refused step is in the word `ENGINE`, beside the engine's number, and there is one word more ([the record](card-errors.md#what-a-record-says) has where each is):
 
-| Offset | Name | What it is |
-|---|---|---|
-| `0x18` | `ENGINE` | Bits 7 to 0 `NUMBER`: which engine, from 0. Bits 15 to 8 `CRASH`: 0 for a step it refused; 1 to 4 for a crash, its [reason](#what-a-crash-is); 5 `RETIRED`. |
-| `0x1C` | `DUMP` | How many bytes of crash dump go with this record, or 0 for none. |
+- **`CRASH`**: `NONE` for a step that it refused; for a crash, its [reason](#what-a-crash-is); or `RETIRED`.
+- **`DUMP`**: how many bytes of crash dump go with this record, or 0 for none.
 
-⚠️ `CRASH` and `DUMP` are read by the record's `SOURCE`, and say this when it is `ENGINE`. `NUMBER` says which engine in [any record of a run that failed](card-engines.md#when-something-goes-wrong). An error from another source may use the word at `0x1C` for something of its own, as telemetry is to do for a sensor's reading.
+⚠️ `CRASH` and `DUMP` are read by the record's `SOURCE`, and say this when it is `ENGINE`. `NUMBER` says which engine in [any record of a run that failed](card-engines.md#when-something-goes-wrong). An error from another source may use the word `DUMP` for something of its own, as telemetry is to do for a sensor's reading.
 
-An engine that is retired is a second error, `ENGINE` and `CONTAINED`, which hit nobody's work: `CRASH` is `RETIRED`.
+An engine that is retired is a second error, `ENGINE` and `CONTAINED`, which hit nobody's work: `CRASH` is `RETIRED`, and `WHERE` is `UNKNOWN`, since it was on no step.
 
 *Turned down*: a source of its own for crashes. The source says where an error arose, and that is the engine; and there is no room in the frontend's registers for a fifth source's counts.
 
@@ -241,16 +239,17 @@ Then each section, one after the other: 16 bytes that say what it is, and its by
 
 ## The new words and numbers
 
-🚧 For `regs/`, once this is agreed, but for the engine's own, which are there (✅). No message changes its size.
+✅ is in `regs/`, and 🚧 is not yet. No message changes its size.
 
 | Where | Name | Value |
 |---|---|---|
-| A response's `STATUS` | `CRASHED` | 18: the workload has crashed |
-| The identity's `ENGINES`, at `0x3C` | `RETIRED` | bits 23 to 16: how many engines are not used any more |
-| The identity's `INTERFACE_VERSION` | `EIGHTH` | 8 |
-| An error's record | `ENGINE`, `DUMP` | [as above](#what-the-card-says) |
-| The host's `EVENT_CONTROL` | `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write |
-| The card's side of it, `EVENT_STATUS` | `DUMP_ROOM` | bit 8, read only: the same bit |
+| A response's `STATUS` | ✅ `CRASHED` | 18: the workload has crashed |
+| Its `DETAIL` | ✅ `NOT_STARTED`, `UNKNOWN_STEP` | of a `CRASHED`, where it is no step: the request was refused for a crash before it; or the engine could not say |
+| The identity's `ENGINES`, at `0x3C` | ✅ `RETIRED` | bits 23 to 16: how many engines are not used any more |
+| The identity's `INTERFACE_VERSION` | ✅ `EIGHTH` | 8. No firmware says it yet: one does once it does all that this page asks |
+| An error's record | ✅ `CRASH`, `DUMP` | [as above](#what-the-card-says) |
+| The host's `EVENT_CONTROL` | 🚧 `DUMP_ROOM` | bit 1: there are 64 KiB for a dump after the ring's last slot, and they are the card's to write |
+| The card's side of it, `EVENT_STATUS` | 🚧 `DUMP_ROOM` | bit 8, read only: the same bit |
 | The [engine's registers](tensor-engine.md#the-registers) | ✅ `PROGRESS` | `0x1C`, read only. Bits 23 to 0 `STEP`: the step it is at. Bits 31 to 24 `BEAT`: changes while it is on a list, a new one each millisecond of a `WAIT` on the stand-in. |
 | | ✅ `RESET` | `0x20`: the engine is held in reset while bit 0 is set. The card's own reset clears it. |
 | | ✅ `FAULT` | 6 `TRAPPED`: the engine has crashed, and takes nothing more until it is reset |

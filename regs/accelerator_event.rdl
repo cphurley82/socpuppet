@@ -12,7 +12,17 @@
 `include "accelerator_rings.rdl"
 
 enum accelerator_event_where_e {
-    UNKNOWN = 0xFFFFFFFF { desc = "It is not known where, as for an error the memory's log had no room for."; };
+    UNKNOWN = 0xFFFFFFFF { desc = "It is not known where, as for an error the memory's log had no room for, or an engine that could not say its step."; };
+};
+
+// What an error of an engine was: a step it refused, or a crash and why.
+enum accelerator_event_crash_e {
+    NONE = 0 { desc = "No crash: the engine refused a step, and is well."; };
+    HUNG = 1 { desc = "It stopped: its `PROGRESS` did not change for 100 ms."; };
+    DEAF = 2 { desc = "It went on, 100 ms after it was told to stop."; };
+    TRAPPED = 3 { desc = "It said so itself: its `FAULT` was `TRAPPED`."; };
+    NONSENSE = 4 { desc = "Its registers said what cannot be."; };
+    RETIRED = 5 { desc = "It did not come back from its reset, and is used no more. An error of its own, after that of the crash."; };
 };
 
 addrmap accelerator_event {
@@ -37,7 +47,7 @@ addrmap accelerator_event {
     } SEVERITY @ 0x08;
 
     reg {
-        desc = "Where exactly, in the source's own terms. For `MEMORY`, bytes from the start of the card's memory. For `LINK`, the switch's port the link was on. For `ENGINE`, the step that failed, counted from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.";
+        desc = "Where exactly, in the source's own terms. For `MEMORY`, bytes from the start of the card's memory. For `LINK`, the switch's port the link was on. For `ENGINE`, the step that failed or that the engine had got to, counted from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.";
         field { sw = rw; encode = accelerator_event_where_e; } VALUE[31:0] = 0;
     } WHERE @ 0x0C;
 
@@ -55,5 +65,11 @@ addrmap accelerator_event {
     reg {
         desc = "Which of the card's engines it has to do with. It says something only if `SOURCE` is `ENGINE`, and then it is the engine the error arose in, or if `REQUEST` is not 0, and then it is the engine that request's run was on.";
         field { sw = rw; desc = "The engine, counted from 0."; } NUMBER[7:0] = 0;
+        field { sw = rw; encode = accelerator_event_crash_e; desc = "Of an error whose `SOURCE` is `ENGINE`, whether the engine crashed."; } CRASH[15:8] = 0;
     } ENGINE @ 0x18;
+
+    reg {
+        desc = "Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the card wrote for it, after the ring's last slot, or 0 for none.";
+        field { sw = rw; } VALUE[31:0] = 0;
+    } DUMP @ 0x1C;
 };

@@ -40,10 +40,11 @@ SEVERITY_FATAL = 3
 
 #: Where exactly, in the source's own terms. For `MEMORY`, bytes from the
 #: start of the card's memory. For `LINK`, the switch's port the link was on.
-#: For `ENGINE`, the step that failed, counted from 0. For `FIRMWARE`, a
-#: number of the firmware's own that is not 0.
+#: For `ENGINE`, the step that failed or that the engine had got to, counted
+#: from 0. For `FIRMWARE`, a number of the firmware's own that is not 0.
 WHERE = 0x0C
-#: It is not known where, as for an error the memory's log had no room for.
+#: It is not known where, as for an error the memory's log had no room for, or
+#: an engine that could not say its step.
 WHERE_UNKNOWN = 4294967295
 
 #: Whose work it hit, if it hit anybody's.
@@ -66,3 +67,23 @@ ENGINE = 0x18
 #: The engine, counted from 0.
 ENGINE_NUMBER_MASK = 0x000000FF
 ENGINE_NUMBER_SHIFT = 0
+#: Of an error whose `SOURCE` is `ENGINE`, whether the engine crashed.
+ENGINE_CRASH_MASK = 0x0000FF00
+ENGINE_CRASH_SHIFT = 8
+#: No crash: the engine refused a step, and is well.
+ENGINE_CRASH_NONE = 0
+#: It stopped: its `PROGRESS` did not change for 100 ms.
+ENGINE_CRASH_HUNG = 1
+#: It went on, 100 ms after it was told to stop.
+ENGINE_CRASH_DEAF = 2
+#: It said so itself: its `FAULT` was `TRAPPED`.
+ENGINE_CRASH_TRAPPED = 3
+#: Its registers said what cannot be.
+ENGINE_CRASH_NONSENSE = 4
+#: It did not come back from its reset, and is used no more. An error of its
+#: own, after that of the crash.
+ENGINE_CRASH_RETIRED = 5
+
+#: Of an error whose `SOURCE` is `ENGINE`, how many bytes of crash dump the
+#: card wrote for it, after the ring's last slot, or 0 for none.
+DUMP = 0x1C

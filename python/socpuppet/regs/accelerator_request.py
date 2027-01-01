@@ -30,7 +30,9 @@ OPCODE_EXECUTE = 4
 #: The control channel's alone.
 OPCODE_ASSIGN_ID = 5
 #: Set an idle engine aside for the program `HANDLE` names, and answer with a
-#: handle for that activation.
+#: handle for that activation. Or, if `HANDLE` names an activation that has
+#: crashed, restart it: it takes runs again, and the answer has the same
+#: handle.
 OPCODE_ACTIVATE = 6
 #: Give back the engine of the activation `HANDLE` names, once the runs sent
 #: before this are over. Its program stays loaded.
