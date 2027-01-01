@@ -34,6 +34,7 @@ from accelerator_mlp import (
 )
 from card_kinds import (
     CARD_KINDS,
+    KINDS_THAT_CONTAIN_A_CRASH,
     STAND_IN,
     STAND_IN_FROM_HOST,
     ZEPHYR,
@@ -72,7 +73,8 @@ def a_card_runs(request, firmware):
     the card's firmware and with the Zephyr application, each on a card that
     boots itself and on one that its host boots. With `trace`,
     everything the card sends up to the host is recorded. Returns what
-    the steps return, and the platform. Its `firmware_name` is what that
+    the steps return, and the platform. Its `interface_version` and
+    `firmware_name` are what that
     firmware says it is, and its `traced_before` how many records there were
     before the steps: a boot from the host has some of its own.
 
@@ -115,6 +117,11 @@ def a_card_runs(request, firmware):
         return value, board.platform
 
     run.firmware_name = FIRMWARE_NAMES[request.param]
+    run.interface_version = (
+        accelerator_identity.INTERFACE_VERSION_EIGHTH
+        if request.param in KINDS_THAT_CONTAIN_A_CRASH
+        else accelerator_identity.INTERFACE_VERSION_SEVENTH
+    )
     return run
 
 
@@ -176,10 +183,7 @@ class TestWhenTheHostAsksAFreshCardWhatItHas:
     ):
         identity, _ = a_card_runs(lambda card: card.identify())
 
-        assert (
-            identity.interface_version
-            == accelerator_identity.INTERFACE_VERSION_SEVENTH
-        )
+        assert identity.interface_version == a_card_runs.interface_version
         assert identity.firmware_name == a_card_runs.firmware_name
         assert identity.firmware_version > 0
 

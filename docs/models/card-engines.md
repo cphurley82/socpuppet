@@ -77,7 +77,7 @@ What a host can rely on:
 | `BAD_HANDLE` | An `ACTIVATE` named no program of the channel's, or a `DEACTIVATE` no activation of its. |
 | `MEMORY_ERROR` | An `ACTIVATE` named a program whose memory [has gone bad](card-errors.md#what-the-firmware-has-to-do). |
 
-An `EXECUTE` can be wrong in more ways than one, and is refused for the first of these that holds: `ABORTED`, `BAD_HANDLE`, `ACTIVATED`, `MEMORY_ERROR`, `BAD_ENTRY`, `BAD_LENGTH`, `NO_ENGINE`. 💡 So `NO_ENGINE` says that everything else about the run was in order, and that the same request may do another time.
+An `EXECUTE` can be wrong in more ways than one, and is refused for the first of these that holds: `ABORTED`, `BAD_HANDLE`, `ACTIVATED`, `MEMORY_ERROR`, [`CRASHED`](card-crashes.md#what-becomes-of-what), `BAD_ENTRY`, `BAD_LENGTH`, `NO_ENGINE`. 💡 So `NO_ENGINE` says that everything else about the run was in order, and that the same request may do another time.
 
 The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last one may never give it back, and only the host knows whom to ask. ⚠️ An engine that is on a run of a program that is not activated is not idle, though it may be a moment later. So `NO_ENGINE` can mean "ask again".
 
@@ -103,9 +103,9 @@ The card never keeps an `ACTIVATE` waiting for an engine: whoever has the last o
 | | `ACTIVATED` | 17 |
 | A response | `ENGINES` | the word at `0x10`: a bit for each engine an activation has |
 | The identity | `ENGINES` | the word at `0x3C`, as above |
-| The identity's `INTERFACE_VERSION` | `SEVENTH` | 7 |
+| The identity's `INTERFACE_VERSION` | `SEVENTH`, or later | 7 |
 | The frontend's `CONTROL`, as the card's CPU reads it | `ENGINES` | bits 20 to 16: how many engines the card has |
-| An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`. Bits 7 to 0 `NUMBER`: [which engine](#when-something-goes-wrong). Bits 15 to 8 are 0 until an engine can [crash](card-crashes.md#what-the-card-says). |
+| An [error's record](card-errors.md#what-a-record-says) | `ENGINE` | the word at `0x18`. Bits 7 to 0 `NUMBER`: [which engine](#when-something-goes-wrong). Bits 15 to 8 are 0 unless the engine [crashed](card-crashes.md#what-the-card-says). |
 
 ## Runs that name no activation
 
@@ -323,5 +323,5 @@ What has to hold, whichever firmware it is:
 - **One run spread over several engines.** 🎓 A real compiler cuts a big network into a piece for each of a number of engines, which work on one input together. Here a program is one list of steps. `ENGINES` in the answer to an `ACTIVATE` is a bit for each engine, so that an activation can have more than one some day.
 - **Weights shared by two copies of a model.** Each `LOAD` has its own.
 - **Who goes first.** No priorities, no queue for engines, and nobody's engine is taken away to give to somebody else.
-- **An engine that hangs or crashes.** The firmware counts on `ABORT` being heard. Resetting one engine by itself, and starting its workload again, [comes next](card-crashes.md).
+- **An engine that hangs or crashes.** The firmware counts on `ABORT` being heard. Resetting one engine by itself, and starting its workload again, is [another page's](card-crashes.md).
 - **Time**, as [everywhere on the card](accelerator-card.md#what-it-leaves-out).

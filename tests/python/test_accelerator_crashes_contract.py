@@ -9,6 +9,9 @@ Every test runs with each kind of card whose firmware contains a crash
 (card_kinds.py).
 """
 
+import itertools
+from typing import NamedTuple
+
 import pytest
 
 import socpuppet as sp
@@ -36,9 +39,10 @@ from crashing_cards import (
     until_it_crashes,
 )
 from socpuppet import tensor_operations
-from socpuppet.accelerator_messages import Event
+from socpuppet.accelerator_messages import Event, Request
 from socpuppet.regs import (
     accelerator_event,
+    accelerator_request,
     accelerator_response,
 )
 
@@ -57,6 +61,10 @@ DEAF = accelerator_event.ENGINE_CRASH_DEAF
 TRAPPED = accelerator_event.ENGINE_CRASH_TRAPPED
 NONSENSE = accelerator_event.ENGINE_CRASH_NONSENSE
 RETIRED = accelerator_event.ENGINE_CRASH_RETIRED
+#: How much later than usual an answer may come of a workload beside one that
+#: crashes: the firmware and the DMA engine are shared, so it may have to wait
+#: for a piece of a dump, and for what else is done of a crash in one go.
+SPAMS_SHARE = sp.us(100)
 #: How each failure is told, and the step that the card says it was at.
 REASONS = [
     pytest.param(sp.EngineFailure.HUNG, HUNG, CRASHES_AT, id="hung"),
@@ -680,3 +688,137 @@ class TestAProgramThatHasCrashed:
             return crash.status, again.status
 
         assert on_a_card(steps) == (CRASHED, MEMORY_ERROR)
+
+
+class TestAWorkloadBesideOneThatCrashesAtEveryRun:
+    @pytest.mark.parametrize("waits", [False, True])
+    def test_has_its_answers_right_and_no_later_than_by_a_bound(
+        self, on_a_card, waits
+    ):
+        def steps(rig):
+            eggs = EggsAtWork(rig)
+            yield from eggs.start()
+            alone = []
+            for _ in range(20):
+                alone.append(
+                    (yield from eggs.run(waits=waits, meanwhile=nothing))
+                )
+            spam = SpamThatCrashes(rig, eggs)
+            yield from spam.start()
+            beside = []
+            while spam.crashes < 100:
+                beside.append(
+                    (yield from eggs.run(waits=waits, meanwhile=spam.go_on))
+                )
+            return alone, beside, spam
+
+        alone, beside, spam = on_a_card(steps, engines=3)
+
+        assert all(each.is_right for each in (*alone, *beside))
+        longest = max(each.took for each in beside)
+        assert longest <= max(each.took for each in alone) + SPAMS_SHARE
+        assert spam.dumps == spam.crashes
+        if waits:
+            # ⚠️ Or the two have not been under way together.
+            assert spam.beside_a_run > 0
+
+
+class AnAnswer(NamedTuple):
+    """How a run of eggs's went."""
+
+    is_right: bool
+    #: How long the answer took, from when nothing but the card was in its way.
+    took: int
+
+
+class EggsAtWork:
+    """Runs of eggs's, one after the other: of a program that is done at once,
+    or of one that waits for a word, which comes a while after."""
+
+    def __init__(self, rig):
+        self._rig = rig
+        self._ids = itertools.count(5)
+        self.is_waiting = False
+
+    def start(self):
+        """Have both programs activated."""
+        self._adds = yield from activated(self._rig.eggs, adding(1))
+        self._waits = yield from activated(
+            self._rig.eggs, waiting_for_a_word(1), id_=3
+        )
+
+    def run(self, *, waits, meanwhile):
+        """Do a run, and `meanwhile()` over and over until it is answered."""
+        rig, id_ = self._rig, next(self._ids)
+        program = self._waits if waits else self._adds
+        yield from rig.eggs.start(program.handle, a_float(id_), id_=id_)
+        if waits:
+            self.is_waiting = True
+            # For longer than a crash takes, from a run to its restart.
+            for _ in range(500):
+                yield from meanwhile()
+                yield sp.wait(sp.us(1))
+            self.is_waiting = False
+            yield from rig.engines.let_go_on(engine_of(self._waits))
+        began = yield sp.now()
+        while not (responses := (yield from rig.eggs.take_responses())):
+            yield from meanwhile()
+            yield sp.wait(sp.us(1))
+        took = (yield sp.now()) - began
+        [response] = responses
+        output = yield from rig.eggs.output(FLOAT)
+        is_right = (response.id, response.status, output) == (
+            id_,
+            OK,
+            a_float(id_ + 1),
+        )
+        return AnAnswer(is_right, took)
+
+
+class SpamThatCrashes:
+    """A workload of spam's that crashes at every run, and is restarted and
+    run again each time."""
+
+    def __init__(self, rig, eggs):
+        self._rig = rig
+        self._eggs = eggs
+        self._ids = itertools.count(3)
+        self.crashes = 0
+        #: How many of them had a dump, and how many came while a run of eggs's
+        #: was waiting.
+        self.dumps = 0
+        self.beside_a_run = 0
+
+    def start(self):
+        """Have the first run sent."""
+        self._activation = yield from activated(self._rig.spam, crashing())
+        yield from self._run()
+
+    def go_on(self):
+        """If the run has crashed, take its dump, restart it and run it."""
+        for response in (yield from self._rig.spam.take_responses()):
+            if response.status == OK:
+                continue
+            assert response.status == CRASHED
+            self.crashes += 1
+            self.beside_a_run += self._eggs.is_waiting
+            [record] = yield from self._rig.events.take_records()
+            self.dumps += record.dump != 0
+            again = Request(
+                opcode=accelerator_request.OPCODE_ACTIVATE,
+                id=next(self._ids),
+                handle=self._activation.handle,
+            )
+            yield from self._rig.spam.send(again)
+            yield from self._run()
+
+    def _run(self):
+        yield from self._rig.events.give_room()
+        yield from self._rig.spam.start(
+            self._activation.handle, a_float(1), id_=next(self._ids)
+        )
+
+
+def nothing():
+    """What there is to do meanwhile for a host with one user."""
+    yield from ()
