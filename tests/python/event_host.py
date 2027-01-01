@@ -14,6 +14,7 @@ from socpuppet.regs import (
     accelerator_dump,
     accelerator_event,
     accelerator_rings,
+    accelerator_telemetry,
 )
 
 #: How a host reads the state of the first card, and of the second.
@@ -47,6 +48,18 @@ _COUNTS = {
     accelerator_event.SEVERITY_CORRECTED: accelerator_rings.ERRORS_CORRECTED,
     accelerator_event.SEVERITY_CONTAINED: accelerator_rings.ERRORS_CONTAINED,
     accelerator_event.SEVERITY_FATAL: accelerator_rings.ERRORS_FATAL,
+}
+#: And where a sensor's are, in the telemetry page.
+_SENSORS_COUNTS = {
+    accelerator_event.SEVERITY_CORRECTED: (
+        accelerator_telemetry.SENSOR_ERRORS_CORRECTED
+    ),
+    accelerator_event.SEVERITY_CONTAINED: (
+        accelerator_telemetry.SENSOR_ERRORS_CONTAINED
+    ),
+    accelerator_event.SEVERITY_FATAL: (
+        accelerator_telemetry.SENSOR_ERRORS_FATAL
+    ),
 }
 
 
@@ -137,6 +150,13 @@ class EventHost:
 
     def count(self, source, severity):
         """How many errors of `source` and `severity` there have been."""
+        if source == accelerator_event.SOURCE_SENSOR:
+            page = yield from self.get("TELEMETRY")
+            return (
+                yield sp.read32(
+                    self._registers + page + _SENSORS_COUNTS[severity]
+                )
+            )
         return (
             yield sp.read32(
                 self._registers

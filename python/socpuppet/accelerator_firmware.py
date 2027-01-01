@@ -42,6 +42,10 @@ out (docs/models/card-crashes.md). It resets that engine alone, writes the host
 a dump of the crash, a piece each time round, and runs nothing more of that
 workload until its host restarts it.
 
+On a card with sensors it looks at them ten times a second, a byte of their bus
+each time round, and runs nothing while the card is too hot
+(`socpuppet.accelerator_sensors`, docs/models/card-telemetry.md).
+
 A card that its frontend says boots from its host has two programs to run
 before this one, its ROM and its loader: the script plays those first
 (`socpuppet.accelerator_rom`), and then says it is the firmware.
@@ -74,6 +78,7 @@ from socpuppet.accelerator_messages import (
     word,
 )
 from socpuppet.accelerator_rom import RomAndLoader
+from socpuppet.accelerator_sensors import SensorsAt, Telemetry
 from socpuppet.arena import Arena
 from socpuppet.ops import (
     Steps,
@@ -238,6 +243,8 @@ class _Run:
     #: Whether the card's link went down under it. It fails by that, though the
     #: link may be up again.
     is_cut_off: bool = False
+    #: Whether the card was past a critical limit under it.
+    is_too_hot: bool = False
     #: How long the firmware waits before it looks at the engine again.
     next_look: int = _FIRST_LOOK
     #: What it has seen of the engine while that is on the run.
@@ -351,7 +358,9 @@ class AcceleratorFirmware:
     starts: how big it is, and how many engines there are, the firmware reads
     from the frontend's straps as it starts. `memory_errors` is where the log
     of that memory's errors would be: the firmware reads it only on a card
-    whose frontend says it reports its errors. `script` is the generator
+    whose frontend says it reports its errors. `sensors` is where a card's
+    sensors would be, and it touches none of that on a card whose frontend has
+    no telemetry page. `script` is the generator
     function to hand to a `ScriptedBusMaster`.
     """
 
@@ -364,6 +373,7 @@ class AcceleratorFirmware:
         port: int,
         memory: int,
         memory_errors: int,
+        sensors: SensorsAt | None = None,
     ) -> None:
         self._frontend = frontend
         self._dma = dma
@@ -371,6 +381,7 @@ class AcceleratorFirmware:
         self._port = port
         self._own = memory
         self._memory_errors_at = memory_errors
+        self._sensors_at = sensors
         self._rom_and_loader = RomAndLoader(
             frontend_at=frontend,
             dma_at=dma,
@@ -429,6 +440,8 @@ class AcceleratorFirmware:
         #: How it reports the card's errors, on a card that does.
         self._reports: ErrorReports | None = None
         self._memory_errors = MemoryErrors(self._memory_errors_at)
+        #: How it looks after the card's sensors, on a card that has them.
+        self._telemetry: Telemetry | None = None
         #: Which of the switch's ports the card's link was on when last
         #: looked at, or None if it was down.
         self._link_was_on: int | None = None
@@ -460,6 +473,16 @@ class AcceleratorFirmware:
                 scratch=self._own + _EVENT_AT,
                 dump_scratch=self._own + _DUMP_AT,
             )
+            if (
+                control & accelerator_frontend.CONTROL_TELEMETRY
+                and self._sensors_at is not None
+            ):
+                self._telemetry = Telemetry(
+                    frontend=self._frontend,
+                    at=self._sensors_at,
+                    reports=self._reports,
+                    mark_the_runs=self._mark_the_runs_too_hot,
+                )
         try:
             yield from self._start_and_answer()
         except CardDied:
@@ -505,6 +528,8 @@ class AcceleratorFirmware:
             )
         if self._reports is not None:
             yield from self._reports.start()
+        if self._telemetry is not None:
+            yield from self._telemetry.start()
         while True:
             interrupting = yield from self._get(
                 accelerator_frontend.INTERRUPTING
@@ -512,6 +537,10 @@ class AcceleratorFirmware:
             for number in numbers:
                 if interrupting >> number & 1:
                     yield from self._hear(number)
+            if self._telemetry is not None:
+                # Before a channel is ready, so that a host that sees it ready
+                # can count on the limits that it asked for.
+                yield from self._telemetry.get_on()
             yield from self._open_the_enabled()
             if self._reports is not None:
                 if interrupting & accelerator_frontend.INTERRUPTING_EVENTS:
@@ -854,7 +883,7 @@ class AcceleratorFirmware:
             serial_number=(
                 yield from self._get(accelerator_frontend.SERIAL_NUMBER)
             ),
-            interface_version=accelerator_identity.INTERFACE_VERSION_EIGHTH,
+            interface_version=accelerator_identity.INTERFACE_VERSION_NINTH,
             firmware_name=NAME,
             firmware_version=VERSION,
             accelerator_id=(
@@ -1236,6 +1265,11 @@ class AcceleratorFirmware:
             for each in self._engines
         ):
             return Response(request.id, accelerator_response.STATUS_NO_ENGINE)
+        if self._telemetry is not None:
+            if not self._telemetry.has_looked:
+                return _NotYet.HAS_TO_WAIT
+            if self._telemetry.is_too_hot:
+                return _refused(request, accelerator_response.STATUS_TOO_HOT)
         if engine is None or engine.run is not None:
             return _NotYet.HAS_TO_WAIT
         if activation is None:
@@ -1547,6 +1581,8 @@ class AcceleratorFirmware:
             return accelerator_response.STATUS_MEMORY_ERROR
         if run.is_cut_off:
             return accelerator_response.STATUS_LINK_DOWN
+        if run.is_too_hot:
+            return accelerator_response.STATUS_TOO_HOT
         return 0
 
     def _has_to_stop(self, run: _Run) -> Steps[bool]:
@@ -1643,6 +1679,25 @@ class AcceleratorFirmware:
             return not is_up and program.uses_the_link
         fault = yield read32(engine.at + tensor_engine.FAULT)
         return bool(fault == tensor_engine.FAULT_LINK_DOWN)
+
+    # ---- The card's heat, on a card with sensors.
+
+    def _mark_the_runs_too_hot(self) -> Steps[Work | None]:
+        """Note that the runs under way are to stop: the card is too hot.
+
+        One that its engine has finished is well. Returns whose work the one on
+        the engine with the lowest number is, or None if there is none.
+        """
+        hit = None
+        for engine in self._engines:
+            run = engine.run
+            if run is None:
+                continue
+            status = yield read32(engine.at + tensor_engine.STATUS)
+            if status & tensor_engine.STATUS_BUSY:
+                run.is_too_hot = True
+                hit = hit or run.work
+        return hit
 
     # ---- The card's errors, on a card that reports them.
 
@@ -1798,10 +1853,14 @@ class AcceleratorFirmware:
 def _refused(request: Request, status: int) -> Response:
     """The response to `request`, which is refused with `status`.
 
-    Of one refused for a crash before it, it says that it was not started: a
-    crash at its first step would look the same.
+    Of one refused for a crash before it, or because the card is too hot, it
+    says that it was not started: a run that ended so at its first step would
+    look the same.
     """
-    if status == accelerator_response.STATUS_CRASHED:
+    if status in (
+        accelerator_response.STATUS_CRASHED,
+        accelerator_response.STATUS_TOO_HOT,
+    ):
         return Response(
             request.id, status, detail=accelerator_response.DETAIL_NOT_STARTED
         )
