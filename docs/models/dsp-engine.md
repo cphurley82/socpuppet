@@ -80,7 +80,7 @@ board.card.load_engine_firmware()
 
 ⚠️ Forget the last line and the engines never start. To the card's firmware each is then one that hangs and that no reset mends.
 
-All of a card's engines are of one kind, and each of these may touch all of the card's memory. Such a card takes no table of `operations`, which is how 🎭 the stand-in does its arithmetic. 🎭 The stand-in for the card's own firmware works it as it works the other kind, and [contains its crashes](card-crashes.md). 🚧 The Zephyr firmware has not been tried on one, and the blade, the grid and the boards for a guest have no such cards yet.
+All of a card's engines are of one kind, and each of these may touch all of the card's memory. Such a card takes no table of `operations`, which is how 🎭 the stand-in does its arithmetic. The card's own firmware works it as it works the other kind, and [contains its crashes](card-crashes.md), be it the Zephyr firmware or 🎭 its stand-in. 🚧 The blade, the grid and the boards for a guest have no such cards yet.
 
 ## What the firmware does
 

@@ -32,14 +32,15 @@ class CrashingCard(NamedTuple):
         return f"{self.kind}, over {self.engine.name}"
 
 
-#: 💡 A card with DSP engines is of one kind only. Where its firmware comes
-#: from is nothing to its engines.
+#: 💡 A card with DSP engines is of each firmware's first kind only. Where the
+#: firmware comes from is nothing to its engines.
 CRASHING_CARDS = [
     *(
         CrashingCard(kind, STAND_IN)
         for kind in card_kinds.KINDS_THAT_CONTAIN_A_CRASH
     ),
     CrashingCard(card_kinds.STAND_IN, DSP_ENGINE),
+    CrashingCard(card_kinds.ZEPHYR, DSP_ENGINE),
 ]
 
 
