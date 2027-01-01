@@ -46,6 +46,20 @@ def play(steps, bus):
         return done.value
 
 
+def going_on(steps, operation, *, answer=None):
+    """The rest of `steps`, which were put aside at `operation`. Returns what
+    they return. If that was done already, they are given the `answer` it
+    had."""
+    while True:
+        if answer is None:
+            answer = yield operation
+        try:
+            operation = steps.send(answer)
+        except StopIteration as end:
+            return end.value
+        answer = None
+
+
 def nothing_on_the_bus(operation):
     """A bus for `play` whose steps are to reach nothing: it says what
     did."""

@@ -224,8 +224,9 @@ class ErrorReader:
         been read: this is for a card that has none.
         """
         # Somebody else may have reset the card, and to write `ENABLE` now
-        # would enable a ring that is nowhere.
-        if self.has_room and (yield from self._is_enabled()):
+        # would enable a ring that is nowhere. And so may other steps of this
+        # host's, after the look at the register: `_is_on` has that.
+        if self.has_room and (yield from self._is_enabled()) and self._is_on:
             yield from self._set(
                 accelerator_rings.EVENT_CONTROL,
                 accelerator_rings.EVENT_CONTROL_ENABLE

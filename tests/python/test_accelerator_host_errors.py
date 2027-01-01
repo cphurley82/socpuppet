@@ -24,7 +24,7 @@ from card_kinds import (
     programs_of,
 )
 from card_programs import FLOAT, adding, waiting_for_nobody
-from scripts import play, with_a_say
+from scripts import going_on, play, with_a_say
 from socpuppet import tensor_operations
 from socpuppet.accelerator_errors import RING_SIZE, ROOM_SIZE, ErrorReader
 from socpuppet.accelerator_host import (
@@ -1169,6 +1169,22 @@ class TestWhenARecordSaysHowLongItsCrashDumpIs:
         assert there_already == len(card.reader.crash_dumps) == 1
         assert len(errors.records) == 1
 
+    def test_a_ring_that_a_reset_switched_off_is_not_switched_on(self):
+        """💡 The steps that give the room are put aside once they have seen
+        that the ring is on, and other steps reset the card meanwhile. On
+        again, the ring would be wherever the card last had it."""
+        card = self.a_card_with_a_record(has_room=True)
+        giving = card.reader.give_room()
+        operation = card.play_until(is_a_look_whether_the_ring_is_on, giving)
+        it_was_on = card.answer(operation)
+
+        card.play(card.reader.keep_what_a_reset_wipes())
+        card.registers.clear()
+        card.play(going_on(giving, operation, answer=it_was_on))
+
+        control = card.registers.get(accelerator_rings.EVENT_CONTROL, 0)
+        assert not control & accelerator_rings.EVENT_CONTROL_ENABLE
+
     def a_card_with_a_record(self, *, has_room):
         """A card whose ring is enabled, with the record of a crash in it."""
         card = CardOfRegisters(
@@ -1194,15 +1210,6 @@ def is_a_look_whether_the_ring_is_on(operation):
     return operation.kind == "read32" and operation.operands[0] == (
         accelerator_rings.EVENT_CONTROL
     )
-
-
-def going_on(steps, operation):
-    """The rest of `steps`, which were put aside at `operation`."""
-    while True:
-        try:
-            operation = steps.send((yield operation))
-        except StopIteration:
-            return
 
 
 def a_crash(**says):
